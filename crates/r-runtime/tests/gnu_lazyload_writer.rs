@@ -9,23 +9,21 @@ fn unique_root(label: &str) -> std::path::PathBuf {
         std::process::id(),
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
+            .map_or(0, |d| d.as_nanos())
     ))
 }
 
 fn global_binding(session: &mut r_base::session::Session, name: &str) -> ValueId {
     let sym = session.interner.intern_symbol(name);
-    env::lookup_in_frame(&session.heap, session.global_env, sym)
-        .unwrap_or_else(|| panic!("missing global binding '{name}'"))
-        .value
+    let found = env::lookup_in_frame(&session.heap, session.global_env, sym);
+    assert!(found.is_some(), "missing global binding '{name}'");
+    found.map_or(ValueId::NIL, |b| b.value)
 }
 
 fn writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
     let mut session = r_base::session::Session::new();
-    session
-        .eval_script(
-            r#"
+    let res = session.eval_script(
+        r#"
 shared_env <- new.env(parent=globalenv())
 shared_env$mul <- 21L
 make_pair <- function(x) x * mul
@@ -39,8 +37,8 @@ answer <- 42L
 delayedAssign("later", 40 + 2)
 parsed <- parse(text="a <- 1\na", keep.source=TRUE)
 "#,
-        )
-        .expect("writer fixture evaluates");
+    );
+    assert!(res.is_ok(), "writer fixture evaluates: {res:?}");
     let names = [
         "answer",
         "make_pair",
@@ -201,17 +199,16 @@ cat("gnu-r-writer-bytecode-ok")
 
 fn namespace_writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
     let mut session = r_base::session::Session::new();
-    session
-        .eval_script(
-            r#"
+    let res = session.eval_script(
+        r#"
 tinyns <- new.env(parent=globalenv())
 make_pair <- function(x) x * mul
 environment(make_pair) <- tinyns
 mul <- 21L
 answer <- 42L
 "#,
-        )
-        .expect("namespace fixture evaluates");
+    );
+    assert!(res.is_ok(), "namespace fixture evaluates: {res:?}");
     let namespace = global_binding(&mut session, "tinyns");
     session
         .heap

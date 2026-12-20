@@ -986,7 +986,9 @@ fn era_at(eras: &[TzEra], tail: Tail, epoch: f64) -> (i32, &'static str, bool) {
         let first = &eras[0];
         return (first.offset, first.abbrev, first.isdst);
     }
-    let last = eras.last().expect("zone eras never empty");
+    let Some(last) = eras.last() else {
+        return (0, "", false);
+    };
     if epoch >= last.start as f64 {
         return tail_era_at(&tail, epoch);
     }

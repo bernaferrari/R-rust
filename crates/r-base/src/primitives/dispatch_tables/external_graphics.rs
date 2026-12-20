@@ -36,11 +36,12 @@ pub(super) fn call(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let (_, rest, _) =
+        pairlist_parts(heap, args).ok_or(EvalError::UnsupportedForm("wrong argument count"))?;
     if let Some(registration) = native_registration_of(heap, operands[0])
         && registration.package == "graphics"
         && matches!(registration.symbol, "C_convertX" | "C_convertY")
     {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         return r_graphics::grconvert_external(
             heap,
             interner,
@@ -53,7 +54,6 @@ pub(super) fn call(
         && registration.package == "graphics"
         && matches!(registration.symbol, "C_strWidth" | "C_strHeight")
     {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         // The five leading arguments are positional in GNU's external
         // interface; `family` arrives through the trailing dots as a
         // tagged graphics parameter.  Preserve that tag instead of
@@ -100,7 +100,6 @@ pub(super) fn call(
         && registration.package == "graphics"
         && registration.symbol == "C_contour"
     {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         return contour_external_graphics(heap, interner, rest, caller_env);
     }
     if let Some(registration) = native_registration_of(heap, operands[0])
@@ -110,18 +109,15 @@ pub(super) fn call(
             "C_filledcontour" | "C_image" | "C_plotXY"
         )
     {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         return surface::draw(heap, interner, rest, caller_env, registration.symbol);
     }
     if let Some(registration) = native_registration_of(heap, operands[0])
         && registration.package == "graphics"
         && registration.symbol == "C_persp"
     {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         return surface::perspective::draw(heap, interner, rest, caller_env);
     }
     if let Some(registration) = native_registration_of(heap, operands[0]) {
-        let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
         let roots = heap.eval.eval_roots.frame();
         let values = r_core::prim::eval_args_up_to_rooted(
             heap,

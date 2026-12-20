@@ -6,10 +6,9 @@ use r_base::session::Session;
 fn edited(bytes: &[u8], index: i32) -> (Vec<u8>, usize) {
     let mut payload = bytes.to_vec();
     let needle = [12_i32, 20, 0, 1].map(i32::to_be_bytes).concat();
-    let offset = payload
-        .windows(needle.len())
-        .position(|x| x == needle)
-        .unwrap();
+    let pos = payload.windows(needle.len()).position(|x| x == needle);
+    assert!(pos.is_some(), "needle not found in bytecode fixture");
+    let offset = pos.unwrap_or(0);
     payload[offset + 4..offset + 8].copy_from_slice(&16_i32.to_be_bytes());
     payload[offset + 8..offset + 12].copy_from_slice(&index.to_be_bytes());
     (payload, offset)
@@ -21,9 +20,8 @@ fn install(session: &mut Session, name: &str, payload: &[u8]) {
         .map(u8::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    session
-        .eval_script(&format!("{name} <- unserialize(as.raw(c({raw})))"))
-        .unwrap();
+    let res = session.eval_script(&format!("{name} <- unserialize(as.raw(c({raw})))"));
+    assert!(res.is_ok(), "install failed: {res:?}");
 }
 
 fn compiled_promise(bytes: &[u8], index: i32) -> Session {
@@ -159,11 +157,9 @@ const VECTOR_SETTER: &[u8] =
 fn replace_word(index: usize, value: i32) -> Vec<u8> {
     let mut payload = VECTOR_SETTER.to_vec();
     let header = [12_i32, 20, 1, 61].map(i32::to_be_bytes).concat();
-    let start = payload
-        .windows(header.len())
-        .position(|b| b == header)
-        .unwrap()
-        + index * 4;
+    let pos = payload.windows(header.len()).position(|b| b == header);
+    assert!(pos.is_some(), "header not found in bytecode fixture");
+    let start = pos.unwrap_or(0) + index * 4;
     payload[start..start + 4].copy_from_slice(&value.to_be_bytes());
     payload
 }

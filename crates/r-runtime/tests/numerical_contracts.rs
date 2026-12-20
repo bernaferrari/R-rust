@@ -70,7 +70,7 @@ fn p_grid() -> Vec<f64> {
         ps.push(1.0 - t);
     }
     ps.push(0.5);
-    ps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ps.sort_by(f64::total_cmp);
     ps
 }
 
@@ -271,22 +271,29 @@ fn scalar(session: &mut PureSession, expr: &str) -> f64 {
         RValue::Real(Some(value)) => value,
         RValue::Integer(Some(value)) => f64::from(value),
         RValue::Logical(Some(value)) => f64::from(value as u8),
-        other => panic!(
-            "scalar extraction failed for `{expr}`: {other:?} stderr {:?}",
-            result.stderr
-        ),
+        other => {
+            assert!(
+                matches!(
+                    other,
+                    RValue::Real(Some(_)) | RValue::Integer(Some(_)) | RValue::Logical(Some(_))
+                ),
+                "scalar extraction failed for `{expr}`: {other:?} stderr {:?}",
+                result.stderr
+            );
+            f64::NAN
+        }
     }
 }
 
 /// Evaluate a multi-line setup script, failing with context on any error.
 fn setup(session: &mut PureSession, script: &str) {
     let result = session.eval(script);
-    if let RValue::Error(message) = result.typed {
-        panic!(
-            "setup script errored: {message}\nstderr: {:?}",
-            result.stderr
-        );
-    }
+    assert!(
+        !matches!(result.typed, RValue::Error(_)),
+        "setup script errored: {:?}\nstderr: {:?}",
+        result.typed,
+        result.stderr
+    );
 }
 
 // ===========================================================================

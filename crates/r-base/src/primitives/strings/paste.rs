@@ -184,14 +184,16 @@ pub fn paste_primitive(
     }
 
     if collapse.is_none()
-        && let [column] = columns.as_slice()
-        && column
+        && columns.len() == 1
+        && columns[0]
             .iter()
             .all(|&item| interner.string_bytes(item).is_ascii())
     {
         // A single ASCII column has no separators or encoding conversions.
         // Missing values have already been rendered as "NA".
-        return Ok(heap.alloc(RObject::String(columns.pop().unwrap())));
+        if let Some(column) = columns.pop() {
+            return Ok(heap.alloc(RObject::String(column)));
+        }
     }
 
     // GNU recycles nonzero columns silently. A zero-length column contributes

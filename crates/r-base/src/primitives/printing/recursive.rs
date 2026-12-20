@@ -266,10 +266,14 @@ fn render_node(
     if items.is_empty() {
         let mut display = value;
         if !attrs.is_empty() && (nested || settings.root_source_text.is_none()) {
-            let slot = heap.get(value).unwrap();
+            let slot = heap
+                .get(value)
+                .ok_or(EvalError::TypeError("invalid object"))?;
             let (body, chain, flags) = (slot.body.clone(), slot.attrib, slot.flags);
             display = heap.alloc(body);
-            let detached = heap.get_mut(display).unwrap();
+            let detached = heap
+                .get_mut(display)
+                .ok_or(EvalError::TypeError("invalid object"))?;
             detached.attrib = chain;
             detached.flags = flags;
             for (name, _) in &attrs {

@@ -84,7 +84,7 @@ pub(crate) fn deparse_control_bits(
         };
         return Err(EvalError::Condition(message).into());
     }
-    let mut opts: Vec<usize> = positions.into_iter().map(|p| p.unwrap()).collect();
+    let mut opts: Vec<usize> = positions.into_iter().flatten().collect();
     if opts.contains(&1) {
         if opts.contains(&13) {
             return Err(EvalError::Condition(

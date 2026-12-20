@@ -16,13 +16,23 @@ fn decode_escaped(value: &str) -> String {
             result.push(ch);
             continue;
         }
-        let escaped = chars.next().expect("terminated escape");
+        let escaped = chars.next();
+        assert!(escaped.is_some(), "terminated escape");
+        let Some(escaped) = escaped else {
+            break;
+        };
         result.push(match escaped {
             '\\' => '\\',
             'n' => '\n',
             'r' => '\r',
             't' => '\t',
-            other => panic!("unknown escape {other}"),
+            other => {
+                assert!(
+                    matches!(other, '\\' | 'n' | 'r' | 't'),
+                    "unknown escape {other}"
+                );
+                other
+            }
         });
     }
     result

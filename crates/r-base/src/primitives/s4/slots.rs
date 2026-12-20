@@ -450,7 +450,9 @@ pub fn s4_slot_set(
                 });
             }
             let result = heap.alloc(body);
-            let slot = heap.get_mut(result).unwrap();
+            let slot = heap
+                .get_mut(result)
+                .ok_or(EvalError::TypeError("invalid object"))?;
             slot.attrib = new_attrib;
             slot.flags.s4 = true;
             return Ok(result);

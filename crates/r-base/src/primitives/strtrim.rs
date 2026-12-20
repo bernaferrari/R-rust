@@ -75,7 +75,10 @@ fn trim_one(
             } else {
                 (u32::from(chunk[pos]), 1)
             };
-            let ch = char::from_u32(scalar).expect("validated native character");
+            let Some(ch) = char::from_u32(scalar) else {
+                invalid = true;
+                return false;
+            };
             let columns = r_core::unicode_width::print_columns(ch).unwrap_or(0);
             if columns > width {
                 return false;

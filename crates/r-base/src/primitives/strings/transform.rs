@@ -510,11 +510,7 @@ pub(in crate::primitives) fn substr_builtin(
                     .into());
                 }
                 Err(_) => {
-                    let first = bytes
-                        .utf8_chunks()
-                        .next()
-                        .expect("invalid UTF-8 has a chunk")
-                        .valid();
+                    let first = bytes.utf8_chunks().next().map_or("", |c| c.valid());
                     if first.chars().count() < hi {
                         return Err(strtrim::malformed(heap, &bytes[first.len()..], limit).into());
                     }

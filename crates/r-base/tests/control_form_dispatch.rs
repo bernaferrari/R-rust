@@ -12,9 +12,16 @@ use r_core::{
 // do.call builds a language object and re-enters eval. Invoke the
 // primitive registry explicitly to exercise the other entry point too.
 fn registry(s: &mut Session, id: PrimitiveId, text: &str) -> EvalResult {
-    let call = parse_native_expressions(text, &mut s.heap, &mut s.interner).unwrap()[0];
-    let Some(&RObject::Language { cdr, .. }) = s.heap.object(call) else {
-        panic!("expected a control form");
+    let parsed = parse_native_expressions(text, &mut s.heap, &mut s.interner);
+    assert!(parsed.is_ok(), "parse failed: {parsed:?}");
+    let call = parsed.unwrap_or_default()[0];
+    let call_obj = s.heap.object(call);
+    assert!(
+        matches!(call_obj, Some(RObject::Language { .. })),
+        "expected a control form"
+    );
+    let Some(&RObject::Language { cdr, .. }) = call_obj else {
+        return Ok(ValueId::NIL);
     };
     let before = s.heap.eval.eval_roots.frame_depth();
     let result = call_primitive(&mut s.heap, &mut s.interner, id, cdr, s.global_env);

@@ -101,8 +101,8 @@ fn dispatch_foreign(
                     && registration.interface == "External"
                     && registration.symbol == "compcases"
                 {
-                    let (_, data, _) =
-                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    let (_, data, _) = pairlist_parts(heap, args)
+                        .ok_or(EvalError::UnsupportedForm("wrong argument count"))?;
                     return dataframe::complete_cases_builtin(heap, interner, data, caller_env);
                 }
                 if registration.package == "stats"
@@ -128,8 +128,8 @@ fn dispatch_foreign(
                 if registration.package == "graphics"
                     && matches!(registration.symbol, "C_convertX" | "C_convertY")
                 {
-                    let (_, rest, _) =
-                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    let (_, rest, _) = pairlist_parts(heap, args)
+                        .ok_or(EvalError::UnsupportedForm("wrong argument count"))?;
                     return r_graphics::grconvert_external(
                         heap,
                         interner,
@@ -145,8 +145,8 @@ fn dispatch_foreign(
                     let roots = heap.eval.eval_roots.frame();
                     roots.protect(args);
                     roots.protect(caller_env);
-                    let (_, rest, _) =
-                        pairlist_parts(heap, args).expect("routine argument evaluated");
+                    let (_, rest, _) = pairlist_parts(heap, args)
+                        .ok_or(EvalError::UnsupportedForm("wrong argument count"))?;
                     let actual = operands.len() - 1;
                     let values = r_core::prim::eval_args_rooted(
                         heap, interner, rest, caller_env, actual, &roots,

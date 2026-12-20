@@ -187,7 +187,7 @@ fn dispatch_impl(
             }
             let last = n as i32;
             let sequence = r_core::altrep::CompactSeq::new(last.max(0) as usize, 1, 1)
-                .expect("sequence fits in the integer range");
+                .ok_or_else(coerce_error)?;
             heap.alloc_integer_sequence(sequence).map_err(RSignal::from)
         }
         SEQ => seq_primitive_attributed(heap, interner, args, caller_env),

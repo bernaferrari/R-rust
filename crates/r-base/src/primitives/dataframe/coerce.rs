@@ -454,7 +454,8 @@ pub fn as_data_frame_primitive(
                         *byte = b' ';
                     }
                 }
-                String::from_utf8(bytes).expect("replacing ASCII line breaks preserves UTF-8")
+                String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
             };
             if column_name.is_empty() {
                 column_name = "x".to_string();

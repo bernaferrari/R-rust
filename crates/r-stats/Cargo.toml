@@ -10,3 +10,6 @@ r-system-math = { path = "../r-system-math" }
 r-core = { path = "../r-core" }
 r-math = { path = "../r-math" }
 faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
+
+[lints]
+workspace = true

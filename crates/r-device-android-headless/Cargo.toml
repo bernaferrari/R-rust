@@ -19,3 +19,6 @@ log = "0.4"
 
 [features]
 default = []
+
+[lints]
+workspace = true

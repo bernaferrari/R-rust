@@ -581,7 +581,7 @@ mod atomic_copy_tests {
             "rport-atomic-copy-test-{}-{serial}",
             std::process::id()
         ));
-        std::fs::create_dir(&path).unwrap();
+        assert!(std::fs::create_dir(&path).is_ok(), "create sandbox dir");
         path
     }
 

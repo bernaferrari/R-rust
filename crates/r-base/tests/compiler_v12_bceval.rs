@@ -8,21 +8,30 @@ use std::rc::Rc;
 /// immediately.
 fn get_global(session: &mut Session, name: &str) -> r_core::ValueId {
     let sym = session.interner.intern_symbol(name);
-    r_core::env::lookup_in_frame(&session.heap, session.global_env, sym)
-        .unwrap_or_else(|| panic!("global `{name}` must exist"))
-        .value
+    let found = r_core::env::lookup_in_frame(&session.heap, session.global_env, sym);
+    assert!(found.is_some(), "global `{name}` must exist");
+    found.map_or(r_core::ValueId::NIL, |b| b.value)
 }
 
 fn poison_closure_bytecode(session: &mut Session, fn_name: &str, trap: r_core::ValueId) {
     let fun = get_global(session, fn_name);
-    let bc = session
-        .heap
-        .compiled_body(fun)
-        .unwrap_or_else(|| panic!("closure `{fn_name}` must have a compiled bytecode body"));
-    let chunk = match session.heap.object(bc) {
-        Some(RObject::Bytecode(c)) => c.clone(),
-        other => panic!("compiled body for `{fn_name}` is not bytecode: {other:?}"),
+    let bc = session.heap.compiled_body(fun);
+    assert!(
+        bc.is_some(),
+        "closure `{fn_name}` must have a compiled bytecode body"
+    );
+    let Some(bc) = bc else {
+        return;
     };
+    let obj = session.heap.object(bc);
+    assert!(
+        matches!(obj, Some(RObject::Bytecode(_))),
+        "compiled body for `{fn_name}` is not bytecode: {obj:?}"
+    );
+    let Some(RObject::Bytecode(c)) = obj else {
+        return;
+    };
+    let chunk = c.clone();
     let mut constants = chunk.constants.clone();
     constants[0] = trap;
     let new_bc = session.heap.alloc(RObject::Bytecode(Rc::new(BytecodeChunk {

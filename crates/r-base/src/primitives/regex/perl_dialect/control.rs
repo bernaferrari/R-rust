@@ -1088,10 +1088,7 @@ impl Program {
                 let mut accept = false;
                 match self.code.get(pc) {
                     None => {
-                        if let Some(node) = s.calls.as_ref()
-                            && node.group == 0
-                        {
-                            let node = s.calls.take().unwrap();
+                        if let Some(node) = s.calls.take_if(|node| node.group == 0) {
                             s.return_from_call(node);
                         } else {
                             accept = true;
@@ -1114,10 +1111,7 @@ impl Program {
                         }
                         Op::Close(g) => {
                             s.captures[*g].1 = s.pos;
-                            if let Some(node) = s.calls.as_ref()
-                                && node.group == *g
-                            {
-                                let node = s.calls.take().unwrap();
+                            if let Some(node) = s.calls.take_if(|node| node.group == *g) {
                                 s.return_from_call(node);
                             }
                         }

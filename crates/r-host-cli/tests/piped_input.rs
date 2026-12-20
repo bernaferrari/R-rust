@@ -2,14 +2,23 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn run_script(script: &[u8]) -> Output {
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_r-host-cli"))
+    let spawned = Command::new(env!("CARGO_BIN_EXE_r-host-cli"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    cli.stdin.take().unwrap().write_all(script).unwrap();
-    cli.wait_with_output().unwrap()
+        .spawn();
+    assert!(spawned.is_ok(), "spawn failed: {spawned:?}");
+    let Ok(mut cli) = spawned else {
+        std::process::abort();
+    };
+    let stdin = cli.stdin.take();
+    assert!(stdin.is_some(), "missing stdin pipe");
+    if let Some(mut stdin) = stdin {
+        assert!(stdin.write_all(script).is_ok(), "write stdin failed");
+    }
+    let output = cli.wait_with_output();
+    assert!(output.is_ok(), "wait failed: {output:?}");
+    output.unwrap_or_else(|_| std::process::abort())
 }
 
 #[test]

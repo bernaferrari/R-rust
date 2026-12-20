@@ -35,8 +35,11 @@ pub fn subset2_assign_primitive(
     if operands.len() < 3 {
         return Err(EvalError::TypeError("[[<- requires at least 3 arguments").into());
     }
+    let Some(&last_operand) = operands.last() else {
+        return Err(EvalError::TypeError("[[<- requires at least 3 arguments").into());
+    };
     let object = force_if_promise(heap, interner, operands[0])?;
-    let value = force_if_promise(heap, interner, *operands.last().unwrap())?;
+    let value = force_if_promise(heap, interner, last_operand)?;
     let mut index = force_if_promise(heap, interner, operands[1])?;
     // A symbol selects by its print name for [[<- (PR 17314). Normalize
     // before resolving the slot so atomic replacement uses the same name.

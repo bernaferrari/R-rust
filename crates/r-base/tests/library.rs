@@ -22,14 +22,15 @@ fn session() -> Session {
         ("childLib/NAMESPACE", "export(childName)\n"),
         ("childLib/R/name.R", "childName <- function() 44L\n"),
     ] {
-        r_core::vfile::import_browser_file(
+        let imported = r_core::vfile::import_browser_file(
             &mut s.heap,
             &format!("library/{file}"),
             text.as_bytes().to_vec(),
-        )
-        .unwrap();
+        );
+        assert!(imported.is_ok(), "import {file} failed: {imported:?}");
     }
-    s.eval_script(".libPaths('/library')").unwrap();
+    let res = s.eval_script(".libPaths('/library')");
+    assert!(res.is_ok(), "set libPaths failed: {res:?}");
     s
 }
 

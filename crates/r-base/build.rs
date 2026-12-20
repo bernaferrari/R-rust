@@ -3,6 +3,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+type BuildResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 /// Concatenate the evaluation-order-sensitive base R fragments exactly as
 /// the manifest pins them. The fragments are pure byte cuts of the former
 /// monolithic base.R: no separator, normalization, sorting, or reordering is
@@ -10,14 +12,19 @@ use std::path::{Path, PathBuf};
 /// bootstrap dependencies interleave pieces of one GNU source unit, the
 /// largest contiguous piece keeps the unit's exact file name and the other
 /// pieces carry `.partNN` suffixes in original encounter order.
-fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, output_name: &str) {
+fn concatenate_package(
+    fragment_dir: &Path,
+    output_dir: &Path,
+    package: &str,
+    output_name: &str,
+) -> BuildResult {
     // Directory watching catches a newly added fragment that is not yet in
     // the manifest; the per-file entries below catch ordinary content edits.
     println!("cargo:rerun-if-changed={}", fragment_dir.display());
     let manifest_path = fragment_dir.join("manifest.txt");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     let manifest = fs::read_to_string(&manifest_path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", manifest_path.display()));
+        .map_err(|error| format!("failed to read {}: {error}", manifest_path.display()))?;
 
     let mut concatenated = Vec::new();
     let mut listed_files = BTreeSet::new();
@@ -46,7 +53,7 @@ fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, ou
         let path = fragment_dir.join(file_name);
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
         concatenated.extend_from_slice(&bytes);
     }
     assert!(
@@ -60,20 +67,20 @@ fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, ou
     // manual concatenations but not the compiled bootstrap source.
     let mut disk_files = BTreeSet::new();
     for entry in fs::read_dir(fragment_dir)
-        .unwrap_or_else(|error| panic!("failed to list {}: {error}", fragment_dir.display()))
+        .map_err(|error| format!("failed to list {}: {error}", fragment_dir.display()))?
     {
-        let entry = entry.unwrap_or_else(|error| {
-            panic!("failed to read a {package} fragment directory entry: {error}")
-        });
+        let entry = entry.map_err(|error| {
+            format!("failed to read a {package} fragment directory entry: {error}")
+        })?;
         let path = entry.path();
         if path.extension().is_some_and(|extension| extension == "R") {
             let file_name = entry.file_name();
-            let file_name = file_name.to_str().unwrap_or_else(|| {
-                panic!(
+            let file_name = file_name.to_str().ok_or_else(|| {
+                format!(
                     "non-UTF-8 {package} fragment file name in {}",
                     fragment_dir.display()
                 )
-            });
+            })?;
             disk_files.insert(file_name.to_owned());
         }
     }
@@ -86,32 +93,30 @@ fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, ou
 
     let output = output_dir.join(output_name);
     fs::write(&output, concatenated)
-        .unwrap_or_else(|error| panic!("failed to write {}: {error}", output.display()));
+        .map_err(|error| format!("failed to write {}: {error}", output.display()))?;
+    Ok(())
 }
 
 /// Keep the raw sources available to native builds and the public source
 /// inventory. Browser bootstrap reads one packed source at a time.
-fn pack_source(output: &Path, name: &str) {
+fn pack_source(output: &Path, name: &str) -> BuildResult {
     use std::io::Write;
-    let bytes = fs::read(output.join(name)).expect("read R source");
+    let bytes = fs::read(output.join(name))?;
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(&bytes).expect("compress R source");
-    fs::write(
-        output.join(format!("{name}.z")),
-        encoder.finish().expect("finish R source"),
-    )
-    .expect("write compressed R source");
+    encoder.write_all(&bytes)?;
+    fs::write(output.join(format!("{name}.z")), encoder.finish()?)?;
+    Ok(())
 }
 
 #[cfg(feature = "compact-packages")]
 mod pack_packages;
 
-fn main() {
+fn main() -> BuildResult {
     println!("cargo:rerun-if-changed=build.rs");
-    let output_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
+    let output_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not provide OUT_DIR")?);
     let wasm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
     if wasm && env::var_os("CARGO_FEATURE_BROWSER_ANALYSIS_TOOLS").is_some() {
-        pack_analysis_tools(&output_dir);
+        pack_analysis_tools(&output_dir)?;
     }
     #[cfg(feature = "compact-packages")]
     {
@@ -130,25 +135,26 @@ fn main() {
         ("grDevices", "grDevices.R"),
         ("methods", "methods.R"),
     ] {
-        concatenate_package(&rlevel.join(package), &output_dir, package, output_name);
+        concatenate_package(&rlevel.join(package), &output_dir, package, output_name)?;
         if package == "stats" {
-            split_lazy_stats_source(&output_dir);
+            split_lazy_stats_source(&output_dir)?;
             if wasm {
-                pack_source(&output_dir, "stats-eager.R");
+                pack_source(&output_dir, "stats-eager.R")?;
             }
         }
         if wasm {
-            pack_source(&output_dir, output_name);
+            pack_source(&output_dir, output_name)?;
         }
     }
     for name in ["utils.R", "compiler.R", "tools.R"] {
         let file = rlevel.join(name);
         println!("cargo:rerun-if-changed={}", file.display());
-        fs::copy(&file, output_dir.join(name)).expect("stage R source");
+        fs::copy(&file, output_dir.join(name))?;
         if wasm {
-            pack_source(&output_dir, name);
+            pack_source(&output_dir, name)?;
         }
     }
+    Ok(())
 }
 
 /// Partition top-level braced `sym <- function(...) { ... }` definitions in
@@ -156,11 +162,11 @@ fn main() {
 /// containing the remaining non-braced and side-effect expressions. Every
 /// indexed symbol whose final definition is a braced function literal stays
 /// a lightweight lazy promise at bootstrap and parses only on first access.
-fn split_lazy_stats_source(output_dir: &Path) {
+fn split_lazy_stats_source(output_dir: &Path) -> BuildResult {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fmt::Write as _;
 
-    let bytes = fs::read(output_dir.join("stats.R")).expect("read staged stats.R");
+    let bytes = fs::read(output_dir.join("stats.R"))?;
     let mut candidates: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut eager_symbols: BTreeSet<String> = BTreeSet::new();
     let mut eager_spans: Vec<(usize, usize)> = Vec::new();
@@ -208,15 +214,16 @@ fn split_lazy_stats_source(output_dir: &Path) {
             eager.push(b'\n');
         }
     }
-    fs::write(output_dir.join("stats-eager.R"), &eager).expect("write stats-eager.R");
+    fs::write(output_dir.join("stats-eager.R"), &eager)?;
 
     let mut table =
         String::from("pub(crate) const STATS_LAZY_BINDINGS: &[(&str, usize, usize)] = &[\n");
     for (name, (start, end)) in &lazy_map {
-        writeln!(table, "    ({name:?}, {start}, {end}),").unwrap();
+        let _ = writeln!(table, "    ({name:?}, {start}, {end}),");
     }
     table.push_str("];\n");
-    fs::write(output_dir.join("stats_lazy_index.rs"), table).expect("write stats_lazy_index.rs");
+    fs::write(output_dir.join("stats_lazy_index.rs"), table)?;
+    Ok(())
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -513,22 +520,22 @@ fn scan_to_stmt_end(bytes: &[u8], mut cur: usize) -> usize {
 
 // The native generator checks each retained record. Recheck the source and
 // packed hashes here so the overlay cannot silently drift from its database.
-fn pack_analysis_tools(output: &Path) {
+fn pack_analysis_tools(output: &Path) -> BuildResult {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
     let dir = Path::new("src/assets/packages/tools");
     println!("cargo:rerun-if-changed={}", dir.display());
     let overlay = dir.join("browser-analysis");
-    let source = fs::read(dir.join("tools.rdb")).expect("tools database");
-    let manifest = fs::read_to_string(overlay.join("ranges.txt")).expect("tools overlay ranges");
+    let source = fs::read(dir.join("tools.rdb"))?;
+    let manifest = fs::read_to_string(overlay.join("ranges.txt"))?;
     let mut lines = manifest.lines();
-    let expected = lines.next().expect("tools overlay digest");
+    let expected = lines.next().ok_or("tools overlay digest")?;
     let mut cursor = 0;
     let mut packed = Vec::new();
     for line in lines {
-        let (start, end) = line.split_once(' ').expect("tools record range");
-        let start: usize = start.parse().expect("record offset");
-        let end: usize = end.parse().expect("record end");
+        let (start, end) = line.split_once(' ').ok_or("tools record range")?;
+        let start: usize = start.parse()?;
+        let end: usize = end.parse()?;
         assert!(
             cursor <= start && start < end && end <= source.len(),
             "invalid tools record range"
@@ -537,20 +544,21 @@ fn pack_analysis_tools(output: &Path) {
         cursor = end;
     }
     packed.extend_from_slice(&source[cursor..]);
-    packed.extend_from_slice(&fs::read(overlay.join("refusal.rdb")).expect("tools refusal record"));
+    packed.extend_from_slice(&fs::read(overlay.join("refusal.rdb"))?);
     let digest = Sha256::new()
-        .chain_update(fs::read(dir.join("index.rds")).expect("tools index"))
+        .chain_update(fs::read(dir.join("index.rds"))?)
         .chain_update(&source)
-        .chain_update(fs::read(overlay.join("index.rds")).expect("tools overlay index"))
+        .chain_update(fs::read(overlay.join("index.rds"))?)
         .chain_update(&packed)
         .finalize();
     let mut actual = String::new();
     for byte in digest {
-        write!(actual, "{byte:02x}").unwrap();
+        let _ = write!(actual, "{byte:02x}");
     }
     assert_eq!(
         actual, expected,
         "stale tools overlay; regenerate with the pack_browser_analysis_tools example"
     );
-    fs::write(output.join("tools-analysis.rdb"), packed).expect("write tools overlay");
+    fs::write(output.join("tools-analysis.rdb"), packed)?;
+    Ok(())
 }

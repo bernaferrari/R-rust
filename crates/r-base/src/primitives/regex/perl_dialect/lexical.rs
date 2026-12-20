@@ -1,11 +1,7 @@
 #![forbid(unsafe_code)]
 use super::charset::Kind;
 pub(super) fn scalar_end(source: &str, at: usize) -> usize {
-    at + source[at..]
-        .chars()
-        .next()
-        .expect("character boundary")
-        .len_utf8()
+    at + source[at..].chars().next().map_or(0, char::len_utf8)
 }
 
 /// PCRE's extra property names share the same pinned sets as POSIX

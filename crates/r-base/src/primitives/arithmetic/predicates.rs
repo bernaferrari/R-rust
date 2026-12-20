@@ -290,7 +290,12 @@ pub(in crate::primitives) fn anyna_builtin(
         }
         let _ = fi;
     }
-    let x_expr = parts[slots[0].unwrap()].1;
+    let Some(x_slot) = slots[0] else {
+        return Err(
+            EvalError::Condition("argument \"x\" is missing, with no default".to_string()).into(),
+        );
+    };
+    let x_expr = parts[x_slot].1;
     let x_evaled = eval(heap, interner, x_expr, caller_env)?;
     let x = force_if_promise(heap, interner, x_evaled)?;
     // the internal-generic arrangement — classed input dispatches

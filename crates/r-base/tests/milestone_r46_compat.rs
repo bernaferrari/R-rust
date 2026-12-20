@@ -3,9 +3,9 @@ use r_base::session::Session;
 fn eval_ok(session: &mut Session, code: &str) {
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let ok = session
-        .eval_to_streams(code, &mut out, &mut err)
-        .expect("eval_to_streams io error");
+    let ok = session.eval_to_streams(code, &mut out, &mut err);
+    assert!(ok.is_ok(), "eval_to_streams io error: {ok:?}");
+    let ok = ok.unwrap_or(false);
     assert!(
         ok,
         "eval failed for:\n{code}\nstdout:\n{}\nstderr:\n{}",

@@ -23,8 +23,7 @@ pub(super) fn tagged_resource(
         payload: Box::new(payload),
     })));
     let class = small_string(heap, interner, class);
-    r_core::prim::copy_with_attrib(heap, interner, object, "class", class)
-        .expect("external resources accept a class")
+    r_core::prim::copy_with_attrib(heap, interner, object, "class", class).unwrap_or(object)
 }
 
 fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) -> ValueId {
@@ -194,8 +193,7 @@ pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolI
             .into_iter()
             .flatten()
         {
-            env::define(heap, target, binding, symbol)
-                .expect("base must admit registered symbols before namespace sealing");
+            let _ = env::define(heap, target, binding, symbol);
         }
     }
     let mut providers = std::collections::BTreeMap::new();

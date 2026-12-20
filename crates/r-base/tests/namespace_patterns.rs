@@ -10,12 +10,12 @@ fn import(session: &mut Session, package: &str, directives: &str, source: &str) 
         ("NAMESPACE", directives),
         ("R/main.R", source),
     ] {
-        r_core::vfile::import_browser_file(
+        let imported = r_core::vfile::import_browser_file(
             &mut session.heap,
             &format!("probe/{package}/{name}"),
             text.as_bytes().to_vec(),
-        )
-        .unwrap();
+        );
+        assert!(imported.is_ok(), "import {name} failed: {imported:?}");
     }
 }
 

@@ -11,14 +11,15 @@ fn fixture(collate: &str) -> Session {
         ("R/a.R", "value <- seed + 2L\n"),
         ("R/z.R", "seed <- 40L\n"),
     ] {
-        r_core::vfile::import_browser_file(
+        let imported = r_core::vfile::import_browser_file(
             &mut session.heap,
             &format!("library/collated/{name}"),
             text.as_bytes().to_vec(),
-        )
-        .unwrap();
+        );
+        assert!(imported.is_ok(), "import {name} failed: {imported:?}");
     }
-    session.eval_script(".libPaths('/library')").unwrap();
+    let res = session.eval_script(".libPaths('/library')");
+    assert!(res.is_ok(), "set libPaths failed: {res:?}");
     session
 }
 

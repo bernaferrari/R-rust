@@ -382,7 +382,12 @@ pub(in crate::primitives) fn diag_builtin(
         };
         n = parse_diag_dim(heap, nv, "nrow")?;
     } else if len == 1 && nargs == 1 {
-        let xv = slots[0].expect("x supplied");
+        let Some(xv) = slots[0] else {
+            return Err(EvalError::Condition(
+                "argument \"x\" is missing, with no default".to_string(),
+            )
+            .into());
+        };
         x_val = first_real(heap, xv).unwrap_or(f64::NAN);
         if !x_val.is_finite() || x_val > i32::MAX as f64 {
             return Err(

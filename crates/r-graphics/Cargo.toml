@@ -18,3 +18,6 @@ r-device-android-headless = { path = "../r-device-android-headless", optional = 
 
 [dev-dependencies]
 png = "0.18.1"
+
+[lints]
+workspace = true

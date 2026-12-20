@@ -80,13 +80,15 @@ fn component(pattern: &str) -> io::Result<fancy_regex::Regex> {
                     if c == '-' && !first && chars.peek() != Some(&']') {
                         regex.push('-');
                     } else {
-                        write!(regex, r"\x{{{:x}}}", c as u32).unwrap();
+                        let _ = write!(regex, r"\x{{{:x}}}", c as u32);
                     }
                     first = false;
                 }
                 regex.push(']');
             }
-            _ => write!(regex, r"\x{{{:x}}}", c as u32).unwrap(),
+            _ => {
+                let _ = write!(regex, r"\x{{{:x}}}", c as u32);
+            }
         }
     }
     regex.push_str(r"\z");

@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 r-runtime = { path = "../r-runtime" }
 libm = { version = "0.2.16", default-features = false, features = ["force-soft-floats"] }
+
+[lints]
+workspace = true

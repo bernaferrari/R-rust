@@ -10,8 +10,8 @@
 
 use r_runtime::embed::PureSession;
 
-fn scenario_source(scenario: &str, depth: usize) -> String {
-    match scenario {
+fn scenario_source(scenario: &str, depth: usize) -> Result<String, String> {
+    let source = match scenario {
         // Recursive closure descent — the methods-cacheMetaData shape.
         "closure" => format!("h <- function(n) if (n == 0) 0 else h(n - 1); h({depth})"),
         // Left-nested arithmetic: `1+1+...+1` with `depth` additions.
@@ -55,16 +55,20 @@ fn scenario_source(scenario: &str, depth: usize) -> String {
         "trycatch" => format!(
             "h <- function(n) if (n == 0) 0 else h(n - 1); tryCatch(h({depth}), error = function(e) paste(\"caught:\", conditionMessage(e)))"
         ),
-        other => panic!("unknown scenario {other}"),
-    }
+        other => return Err(format!("unknown scenario {other}")),
+    };
+    Ok(source)
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let stack_bytes: usize = args[1].parse().expect("stack bytes");
+    if args.len() < 4 {
+        return Err("usage: depth_probe <stack_bytes> <scenario> <depth>".into());
+    }
+    let stack_bytes: usize = args[1].parse()?;
     let scenario = &args[2];
-    let depth: usize = args[3].parse().expect("depth");
-    let source = scenario_source(scenario, depth);
+    let depth: usize = args[3].parse()?;
+    let source = scenario_source(scenario, depth)?;
     let handle = std::thread::Builder::new()
         .stack_size(stack_bytes)
         .spawn(move || {
@@ -89,7 +93,7 @@ fn main() {
                 Ok(output) => println!("ok:{}|water={water}", output.trim()),
                 Err(message) => println!("err:{message}|water={water}"),
             }
-        })
-        .expect("spawn");
+        })?;
     let _ = handle.join();
+    Ok(())
 }

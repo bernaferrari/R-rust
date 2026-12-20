@@ -7,13 +7,15 @@ fn assert_process_denied(session: &mut PureSession) {
         "pipe('echo denied', 'r')",
         "pipe('cat', 'w')",
     ] {
-        let err = session.eval_output(source).unwrap_err();
+        let out = session.eval_output(source);
+        assert!(out.is_err(), "{source} should fail");
+        let err = out.err().unwrap_or_default();
         assert!(
             err.contains("host process access is disabled"),
             "{source}: {err}"
         );
     }
-    assert_eq!(session.eval_output("1 + 1").unwrap(), "[1] 2\n");
+    assert_eq!(session.eval_output("1 + 1").as_deref(), Ok("[1] 2\n"));
 }
 
 #[test]

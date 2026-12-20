@@ -6,8 +6,8 @@ fn check(code: &str) {
     for portable in [false, true] {
         let mut s = Session::new();
         s.heap.io.browser_files_enabled = portable;
-        s.eval_script(code)
-            .unwrap_or_else(|e| panic!("portable={portable}: {e:?}"));
+        let res = s.eval_script(code);
+        assert!(res.is_ok(), "portable={portable}: {res:?}");
     }
 }
 

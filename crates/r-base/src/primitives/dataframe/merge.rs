@@ -513,7 +513,9 @@ pub fn merge_primitive(
                                     _ => r_core::object::NA_INTEGER,
                                 },
                                 None => {
-                                    let yrow = pair.1.unwrap();
+                                    let Some(yrow) = pair.1 else {
+                                        return "N".to_string();
+                                    };
                                     match merge_element_as_string(
                                         heap,
                                         interner,
@@ -537,9 +539,12 @@ pub fn merge_primitive(
                         } else {
                             match pair.0 {
                                 Some(xrow) => merge_key_encode(heap, interner, x_columns[xi], xrow),
-                                None => {
-                                    merge_key_encode(heap, interner, y_columns[yi], pair.1.unwrap())
-                                }
+                                None => match pair.1 {
+                                    Some(yrow) => {
+                                        merge_key_encode(heap, interner, y_columns[yi], yrow)
+                                    }
+                                    None => "N".to_string(),
+                                },
                             }
                         }
                     })

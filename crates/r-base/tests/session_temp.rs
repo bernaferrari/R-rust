@@ -5,7 +5,7 @@ use r_base::session::Session;
 use std::path::PathBuf;
 
 fn temp(session: &mut Session) -> PathBuf {
-    PathBuf::from(session.eval_script("cat(tempdir())").unwrap())
+    PathBuf::from(session.eval_script("cat(tempdir())").unwrap_or_default())
 }
 
 #[test]

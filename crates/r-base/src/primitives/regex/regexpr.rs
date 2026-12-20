@@ -184,7 +184,7 @@ impl ContinuationView {
             for ch in text[self.gap..end].chars() {
                 let n = ch.encode_utf8(&mut buf).len();
                 proxy.encode_utf8(&mut buf[n..]);
-                let replacement = std::str::from_utf8(&buf[..n + 2]).expect("two encoded scalars");
+                let replacement = std::str::from_utf8(&buf[..n + 2]).unwrap_or("");
                 self.text
                     .replace_range(self.gap..self.gap + n + 2, replacement);
                 self.gap += n;

@@ -36,15 +36,15 @@ fn run_rport(script: &str) -> Result<String, String> {
         .map(|output| normalize_output(&output))
 }
 
-fn case_files(dir: &Path) -> Vec<PathBuf> {
+fn case_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .expect("cases directory should exist")
+        .map_err(|err| format!("failed to read cases directory {}: {err}", dir.display()))?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "R"))
         .collect();
     files.sort();
-    files
+    Ok(files)
 }
 
 fn usage() {
@@ -84,9 +84,26 @@ fn main() {
     let mut failed = 0usize;
     let mut skipped = 0usize;
 
-    for path in case_files(&cases_dir) {
-        let name = path.file_name().unwrap().to_string_lossy();
-        let script = fs::read_to_string(&path).expect("case should be readable");
+    let paths = match case_files(&cases_dir) {
+        Ok(paths) => paths,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    };
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let script = match fs::read_to_string(&path) {
+            Ok(script) => script,
+            Err(err) => {
+                eprintln!("FAIL {name}: failed to read case: {err}");
+                failed += 1;
+                continue;
+            }
+        };
 
         let r_out = match run_rscript(&script) {
             Ok(output) => output,

@@ -401,7 +401,9 @@ pub(super) fn regex_bytes_substitute(
             let Some(caps) = re.reported(&mapped, cursor, element, heap, interner, caller)? else {
                 break;
             };
-            let m = caps.get(0).unwrap();
+            let Some(m) = caps.get(0) else {
+                break;
+            };
             if Some(m.end()) != last_end {
                 if replacement_missing {
                     missing = true;

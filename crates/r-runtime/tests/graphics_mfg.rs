@@ -7,7 +7,11 @@ fn check_transcript(script: &str, expected: &str) {
     let mut session = PureSession::new();
     let mut output = String::new();
     for part in script.split("# boundary") {
-        output.push_str(&session.eval_output(part).unwrap());
+        let out = session.eval_output(part);
+        assert!(out.is_ok(), "eval failed: {out:?}");
+        if let Ok(chunk) = out {
+            output.push_str(&chunk);
+        }
     }
     assert_eq!(output, expected);
 }

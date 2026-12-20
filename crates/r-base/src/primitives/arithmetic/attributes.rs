@@ -263,8 +263,8 @@ pub(super) fn prepare_binary_operands(
     let mut right = operands[1];
     let left_len = vector_length(heap, left).unwrap_or(0);
     let right_len = vector_length(heap, right).unwrap_or(0);
-    let mut left_array = array_dim_attribute(heap, interner, left).is_some();
-    let mut right_array = array_dim_attribute(heap, interner, right).is_some();
+    let left_array = array_dim_attribute(heap, interner, left).is_some();
+    let right_array = array_dim_attribute(heap, interner, right).is_some();
     if left_array != right_array {
         if left_array && left_len == 1 && right_len != 1 {
             if right_len != 0 {
@@ -293,11 +293,12 @@ pub(super) fn prepare_binary_operands(
     }
     operands[0] = left;
     operands[1] = right;
-    left_array = array_dim_attribute(heap, interner, left).is_some();
-    right_array = array_dim_attribute(heap, interner, right).is_some();
-    if left_array && right_array {
-        let left_dims = dim_values(heap, array_dim_attribute(heap, interner, left).unwrap());
-        let right_dims = dim_values(heap, array_dim_attribute(heap, interner, right).unwrap());
+    if let (Some(left_dim), Some(right_dim)) = (
+        array_dim_attribute(heap, interner, left),
+        array_dim_attribute(heap, interner, right),
+    ) {
+        let left_dims = dim_values(heap, left_dim);
+        let right_dims = dim_values(heap, right_dim);
         if left_dims != right_dims {
             return Err(EvalError::Condition("non-conformable arrays".to_string()).into());
         }

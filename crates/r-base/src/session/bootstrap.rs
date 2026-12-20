@@ -86,40 +86,43 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     let base = env::new_environment(heap, ValueId::EMPTY_ENV);
     for &name in crate::primitives::primitive_names() {
         let sym = interner.intern_symbol(name);
-        let prim = primitive_id_for_name(name).expect("mapped primitive");
-        let object = heap.alloc(RObject::Primitive(prim));
-        env::define(heap, base, sym, object).expect("define primitive");
+        let prim = primitive_id_for_name(name);
+        assert!(prim.is_some(), "unmapped primitive: {name}");
+        if let Some(prim) = prim {
+            let object = heap.alloc(RObject::Primitive(prim));
+            let res = env::define(heap, base, sym, object);
+            assert!(res.is_ok(), "define primitive failed: {name}");
+        }
     }
     // GNU's reserved typed-NA constants — bindings in base exactly as
     // GNU's base namespace carries them.
+    let define_base = |heap: &mut Heap, interner: &mut SymbolInterner, name: &str, val: ValueId| {
+        let sym = interner.intern_symbol(name);
+        let res = env::define(heap, base, sym, val);
+        assert!(res.is_ok(), "define base binding failed: {name}");
+    };
     let na_int = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
-    let sym = interner.intern_symbol("NA_integer_");
-    env::define(heap, base, sym, na_int).expect("NA_integer_");
+    define_base(heap, interner, "NA_integer_", na_int);
     let na_real = heap.alloc(RObject::Real(vec![f64::from_bits(
         r_core::object::NA_REAL_BITS,
     )]));
-    let sym = interner.intern_symbol("NA_real_");
-    env::define(heap, base, sym, na_real).expect("NA_real_");
+    define_base(heap, interner, "NA_real_", na_real);
     let pi_val = heap.alloc(RObject::Real(vec![std::f64::consts::PI]));
-    let sym = interner.intern_symbol("pi");
-    env::define(heap, base, sym, pi_val).expect("pi");
+    define_base(heap, interner, "pi", pi_val);
     // letters and LETTERS — GNU's base constants exactly.
     let lower: Vec<_> = (b'a'..=b'z')
         .map(|c| interner.intern_string(&(c as char).to_string()))
         .collect();
     let letters_val = heap.alloc(RObject::String(lower));
-    let sym = interner.intern_symbol("letters");
-    env::define(heap, base, sym, letters_val).expect("letters");
+    define_base(heap, interner, "letters", letters_val);
     let upper: Vec<_> = (b'A'..=b'Z')
         .map(|c| interner.intern_string(&(c as char).to_string()))
         .collect();
     let upper_val = heap.alloc(RObject::String(upper));
-    let sym = interner.intern_symbol("LETTERS");
-    env::define(heap, base, sym, upper_val).expect("LETTERS");
+    define_base(heap, interner, "LETTERS", upper_val);
     let lib_str = interner.intern_string(crate::assets::BAKED_LIBRARY_ROOT);
     let lib_val = heap.alloc(RObject::String(vec![lib_str]));
-    let lib_sym = interner.intern_symbol(".Library");
-    env::define(heap, base, lib_sym, lib_val).expect(".Library");
+    define_base(heap, interner, ".Library", lib_val);
     // GNU's startup options exactly as R's initialization seeds them —
     // the scalar defaults every session carries before the first
     // options() call, with .Options bound in base as their object form.
@@ -189,28 +192,28 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     heap.packages.global_env_id = Some(user);
     heap.packages.base_env_id = Some(base);
     sync_dot_options(heap, interner);
-    let genv_sym = interner.intern_symbol(".GlobalEnv");
-    env::define(heap, base, genv_sym, user).expect(".GlobalEnv");
+    define_base(heap, interner, ".GlobalEnv", user);
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
     {
-        let info = crate::primitives::version_info(heap, interner).expect("named version list");
-        let class = heap.alloc(RObject::String(vec![interner.intern_string("simple.list")]));
-        let version_list = r_core::prim::copy_with_attrib(heap, interner, info, "class", class)
-            .expect("classed version list");
-        let vsym = interner.intern_symbol("version");
-        env::define(heap, base, vsym, version_list).expect("version");
-        let rsym = interner.intern_symbol("R.version");
-        env::define(heap, base, rsym, version_list).expect("R.version");
+        let info = crate::primitives::version_info(heap, interner);
+        assert!(info.is_ok(), "named version list");
+        if let Ok(info) = info {
+            let class = heap.alloc(RObject::String(vec![interner.intern_string("simple.list")]));
+            let version_list = r_core::prim::copy_with_attrib(heap, interner, info, "class", class);
+            assert!(version_list.is_ok(), "classed version list");
+            if let Ok(version_list) = version_list {
+                define_base(heap, interner, "version", version_list);
+                define_base(heap, interner, "R.version", version_list);
+            }
+        }
         let version_string = heap.alloc(RObject::String(vec![
             interner.intern_string(r_core::compatibility_target::VERSION_STRING),
         ]));
-        let vssym = interner.intern_symbol("R.version.string");
-        env::define(heap, base, vssym, version_string).expect("R.version.string");
+        define_base(heap, interner, "R.version.string", version_string);
     }
     let na_str = heap.alloc(RObject::String(vec![interner.intern_string("\0NA")]));
-    let sym = interner.intern_symbol("NA_character_");
-    env::define(heap, base, sym, na_str).expect("NA_character_");
+    define_base(heap, interner, "NA_character_", na_str);
 
     // GNU keeps two distinct base environments: package:base/baseenv() is
     // the terminal search-path exports environment, while the base namespace
@@ -234,17 +237,22 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // The public ls and objects aliases share a compiled GNU closure.
     // Decode directly because file.path and readRDS themselves depend on
     // bootstrap wrappers. The namespace must exist before decoding its env.
-    let (ls, _) = r_core::gnuser::decode_rds(
+    let decoded_ls = r_core::gnuser::decode_rds(
         heap,
         interner,
         include_bytes!("../assets/packages/base/ls.rds"),
         base_namespace,
         &crate::primitives::primitive_id_for_name,
-    )
-    .expect("pinned base ls closure must decode");
-    for name in ["ls", "objects"] {
-        env::define(heap, base_namespace, interner.intern_symbol(name), ls)
-            .expect("base namespace must admit the pinned ls closure");
+    );
+    assert!(decoded_ls.is_some(), "pinned base ls closure must decode");
+    if let Some((ls, _)) = decoded_ls {
+        for name in ["ls", "objects"] {
+            let res = env::define(heap, base_namespace, interner.intern_symbol(name), ls);
+            assert!(
+                res.is_ok(),
+                "base namespace must admit the pinned ls closure"
+            );
+        }
     }
     // zzz.R's compatibility source spells the boot-time placeholder as
     // baseenv(); after the genuine namespace exists, both visible bindings
@@ -558,7 +566,8 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
                 let sym = interner.intern_symbol(name);
                 if env::lookup_in_frame(heap, namespace, sym).is_some() {
                     let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
-                    env::define(heap, exports, sym, target).expect("fresh compiler export");
+                    let res = env::define(heap, exports, sym, target);
+                    assert!(res.is_ok(), "fresh compiler export");
                 }
             }
             let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");

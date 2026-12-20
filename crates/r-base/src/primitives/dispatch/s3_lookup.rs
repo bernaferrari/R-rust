@@ -57,7 +57,10 @@ pub(in crate::primitives) fn attribute_native_method_error(
             r_core::eval::TraceFrame::named(interner.intern_symbol(&name), method_call),
         ];
         r_core::eval::set_error_call_with_frames(heap, interner, method_call, &frames);
-        return pending.expect_err("attributing an error cannot make it a success");
+        return match pending {
+            Err(attributed) => attributed,
+            Ok(_) => EvalError::Condition("unexpected evaluation success".to_string()).into(),
+        };
     }
     error
 }

@@ -8,21 +8,23 @@ impl AppDirectory {
     fn new(session: &RSession, stem: &str) -> Self {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+            .map_or(0, |d| d.as_nanos());
         let root = std::env::temp_dir().join(format!(
             "rport-device-{stem}-{}-{stamp}",
             std::process::id()
         ));
-        std::fs::create_dir(&root).unwrap();
+        assert!(
+            std::fs::create_dir(&root).is_ok(),
+            "create dir {}",
+            root.display()
+        );
         let dir = Self(root);
-        session
-            .configure_android_paths(
-                dir.0.join("files").to_string_lossy().into_owned(),
-                dir.0.join("cache").to_string_lossy().into_owned(),
-                None,
-            )
-            .expect("configure app storage");
+        let configured = session.configure_android_paths(
+            dir.0.join("files").to_string_lossy().into_owned(),
+            dir.0.join("cache").to_string_lossy().into_owned(),
+            None,
+        );
+        assert!(configured.is_ok(), "configure app storage: {configured:?}");
         dir
     }
 

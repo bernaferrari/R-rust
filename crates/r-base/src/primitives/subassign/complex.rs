@@ -346,12 +346,10 @@ fn complex_assignment_define(
     // outermost replacement call. The unwind then evaluates j and i once
     // more while k is not repeated.
     for frame in frames.iter().rev().take(frames.len().saturating_sub(1)) {
-        update_tmp_binding(
-            heap,
-            caller_env,
-            tmp_sym,
-            *partials.last().expect("base partial"),
-        )?;
+        let Some(&last_partial) = partials.last() else {
+            return Err(EvalError::TypeError("missing base partial").into());
+        };
+        update_tmp_binding(heap, caller_env, tmp_sym, last_partial)?;
         let getter = getter_call(heap, frame, tmp_sym_obj);
         roots.protect(getter);
         let partial = eval(heap, interner, getter, caller_env)?;

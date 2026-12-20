@@ -66,7 +66,23 @@ fn scenario_source(scenario: &str, depth: usize) -> String {
             // frame weight, so the depth parameter is irrelevant by design.
             "sort(c('b', NA, 'a'), na.last = TRUE); order(c(2, NA, 1), na.last = TRUE)".to_string()
         }
-        other => panic!("unknown scenario {other}"),
+        other => {
+            assert!(
+                matches!(
+                    other,
+                    "closure"
+                        | "flatarith"
+                        | "nestedarith"
+                        | "braces"
+                        | "lapply"
+                        | "promise"
+                        | "trycatch"
+                        | "machinery"
+                ),
+                "unknown scenario {other}"
+            );
+            String::new()
+        }
     }
 }
 
@@ -115,9 +131,11 @@ fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) {
                 Ok(output) => println!("CHILD-OK:{}", output.trim()),
                 Err(message) => println!("CHILD-ERR:{message}"),
             }
-        })
-        .expect("spawn child thread");
-    let _ = handle.join();
+        });
+    assert!(handle.is_ok(), "spawn child thread");
+    if let Ok(handle) = handle {
+        let _ = handle.join();
+    }
 }
 
 /// Run one scenario in a subprocess; return the marker line. A crash of
@@ -138,7 +156,7 @@ fn run_scenario_subprocess_budget(
     depth: usize,
     budget: usize,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().expect("test binary path");
+    let exe = std::env::current_exe().map_err(|e| format!("test binary path: {e}"))?;
     let output = Command::new(exe)
         .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
         .env(
@@ -146,7 +164,7 @@ fn run_scenario_subprocess_budget(
             format!("{stack}:{scenario}:{depth}:{budget}"),
         )
         .output()
-        .expect("spawn probe child");
+        .map_err(|e| format!("spawn probe child: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The marker rides mid-line behind libtest's `test name ... ` prefix,
     // so extraction searches the line contents rather than its start.

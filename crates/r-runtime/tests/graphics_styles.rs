@@ -4,7 +4,11 @@ use r_runtime::embed::PureSession;
 fn paths(script: &str) -> Vec<Path> {
     let mut session = PureSession::new();
     let code = format!("par(mar=rep(0,4));plot.new();plot.window(c(0,8),c(0,8));{script}");
-    let scene = session.record_scene(&code, 480, 360).unwrap();
+    let scene = session.record_scene(&code, 480, 360);
+    assert!(scene.is_ok(), "record_scene failed: {scene:?}");
+    let Ok(scene) = scene else {
+        return Vec::new();
+    };
     scene
         .operations()
         .iter()

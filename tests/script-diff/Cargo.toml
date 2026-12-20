@@ -10,3 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 r-runtime = { path = "../../crates/r-runtime", features = ["renderplot-device"] }
+
+[lints]
+workspace = true

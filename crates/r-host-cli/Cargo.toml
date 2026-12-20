@@ -11,3 +11,6 @@ anyhow = { workspace = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 ctrlc = "3.5.4"
+
+[lints]
+workspace = true

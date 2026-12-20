@@ -3,9 +3,11 @@ use r_runtime::embed::PureSession;
 fn pdf(code: &str) -> String {
     let mut session = PureSession::new();
     session.enable_browser_files();
-    session.eval_output(code).unwrap();
-    let bytes = session.export_file("fonts.pdf").unwrap();
-    String::from_utf8_lossy(&bytes).into_owned()
+    let res = session.eval_output(code);
+    assert!(res.is_ok(), "pdf eval failed: {res:?}");
+    let bytes = session.export_file("fonts.pdf");
+    assert!(bytes.is_ok(), "export fonts.pdf failed: {bytes:?}");
+    String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
 }
 
 #[test]

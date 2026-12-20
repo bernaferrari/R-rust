@@ -21,14 +21,15 @@ fn session(version: &str, library: &str) -> Session {
             "symbol <- function(name) get(name, asNamespace('nnet'))\n".to_string(),
         ),
     ] {
-        r_core::vfile::import_browser_file(
+        let imported = r_core::vfile::import_browser_file(
             &mut s.heap,
             &format!("library/nnet/{name}"),
             text.into_bytes(),
-        )
-        .unwrap();
+        );
+        assert!(imported.is_ok(), "import {name} failed: {imported:?}");
     }
-    s.eval_script(".libPaths('/library')").unwrap();
+    let res = s.eval_script(".libPaths('/library')");
+    assert!(res.is_ok(), "set libPaths failed: {res:?}");
     s
 }
 

@@ -98,7 +98,7 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
             while pos < chars.len() && chars[pos].is_ascii_digit() {
                 width = width
                     .saturating_mul(10)
-                    .saturating_add(chars[pos].to_digit(10).unwrap() as usize);
+                    .saturating_add(usize::from(chars[pos] as u8 - b'0'));
                 pos += 1;
             }
         }
@@ -127,7 +127,7 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
                 while pos < chars.len() && chars[pos].is_ascii_digit() {
                     prec = prec
                         .saturating_mul(10)
-                        .saturating_add(chars[pos].to_digit(10).unwrap() as usize);
+                        .saturating_add(usize::from(chars[pos] as u8 - b'0'));
                     pos += 1;
                 }
                 precision = Some(prec);
@@ -458,8 +458,13 @@ pub fn format_spec(
                 if precision > 0 {
                     frac.push('.');
                     for digit in (0..precision).rev() {
-                        let nibble = (frac_bits >> (4 * digit)) & 0xf;
-                        frac.push(char::from_digit(nibble as u32, 16).unwrap());
+                        let nibble = ((frac_bits >> (4 * digit)) & 0xf) as u8;
+                        let hex = if nibble < 10 {
+                            b'0' + nibble
+                        } else {
+                            b'a' + (nibble - 10)
+                        };
+                        frac.push(char::from(hex));
                     }
                 }
                 if default_precision {

@@ -6,3 +6,6 @@ license = "GPL-2.0-or-later"
 
 [dependencies]
 libm = { version = "0.2.16", default-features = false, features = ["force-soft-floats"] }
+
+[lints]
+workspace = true

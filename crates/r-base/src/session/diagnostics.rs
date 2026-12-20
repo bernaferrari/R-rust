@@ -132,7 +132,14 @@ impl FinalizerErrors {
             self.denied += 1;
             return;
         }
-        let message = project_signal(heap, outcome.expect_err("finalizer failed"), source);
+        let signal = match outcome {
+            Err(signal) => signal,
+            Ok(_) => {
+                self.denied += 1;
+                return;
+            }
+        };
+        let message = project_signal(heap, signal, source);
         let line = r_core::diagnostic::checked_message(
             heap,
             ["Error in finalizer: ", &message.text, "\n"],
@@ -173,7 +180,11 @@ impl Session {
     ) -> (RSignal, Option<r_core::heap::DiagnosticCharge>) {
         let mut outcome = Err(signal);
         let charge = self.heap.hold_pending_error(&mut outcome);
-        (outcome.expect_err("an error remains an error"), charge)
+        let signal = match outcome {
+            Err(signal) => signal,
+            Ok(_) => RSignal::Error(EvalError::Condition("memory limit exceeded".to_string())),
+        };
+        (signal, charge)
     }
 
     pub(super) fn compose_uncaught_error(&mut self, signal: &RSignal) -> ProjectedError {

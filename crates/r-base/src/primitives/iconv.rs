@@ -516,14 +516,13 @@ impl Conversion<'_> {
                     // Per-character substitution: decode the valid input
                     // character the output codec refused.
                     if let Some((scalar, clen)) = decode_utf8_unit(input, pos) {
-                        if sub == SubMode::Unicode {
+                        let _ = if sub == SubMode::Unicode {
                             write!(scratch, "<U+{scalar:04X}>")
                         } else if scalar < 65536 {
                             write!(scratch, "\\u{scalar:04x}")
                         } else {
                             write!(scratch, "\\U{scalar:08x}")
-                        }
-                        .expect("writing to a Vec is infallible");
+                        };
                         emit(scratch);
                         pos += clen;
                     } else {

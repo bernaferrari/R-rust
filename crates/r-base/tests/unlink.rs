@@ -10,12 +10,14 @@ struct Sandbox(IoState);
 
 impl Sandbox {
     fn path(&self) -> &std::path::Path {
-        self.0.session_temp_path().unwrap()
+        let path = self.0.session_temp_path();
+        assert!(path.is_ok(), "session temp path failed: {path:?}");
+        path.unwrap_or_else(|_| std::path::Path::new(""))
     }
 
     fn session(&self) -> Session {
         let mut session = Session::new();
-        let root = self.path().to_str().unwrap().to_string();
+        let root = self.path().to_string_lossy().into_owned();
         session.heap.io.temp_dir = Some(root.clone());
         session.heap.io.path_policy = Some(PathPolicy::new(vec![root.clone()], root));
         session

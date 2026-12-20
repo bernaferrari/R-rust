@@ -6,7 +6,9 @@ use r_core::locale::NativeEncoding;
 fn check(script: &str, expected: &str) {
     let mut session = Session::new();
     session.heap.io.native_encoding = NativeEncoding::Utf8;
-    assert_eq!(session.eval_script(script).unwrap(), expected);
+    let out = session.eval_script(script);
+    assert!(out.is_ok(), "eval failed: {out:?}");
+    assert_eq!(out.unwrap_or_default(), expected);
 }
 
 #[test]

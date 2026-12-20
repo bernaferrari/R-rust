@@ -136,7 +136,9 @@ pub(in crate::primitives) fn set_s4_object(
         let class = get_attrib(heap, interner, object, ".S3Class");
         if class.is_some() || get_attrib(heap, interner, object, "class").is_some() {
             let shell = roots.protect(heap.alloc(RObject::S4Object));
-            heap.get_mut(shell).unwrap().attrib = attrib;
+            heap.get_mut(shell)
+                .ok_or(EvalError::TypeError("invalid object"))?
+                .attrib = attrib;
             let restored = roots.protect(copy_with_attrib(
                 heap,
                 interner,
@@ -149,7 +151,9 @@ pub(in crate::primitives) fn set_s4_object(
             } else {
                 restored
             };
-            heap.get(restored).unwrap().attrib
+            heap.get(restored)
+                .ok_or(EvalError::TypeError("invalid object"))?
+                .attrib
         } else {
             attrib
         }

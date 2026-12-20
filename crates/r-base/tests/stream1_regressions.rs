@@ -6,9 +6,8 @@ use r_core::locale::NativeEncoding;
 fn special_name_warning(native: NativeEncoding) -> String {
     let mut session = Session::new();
     session.heap.io.native_encoding = native;
-    session
-        .eval_script(
-            r#"getVaW <- function(expr) {
+    let res = session.eval_script(
+        r#"getVaW <- function(expr) {
     W <- NULL
     withCallingHandlers(val <- expr,
                         warning = function(w) {
@@ -19,8 +18,9 @@ fn special_name_warning(native: NativeEncoding) -> String {
 w1 <- getVaW(structure(1:4, .Dim = c(2L, 2L), .Dimnames = list(c('A','B'), c('1','2'))))
 cat(conditionMessage(attr(w1,'warning')), '\n')
 "#,
-        )
-        .expect("special-name warning probe")
+    );
+    assert!(res.is_ok(), "special-name warning probe: {res:?}");
+    res.unwrap_or_default()
 }
 
 #[test]

@@ -150,10 +150,8 @@ pub(in crate::primitives) fn methods_builtin(
     if let Some(generic_name) = generic.as_deref() {
         let generic_sym = interner.intern_symbol(generic_name);
         let generic_binding = r_core::env::lookup(heap, caller_env, generic_sym).or_else(|| {
-            heap.packages
-                .global_env_id
-                .and_then(|global| r_core::env::lookup_in_frame(heap, global, generic_sym))
-                .map(|binding| (heap.packages.global_env_id.unwrap(), binding))
+            let global = heap.packages.global_env_id?;
+            r_core::env::lookup_in_frame(heap, global, generic_sym).map(|binding| (global, binding))
         });
         if let Some((_, binding)) = generic_binding {
             let generic_value = force_if_promise(heap, interner, binding.value)?;

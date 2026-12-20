@@ -45,3 +45,6 @@ stacker = "0.1"
 
 [target.'cfg(all(unix, not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["user"] }
+
+[lints]
+workspace = true

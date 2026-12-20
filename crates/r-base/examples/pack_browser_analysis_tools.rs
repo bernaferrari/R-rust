@@ -21,16 +21,16 @@ const OMIT: [&str; 6] = [
     "check_packages_in_dir",
 ];
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database = include_bytes!("../src/assets/packages/tools/tools.rdb");
-    let tools = asset_for_package("tools").unwrap();
+    let tools = asset_for_package("tools").ok_or("missing tools package")?;
     let mut session = Session::new();
     let function = session
         .eval_value(r#"function(...) stop("unavailable in the slim browser build", call. = FALSE)"#)
-        .unwrap();
+        .map_err(|e| format!("{e:?}"))?;
     let Session { heap, interner, .. } = &mut session;
     let Some(RObject::Closure { env, .. }) = heap.object_mut(function) else {
-        panic!("expected refusal closure")
+        return Err("expected refusal closure".into());
     };
     *env = ValueId::BASE_ENV;
     let frame = rbg1::encode_rds(heap, interner, function);
@@ -38,11 +38,12 @@ fn main() {
         (frame.len() as u32).to_be_bytes().to_vec(),
         Compression::best(),
     );
-    encoder.write_all(&frame).unwrap();
-    let stub = encoder.finish().unwrap();
+    encoder.write_all(&frame)?;
+    let stub = encoder.finish()?;
 
     let (variables, references, _) =
-        decode_index_inventory(heap, interner, tools.index, ValueId::NIL).unwrap();
+        decode_index_inventory(heap, interner, tools.index, ValueId::NIL)
+            .ok_or("decode index inventory")?;
     let mut ranges = OMIT.map(|name| variables[name]);
     ranges.sort_unstable();
     let mut packed = Vec::new();
@@ -51,7 +52,7 @@ fn main() {
     for (offset, size) in ranges {
         packed.extend_from_slice(&database[cursor..offset as usize]);
         cursor = (offset + size) as usize;
-        writeln!(spans, "{offset} {cursor}").unwrap();
+        let _ = writeln!(spans, "{offset} {cursor}");
     }
     packed.extend_from_slice(&database[cursor..]);
     let stub_offset = packed.len();
@@ -60,20 +61,20 @@ fn main() {
     let index = rbg1::decode_rds(
         heap,
         interner,
-        &inflate_outer_gzip(tools.index).unwrap(),
+        &inflate_outer_gzip(tools.index).ok_or("inflate tools index")?,
         ValueId::NIL,
     )
-    .unwrap();
+    .ok_or("decode tools index")?;
     let Some(RObject::List(fields)) = heap.object(index).cloned() else {
-        panic!("invalid tools index")
+        return Err("invalid tools index".into());
     };
     for field in &fields[..2] {
         let Some(RObject::List(entries)) = heap.object(*field).cloned() else {
-            panic!("invalid inventory")
+            return Err("invalid inventory".into());
         };
         for entry in entries {
             let Some(RObject::Integer(pair)) = heap.object_mut(entry) else {
-                panic!("invalid offset")
+                return Err("invalid offset".into());
             };
             let key = (pair[0] as u32, pair[1] as u32);
             if ranges.contains(&key) {
@@ -89,12 +90,10 @@ fn main() {
         }
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-    encoder
-        .write_all(&rbg1::encode_rds(heap, interner, index))
-        .unwrap();
-    let index = encoder.finish().unwrap();
-    let (new_vars, new_refs, _) =
-        decode_index_inventory(heap, interner, &index, ValueId::NIL).unwrap();
+    encoder.write_all(&rbg1::encode_rds(heap, interner, index))?;
+    let index = encoder.finish()?;
+    let (new_vars, new_refs, _) = decode_index_inventory(heap, interner, &index, ValueId::NIL)
+        .ok_or("decode packed index inventory")?;
     for (old, new) in [(&variables, &new_vars), (&references, &new_refs)] {
         assert_eq!(old.len(), new.len());
         for (name, &(start, size)) in old {
@@ -113,7 +112,7 @@ fn main() {
     }
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/packages/tools/browser-analysis");
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir)?;
     let hash = Sha256::new()
         .chain_update(tools.index)
         .chain_update(database)
@@ -122,14 +121,15 @@ fn main() {
         .finalize();
     let mut digest = String::new();
     for byte in hash {
-        write!(digest, "{byte:02x}").unwrap();
+        let _ = write!(digest, "{byte:02x}");
     }
-    fs::write(dir.join("ranges.txt"), format!("{digest}\n{spans}")).unwrap();
-    fs::write(dir.join("index.rds"), index).unwrap();
-    fs::write(dir.join("refusal.rdb"), stub).unwrap();
+    fs::write(dir.join("ranges.txt"), format!("{digest}\n{spans}"))?;
+    fs::write(dir.join("index.rds"), index)?;
+    fs::write(dir.join("refusal.rdb"), stub)?;
     println!(
         "Verified {} retained records and six refusals, saved {} bytes",
         variables.len() + references.len() - 6,
         database.len() - packed.len()
     );
+    Ok(())
 }

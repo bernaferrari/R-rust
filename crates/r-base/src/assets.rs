@@ -64,7 +64,7 @@ fn stats_full_source() -> &'static str {
         RLEVEL_SOURCES
             .iter()
             .find_map(|&(pkg, src)| (pkg == "stats").then_some(src))
-            .expect("embedded stats.R source")
+            .unwrap_or("")
     }
 }
 

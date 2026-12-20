@@ -61,8 +61,7 @@ fn unique_root(label: &str) -> std::path::PathBuf {
         std::process::id(),
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
+            .map_or(0, |d| d.as_nanos())
     ))
 }
 
@@ -70,8 +69,10 @@ fn write_host_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let library = root.join("library");
     for (name, bytes) in fixture_files() {
         let path = library.join(name);
-        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture directory");
-        std::fs::write(path, bytes).expect("fixture file");
+        if let Some(parent) = path.parent() {
+            assert!(std::fs::create_dir_all(parent).is_ok(), "fixture directory");
+        }
+        assert!(std::fs::write(&path, bytes).is_ok(), "fixture file");
     }
     library
 }

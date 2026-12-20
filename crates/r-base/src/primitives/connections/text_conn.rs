@@ -86,9 +86,9 @@ pub(super) fn make_text_connection(
             .map_err(|_| EvalError::TypeError("cannot bind text connection"))?;
         r_core::env::lock_binding(heap, env, sym)
             .map_err(|_| EvalError::TypeError("cannot lock text connection binding"))?;
-        heap.io
-            .text_connection_targets
-            .insert(connection_index(heap, conn).unwrap(), (env, sym));
+        if let Some(index) = connection_index(heap, conn) {
+            heap.io.text_connection_targets.insert(index, (env, sym));
+        }
     }
     Ok(conn)
 }

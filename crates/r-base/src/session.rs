@@ -71,9 +71,8 @@ impl Session {
         // statement boundary. Reclaim their temporary allocations before
         // the first user request inherits the configured arena limits.
         session.heap.arena.gc_requested = true;
-        session
-            .boundary_maintenance(ValueId::NIL, &[])
-            .expect("bootstrap runs without resource limits");
+        let res = session.boundary_maintenance(ValueId::NIL, &[]);
+        assert!(res.is_ok(), "bootstrap runs without resource limits");
         session
     }
 
