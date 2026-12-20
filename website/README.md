@@ -70,8 +70,9 @@ Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
 ## Browser benchmarks
 
 [Compare Rove with webR in Chromium](../docs/performance.md#rove-and-webr-in-chromium).
-After the one-time setup, run `pnpm bench:webr` for timings or
-`pnpm bench:webr --sizes` to include Brotli sizes.
+After setup, run `pnpm bench:webr` for the five core timings. Add `--models`
+for [six linear fits](../docs/performance.md#linear-models), `--extended` for
+more statistics and vector operations, or `--sizes` for Brotli sizes.
 
 ## Checks and production build
 
