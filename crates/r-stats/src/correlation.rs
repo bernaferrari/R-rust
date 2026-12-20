@@ -93,7 +93,7 @@ pub fn native(
     let kendall = reals_of_value(heap, kendall)?
         .first()
         .is_some_and(|&v| v == 1.0);
-    let x = Columns::read(heap, interner, x)?;
+    let mut x = Columns::read(heap, interner, x)?;
     let other = (y != ValueId::NIL)
         .then(|| Columns::read(heap, interner, y))
         .transpose()?;
@@ -121,48 +121,103 @@ pub fn native(
         })
         .ok_or(EvalError::TypeError("correlation matrix is too large"))?;
     heap.check_allocation(scratch, 1)?;
-    let complete: Vec<bool> = (0..examined_rows)
-        .map(|r| {
-            (0..x.count).all(|c| !x.column(c)[r].is_nan())
-                && (0..y.count).all(|c| !y.column(c)[r].is_nan())
-        })
-        .collect();
-    if policy == 1 && complete.contains(&false) {
-        return Err(EvalError::TypeError("missing observations in cov/cor"));
-    }
-    if len > 0 && (policy == 1 || policy == 2) && !complete.contains(&true) {
-        return Err(EvalError::TypeError("no complete element pairs"));
-    }
     let mut answer = Vec::new();
     answer
         .try_reserve_exact(len)
         .map_err(|_| EvalError::TypeError("correlation matrix is too large"))?;
     let mut zero_sd = false;
-    let mut rows = Vec::with_capacity(examined_rows);
-    for j in 0..y.count {
-        for i in 0..x.count {
-            let xx = x.column(i);
-            let yy = y.column(j);
-            rows.clear();
-            rows.extend((0..x.rows).filter(|&r| match policy {
-                3 => !xx[r].is_nan() && !yy[r].is_nan(),
-                4 => true,
-                _ => complete[r],
-            }));
-            let value = if rows.len() < 2 {
-                NA
-            } else if correlation && other.is_none() && policy != 3 && i == j {
-                1.0
-            } else if policy == 4 && rows.iter().any(|&r| xx[r].is_nan() || yy[r].is_nan()) {
-                NA
-            } else {
-                let (value, zero) = pair(xx, yy, &rows, kendall, policy, correlation);
-                zero_sd |= zero;
-                value
-            };
-            answer.push(value);
+    if policy == 4
+        && !kendall
+        && other.is_none()
+        && x.rows > 1
+        && len > 0
+        && x.values.iter().all(|v| v.is_finite())
+    {
+        // The input is an owned copy. Center each column once and reuse
+        // the lower triangle, keeping cov.c's unfiltered arithmetic order.
+        let n = x.rows as f64;
+        for col in x.values.chunks_exact_mut(x.rows) {
+            let mut mean = col.iter().sum::<f64>() / n;
+            if mean.is_finite() {
+                mean += col.iter().map(|v| v - mean).sum::<f64>() / n;
+            }
+            for v in col {
+                *v -= mean;
+            }
+        }
+        answer.resize(len, 0.0);
+        for j in 0..x.count {
+            heap.check_numerical_limits()?;
+            for i in j..x.count {
+                let sum = x
+                    .column(i)
+                    .iter()
+                    .zip(x.column(j))
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>();
+                let cov = sum / (n - 1.0);
+                answer[i + j * x.count] = cov;
+                answer[j + i * x.count] = cov;
+            }
+        }
+        if correlation {
+            for j in 0..x.count {
+                let sd = answer[j + j * x.count].sqrt();
+                for i in j + 1..x.count {
+                    let other_sd = answer[i + i * x.count].sqrt();
+                    let value = if sd == 0.0 || other_sd == 0.0 {
+                        zero_sd = true;
+                        NA
+                    } else {
+                        (answer[i + j * x.count] / (sd * other_sd)).clamp(-1.0, 1.0)
+                    };
+                    answer[i + j * x.count] = value;
+                    answer[j + i * x.count] = value;
+                }
+                answer[j + j * x.count] = 1.0;
+            }
+        }
+    } else {
+        let y = other.as_ref().unwrap_or(&x);
+        let complete: Vec<bool> = (0..examined_rows)
+            .map(|r| {
+                (0..x.count).all(|c| !x.column(c)[r].is_nan())
+                    && (0..y.count).all(|c| !y.column(c)[r].is_nan())
+            })
+            .collect();
+        if policy == 1 && complete.contains(&false) {
+            return Err(EvalError::TypeError("missing observations in cov/cor"));
+        }
+        if len > 0 && (policy == 1 || policy == 2) && !complete.contains(&true) {
+            return Err(EvalError::TypeError("no complete element pairs"));
+        }
+        let mut rows = Vec::with_capacity(examined_rows);
+        for j in 0..y.count {
+            for i in 0..x.count {
+                let xx = x.column(i);
+                let yy = y.column(j);
+                rows.clear();
+                rows.extend((0..x.rows).filter(|&r| match policy {
+                    3 => !xx[r].is_nan() && !yy[r].is_nan(),
+                    4 => true,
+                    _ => complete[r],
+                }));
+                let value = if rows.len() < 2 {
+                    NA
+                } else if correlation && other.is_none() && policy != 3 && i == j {
+                    1.0
+                } else if policy == 4 && rows.iter().any(|&r| xx[r].is_nan() || yy[r].is_nan()) {
+                    NA
+                } else {
+                    let (value, zero) = pair(xx, yy, &rows, kendall, policy, correlation);
+                    zero_sd |= zero;
+                    value
+                };
+                answer.push(value);
+            }
         }
     }
+    let y = other.as_ref().unwrap_or(&x);
     let mut result = heap.alloc(RObject::Real(answer));
     if x.matrix || y.matrix {
         let dim = heap.alloc(RObject::Integer(vec![x.count as i32, y.count as i32]));

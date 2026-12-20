@@ -122,3 +122,17 @@ stopifnot(identical(seq(-1e308, 1e308, length.out = 3), c(-1e308, 0, 1e308)))
         )
         .unwrap();
 }
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn seq_int_matches_arm64_rounding_at_a_cut_boundary() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- c(-0.999908447265625, 2^-15, 0.999969482421875)
+stopifnot(seq.int(x[1], x[3], length.out=21)[11] == 2^-15 - 2^-55,
+          identical(as.integer(cut(x, breaks=20)), c(1L,11L,20L)))
+"#,
+        )
+        .unwrap();
+}

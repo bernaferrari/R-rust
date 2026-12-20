@@ -154,19 +154,20 @@ pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueI
     Ok(result)
 }
 
-// In seq.c the scaled interpolation is a single C expression, unlike
+// In seq.c interpolation is a single C expression, unlike
 // seq.default's separate vector multiply and add. The pinned arm64 build
 // contracts it to an FMA, including at cancellation near zero.
-fn scaled_seq_point(start: f64, step: f64, index: usize) -> f64 {
-    let x = start / 4.0;
-    let by = step / 4.0;
+fn seq_point(x: f64, by: f64, index: usize) -> f64 {
     let i = index as f64;
-    let value = if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+    if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
         i.mul_add(by, x)
     } else {
         x + i * by
-    };
-    value * 4.0
+    }
+}
+
+fn scaled_seq_point(start: f64, step: f64, index: usize) -> f64 {
+    seq_point(start / 4.0, step / 4.0, index) * 4.0
 }
 
 /// seq.int — GNU's three forms relevant here: (from, to, by) stepped
@@ -290,6 +291,8 @@ pub fn seq_int_primitive(
                 last
             } else if interpolate && !delta.is_finite() {
                 scaled_seq_point(first, step, i)
+            } else if interpolate {
+                seq_point(first, step, i)
             } else {
                 first + i as f64 * step
             }
@@ -554,26 +557,6 @@ pub(in crate::primitives) fn cumsum_builtin(
     } else {
         coercion::coerce_double(heap, interner, source, Some(caller_env))?
     };
-    let raw: Vec<(f64, bool)> = match heap.object(input) {
-        Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
-            let v = match heap.object(operands[0]) {
-                Some(RObject::Integer(iv)) => iv.clone(),
-                Some(RObject::Logical(lv)) => lv.clone(),
-                _ => Vec::new(),
-            };
-            v.iter()
-                .map(|x| {
-                    if *x == r_core::object::NA_INTEGER {
-                        (0.0, true)
-                    } else {
-                        (*x as f64, false)
-                    }
-                })
-                .collect()
-        }
-        Some(RObject::Real(v)) => v.iter().map(|x| (*x, x.is_nan())).collect(),
-        _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
-    };
     // GNU's integer accumulation exactly — cumsum accumulates in the
     // integer domain with the checked arithmetic yielding NA on
     // overflow exactly as the integer arithmetic arrangement, the
@@ -617,6 +600,49 @@ pub(in crate::primitives) fn cumsum_builtin(
             Ok(result)
         };
     }
+    // Scan dense doubles directly. A missing input poisons the remaining
+    // entries. Keep NaN produced by arithmetic distinct from missing input.
+    if id == CUMSUM
+        && let Some(RObject::Real(values)) = heap.object(input)
+    {
+        heap.check_allocation(values.len(), size_of::<f64>())?;
+        let mut out = Vec::with_capacity(values.len());
+        let mut sum = 0.0;
+        for (i, &value) in values.iter().enumerate() {
+            if value.is_nan() {
+                out.resize(values.len(), f64::from_bits(r_core::object::NA_REAL_BITS));
+                break;
+            }
+            sum = if i == 0 { value } else { sum + value };
+            out.push(sum);
+        }
+        let result = heap.alloc(RObject::Real(out));
+        return if let Some(names) = get_attrib(heap, interner, source, "names") {
+            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        } else {
+            Ok(result)
+        };
+    }
+    let raw: Vec<(f64, bool)> = match heap.object(input) {
+        Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
+            let v = match heap.object(operands[0]) {
+                Some(RObject::Integer(iv)) => iv.clone(),
+                Some(RObject::Logical(lv)) => lv.clone(),
+                _ => Vec::new(),
+            };
+            v.iter()
+                .map(|x| {
+                    if *x == r_core::object::NA_INTEGER {
+                        (0.0, true)
+                    } else {
+                        (*x as f64, false)
+                    }
+                })
+                .collect()
+        }
+        Some(RObject::Real(v)) => v.iter().map(|x| (*x, x.is_nan())).collect(),
+        _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
+    };
     let mut out: Vec<f64> = Vec::with_capacity(raw.len());
     let mut acc: Option<f64> = None;
     let mut poisoned = false;

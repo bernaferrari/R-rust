@@ -22,6 +22,10 @@
 
 colSums <- function(x, na.rm = FALSE, dims = 1L)
 {
+    if (missing(dims) && !is.object(x) && is.matrix(x) && is.null(dimnames(x))) {
+        d <- dim(x)
+        return(.Internal(colSums(x, d[1L], d[2L], na.rm)))
+    }
     if(is.data.frame(x)) x <- as.matrix(x)
     if(!is.array(x) || length(dn <- dim(x)) < 2L)
         stop("'x' must be an array of at least two dimensions")
@@ -39,6 +43,10 @@ colSums <- function(x, na.rm = FALSE, dims = 1L)
 
 colMeans <- function(x, na.rm = FALSE, dims = 1L)
 {
+    if (missing(dims) && !is.object(x) && is.matrix(x) && is.null(dimnames(x))) {
+        d <- dim(x)
+        return(.Internal(colMeans(x, d[1L], d[2L], na.rm)))
+    }
     if(is.data.frame(x)) x <- as.matrix(x)
     if(!is.array(x) || length(dn <- dim(x)) < 2L)
         stop("'x' must be an array of at least two dimensions")
@@ -56,6 +64,10 @@ colMeans <- function(x, na.rm = FALSE, dims = 1L)
 
 rowSums <- function(x, na.rm = FALSE, dims = 1L)
 {
+    if (missing(dims) && !is.object(x) && is.matrix(x) && is.null(dimnames(x))) {
+        d <- dim(x)
+        return(.Internal(rowSums(x, d[1L], d[2L], na.rm)))
+    }
     if(is.data.frame(x)) x <- as.matrix(x)
     if(!is.array(x) || length(dn <- dim(x)) < 2L)
         stop("'x' must be an array of at least two dimensions")
@@ -73,6 +85,10 @@ rowSums <- function(x, na.rm = FALSE, dims = 1L)
 
 rowMeans <- function(x, na.rm = FALSE, dims = 1L)
 {
+    if (missing(dims) && !is.object(x) && is.matrix(x) && is.null(dimnames(x))) {
+        d <- dim(x)
+        return(.Internal(rowMeans(x, d[1L], d[2L], na.rm)))
+    }
     if(is.data.frame(x)) x <- as.matrix(x)
     if(!is.array(x) || length(dn <- dim(x)) < 2L)
         stop("'x' must be an array of at least two dimensions")

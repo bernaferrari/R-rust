@@ -90,6 +90,44 @@ fn reduce<const N: usize, T>(
     Ok(out)
 }
 
+/// A finite binary64 rectangle needs neither missing counters nor
+/// extended accumulators. Read each input column contiguously while
+/// preserving the addition order of every output element.
+fn finite_margins(
+    heap: &Heap,
+    id: PrimitiveId,
+    (rows, cols): (usize, usize),
+    data: &[f64],
+) -> Result<Vec<f64>, EvalError> {
+    let by_row = matches!(id, ROWSUMS | ROWMEANS);
+    let len = if by_row { rows } else { cols };
+    heap.check_allocation(len, size_of::<f64>())?;
+    let mut out = vec![0.0; len];
+    for (j, column) in data.chunks_exact(rows).enumerate() {
+        for (block, values) in column.chunks(4096).enumerate() {
+            if block != 0 || j.is_multiple_of(4096) {
+                heap.check_numerical_limits()?;
+            }
+            if by_row {
+                for (sum, &v) in out[block * 4096..].iter_mut().zip(values) {
+                    *sum += v;
+                }
+            } else {
+                for &v in values {
+                    out[j] += v;
+                }
+            }
+        }
+    }
+    if matches!(id, ROWMEANS | COLMEANS) {
+        let count = if by_row { cols } else { rows };
+        for value in &mut out {
+            *value /= count as f64;
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn colsums_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -153,7 +191,15 @@ pub(super) fn colsums_builtin(
         usize::try_from(n).map_err(|_| EvalError::TypeError("allocation is too large"))?,
         usize::try_from(p).map_err(|_| EvalError::TypeError("allocation is too large"))?,
     );
-    let result = if let RObject::Complex(items) = object {
+    let result = if !USE_EXTENDED
+        && let RObject::Real(items) = object
+        && shape.0 > 0
+        && shape.1 > 0
+        && let data = &items[..shape.0 * shape.1]
+        && data.iter().all(|v| v.is_finite())
+    {
+        RObject::Real(finite_margins(heap, id, shape, data)?)
+    } else if let RObject::Complex(items) = object {
         RObject::Complex(reduce(
             heap,
             id,

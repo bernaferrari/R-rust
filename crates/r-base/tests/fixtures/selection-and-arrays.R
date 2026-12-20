@@ -41,3 +41,23 @@ stopifnot(identical(attr(d[d$y>12,],"origin"),"source"),
           identical(attr(d[1:3,],"origin"),"source"))
 v <- structure(1.5,names="a",origin="source")
 stopifnot(is.null(attr(v[TRUE],"origin")),identical(v[TRUE],c(a=1.5)))
+
+# A shared, centered copy must not change x or discard column labels.
+x <- cbind(a=sin(1:30), b=cos(1:30), c=as.double(1:30))
+original <- x + 0
+stopifnot(identical(cor(x),cor(x,x)),identical(cov(x),cov(x,x)),
+          identical(x,original),identical(dimnames(cor(x)),list(colnames(x),colnames(x))))
+constant <- suppressWarnings(cor(cbind(1:5,rep(2,5))))
+stopifnot(is.na(constant[1,2]), identical(diag(constant),c(1,1)))
+x[3,2] <- NA_real_
+stopifnot(is.na(cor(x)[1,2]),cor(x)[2,2]==1, is.finite(cor(x,use="complete.obs")[1,2]))
+stopifnot(identical(cumsum(c(a=0.5,b=1,c=NA_real_,d=2)), c(a=0.5,b=1.5,c=NA_real_,d=NA_real_)),
+          identical(cumsum(c(1L,2L,NA_integer_)),c(1L,3L,NA_integer_)))
+
+# Four target columns per reflector, a tail, and a dependent column.
+u <- matrix(sin((1:240)^2),30,8)
+u[,4] <- u[,1]
+fit <- qr(u)
+stopifnot(fit$rank == 7L, fit$pivot[8] == 4L,
+          max(abs(qr.Q(fit) %*% qr.R(fit) - u[,fit$pivot])) < 1e-12,
+          identical(aperm(u,1:2),u),identical(aperm(u),t(u)))

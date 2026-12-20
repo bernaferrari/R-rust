@@ -173,18 +173,41 @@ pub(crate) fn dqrdc2_impl(
                 );
                 x[l + l * ldx] += 1.0;
 
-                if p > l {
+                if p > l + 1 {
+                    // Independent columns share the same reflector. Form
+                    // four dot products together, without reassociating
+                    // any individual sum or changing its FMA policy.
+                    let start = l + l * ldx;
+                    let mut j = l + 1;
+                    while j + 4 <= p {
+                        let (head, targets) = x.split_at_mut(j * ldx);
+                        let reflector = &head[start..start + n - l];
+                        let [a, b, c, d] =
+                            std::array::from_fn(|k| &targets[k * ldx + l..k * ldx + n]);
+                        let mut sums = [0.0; 4];
+                        for (r, &v) in reflector.iter().enumerate() {
+                            sums[0] = blas_madd(v, a[r], sums[0]);
+                            sums[1] = blas_madd(v, b[r], sums[1]);
+                            sums[2] = blas_madd(v, c[r], sums[2]);
+                            sums[3] = blas_madd(v, d[r], sums[3]);
+                        }
+                        for (k, sum) in sums.into_iter().enumerate() {
+                            daxpy(
+                                -sum / reflector[0],
+                                reflector,
+                                &mut targets[k * ldx + l..k * ldx + n],
+                            );
+                        }
+                        j += 4;
+                    }
+                    for col in j..p {
+                        let (head, tail) = x.split_at_mut(l + col * ldx);
+                        let reflector = &head[start..start + n - l];
+                        let target = &mut tail[..n - l];
+                        let t = -ddot(reflector, target) / reflector[0];
+                        daxpy(t, reflector, target);
+                    }
                     for j in (l + 1)..p {
-                        let t = -ddot(
-                            &x[l + l * ldx..l + l * ldx + (n - l)],
-                            &x[l + j * ldx..l + j * ldx + (n - l)],
-                        ) / x[l + l * ldx];
-                        let (head, tail) = x.split_at_mut(l + j * ldx);
-                        daxpy(
-                            t,
-                            &head[l + l * ldx..l + l * ldx + (n - l)],
-                            &mut tail[..(n - l)],
-                        );
                         if qraux[j] != 0.0 {
                             let tt = 1.0 - (x[l + j * ldx] / qraux[j]).powi(2);
                             let tt = tt.max(0.0);

@@ -940,7 +940,17 @@ pub fn aperm_impl(
     });
     macro_rules! permute {
         ($v:expr, $variant:ident) => {{
-            let out = indices.filter_map(|i| $v.get(i).copied()).collect();
+            let out = if $v.len() == total && perm.iter().copied().eq(1..=n) {
+                $v.clone()
+            } else if $v.len() == total && perm == [2, 1] && total > 0 {
+                let mut transposed = Vec::with_capacity(total);
+                for row in 0..dims[0] {
+                    transposed.extend($v[row..].iter().step_by(dims[0]).copied());
+                }
+                transposed
+            } else {
+                indices.filter_map(|i| $v.get(i).copied()).collect()
+            };
             heap.alloc(RObject::$variant(out))
         }};
     }
@@ -954,11 +964,15 @@ pub fn aperm_impl(
         Some(RObject::List(v)) => permute!(v, List),
         _ => return Err(EvalError::TypeError("aperm requires a vector").into()),
     };
+    // The output is freshly allocated. Attach dimensions without copying
+    // the entire permuted payload a second time.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(result);
     if !resize {
         // GNU attaches the original dimension object unchanged when
         // resize=FALSE; dimnames and every other attribute stay behind.
         if let Some(dim_id) = get_attrib(heap, interner, value, "dim") {
-            return copy_with_attrib(heap, interner, result, "dim", dim_id).map_err(RSignal::from);
+            arithmetic::install_attribute_in_place(heap, interner, result, "dim", dim_id);
         }
         return Ok(result);
     }
@@ -984,8 +998,7 @@ pub fn aperm_impl(
         dim_obj =
             copy_with_attrib(heap, interner, dim_obj, "names", names_obj).map_err(RSignal::from)?;
     }
-    let mut result =
-        copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)?;
+    arithmetic::install_attribute_in_place(heap, interner, result, "dim", dim_obj);
     // dimnames permute elementwise; names(dimnames(a)) permute in the
     // same coordinate system exactly as GNU.
     if let Some(old_dn) = get_attrib(heap, interner, value, "dimnames")
@@ -1012,8 +1025,7 @@ pub fn aperm_impl(
             dn_obj = copy_with_attrib(heap, interner, dn_obj, "names", names_obj)
                 .map_err(RSignal::from)?;
         }
-        result =
-            copy_with_attrib(heap, interner, result, "dimnames", dn_obj).map_err(RSignal::from)?;
+        arithmetic::install_attribute_in_place(heap, interner, result, "dimnames", dn_obj);
     }
     Ok(result)
 }

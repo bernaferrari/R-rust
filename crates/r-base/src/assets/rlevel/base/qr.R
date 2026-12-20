@@ -8,7 +8,7 @@ qr.default <- function(x, tol = 1e-7, LAPACK = FALSE, ...) {
     if (is.null(x)) stop("'data' must be of a vector type, was 'NULL'")
     x <- as.matrix(x)
     cplx <- is.complex(x)
-    if (!cplx) storage.mode(x) <- "double"
+    if (!cplx && !is.double(x)) storage.mode(x) <- "double"
     res <- .qr_factor(x, if (cplx || LAPACK) 0 else tol, cplx || LAPACK)
     dn <- dimnames(x)
     if (!is.null(dn)) {
