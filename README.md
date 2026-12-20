@@ -26,6 +26,31 @@ A local AI agent could use R instead of JavaScript for data analysis and charts.
 
 On Android, Kotlin calls the Rust runtime through UniFFI. In a browser, the same runtime runs in a WebAssembly worker. Rust implementations of [BLAS and LAPACK](docs/performance.md#what-the-modules-contain) handle matrix calculations, and [Vello CPU](docs/loess-and-portable-graphics.md) draws plots without a GPU.
 
+<a id="open-a-plot-in-the-editor"></a>
+
+Select a plot to open it in Rove. Change the data and watch the chart update.
+
+<p align="center">
+  <a href="https://bernaferrari.github.io/R-rust/editor/?example=waves">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/waves-dark.png">
+      <img src="website/public/examples/waves.png" alt="Seasonal swings around a rising trend" width="32%">
+    </picture>
+  </a>
+  <a href="https://bernaferrari.github.io/R-rust/editor/?example=woven-rosette">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/woven-rosette-dark.png">
+      <img src="website/public/examples/woven-rosette.png" alt="Heatmap showing how sunlight, water, growth and stress are related" width="32%">
+    </picture>
+  </a>
+  <a href="https://bernaferrari.github.io/R-rust/editor/?example=constellation">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/constellation-dark.png">
+      <img src="website/public/examples/constellation.png" alt="Simulated paths fanning out around an expected trend" width="32%">
+    </picture>
+  </a>
+</p>
+
 <a id="rove-and-webr"></a>
 <a id="rrs-and-webr"></a>
 
@@ -74,28 +99,29 @@ The **slim** browser build cuts the compressed core from 10.61 MB to **8.69 MB**
 
 **Choose webR for broader package support.** R.rs includes standard packages and runs some additional packages written entirely in R. It cannot load compiled CRAN extensions. The [browser workbench](apps/workbench/README.md#browser-workbench) can switch to webR for [packages built for it](https://docs.r-wasm.org/webr/latest/packages.html).
 
-<a id="open-a-plot-in-the-editor"></a>
 <a id="r-workbench-for-android"></a>
 <a id="rove-for-android"></a>
 
 ## Rove on the web and Android
 
-Rove is the web and Android IDE built on R.rs. Run a selection, inspect a table or export a chart. On a phone, drag the divider to give the plot more room. On a tablet, keep the editor and the result side by side.
-
-<details>
-<summary><strong>See the browser, phone and tablet screenshots</strong></summary>
-
-<a href="https://bernaferrari.github.io/R-rust/editor/?example=loess">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rove-dark.png">
-    <img src="docs/screenshots/rove-light.png" alt="Rove in the browser with editable R code on the left and a fitted LOESS curve on the right" width="100%">
-  </picture>
-</a>
+Rove is an IDE built on R.rs. Run a selection, inspect a table or export a chart. On a phone, drag the divider to give the plot more room.
 
 <p align="center">
-  <img src="docs/screenshots/android-phone.png" alt="Android phone showing the temperature script above its line plot" width="24%">
-  <img src="docs/screenshots/android-tablet.png" alt="Android tablet showing the script and console beside the temperature plot" width="71%">
+  <a href="https://bernaferrari.github.io/R-rust/editor/?example=loess">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/rove-dark.png">
+      <img src="docs/screenshots/rove-light.png" alt="Rove in the browser with the editor beside a fitted curve" width="72%">
+    </picture>
+  </a>
+  <a href="https://bernaferrari.github.io/R-rust/android/">
+    <img src="docs/screenshots/android-phone.png" alt="Rove on an Android phone with a temperature plot below the editor" width="24%">
+  </a>
 </p>
+
+<details>
+<summary><strong>See the Android tablet layout</strong></summary>
+
+![Android tablet showing the script and console beside the temperature plot](docs/screenshots/android-tablet.png)
 
 </details>
 
