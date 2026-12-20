@@ -11,9 +11,16 @@ import {
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { checkBrowserPackage } from "./browser-package.mjs"
+import { runtimeProfile } from "./runtime-profile.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
-const source = join(root, "target/website-runtime")
+const {
+  name,
+  packageName,
+  extended,
+  output: source,
+} = runtimeProfile(process.argv.slice(2))
+const build = extended ? "build:runtime:extended" : "build:runtime"
 const output = join(root, "target/release-artifacts")
 const receipt = "rust-runtime-optimization.json"
 const files = [
@@ -53,11 +60,13 @@ try {
   const binary = await readFile(join(stage, "r_wasm_bg.wasm"))
   if (createHash("sha256").update(binary).digest("hex") !== expected.sha256)
     throw new Error(
-      "Wasm does not match the optimization receipt. Run pnpm build:runtime."
+      `Wasm does not match the optimization receipt. Run pnpm ${build}.`
     )
   const metadata = JSON.parse(
     await readFile(join(source, "package.json"), "utf8")
   )
+  if (metadata.rRsProfile !== name || metadata.name !== packageName)
+    throw new Error(`Expected ${name}. Run pnpm ${build} before packing.`)
   metadata.files = [...files, ...notices, "docs/DejaVu-LICENSE.txt"]
   await writeFile(
     join(stage, "package.json"),

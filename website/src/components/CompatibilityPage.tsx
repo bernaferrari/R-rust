@@ -74,6 +74,15 @@ export default function CompatibilityPage() {
           Vello CPU.
         </p>
         <p>
+          The standard browser build includes modeling, plots and file export.
+          Apps that need the offline base R manual or package maintenance tools
+          can use{" "}
+          <a href="https://github.com/bernaferrari/R-rust/blob/main/website/README.md#rrs-extended">
+            R.rs Extended
+          </a>
+          .
+        </p>
+        <p>
           <strong>webR</strong> runs GNU R in WebAssembly. It has broader
           package support, including{" "}
           <a href="https://docs.r-wasm.org/webr/latest/packages.html">

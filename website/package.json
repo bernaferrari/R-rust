@@ -10,7 +10,8 @@
     "bench:webr": "node scripts/benchmark-webr.mjs",
     "pack:runtime": "node scripts/package-runtime.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
-    "build:runtime:slim": "node scripts/build-runtime.mjs --slim",
+    "build:runtime:extended": "node scripts/build-runtime.mjs --extended",
+    "pack:runtime:extended": "node scripts/package-runtime.mjs --extended",
     "build": "tsc -b && vite build && vite build --ssr src/entry-server.tsx --outDir dist-server && node scripts/prerender.mjs",
     "prebuild": "node scripts/prepare-runtime.mjs",
     "lint": "oxlint .",
@@ -21,7 +22,8 @@
     "pretypecheck": "node scripts/prepare-runtime.mjs",
     "preview": "vite preview",
     "test:e2e": "playwright test",
-    "test:runtime:slim": "node scripts/check-slim-runtime.mjs && node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime-slim",
+    "test:runtime": "node scripts/check-runtime.mjs && node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime",
+    "test:runtime:extended": "node ../tests/browser/browser-analysis-tools.mjs ../target/website-runtime-extended --extended",
     "test:unit": "vitest run --config vitest.config.ts && node --test scripts/wasm-memory-limit.test.mjs"
   },
   "dependencies": {

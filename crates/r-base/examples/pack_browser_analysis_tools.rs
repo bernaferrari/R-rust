@@ -26,7 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = asset_for_package("tools").ok_or("missing tools package")?;
     let mut session = Session::new();
     let function = session
-        .eval_value(r#"function(...) stop("unavailable in the slim browser build", call. = FALSE)"#)
+        .eval_value(
+            r#"function(...) stop("This package maintenance function requires R.rs Extended in the browser.", call. = FALSE)"#,
+        )
         .map_err(|e| format!("{e:?}"))?;
     let Session { heap, interner, .. } = &mut session;
     let Some(RObject::Closure { env, .. }) = heap.object_mut(function) else {
