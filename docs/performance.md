@@ -15,13 +15,13 @@ cd website
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
 pnpm build:runtime
-CARGO_PROFILE_RELEASE_OPT_LEVEL=2 pnpm build:runtime:slim
 pnpm bench:webr --extended --models --workloads
 ```
 
-The one-command override builds slim with Rust’s `2` optimization level.
-It trades some compressed size for speed. Plain `pnpm build:runtime:slim`
-still defaults to `z`. Neither command changes your local Cargo settings.
+The default browser build uses the speed-optimized profile labeled **Slim**
+in the historical tables and CSV files. **Full** is now **R.rs Extended**.
+To include it, run `pnpm build:runtime:extended` and add `--compare-extended`
+to the benchmark command. Both release builds default to optimization level 2.
 
 Run `pnpm bench:webr` for the five core timings. Add `--models` for five more
 [linear models](#linear-models), `--extended` for ten numerical tests,
@@ -367,11 +367,11 @@ their previous rounding and reduction order.
 The slim loader adds 22,036 bytes. Chromium fetched **8,716,689 bytes** for the
 compressed module and uncompressed loader in the slim smoke test.
 
-The README compares only the first three files using Brotli quality 11
+The table compares the three Wasm cores using Brotli quality 11
 and a 4 MiB window. The two webR libraries are separate downloads. JavaScript,
 the rest of the virtual filesystem and the page UI are outside this comparison.
-The [slim build](../website/README.md#smaller-analysis-build) omits the full
-base manual and six package maintenance functions. The default build keeps them.
+The default build omits the full base manual and six package maintenance
+functions. [R.rs Extended](../website/README.md#rrs-extended) includes them.
 
 BLAS supplies operations such as matrix multiplication. LAPACK uses these
 operations to solve linear systems and factor matrices. R.rs implements

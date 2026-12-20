@@ -1,8 +1,10 @@
-# Rove for the browser
+# R.rs for the browser
 
 This experimental Rust port of GNU R runs locally in WebAssembly. It supports a subset of R and its standard packages. Verify calculations against GNU R before relying on them.
 
-Install the local tarball with `npm install ./r-wasm-0.1.0.tgz`. In a module worker built with Vite, run
+For analysis and charts, install the default package with `npm install ./r-wasm-0.1.0.tgz`. For the offline base R manual and six package maintenance functions, install `./r-wasm-extended-0.1.0.tgz` instead and import from `"r-wasm-extended"`. Both packages have the same worker API. See [build instructions](https://github.com/bernaferrari/R-rust/blob/main/website/README.md#browser-distribution).
+
+In a module worker built with Vite, run
 
 ```js
 import init, { WasmRSession } from "r-wasm"

@@ -302,7 +302,7 @@ includes the uncompressed JavaScript loader.
 | Full | 20,232,398 | 10,599,116 | 10,621,152 |
 | Slim | 16,999,072 | 8,332,379 | 8,354,415 |
 
-The [slim build](../website/README.md#smaller-analysis-build) must stay
+The [default browser build](../website/README.md#rrs) must stay
 below 9,000,000 bytes for the pair. The Chromium test checks both response
 body sizes and verifies that fitting a model and rendering a plot require
 no additional runtime assets. This budget excludes the website UI.
@@ -350,13 +350,14 @@ for all 18 gallery examples in both light and dark themes.
 
 ### Browser analysis tools
 
-The opt-in `browser-analysis-tools` feature replaces six host-oriented
-`tools` functions with an error naming the selected profile. These are
+The website and npm build enable `browser-analysis-tools` by default.
+This feature replaces six host-oriented
+`tools` functions with an error pointing to R.rs Extended. These are
 the entry points for `R CMD check`, `R CMD build`, `R CMD INSTALL`, the
 CRAN incoming checks and their formatter, and `check_packages_in_dir()`.
 The remaining 970 records are byte-identical to the full archive.
 Package loading, dependency queries and ordinary `tools` helpers use
-their existing code. The full archive is the default.
+their existing code. The full archive remains available in [R.rs Extended](../website/README.md#rrs-extended) and in native builds.
 
 At checkpoint `650ceb87`, the optimized analysis module used 23,429,095 bytes, saving 554,207
 bytes. The Workbench runtime bundle leaves 2,750,272 bytes below 25 MiB.

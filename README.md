@@ -6,7 +6,7 @@
 
 Analyze data and draw charts locally on Android, in a browser or in a Rust app. No separate R installation required.
 
-In our [benchmarks](#benchmarks), median time savings were **8% vs native GNU R** and **26% vs webR** in Chromium.
+In our [benchmarks](#benchmarks), median time savings were **8% vs native GNU R** and **32% vs webR** in Chromium.
 
 [Watch the 42-second film](https://bernaferrari.github.io/R-rust/film/) · [Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore the gallery](https://bernaferrari.github.io/R-rust/examples/) · [Android](#rove-for-android) · [Docs](docs/README.md)
 
@@ -59,7 +59,7 @@ Select a plot to open it in Rove. Change the data and watch the chart update.
 ## R.rs vs native GNU R and webR
 
 - **Native** · R.rs was faster on **51 of 83 tasks**. GNU R was faster on 32.
-- **Browser** · Full R.rs was faster on **55 of 57 tasks**. The other two tied at the published precision.
+- **Browser** · R.rs was faster on **56 of 57 tasks**. One tied at the published precision.
 
 We measured each task three times after warmup on an Apple M2 Max. We calculated the percentage of time saved on each task, then took the median.
 
@@ -70,32 +70,26 @@ Times are in milliseconds per call. We underlined the <ins>**faster result**</in
 
 | Task | R.rs native | GNU R native | R.rs browser | webR browser |
 | --- | ---: | ---: | ---: | ---: |
-| Sort 100,000 numbers | <ins>**1.3828**</ins> | 2.1103 | <ins>**2.43**</ins> | 3.53 |
-| Join 1,000 rows to a lookup table | <ins>**0.0548**</ins> | 0.4712 | <ins>**1.40**</ins> | 2.00 |
-| Read a 1,000-row CSV | 0.2520 | <ins>**0.2450**</ins> | <ins>**1.10**</ins> | 1.40 |
-| Fit a line to 1,000 points | 0.2503 | <ins>**0.2066**</ins> | <ins>**0.86**</ins> | 1.20 |
-| Smooth a curve through 1,000 points | <ins>**1.6320**</ins> | 2.6040 | <ins>**6.10**</ins> | 8.10 |
-| Find distances between 1,000 points | <ins>**1.6110**</ins> | 7.9142 | <ins>**5.30**</ins> | 17.90 |
-| Multiply two 192 × 192 matrices | 0.3940 | <ins>**0.3529**</ins> | <ins>**1.43**</ins> | 2.75 |
-| Solve 192 linear equations | 0.4419 | <ins>**0.3309**</ins> | <ins>**1.10**</ins> | 1.25 |
+| Sort 100,000 numbers | <ins>**1.3828**</ins> | 2.1103 | <ins>**2.40**</ins> | 3.53 |
+| Join 1,000 rows to a lookup table | <ins>**0.0548**</ins> | 0.4712 | <ins>**1.30**</ins> | 2.00 |
+| Read a 1,000-row CSV | 0.2520 | <ins>**0.2450**</ins> | <ins>**1.20**</ins> | 1.40 |
+| Fit a line to 1,000 points | 0.2503 | <ins>**0.2066**</ins> | <ins>**0.82**</ins> | 1.20 |
+| Smooth a curve through 1,000 points | <ins>**1.6320**</ins> | 2.6040 | <ins>**6.00**</ins> | 8.10 |
+| Find distances between 1,000 points | <ins>**1.6110**</ins> | 7.9142 | <ins>**5.20**</ins> | 17.90 |
+| Multiply two 192 × 192 matrices | 0.3940 | <ins>**0.3529**</ins> | <ins>**1.40**</ins> | 2.75 |
+| Solve 192 linear equations | 0.4419 | <ins>**0.3309**</ins> | <ins>**1.03**</ins> | 1.25 |
 
-Each time is the median of three runs. We checked every result. The suites ran on different R.rs revisions, and browser timings include communication with the worker. Of the 55 browser wins, 54 exceeded 5%.
+Each time is the median of three runs. We checked every result. The suites ran on different R.rs revisions, and browser timings include communication with the worker. Of the 56 browser wins, 55 exceeded 5%.
 
 </details>
 
 [All 57 side by side](docs/benchmark-comparison.md) · [83 native results](docs/native-benchmarks.csv) · [Browser results](docs/webr-benchmarks.csv) · [Run the benchmarks](docs/performance.md)
 
-### What changes in slim?
+### Browser download
 
-The **slim** browser build cuts the compressed core from 10.61 MB to **8.69 MB** (18% smaller). It omits the full base R manual and [six package development tools](docs/runtime-checkpoints.md#browser-analysis-tools). It still fits models, draws plots and exports PNGs and PDFs.
+**R.rs** is the default for Rove and the browser package. The compressed Wasm core measured <ins>**8.69 MB**</ins> against **11.73 MB** for webR in the [same size test](docs/performance.md#what-the-modules-contain). Both figures exclude JavaScript and separate libraries.
 
-| Browser build | Compressed core | More than 5% faster than webR |
-| --- | ---: | ---: |
-| R.rs full | 10.61 MB | 54 of 57 |
-| R.rs slim | <ins>**8.69 MB**</ins> | <ins>**55 of 57**</ins> |
-| webR 0.6.1 | 11.73 MB | Reference |
-
-[Sizes](docs/performance.md#what-the-modules-contain) use the same Brotli settings for each benchmarked Wasm module. They exclude JavaScript, site assets and separate libraries. In a separate check of [a newer build](https://github.com/bernaferrari/R-rust/commit/0d9fe322e), Chromium downloaded **8.79 MB** for slim including its JavaScript loader.
+Use [R.rs Extended](website/README.md#rrs-extended) if your app needs the offline base R manual or package maintenance tools. Both builds fit models, draw charts and export PNGs and PDFs.
 
 **Choose webR for broader package support.** R.rs includes standard packages and runs some additional packages written entirely in R. It cannot load compiled CRAN extensions. The [browser workbench](apps/workbench/README.md#browser-workbench) can switch to webR for [packages built for it](https://docs.r-wasm.org/webr/latest/packages.html).
 

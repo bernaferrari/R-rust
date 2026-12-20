@@ -9,6 +9,7 @@ on:
       - "apps/workbench/examples/fuel-economy.R"
       - "crates/**"
       - "scripts/build_wasm_runtime.sh"
+      - "tests/browser/browser-analysis-tools.mjs"
       - "scripts/optimize_wasm_runtime.py"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
@@ -65,6 +66,9 @@ jobs:
       - name: Build optimized WebAssembly runtime
         working-directory: website
         run: pnpm build:runtime
+
+      - name: Verify the default browser profile and graphics exports
+        run: node tests/browser/browser-analysis-tools.mjs target/website-runtime
 
       - name: Build and prerender static website
         working-directory: website

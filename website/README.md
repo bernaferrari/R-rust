@@ -14,7 +14,7 @@ pnpm build:runtime
 pnpm dev
 ```
 
-Run `pnpm build:runtime` again after changing Rust code. It builds the web package in `target/website-runtime` and prepares the worker assets. The dev server and production build reuse those assets.
+Run `pnpm build:runtime` again after changing Rust code. It builds the web package in `target/website-runtime` and prepares the worker assets. The dev server and production build select that package unless you set `RPORT_WASM_PKG`.
 
 The website builds with `compact-packages`. R reads one compressed block
 at a time from the bundled package databases. The first build spends extra
@@ -46,26 +46,29 @@ optimized binary against its SHA-256 receipt and writes an installable
 `r-wasm-<version>.tgz` under `target/release-artifacts`. It uses npm locally
 and does not publish. See the [worker example](../crates/r-wasm/README.md).
 
-### Smaller analysis build
+<a id="smaller-analysis-build"></a>
 
-Run `pnpm build:runtime:slim`, then `pnpm test:runtime:slim` with Playwright
-Chromium installed. The test loads the Brotli response in Chromium, checks
-that the compressed Wasm and uncompressed JavaScript loader together stay
-below 9,000,000 bytes, fits a linear model and draws a plot. Node checks
-the restricted functions and PNG and PDF export.
+### R.rs
 
-The separate `target/website-runtime-slim` directory contains the JS bindings,
-raw Wasm, and `r_wasm_bg.wasm.br`. For browsers that accept Brotli, serve the
-`.br` bytes at the **original** `r_wasm_bg.wasm` URL with
-`Content-Type: application/wasm`, `Content-Encoding: br` and
-`Vary: Accept-Encoding`. Keep the raw file for other clients. The browser
-decompresses the response before compiling the module.
+Use the default build for data analysis and visualization. It keeps the help topic index, modeling, graphics and PNG and PDF export. This is the speed-optimized profile called **Slim** in earlier benchmarks. The website and npm package use this build by default. Android uses the native runtime and is unaffected.
 
-The slim build omits the full base manual and replaces six package-development
-functions with explicit errors. See [the list of affected tools](../docs/runtime-checkpoints.md#browser-analysis-tools).
-The normal website build and npm package keep the manual and all functions.
-To preview the slim build, run `RPORT_WASM_PKG=../target/website-runtime-slim pnpm dev`.
-Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
+With Playwright Chromium installed, run `pnpm test:runtime` to check the default build. Chromium loads the Brotli response, fits a model, draws a plot and checks that the compressed Wasm and uncompressed JavaScript loader together stay below 9,000,000 bytes. Node checks the profile, file helpers and graphics exports.
+
+The `target/website-runtime` directory contains the JS bindings, raw Wasm and `r_wasm_bg.wasm.br`. For browsers that accept Brotli, serve the `.br` bytes at the **original** `r_wasm_bg.wasm` URL with `Content-Type: application/wasm`, `Content-Encoding: br` and `Vary: Accept-Encoding`. Keep the raw file for other clients.
+
+### R.rs Extended
+
+Choose Extended for offline access to the complete base R reference manual or the [six package maintenance functions](../docs/runtime-checkpoints.md#browser-analysis-tools). These include entry points for building, checking and installing packages. Host tools and native CRAN binaries still have browser limitations. Extended is an optimized release build, previously called **Full**.
+
+Run these commands from `website/` to build, test and package it separately.
+
+```sh
+pnpm build:runtime:extended
+pnpm test:runtime:extended
+pnpm pack:runtime:extended
+```
+
+The output goes to `target/website-runtime-extended` and `target/release-artifacts/r-wasm-extended-<version>.tgz`. Building or packing Extended leaves the default website assets and package intact. To preview it, run `RPORT_WASM_PKG=../target/website-runtime-extended pnpm dev`. Start `pnpm dev` without that override to use the default build again.
 
 ## Browser benchmarks
 
@@ -75,9 +78,7 @@ for [six linear fits](../docs/performance.md#linear-models), `--extended` for
 more numerical routines, `--workloads` for [37 everyday operations](../docs/performance.md#everyday-workloads),
 `--data` for [15 more data analysis cases](../docs/performance.md#data-analysis),
 `--vectors` for [11 vector and matrix operations](../docs/performance.md#vector-and-matrix-operations),
-or `--sizes` for Brotli sizes. The published comparison uses
-`CARGO_PROFILE_RELEASE_OPT_LEVEL=2 pnpm build:runtime:slim`. The default
-slim build uses `z` to minimize size.
+or `--sizes` for Brotli sizes. Run `pnpm build:runtime:extended` and add `--compare-extended` to include R.rs Extended alongside the default build and webR.
 
 The [native comparison](../docs/performance.md#native-gnu-r-and-openblas)
 uses the same expressions. Build the release CLI first, then run

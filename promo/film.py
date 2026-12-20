@@ -39,8 +39,8 @@ def comparison_stats(name, candidate, reference):
 
 
 native = comparison_stats("native-benchmarks.csv", 1, 2)
-browser = comparison_stats("webr-benchmarks.csv", 2, 4)
-if (native, browser) != ((8, 51, 83), (26, 55, 57)):
+browser = comparison_stats("webr-benchmarks.csv", 3, 4)
+if (native, browser) != ((8, 51, 83), (32, 56, 57)):
     raise ValueError("Update the captions and transcript for new benchmark results")
 
 

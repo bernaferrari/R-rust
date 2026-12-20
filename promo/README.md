@@ -13,9 +13,9 @@ The film compares R.rs against native GNU R and browser-based webR in their resp
 | Comparison | Median time saved | Faster tasks | Measurements |
 | --- | ---: | ---: | --- |
 | Native vs GNU R 4.6.2 | **8%** | 51 of 83 | [Native CSV](../docs/native-benchmarks.csv) |
-| Full Wasm vs webR 0.6.1 | **26%** | 55 of 57 | [Browser CSV](../docs/webr-benchmarks.csv) |
+| Default Wasm vs webR 0.6.1 | **32%** | 56 of 57 | [Browser CSV](../docs/webr-benchmarks.csv) |
 
-The browser figures include one win within 5% and two ties at the published precision. In the native suite, GNU R won 32 tasks. The film uses [the published builds and methods](../docs/benchmark-comparison.md). These comparisons measure runtime on a Mac. They do not measure Android speed, model inference or comparative security.
+The default browser build is the speed-optimized build labeled “Slim” in the CSV. It had one win within 5% and one tie at the published precision. In the native suite, GNU R won 32 tasks. The film uses [the published builds and methods](../docs/benchmark-comparison.md). These comparisons measure runtime on a Mac. They do not measure Android speed, model inference or comparative security.
 
 The [interpreter core](../crates/r-core/src/lib.rs) forbids unsafe Rust. [Ownership checks](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) prevent common memory errors in safe Rust. The [browser memory limit](../website/src/components/CompatibilityPage.tsx) applies to Wasm linear memory. Untrusted scripts still need isolation. See the [safety audit](../docs/safe-api-audit.md).
 
@@ -25,9 +25,9 @@ The [interpreter core](../crates/r-core/src/lib.rs) forbids unsafe Rust. [Owners
 
 [Try the R.rs runtime in Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Embed it in an app](../README.md#try-it-locally)
 
-## Twelve Weeks
+## Same Steps
 
-The piano plays the walking data. Each of the 12 weekly averages sets the pitch of one note. The first four notes return when the memory grid settles. At 32.73 seconds the melody speeds up and slows down with the line, so you hear each point as the chart reaches it. The two benchmark bars have separate rhythms, with 51 taps on the left and 55 on the right.
+A short piano theme opens the film. The guitar answers, then bass and brushes settle into a bossa nova rhythm as the browser and phone appear. The rhythm drops away at the memory grid. When the walking question appears, the opening melody returns and climbs with the graph. Its last chord rings out over the R.rs logo.
 
 ## Reproduce the film
 
@@ -46,7 +46,7 @@ The renderer writes the cover and video to [website/public/film](../website/publ
 
 ## Verify the data
 
-The [sample analysis](analysis.R) computes weekday and weekly means and compares the final two four-week periods before rounding. The renderer reads [the resulting values](analysis.txt) and animates the points, calendar and line chart. The [score](score.py) synthesizes the bowed voices, percussion, room sound and keys locally. The published mix layers the Steinway instrument installed with GarageBand over those keys. The instrument library stays on the Mac. On machines without that bank the renderer uses the synthesized keys alone, preserving the melody and timing.
+The [sample analysis](analysis.R) computes weekday and weekly means and compares the final two four-week periods before rounding. The renderer reads [the resulting values](analysis.txt) and animates the points, calendar and line chart. The [score](score.py) synthesizes the guitar, bass, percussion, room sound and keys locally. The published mix layers the Steinway instrument installed with GarageBand over those keys. The instrument library stays on the Mac. On machines without that bank the renderer uses the synthesized keys alone, preserving the melody and timing.
 
 ```sh
 scripts/cargo_dev.sh build --release -p r-host-cli

@@ -1,4 +1,4 @@
-"""Twelve Weeks. An original chamber score for the 42-second R.rs film."""
+"""Same Steps. A 21-bar bossa nova miniature for the R.rs film, in D major."""
 
 from pathlib import Path
 import wave
@@ -11,10 +11,6 @@ TAU = 2 * np.pi
 rng = np.random.default_rng(2112)
 mix = np.zeros((42 * RATE, 2))
 room = np.zeros_like(mix)
-weeks = np.fromstring((HERE / "analysis.txt").read_text().splitlines()[2], sep=" ")
-# Map the twelve weekly means onto a D minor scale, low C to high D.
-scale = np.array([60, 62, 64, 65, 67, 69, 70, 72, 74])
-theme = scale[np.searchsorted([6200, 6480, 6750, 6900, 7250, 7600, 7780, 8100], weeks)]
 
 
 def clock(duration):
@@ -34,7 +30,7 @@ def put(start, sound, gain, pan, send):
 
 
 def grain(t, low, high):
-    # Restrict the spectrum of each hammer, bow or footstep independently.
+    # Restrict the spectrum of the piano action and brushes independently.
     f = np.fft.rfftfreq(len(t), 1 / RATE)
     band = np.exp(-((f / high) ** 2)) - np.exp(-((f / low) ** 2))
     x = np.fft.irfft(np.fft.rfft(rng.standard_normal(len(t))) * band, n=len(t))
@@ -78,7 +74,7 @@ def felt(n, t):
     mono = bank[i : i + round(44100 * 2.89)].mean(axis=1)
     x = np.interp(pos, np.arange(len(mono)), mono, right=0)
     # Round off the upper harmonics, keep the attack and quiet the pedal noise.
-    x = np.convolve(x, np.hanning(15) / 7, "same")
+    x = np.convolve(x, np.hanning(11) / 5, "same")
     return (
         x
         * 0.296
@@ -102,7 +98,7 @@ def key(s, n, g=0.32, pan=0, d=2.1, reverse=False):
         x += a * partial * np.exp(-t * (1.14 + 0.26 * h + 0.027 * h * h))
     x *= 0.52 * (1 - np.exp(-190 * t)) * np.minimum(1, (d - t) * 22)
     if bank is not None:
-        x = 0.095 * x + 0.95 * felt(n, t) * np.minimum(1, (d - t) * 9)
+        x = 0.08 * x + 0.95 * felt(n, t) * np.minimum(1, (d - t) * 9)
     attack = clock(min(d, 0.11))
     x[: len(attack)] += (
         (grain(attack, 340, 2700) * 0.066 + np.sin(attack * TAU * 152) * 0.105)
@@ -112,230 +108,229 @@ def key(s, n, g=0.32, pan=0, d=2.1, reverse=False):
     put(s, x[::-1] if reverse else x, g, pan, 0.37)
 
 
-def wood(s, n, g, pan=0, d=0.65, glass=False):
-    """A tuned, damped wooden tine or its longer glass overtone."""
+def pluck(s, n, g, d, low=False):
+    """A finger rolls off the string. The bridge damps the higher partials first."""
     t = clock(d)
     f = hz(n)
-    ratios = [1, 2.71, 5.17, 8.29] if glass else [1, 3.96, 9.17, 12.8]
-    x = sum(
-        a * np.sin(TAU * f * r * t) * np.exp(-k * t / d)
-        for a, r, k in zip([1, 0.30, 0.18, 0.066], ratios, [5, 10, 26, 34])
-        if f * r < 16500
-    )
-    x *= 1 - np.exp(-750 * t)
-    x *= np.minimum(1, (d - t) * 90)
-    put(s, x, g, pan, 0.56 if glass else 0.18)
-
-
-def bow(s, n, d, g, pan=0, slide=0):
-    """A single bowed voice. Each entry has its own speed and intonation."""
-    t = clock(d)
-    f = hz(n)
-    vibrato = np.sin(TAU * rng.uniform(4.25, 5.0) * t + 0.24 * np.sin(11 * t))
-    pitch = 0.0039 * vibrato * (1 - np.exp(-2.3 * t)) + slide * np.exp(-14 * t) / 12
-    phase = TAU * f * np.cumsum(1 + pitch) / RATE
+    phase = TAU * f * (t + 0.00044 * (1 - np.exp(-t * 34)))
+    place = 0.225 if low else 0.172
     x = np.zeros_like(t)
-    for i in range(1, 16):
-        # Body resonance, low-pass rolloff and a dark, near-bridge tone.
-        a = (
-            (1 + 0.68 * np.exp(-(((i * f - 440) / 125) ** 2)))
-            * np.exp(-((i * f / 1450) ** 2))
-            / i**1.21
-        )
+    for k in range(1, 14):
+        colour = np.sin(np.pi * k * place) / k**1.51
         x += (
-            a * np.sin(i * phase + rng.uniform(-0.42, 0.42)) * (1 - np.exp(-t * 29 / i))
+            colour
+            * np.sin(k * phase * (1 + 0.000025 * k * k))
+            * np.exp(-t * (1.6 + 0.48 * k + 0.056 * k * k))
         )
-    x += 0.027 * grain(t, 280, 3700)
-    swell = np.sin(np.pi * t / d) ** 0.84 * (0.93 + 0.07 * np.sin(8 * t))
-    put(s, x * swell, g * 0.68, pan, 0.62)
+    attack = clock(0.062)
+    x[: len(attack)] += (
+        0.044 * grain(attack, 220, 1700 if low else 4500) * np.exp(-58 * attack)
+    )
+    x *= np.minimum(1, t * 370) * np.minimum(1, (d - t) * 17)
+    put(s, x, g, 0 if low else -0.39, 0.17 if low else 0.44)
 
 
-def step(s, left, g):
-    """Dull heel, then a lighter scuff. Leave the space between pairs empty."""
-    t = clock(0.33)
-    pan = -0.34 if left else 0.34
-    x = (0.48 * grain(t, 40, 240) + 0.12 * grain(t, 320, 2300)) * np.exp(-t * 28)
-    x += 0.19 * np.sin(TAU * (98 if left else 123.47) * t) * np.exp(-t * 14)
-    x += 0.033 * grain(t, 1500, 6300) * np.exp(-(((t - 0.068) / 0.029) ** 2))
+def brush(s, accent):
+    t = clock(0.172)
+    # A pair of short inward strokes answers a longer outward stroke.
+    hiss = grain(t, 1250, 7100)
+    env = np.sin(np.pi * t / 0.172) ** 1.8 * np.exp(-t * 11)
+    put(s, hiss * env, accent * 0.48, 0.37, 0.13)
+
+
+def stick(s, g):
+    t = clock(0.101)
+    x = 0.55 * grain(t, 600, 4200) * np.exp(-t * 172)
+    for f, a in [(476, 0.73), (1163, 0.42), (1784, 0.51), (2831, 0.19)]:
+        x += a * np.sin(TAU * f * t) * np.exp(-t * 79)
     put(
-        s,
-        x * np.minimum(1, t * 310) * np.minimum(1, (0.33 - t) * 60),
-        g * 0.60,
-        pan,
-        0.18,
+        s, x * np.minimum(1, t * 1200) * np.minimum(1, (0.101 - t) * 60), g, -0.16, 0.26
     )
 
 
-def chord(s, notes, g, d=2.5):
-    for i, n in enumerate(notes):
-        key(s + 0.026 * i, n, g / (1 + 0.19 * i), -0.25 + 0.14 * i, d)
+# Each bar lasts two seconds. Bass, fifth and inner voices are written
+# separately so the melody stays audible on small speakers.
+D = (38, 45, [54, 57, 61, 64])
+G = (31, 38, [55, 59, 62, 64])
+Bm = (35, 42, [54, 57, 61, 62])
+E9 = (40, 35, [52, 56, 62, 66])
+Em = (40, 35, [55, 59, 62, 66])
+A = (33, 40, [55, 59, 61, 66])
+Fsm = (42, 37, [52, 57, 61, 64])
+home = (38, 45, [54, 57, 59, 64])
+# Logo | same idea on two screens | measurements | memory | local AI |
+# the walking question and answer | logo.
+chart = [
+    D,
+    G,
+    D,
+    G,
+    (Em, A),
+    Bm,
+    E9,
+    Em,
+    A,
+    D,
+    G,
+    (Em, A),
+    Bm,
+    Fsm,
+    (Em, A),
+    D,
+    G,
+    (Bm, A),
+    home,
+    (G, A),
+    home,
+]
+levels = [
+    0.53,
+    0.61,
+    0.87,
+    0.86,
+    0.83,
+    1,
+    0.97,
+    1,
+    0.98,
+    0.43,
+    0.59,
+    0.68,
+    0.69,
+    0.80,
+    0.76,
+    0.66,
+    0.84,
+    1,
+    0.91,
+    0.39,
+    0.62,
+]
 
 
-# A close first statement. The strings arrive after the question in the keys.
-for i, s in enumerate([0.10, 0.75, 1.09, 1.72, 2.72, 3.08, 3.49, 3.68]):
-    key(
-        s,
-        theme[i],
-        [0.42, 0.29, 0.33, 0.39, 0.25, 0.28, 0.22, 0.16][i],
-        -0.23 + 0.05 * i,
+def strum(s, voicing, g, hold):
+    for i, n in enumerate(voicing):
+        pluck(s + i * 0.011, n, 0.81 * g * [0.89, 0.74, 0.82, 1][i], hold)
+
+
+def rhythm(bar, harmony, level):
+    time = 2 * bar
+    split = len(harmony) == 2
+    first, second = harmony if split else (harmony, harmony)
+    if bar in (0, 9, 19, 20):
+        strum(time + 0.016, first[2], 0.138 * level, 1.82)
+        pluck(time + 0.008, first[0], 0.38 * level, 1.7, True)
+        if split:
+            strum(time + 1.02, second[2], 0.115 * level, 0.87)
+        return
+    # Alternate two halves of a bossa pattern, anticipating the next bar.
+    hits = (
+        [(0, 0.39), (0.754, 0.162), (1.266, 0.35), (1.764, 0.18)]
+        if bar % 2
+        else [(0, 0.28), (0.516, 0.36), (1.018, 0.21), (1.762, 0.18)]
     )
-bow(0.32, 38, 4.26, 0.20, -0.17)
-bow(1.04, 57, 3.03, 0.103, 0.32)
-key(2.54, 50, 0.23, 0.33, 1.51, True)
-# Eighty-four grains split in stereo as the points settle into the browser.
-for i in range(84):
-    wood(
-        3.26 + i * 0.0125,
-        theme[i // 7] + 12,
-        0.004 + 0.010 * i / 84,
-        (-1 if i < 42 else 1) * 0.64,
-        0.112,
-    )
-chord(4.05, [34, 53, 57, 60], 0.32)
-for i, s in enumerate([4.23, 4.92, 5.31, 5.84]):
-    key(s, theme[8 + i], 0.32, -0.34)
-    wood(s + 1.84, theme[8 + i] - 12, 0.134, 0.38, 0.91)
-bow(4.23, 53, 3.15, 0.115, -0.46)
-bow(5.39, 41, 4.48, 0.22, 0.05)
-chord(6.05, [41, 48, 57, 64], 0.245)
-key(7.92, 55, 0.26, 0.23)
-key(8.26, 57, 0.21, 0.08)
-wood(8.65, 76, 0.135, 0.38, 1.64, True)
-key(8.82, 45, 0.31, -0.09, 1.18, True)
-
-
-def trace_times(values):
-    """Invert film.py's smootherstep to strike as the line reaches each point."""
-    u = np.linspace(0, 1, 1001)
-    return np.interp(values, u**3 * (10 - 15 * u + 6 * u**2), u)
-
-
-# A pair of wooden counting mechanisms follows the two performance bars.
-for s, count, pan, n in [(10.74, 51, -0.55, 62), (11.58, 55, 0.55, 69)]:
-    for i in range(count):
-        p = (i + 0.5) / count
-        pos = trace_times(p)
-        wood(
-            s + 1.58 * pos,
-            n + rng.uniform(-0.65, 0.65),
-            0.023 if i % 5 else 0.053,
-            pan,
-            0.033,
+    if bar in (4, 8, 11, 14, 18):
+        hits = hits[:-1]
+    for i, (offset, hold) in enumerate(hits):
+        chord = first if offset < 1 else second
+        strum(
+            time + offset,
+            chord[2],
+            level * (0.133 if i in (0, 2) else 0.102),
+            hold * 1.33,
         )
-        t = clock(0.025)
-        put(
-            s + 1.58 * pos,
-            grain(t, 670, 4100) * np.exp(-t * 220) * np.minimum(1, t * 3500),
-            0.015,
-            pan,
-            0.18,
+    pluck(time + 0.009, first[0], level * 0.374, 0.81, True)
+    pluck(time + 1.014, second[0] if split else first[1], level * 0.295, 0.69, True)
+    if bar in (3, 6, 10, 13, 16, 17):
+        pluck(
+            time + 1.745,
+            chart[bar + 1][0] - 1 if len(chart[bar + 1]) == 3 else second[0] + 1,
+            level * 0.167,
+            0.23,
+            True,
         )
-for i, (s, n) in enumerate(
-    [
-        (10, 38),
-        (10.72, 50),
-        (11.16, 57),
-        (11.57, 60),
-        (12.08, 52),
-        (12.84, 45),
-        (13.34, 34),
-        (13.99, 53),
-        (14.40, 60),
-        (14.79, 64),
-        (15.36, 57),
-        (16, 36),
-        (16.57, 48),
-        (16.96, 55),
-    ]
-):
-    key(s, n, 0.37 if n < 48 else 0.24, 0.17 * (-1) ** i, 1.3 if n >= 48 else 2.25)
-for s in [9.98, 11.55, 13.34, 14.78, 16.0]:
-    step(s, True, 0.32)
-    step(s + 0.43, False, 0.2)
-# A moving pizzicato counterline answers the bass in groups of three, three, two.
-for start, pitches in [
-    (10.06, [69, 64, 62, 69, 64, 65, 72, 69]),
-    (11.67, [67, 64, 60, 69, 64, 62, 67, 64]),
-    (13.31, [65, 60, 57, 65, 60, 57, 69, 67]),
-    (14.92, [64, 60, 57, 67, 62, 60, 69, 64]),
-]:
-    for i, pitch in enumerate(pitches):
-        accent = i in (0, 3, 6)
-        wood(
-            start + 0.204 * i + rng.uniform(-0.012, 0.012),
-            pitch,
-            0.108 if accent else 0.06,
-            0.39 if accent else -0.24,
-            0.44 if accent else 0.22,
-        )
-bow(10.39, 45, 3.39, 0.128, 0.32)
-bow(12.87, 41, 3.53, 0.22, -0.15, -0.45)
-bow(14.52, 64, 2.96, 0.096, -0.44)
-bow(15.42, 43, 2.46, 0.166, 0.33)
+    if bar in (1, 10, 15, 18):
+        return
+    for j, g in enumerate([0.018, 0.029, 0.014, 0.035, 0.016, 0.026, 0.013, 0.031]):
+        if j > 5 and bar in (8, 14, 18):
+            break
+        brush(time + j * 0.25 - 0.028 + (0.011 if j % 2 else 0), g * level)
+    for off, g in (
+        [(0.502, 0.09), (1.252, 0.076)]
+        if bar % 2
+        else [(0, 0.067), (0.756, 0.105), (1.506, 0.068)]
+    ):
+        if bar not in (8, 14, 18) or off < 1:
+            stick(time + off, g * level * 0.56)
 
-# Let the mechanism stop. Every other diagonal of the grid sounds like glass.
-for i in range(16):
-    wood(
-        17.93 + i * 0.099,
-        [62, 69, 72, 76, 77, 81, 84, 88][i // 2],
-        0.021 if i % 2 else 0.044,
-        0.59 - i * 0.074,
-        1.38,
-        True,
-    )
-key(18.06, 38, 0.38, 0.18, 3.5)
-bow(18.38, 50, 4.3, 0.185, -0.24)
-bow(18.96, 57, 3.64, 0.13, 0.38)
-for s, n in [(19.83, 65), (20.56, 60), (20.92, 64), (21.66, 67)]:
-    key(s, n, 0.305, -0.25)
-for i, n in enumerate([41, 48, 57, 64]):
-    key(22.03 + i * 0.12, n, 0.245, (i - 2) * 0.27, 1.97 - i * 0.12, True)
 
-# A wide, bowed answer to the dry opening. Leave a breath before the calendar.
-chord(24.01, [34, 41, 53, 57, 64], 0.36, 3.4)
-for s, n, d, g, pan in [
-    (23.61, 46, 3.69, 0.21, -0.27),
-    (23.84, 60, 2.74, 0.113, 0.41),
-    (24.17, 69, 2.42, 0.092, -0.5),
-    (25.48, 41, 4.0, 0.22, 0.14),
-    (25.96, 55, 3.19, 0.137, -0.48),
-    (26.56, 64, 2.52, 0.121, 0.46),
-    (27.10, 67, 2.35, 0.085, -0.13),
-]:
-    bow(s, n, d, g, pan)
-chord(26.42, [36, 43, 52, 62], 0.29)
-key(27.78, 60, 0.22, 0.3)
-wood(28.53, 67, 0.16, 0.16, 1.27, True)
+for bar, (harmony, level) in enumerate(zip(chart, levels)):
+    rhythm(bar, harmony, level)
 
-# Twelve weeks. The closing phrase follows the exact arrival of each vertex.
-step(29.96, True, 0.38)
-step(30.44, False, 0.24)
-key(30.02, 38, 0.36, 0.08, 3.5)
-key(30.46, 57, 0.24, -0.31)
-key(31.11, 60, 0.26, 0.16)
-key(31.57, 64, 0.27, -0.12)
-bow(30.39, 45, 4.28, 0.20, 0.33)
-bow(31.30, 53, 3.26, 0.118, -0.53)
-arrivals = 32.73 + 1.64 * trace_times(np.arange(12) / 11)
-for i, (s, n) in enumerate(zip(arrivals, theme)):
-    wood(s, n, 0.25 if i in (0, 3, 8, 11) else 0.16, i / 16 - 0.34, 0.54)
-    key(s + 0.008, n + 12, 0.13, i / 19 - 0.32, 0.47)
-chord(34.37, [38, 45, 54, 61, 64], 0.42, 3.69)
-bow(33.98, 50, 3.95, 0.235, -0.36)
-bow(34.08, 57, 3.47, 0.132, 0.31)
-bow(34.18, 66, 3.51, 0.117, 0.55)
-for i, s in enumerate([34.45, 35.24, 35.78, 36.52]):
-    key(s, theme[8 + i], 0.27, -0.22 + 0.11 * i)
-# The opening interval returns, with the third raised at the logo.
-chord(38.06, [38, 45, 57, 64], 0.30, 3.42)
-for s, n, g in [
-    (38.1, 66, 0.34),
-    (38.73, 61, 0.24),
-    (39.09, 64, 0.29),
-    (39.73, 62, 0.35),
+
+# Two related phrases, a rising sixth and a stepwise answer. Durations
+# and offsets are in quarter notes. The pickup leans behind the beat.
+call = [(0, 66, 1.27), (1.48, 69, 0.44), (2, 74, 1.36), (3.48, 73, 0.41)]
+answer = [(0, 71, 1.35), (1.50, 69, 0.42), (2, 66, 0.78), (3, 64, 0.91)]
+turn = [(0, 67, 0.83), (1, 66, 0.44), (1.5, 64, 1.22), (3, 61, 0.83)]
+
+
+def phrase(bar, notes, level=1, lower=None):
+    for i, (beat, n, length) in enumerate(notes):
+        s = bar * 2 + beat * 0.5 + 0.032 + (0.012 if i % 2 else 0)
+        d = length * 0.5 + 0.24
+        g = (0.373 if i == 0 else 0.326 if length >= 0.7 else 0.241) * level
+        key(s, n, g, 0.12, d)
+        if lower:
+            key(s + 0.012, lower[i], g * 0.48, -0.13, d)
+
+
+# Expose the tune, then repeat it in harmony when the second screen opens.
+phrase(0, call)
+phrase(1, answer)
+phrase(2, call, 0.98, [62, 66, 69, 69])
+phrase(3, answer, 0.96, [67, 66, 62, 59])
+phrase(4, turn, 0.87)
+# Move the piano into a lower register under the numbers.
+phrase(5, [(0, 62, 1.34), (1.5, 64, 0.45), (2, 66, 1.82)], 0.85)
+phrase(6, [(0.5, 64, 0.41), (1, 62, 0.78), (2, 59, 1.6)], 0.83)
+phrase(7, [(0, 59, 1.32), (1.5, 62, 0.45), (2, 67, 1.33), (3.5, 66, 0.39)], 0.92)
+phrase(8, [(0, 64, 1.55), (2, 61, 0.76)], 0.90)
+# An exposed reply over the grid before the rhythm returns.
+phrase(9, [(0, 62, 2.56), (3, 64, 0.66)], 0.86)
+phrase(10, [(0, 67, 1.35), (1.5, 69, 0.44), (2, 71, 1.68)], 0.85)
+phrase(11, turn, 0.79)
+# Broaden the melody, then pause before the calendar.
+phrase(12, [(0, 74, 2.38), (2.5, 73, 0.43), (3, 71, 0.85)], 0.88, [66, 69, 66])
+phrase(13, [(0, 69, 2.33), (2.5, 66, 0.46), (3, 64, 0.79)], 0.85, [61, 62, 61])
+phrase(14, [(0, 67, 0.82), (1, 66, 0.4), (1.5, 64, 1.22)], 0.78)
+# The question recalls the opening. The answer climbs as the chart appears.
+phrase(15, call, 0.91)
+phrase(16, [(0, 71, 1.42), (1.5, 69, 0.46), (2, 71, 0.83), (3, 73, 0.84)], 0.96)
+phrase(
+    17,
+    [(0, 74, 1.34), (1.5, 76, 0.42), (2, 78, 1.3), (3.5, 76, 0.46)],
+    1,
+    [66, 69, 73, 69],
+)
+phrase(18, [(0, 74, 2.8)], 0.94, [69])
+# Logo. The opening pickup now resolves onto a sustained D6/9.
+phrase(19, [(0, 66, 1.27), (1.48, 69, 1.08), (3, 73, 0.66)], 0.84)
+phrase(20, [(0, 74, 3.43)], 0.86, [66])
+key(40.021, 50, 0.20, -0.18, 1.95)
+# Let the guitar echo the piano at each reveal. Break the rhythm under
+# the last chord and let the strings ring into the cut.
+for s, level in [
+    (1.05, 0.074),
+    (5.05, 0.064),
+    (19.05, 0.063),
+    (35.05, 0.074),
+    (40.05, 0.074),
 ]:
-    key(s, n, g, -0.13, 2.08)
-wood(39.737, 74, 0.124, 0.28, 2.14, True)
+    for i, n in enumerate([66, 69, 74]):
+        pluck(s + i * 0.118, n, level, 1.24)
+key(36.03, 50, 0.148, -0.17, 1.81)
+key(36.058, 57, 0.114, -0.08, 1.84)
 
 
 def finish():
@@ -347,14 +342,14 @@ def finish():
             -t * 4.7
         )
         ir *= np.clip((t - 0.019) * 85, 0, 1)
-        ir *= 0.19 / np.linalg.norm(ir)
+        ir *= 0.204 / np.linalg.norm(ir)
         for delay, g in [(0.021, 0.39), (0.032, 0.24), (0.056, 0.21), (0.087, 0.18)]:
             ir[round(RATE * (delay + rng.uniform(-0.004, 0.004)))] += g
         send = room[:, side] * 0.69 + room[:, 1 - side] * 0.31
         wet = np.fft.irfft(np.fft.rfft(send, size) * np.fft.rfft(ir, size), size)
         mix[:, side] += wet[: len(mix)]
     mix[:] *= np.clip((42 - clock(42)) / 0.73, 0, 1)[:, None]
-    master = np.tanh(mix * 0.93)
+    master = np.tanh(mix * 1.73)
     with wave.open(str(HERE / "score.wav"), "wb") as f:
         f.setparams((2, 2, RATE, 0, "NONE", "NONE"))
         f.writeframes((master * (24000 / np.max(abs(master)))).astype("<i2").tobytes())

@@ -1,7 +1,7 @@
 WEBVTT
 
 00:00:00.000 --> 00:00:03.450
-[Piano plays the walking data]
+[Piano and guitar play a bossa nova theme]
 R.rs. R, written in Rust.
 
 00:00:03.850 --> 00:00:09.400
@@ -13,8 +13,8 @@ Native R.rs took 8% less time than GNU R
 at the median. It won 51 of 83 tasks.
 
 00:00:13.700 --> 00:00:17.750
-In Chromium, it took 26% less time than
-webR at the median and won 55 of 57 tasks.
+In Chromium, it took 32% less time than
+webR at the median and won 56 of 57 tasks.
 
 00:00:18.000 --> 00:00:21.000
 The core forbids unsafe Rust. Rust catches
@@ -32,7 +32,8 @@ A local AI agent could use R instead of
 JavaScript to analyze data and draw charts.
 
 00:00:30.000 --> 00:00:33.500
-[On-device AI concept with sample data]
+[Piano theme returns]
+On-device AI concept with sample data
 Am I walking more lately?
 
 00:00:33.500 --> 00:00:37.600

@@ -6,13 +6,16 @@ import { createServer } from "node:http"
 import { once } from "node:events"
 import { chromium } from "@playwright/test"
 
-const root = new URL("../../target/website-runtime-slim/", import.meta.url)
+const root = new URL("../../target/website-runtime/", import.meta.url)
 const glue = await readFile(new URL("r_wasm.js", root))
 const packed = await readFile(new URL("r_wasm_bg.wasm.br", root))
 // Count the loader at its full size even when a CDN might compress it.
 const budget = 9_000_000
 const total = glue.length + packed.length
-assert.ok(total < budget, `Slim Wasm and JS must stay below 9 MB, got ${total} bytes`)
+assert.ok(
+  total < budget,
+  `R.rs Wasm and JS must stay below 9 MB, got ${total} bytes`
+)
 
 const server = createServer((req, res) => {
   switch (req.url) {
@@ -23,11 +26,13 @@ const server = createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "text/javascript" }).end(glue)
       break
     case "/r_wasm_bg.wasm":
-      res.writeHead(200, {
-        "Content-Type": "application/wasm",
-        "Content-Encoding": "br",
-        "Content-Length": packed.length,
-      }).end(packed)
+      res
+        .writeHead(200, {
+          "Content-Type": "application/wasm",
+          "Content-Encoding": "br",
+          "Content-Length": packed.length,
+        })
+        .end(packed)
       break
     default:
       res.writeHead(404).end()

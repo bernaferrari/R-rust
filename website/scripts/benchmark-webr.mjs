@@ -17,17 +17,18 @@ const manifest = await readFile(new URL("package.json", webR), "utf8").catch(
   }
 )
 const { version } = JSON.parse(manifest)
+const compareExtended = process.argv.includes("--compare-extended")
+const profiles = compareExtended ? ["rrs", "extended"] : ["rrs"]
 const roots = {
-  full: new URL("website-runtime/", target),
-  slim: new URL("website-runtime-slim/", target),
+  rrs: new URL("website-runtime/", target),
+  extended: new URL("website-runtime-extended/", target),
   webr: new URL("dist/", webR),
 }
 // Compare just the core modules under identical settings. Separate webR
 // libraries are reported individually and never added to its core size.
 if (process.argv.includes("--sizes")) {
   for (const [name, file] of [
-    ["full", "r_wasm_bg.wasm"],
-    ["slim", "r_wasm_bg.wasm"],
+    ...profiles.map((name) => [name, "r_wasm_bg.wasm"]),
     ["webr", "R.wasm"],
     ["webr", "libRblas.so"],
     ["webr", "libRlapack.so"],
@@ -85,7 +86,7 @@ try {
   console.log(cpus()[0].model, "Chromium", browser.version(), "webR", version)
 
   const rows = await page.evaluate(
-    async ({ setup, cases }) => {
+    async ({ setup, cases, profiles }) => {
       // Each engine stays in its own worker. Every request returns one R string.
       function rove(name) {
         const source = `
@@ -120,8 +121,7 @@ try {
       })
       await runtime.init()
       const engines = {
-        full: rove("full"),
-        slim: rove("slim"),
+        ...Object.fromEntries(profiles.map((name) => [name, rove(name)])),
         webr: (code) => runtime.evalRString(code),
       }
       for (const run of Object.values(engines)) {
@@ -134,8 +134,8 @@ try {
           const code = `for (i in 1:${count}) y <- ${expression}
                     sprintf("%.15g", sum(y))`
           const names = Object.keys(engines)
-          const samples = { full: [], slim: [], webr: [] }
-          const answers = { full: [], slim: [], webr: [] }
+          const samples = Object.fromEntries(names.map((name) => [name, []]))
+          const answers = Object.fromEntries(names.map((name) => [name, []]))
           // Rotate first position, warm up three times and keep nine batches.
           for (let i = 0; i < 12; i++) {
             for (const name of names) {
@@ -151,7 +151,7 @@ try {
           const medians = Object.fromEntries(
             names.map((name) => [name, samples[name].sort((a, b) => a - b)[4]])
           )
-          const checks = []
+          const checks = {}
           for (const name of Object.keys(engines)) {
             current = name
             const result = await engines[name](
@@ -160,7 +160,7 @@ try {
                at <- if (n <= 128) seq_len(n) else 1 + floor((0:127) * (n - 1) / 127)
                paste(sprintf("%.15g", c(n, sum(v * v), sum(seq_along(v) * v), v[at])), collapse = " ")`
             )
-            checks.push(result.split(" ").map(Number))
+            checks[name] = result.split(" ").map(Number)
           }
           rows.push({ expression, medians, answers, checks })
         } catch (error) {
@@ -169,7 +169,7 @@ try {
       }
       return rows
     },
-    { setup, cases }
+    { setup, cases, profiles }
   )
 
   function matches(x, reference) {
@@ -178,21 +178,24 @@ try {
       Math.abs(x - reference) <= 1e-8 * Math.max(1, Math.abs(reference))
     )
   }
+  const engines = [...profiles, "webr"]
+  const labels = { rrs: "R.rs", extended: "R.rs Extended", webr: "webR" }
   console.log(
-    "| R expression | Full (ms) | Slim (ms) | webR (ms) |\n| --- | ---: | ---: | ---: |"
+    `| R expression | ${engines.map((name) => labels[name] + " (ms)").join(" | ")} |`
   )
+  console.log(`| --- |${" ---: |".repeat(engines.length)}`)
   // Keep reporting independent rows after a failure, but never count an
   // exception or an output mismatch as a performance result.
   for (const { expression, medians, answers, checks, failure } of rows) {
     let issue = failure
     if (!issue) {
-      const reference = checks[2]
-      for (const [index, name] of ["full", "slim", "webr"].entries()) {
+      const reference = checks.webr
+      for (const name of engines) {
         if (!answers[name].every((x) => matches(x, answers.webr[0]))) {
           issue = name + " sum mismatch"
           break
         }
-        const result = checks[index]
+        const result = checks[name]
         if (
           result[0] <= 0 ||
           result[0] !== reference[0] ||
@@ -210,7 +213,8 @@ try {
       console.error(expression, issue)
       continue
     }
-    const times = [medians.full, medians.slim, medians.webr]
+    const times = engines
+      .map((name) => medians[name])
       .map((ms) => ms.toFixed(2))
       .join(" | ")
     console.log(`| \`${expression}\` | ${times} |`)

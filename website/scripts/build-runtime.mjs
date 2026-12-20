@@ -4,19 +4,25 @@ import { fileURLToPath } from "node:url"
 import { resolve } from "node:path"
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib"
 import { checkBrowserPackage } from "./browser-package.mjs"
+import { runtimeProfile } from "./runtime-profile.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
-const slim = process.argv.includes("--slim")
-const output = resolve(root, slim ? "target/website-runtime-slim" : "target/website-runtime")
+const { extended, name, output, packageName } = runtimeProfile(
+  process.argv.slice(2)
+)
 const env = { ...process.env }
-if (slim) {
-  env.RPORT_WASM_FEATURES = [env.RPORT_WASM_FEATURES, "browser-analysis-tools"]
-    .filter(Boolean)
-    .join(",")
-  env.CARGO_PROFILE_RELEASE_OPT_LEVEL ??= "z"
+const features = new Set(
+  (env.RPORT_WASM_FEATURES ?? "").split(/[,\s]+/).filter(Boolean)
+)
+if (extended) {
+  features.delete("browser-analysis-tools")
+} else {
+  features.add("browser-analysis-tools")
+  env.CARGO_PROFILE_RELEASE_OPT_LEVEL ??= "2"
   env.CARGO_PROFILE_RELEASE_LTO ??= "fat"
   env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= "1"
 }
+env.RPORT_WASM_FEATURES = [...features].join(",")
 const result = spawnSync(
   "bash",
   [
@@ -30,9 +36,14 @@ const result = spawnSync(
 )
 if (result.error) throw result.error
 if (result.status !== 0) process.exit(result.status ?? 1)
-if (slim) {
-  // Keep the full website and npm builds independent of the optional profile.
-  await checkBrowserPackage(output)
+await checkBrowserPackage(output)
+const manifest = resolve(output, "package.json")
+const metadata = JSON.parse(await readFile(manifest, "utf8"))
+metadata.name = packageName
+metadata.rRsProfile = name
+await writeFile(manifest, JSON.stringify(metadata, null, 2) + "\n")
+console.log(`Built ${name} in ${output}`)
+if (!extended) {
   const path = resolve(output, "r_wasm_bg.wasm")
   const binary = await readFile(path)
   const packed = brotliCompressSync(binary, {
@@ -44,8 +55,9 @@ if (slim) {
   if (!brotliDecompressSync(packed).equals(binary))
     throw new Error("Brotli verification failed")
   await writeFile(path + ".br", packed)
-  console.log(`Slim Wasm: ${binary.length} bytes, ${packed.length} with Brotli in ${output}`)
-} else {
+  console.log(
+    `R.rs Wasm: ${binary.length} bytes, ${packed.length} with Brotli in ${output}`
+  )
   process.env.RPORT_WASM_PKG = output
   await import("./prepare-runtime.mjs")
 }
