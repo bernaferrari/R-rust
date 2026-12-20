@@ -14,12 +14,16 @@ pub fn get_attrib(
     attr_name: &str,
 ) -> Option<ValueId> {
     let mut cursor = heap.get(obj)?.attrib;
+    let cached = interner.cached_symbol(attr_name);
     let mut cycle = crate::prim::CycleGuard::new(cursor);
     while cursor != ValueId::NIL {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
-                    && interner.symbol_name(*name) == attr_name
+                    && match cached {
+                        Some(target) => *name == target,
+                        None => interner.symbol_name(*name) == attr_name,
+                    }
                 {
                     return Some(*car);
                 }

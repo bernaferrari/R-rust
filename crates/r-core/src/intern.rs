@@ -105,11 +105,62 @@ struct SymbolEntry {
     s4: bool,
 }
 
+/// Lazily populated IDs for hot built-in symbols so callers compare integers
+/// instead of dereferencing symbol names.
+#[derive(Debug, Default, Clone, Copy)]
+struct CommonSyms {
+    dots: Option<SymId>,
+    empty: Option<SymId>,
+    class: Option<SymId>,
+    dim: Option<SymId>,
+    names: Option<SymId>,
+    dimnames: Option<SymId>,
+    row_names: Option<SymId>,
+    tsp: Option<SymId>,
+    levels: Option<SymId>,
+    s3_class: Option<SymId>,
+}
+
+impl CommonSyms {
+    fn record(&mut self, name: &str, id: SymId) {
+        match name {
+            "..." => self.dots = Some(id),
+            "" => self.empty = Some(id),
+            "class" => self.class = Some(id),
+            "dim" => self.dim = Some(id),
+            "names" => self.names = Some(id),
+            "dimnames" => self.dimnames = Some(id),
+            "row.names" => self.row_names = Some(id),
+            "tsp" => self.tsp = Some(id),
+            "levels" => self.levels = Some(id),
+            ".S3Class" => self.s3_class = Some(id),
+            _ => {}
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<Option<SymId>> {
+        match name {
+            "..." => Some(self.dots),
+            "" => Some(self.empty),
+            "class" => Some(self.class),
+            "dim" => Some(self.dim),
+            "names" => Some(self.names),
+            "dimnames" => Some(self.dimnames),
+            "row.names" => Some(self.row_names),
+            "tsp" => Some(self.tsp),
+            "levels" => Some(self.levels),
+            ".S3Class" => Some(self.s3_class),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct SymbolInterner {
     symbols: Vec<SymbolEntry>,
     symbol_index: HashMap<Rc<str>, SymId>,
     byte_symbols: HashMap<Rc<[u8]>, SymId>,
+    common: CommonSyms,
     strings: Vec<StoredStr>,
     // A bounded prefix of decimal labels, indexed from one. The strings
     // themselves already live in this session's interner.
@@ -130,10 +181,31 @@ impl SymbolInterner {
     }
 
     pub fn intern_symbol(&mut self, name: &str) -> SymId {
+        if let Some(Some(id)) = self.common.get(name) {
+            return id;
+        }
         if let Some(&id) = self.symbol_index.get(name) {
             return id;
         }
         self.insert_text_symbol(Rc::from(name), None)
+    }
+
+    /// Return the cached [`SymId`] for a hot built-in symbol name if already interned.
+    #[inline]
+    pub fn cached_symbol(&self, name: &str) -> Option<SymId> {
+        self.common.get(name).flatten()
+    }
+
+    /// Fast-path integer check for whether `id` is the `"..."` symbol.
+    #[inline]
+    pub fn is_dots(&self, id: SymId) -> bool {
+        self.common.dots == Some(id)
+    }
+
+    /// Fast-path integer check for whether `id` is the empty `""` symbol.
+    #[inline]
+    pub fn is_empty_symbol(&self, id: SymId) -> bool {
+        self.common.empty == Some(id)
     }
 
     fn insert_text_symbol(&mut self, text: Rc<str>, print_name: Option<InternedStr>) -> SymId {
@@ -142,6 +214,7 @@ impl SymbolInterner {
             "symbol table exceeded u32::MAX"
         );
         let id = SymId(self.symbols.len() as u32);
+        self.common.record(&text, id);
         self.symbol_index.insert(text.clone(), id);
         self.symbols.push(SymbolEntry {
             text,

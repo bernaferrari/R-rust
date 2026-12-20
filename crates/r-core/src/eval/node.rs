@@ -166,7 +166,7 @@ pub(super) fn eval_symbol(
     heap.eval.visible = true;
     // A DOTSXP is only consumed by argument forwarding or by forms
     // inspecting syntax. Even a bound, nonempty ... is never a value.
-    if interner.symbol_name(sym) == "..." {
+    if interner.is_dots(sym) {
         let context = crate::apply::condition_call(heap, interner);
         let call = if context == ValueId::NIL {
             ValueId::NO_CALL
@@ -185,7 +185,7 @@ pub(super) fn eval_symbol(
             // empty-name symbol is R_MissingArg itself in GNU.
             let is_missing_arg = binding.value == ValueId::MISSING
                 || matches!(heap.object(binding.value),
-                    Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+                    Some(RObject::Symbol { name, .. }) if interner.is_empty_symbol(*name));
             if is_missing_arg && !binding.active {
                 let call = lexical_error_call(heap, env_id);
                 set_error_call(heap, interner, call);
