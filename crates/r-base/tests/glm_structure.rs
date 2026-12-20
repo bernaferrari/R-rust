@@ -28,3 +28,25 @@ stopifnot(identical(h$data,environment(h$formula)))
         )
         .unwrap();
 }
+
+#[test]
+fn binomial_design_and_zero_weight_subsets_match_gnu_r() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- seq_len(40)/10
+y <- as.integer(seq_len(40) %% 5L > 2L)
+v <- c(a=1.2,b=NA_real_,c=4.5)
+stopifnot(identical(v[rep(TRUE,3)],v),
+          identical(v[c(TRUE,FALSE,TRUE)],v[c(1,3)]))
+check <- function(w, reference) {
+    fit <- glm(y ~ x, weights=w, family=binomial())
+    stopifnot(fit$converged, fit$iter == 4,
+              max(abs(c(unname(coef(fit)),deviance(fit))-reference)) < 1e-10)
+}
+check(rep(1,40), c(-0.534293692986373,0.0625886538364909,53.7908822726678))
+check(rep(c(0,1,1,2),10), c(-0.00697369265027461,-0.189768571722437,53.3871223812777))
+"#,
+        )
+        .unwrap();
+}

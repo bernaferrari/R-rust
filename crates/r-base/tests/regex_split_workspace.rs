@@ -58,3 +58,39 @@ fn split_streams_recycled_unicode_and_preserves_empty_fields_and_names() {
         )
         .unwrap();
 }
+
+#[test]
+fn counting_fixed_fields_does_not_allocate_a_list_or_skip_user_code() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        strings <- rep(c("a;;b;;c;;", "", ";;", NA_character_), 1024L)
+        sep <- c(";;", "x")
+        expected <- lengths(strsplit(strings,sep,fixed=TRUE),use.names=FALSE)
+        invisible(gc())
+    "#,
+        )
+        .unwrap();
+    session.heap.reset_peak_live_count();
+    let before = session.heap.peak_live_count();
+    session
+        .eval_script("actual <- lengths(strsplit(strings,sep,fixed=TRUE))")
+        .unwrap();
+    let added = session.heap.peak_live_count() - before;
+    assert!(added < 1024, "created {added} slots for a field count");
+    session
+        .eval_script(
+            r#"
+        stopifnot(identical(expected, actual))
+        v <- c(a="xxx",b="", c="y")
+        stopifnot(identical(lengths(strsplit(v,"x",fixed=TRUE)),c(a=3L,b=0L,c=1L)))
+        hits <- 0L
+        invisible(lengths(strsplit({hits <<- hits+1L; strings},sep,fixed=TRUE)))
+        stopifnot(hits == 1L)
+        strsplit <- function(...) {hits <<- hits + 1L; list(1:3)}
+        stopifnot(identical(lengths(strsplit(strings,sep,fixed=TRUE)),3L), hits == 2L)
+    "#,
+        )
+        .unwrap();
+}

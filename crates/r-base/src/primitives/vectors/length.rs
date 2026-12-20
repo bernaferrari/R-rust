@@ -205,12 +205,155 @@ fn element_length(
     dispatched_length(heap, interner, element, env)
 }
 
+/// For a direct, side-effect-free base strsplit, lengths only needs field
+/// boundaries. Count them without building the temporary list, strings or
+/// interned fields. Never force a promise or touch an active binding here.
+/// Unsupported argument matching, flags, encodings or methods use the
+/// ordinary evaluator, including all warnings and replacement functions.
+fn fixed_field_counts(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    args: ValueId,
+    frame: ValueId,
+) -> Option<EvalResult> {
+    let symbol = |id| match heap.object(id)? {
+        RObject::Symbol { name, .. } => Some(*name),
+        _ => None,
+    };
+    let (input, rest, _) = pairlist_parts(heap, args)?;
+    let (names, tail, _) = pairlist_parts(heap, rest)?;
+    let binding = r_core::env::lookup_in_frame(heap, frame, symbol(input)?)?;
+    let flag = r_core::env::lookup_in_frame(heap, frame, symbol(names)?)?;
+    let &RObject::Promise {
+        expr: default_names,
+        value: ValueId::UNBOUND,
+        ..
+    } = heap.object(flag.value)?
+    else {
+        return None;
+    };
+    if tail != ValueId::NIL
+        || binding.omitted
+        || !flag.omitted
+        || !matches!(heap.object(default_names), Some(RObject::Logical(v)) if v.as_slice() == [1])
+        || flag.active
+        || binding.active
+        || heap.get(binding.value)?.flags.promise_interrupted
+    {
+        return None;
+    }
+    let &RObject::Promise {
+        expr,
+        env,
+        value: ValueId::UNBOUND,
+    } = heap.object(binding.value)?
+    else {
+        return None;
+    };
+    let &RObject::Language { car, mut cdr, .. } = heap.object(expr)? else {
+        return None;
+    };
+    let head = symbol(car)?;
+    if interner.symbol_name(head) != "strsplit" {
+        return None;
+    }
+    let (owner, function) = r_core::env::lookup(heap, env, head)?;
+    if function.active
+        || Some(owner) != heap.packages.base_env_id
+        || !matches!(heap.object(function.value), Some(RObject::Closure { env, .. }) if Some(*env) == heap.packages.base_namespace_id)
+    {
+        return None;
+    }
+    let mut slots = [None; 3];
+    for (slot, formal) in slots.iter_mut().zip(["x", "split", "fixed"]) {
+        let (arg, rest, tag) = pairlist_parts(heap, cdr)?;
+        if tag != ValueId::NIL && interner.symbol_name(symbol(tag)?) != formal {
+            return None;
+        }
+        let arg = if let Some(sym) = symbol(arg) {
+            let (_, binding) = r_core::env::lookup(heap, env, sym)?;
+            if binding.active || binding.omitted {
+                return None;
+            }
+            binding.value
+        } else {
+            arg
+        };
+        if heap.get(arg)?.attrib != ValueId::NIL || heap.get(arg)?.flags.s4 {
+            return None;
+        }
+        *slot = Some(heap.object(arg)?);
+        cdr = rest;
+    }
+    let [
+        Some(RObject::String(subjects)),
+        Some(RObject::String(delims)),
+        Some(RObject::Logical(fixed)),
+    ] = slots
+    else {
+        return None;
+    };
+    if cdr != ValueId::NIL
+        || fixed.as_slice() != [1]
+        || delims.is_empty()
+        || !delims
+            .iter()
+            .all(|&id| interner.string_bytes(id).is_ascii())
+    {
+        return None;
+    }
+    count_ascii_fields(heap, interner, subjects, delims)
+        .map(|result| result.map(|v| heap.alloc(RObject::Integer(v))))
+}
+
+fn count_ascii_fields(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    subjects: &[r_core::intern::InternedStr],
+    delims: &[r_core::intern::InternedStr],
+) -> Option<Result<Vec<i32>, RSignal>> {
+    if let Err(error) = heap.check_allocation(subjects.len(), size_of::<i32>()) {
+        return Some(Err(error.into()));
+    }
+    let mut lengths = Vec::with_capacity(subjects.len());
+    for (i, &id) in subjects.iter().enumerate() {
+        if i.is_multiple_of(256)
+            && let Err(error) = heap.check_numerical_limits()
+        {
+            return Some(Err(error.into()));
+        }
+        let text = interner.string_bytes(id);
+        if text.len() > 4096 || !text.is_ascii() {
+            return None;
+        }
+        let sep = interner.string_bytes(delims[i % delims.len()]);
+        let n = if text == b"\0NA" || sep == b"\0NA" {
+            1
+        } else if sep.is_empty() {
+            text.len()
+        } else if let [byte] = sep {
+            text.iter().filter(|b| *b == byte).count()
+                + usize::from(!text.is_empty() && !text.ends_with(sep))
+        } else {
+            interner
+                .string_text(id)
+                .split_terminator(interner.string_text(delims[i % delims.len()]))
+                .count()
+        };
+        lengths.push(i32::try_from(n).ok()?);
+    }
+    Some(Ok(lengths))
+}
+
 pub fn lengths_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    if let Some(counts) = fixed_field_counts(heap, interner, args, caller_env) {
+        return counts;
+    }
     let roots = heap.eval.eval_roots.frame();
     let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 2, &roots)?;
     let x = operands[0];

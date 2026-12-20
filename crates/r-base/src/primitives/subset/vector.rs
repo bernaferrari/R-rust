@@ -238,6 +238,25 @@ pub fn subset_impl(
         return Ok(ValueId::NIL);
     }
 
+    // A complete logical selection preserves the values and names.
+    // Skip the position map and the second gather for a names vector.
+    if let Some(RObject::Logical(mask)) = heap.object(index)
+        && let Some(RObject::Real(v)) = heap.object(source)
+        && mask.len() == v.len()
+        && mask.iter().all(|&keep| keep == 1)
+        && let Some(slot) = heap.get(source)
+        && !slot.flags.s4
+        && (slot.attrib == ValueId::NIL
+            || (matches!(get_attrib(heap, interner, source, "names").and_then(|names| heap.object(names)),
+                  Some(RObject::String(names)) if names.len() == mask.len())
+                && r_core::attrib::attrib_names(heap, interner, source).len() == 1))
+    {
+        heap.check_allocation(v.len(), size_of::<f64>())?;
+        let selected = heap.alloc(RObject::Real(v.clone()));
+        copy_shallow_attributes(heap, source, selected);
+        return Ok(selected);
+    }
+
     enum Selection {
         /// Explicit 0-based positions; usize::MAX encodes an NA element.
         Positions(Vec<usize>),

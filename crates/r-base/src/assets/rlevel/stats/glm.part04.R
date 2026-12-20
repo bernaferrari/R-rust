@@ -91,7 +91,11 @@ glm.fit <- function(x, y, weights = rep.int(1, NROW(y)), start = NULL,
             }
             z <- (eta - offset)[good] + (y - mu)[good]/mu.eta.val[good]
             w <- sqrt((weights[good] * mu.eta.val[good]^2)/variance(mu)[good])
-            fit <- .Call(C_Cdqrls, x[good, , drop = FALSE] * w, z * w,
+            ## Keep the design intact when every observation contributes.
+            ## Let classed matrices handle their own row selection.
+            design <- if (!is.object(x) && length(good) == nrow(x) && isTRUE(all(good)))
+                x else x[good, , drop = FALSE]
+            fit <- .Call(C_Cdqrls, design * w, z * w,
                          min(1e-7, control$epsilon/1000), check=FALSE)
             if (any(!is.finite(fit$coefficients))) {
                 conv <- FALSE
