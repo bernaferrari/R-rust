@@ -59,7 +59,7 @@ test("FFT errors are recoverable and text-only calculations need no plot mode", 
   await expect(page.getByRole("log")).toContainText(/10\+0(?:\.0+)?(?:e\+00)?i/)
 })
 
-test("matrix products preserve Wasm rounding, tile edges and missing values", async ({
+test("matrix kernels handle rounding, rank deficiency and missing values", async ({
   page,
 }) => {
   const script = readFileSync(
