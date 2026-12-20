@@ -426,11 +426,15 @@ pub fn png_primitive(
 /// Capture par("bg") when a new page starts. A later par(bg=...)
 /// applies to the next page, not to any of the retained ones.
 pub(crate) fn clear_page(heap: &mut Heap) {
-    if matches!(heap.graphics.device_kind, DeviceKind::Svg) {
+    let color = crate::axis::color_of_name(&crate::axis::par_text(heap, "bg", "white"));
+    // Host surfaces share the SVG kind. Retain their white canvas for the
+    // default transparent background, but honor an explicit page color.
+    if matches!(heap.graphics.device_kind, DeviceKind::Svg)
+        && (heap.graphics.device_file.is_some() || color.a == 0)
+    {
         heap.graphics.clear_scene();
         return;
     }
-    let color = crate::axis::color_of_name(&crate::axis::par_text(heap, "bg", "white"));
     if matches!(heap.graphics.device_kind, DeviceKind::PostScript { .. })
         && !matches!(color.a, 0 | 255)
     {

@@ -182,3 +182,21 @@ fn abline_dispatches_regression_models_and_respects_intercept_terms() {
         assert_eq!(actual[0].stroke.width, 3.);
     }
 }
+
+#[test]
+fn embedded_pages_use_the_background_at_plot_start() {
+    let mut session = PureSession::new();
+    for (code, expected) in [
+        ("plot.new()", Color::WHITE),
+        ("par(bg='#000000');plot.new();par(bg='red')", Color::BLACK),
+        ("plot.new()", Color::RED),
+        ("par(bg='transparent');plot.new()", Color::WHITE),
+    ] {
+        let scene = session.record_scene(code, 480, 360).unwrap();
+        assert_eq!(
+            scene.operations()[0],
+            DrawOperation::Clear(expected),
+            "{code}"
+        );
+    }
+}
