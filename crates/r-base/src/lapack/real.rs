@@ -228,7 +228,24 @@ pub(crate) fn dgetrf<E>(
         if j + 1 < m && j + 1 < n {
             let (leading, trailing) = a.split_at_mut((j + 1) * lda);
             let pivot = &leading[j * lda + j + 1..j * lda + m];
-            for column in trailing.chunks_mut(lda).take(n - j - 1) {
+            // Share each pivot load across two independent columns. An
+            // odd last column may also omit the leading-dimension padding.
+            let width = n - j - 1;
+            let paired = (width / 2).min(trailing.len() / (2 * lda)) * 2;
+            let (pairs, tail) = trailing.split_at_mut(paired * lda);
+            for pair in pairs.chunks_exact_mut(2 * lda) {
+                let (left, right) = pair.split_at_mut(lda);
+                let (a, b) = (left[j], right[j]);
+                for ((l, r), &factor) in left[j + 1..m]
+                    .iter_mut()
+                    .zip(&mut right[j + 1..m])
+                    .zip(pivot)
+                {
+                    *l -= factor * a;
+                    *r -= factor * b;
+                }
+            }
+            for column in tail.chunks_mut(lda).take(width - paired) {
                 let scale = column[j];
                 for (entry, &factor) in column[j + 1..m].iter_mut().zip(pivot) {
                     *entry -= factor * scale;
@@ -999,4 +1016,43 @@ pub(crate) fn dtrcon(
         }
     }
     rcond
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dgetrf;
+
+    #[test]
+    fn lu_updates_paired_columns_and_unpadded_tail_after_pivoting() {
+        // P A = L U with exactly representable entries, two row swaps and
+        // an unused row between columns. The last column needs no padding.
+        let columns = [
+            [2., 1., 4.],
+            [5., 2.5, 2.],
+            [8., 6., 4.],
+            [6., 5., 8.],
+            [2., 5., 0.],
+        ];
+        let packed = [
+            [4., 0.5, 0.25],
+            [2., 4., 0.5],
+            [4., 6., 2.],
+            [8., 2., 2.],
+            [0., 2., 4.],
+        ];
+        for n in 3..=5 {
+            for lda in [3, 4] {
+                let mut a = vec![-99.; (n - 1) * lda + 3];
+                for (column, values) in a.chunks_mut(lda).zip(columns) {
+                    column[..3].copy_from_slice(&values);
+                }
+                let result = dgetrf(3, n, &mut a, lda, || Ok::<_, ()>(())).unwrap();
+                assert_eq!(result, (0, vec![2, 2, 2]));
+                for (column, expected) in a.chunks(lda).zip(packed) {
+                    assert_eq!(column[..3], expected);
+                    assert!(column[3..].iter().all(|x| *x == -99.));
+                }
+            }
+        }
+    }
 }

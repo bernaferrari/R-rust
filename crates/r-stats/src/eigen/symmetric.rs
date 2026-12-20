@@ -83,16 +83,33 @@ fn reduce<E>(
         if t != 0.0 {
             let y = &mut tau[k..];
             y.fill(0.0);
-            for j in 0..x.len() {
-                let col = &rest[j * n + first..(j + 1) * n];
-                let c = t * x[j];
-                let mut sum = 0.0;
-                y[j] = matrix_madd(c, col[j], y[j]);
-                for ((&a, &xi), yi) in col[j + 1..].iter().zip(&x[j + 1..]).zip(&mut y[j + 1..]) {
-                    *yi = matrix_madd(c, a, *yi);
-                    sum = matrix_madd(a, xi, sum);
+            // DSYMV in adjacent column pairs. The shared tail reads x and
+            // updates y once, with each dot still summed in ascending order.
+            for j in (0..x.len()).step_by(2) {
+                let left = &rest[j * n + first + j..(j + 1) * n];
+                let a = t * x[j];
+                y[j] = matrix_madd(a, left[0], y[j]);
+                if left.len() == 1 {
+                    y[j] = matrix_madd(t, 0.0, y[j]);
+                    break;
                 }
-                y[j] = matrix_madd(t, sum, y[j]);
+                let right = &rest[(j + 1) * n + first + j + 1..(j + 2) * n];
+                let b = t * x[j + 1];
+                y[j + 1] = matrix_madd(b, right[0], matrix_madd(a, left[1], y[j + 1]));
+                let mut dot_a = matrix_madd(left[1], x[j + 1], 0.0);
+                let mut dot_b = 0.0;
+                for (((&l, &r), &xi), yi) in left[2..]
+                    .iter()
+                    .zip(&right[1..])
+                    .zip(&x[j + 2..])
+                    .zip(&mut y[j + 2..])
+                {
+                    *yi = matrix_madd(b, r, matrix_madd(a, l, *yi));
+                    dot_a = matrix_madd(l, xi, dot_a);
+                    dot_b = matrix_madd(r, xi, dot_b);
+                }
+                y[j] = matrix_madd(t, dot_a, y[j]);
+                y[j + 1] = matrix_madd(t, dot_b, y[j + 1]);
             }
             let c = -0.5 * t * ddot(x, y);
             for (yi, &xi) in y.iter_mut().zip(x.iter()) {
