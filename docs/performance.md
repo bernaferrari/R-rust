@@ -383,15 +383,35 @@ so the timings include more than the underlying numerical routines.
 
 ## Native GNU R and OpenBLAS
 
-The native release build based on `45d9ff666` ran against GNU R 4.6.2 with
+The native release build based on `29089fb7c` ran against GNU R 4.6.2 with
 OpenBLAS 0.3.34 on an Apple M2 Max. All 83 cases passed the output checks
-in three runs. R.rs was faster in 26 cases. The median time ratio was
-1.23×, giving every expression equal weight. The largest ratio of medians
-was 2.68×. One individual run of the 100-row prediction took 3.44× GNU R’s
-time. Its three-run ratio was 2.53×. This comparison excludes startup,
-package installation and browser overhead.
+in three runs. The comparison excludes startup, package installation and
+browser overhead. For each expression, divide its three-run median in R.rs
+by its three-run median in GNU R. A ratio below 1 means R.rs was faster.
 
-The native and browser reruns included a local change to the `is.object`,
+| Native suite | Previous build (`45d9ff666`) | Current build (`29089fb7c`) |
+| --- | ---: | ---: |
+| Faster than GNU R | 26 | 44 |
+| Over 30% slower | 41 | 21 |
+| Median ratio | 1.23× | 0.98× |
+| Largest ratio | 2.68× | 1.73× |
+| Extra time across slower cases | 7.40 ms | 3.05 ms |
+
+Counting each expression once, the current medians sum to 28.29 ms for R.rs
+and 59.88 ms for GNU R. R.rs saved 34.63 ms across the faster cases. A few
+large wins heavily influence that sum. The median ratio gives each
+expression equal weight.
+
+The largest relative gap was a linear model with a factor and a numeric
+predictor. Computing symmetric eigenvalues added the most time per call
+(0.334 ms). Its ratio was 1.30005×, just above the cutoff. Counts use
+the medians in the CSV before rounding ratios for display.
+
+The speed-optimized slim Wasm module built alongside this run measured
+8,733,765 bytes after Brotli compression. The browser timings above
+are from the builds identified in their respective sections.
+
+The native run and slim build included a local change to the `is.object`,
 `is.complex` and `is.raw` metadata checks in `objects_s4.rs` alongside the
 optimization commits.
 
@@ -401,27 +421,30 @@ the R.rs median by the GNU R median.
 
 | R expression | R.rs (ms) | GNU R (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `tapply(predictor, groups, mean)` | 0.1769 | 0.0659 | 2.68× |
-| `unname(t.test(predictor)$statistic)` | 0.0812 | 0.0309 | 2.63× |
-| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.2726 | 0.1078 | 2.53× |
-| `apply(U, 2, mean)` | 0.2686 | 0.1351 | 1.99× |
-| `coef(lm(response ~ predictor))` | 0.3485 | 0.1999 | 1.74× |
-| `cbind(x, x)` | 0.0779 | 0.0656 | 1.19× |
-| `A %*% B` | 0.4015 | 0.3548 | 1.13× |
-| `abs(x)` | 0.0362 | 0.0325 | 1.11× |
-| `rbind(x, x)` | 0.1555 | 0.2510 | 0.62× |
-| `rank(x)` | 3.0002 | 11.8938 | 0.25× |
-| `match(codes, 1:100)` | 0.0598 | 0.2614 | 0.23× |
-| `x[-(1:100)]` | 0.0321 | 0.1726 | 0.19× |
-| `as.numeric(table(codes))` | 0.3661 | 2.0575 | 0.18× |
+| `coef(lm(response ~ group + predictor, data = df))` | 0.5292 | 0.3059 | 1.73× |
+| `coef(lm(response ~ predictor, weights = predictor + 2))` | 0.3534 | 0.2073 | 1.70× |
+| `coef(lm(response ~ log(predictor + 2)))` | 0.3011 | 0.1832 | 1.64× |
+| `tapply(predictor, groups, mean)` | 0.0841 | 0.0652 | 1.29× |
+| `unname(t.test(predictor)$statistic)` | 0.0296 | 0.0297 | 0.997× |
+| `predict(fit, newdata = newRows[1:100, , drop = FALSE])` | 0.1063 | 0.0962 | 1.10× |
+| `apply(U, 2, mean)` | 0.1410 | 0.1334 | 1.06× |
+| `coef(lm(response ~ predictor))` | 0.2656 | 0.1733 | 1.53× |
+| `as.numeric(determinant(S)$modulus)` | 0.2942 | 0.1928 | 1.53× |
+| `crossprod(A)` | 0.2555 | 0.1923 | 1.33× |
+| `chol(S)` | 0.1905 | 0.1462 | 1.303× |
+| `eigen(S, symmetric = TRUE, only.values = TRUE)$values` | 1.4467 | 1.1128 | 1.30005× |
+| `A %*% B` | 0.3799 | 0.3474 | 1.09× |
+| `as.integer(cut(x[1:10000], breaks = 20))` | 0.1639 | 0.3090 | 0.53× |
+| `fitted(loess(response ~ predictor))` | 1.5612 | 2.5310 | 0.62× |
+| `rank(x)` | 1.9351 | 11.4909 | 0.17× |
 
-The previous full run took 0.1290 ms for `abs(x)`, 0.2321 ms for
-`cbind(x, x)` and 0.4033 ms for `apply(U, 2, mean)`. A separate trace
-with `gc.time()` showed that most of the time in the first two calls went
-to garbage collection. The collector now skips empty blocks of 64 slots.
-It still checks reachability and processes finalizers at the same points.
-For plain matrices, `apply()` can use the original column order and
-`X[, i]` can return a vector without adding and removing dimensions.
+The collector skips slots it already knows are reachable from unchanged
+packages. The evaluator checks for user-defined S3 methods before using
+the built-in kernels for plain `mean()`, `head()` and `tail()` calls.
+Matrix factorization now updates several columns at once while retaining
+the arithmetic order within each result. The [regression cases](../crates/r-base/tests/fixtures/selection-and-arrays.R)
+cover dispatch, signed zeros, missing values, interval boundaries and
+matrix sizes that leave partial blocks.
 
 The native tests caught a `cut()` boundary difference. GNU R on arm64
 fuses the multiply and add in `seq.int()` interpolation. R.rs now matches

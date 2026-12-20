@@ -65,7 +65,7 @@ Sizes cover the core Wasm modules with identical Brotli settings. Timings are th
 
 Both builds had lower median times than webR on all [11 vector and matrix benchmarks](docs/performance.md#vector-and-matrix-operations) in Chromium. For 100,000 integers, `table()` took 0.85 ms in R.rs and 4.65 ms in webR.
 
-**How close is native R.rs to GNU R?** Across [83 native benchmarks](docs/performance.md#native-gnu-r-and-openblas) on the same Mac, R.rs took a median of 1.23× GNU R’s time and was faster on 26. The largest gap over three runs was `tapply()` at 2.68× by median time.
+**How close is native R.rs to GNU R?** Across [83 native benchmarks](docs/performance.md#native-gnu-r-and-openblas) on the same Mac, R.rs was faster in 44 cases. The median time ratio was 0.98×. In 21 cases R.rs took over 30% longer, with the largest gap at 1.73×.
 
 [Browser CSV](docs/webr-benchmarks.csv) · [Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native CSV](docs/native-benchmarks.csv) · [What slim omits](website/README.md#smaller-analysis-build)
 
