@@ -173,3 +173,18 @@ invisible(chol(x,pivot=TRUE))
         "Warning message:\nIn chol.default(x, pivot = TRUE) :\n  the matrix is either rank-deficient or not positive definite\n"
     );
 }
+
+#[test]
+fn cholesky_reconstructs_across_block_and_tail_sizes() {
+    Session::new()
+        .eval_script(
+            r#"
+for (n in c(7L,8L,9L,15L,16L,17L,37L)) {
+    a <- matrix(sin(seq_len(n*n)*0.31), n)
+    s <- crossprod(a) + diag(n)
+    stopifnot(max(abs(crossprod(chol(s)) - s)) < 1e-12)
+}
+"#,
+        )
+        .unwrap();
+}

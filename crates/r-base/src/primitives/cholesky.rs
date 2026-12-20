@@ -332,7 +332,44 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
     }
     let mid = start + (end - start) / 2;
     factor(heap, a, n, start, mid)?;
-    for j in mid..end {
+    // Solve independent right-hand sides together on arm64. Interleave
+    // the column reductions without changing the subtraction order.
+    #[cfg(target_arch = "aarch64")]
+    let tail = {
+        let mut j = mid;
+        while j + 4 <= end {
+            heap.check_numerical_limits()?;
+            for i in start..mid {
+                let col = j * n;
+                let mut v = [
+                    a[col + i],
+                    a[col + n + i],
+                    a[col + 2 * n + i],
+                    a[col + 3 * n + i],
+                ];
+                let (b, c, d, e) = (
+                    &a[col + start..col + i],
+                    &a[col + n + start..col + n + i],
+                    &a[col + 2 * n + start..col + 2 * n + i],
+                    &a[col + 3 * n + start..col + 3 * n + i],
+                );
+                for (k, &u) in a[i * n + start..i * n + i].iter().enumerate() {
+                    v[0] -= u * b[k];
+                    v[1] -= u * c[k];
+                    v[2] -= u * d[k];
+                    v[3] -= u * e[k];
+                }
+                for (lane, x) in v.into_iter().enumerate() {
+                    a[(j + lane) * n + i] = x / a[i * n + i];
+                }
+            }
+            j += 4;
+        }
+        j
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let tail = mid;
+    for j in tail..end {
         heap.check_numerical_limits()?;
         for i in start..mid {
             let mut x = a[i + j * n];
@@ -347,7 +384,32 @@ fn factor(heap: &Heap, a: &mut [f64], n: usize, start: usize, end: usize) -> Res
     }
     for j in mid..end {
         heap.check_numerical_limits()?;
-        for i in mid..=j {
+        // Four adjacent entries in the upper triangle share column j.
+        #[cfg(target_arch = "aarch64")]
+        let tail = {
+            let mut i = mid;
+            while i + 4 <= j + 1 {
+                let [b, c, d, e] = std::array::from_fn(|lane| {
+                    let col = (i + lane) * n;
+                    &a[col + start..col + mid]
+                });
+                let mut dots = [-0.0; 4];
+                for (k, &v) in a[j * n + start..j * n + mid].iter().enumerate() {
+                    dots[0] += b[k] * v;
+                    dots[1] += c[k] * v;
+                    dots[2] += d[k] * v;
+                    dots[3] += e[k] * v;
+                }
+                for (value, dot) in a[j * n + i..][..4].iter_mut().zip(dots) {
+                    *value -= dot;
+                }
+                i += 4;
+            }
+            i
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let tail = mid;
+        for i in tail..=j {
             let dot = a[i * n + start..i * n + mid]
                 .iter()
                 .zip(&a[j * n + start..j * n + mid])
