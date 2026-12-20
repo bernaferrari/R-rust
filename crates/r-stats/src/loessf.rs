@@ -386,6 +386,85 @@ pub struct FitResult {
     pub sing: bool,
 }
 
+/// Repeated weighted unit responses for one local fit. Once the SVD and
+/// any exact influence rows are complete, the diagonal of R is dead. Restore
+/// the Householder heads there once, instead of copying a column per point.
+struct Leverage {
+    fit: FitResult,
+    eta: Vec<f64>,
+    k: usize,
+    finite_first: bool,
+}
+
+impl Leverage {
+    fn new(mut fit: FitResult, k: usize) -> Self {
+        let n = fit.w.len() - 1;
+        for j in 0..k.min(n.saturating_sub(1)) {
+            fit.b[j * n + j] = fit.qraux[j + 1];
+        }
+        let finite_first = fit.b[..n].iter().all(|v| v.is_finite());
+        Self {
+            fit,
+            eta: vec![0.0; n],
+            k,
+            finite_first,
+        }
+    }
+
+    // DQRSL job=1000 for w(p)e_p. Only the first k entries feed Uᵀ.
+    fn project(&mut self, p: usize) {
+        let n = self.eta.len();
+        let weight = self.fit.w[p];
+        self.eta.fill(0.0);
+        self.eta[p - 1] = weight;
+        for j in 0..self.k.min(n.saturating_sub(1)) {
+            let v = &self.fit.b[j * n + j..(j + 1) * n];
+            let head = v[0];
+            if head == 0.0 {
+                continue;
+            }
+            let y = &mut self.eta[j..];
+            // Initially there is just one nonzero product. Fall back for
+            // non-finite columns (Inf * 0) and signed zero products.
+            let dot = if j == 0 && self.finite_first && v[p - 1] * weight != 0.0 {
+                v[p - 1] * weight
+            } else if cfg!(target_arch = "wasm32") {
+                v[1..]
+                    .iter()
+                    .zip(&y[1..])
+                    .fold(head * y[0], |sum, (&a, &b)| sum + a * b)
+            } else {
+                crate::linpack::ddot_indexed(v.len(), v, 0, 1, y, 0, 1)
+            };
+            // Later reflectors need the full tail, but the last one only
+            // contributes its leading entry to the requested prefix.
+            let len = if j + 1 == self.k { 1 } else { v.len() };
+            crate::linpack::daxpy_indexed(len, -dot / head, v, 0, 1, y, 0, 1);
+        }
+    }
+
+    fn coefficients(&mut self, p: usize, out: &mut [f64]) {
+        use crate::linpack::ddot_indexed;
+        self.project(p);
+        let fit = &self.fit;
+        let k = self.k;
+        let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+        let mut gamma = [0.0; 15];
+        for j in 0..k {
+            if tol < fit.sigma[j] {
+                gamma[j] = ddot_indexed(k, &fit.u_mat, j * 15, 1, &self.eta, 0, 1) / fit.sigma[j];
+            }
+        }
+        for (j, val) in out.iter_mut().enumerate() {
+            *val = if j < k {
+                ddot_indexed(k, &fit.e_mat, j, 15, &gamma, 0, 1)
+            } else {
+                0.0
+            };
+        }
+    }
+}
+
 /// ehg127 — the tricube-weighted local polynomial fit at q exactly as the
 /// Fortran arranges: the nf-nearest window by Euclidean distance over active
 /// coordinates, weights sqrt(rw × tricube³), the design matrix in the cdeg
@@ -596,6 +675,36 @@ pub fn ehg127(
     }
 }
 
+// Cubic Hermite weights for one coordinate of a leaf.
+struct Blend {
+    phi0: f64,
+    phi1: f64,
+    psi0: f64,
+    psi1: f64,
+    width: f64,
+}
+
+impl Blend {
+    fn new(z: f64, lo: f64, hi: f64) -> Self {
+        let width = hi - lo;
+        let h = (z - lo) / width;
+        Self {
+            phi0: (1.0 - h).powi(2) * (1.0 + 2.0 * h),
+            phi1: h.powi(2) * (3.0 - 2.0 * h),
+            psi0: h * (1.0 - h).powi(2),
+            psi1: h.powi(2) * (h - 1.0),
+            width,
+        }
+    }
+
+    fn eval(&self, left: f64, right: f64, dl: f64, dr: f64) -> f64 {
+        // Preserve gfortran's three fused operations and rounded addends.
+        let value = self.phi0.mul_add(left, self.phi1 * right);
+        let deriv = self.psi0.mul_add(dl, self.psi1 * dr);
+        deriv.mul_add(self.width, value)
+    }
+}
+
 /// ehg128 — the multilinear Hermite blending evaluation exactly as the
 /// Fortran arranges: descend to the leaf containing z, then recursive
 /// corner-pair blending from the deepest coordinate outward with the cubic
@@ -615,6 +724,19 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
     }
     // Load the cell-corner values exactly as the vc-cube arranges.
     let vc = tess.vc;
+    let ll = tess.cc(1, j) as usize;
+    let ur = tess.cc(vc, j) as usize;
+    if d == 1 {
+        // A line has only two endpoints and no intermediate cube to store.
+        let left = (ll - 1) * 2;
+        let right = (ur - 1) * 2;
+        return Blend::new(z[0], tess.vv(ll, 1), tess.vv(ur, 1)).eval(
+            vval[left],
+            vval[right],
+            vval[left + 1],
+            vval[right + 1],
+        );
+    }
     let mut g = vec![vec![0.0f64; vc + 1]; d + 1];
     for i12 in 1..=vc {
         let cv = tess.cc(i12, j) as usize;
@@ -622,28 +744,15 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
             g[i11][i12] = vval[i11 + (cv - 1) * (d + 1)];
         }
     }
-    let ll = tess.cc(1, j) as usize;
-    let ur = tess.cc(vc, j) as usize;
     let mut lg = vc;
     // Blend from the deepest coordinate inward exactly.
     for i in (1..=d).rev() {
-        let vlo = tess.vv(ll, i);
-        let vhi = tess.vv(ur, i);
-        let h = (z[i - 1] - vlo) / (vhi - vlo);
+        let blend = Blend::new(z[i - 1], tess.vv(ll, i), tess.vv(ur, i));
         lg /= 2;
         for ig in 1..=lg {
-            let phi0 = (1.0 - h).powi(2) * (1.0 + 2.0 * h);
-            let phi1 = h.powi(2) * (3.0 - 2.0 * h);
-            let psi0 = h * (1.0 - h).powi(2);
-            let psi1 = h.powi(2) * (h - 1.0);
-            // gfortran contracts the Hermite interpolation into three fused
-            // multiply-adds: phi1*g1 and psi1*gderiv1 are the rounded
-            // addends, then phi0/psi0 and finally the width product are fused.
-            let value_part = phi0.mul_add(g[0][ig], phi1 * g[0][ig + lg]);
-            let deriv_part = psi0.mul_add(g[i][ig], psi1 * g[i][ig + lg]);
-            g[0][ig] = deriv_part.mul_add(vhi - vlo, value_part);
+            g[0][ig] = blend.eval(g[0][ig], g[0][ig + lg], g[i][ig], g[i][ig + lg]);
             for ii in 1..i {
-                g[ii][ig] = phi0 * g[ii][ig] + phi1 * g[ii][ig + lg];
+                g[ii][ig] = blend.phi0 * g[ii][ig] + blend.phi1 * g[ii][ig + lg];
             }
         }
     }
@@ -882,15 +991,15 @@ pub(crate) fn interpolate(
         // diagl — ehg139's leverage accumulation exactly in shape: invert
         // the neighborhood permutation, visit the leaves touching this
         // vertex, and add this vertex's own-response contribution for each
-        // leaf member in vertex order. The coefficient surface carries only
-        // vertex l for each candidate and is reset immediately, exactly as
-        // the Fortran vval2 workspace discipline arranges.
+        // leaf member in vertex order. Only vertex l is active. Its entire
+        // coefficient slice is overwritten on each visit.
         let mut phi = vec![0usize; n + 1];
         for i in 1..=nf {
             phi[fit.psi[i]] = i;
         }
-        let z: Vec<f64> = (1..=d).map(|j| tess.vv(l, j)).collect();
-        let leaves = ehg137(&z, &tess);
+        let leaves = ehg137(&q, &tess);
+        let mut leverage = Leverage::new(fit, k);
+        let mut zi = vec![0.0; d];
         let mut vval2_diag = vec![0.0f64; (d + 1) * tess.nvmax];
         for leaf in leaves {
             let lo_pos = tess.lo[leaf] as usize;
@@ -905,33 +1014,13 @@ pub(crate) fn interpolate(
                     // DGAMMA and the row-wise V contraction form vval2. The
                     // multiplication order differs from lf accumulation and
                     // is significant at one-ulp level.
-                    let mut eta = vec![0.0f64; nf];
-                    eta[p - 1] = fit.w[p];
-                    crate::linpack::dqrsl_qty(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
-                    let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
-                    let mut dgamma = vec![0.0f64; k + 1];
-                    for j in 1..=k {
-                        dgamma[j] = if tol < fit.sigma[j - 1] {
-                            crate::linpack::ddot_indexed(k, &fit.u_mat, (j - 1) * 15, 1, &eta, 0, 1)
-                                / fit.sigma[j - 1]
-                        } else {
-                            0.0
-                        };
+                    let start = (l - 1) * (d + 1);
+                    leverage.coefficients(p, &mut vval2_diag[start..start + d + 1]);
+                    for (j, coord) in zi.iter_mut().enumerate() {
+                        *coord = xcm[point - 1 + j * n];
                     }
-                    for j in 1..=d + 1 {
-                        let val = if j <= k {
-                            crate::linpack::ddot_indexed(k, &fit.e_mat, j - 1, 15, &dgamma, 1, 1)
-                        } else {
-                            0.0
-                        };
-                        vval2_diag[(j - 1) + (l - 1) * (d + 1)] = val;
-                    }
-                    let zi: Vec<f64> = (1..=d).map(|j| xcm[(point - 1) + (j - 1) * n]).collect();
                     let term = ehg128(&zi, d, &tess, &vval2_diag);
                     diagonal[point] += term;
-                    for i1 in 0..=d {
-                        vval2_diag[i1 + (l - 1) * (d + 1)] = 0.0;
-                    }
                 }
             }
         }
@@ -973,8 +1062,11 @@ pub(crate) fn interpolate(
     };
     // lowese — the fitted surface at the data points exactly.
     let mut fitted = vec![0.0f64; n];
+    let mut zi = vec![0.0; d];
     for i in 0..n {
-        let zi: Vec<f64> = (1..=d).map(|j| xcm[i + (j - 1) * n]).collect();
+        for (j, coord) in zi.iter_mut().enumerate() {
+            *coord = xcm[i + j * n];
+        }
         fitted[i] = ehg128(&zi, d, &tess, &vval);
     }
     LoessState {
@@ -1188,25 +1280,10 @@ pub fn direct_fit(
         // The leverage row exactly: the influence of each response on the
         // intercept coefficient, nonzero over the neighborhood only.
         let mut row = vec![0.0f64; n];
+        let mut leverage = Leverage::new(fit, k);
         for i6 in 1..=nf {
-            // The direct hat row is the same pseudoinverse unit-response
-            // computation ehg139 uses for diagonal leverage: Qᵀ(we_i),
-            // sigma⁺Uᵀ, then the first row of the equilibrated V factor.
-            let mut eta = vec![0.0f64; nf];
-            eta[i6 - 1] = fit.w[i6];
-            crate::linpack::dqrsl_qty(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
-            let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
-            let mut dgamma = vec![0.0f64; k + 1];
-            for j in 1..=k {
-                dgamma[j] = if tol < fit.sigma[j - 1] {
-                    crate::linpack::ddot_indexed(k, &fit.u_mat, (j - 1) * 15, 1, &eta, 0, 1)
-                        / fit.sigma[j - 1]
-                } else {
-                    0.0
-                };
-            }
-            row[fit.psi[i6] - 1] =
-                crate::linpack::ddot_indexed(k, &fit.e_mat, 0, 15, &dgamma, 1, 1);
+            let index = leverage.fit.psi[i6] - 1;
+            leverage.coefficients(i6, std::slice::from_mut(&mut row[index]));
         }
         rows.push(row);
     }
@@ -1547,6 +1624,44 @@ pub fn lowesa(trl: f64, n: usize, d: usize, tau: usize, nsing: usize) -> (f64, f
 #[cfg(test)]
 mod tests {
     use super::{FitWork, direct_fit, ehg126, interpolate, loess_fit_exact};
+
+    #[test]
+    fn leverage_prefix_matches_full_dqrsl_bit_for_bit() {
+        // Exercise short and square fits, both sides of the native dot
+        // product block size, and a zero weight at the edge of each window.
+        for (n, k) in [(3, 3), (8, 1), (31, 2), (32, 3), (67, 3), (750, 3)] {
+            let x: Vec<_> = (0..n).map(|i| (i as f64 + 0.25) / n as f64).collect();
+            let mut psi: Vec<_> = (0..=n).collect();
+            let weights = vec![1.0; n + 1];
+            let degree = k as i64 - 1;
+            let fit = super::ehg127(
+                &[0.1],
+                n,
+                1,
+                n,
+                1.0,
+                &x,
+                &mut psi,
+                &weights,
+                &weights,
+                k,
+                1,
+                degree,
+                &[degree],
+            );
+            let qr = fit.b.clone();
+            let mut leverage = super::Leverage::new(fit, k);
+            for p in 1..=n {
+                let mut reference = vec![0.0; n];
+                reference[p - 1] = leverage.fit.w[p];
+                crate::linpack::dqrsl_qty(&qr, n, n, k, &leverage.fit.qraux, &mut reference);
+                leverage.project(p);
+                for (value, expected) in leverage.eta.iter().zip(&reference).take(k) {
+                    assert_eq!(value.to_bits(), expected.to_bits(), "n={n} k={k} p={p}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn ehg126_uses_nvmax_stride_and_bit_reversed_corners() {
