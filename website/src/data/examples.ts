@@ -19,8 +19,6 @@ const darkPlotDefaults = `par(bg = "#171e1c", fg = "#d7e1db",
  */
 export function getExampleCode(example: Example, dark = false): string {
   if (!dark || example.mode !== "plot") return example.code
-  // The portable boxplot currently has fixed black whiskers and outlines.
-  if (example.id === "boxplot") return `par(bg = "#e6eee9")\n${example.code}`
   if (example.id === "grid" || example.id === "woven-rosette") {
     return example.code
       .replaceAll("#f8f6ef", "#171e1c")
@@ -29,6 +27,7 @@ export function getExampleCode(example: Example, dark = false): string {
   }
   const code = example.code
     .replaceAll('border = "white"', 'border = "#30403b"')
+    .replaceAll("#b7c9bd", "#386256")
     .replaceAll("#faf3e6", "#171e1c")
     .replaceAll("#cc5636", "#ff926e")
     .replaceAll("#39796c", "#80d1b9")

@@ -200,3 +200,58 @@ fn embedded_pages_use_the_background_at_plot_start() {
         );
     }
 }
+
+#[test]
+fn boxplots_recycle_fill_and_border_by_group_including_outliers() {
+    let marks = paths(
+        "par(fg='white',bg='black');boxplot(list(1:5,1:5,c(1:12,99,100)), col=c('red','blue'), border=c('blue','white'))",
+    );
+    assert_eq!(marks.len(), 20);
+    for (group, expected_fill, expected_stroke) in [
+        (0, Color::RED, Color::BLUE),
+        (1, Color::BLUE, Color::WHITE),
+        (2, Color::RED, Color::BLUE),
+    ] {
+        let start = group * 6;
+        assert_eq!(marks[start].fill, expected_fill);
+        for mark in &marks[start..start + 6] {
+            assert_eq!(mark.stroke.color, expected_stroke);
+        }
+    }
+    for outlier in &marks[18..] {
+        assert_eq!(outlier.stroke.color, Color::BLUE);
+    }
+}
+
+#[test]
+fn boxplot_defaults_and_component_overrides_follow_the_device() {
+    let marks = paths("par(bg='black', fg='white');boxplot(c(1:5,100))");
+    assert_eq!(marks.len(), 7);
+    assert_eq!(
+        marks[0].fill,
+        Color {
+            r: 211,
+            g: 211,
+            b: 211,
+            a: 255
+        }
+    );
+    assert!(marks.iter().all(|mark| mark.stroke.color == Color::WHITE));
+
+    let marks = paths(
+        "boxplot(c(1:5,100), border='red', col=NA, medcol='blue', whiskcol='white', staplecol='blue', outcol='white')",
+    );
+    assert_eq!(marks[0].fill.a, 0);
+    assert_eq!(
+        marks.iter().map(|p| p.stroke.color).collect::<Vec<_>>(),
+        [
+            Color::RED,
+            Color::BLUE,
+            Color::WHITE,
+            Color::WHITE,
+            Color::BLUE,
+            Color::BLUE,
+            Color::WHITE
+        ]
+    );
+}

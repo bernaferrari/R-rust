@@ -1,7 +1,7 @@
 //! Group and dot charts — `boxplot`, `stripchart`, and `dotchart`.
 
 use crate::drawing::{points_primitive, rect_primitive, segments_primitive};
-use crate::par::{plot_new_primitive, plot_window_primitive};
+use crate::par::{graphics_call_args, plot_new_primitive, plot_window_primitive};
 use crate::pretty::fivenum_values;
 use r_core::attrib::{get_attrib, string_vec};
 use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
@@ -11,6 +11,19 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{copy_with_attrib, eval_matched_args_dots, pairlist_parts, reals_of_value};
 use std::collections::HashSet;
+
+// bxp recycles each graphical parameter by group. In particular, all
+// outliers from the same group use one color, independent of their count.
+fn group_color(heap: &mut Heap, value: ValueId, group: usize) -> ValueId {
+    let scalar = match heap.object(value) {
+        Some(RObject::String(v)) if v.len() > 1 => RObject::String(vec![v[group % v.len()]]),
+        Some(RObject::Integer(v)) if v.len() > 1 => RObject::Integer(vec![v[group % v.len()]]),
+        Some(RObject::Logical(v)) if v.len() > 1 => RObject::Logical(vec![v[group % v.len()]]),
+        Some(RObject::Real(v)) if v.len() > 1 => RObject::Real(vec![v[group % v.len()]]),
+        _ => return value,
+    };
+    heap.alloc(scalar)
+}
 
 /// boxplot(x, ..., range, plot) — GNU's data path exactly: per-group
 /// boxplot.stats, the 5 x n stats matrix, invisible return. Rendering
@@ -25,6 +38,7 @@ pub fn boxplot_primitive(
     // GNU's boxplot.default formals exactly — x then ... then range and
     // friends named-only: untagged arguments after x are further group
     // vectors, never matches for range.
+    let roots = heap.eval.eval_roots.frame();
     let mut positional: Vec<ValueId> = Vec::new();
     let mut tagged: Vec<(String, ValueId)> = Vec::new();
     {
@@ -36,6 +50,7 @@ pub fn boxplot_primitive(
             };
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
+            roots.protect(v);
             if tag_name.is_empty() {
                 positional.push(v);
             } else {
@@ -135,13 +150,48 @@ pub fn boxplot_primitive(
     }
     let do_plot = tagged_logical(&tagged, "plot").unwrap_or(true);
     if do_plot {
-        let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist {
-                car: v,
-                cdr: rest,
-                tag: ValueId::NIL,
-            })
+        let named = |name: &str| tagged.iter().find(|(key, _)| key == name).map(|(_, v)| *v);
+        let pars = named("pars").unwrap_or(ValueId::NIL);
+        let names = get_attrib(heap, interner, pars, "names")
+            .map(|value| string_vec(heap, interner, value))
+            .unwrap_or_default();
+        let fg = crate::axis::par_text(heap, "fg", "black");
+        let bg = crate::axis::par_text(heap, "bg", "white");
+        let foreground = heap.alloc(RObject::String(vec![interner.intern_string(&fg)]));
+        let background = heap.alloc(RObject::String(vec![interner.intern_string(&bg)]));
+        let lightgray = heap.alloc(RObject::String(vec![interner.intern_string("lightgray")]));
+        let parameter = |name: &str, fallback: ValueId| {
+            named(name)
+                .or_else(|| {
+                    let index = names.iter().position(|n| n == name)?;
+                    match heap.object(pars) {
+                        Some(RObject::List(values)) => values.get(index).copied(),
+                        _ => None,
+                    }
+                })
+                .filter(|v| r_core::prim::vector_length(heap, *v).unwrap_or(0) > 0)
+                .unwrap_or(fallback)
         };
+        let border = parameter("border", foreground);
+        let fill = parameter(
+            "boxfill",
+            parameter(
+                "col",
+                if named("col").is_some() {
+                    background
+                } else {
+                    lightgray
+                },
+            ),
+        );
+        let box_border = parameter("boxcol", border);
+        let median = parameter("medcol", border);
+        let whisker = parameter("whiskcol", border);
+        let staple = parameter("staplecol", border);
+        let outlier = parameter("outcol", border);
+        for value in [fill, box_border, median, whisker, staple, outlier] {
+            roots.protect(value);
+        }
         // ylim spans everything plotted exactly as GNU's range over
         // stats and outliers; xlim the group positions with margins.
         let mut ymin = f64::INFINITY;
@@ -159,13 +209,11 @@ pub fn boxplot_primitive(
         plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
         let xlim_obj = heap.alloc(RObject::Real(vec![0.5, ngroups as f64 + 0.5]));
         let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
-        let win_args = {
-            let second = cell(ylim_obj, ValueId::NIL, heap);
-            cell(xlim_obj, second, heap)
-        };
+        let win_args = graphics_call_args(heap, interner, &[xlim_obj, ylim_obj], &[]);
         plot_window_primitive(heap, interner, win_args, caller_env)?;
         // GNU's box width: 0.8 of the group spacing by default.
         let wid = 0.4f64;
+        let mut out_start = 0;
         for (gi, stats) in all_stats.iter().enumerate() {
             let x = (gi + 1) as f64;
             // Box from hinge to hinge, median line across.
@@ -173,80 +221,43 @@ pub fn boxplot_primitive(
             let ybot = heap.alloc(RObject::Real(vec![stats[1]]));
             let xright = heap.alloc(RObject::Real(vec![x + wid]));
             let ytop = heap.alloc(RObject::Real(vec![stats[3]]));
-            let rect_args = {
-                let yt = cell(ytop, ValueId::NIL, heap);
-                let xr = cell(xright, yt, heap);
-                let yb = cell(ybot, xr, heap);
-                cell(xleft, yb, heap)
-            };
+            let color = group_color(heap, fill, gi);
+            let edge = group_color(heap, box_border, gi);
+            let rect_args = graphics_call_args(
+                heap,
+                interner,
+                &[xleft, ybot, xright, ytop],
+                &[("col", color), ("border", edge)],
+            );
             rect_primitive(heap, interner, rect_args, caller_env)?;
-            let seg = |x0: f64,
-                       y0: f64,
-                       x1: f64,
-                       y1: f64,
-                       heap: &mut Heap,
-                       interner: &mut SymbolInterner|
-             -> Result<(), RSignal> {
-                let x0o = heap.alloc(RObject::Real(vec![x0]));
-                let y0o = heap.alloc(RObject::Real(vec![y0]));
-                let x1o = heap.alloc(RObject::Real(vec![x1]));
-                let y1o = heap.alloc(RObject::Real(vec![y1]));
-                let sa = {
-                    let y1c = heap.alloc(RObject::Pairlist {
-                        car: y1o,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    let x1c = heap.alloc(RObject::Pairlist {
-                        car: x1o,
-                        cdr: y1c,
-                        tag: ValueId::NIL,
-                    });
-                    let y0c = heap.alloc(RObject::Pairlist {
-                        car: y0o,
-                        cdr: x1c,
-                        tag: ValueId::NIL,
-                    });
-                    heap.alloc(RObject::Pairlist {
-                        car: x0o,
-                        cdr: y0c,
-                        tag: ValueId::NIL,
-                    })
-                };
-                segments_primitive(heap, interner, sa, caller_env)?;
+            let mut segment = |x0, y0, x1, y1, style| -> Result<(), RSignal> {
+                let coordinates = [x0, y0, x1, y1].map(|n| heap.alloc(RObject::Real(vec![n])));
+                let col = group_color(heap, style, gi);
+                let args = graphics_call_args(heap, interner, &coordinates, &[("col", col)]);
+                segments_primitive(heap, interner, args, caller_env)?;
                 Ok(())
             };
-            // Median line across the full box width exactly as GNU.
-            seg(x - wid, stats[2], x + wid, stats[2], heap, interner)?;
-            // Whiskers: box edge to whisker end, staples at half width.
-            seg(x, stats[1], x, stats[0], heap, interner)?;
-            seg(x, stats[3], x, stats[4], heap, interner)?;
-            seg(
-                x - wid / 2.0,
-                stats[0],
-                x + wid / 2.0,
-                stats[0],
-                heap,
-                interner,
-            )?;
-            seg(
-                x - wid / 2.0,
-                stats[4],
-                x + wid / 2.0,
-                stats[4],
-                heap,
-                interner,
-            )?;
-        }
-        // Outlier points.
-        if !all_out.is_empty() {
-            let xs_obj = heap.alloc(RObject::Real(all_group.clone()));
-            let ys_obj = heap.alloc(RObject::Real(all_out.clone()));
-            let pa = {
-                let yc = cell(ys_obj, ValueId::NIL, heap);
-                cell(xs_obj, yc, heap)
-            };
-            let _ = points_primitive(heap, interner, pa, caller_env);
+            segment(x - wid, stats[2], x + wid, stats[2], median)?;
+            segment(x, stats[1], x, stats[0], whisker)?;
+            segment(x, stats[3], x, stats[4], whisker)?;
+            for y in [stats[0], stats[4]] {
+                segment(x - wid / 2.0, y, x + wid / 2.0, y, staple)?;
+            }
+
+            let mut end = out_start;
+            while all_group.get(end) == Some(&x) {
+                end += 1;
+            }
+            if end > out_start
+                && crate::drawing::resolve_rcolor(heap, interner, outlier, gi).is_some()
+            {
+                let xs = heap.alloc(RObject::Real(all_group[out_start..end].to_vec()));
+                let ys = heap.alloc(RObject::Real(all_out[out_start..end].to_vec()));
+                let col = group_color(heap, outlier, gi);
+                let args = graphics_call_args(heap, interner, &[xs, ys], &[("col", col)]);
+                points_primitive(heap, interner, args, caller_env)?;
+            }
+            out_start = end;
         }
     }
     // The invisible return: stats as a 5 x n column-major matrix plus
