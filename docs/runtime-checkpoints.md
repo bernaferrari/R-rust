@@ -291,6 +291,36 @@ user workflows have passed on native Rport and production Wasm.
 The current Workbench release budget is 50 MiB for all raw Rust runtime
 assets. Older checkpoints record the 25 MiB budget in use at the time.
 
+### Browser download sizes
+
+At `6a828053a`, the website builds produced these sizes for
+`r_wasm_bg.wasm` alone. The JavaScript loader is separate.
+
+| Build | Raw bytes | Brotli, 4 MiB window | Brotli, 16 MiB window |
+| --- | ---: | ---: | ---: |
+| Full | 20,885,124 | 11,423,799 | 11,205,915 |
+| Slim | 17,612,666 | 8,938,871 | 8,931,468 |
+
+Both Brotli columns use quality 11 and report bytes. The slim build uses
+Node's default 4 MiB window. Increasing it to 16 MiB saved only 7,403 bytes.
+
+Compressing the full module's components separately gives an approximate
+breakdown. The seven R package databases account for 5.02 MB, compiled
+code for 2.73 MB, the base reference manual for 1.29 MB and plotting fonts
+for 0.86 MB. The rest includes R scripts, example data and metadata.
+
+Both builds use `compact-packages`. The build groups records into independently
+readable blocks and shares storage for 230 duplicate records. This shrinks
+the embedded databases from 11,372,995 to 5,106,440 bytes before HTTP
+compression. The package tests compare all 4,304 decoded records with the
+originals. Each lookup still creates its own R object.
+
+The [slim build](../website/README.md#smaller-analysis-build) optimizes for
+size and uses the analysis profile below. It keeps the help alias index
+and omits the full base manual. Chromium verified the compressed response
+size. The full and slim builds produced identical console output and PNGs
+for all 18 gallery examples in both light and dark themes.
+
 ### Browser analysis tools
 
 The opt-in `browser-analysis-tools` feature replaces six host-oriented
