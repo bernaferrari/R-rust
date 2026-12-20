@@ -1465,6 +1465,22 @@ pub(super) fn duplicated_builtin(
         exclusions = Some(roots.protect(converted));
     }
     let any = id == ANYDUPLICATED;
+    let flags = duplicate_flags(heap, interner, value, exclusions, from_last, any)?;
+    match id {
+        UNIQUE => unique_values(heap, interner, value, &flags),
+        DUPLICATED => Ok(heap.alloc(RObject::Logical(flags))),
+        _ => Ok(heap.alloc(RObject::Integer(flags))),
+    }
+}
+
+fn duplicate_flags(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    exclusions: Option<ValueId>,
+    from_last: bool,
+    any: bool,
+) -> Result<Vec<i32>, EvalError> {
     let flags = match heap.object(value) {
         Some(RObject::List(values) | RObject::Expression(values)) => {
             let mut seen = Vec::new();
@@ -1514,9 +1530,22 @@ pub(super) fn duplicated_builtin(
             })
         }
     };
-    match id {
-        UNIQUE => unique_values(heap, interner, value, &flags),
-        DUPLICATED => Ok(heap.alloc(RObject::Logical(flags))),
-        _ => Ok(heap.alloc(RObject::Integer(flags))),
+    Ok(flags)
+}
+
+/// Return the one-based index used by anyDuplicated and levels<-.
+pub(super) fn first_duplicate(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<Option<i32>, RSignal> {
+    if value == ValueId::NIL
+        || matches!(heap.object(value),
+        Some(RObject::Altrep(provider)) if provider.compact_integer_sequence().is_some())
+    {
+        return Ok(None);
     }
+    let value = materialize_operand(heap, value)?;
+    let index = duplicate_flags(heap, interner, value, None, false, true)?[0];
+    Ok((index > 0).then_some(index))
 }

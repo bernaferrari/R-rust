@@ -195,12 +195,8 @@ fn finish_factor(
     copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)
 }
 
-/// `levels<-` — GNU's full remap discipline. Character vector form maps
-/// positionally over the current levels with NA entries dropping levels
-/// (elements recode to NA, higher codes shift down); a named list form
-/// remaps new-level-names to the old labels they absorb. Length mismatch
-/// in the vector form is GNU's "number of levels differs" error. On
-/// non-factors the attribute attaches plainly exactly as GNU.
+/// The factor method remaps and merges labels before this default path.
+/// Assigning levels directly to an unclassed vector requires unique values.
 pub fn levels_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -214,95 +210,19 @@ pub fn levels_assign_primitive(
     let operands = eval_args(heap, interner, probe.promised_args, caller_env, 2)?;
     let object = operands[0];
     let value = operands[1];
-    let is_factor = match get_attrib(heap, interner, object, "class") {
-        Some(id) => match heap.object(id) {
-            Some(RObject::String(values)) => {
-                values.iter().any(|v| interner.string_text(*v) == "factor")
-            }
-            _ => false,
-        },
-        None => false,
-    };
-    if !is_factor {
-        return copy_with_attrib(heap, interner, object, "levels", value).map_err(RSignal::from);
-    }
-    let old_levels: Vec<String> = match get_attrib(heap, interner, object, "levels") {
-        Some(id) => string_vec(heap, interner, id),
-        None => Vec::new(),
-    };
-    let codes = match heap.object(object) {
-        Some(RObject::Integer(values)) => values.clone(),
-        _ => return Err(EvalError::TypeError("levels target must be integer-coded").into()),
-    };
+    validate_levels(heap, interner, value)?;
+    copy_with_attrib(heap, interner, object, "levels", value).map_err(RSignal::from)
+}
 
-    // The list form: names are new levels, elements the old labels each
-    // absorbs — a full recode map.
-    if let Some(RObject::List(items)) = heap.object(value).cloned() {
-        let names_id = get_attrib(heap, interner, value, "names");
-        let new_names: Vec<String> = match names_id {
-            Some(id) => string_vec(heap, interner, id),
-            None => Vec::new(),
-        };
-        // Map old label -> new code (1-based).
-        let mut remap: Vec<(String, usize)> = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            let absorbed = string_vec(heap, interner, *item);
-            for label in absorbed {
-                remap.push((label, i + 1));
-            }
-        }
-        let new_codes: Vec<i32> = codes
-            .iter()
-            .map(|c| {
-                if *c == r_core::object::NA_INTEGER {
-                    return r_core::object::NA_INTEGER;
-                }
-                let label = old_levels
-                    .get((*c - 1) as usize)
-                    .cloned()
-                    .unwrap_or_default();
-                remap
-                    .iter()
-                    .find(|(l, _)| *l == label)
-                    .map(|(_, nc)| *nc as i32)
-                    .unwrap_or(r_core::object::NA_INTEGER)
-            })
-            .collect();
-        return rebuild_factor(heap, interner, object, new_codes, new_names);
+pub(super) fn validate_levels(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<(), RSignal> {
+    if let Some(index) = super::matching::first_duplicate(heap, interner, value)? {
+        return Err(EvalError::Condition(format!("factor level [{index}] is duplicated")).into());
     }
-
-    // Vector form: positional rename with NA-drop recoding.
-    let new_names_raw = string_vec(heap, interner, value);
-    if new_names_raw.len() != old_levels.len() {
-        return Err(EvalError::Condition("number of levels differs".to_string()).into());
-    }
-    // Positional map old position -> new name; NA drops the level.
-    // Surviving levels compact in order; codes remap.
-    let mut surviving: Vec<String> = Vec::new();
-    let mut position_map: Vec<Option<usize>> = Vec::new(); // old idx -> new 0-based
-    for name in new_names_raw.iter() {
-        if name == "\0NA" || name == "NA" && !old_levels.contains(name) {
-            position_map.push(None);
-        } else if let Some(existing) = surviving.iter().position(|s| s == name) {
-            position_map.push(Some(existing));
-        } else {
-            position_map.push(Some(surviving.len()));
-            surviving.push(name.clone());
-        }
-    }
-    let new_codes: Vec<i32> = codes
-        .iter()
-        .map(|c| {
-            if *c == r_core::object::NA_INTEGER {
-                return r_core::object::NA_INTEGER;
-            }
-            match position_map.get((*c - 1) as usize) {
-                Some(Some(new_pos)) => *new_pos as i32 + 1,
-                _ => r_core::object::NA_INTEGER,
-            }
-        })
-        .collect();
-    rebuild_factor(heap, interner, object, new_codes, surviving)
+    Ok(())
 }
 
 /// Reassemble a factor with recoded integers and fresh levels — the

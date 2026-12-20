@@ -95,3 +95,23 @@ stopifnot(identical(as.ordered(x), x), is.ordered(y), identical(names(y), names(
           identical(tryCatch(interaction(bad, drop=TRUE), error=conditionMessage), "malformed factor"))
 "#).unwrap();
 }
+
+#[test]
+fn direct_levels_require_unique_values_but_factor_labels_can_merge() {
+    Session::new()
+        .eval_script(
+            r#"
+dup <- function(v) tryCatch(`levels<-`(1:2, v), error=conditionMessage)
+x <- ordered(c("a", "b"))
+levels(x) <- c("NA", "NA")
+stopifnot(
+    identical(dup(c(1L, 1L)), "factor level [2] is duplicated"),
+    identical(dup(c("a","b","b")), "factor level [3] is duplicated"),
+    identical(dup(c(NA_character_,NA_character_)), "factor level [2] is duplicated"),
+    identical(levels(factor(c("a","b"), labels=c("u","u"))), "u"),
+    identical(levels(x), "NA"), is.ordered(x)
+)
+"#,
+        )
+        .unwrap();
+}

@@ -385,19 +385,13 @@ pub(in crate::primitives) fn gl_builtin(
         })
         .collect();
     let result = heap.alloc(RObject::Integer(codes));
-    let active_labels: Vec<&String> = labels.iter().take(n_levels).collect();
-    for j in 1..active_labels.len() {
-        if active_labels[..j].contains(&active_labels[j]) {
-            return Err(
-                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
-            );
-        }
-    }
-    let interned: Vec<_> = active_labels
+    let interned = labels
         .iter()
+        .take(n_levels)
         .map(|s| interner.intern_string(s))
         .collect();
     let levels_obj = heap.alloc(RObject::String(interned));
+    crate::primitives::factor::validate_levels(heap, interner, levels_obj)?;
     let result =
         copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
     let class_texts: Vec<&str> = if ordered_flag {
