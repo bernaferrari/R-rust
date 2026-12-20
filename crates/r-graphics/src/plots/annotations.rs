@@ -52,26 +52,17 @@ pub fn grid_primitive(
     };
     let xat = axp_ticks("xaxp", usr[0], usr[1]);
     let yat = axp_ticks("yaxp", usr[2], usr[3]);
-    // abline(v = atx, h = aty) exactly as GNU's composition.
-    let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist {
-            car: v,
-            cdr: rest,
-            tag: ValueId::NIL,
-        })
-    };
+    // abline(h = aty, v = atx, col = "lightgray") via named arguments so
+    // a/b/reg remain unset and never collide with abline's leading formals.
     let col_obj = heap.alloc(RObject::String(vec![interner.intern_string("lightgray")]));
     let v_obj = heap.alloc(RObject::Real(xat.clone()));
     let h_obj = heap.alloc(RObject::Real(yat.clone()));
-    // abline positional order: a, b, h, v — h third, v fourth.
-    let ab_args = {
-        let col_cell = cell(col_obj, ValueId::NIL, heap);
-        let v_cell = cell(v_obj, col_cell, heap);
-        let h_cell = cell(h_obj, v_cell, heap);
-        let nil_obj = heap.alloc(RObject::Real(vec![]));
-        let b_cell = cell(nil_obj, h_cell, heap);
-        cell(nil_obj, b_cell, heap)
-    };
+    let ab_args = crate::par::graphics_call_args(
+        heap,
+        interner,
+        &[],
+        &[("h", h_obj), ("v", v_obj), ("col", col_obj)],
+    );
     let _ = abline_primitive(heap, interner, ab_args, caller_env);
     let atx_obj = heap.alloc(RObject::Real(xat));
     let aty_obj = heap.alloc(RObject::Real(yat));

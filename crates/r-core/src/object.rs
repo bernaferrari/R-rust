@@ -447,21 +447,6 @@ impl GnuHashFrame {
         removed
     }
 
-    fn estimated_bytes(&self) -> usize {
-        let state = self.state.borrow();
-        let map_bytes = self.map.capacity() * size_of::<(SymId, Binding)>();
-        let pending_bytes = state.pending.capacity() * size_of::<HashEvent>();
-        let bucket_bytes = state.buckets.capacity() * size_of::<Vec<SymId>>()
-            + state
-                .buckets
-                .iter()
-                .map(|chain| chain.capacity() * size_of::<SymId>())
-                .sum::<usize>();
-        map_bytes
-            .saturating_add(pending_bytes)
-            .saturating_add(bucket_bytes)
-    }
-
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Binding> {
         self.map.values_mut()
     }
@@ -597,25 +582,6 @@ impl EnvFrame {
             }
             Self::Single(entry) => out.extend(include(*entry)),
             Self::Empty => {}
-        }
-    }
-
-    /// Estimate heap storage owned outside the `Slot` array itself.
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        match self {
-            EnvFrame::Empty | EnvFrame::Single(_) => 0,
-            EnvFrame::List(bindings) => {
-                let entries = bindings.entries.capacity() * size_of::<(SymId, Binding)>();
-                let index = match bindings.positions.as_deref() {
-                    Some(BindingIndex::Dense(v)) => v.capacity() * size_of::<usize>(),
-                    Some(BindingIndex::Sparse(m)) => m.capacity() * size_of::<(SymId, usize)>(),
-                    None => 0,
-                };
-                size_of::<OrderedBindings>()
-                    .saturating_add(entries)
-                    .saturating_add(index)
-            }
-            EnvFrame::Hash(map) => size_of::<GnuHashFrame>().saturating_add(map.estimated_bytes()),
         }
     }
 

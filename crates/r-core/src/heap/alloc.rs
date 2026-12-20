@@ -288,7 +288,9 @@ pub fn payload_estimate(body: &RObject) -> usize {
         RObject::Raw(v) => v.len(),
         RObject::String(v) => v.len() * 8,
         RObject::List(v) | RObject::Expression(v) => v.len() * 8,
-        RObject::Environment { frame, .. } => frame.estimated_bytes(),
+        // Environments mutate their frames in place after allocation, so
+        // counting frame capacity here would make sweep subtract bytes that
+        // alloc never added and introduce HashMap capacity jitter into GC.
         RObject::Bytecode(chunk) => chunk.code.capacity().saturating_add(
             chunk
                 .constants

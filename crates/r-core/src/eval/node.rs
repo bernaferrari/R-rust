@@ -324,33 +324,26 @@ pub fn force_if_promise(
     if let Some(RObject::Promise { value: cached, .. }) = heap.object_mut(value) {
         *cached = ValueId::FORCING;
     }
-    // GNU marks the promise before warning, but adds it to the
-    // pending-promise stack only once that warning has returned.
-    // Keep going through the shared reset path on warning error so the
-    // promise is never stranded at ValueId::FORCING.
-    let warning = if interrupted {
+    // GNU marks PRSEEN = 1 (ValueId::FORCING) before emitting the warning,
+    // and installs the pending-promise unwind record only after that warning
+    // returns. If a warning handler jumps out (e.g. tryCatch(..., warning=)),
+    // the promise intentionally remains FORCING (tested by 1235_evaluation_edges).
+    if interrupted {
         heap.evaluator_warning(
             interner,
             "restarting interrupted promise evaluation",
             env_id,
             ValueId::NIL,
-        )
+        )?;
+    }
+    let result = if expr == ValueId::MISSING
+        || matches!(heap.object(expr), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+    {
+        Err(unnamed_missing_argument(heap, interner, env_id))
+    } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
+        crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
     } else {
-        Ok(())
-    };
-    let result = match warning {
-        Err(err) => Err(err),
-        Ok(()) => {
-            if expr == ValueId::MISSING
-                || matches!(heap.object(expr), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
-            {
-                Err(unnamed_missing_argument(heap, interner, env_id))
-            } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
-                crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
-            } else {
-                eval(heap, interner, expr, env_id)
-            }
-        }
+        eval(heap, interner, expr, env_id)
     };
     if let Some(slot) = heap.get_mut(value)
         && let RObject::Promise {
@@ -394,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_promise_resets_forcing_when_warning_errors() {
+    fn interrupted_promise_keeps_forcing_when_warning_errors() {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         heap.eval.warning_dispatcher = Some(failing_warning);
@@ -409,7 +402,7 @@ mod tests {
         assert!(matches!(
             slot.body,
             RObject::Promise {
-                value: ValueId::UNBOUND,
+                value: ValueId::FORCING,
                 ..
             }
         ));
