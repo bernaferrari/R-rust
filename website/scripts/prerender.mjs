@@ -11,16 +11,44 @@ if (!["https:", "http:"].includes(site.protocol) || site.username || site.passwo
   throw new Error("SITE_URL must be an HTTP(S) site root without credentials, query or fragment")
 }
 site.pathname = site.pathname.replace(/\/?$/, "/")
+
+const defaultImage = {
+  path: "r-rust-social.png",
+  width: 1200,
+  height: 630,
+  alt: "R.rs — R in Rust. On your device.",
+}
+
+function socialMetadata({ path, image = defaultImage }) {
+  const canonical = escape(new URL(path, site).href)
+  const url = escape(new URL(image.path, site).href)
+  const alt = escape(image.alt)
+  return [
+    `<link rel="canonical" href="${canonical}" />`,
+    `<meta property="og:url" content="${canonical}" />`,
+    `<meta property="og:image" content="${url}" />`,
+    '<meta property="og:image:type" content="image/png" />',
+    `<meta property="og:image:width" content="${image.width}" />`,
+    `<meta property="og:image:height" content="${image.height}" />`,
+    `<meta property="og:image:alt" content="${alt}" />`,
+    '<meta name="twitter:card" content="summary_large_image" />',
+    `<meta name="twitter:image" content="${url}" />`,
+    `<meta name="twitter:image:alt" content="${alt}" />`,
+  ].join("\n")
+}
+
+// The film is a standalone HTML page copied by Vite, outside the React routes.
+const filmPath = resolve(root, "dist/film/index.html")
+const film = await readFile(filmPath, "utf8")
+await writeFile(filmPath, film.replace("</head>", socialMetadata({ path: "film/" }) + "\n</head>"))
+
 for (const [key, page] of Object.entries(pages)) {
-  const canonical = new URL(page.path, site).href
   let html = template.replace('<div id="root"></div>', `<div id="root">${render(key)}</div>`)
     .replace(/<title>.*?<\/title>/s, `<title>${escape(page.title)}</title>`)
     .replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/>/s, `<meta name="description" content="${escape(page.description)}" />`)
     .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/s, `<meta property="og:title" content="${escape(page.title)}" />`)
     .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/s, `<meta property="og:description" content="${escape(page.description)}" />`)
-  const metadata = ['<meta name="twitter:card" content="summary_large_image" />']
-  metadata.push(`<link rel="canonical" href="${escape(canonical)}" />`, `<meta property="og:url" content="${escape(canonical)}" />`, `<meta property="og:image" content="${escape(new URL(page.image ?? "examples/loess.png", site).href)}" />`)
-  html = html.replace("</head>", metadata.join("\n") + "\n</head>")
+  html = html.replace("</head>", socialMetadata(page) + "\n</head>")
   const dest = resolve(root, "dist", page.path, "index.html")
   await mkdir(dirname(dest), { recursive: true })
   await writeFile(dest, html)

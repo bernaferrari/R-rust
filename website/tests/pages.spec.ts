@@ -176,6 +176,25 @@ test("production pages contain unique metadata and content before JavaScript", a
   )
 })
 
+test("the homepage and film expose the shared card before JavaScript", async () => {
+  const png = await readFile("dist/r-rust-social.png")
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630])
+  const home = await readFile("dist/index.html", "utf8")
+  const base = home.match(/<link rel="canonical" href="([^"]+)"/)![1]
+  const image = new URL("r-rust-social.png", base).href
+  for (const path of ["", "film/"]) {
+    const html = await readFile(`dist/${path}index.html`, "utf8")
+    expect(html).toContain(`property="og:url" content="${base}${path}"`)
+    expect(html.match(/property="og:image"/g)).toHaveLength(1)
+    expect(html).toContain(`property="og:image" content="${image}"`)
+    expect(html).toContain('property="og:image:width" content="1200"')
+    expect(html).toContain('property="og:image:height" content="630"')
+    expect(html).toContain('property="og:image:alt" content="R.rs')
+    expect(html).toContain('name="twitter:card" content="summary_large_image"')
+    expect(html).toContain(`name="twitter:image" content="${image}"`)
+  }
+})
+
 test("share link encodes custom R code and runs when opened", async ({
   page,
 }) => {

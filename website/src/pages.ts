@@ -36,7 +36,12 @@ export const pages = {
     title: "Rove for Android — R on phones and tablets",
     description:
       "Explore Rove, a native Android app for writing R scripts, running a local console, inspecting data frames and plotting on phones and tablets.",
-    image: tablet,
+    image: {
+      path: tablet,
+      width: 1680,
+      height: 1260,
+      alt: "Rove running on an Android tablet with the R editor and plot side by side.",
+    },
   },
   ai: {
     path: "local-ai/",

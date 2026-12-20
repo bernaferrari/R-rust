@@ -151,6 +151,11 @@ build uses `https://rove.example/`, a reserved preview address. Set `SITE_URL`
 to the real public address before publishing so search engines and link
 previews point to the deployed pages.
 
+The homepage and film share a 1200 × 630 [link preview](public/r-rust-social.png).
+Edit [the SVG](artwork/r-rust.svg) and run `pnpm render:social` with Playwright
+Chromium and FFmpeg installed. Commit the PNG alongside the SVG. The Android page keeps
+its tablet screenshot.
+
 Serve `dist/` with directory index support (`/editor/` → `/editor/index.html`).
 Use `404.html` as the host's custom **404 response**, rather than rewriting every
 unknown URL to the homepage with status 200. If hosted below a subdirectory,
