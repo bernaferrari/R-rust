@@ -434,7 +434,7 @@ pub enum PrimitiveId {
     GL = 431,
     HEAD_FN = 432,
     TAIL_FN = 433,
-    INTERACTION = 434,
+    // Former interaction slot 434 is reserved. GNU defines it in base R.
     GCINFO = 435,
     GCTORTURE = 436,
     GCTORTURE2 = 437,

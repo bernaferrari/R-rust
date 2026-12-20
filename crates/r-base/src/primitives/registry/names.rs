@@ -433,7 +433,6 @@ pub fn primitive_names() -> &'static [&'static str] {
         "gl",
         "head",
         "tail",
-        "interaction",
         "gcinfo",
         "gctorture",
         "gctorture2",

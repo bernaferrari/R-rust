@@ -115,3 +115,21 @@ stopifnot(
         )
         .unwrap();
 }
+
+#[test]
+fn interaction_is_a_base_closure_and_merges_colliding_labels() {
+    Session::new()
+        .eval_script(
+            r#"
+x <- interaction(c("a.b", "a"), c("c", "b.c"))
+stopifnot(
+    identical(typeof(interaction), "closure"),
+    identical(tryCatch(.Primitive("interaction"), error=conditionMessage),
+              "no such primitive function"),
+    identical(levels(x), c("a.b.c", "a.b.b.c", "a.c")),
+    identical(as.integer(x), c(1L, 1L))
+)
+"#,
+        )
+        .unwrap();
+}

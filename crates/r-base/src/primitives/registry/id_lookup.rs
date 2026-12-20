@@ -123,7 +123,6 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "gl" => Some(GL),
         "head" => Some(HEAD_FN),
         "tail" => Some(TAIL_FN),
-        "interaction" => Some(INTERACTION),
         "gcinfo" => Some(GCINFO),
         "gctorture" => Some(GCTORTURE),
         "gctorture2" => Some(GCTORTURE2),
