@@ -1,58 +1,58 @@
 Category,R expression,Full median (ms),Slim median (ms),webR median (ms),Full run 1 (ms),Slim run 1 (ms),webR run 1 (ms),Full run 2 (ms),Slim run 2 (ms),webR run 2 (ms),Full run 3 (ms),Slim run 3 (ms),webR run 3 (ms)
-Vector math,x * x + 2 * x + 1,0.45,0.40,0.46,0.45,0.40,0.46,0.43,0.38,0.44,0.46,0.41,0.52
-Linear models,coef(lm(response ~ predictor)),1.04,1.22,1.30,1.04,1.22,1.32,0.96,1.10,1.26,1.06,1.28,1.30
-Linear algebra,A %*% B,1.50,1.65,2.97,1.53,1.65,2.95,1.50,1.63,2.97,1.50,1.70,3.05
-Linear algebra,crossprod(A),0.83,0.88,2.42,0.82,0.87,2.40,0.83,0.88,2.42,0.85,0.90,2.47
-Linear algebra,"solve(S, b)",2.13,2.13,1.45,2.07,2.15,1.40,2.13,2.13,1.48,2.13,2.13,1.45
-Ordering and lookup,unique(x),3.30,3.40,3.10,3.30,3.40,3.20,3.30,3.30,3.00,3.40,3.50,3.10
-Ordering and lookup,order(x),3.37,3.63,2.77,3.37,3.63,2.77,3.30,3.57,2.73,3.40,3.67,2.77
-Ordering and lookup,sort(x),3.77,4.13,3.97,3.77,4.13,3.93,3.80,4.03,3.97,3.77,4.20,3.97
-Ordering and lookup,quantile(x),4.50,4.87,2.87,4.47,4.90,2.80,4.53,4.73,2.87,4.50,4.87,2.87
-Linear models,"lm.fit(X, response)$coefficients",0.30,0.34,0.24,0.30,0.34,0.24,0.28,0.34,0.22,0.30,0.36,0.26
-Linear algebra,qr(U)$qr,0.47,0.50,0.60,0.47,0.50,0.60,0.47,0.50,0.60,0.50,0.53,0.63
-Linear algebra,dist(U),22.10,21.20,19.30,22.10,21.10,19.30,22.00,21.20,19.20,22.40,21.60,19.70
-Linear algebra,"solve(S, b, tol = 0)",1.93,1.90,1.25,1.90,1.90,1.22,2.20,2.10,1.42,1.93,1.90,1.25
-Linear algebra,"eigen(S, symmetric = TRUE, only.values = TRUE)$values",3.90,4.10,3.70,3.90,4.10,3.50,4.10,4.00,3.70,3.90,4.10,3.70
-LOESS,fitted(loess(response ~ predictor)),10.30,11.20,9.00,10.30,10.90,9.00,10.20,11.20,9.00,10.50,11.20,9.40
-Linear models,"coef(lm(response ~ predictor, data = df))",0.88,1.06,1.22,0.88,1.08,1.24,0.86,1.06,1.22,0.92,1.04,1.22
-Linear models,coef(lm(response ~ predictor + x2 + x3)),0.90,1.08,1.54,0.96,1.08,1.54,0.90,1.06,1.62,0.90,1.12,1.54
-Linear models,"coef(lm(response ~ group + predictor, data = df))",1.43,1.67,2.03,1.40,1.73,2.03,1.43,1.67,2.10,1.43,1.67,2.00
-Linear models,coef(lm(response ~ log(predictor + 2))),0.93,1.10,1.30,0.95,1.20,1.30,0.88,1.10,1.30,0.93,1.02,1.23
-Linear models,"coef(lm(response ~ predictor, weights = predictor + 2))",1.00,1.18,1.35,1.00,1.18,1.35,0.93,1.18,1.35,1.00,1.17,1.45
-Summary statistics,sum(x),0.27,0.28,1.65,0.27,0.28,1.65,0.27,0.28,1.65,0.27,0.27,1.63
-Summary statistics,mean(x),0.31,0.32,4.41,0.31,0.32,4.42,0.31,0.32,4.38,0.31,0.31,4.41
-Summary statistics,sd(x),1.32,1.59,10.59,1.34,1.60,10.59,1.32,1.55,10.55,1.30,1.59,10.64
-Summary statistics,median(numbers),0.55,0.63,0.40,0.52,0.63,0.43,0.55,0.63,0.40,0.55,0.60,0.40
-Summary statistics,cor(U),2.57,2.47,10.40,2.53,2.50,10.40,2.57,2.47,10.40,2.57,2.40,10.33
-Vector math,cumsum(x),0.33,0.38,2.13,0.33,0.38,2.17,0.33,0.38,2.12,0.33,0.38,2.13
-Vector math,sqrt(abs(x)),0.53,0.53,0.97,0.53,0.53,0.97,0.53,0.53,1.00,0.53,0.52,0.93
-Vector math,log1p(abs(x)),1.20,1.20,1.32,1.20,1.20,1.32,1.23,1.20,1.38,1.20,1.18,1.32
-Vector math,"ifelse(numbers > 0, numbers, 0)",0.33,0.40,0.43,0.33,0.40,0.43,0.37,0.47,0.47,0.33,0.40,0.43
-Vector math,numbers[numbers > 0],0.14,0.14,0.16,0.14,0.14,0.16,0.16,0.14,0.16,0.12,0.14,0.14
-Ordering and lookup,"match(numbers, numbers)",0.60,0.60,0.50,0.55,0.60,0.50,0.60,0.70,0.60,0.60,0.60,0.50
-Ordering and lookup,duplicated(numbers),0.43,0.47,0.33,0.43,0.43,0.30,0.47,0.47,0.33,0.43,0.47,0.33
-Grouping and tables,table(groups),0.33,0.40,0.30,0.33,0.40,0.30,0.37,0.40,0.30,0.30,0.37,0.30
-Grouping and tables,"tapply(predictor, groups, mean)",0.75,0.90,0.70,0.75,0.85,0.65,0.75,0.90,0.70,0.70,0.90,0.70
-Grouping and tables,"rowsum(predictor, key)",0.43,0.47,0.33,0.43,0.43,0.33,0.43,0.47,0.37,0.40,0.50,0.27
-Data frames and CSV,"records[records$key < 5, ]$value",0.35,0.38,0.28,0.35,0.43,0.30,0.35,0.38,0.28,0.30,0.32,0.23
-Data frames and CSV,"aggregate(value ~ key, records, mean)$value",3.10,3.60,2.70,3.30,4.00,3.20,3.10,3.60,2.70,2.80,3.30,2.50
-Data frames and CSV,"merge(records, lookup, by = 'key')$weight",1.50,1.70,2.00,1.60,1.90,2.40,1.50,1.70,2.00,1.50,1.60,2.00
-Data frames and CSV,read.csv(text = csv)$key,2.60,3.00,1.60,2.60,3.00,1.90,2.40,3.00,1.60,2.60,3.10,1.60
-Strings and factors,"grepl('^sample_1[0-9]_', text)",0.40,0.47,0.37,0.40,0.47,0.37,0.37,0.43,0.37,0.40,0.50,0.37
-Strings and factors,"nchar(gsub('[0-9]+', 'X', text))",0.95,1.25,0.75,1.00,1.25,0.75,0.95,1.20,0.70,0.95,1.25,0.75
-Strings and factors,"lengths(strsplit(text, '_', fixed = TRUE))",0.90,1.00,0.45,0.85,1.00,0.45,0.90,1.00,0.45,0.90,1.05,0.45
-Strings and factors,as.integer(factor(text)),0.95,1.10,0.70,0.95,1.65,0.90,0.90,1.00,0.70,1.00,1.10,0.70
-Loops and apply,baseLoop(predictor),1.25,1.45,0.50,1.25,1.45,0.50,1.20,1.40,0.45,1.55,1.50,0.50
-Loops and apply,"vapply(abs(predictor), sqrt, 0.0)",0.90,1.15,0.45,0.90,1.10,0.50,0.90,1.15,0.45,0.90,1.15,0.45
-Loops and apply,"apply(U, 2, mean)",1.60,1.85,1.65,1.45,1.80,1.50,1.60,1.95,1.70,1.60,1.85,1.65
-Linear algebra,colMeans(U),0.17,0.22,0.38,0.15,0.22,0.37,0.18,0.25,0.40,0.17,0.22,0.38
-Linear algebra,rowSums(U),0.20,0.23,0.43,0.18,0.22,0.43,0.20,0.25,0.43,0.20,0.23,0.42
-Linear algebra,chol(S),1.30,1.40,1.20,1.25,1.35,1.15,1.35,1.40,1.30,1.30,1.40,1.20
-Linear algebra,"svd(U, nu = 0, nv = 0)$d",0.90,1.10,1.00,0.90,1.00,1.00,1.00,1.10,1.00,0.90,1.10,1.00
-FFT,Mod(fft(x[1:8192])),1.73,1.80,0.47,1.73,1.80,0.43,1.73,1.87,0.50,1.73,1.77,0.47
-Prediction,"predict(model, newdata = recordsNew)",1.37,1.57,0.83,1.37,1.50,0.83,1.50,1.70,0.87,1.30,1.57,0.80
-Binomial model,"coef(glm(flags ~ predictor, family = binomial()))",4.50,4.90,4.50,4.50,4.80,4.20,4.50,5.50,4.90,4.70,4.90,4.50
-Linear models,"coef(lm(response ~ predictor, subset = predictor > 0))",2.10,2.60,1.45,2.10,2.60,1.45,2.25,2.85,1.60,2.05,2.60,1.45
-Distributions and tests,dnorm(numbers),0.30,0.33,0.40,0.30,0.30,0.37,0.33,0.33,0.40,0.30,0.33,0.40
-Distributions and tests,pnorm(numbers),0.37,0.37,0.47,0.37,0.37,0.43,0.37,0.40,0.50,0.33,0.33,0.47
-Distributions and tests,unname(t.test(predictor)$statistic),0.50,0.50,0.55,0.50,0.50,0.55,0.50,0.50,0.60,0.45,0.50,0.55
+Vector math,x * x + 2 * x + 1,0.45,0.41,0.44,0.46,0.41,0.51,0.45,0.40,0.44,0.45,0.42,0.44
+Linear models,coef(lm(response ~ predictor)),0.98,1.12,1.30,0.98,1.16,1.32,1.00,1.12,1.24,0.96,1.10,1.30
+Linear algebra,A %*% B,1.50,1.63,2.95,1.52,1.60,2.93,1.50,1.65,2.95,1.50,1.63,2.95
+Linear algebra,crossprod(A),0.83,0.88,2.40,0.82,0.83,2.38,0.85,0.88,2.43,0.83,0.88,2.40
+Linear algebra,"solve(S, b)",1.28,1.43,1.35,1.30,1.43,1.35,1.27,1.43,1.32,1.28,1.40,1.35
+Ordering and lookup,unique(x),1.40,1.50,3.00,1.40,1.50,2.80,1.50,1.70,3.10,1.40,1.50,3.00
+Ordering and lookup,order(x),2.27,2.67,2.70,2.23,2.63,2.70,2.30,2.67,2.70,2.27,2.77,2.73
+Ordering and lookup,sort(x),2.70,3.17,3.87,2.70,3.17,3.87,2.73,3.17,3.93,2.70,3.20,3.87
+Ordering and lookup,quantile(x),2.53,2.73,2.70,2.53,2.70,2.70,2.57,2.80,2.70,2.53,2.73,2.73
+Linear models,"lm.fit(X, response)$coefficients",0.22,0.26,0.24,0.22,0.28,0.24,0.22,0.26,0.22,0.20,0.26,0.24
+Linear algebra,qr(U)$qr,0.47,0.50,0.57,0.43,0.50,0.57,0.50,0.53,0.63,0.47,0.47,0.57
+Linear algebra,dist(U),5.80,6.40,18.70,5.90,6.40,19.00,5.70,6.40,18.70,5.80,6.50,18.70
+Linear algebra,"solve(S, b, tol = 0)",1.10,1.23,1.20,1.10,1.18,1.20,1.10,1.23,1.23,1.10,1.23,1.18
+Linear algebra,"eigen(S, symmetric = TRUE, only.values = TRUE)$values",3.60,4.00,3.50,3.50,4.00,3.50,3.60,4.00,3.40,3.60,4.00,3.50
+LOESS,fitted(loess(response ~ predictor)),9.10,9.60,8.80,9.10,9.60,8.80,9.20,9.90,8.80,9.10,9.60,8.70
+Linear models,"coef(lm(response ~ predictor, data = df))",0.82,0.98,1.22,0.84,0.98,1.22,0.82,0.98,1.22,0.80,0.94,1.14
+Linear models,coef(lm(response ~ predictor + x2 + x3)),0.88,0.98,1.52,0.88,1.02,1.52,0.88,0.98,1.50,0.86,0.98,1.54
+Linear models,"coef(lm(response ~ group + predictor, data = df))",1.40,1.63,1.97,1.43,1.63,2.03,1.37,1.60,1.93,1.40,1.63,1.97
+Linear models,coef(lm(response ~ log(predictor + 2))),0.88,1.00,1.23,0.90,1.00,1.25,0.88,1.00,1.18,0.85,0.95,1.23
+Linear models,"coef(lm(response ~ predictor, weights = predictor + 2))",1.00,1.15,1.33,1.03,1.15,1.33,1.00,1.18,1.35,0.95,1.10,1.27
+Summary statistics,sum(x),0.27,0.28,1.64,0.27,0.28,1.69,0.27,0.27,1.64,0.27,0.28,1.63
+Summary statistics,mean(x),0.30,0.31,4.39,0.29,0.32,4.39,0.31,0.31,4.40,0.30,0.31,4.30
+Summary statistics,sd(x),1.32,1.60,10.63,1.32,1.60,10.55,1.34,1.63,10.70,1.31,1.59,10.63
+Summary statistics,median(numbers),0.40,0.45,0.38,0.40,0.45,0.38,0.38,0.45,0.38,0.43,0.50,0.38
+Summary statistics,cor(U),2.57,2.43,10.33,2.57,2.40,10.33,2.57,2.43,10.33,2.57,2.43,10.33
+Vector math,cumsum(x),0.33,0.38,2.15,0.33,0.38,2.15,0.32,0.38,2.15,0.37,0.40,2.13
+Vector math,sqrt(abs(x)),0.52,0.53,0.97,0.53,0.52,0.97,0.52,0.53,1.00,0.52,0.55,0.95
+Vector math,log1p(abs(x)),1.20,1.20,1.32,1.18,1.20,1.32,1.20,1.20,1.35,1.20,1.18,1.32
+Vector math,"ifelse(numbers > 0, numbers, 0)",0.33,0.40,0.47,0.37,0.40,0.47,0.33,0.40,0.47,0.33,0.43,0.43
+Vector math,numbers[numbers > 0],0.12,0.14,0.16,0.12,0.14,0.16,0.12,0.14,0.16,0.12,0.14,0.14
+Ordering and lookup,"match(numbers, numbers)",0.30,0.35,0.55,0.30,0.30,0.55,0.30,0.35,0.55,0.30,0.35,0.50
+Ordering and lookup,duplicated(numbers),0.20,0.23,0.33,0.23,0.23,0.33,0.20,0.23,0.33,0.20,0.23,0.30
+Grouping and tables,table(groups),0.30,0.40,0.33,0.30,0.37,0.30,0.37,0.40,0.33,0.30,0.43,0.33
+Grouping and tables,"tapply(predictor, groups, mean)",0.75,0.85,0.70,0.75,0.90,0.70,0.70,0.80,0.65,0.80,0.85,0.75
+Grouping and tables,"rowsum(predictor, key)",0.23,0.23,0.30,0.23,0.23,0.27,0.20,0.20,0.30,0.30,0.40,0.53
+Data frames and CSV,"records[records$key < 5, ]$value",0.30,0.35,0.25,0.30,0.38,0.25,0.30,0.35,0.23,0.30,0.35,0.25
+Data frames and CSV,"aggregate(value ~ key, records, mean)$value",2.70,3.30,2.60,2.70,3.30,2.60,2.80,3.20,2.60,2.70,3.30,2.80
+Data frames and CSV,"merge(records, lookup, by = 'key')$weight",1.50,1.70,2.00,1.40,1.70,2.00,1.60,1.80,2.20,1.50,1.60,2.00
+Data frames and CSV,read.csv(text = csv)$key,1.60,1.90,1.50,1.60,1.70,1.50,1.50,1.90,1.50,1.60,1.90,1.60
+Strings and factors,"grepl('^sample_1[0-9]_', text)",0.33,0.40,0.37,0.33,0.40,0.37,0.37,0.43,0.37,0.33,0.40,0.37
+Strings and factors,"nchar(gsub('[0-9]+', 'X', text))",0.85,1.00,0.75,0.85,1.00,0.75,0.85,1.00,0.80,0.90,1.00,0.75
+Strings and factors,"lengths(strsplit(text, '_', fixed = TRUE))",0.70,0.85,0.40,0.70,0.85,0.40,0.75,0.85,0.40,0.65,0.75,0.40
+Strings and factors,as.integer(factor(text)),0.65,0.75,0.70,0.65,0.75,0.70,0.70,0.80,0.70,0.65,0.75,0.65
+Loops and apply,baseLoop(predictor),0.30,0.30,0.40,0.30,0.30,0.40,0.30,0.30,0.40,0.30,0.35,0.45
+Loops and apply,"vapply(abs(predictor), sqrt, 0.0)",0.40,0.45,0.45,0.40,0.45,0.45,0.45,0.50,0.55,0.40,0.45,0.45
+Loops and apply,"apply(U, 2, mean)",1.60,1.75,1.65,1.60,1.75,1.65,1.65,1.85,1.65,1.50,1.75,1.55
+Linear algebra,colMeans(U),0.18,0.22,0.38,0.18,0.22,0.38,0.20,0.23,0.42,0.17,0.20,0.37
+Linear algebra,rowSums(U),0.20,0.22,0.42,0.20,0.22,0.42,0.20,0.25,0.43,0.17,0.22,0.40
+Linear algebra,chol(S),1.00,1.15,1.15,1.00,1.15,1.15,1.05,1.25,1.25,0.95,1.10,1.10
+Linear algebra,"svd(U, nu = 0, nv = 0)$d",0.90,1.00,1.00,1.00,1.00,1.00,0.90,1.10,1.00,0.80,1.00,0.90
+FFT,Mod(fft(x[1:8192])),0.43,0.43,0.40,0.43,0.43,0.40,0.43,0.47,0.40,0.40,0.43,0.40
+Prediction,"predict(model, newdata = recordsNew)",0.83,0.97,0.83,0.83,0.97,0.87,0.83,0.97,0.83,0.83,0.93,0.83
+Binomial model,"coef(glm(flags ~ predictor, family = binomial()))",4.50,5.10,4.40,4.50,5.10,4.40,4.70,5.20,4.70,4.30,5.10,4.20
+Linear models,"coef(lm(response ~ predictor, subset = predictor > 0))",1.10,1.25,1.50,1.10,1.25,1.50,1.20,1.30,1.40,1.10,1.25,1.55
+Distributions and tests,dnorm(numbers),0.30,0.30,0.37,0.30,0.30,0.40,0.27,0.33,0.37,0.30,0.30,0.33
+Distributions and tests,pnorm(numbers),0.33,0.37,0.43,0.37,0.37,0.43,0.33,0.37,0.47,0.30,0.33,0.43
+Distributions and tests,unname(t.test(predictor)$statistic),0.45,0.50,0.60,0.40,0.50,0.60,0.45,0.50,0.60,0.45,0.50,0.55
