@@ -9,7 +9,7 @@ use r_core::intern::SymbolInterner;
 use r_core::object::{NA_REAL_BITS, RObject};
 use r_core::prim::{
     bind_formals, first_real, logical_or_na, match_raw_args_with_warnings, materialize_operand,
-    numeric_vector, scalar_as_logical, vector_length,
+    numeric_vector,
 };
 use r_core::primitive_ids::*;
 use r_core::roots::RootFrame;
@@ -30,17 +30,47 @@ impl Parameter {
         }
     }
 
-    fn values(
+    fn resolve(
         self,
         heap: &mut Heap,
-        interner: &SymbolInterner,
+        interner: &mut SymbolInterner,
+        frame: &RootFrame,
         value: Option<ValueId>,
-    ) -> Result<Vec<f64>, RSignal> {
+    ) -> Result<Operand, RSignal> {
         match (value, self) {
-            (_, Self::Rate) => rate_values(heap, interner, value),
-            (Some(v), _) => numeric(heap, v),
-            (None, Self::Default(_, x)) => Ok(vec![x]),
+            (_, Self::Rate) => rate_operand(heap, interner, frame, value),
+            (Some(v), _) => Ok(Operand::Value(v)),
+            (None, Self::Default(_, x)) => Ok(Operand::Scalar(x)),
             (None, Self::Required(name)) => Err(missing(name)),
+        }
+    }
+}
+
+// Evaluate all .Call operands before checking their numeric types. Wrapper
+// arithmetic (1/rate) and missing arguments are evaluated earlier.
+enum Operand {
+    Value(ValueId),
+    Scalar(f64),
+    Rate(Vec<f64>),
+}
+
+impl Operand {
+    fn values(
+        self,
+        heap: &Heap,
+        interner: &SymbolInterner,
+    ) -> Result<(Vec<f64>, ValueId), RSignal> {
+        match self {
+            Self::Scalar(value) => Ok((vec![value], ValueId::NIL)),
+            Self::Rate(values) => Ok((values, ValueId::NIL)),
+            Self::Value(value) => {
+                if matches!(heap.object(value), Some(RObject::Integer(_)))
+                    && is_factor(heap, interner, value)
+                {
+                    return Err(math_function_err());
+                }
+                Ok((numeric(heap, value)?, value))
+            }
         }
     }
 }
@@ -159,62 +189,106 @@ fn math_function_err() -> RSignal {
     EvalError::TypeError("Non-numeric argument to mathematical function").into()
 }
 
-fn factor_arithmetic_warning(heap: &mut Heap, interner: &SymbolInterner, op: &str, call: &str) {
-    let (open, close) = r_core::print::squote_marks(heap, interner);
-    heap.defer_warning((
-        format!("{open}{op}{close} not meaningful for factors"),
-        Some(call.into()),
-    ));
-}
-
-fn arithmetic_values(heap: &Heap, value: ValueId) -> Result<Vec<f64>, RSignal> {
-    match heap.object(value) {
-        None | Some(RObject::Nil) => Ok(Vec::new()),
-        Some(RObject::Complex(_)) => Err(math_function_err()),
-        _ => numeric(heap, value)
-            .map_err(|_| EvalError::TypeError("non-numeric argument to binary operator").into()),
-    }
-}
-
-fn rate_values(
+fn warn(
     heap: &mut Heap,
-    interner: &SymbolInterner,
-    rate: Option<ValueId>,
-) -> Result<Vec<f64>, RSignal> {
-    let Some(rate) = rate else {
-        return Ok(vec![1.0]);
-    };
-    if is_factor(heap, interner, rate) {
-        factor_arithmetic_warning(heap, interner, "/", "Ops.factor(1, rate)");
-        return Ok(vec![
-            f64::from_bits(NA_REAL_BITS);
-            vector_length(heap, rate).unwrap_or(0)
-        ]);
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    call: ValueId,
+    message: &str,
+) -> Result<(), RSignal> {
+    if let Some(dispatch) = heap.eval.warning_dispatcher {
+        dispatch(heap, interner, message, caller_env, call)
+    } else {
+        let call = r_core::print::deparse(heap, interner, call);
+        heap.defer_warning((message.into(), Some(call)));
+        Ok(())
     }
-    arithmetic_values(heap, rate)
+}
+
+/// Evaluate the stats wrapper's arithmetic with already forced arguments.
+/// Using the ordinary operators preserves Ops dispatch, attributes and the
+/// calls seen by warning handlers, even when a method triggers collection.
+fn rate_arithmetic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    rate: ValueId,
+    scale: Option<ValueId>,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    let base = heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV);
+    let global = heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV);
+    let env = roots.protect(r_core::env::new_environment(heap, global));
+    // Stats uses base operators, but Ops methods can live in .GlobalEnv.
+    let operators: &[&str] = if scale.is_some() {
+        &["abs", "*", "-"]
+    } else {
+        &["/"]
+    };
+    for name in operators {
+        let sym = interner.intern_symbol(name);
+        let op = r_core::env::lookup_in_frame(heap, base, sym)
+            .ok_or(EvalError::TypeError("missing base operator"))?;
+        r_core::env::define(heap, env, sym, op.value)
+            .map_err(|_| EvalError::TypeError("cannot bind base operator"))?;
+    }
+    let mut bind = |name, value| {
+        r_core::env::define(heap, env, interner.intern_symbol(name), value)
+            .map_err(|_| EvalError::TypeError("cannot bind distribution parameter"))
+    };
+    bind("rate", rate)?;
+    let expression = if let Some(scale) = scale {
+        bind("scale", scale)?;
+        "abs(rate * scale - 1)"
+    } else {
+        "1 / rate"
+    };
+    let expr = r_core::parser::parse_native_expressions(expression, heap, interner)
+        .ok()
+        .and_then(|exprs| exprs.first().copied())
+        .ok_or(EvalError::TypeError(
+            "invalid distribution wrapper expression",
+        ))?;
+    eval(heap, interner, roots.protect(expr), env)
+}
+
+fn rate_operand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: &RootFrame,
+    rate: Option<ValueId>,
+) -> Result<Operand, RSignal> {
+    let Some(rate) = rate else {
+        return Ok(Operand::Scalar(1.0));
+    };
+    if heap
+        .get(rate)
+        .is_some_and(|slot| slot.attrib == ValueId::NIL)
+        && let Ok(mut scales) = numeric(heap, rate)
+    {
+        for scale in &mut scales {
+            *scale = 1.0 / *scale;
+        }
+        return Ok(Operand::Rate(scales));
+    }
+    let scale = rate_arithmetic(heap, interner, rate, None)?;
+    Ok(Operand::Value(frame.protect(scale)))
 }
 
 /// The R wrapper checks an explicit rate/scale pair before it calls the
 /// math routine, so a conflict must not force x, shape or the flags.
 fn checked_gamma_scale(
     heap: &mut Heap,
-    interner: &SymbolInterner,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
     rate: ValueId,
     scale: ValueId,
-) -> Result<Vec<f64>, RSignal> {
-    if is_factor(heap, interner, rate) || is_factor(heap, interner, scale) {
-        factor_arithmetic_warning(heap, interner, "*", "Ops.factor(rate, scale)");
-        return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
-    }
-    let rates = arithmetic_values(heap, rate)?;
-    let scales = arithmetic_values(heap, scale)?;
-    if rates.is_empty() || scales.is_empty() {
-        return Err(EvalError::TypeError("argument is of length zero").into());
-    }
-    if rates.len() != 1 || scales.len() != 1 {
-        return Err(EvalError::TypeError("the condition has length > 1").into());
-    }
-    let deviation = (rates[0] * scales[0] - 1.0).abs();
+) -> Result<ValueId, RSignal> {
+    let result = rate_arithmetic(heap, interner, rate, Some(scale))?;
+    let deviation = match numeric(heap, result)?.as_slice() {
+        [] => return Err(EvalError::TypeError("argument is of length zero").into()),
+        &[value] => value,
+        _ => return Err(EvalError::TypeError("the condition has length > 1").into()),
+    };
     if deviation.is_nan() {
         return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
     }
@@ -222,9 +296,68 @@ fn checked_gamma_scale(
     if deviation >= 1e-15 {
         return Err(EvalError::TypeError(CONFLICT).into());
     }
-    let call = r_core::print::deparse(heap, interner, heap.eval.primitive_call);
-    heap.defer_warning((CONFLICT.into(), Some(call)));
-    Ok(scales)
+    let call = heap.eval.primitive_call;
+    warn(heap, interner, caller_env, call, CONFLICT)?;
+    Ok(scale)
+}
+
+// stats/src/distn.c takes the first flag element via asInteger. An NA
+// integer, including the result of coercing an empty flag, tests true in C.
+fn flag(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    value: Option<ValueId>,
+    default: bool,
+) -> Result<bool, RSignal> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let call = heap.eval.primitive_call;
+    let (real, imaginary) = match heap.object(value) {
+        Some(RObject::Integer(v) | RObject::Logical(v)) => return Ok(v.first() != Some(&0)),
+        Some(RObject::Raw(v)) => return Ok(v.first() != Some(&0)),
+        Some(RObject::Real(v)) => (v.first().copied().unwrap_or(f64::NAN), 0.),
+        Some(RObject::Complex(v)) if !v.is_empty() => (v[0].r, v[0].i),
+        Some(RObject::String(v)) if !v.is_empty() => {
+            let text = interner.string_text(v[0]);
+            let Some(x) = r_core::support::number_parse::parse_double_str(text) else {
+                if !text.trim().is_empty() && text != "\0NA" {
+                    warn(
+                        heap,
+                        interner,
+                        caller_env,
+                        call,
+                        "NAs introduced by coercion",
+                    )?;
+                }
+                return Ok(true);
+            };
+            (x, 0.)
+        }
+        _ => return Ok(true),
+    };
+    if real.is_nan() || imaginary.is_nan() {
+        return Ok(true);
+    }
+    if real.abs() >= 2147483648.0 {
+        warn(
+            heap,
+            interner,
+            caller_env,
+            call,
+            "NAs introduced by coercion to integer range",
+        )?;
+    } else if imaginary != 0. {
+        warn(
+            heap,
+            interner,
+            caller_env,
+            call,
+            "imaginary parts discarded in coercion",
+        )?;
+    }
+    Ok(real.trunc() != 0.)
 }
 
 struct DistributionArgs {
@@ -232,7 +365,9 @@ struct DistributionArgs {
     param1s: Vec<f64>,
     param2s: Vec<f64>,
     ncps: Vec<f64>,
-    nbinom_use_mu: bool,
+    extra: Extra,
+    attrib: ValueId,
+    n: usize,
     lower_flag: bool,
     log_flag: bool,
 }
@@ -288,8 +423,7 @@ impl Family {
         } else {
             slots.next().flatten()
         };
-        let mu = extra.filter(|_| self.extra == Extra::NegativeBinomialMean);
-        if mu.is_some() && second.is_some() {
+        if self.extra == Extra::NegativeBinomialMean && extra.is_some() && second.is_some() {
             return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
         }
         let force = |heap: &mut Heap, interner: &mut SymbolInterner, expr| {
@@ -301,58 +435,91 @@ impl Family {
             (Extra::GammaScale, Some(rate), Some(scale)) => {
                 let rate = force(heap, interner, rate)?;
                 let scale = force(heap, interner, scale)?;
-                Some(checked_gamma_scale(heap, interner, rate, scale)?)
+                Some(checked_gamma_scale(
+                    heap, interner, caller_env, rate, scale,
+                )?)
             }
             _ => None,
         };
-        let xs = force(heap, interner, input.ok_or_else(|| missing(names[0]))?)?;
+        let input = Operand::Value(force(
+            heap,
+            interner,
+            input.ok_or_else(|| missing(names[0]))?,
+        )?);
         let first = first.map(|expr| force(heap, interner, expr)).transpose()?;
-        let param1s = self.first.values(heap, interner, first)?;
-        let mut ncps = vec![0.0];
-        let param2s = if let Some(scale) = checked_scale {
-            scale
+        let first = self.first.resolve(heap, interner, frame, first)?;
+        let variant = if extra.is_some() {
+            self.extra
         } else {
-            let second = second.map(|expr| force(heap, interner, expr)).transpose()?;
-            let extra = extra.map(|expr| force(heap, interner, expr)).transpose()?;
-            if self.extra == Extra::Noncentrality
-                && let Some(ncp) = extra
-            {
-                ncps = numeric(heap, ncp)?;
-            }
-            match (self.extra, extra, self.second) {
-                (Extra::GammaScale | Extra::NegativeBinomialMean, Some(value), _) => {
-                    numeric(heap, value)?
-                }
-                (Extra::GammaScale, None, _) => {
-                    let mut rates = rate_values(heap, interner, second)?;
-                    for rate in &mut rates {
-                        *rate = 1.0 / *rate;
-                    }
-                    rates
-                }
-                (_, _, Some(param)) => param.values(heap, interner, second)?,
-                _ => vec![0.0],
+            Extra::None
+        };
+        let second = if let Some(scale) = checked_scale {
+            Operand::Value(scale)
+        } else if let Some(expr) =
+            extra.filter(|_| matches!(variant, Extra::GammaScale | Extra::NegativeBinomialMean))
+        {
+            Operand::Value(force(heap, interner, expr)?)
+        } else {
+            let value = second.map(|expr| force(heap, interner, expr)).transpose()?;
+            match self.second {
+                Some(param) => param.resolve(heap, interner, frame, value)?,
+                None => Operand::Scalar(0.0),
             }
         };
-        let mut next_flag = |default| -> Result<bool, RSignal> {
-            let Some(expr) = slots.next().flatten() else {
-                return Ok(default);
-            };
-            let value = force(heap, interner, expr)?;
-            Ok(scalar_as_logical(heap, interner, value) != 0)
+        let ncp = match (variant, extra) {
+            (Extra::Noncentrality, Some(expr)) => Operand::Value(force(heap, interner, expr)?),
+            _ => Operand::Scalar(0.0),
         };
-        let lower_flag = which == self.functions[0] || next_flag(true)?;
-        let log_flag = next_flag(false)?;
-        let xs = numeric(heap, xs)?;
-        let nbinom_use_mu = mu.is_some();
+        let mut next_flag = || {
+            slots
+                .next()
+                .flatten()
+                .map(|expr| force(heap, interner, expr))
+                .transpose()
+        };
+        let lower = if which == self.functions[0] {
+            None
+        } else {
+            next_flag()?
+        };
+        let log = next_flag()?;
+        let (xs, x) = input.values(heap, interner)?;
+        let (param1s, a) = first.values(heap, interner)?;
+        let (param2s, b) = second.values(heap, interner)?;
+        let (ncps, c) = ncp.values(heap, interner)?;
+        // GNU copies attributes from the first longest argument. With
+        // zero-length recycling, only an empty primary input contributes.
+        let sources = [
+            (xs.len(), x),
+            (param1s.len(), a),
+            (param2s.len(), b),
+            (ncps.len(), c),
+        ];
+        let n = if sources.iter().any(|(len, _)| *len == 0) {
+            0
+        } else {
+            sources
+                .iter()
+                .map(|(len, _)| *len)
+                .max()
+                .unwrap_or_default()
+        };
+        let attrib = sources
+            .into_iter()
+            .find(|(len, _)| *len == n)
+            .filter(|_| n != 0 || xs.is_empty())
+            .and_then(|(_, source)| heap.get(source))
+            .map_or(ValueId::NIL, |slot| slot.attrib);
         Ok(DistributionArgs {
             xs,
             param1s,
             param2s,
             ncps,
-            nbinom_use_mu,
-            lower_flag,
-            log_flag,
+            extra: variant,
+            attrib,
+            n,
+            lower_flag: n != 0 && flag(heap, interner, caller_env, lower, true)?,
+            log_flag: n != 0 && flag(heap, interner, caller_env, log, false)?,
         })
     }
 }
@@ -374,15 +541,12 @@ pub fn dpq_primitive(
         param1s,
         param2s,
         ncps,
-        nbinom_use_mu,
+        extra,
+        attrib,
+        n,
         lower_flag,
         log_flag,
     } = family.bind(heap, interner, which, args, caller_env, &roots)?;
-    let lengths = [xs.len(), param1s.len(), param2s.len(), ncps.len()];
-    if lengths.contains(&0) {
-        return Ok(heap.alloc(RObject::Real(Vec::new())));
-    }
-    let n = lengths.into_iter().max().unwrap_or_default();
     heap.check_allocation(n, size_of::<f64>())?;
     let mut produced_nan = false;
     let mut out = Vec::with_capacity(n);
@@ -403,7 +567,7 @@ pub fn dpq_primitive(
                 inputs,
                 lower_flag,
                 log_flag,
-                nbinom_use_mu,
+                extra,
                 &mut heap.math.warnings,
             );
             produced_nan |= value.is_nan();
@@ -414,7 +578,11 @@ pub fn dpq_primitive(
     if produced_nan {
         r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let result = heap.alloc(RObject::Real(out));
+    if let Some(slot) = heap.get_mut(result) {
+        slot.attrib = attrib;
+    }
+    Ok(result)
 }
 
 fn kernel(
@@ -422,7 +590,7 @@ fn kernel(
     [x, param1, param2, ncp]: [f64; 4],
     lower_flag: bool,
     log_flag: bool,
-    nbinom_use_mu: bool,
+    extra: Extra,
     warnings: &mut WarningSink,
 ) -> f64 {
     match which {
@@ -440,14 +608,14 @@ fn kernel(
             x, param1, param2, lower_flag, log_flag, warnings,
         ),
         DBETA => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nbeta::dnbeta_inner(x, param1, param2, ncp, log_flag)
             } else {
                 r_math::dist::beta::dbeta_inner(x, param1, param2, log_flag)
             }
         }
         PBETA => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nbeta::pnbeta_inner_with_warnings(
                     x, param1, param2, ncp, lower_flag, log_flag, warnings,
                 )
@@ -458,7 +626,7 @@ fn kernel(
             }
         }
         QBETA => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nbeta::qnbeta_inner_with_warnings(
                     x, param1, param2, ncp, lower_flag, log_flag, warnings,
                 )
@@ -469,14 +637,14 @@ fn kernel(
             }
         }
         DT => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nt_dist::dnt_inner_with_warnings(x, param1, ncp, log_flag, warnings)
             } else {
                 r_math::dist::t_dist::dt_inner(x, param1, log_flag)
             }
         }
         PT => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nt_dist::pnt_inner_with_warnings(
                     x, param1, ncp, lower_flag, log_flag, warnings,
                 )
@@ -487,7 +655,7 @@ fn kernel(
             }
         }
         QT => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nt_dist::qnt_inner_with_warnings(
                     x, param1, ncp, lower_flag, log_flag, warnings,
                 )
@@ -498,7 +666,7 @@ fn kernel(
             }
         }
         DF => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nf_dist::dnf_inner_with_warnings(
                     x, param1, param2, ncp, log_flag, warnings,
                 )
@@ -507,7 +675,7 @@ fn kernel(
             }
         }
         PF => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nf_dist::pnf_inner_with_warnings(
                     x, param1, param2, ncp, lower_flag, log_flag, warnings,
                 )
@@ -516,7 +684,7 @@ fn kernel(
             }
         }
         QF => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nf_dist::qnf_inner_with_warnings(
                     x, param1, param2, ncp, lower_flag, log_flag, warnings,
                 )
@@ -528,14 +696,14 @@ fn kernel(
         PCAUCHY => r_math::dist::cauchy::pcauchy_inner(x, param1, param2, lower_flag, log_flag),
         QCAUCHY => r_math::dist::cauchy::qcauchy_inner(x, param1, param2, lower_flag, log_flag),
         DCHISQ => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nchisq::dnchisq_inner(x, param1, ncp, log_flag)
             } else {
                 r_math::dist::chisq::dchisq_inner(x, param1, log_flag)
             }
         }
         PCHISQ => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nchisq::pnchisq_inner_with_warnings(
                     x, param1, ncp, lower_flag, log_flag, warnings,
                 )
@@ -544,7 +712,7 @@ fn kernel(
             }
         }
         QCHISQ => {
-            if ncp != 0.0 {
+            if extra == Extra::Noncentrality {
                 r_math::dist::nchisq::qnchisq_inner_with_warnings(
                     x, param1, ncp, lower_flag, log_flag, warnings,
                 )
@@ -552,14 +720,9 @@ fn kernel(
                 r_math::dist::chisq::qchisq_inner(x, param1, lower_flag, log_flag)
             }
         }
-        DEXP => r_math::dist::exponential::dexp_inner(x, 1.0 / param1, log_flag),
-        // rate inverts to the core's scale exactly as the d-variant.
-        PEXP => r_math::dist::exponential::pexp_inner(x, 1.0 / param1, lower_flag, log_flag),
-        QEXP => r_math::dist::exponential::qexp_inner(x, 1.0 / param1, lower_flag, log_flag),
-        // GNU's gamma wrapper hands the kernels the scale
-        // directly exactly as the .Call arranges — the reciprocal
-        // already evaluated once at extraction when only rate
-        // arrived, an explicit scale never inverting at all.
+        DEXP => r_math::dist::exponential::dexp_inner(x, param1, log_flag),
+        PEXP => r_math::dist::exponential::pexp_inner(x, param1, lower_flag, log_flag),
+        QEXP => r_math::dist::exponential::qexp_inner(x, param1, lower_flag, log_flag),
         DGAMMA => r_math::dist::gamma::dgamma_inner(x, param1, param2, log_flag),
         PGAMMA => r_math::dist::gamma::pgamma_inner(x, param1, param2, lower_flag, log_flag),
         QGAMMA => r_math::dist::gamma::qgamma_inner(x, param1, param2, lower_flag, log_flag),
@@ -567,7 +730,7 @@ fn kernel(
         PGEOM => r_math::dist::geometric::pgeom_inner(x, param1, lower_flag, log_flag),
         QGEOM => r_math::dist::geometric::qgeom_inner(x, param1, lower_flag, log_flag),
         DNBINOM => {
-            if nbinom_use_mu {
+            if extra == Extra::NegativeBinomialMean {
                 r_math::dist::nbinom::dnbinom_mu_inner_with_warnings(
                     x, param1, param2, log_flag, warnings,
                 )
@@ -578,7 +741,7 @@ fn kernel(
             }
         }
         PNBINOM => {
-            if nbinom_use_mu {
+            if extra == Extra::NegativeBinomialMean {
                 r_math::dist::nbinom::pnbinom_mu_inner_with_warnings(
                     x, param1, param2, lower_flag, log_flag, warnings,
                 )
@@ -589,7 +752,7 @@ fn kernel(
             }
         }
         QNBINOM => {
-            if nbinom_use_mu {
+            if extra == Extra::NegativeBinomialMean {
                 r_math::dist::nbinom::qnbinom_mu_inner_with_warnings(
                     x, param1, param2, lower_flag, log_flag, warnings,
                 )

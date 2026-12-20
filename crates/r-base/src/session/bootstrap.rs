@@ -470,7 +470,12 @@ as.data.frame <- function(x, row.names = NULL, optional = FALSE, ...) {
     // so warnings signaled inside attribute to it verbatim. The stats
     // attachment shadows base in the search chain exactly as GNU, so the
     // wrapper installs where resolution lands.
-    const STATS_WRAPPERS: &str = "pbeta <- function(q, shape1, shape2, ncp = 0, lower.tail = TRUE, log.p = FALSE) .Internal(pbeta(q, shape1, shape2, ncp = ncp, lower.tail = lower.tail, log.p = log.p))
+    const STATS_WRAPPERS: &str = "pbeta <- function(q, shape1, shape2, ncp = 0, lower.tail = TRUE, log.p = FALSE) {
+    if (missing(ncp))
+        .Internal(pbeta(q, shape1, shape2, lower.tail = lower.tail, log.p = log.p))
+    else
+        .Internal(pbeta(q, shape1, shape2, ncp = ncp, lower.tail = lower.tail, log.p = log.p))
+}
 pbinom <- function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbinom, q, size, prob, lower.tail, log.p)
 ";
     if let Some(stats) = find_namespace_frame(heap, interner, "stats")

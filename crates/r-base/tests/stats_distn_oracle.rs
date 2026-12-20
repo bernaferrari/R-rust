@@ -159,3 +159,72 @@ stopifnot(
 "#)
         .unwrap();
 }
+
+#[test]
+fn distribution_recycling_preserves_attributes_and_explicit_noncentrality() {
+    Session::new()
+        .eval_script(
+            r#"
+m <- matrix(1:4,2)
+v <- c(left=1,right=2)
+z <- structure(numeric(), note="empty")
+stopifnot(
+    identical(dim(dnorm(m)), dim(m)),
+    identical(names(dnorm(0, v)), names(v)),
+    is.null(names(dnorm(1:2, v))),
+    identical(names(pbeta(.5, 2, 3, ncp=v)), names(v)),
+    identical(names(qnbinom(.5, 3, mu=v)), names(v)),
+    identical(names(dgamma(1, 2, rate=v)), names(v)),
+    identical(dpois(z, 1), z),
+    identical(dpois(1, z), numeric()),
+    identical(pchisq(0, 0, ncp=c(0, 0)), c(1, 1)),
+    identical(pchisq(0, 0), 0),
+    identical(pbeta(.1, 0, 1), 1),
+    is.nan(suppressWarnings(pbeta(.1, 0, 1, ncp=0)))
+)
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn distribution_flags_and_validation_follow_call_evaluation_order() {
+    Session::new()
+        .eval_script(r#"
+msg <- function(x) tryCatch(x, error=conditionMessage)
+stopifnot(
+    identical(tryCatch(dnorm(1, log="F"), warning=conditionMessage), "NAs introduced by coercion"),
+    identical(tryCatch(dgamma(1,2,rate=1,scale=1), warning=conditionMessage), "specify 'rate' or 'scale' but not both"),
+    identical(dnorm(1, log=.5), dnorm(1)),
+    identical(dnorm(1, log="0"), dnorm(1)),
+    identical(pnorm(1, lower.tail=c(.5,1)), pnorm(1, lower.tail=FALSE)),
+    identical(msg(dnorm(factor("x"))), "Non-numeric argument to mathematical function"),
+    identical(msg(dbinom(1, "x")), 'argument "prob" is missing, with no default'),
+    identical(msg(dnorm(1, "x", stop("sd"))), "sd"),
+    identical(msg(dgamma(1, "x", rate="bad")), "non-numeric argument to binary operator"),
+    identical(msg(dgamma(1, 2, rate=1i, scale=1)), "specify 'rate' or 'scale' but not both"),
+    identical(suppressWarnings(msg(dgamma(1, 2, rate=factor(1:2), scale=1))), "the condition has length > 1")
+)
+"#)
+        .unwrap();
+}
+
+#[test]
+fn rate_conversion_uses_base_arithmetic_and_global_ops_methods() {
+    Session::new()
+        .eval_script(
+            r#"
+rate <- structure(c(1,2), names=c("x","y"), note="test", class="custom")
+stopifnot(identical(names(attributes(dexp(1, rate))), c("note", "class", "names")))
+Ops.custom <- function(e1, e2) { gc(); c(k=2, l=1) }
+calls <- 0L
+getRate <- function() { calls <<- calls + 1L; rate }
+expected <- dexp(1, c(k=.5, l=1))
+`/` <- function(...) stop("masked operator")
+stopifnot(identical(dexp(1, getRate(), log={gc(); FALSE}), expected),
+          identical(calls, 1L),
+          identical(dgamma(1, 2, rate=rate), dgamma(1, 2, scale=c(k=2, l=1))))
+"#,
+        )
+        .expect("rate conversion and dispatch");
+}
