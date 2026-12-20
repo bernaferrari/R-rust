@@ -76,3 +76,26 @@ fn restart_arguments_keep_their_tags_across_cleanup_and_forwarding() {
         .expect("named restart arguments");
     assert_eq!(output, "exit\n");
 }
+
+#[test]
+fn partial_matches_are_resolved_in_formal_order_before_forcing() {
+    Session::new()
+        .eval_script(
+            r#"
+msg <- function(x) tryCatch(x, error=conditionMessage)
+stopifnot(identical(msg(pnorm(0, low=FALSE, lo=TRUE)),
+                    'formal argument "lower.tail" matched by multiple actual arguments'),
+          identical(msg(dnorm(0, me=1, mea=stop("forced"))),
+                    'formal argument "mean" matched by multiple actual arguments'))
+options(warnPartialMatchArgs=TRUE)
+log <- character()
+invisible(withCallingHandlers(dnorm(0, s=2, me=1), warning=function(w) {
+    log <<- c(log, conditionMessage(w))
+    invokeRestart("muffleWarning")
+}))
+stopifnot(identical(log, c("partial argument match of 'me' to 'mean'",
+                          "partial argument match of 's' to 'sd'")))
+"#,
+        )
+        .expect("duplicate partial matches and warning order");
+}

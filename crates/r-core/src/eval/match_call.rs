@@ -147,6 +147,38 @@ pub(super) fn match_arguments(
     })
 }
 
+/// Dynamic wrappers use the closure matcher too. This preserves formal
+/// order for warnings, including those preceding an unused-argument error.
+/// A trailing ellipsis accepts leftover actuals without forcing them.
+pub fn match_raw_args_with_warnings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    names: &[&str],
+) -> Result<Vec<Option<ValueId>>, RSignal> {
+    let formals: Vec<_> = names
+        .iter()
+        .map(|name| (interner.intern_symbol(name), ValueId::MISSING))
+        .collect();
+    let actuals = collect_args(heap, args);
+    let matches = match_arguments(
+        heap,
+        interner,
+        &formals,
+        &actuals,
+        caller_env,
+        heap.eval.primitive_call,
+    )?;
+    Ok(matches
+        .matched
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != matches.dots_position)
+        .map(|(_, index)| index.map(|i| actuals[i].1))
+        .collect())
+}
+
 /// Match arguments to fixed formal names before evaluating any of them.
 /// An optional `...` slot receives a pairlist of the remaining unevaluated
 /// arguments in call order. Protect it before evaluating other operands.

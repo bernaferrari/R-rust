@@ -43,7 +43,7 @@ fn substitute_extent(
     let [expr, env] = match_fixed_arguments(heap, interner, args, ["expr", "env"])?;
     let expr = expr.unwrap_or(ValueId::MISSING);
     let env_value = match env {
-        Some(ValueId::MISSING) | None => caller_env,
+        None => caller_env,
         Some(env_expr) => {
             let evaluated = eval(heap, interner, env_expr, caller_env)?;
             force_if_promise(heap, interner, evaluated)?
@@ -123,8 +123,6 @@ fn replacement(
             };
             if binding.active {
                 Some(read_active_binding(heap, interner, binding.value)?)
-            } else if binding.value == ValueId::UNBOUND {
-                None
             } else {
                 Some(promise_expression(heap, binding.value))
             }

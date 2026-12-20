@@ -802,29 +802,7 @@ pub fn eval_matched_args_rooted(
     Ok(slots)
 }
 
-/// Match a wrapper's arguments without forcing them. Wrappers with defaults
-/// must be able to inspect missing slots before choosing what to evaluate.
-pub fn match_raw_args_with_warnings(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-    names: &[&str],
-) -> Result<Vec<Option<ValueId>>, RSignal> {
-    let (slots, partials) = match_raw_args_inner(heap, interner, args, names)?;
-    let fixed_names = names.strip_suffix(&["..."]).unwrap_or(names);
-    for (tag_id, slot_idx) in partials {
-        let prefix = interner.symbol_name(tag_id).to_owned();
-        heap.warn_partial_argument(
-            interner,
-            &prefix,
-            fixed_names[slot_idx],
-            caller_env,
-            heap.eval.primitive_call,
-        )?;
-    }
-    Ok(slots)
-}
+pub use crate::eval::match_raw_args_with_warnings;
 
 /// Structural argument matching without evaluating argument expressions —
 /// exact, partial, and positional passes plus unused/duplicate diagnostics
@@ -839,17 +817,6 @@ pub fn match_raw_args(
     args: ValueId,
     names: &[&str],
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
-    match_raw_args_inner(heap, interner, args, names).map(|(slots, _)| slots)
-}
-
-type RawMatchResult = (Vec<Option<ValueId>>, Vec<(SymId, usize)>);
-
-fn match_raw_args_inner(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    args: ValueId,
-    names: &[&str],
-) -> Result<RawMatchResult, RSignal> {
     // A trailing ... accepts unused actuals without evaluating them.
     // Only the fixed formals contribute slots to the result.
     let (names, dots) = match names.strip_suffix(&["..."]) {
@@ -857,7 +824,6 @@ fn match_raw_args_inner(
         None => (names, false),
     };
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
-    let mut partials: Vec<(SymId, usize)> = Vec::new();
     let items = collect_arg_items(heap, args);
     let mut used = vec![false; items.len()];
     for (slot, &param) in names.iter().enumerate() {
@@ -896,7 +862,6 @@ fn match_raw_args_inner(
                 .into());
             }
             slots[slot] = Some(*car);
-            partials.push((tag_id, slot));
             used[i] = true;
         }
     }
@@ -918,11 +883,11 @@ fn match_raw_args_inner(
     if !unused.is_empty() {
         check_duplicate_formal_match(interner, &items, &unused, names)?;
         if dots {
-            return Ok((slots, partials));
+            return Ok(slots);
         }
         return Err(unused_arguments_error(heap, interner, &items, &unused));
     }
-    Ok((slots, partials))
+    Ok(slots)
 }
 
 /// The eval_matched_args_dots payload — formal slots in signature order

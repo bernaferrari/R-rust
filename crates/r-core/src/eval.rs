@@ -29,7 +29,9 @@ pub use limits::{
     DEFAULT_EVAL_DEPTH, DEFAULT_EVAL_STACK_BUDGET, EVAL_STACK_RESERVE, EVAL_STACK_THREAD_MARGIN,
     protect_eval_result_payload, traversal_stack_remaining,
 };
-pub use match_call::{MATCH_CALL_FORMALS, match_fixed_arguments, reconstruct_call};
+pub use match_call::{
+    MATCH_CALL_FORMALS, match_fixed_arguments, match_raw_args_with_warnings, reconstruct_call,
+};
 pub use node::{
     eval, force_if_promise, new_promise, unnamed_missing_argument, unwrap_bytecode_expr,
 };
