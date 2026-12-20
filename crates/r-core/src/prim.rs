@@ -44,7 +44,7 @@ pub fn type_name(heap: &Heap, value: ValueId) -> &'static str {
         // GNU's BCODESXP answers "bytecode" exactly as the compiler
         // package's compiledness probe arranges.
         Some(RObject::Bytecode(_)) => "bytecode",
-        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4()) => "object",
         Some(RObject::S4Object) => "S4",
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",
@@ -430,7 +430,7 @@ pub fn copy_with_attrib(
     let slot = heap
         .get(obj)
         .ok_or(EvalError::TypeError("attribute target missing"))?;
-    let s4 = slot.flags.s4;
+    let s4 = slot.flags.s4();
     let original_chain = slot.attrib;
     if !heap.is_live(attr_value) {
         return Err(EvalError::TypeError("attribute value missing"));
@@ -444,7 +444,7 @@ pub fn copy_with_attrib(
     let chain = replace_attribute_chain(heap, interner, original_chain, attr_name, attr_value)?;
     let copy = body.map_or(obj, |body| heap.alloc(body));
     if let Some(slot) = heap.get_mut(copy) {
-        slot.flags.s4 = s4;
+        slot.flags.set_s4(s4);
         slot.attrib = chain;
     }
     Ok(copy)

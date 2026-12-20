@@ -59,7 +59,7 @@ pub fn write_global_scalar(
     let old = binding.value;
     for v in [old, rhs, index] {
         let slot = heap.get(v)?;
-        if slot.attrib != ValueId::NIL || slot.flags.s4 {
+        if slot.attrib != ValueId::NIL || slot.flags.s4() {
             return None;
         }
     }
@@ -138,7 +138,7 @@ impl Input {
 
 fn integers(heap: &Heap, value: ValueId) -> Option<&[i32]> {
     let slot = heap.get(value)?;
-    if slot.attrib != ValueId::NIL || slot.flags.s4 {
+    if slot.attrib != ValueId::NIL || slot.flags.s4() {
         return None;
     }
     match &slot.body {

@@ -425,7 +425,7 @@ impl Session {
         }
         // GNU's PrintObjectS4: when an S4 object is auto-printed and methods
         // dispatch is active, invoke methods::show(value) rather than base::print.
-        if self.heap.get(value).is_some_and(|slot| slot.flags.s4)
+        if self.heap.get(value).is_some_and(|slot| slot.flags.s4())
             && !self.heap.eval.methods_dispatch_disabled
             && let Some(&methods_ns) = self.heap.packages.package_registry.get("methods")
         {

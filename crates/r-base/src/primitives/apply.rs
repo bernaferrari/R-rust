@@ -618,7 +618,7 @@ fn mapply_input_length(
     // do_mapply measures already evaluated data. Calls and symbols are
     // values here, including when a class requests length dispatch.
     if get_attrib(heap, interner, value, "class").is_none()
-        && !heap.get(value).is_some_and(|slot| slot.flags.s4)
+        && !heap.get(value).is_some_and(|slot| slot.flags.s4())
     {
         return vectors::storage_length(heap, value);
     }

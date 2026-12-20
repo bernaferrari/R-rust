@@ -148,7 +148,7 @@ pub fn attrib_replacement(
         };
         let object = copy_with_attrib(heap, interner, operands[0], attr, class)?;
         if !coerce_class && let Some(slot) = heap.get_mut(object) {
-            slot.flags.s4 = false;
+            slot.flags.set_s4(false);
         }
         return Ok(object);
     }
@@ -532,7 +532,7 @@ pub fn attributes_assign_primitive(
         if let Some(slot) = heap.get_mut(copy) {
             slot.attrib = ValueId::NIL;
             if nattrs == 0 {
-                slot.flags.s4 = false;
+                slot.flags.set_s4(false);
             }
         }
         copy

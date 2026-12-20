@@ -93,7 +93,8 @@ pub(in crate::primitives) fn dispatch_classes(
     object: ValueId,
 ) -> Result<Vec<String>, RSignal> {
     let classes = class_vector(heap, interner, object);
-    if heap.eval.methods_dispatch_disabled || !heap.get(object).is_some_and(|slot| slot.flags.s4) {
+    if heap.eval.methods_dispatch_disabled || !heap.get(object).is_some_and(|slot| slot.flags.s4())
+    {
         return Ok(classes);
     }
     let Some(name) = classes.first() else {

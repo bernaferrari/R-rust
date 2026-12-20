@@ -15,7 +15,7 @@ pub(in crate::primitives) fn dispatch_primitive(
         return Ok(None);
     }
     if !heap.eval.primitive_methods.contains_key(&id)
-        && heap.get(object).is_some_and(|slot| slot.flags.s4)
+        && heap.get(object).is_some_and(|slot| slot.flags.s4())
         && let Some(&methods_ns) = heap.packages.package_registry.get("methods")
         && let Some(&prim_name) = primitive_names()
             .iter()
@@ -71,7 +71,7 @@ pub(in crate::primitives) fn dispatch_primitive(
     };
     let class =
         get_attrib(heap, interner, object, "class").and_then(|v| string_operand(heap, interner, v));
-    if !heap.get(object).is_some_and(|slot| slot.flags.s4)
+    if !heap.get(object).is_some_and(|slot| slot.flags.s4())
         && !class.is_some_and(|class| heap.eval.s4_classes.contains_key(&class))
     {
         return Ok(None);
@@ -170,14 +170,14 @@ pub(in crate::primitives) fn dispatch_group_primitive(
     if group == "Summary"
         && operands.iter().take(2).all(|&v| {
             get_attrib(heap, interner, v, "class").is_none()
-                && !heap.get(v).is_some_and(|slot| slot.flags.s4)
+                && !heap.get(v).is_some_and(|slot| slot.flags.s4())
         })
     {
         return Ok(None);
     }
     if !operands
         .iter()
-        .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4))
+        .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4()))
     {
         return Ok(None);
     }

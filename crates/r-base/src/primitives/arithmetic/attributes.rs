@@ -192,9 +192,9 @@ pub(in crate::primitives) fn copy_most_attribs(
             install_attribute_in_place(heap, interner, target, &name, value);
         }
     }
-    let source_s4 = heap.get(source).is_some_and(|slot| slot.flags.s4);
+    let source_s4 = heap.get(source).is_some_and(|slot| slot.flags.s4());
     if let Some(slot) = heap.get_mut(target) {
-        slot.flags.s4 = source_s4;
+        slot.flags.set_s4(source_s4);
     }
 }
 

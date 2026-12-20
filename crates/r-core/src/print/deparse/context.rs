@@ -176,7 +176,7 @@ impl<'a> DeparseCtx<'a> {
         // must repeat, and any cycle leaving the run must revisit its end.
         let mut wrappers = 0;
         while let Some(slot) = heap.get(value) {
-            if slot.attrib != ValueId::NIL || slot.flags.s4 {
+            if slot.attrib != ValueId::NIL || slot.flags.s4() {
                 break;
             }
             let RObject::List(items) = &slot.body else {

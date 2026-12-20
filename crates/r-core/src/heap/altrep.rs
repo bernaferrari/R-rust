@@ -72,8 +72,10 @@ impl Heap {
             .compact_integer_sequence()
             .filter(|seq| seq.length() >= 64)
             .map(crate::altrep::CompactSeq::sum);
-        slot.compact_integer_sequence = provider.compact_integer_sequence().is_some()
-            || provider.compact_real_sequence().is_some();
+        slot.flags.set_compact_integer_sequence(
+            provider.compact_integer_sequence().is_some()
+                || provider.compact_real_sequence().is_some(),
+        );
         if let Some(sum) = compact_sum {
             self.arena.sequence_sums.insert(id, sum);
         }

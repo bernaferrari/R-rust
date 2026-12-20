@@ -564,9 +564,9 @@ fn chol(
     }
     let result = heap.alloc(RObject::Real(data));
     copy_shallow_attributes(heap, attrs, result);
-    let s4 = heap.get(a).is_some_and(|slot| slot.flags.s4);
+    let s4 = heap.get(a).is_some_and(|slot| slot.flags.s4());
     if let Some(slot) = heap.get_mut(result) {
-        slot.flags.s4 = s4;
+        slot.flags.set_s4(s4);
     }
     Ok(result)
 }

@@ -79,7 +79,7 @@ fn method(
         },
         None => String::new(),
     };
-    let is_s4 = heap.get(value).is_some_and(|s| s.flags.s4)
+    let is_s4 = heap.get(value).is_some_and(|s| s.flags.s4())
         || matches!(heap.object(value), Some(RObject::S4Object))
         || (!object_class.is_empty() && heap.eval.s4_classes.contains_key(&object_class));
     if is_s4 {
@@ -225,7 +225,7 @@ fn render_node(
     roots.protect(value);
     if nested && let Some(fun) = method(heap, names, value, env) {
         let fun = force_if_promise(heap, names, fun)?;
-        let is_s4 = heap.get(value).is_some_and(|slot| slot.flags.s4);
+        let is_s4 = heap.get(value).is_some_and(|slot| slot.flags.s4());
         let first = heap.alloc(RObject::Promise {
             expr: value,
             env,

@@ -73,12 +73,13 @@ pub(super) fn read_chain(
         };
         let slot = heap.get_mut(id)?;
         slot.attrib = attrib;
-        slot.flags.s4 = levs & S4_OBJECT_LEVS != 0;
-        slot.flags.dots = type_num == DOTSXP;
+        slot.flags.set_s4(levs & S4_OBJECT_LEVS != 0);
+        slot.flags.set_dots(type_num == DOTSXP);
         if type_num == LISTSXP {
-            slot.flags.omitted_binding = levs & 15 != 0;
-            slot.flags.locked_binding = levs & BINDING_LOCK_LEVS != 0;
-            slot.flags.active_binding = levs & ACTIVE_BINDING_LEVS != 0;
+            slot.flags.set_omitted_binding(levs & 15 != 0);
+            slot.flags.set_locked_binding(levs & BINDING_LOCK_LEVS != 0);
+            slot.flags
+                .set_active_binding(levs & ACTIVE_BINDING_LEVS != 0);
         }
         let tag_value = if hastag {
             read_object_item(heap, interner, reader, default_env, prim_lookup)?

@@ -238,7 +238,7 @@ impl Operand {
 
 fn number(heap: &Heap, expr: ValueId) -> Option<f64> {
     let slot = heap.get(expr)?;
-    if slot.attrib != ValueId::NIL || slot.flags.s4 {
+    if slot.attrib != ValueId::NIL || slot.flags.s4() {
         return None;
     }
     match &slot.body {
@@ -627,13 +627,13 @@ pub fn compile_function_with_options(
         };
     };
     let attrib = slot.attrib;
-    let s4 = slot.flags.s4;
+    let s4 = slot.flags.s4();
     let roots = heap.eval.eval_roots.frame();
     roots.protect(f);
     let copy = roots.protect(heap.alloc(RObject::Closure { formals, body, env }));
     if let Some(slot) = heap.get_mut(copy) {
         slot.attrib = attrib;
-        slot.flags.s4 = s4;
+        slot.flags.set_s4(s4);
     }
     let srcref = compiler::source_reference(heap, names, f);
     if let Some(bytecode) = compile_with_srcref(heap, names, body, env, formals, optimize, srcref)?

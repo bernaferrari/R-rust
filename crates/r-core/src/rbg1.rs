@@ -666,7 +666,7 @@ fn decode_graph(
         if node.meta & (1 << 4) != 0
             && let Some(slot) = heap.get_mut(id)
         {
-            slot.flags.s4 = true;
+            slot.flags.set_s4(true);
         }
         match node.tag {
             T_LGL | T_INT | T_REAL | T_CPLX | T_RAW => {
@@ -1146,7 +1146,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     return;
                 };
                 let attrib_idx = self.object_index(slot.attrib);
-                let meta = if slot.flags.s4 { 1u32 << 4 } else { 0 };
+                let meta = if slot.flags.s4() { 1u32 << 4 } else { 0 };
                 // ALTREP encoding is a read-through-provider operation: the
                 // writer has only &Heap, so expansion cannot happen in place.
                 // Read the provider into a local dense vector and emit exactly

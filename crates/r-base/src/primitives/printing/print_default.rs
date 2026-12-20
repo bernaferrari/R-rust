@@ -454,7 +454,7 @@ pub fn print_default_internal_primitive(
     let root_source_text = if matches!(heap.object(source), Some(RObject::Closure { .. })) {
         if use_source && let Some(text) = closure_source_text(heap, interner, source) {
             Some(text)
-        } else if heap.get(source).is_some_and(|slot| slot.flags.s4) {
+        } else if heap.get(source).is_some_and(|slot| slot.flags.s4()) {
             use r_core::print::{DEFAULT_DEPARSE_OPTS, SHOWATTRIBUTES, try_deparse_with_control};
             Some(try_deparse_with_control(
                 heap,

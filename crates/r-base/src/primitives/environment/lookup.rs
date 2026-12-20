@@ -202,7 +202,7 @@ fn lookup_mode(heap: &Heap, value: ValueId) -> &'static str {
         Some(RObject::External(_)) => "externalptr",
         Some(RObject::WeakRef { .. }) => "weakref",
         Some(RObject::Promise { .. }) => "promise",
-        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => "object",
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4()) => "object",
         Some(RObject::S4Object) => "S4",
     }
 }

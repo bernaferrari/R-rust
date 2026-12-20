@@ -1451,7 +1451,7 @@ pub(super) fn same_atomic(heap: &mut Heap, value: ValueId, mode: &str) -> Option
         return None;
     }
     let slot = heap.get(value)?;
-    if slot.attrib == ValueId::NIL && !slot.flags.s4 {
+    if slot.attrib == ValueId::NIL && !slot.flags.s4() {
         return Some(Ok(value));
     }
     if let Err(err) = heap.check_allocation(r_core::heap::payload_estimate(&slot.body), 1) {

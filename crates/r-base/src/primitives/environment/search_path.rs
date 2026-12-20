@@ -114,7 +114,7 @@ pub(in crate::primitives) fn as_environment_builtin(
     if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
         return Ok(operands[0]);
     }
-    if heap.get(operands[0]).is_some_and(|slot| slot.flags.s4)
+    if heap.get(operands[0]).is_some_and(|slot| slot.flags.s4())
         && let Some(xdata) = get_attrib(heap, interner, operands[0], ".xData")
         && matches!(heap.object(xdata), Some(RObject::Environment { .. }))
     {

@@ -451,7 +451,7 @@ fn version_three_preserves_compact_integer_identity_and_symbol_indexes() {
     // Interior edits leave the endpoints and length unchanged. Exercise
     // a stale marker as well as the normal mutable access path below.
     let stale = heap.get_mut(down).unwrap();
-    stale.compact_integer_sequence = true;
+    stale.flags.set_compact_integer_sequence(true);
     let RObject::Integer(values) = &mut stale.body else {
         unreachable!()
     };

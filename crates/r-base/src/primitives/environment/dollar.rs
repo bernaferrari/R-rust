@@ -54,7 +54,7 @@ pub fn dollar_primitive(
         }
         _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
     };
-    if heap.get(object).is_some_and(|slot| slot.flags.s4) {
+    if heap.get(object).is_some_and(|slot| slot.flags.s4()) {
         let name_val = heap.alloc(RObject::String(vec![interner.intern_string(&wanted)]));
         let obj_prom = heap.alloc(RObject::Promise {
             expr: parts[0],

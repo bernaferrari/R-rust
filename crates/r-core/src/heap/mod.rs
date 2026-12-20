@@ -424,7 +424,7 @@ impl Runtime {
                 self.arena.borrowed_storage =
                     Some((index, payload_estimate(&slot.body), spare(&slot.body)));
                 self.arena.atomic_leaf_generations[index] = 0;
-                slot.compact_integer_sequence = false;
+                slot.flags.set_compact_integer_sequence(false);
                 if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {
                     self.arena.sequence_sums.remove(&id);
                 }
@@ -440,7 +440,7 @@ impl Runtime {
     }
 
     pub fn is_dots(&self, id: ValueId) -> bool {
-        self.get(id).is_some_and(|slot| slot.flags.dots)
+        self.get(id).is_some_and(|slot| slot.flags.dots())
     }
 
     /// Mutable access to just the payload.

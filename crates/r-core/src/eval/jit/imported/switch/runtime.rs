@@ -53,7 +53,7 @@ pub(super) fn assign_inner(
 }
 
 pub(super) fn value_is_object(heap: &Heap, names: &SymbolInterner, value: ValueId) -> bool {
-    heap.get(value).is_some_and(|slot| slot.flags.s4)
+    heap.get(value).is_some_and(|slot| slot.flags.s4())
         || matches!(heap.object(value), Some(RObject::S4Object))
         || crate::attrib::get_attrib(heap, names, value, "class").is_some_and(|c| c != ValueId::NIL)
 }

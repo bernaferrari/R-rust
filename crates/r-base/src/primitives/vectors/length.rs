@@ -238,7 +238,7 @@ fn fixed_field_counts(
         || !matches!(heap.object(default_names), Some(RObject::Logical(v)) if v.as_slice() == [1])
         || flag.active
         || binding.active
-        || heap.get(binding.value)?.flags.promise_interrupted
+        || heap.get(binding.value)?.flags.promise_interrupted()
     {
         return None;
     }
@@ -279,7 +279,7 @@ fn fixed_field_counts(
         } else {
             arg
         };
-        if heap.get(arg)?.attrib != ValueId::NIL || heap.get(arg)?.flags.s4 {
+        if heap.get(arg)?.attrib != ValueId::NIL || heap.get(arg)?.flags.s4() {
             return None;
         }
         *slot = Some(heap.object(arg)?);
@@ -393,7 +393,7 @@ pub fn lengths_primitive(
             for &item in items {
                 if !heap
                     .get(item)
-                    .is_some_and(|s| s.attrib == ValueId::NIL && !s.flags.s4)
+                    .is_some_and(|s| s.attrib == ValueId::NIL && !s.flags.s4())
                 {
                     break;
                 }

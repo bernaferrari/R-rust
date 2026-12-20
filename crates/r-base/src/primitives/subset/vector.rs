@@ -245,7 +245,7 @@ pub fn subset_impl(
         && mask.len() == v.len()
         && mask.iter().all(|&keep| keep == 1)
         && let Some(slot) = heap.get(source)
-        && !slot.flags.s4
+        && !slot.flags.s4()
         && (slot.attrib == ValueId::NIL
             || (matches!(get_attrib(heap, interner, source, "names").and_then(|names| heap.object(names)),
                   Some(RObject::String(names)) if names.len() == mask.len())

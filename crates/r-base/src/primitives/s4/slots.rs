@@ -121,11 +121,11 @@ pub fn s4_slot_get(
     let internal_names_metadata = positional_slots
         .as_ref()
         .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
-    if (heap.get(obj).is_some_and(|s| s.flags.s4)
+    if (heap.get(obj).is_some_and(|s| s.flags.s4())
         || get_attrib(heap, interner, obj, "class").is_some())
         && let Some(value) = get_attrib(heap, interner, obj, slot_name)
         && !(slot_name == "names" && internal_names_metadata)
-        && !(slot_name == "class" && !heap.get(obj).is_some_and(|s| s.flags.s4))
+        && !(slot_name == "class" && !heap.get(obj).is_some_and(|s| s.flags.s4()))
     {
         let resolved = if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
         {
@@ -141,11 +141,11 @@ pub fn s4_slot_get(
             // prototype construction (which installs slots via R_set_slot)
             // never mutates a superclass prototype in place.
             if let Some(slot) = heap.get(value) {
-                let (body, attrib, s4) = (slot.body.clone(), slot.attrib, slot.flags.s4);
+                let (body, attrib, s4) = (slot.body.clone(), slot.attrib, slot.flags.s4());
                 let copy = heap.alloc(body);
                 if let Some(copy_slot) = heap.get_mut(copy) {
                     copy_slot.attrib = attrib;
-                    copy_slot.flags.s4 = s4;
+                    copy_slot.flags.set_s4(s4);
                 }
                 copy
             } else {
@@ -161,7 +161,7 @@ pub fn s4_slot_get(
     // attributes stripped.
     if slot_name == ".Data" {
         if get_attrib(heap, interner, obj, "class").is_none()
-            && !heap.get(obj).is_some_and(|slot| slot.flags.s4)
+            && !heap.get(obj).is_some_and(|slot| slot.flags.s4())
         {
             return Ok(obj);
         }
@@ -276,7 +276,7 @@ pub fn s4_slot_get(
         Some(RObject::Closure { .. }) => "closure",
         Some(RObject::Environment { .. }) => "environment",
         Some(RObject::S4Object) => {
-            if heap.get(obj).is_some_and(|s| s.flags.s4) {
+            if heap.get(obj).is_some_and(|s| s.flags.s4()) {
                 "S4"
             } else {
                 "object"
@@ -388,7 +388,7 @@ pub fn s4_slot_set(
     let internal_names_metadata = positional_slots
         .as_ref()
         .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
-    if heap.get(obj).is_some_and(|s| s.flags.s4) {
+    if heap.get(obj).is_some_and(|s| s.flags.s4()) {
         if slot_name == ".Data" {
             let body = heap
                 .object(value)
@@ -454,7 +454,7 @@ pub fn s4_slot_set(
                 .get_mut(result)
                 .ok_or(EvalError::TypeError("invalid object"))?;
             slot.attrib = new_attrib;
-            slot.flags.s4 = true;
+            slot.flags.set_s4(true);
             return Ok(result);
         }
         if get_attrib(heap, interner, obj, slot_name).is_some()

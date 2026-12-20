@@ -406,7 +406,7 @@ pub(super) fn read_item_with_flags(
         let attrib = read_attrib(heap, interner, reader, default_env, prim_lookup)?;
         heap.get_mut(id)?.attrib = attrib;
     }
-    heap.get_mut(id)?.flags.s4 = levs & S4_OBJECT_LEVS != 0;
+    heap.get_mut(id)?.flags.set_s4(levs & S4_OBJECT_LEVS != 0);
     Some(Item::Object(id))
 }
 
@@ -480,10 +480,10 @@ fn install_frame_bindings(
             frame.insert_binding(
                 sym,
                 Binding {
-                    omitted: flags.omitted_binding,
+                    omitted: flags.omitted_binding(),
                     value: car,
-                    locked: flags.locked_binding,
-                    active: flags.active_binding,
+                    locked: flags.locked_binding(),
+                    active: flags.active_binding(),
                 },
             );
         }

@@ -290,7 +290,7 @@ pub fn lock_environment(heap: &mut Heap, env: ValueId) -> Result<(), EnvError> {
     let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
     match slot.body {
         RObject::Environment { .. } => {
-            slot.flags.env_locked = true;
+            slot.flags.set_env_locked(true);
             Ok(())
         }
         _ => Err(EnvError::NotAnEnvironment),
@@ -342,7 +342,7 @@ pub fn enclosure_of(heap: &Heap, env: ValueId) -> Option<ValueId> {
 
 fn env_is_locked(heap: &Heap, env: ValueId) -> bool {
     heap.get(env)
-        .map(|slot| slot.flags.env_locked)
+        .map(|slot| slot.flags.env_locked())
         .unwrap_or(false)
 }
 

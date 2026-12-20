@@ -414,7 +414,7 @@ pub(in crate::primitives) fn new_from_definition(
     {
         let result = copy_with_attrib(heap, interner, prototype, "class", class)?;
         if let Some(slot) = heap.get_mut(result) {
-            slot.flags.s4 = true;
+            slot.flags.set_s4(true);
         }
         return Ok(result);
     }

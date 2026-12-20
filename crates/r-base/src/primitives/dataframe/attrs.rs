@@ -32,16 +32,16 @@ pub(in crate::primitives) fn filter_rows(
     }
     let n = (-count) as usize;
     if cols.is_empty()
-        || heap.get(frame).is_some_and(|s| s.flags.s4)
+        || heap.get(frame).is_some_and(|s| s.flags.s4())
         || heap
             .get(mask)
-            .is_some_and(|s| s.attrib != ValueId::NIL || s.flags.s4)
+            .is_some_and(|s| s.attrib != ValueId::NIL || s.flags.s4())
         || !matches!(heap.object(class),Some(RObject::String(v)) if v.len()==1 && interner.string_text(v[0])=="data.frame")
         || !matches!(heap.object(names), Some(RObject::String(v)) if v.len()==cols.len())
         || !r_core::attrib::has_attribute_count(heap, frame, 3)
         || !cols.iter().all(|&id| {
             heap.get(id).is_some_and(|s| {
-                !s.flags.s4
+                !s.flags.s4()
                     && s.attrib == ValueId::NIL
                     && matches!(
                         s.body,
@@ -181,7 +181,7 @@ pub(in crate::primitives) fn copy_df_attr(
     };
     let (mut cursor, s4) = heap
         .get(source)
-        .map_or((ValueId::NIL, false), |slot| (slot.attrib, slot.flags.s4));
+        .map_or((ValueId::NIL, false), |slot| (slot.attrib, slot.flags.s4()));
     let mut entries = Vec::new();
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         if entries.len() == heap.live_object_count() {
@@ -201,7 +201,7 @@ pub(in crate::primitives) fn copy_df_attr(
     if let Some(slot) = heap.get_mut(dest) {
         // is.object derives the OBJECT bit from the class attribute.
         slot.attrib = attrib;
-        slot.flags.s4 = s4;
+        slot.flags.set_s4(s4);
     }
     Ok(dest)
 }

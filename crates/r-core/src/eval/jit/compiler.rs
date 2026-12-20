@@ -644,7 +644,7 @@ enum Number {
 impl Number {
     fn read(heap: &Heap, value: ValueId) -> Option<Self> {
         let slot = heap.get(value)?;
-        if slot.attrib != ValueId::NIL || slot.flags.s4 {
+        if slot.attrib != ValueId::NIL || slot.flags.s4() {
             return None;
         }
         match &slot.body {

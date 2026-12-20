@@ -259,7 +259,7 @@ pub(crate) fn install_reference_record(
     if logical_true(heap, is_s4)
         && let Some(slot) = heap.get_mut(environment)
     {
-        slot.flags.s4 = true;
+        slot.flags.set_s4(true);
     }
     if logical_true(heap, locked) {
         let _ = env::lock_environment(heap, environment);

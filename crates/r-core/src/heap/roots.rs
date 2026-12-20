@@ -57,7 +57,7 @@ impl Heap {
         let (Some(before), Some(after)) = (self.get(old), self.get(new)) else {
             return false;
         };
-        if before.attrib != after.attrib || before.flags.s4 || after.flags.s4 {
+        if before.attrib != after.attrib || before.flags.s4() || after.flags.s4() {
             return false;
         }
         let compatible = match (&before.body, &after.body) {

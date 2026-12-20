@@ -23,14 +23,14 @@ fn read_gnu_marked_values_in_both_versions() {
         let (value, consumed) =
             decode_rds(&mut s.heap, &mut s.interner, bytes, s.global_env, &|_| None).unwrap();
         assert_eq!(consumed, bytes.len());
-        assert!(!s.heap.get(value).unwrap().flags.s4);
+        assert!(!s.heap.get(value).unwrap().flags.s4());
         let Some(RObject::List(items)) = s.heap.object(value) else {
             panic!("expected GNU list")
         };
         assert_eq!(items.len(), 14);
         for (index, item) in items.iter().enumerate() {
             assert!(
-                s.heap.get(*item).unwrap().flags.s4,
+                s.heap.get(*item).unwrap().flags.s4(),
                 "missing marker on item {index}"
             );
         }

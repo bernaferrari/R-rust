@@ -353,7 +353,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                 emitted = self.heap.compiled_body(current);
                 if emitted.is_none()
                     && crate::eval::jit::compile_packages(&self.heap)
-                    && self.heap.get(current).is_some_and(|slot| !slot.flags.s4)
+                    && self.heap.get(current).is_some_and(|slot| !slot.flags.s4())
                     && let (Access::Session(heap), Access::Session(names)) =
                         (&mut self.heap, &mut self.interner)
                 {
@@ -380,7 +380,7 @@ impl<'h, 'i> Writer<'h, 'i> {
             // The S4 marker is bit 4 of the gp word, independent of both
             // the storage type and the presence of a class attribute.
             // Reference tokens, symbols and environments bypass this path.
-            let mut flags = if slot.flags.s4 { S4_OBJECT_BIT } else { 0 };
+            let mut flags = if slot.flags.s4() { S4_OBJECT_BIT } else { 0 };
             if hasattr && self.has_class_attrib(attrib) {
                 flags |= IS_OBJECT_BIT;
             }
@@ -394,7 +394,9 @@ impl<'h, 'i> Writer<'h, 'i> {
                                 .compact_real_sequence()
                                 .map(|s| (s.clone(), REALSXP))
                         }),
-                    RObject::Real(values) if slot.compact_integer_sequence && values.len() > 1 => {
+                    RObject::Real(values)
+                        if slot.flags.compact_integer_sequence() && values.len() > 1 =>
+                    {
                         CompactSeq::int_range(values[0] as i32, values[values.len() - 1] as i32)
                             .filter(|range| {
                                 range.length() == values.len()
@@ -407,7 +409,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                             .map(|seq| (seq, REALSXP))
                     }
                     RObject::Integer(values)
-                        if slot.compact_integer_sequence && values.len() > 1 =>
+                        if slot.flags.compact_integer_sequence() && values.len() > 1 =>
                     {
                         CompactSeq::int_range(values[0], values[values.len() - 1])
                             .filter(|range| {
@@ -465,7 +467,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                 RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
                     let type_num = if matches!(body, RObject::Language { .. }) {
                         LANGSXP
-                    } else if slot.flags.dots {
+                    } else if slot.flags.dots() {
                         DOTSXP
                     } else {
                         LISTSXP

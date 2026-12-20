@@ -58,9 +58,11 @@ impl Heap {
                 | RObject::String(_)
                 | RObject::Raw(_)
         );
-        let make_slot = |generation| Slot {
-            compact_integer_sequence,
-            ..Slot::new(generation, body)
+        let make_slot = |generation| {
+            let mut slot = Slot::new(generation, body);
+            slot.flags
+                .set_compact_integer_sequence(compact_integer_sequence);
+            slot
         };
         let id = match self.arena.free_head {
             Some(free_index) => {
@@ -169,7 +171,10 @@ impl Heap {
         &mut self,
         source: ValueId,
     ) -> Result<Option<ValueId>, crate::eval::EvalError> {
-        let Some(slot) = self.get(source).filter(|s| s.compact_integer_sequence) else {
+        let Some(slot) = self
+            .get(source)
+            .filter(|s| s.flags.compact_integer_sequence())
+        else {
             return Ok(None);
         };
         let (values, sum) = match &slot.body {

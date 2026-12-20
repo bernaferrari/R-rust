@@ -84,7 +84,7 @@ pub(in crate::primitives) fn group_method_keyed(
 ) -> Result<Option<ValueId>, RSignal> {
     let classed = operands.iter().any(|&v| {
         get_attrib(heap, interner, v, "class").is_some()
-            || heap.get(v).is_some_and(|slot| slot.flags.s4)
+            || heap.get(v).is_some_and(|slot| slot.flags.s4())
     });
     let roots = heap.eval.eval_roots.frame();
     let mut summary_values = Vec::new();

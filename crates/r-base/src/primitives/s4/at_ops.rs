@@ -66,7 +66,7 @@ pub(in crate::primitives) fn at_op_builtin(
         },
         None => String::new(),
     };
-    let is_s4_object = heap.get(object).is_some_and(|s| s.flags.s4)
+    let is_s4_object = heap.get(object).is_some_and(|s| s.flags.s4())
         || (!object_class.is_empty() && heap.eval.s4_classes.contains_key(&object_class));
     if !is_s4_object && get_attrib(heap, interner, object, "class").is_some() {
         let classes = class_vector(heap, interner, object);

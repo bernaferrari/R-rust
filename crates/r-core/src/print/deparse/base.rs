@@ -448,7 +448,7 @@ pub(super) fn deparse_base(
         // GNU's environment rendering exactly as deparse.c arranges — the
         // placeholder never reconstructs, the sourceable flag dropping.
         Some(RObject::Environment { .. }) => "<environment>".to_string(),
-        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4) => {
+        Some(RObject::S4Object) if !heap.get(value).is_some_and(|slot| slot.flags.s4()) => {
             ".OBJSXP()".to_string()
         }
         Some(RObject::S4Object) => "getClass(\"S4\")@prototype".to_string(),
@@ -567,7 +567,7 @@ pub(super) fn s4_class_of(
 ) -> Option<String> {
     let attrib = crate::attrib::get_attrib_public(heap, interner, value, "class")?;
     if let Some(RObject::String(vals)) = heap.object(attrib) {
-        if heap.get(value).is_some_and(|slot| slot.flags.s4)
+        if heap.get(value).is_some_and(|slot| slot.flags.s4())
             && let Some(first) = vals.first()
         {
             return Some(interner.string_text(*first).to_string());

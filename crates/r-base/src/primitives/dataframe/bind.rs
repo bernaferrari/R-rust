@@ -326,7 +326,7 @@ fn bind_primitive_with_deparse_level(
         && !heap.eval.methods_dispatch_disabled
         && operands
             .iter()
-            .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4))
+            .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4()))
         && let Some(&methods_ns) = heap.packages.package_registry.get("methods")
     {
         let sym = interner.intern_symbol(generic);

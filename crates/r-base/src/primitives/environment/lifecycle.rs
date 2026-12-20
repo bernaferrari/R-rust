@@ -12,7 +12,7 @@ pub(super) fn environment_operand(
     {
         return Some(value);
     }
-    if !heap.get(value)?.flags.s4 {
+    if !heap.get(value)?.flags.s4() {
         return None;
     }
     let data = get_attrib(heap, interner, value, ".xData")?;

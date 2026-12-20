@@ -534,12 +534,12 @@ pub(super) fn tagged_copy(
         }
         let (attrs, s4) = heap
             .get(cell)
-            .map(|slot| (slot.attrib, slot.flags.s4))
+            .map(|slot| (slot.attrib, slot.flags.s4()))
             .ok_or(EvalError::TypeError("invalid names target"))?;
         cursor = heap.alloc(body);
         if let Some(slot) = heap.get_mut(cursor) {
             slot.attrib = attrs;
-            slot.flags.s4 = s4;
+            slot.flags.set_s4(s4);
         }
     }
     Ok(cursor)

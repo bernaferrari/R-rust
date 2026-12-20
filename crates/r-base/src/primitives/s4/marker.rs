@@ -43,7 +43,7 @@ pub(in crate::primitives) fn has_s4_marker(
         ValueId::EMPTY_ENV => heap.eval.empty_env_is_s4,
         _ => match heap.object(value) {
             Some(RObject::Symbol { name, .. }) => interner.symbol_is_s4(*name),
-            _ => heap.get(value).is_some_and(|s| s.flags.s4),
+            _ => heap.get(value).is_some_and(|s| s.flags.s4()),
         },
     }
 }
@@ -164,6 +164,6 @@ pub(in crate::primitives) fn set_s4_object(
         .get_mut(result)
         .ok_or(EvalError::TypeError("invalid object"))?;
     result_slot.attrib = attrib;
-    result_slot.flags.s4 = flag;
+    result_slot.flags.set_s4(flag);
     Ok(result)
 }

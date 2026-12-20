@@ -376,8 +376,8 @@ fn compare_identical(
         return true;
     }
     let same = |a, b| compare_identical(heap, interner, a, b, options, false);
-    let left_flags = heap.get(left).map(|slot| slot.flags.s4);
-    let right_flags = heap.get(right).map(|slot| slot.flags.s4);
+    let left_flags = heap.get(left).map(|slot| slot.flags.s4());
+    let right_flags = heap.get(right).map(|slot| slot.flags.s4());
     if left_flags != right_flags || heap.is_dots(left) != heap.is_dots(right) {
         return false;
     }
@@ -1079,7 +1079,7 @@ pub(super) fn inherits_builtin(
     };
     // inherits uses class(x), except S4 objects expand through
     // methods:::.extendsForS3 (matching GNU R_data_class2 / Rf_inherits2).
-    let classes = if heap.get(x).is_some_and(|slot| slot.flags.s4)
+    let classes = if heap.get(x).is_some_and(|slot| slot.flags.s4())
         && get_attrib(heap, interner, x, "class").is_some()
     {
         super::dispatch::dispatch_classes(heap, interner, x)?

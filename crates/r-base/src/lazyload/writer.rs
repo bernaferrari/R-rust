@@ -89,7 +89,7 @@ fn environment_record(
         _ => return Err("persistent reference target is not an environment".to_string()),
     };
     let attributes = attributes_record(heap, interner, environment)?;
-    let is_s4 = heap.get(environment).is_some_and(|slot| slot.flags.s4);
+    let is_s4 = heap.get(environment).is_some_and(|slot| slot.flags.s4());
     let is_s4 = heap.alloc(RObject::Logical(vec![is_s4 as i32]));
     let locked = heap.alloc(RObject::Logical(vec![
         env::is_locked(heap, environment) as i32

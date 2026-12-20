@@ -329,7 +329,7 @@ pub(super) fn glm_working(
         || values[1..].iter().any(|&id| {
             get_attrib(heap, interner, id, "class").is_some()
                 || get_attrib(heap, interner, id, "dim").is_some()
-                || heap.get(id).is_some_and(|s| s.flags.s4)
+                || heap.get(id).is_some_and(|s| s.flags.s4())
         })
     {
         return Ok(ValueId::NIL);

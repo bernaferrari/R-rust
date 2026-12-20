@@ -94,9 +94,9 @@ pub(super) fn basic_class_assignment(
     let roots = heap.eval.eval_roots.frame();
     let object = roots.protect(copy_with_attrib(heap, interner, x, "class", ValueId::NIL)?);
     if let Some(slot) = heap.get_mut(object)
-        && slot.flags.s4
+        && slot.flags.s4()
     {
-        slot.flags.s4 = false;
+        slot.flags.set_s4(false);
         if interner.string_text(first) != "array" {
             let warning = if matrix_and_array {
                 "Setting class(x) to multiple strings (\"matrix\", \"array\", ...); result will no longer be an S4 object".to_owned()

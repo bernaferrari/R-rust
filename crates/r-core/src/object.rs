@@ -764,32 +764,122 @@ impl RObject {
     }
 }
 
-/// Per-object flag bits (named/copy-on-modify and type bits grow with the
-/// migration; the layout is stable now).
+/// Per-object flag bits packed into two bytes alongside `named` so every heap
+/// slot keeps a compact header.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ObjectFlags {
     pub named: u8,
-    /// The head of a captured ... chain has GNU type DOTSXP. Its tail
-    /// and the argument lists built when forwarding remain ordinary cons cells.
-    pub dots: bool,
-    pub s4: bool,
-    pub active_binding: bool,
-    pub locked_binding: bool,
+    bits: u8,
+}
+
+impl ObjectFlags {
+    const DOTS: u8 = 1 << 0;
+    const S4: u8 = 1 << 1;
+    const ACTIVE_BINDING: u8 = 1 << 2;
+    const LOCKED_BINDING: u8 = 1 << 3;
+    const OMITTED_BINDING: u8 = 1 << 4;
+    const PROMISE_INTERRUPTED: u8 = 1 << 5;
+    const ENV_LOCKED: u8 = 1 << 6;
+    const COMPACT_INT_SEQ: u8 = 1 << 7;
+
+    #[inline]
+    fn get_bit(self, mask: u8) -> bool {
+        self.bits & mask != 0
+    }
+
+    #[inline]
+    fn set_bit(&mut self, mask: u8, value: bool) {
+        if value {
+            self.bits |= mask;
+        } else {
+            self.bits &= !mask;
+        }
+    }
+
+    /// The head of a captured `...` chain has GNU type DOTSXP. Its tail and
+    /// the argument lists built when forwarding remain ordinary cons cells.
+    #[inline]
+    pub fn dots(self) -> bool {
+        self.get_bit(Self::DOTS)
+    }
+    #[inline]
+    pub fn set_dots(&mut self, value: bool) {
+        self.set_bit(Self::DOTS, value);
+    }
+
+    #[inline]
+    pub fn s4(self) -> bool {
+        self.get_bit(Self::S4)
+    }
+    #[inline]
+    pub fn set_s4(&mut self, value: bool) {
+        self.set_bit(Self::S4, value);
+    }
+
+    #[inline]
+    pub fn active_binding(self) -> bool {
+        self.get_bit(Self::ACTIVE_BINDING)
+    }
+    #[inline]
+    pub fn set_active_binding(&mut self, value: bool) {
+        self.set_bit(Self::ACTIVE_BINDING, value);
+    }
+
+    #[inline]
+    pub fn locked_binding(self) -> bool {
+        self.get_bit(Self::LOCKED_BINDING)
+    }
+    #[inline]
+    pub fn set_locked_binding(&mut self, value: bool) {
+        self.set_bit(Self::LOCKED_BINDING, value);
+    }
+
     /// GNU gp field for a decoded frame cell before binding installation.
-    pub omitted_binding: bool,
+    #[inline]
+    pub fn omitted_binding(self) -> bool {
+        self.get_bit(Self::OMITTED_BINDING)
+    }
+    #[inline]
+    pub fn set_omitted_binding(&mut self, value: bool) {
+        self.set_bit(Self::OMITTED_BINDING, value);
+    }
+
     /// PRSEEN == 2 for promises that unwound before obtaining a value.
-    pub promise_interrupted: bool,
+    #[inline]
+    pub fn promise_interrupted(self) -> bool {
+        self.get_bit(Self::PROMISE_INTERRUPTED)
+    }
+    #[inline]
+    pub fn set_promise_interrupted(&mut self, value: bool) {
+        self.set_bit(Self::PROMISE_INTERRUPTED, value);
+    }
+
     /// Environment lock — GNU's `LOCKED_ENVIRONMENT` header bit. Meaningful
     /// only on `RObject::Environment`; namespace integrity depends on it.
-    pub env_locked: bool,
+    #[inline]
+    pub fn env_locked(self) -> bool {
+        self.get_bit(Self::ENV_LOCKED)
+    }
+    #[inline]
+    pub fn set_env_locked(&mut self, value: bool) {
+        self.set_bit(Self::ENV_LOCKED, value);
+    }
+
+    /// Set only for untouched GNU compact integer ranges or their exact
+    /// widening. An ordinary vector with the same elements serializes differently.
+    #[inline]
+    pub(crate) fn compact_integer_sequence(self) -> bool {
+        self.get_bit(Self::COMPACT_INT_SEQ)
+    }
+    #[inline]
+    pub(crate) fn set_compact_integer_sequence(&mut self, value: bool) {
+        self.set_bit(Self::COMPACT_INT_SEQ, value);
+    }
 }
 
 /// One heap slot: generation, object flags, attribute edge, and payload.
 #[derive(Debug)]
 pub struct Slot {
-    /// Set only for untouched GNU compact integer ranges or their exact widening. An ordinary
-    /// vector with the same elements has a different serialization.
-    pub(crate) compact_integer_sequence: bool,
     pub generation: u32,
     pub flags: ObjectFlags,
     pub attrib: ValueId,
@@ -799,7 +889,6 @@ pub struct Slot {
 impl Slot {
     pub fn new(generation: u32, body: RObject) -> Slot {
         Slot {
-            compact_integer_sequence: false,
             generation,
             flags: ObjectFlags::default(),
             attrib: ValueId::NIL,
@@ -971,8 +1060,9 @@ mod tests {
             std::mem::size_of::<crate::eval::EvalResult>(),
         );
         assert_eq!(std::mem::size_of::<ValueId>(), 8);
+        assert_eq!(std::mem::size_of::<ObjectFlags>(), 2);
         assert!(
-            std::mem::size_of::<EnvFrame>() <= 24,
+            std::mem::size_of::<EnvFrame>() <= 16,
             "EnvFrame={}",
             std::mem::size_of::<EnvFrame>()
         );
@@ -982,7 +1072,7 @@ mod tests {
             std::mem::size_of::<RObject>()
         );
         assert!(
-            std::mem::size_of::<Slot>() <= 56,
+            std::mem::size_of::<Slot>() <= 48,
             "Slot={}",
             std::mem::size_of::<Slot>()
         );

@@ -466,7 +466,7 @@ fn bind_closure_arguments(
             });
         }
         if let Some(head) = heap.get_mut(dots) {
-            head.flags.dots = true;
+            head.flags.set_dots(true);
         } else {
             dots = ValueId::MISSING;
         }

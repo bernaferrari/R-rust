@@ -319,7 +319,7 @@ pub fn force_if_promise(
     roots.protect(value);
     let interrupted = heap
         .get(value)
-        .is_some_and(|slot| slot.flags.promise_interrupted);
+        .is_some_and(|slot| slot.flags.promise_interrupted());
     if let Some(RObject::Promise { value: cached, .. }) = heap.object_mut(value) {
         *cached = ValueId::FORCING;
     }
@@ -356,7 +356,7 @@ pub fn force_if_promise(
             value: cached, env, ..
         } = &mut slot.body
     {
-        slot.flags.promise_interrupted = result.is_err();
+        slot.flags.set_promise_interrupted(result.is_err());
         if let Ok(forced) = &result {
             *cached = *forced;
             // Only the expression (substitute) and cached result survive.
@@ -400,11 +400,11 @@ mod tests {
         let expr = heap.alloc(RObject::Integer(vec![1]));
         let promise = new_promise(&mut heap, expr, ValueId::EMPTY_ENV);
         if let Some(slot) = heap.get_mut(promise) {
-            slot.flags.promise_interrupted = true;
+            slot.flags.set_promise_interrupted(true);
         }
         assert!(force_if_promise(&mut heap, &mut interner, promise).is_err());
         let slot = heap.get(promise).expect("promise remains live");
-        assert!(slot.flags.promise_interrupted);
+        assert!(slot.flags.promise_interrupted());
         assert!(matches!(
             slot.body,
             RObject::Promise {
@@ -434,7 +434,7 @@ mod tests {
         let expr = heap.alloc(RObject::Integer(vec![1]));
         let promise = new_promise(&mut heap, expr, env_id);
         if let Some(slot) = heap.get_mut(promise) {
-            slot.flags.promise_interrupted = true;
+            slot.flags.set_promise_interrupted(true);
         }
         env::define(&mut heap, env_id, sym, promise).unwrap();
         let sym_obj = heap.install_symbol_object(sym, ValueId::NIL, ValueId::NIL);
