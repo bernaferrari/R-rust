@@ -71,7 +71,7 @@ fn reversed_log_axis_keeps_label_permutation_and_skips_missing_and_overlapping_t
         .collect();
     let text: Vec<_> = labels.iter().map(|entry| entry.0).collect();
     assert_eq!(text, ["hundred", "five", "one", "50.00", "5.00", "1.02"]);
-    for (line, angle) in labels.chunks_exact(3).zip([0., 90.]) {
+    for (line, angle) in labels.as_chunks::<3>().0.iter().zip([0., 90.]) {
         assert!(line.windows(2).all(|pair| pair[0].1 < pair[1].1));
         assert!(line.iter().all(|entry| entry.2 == angle));
     }
