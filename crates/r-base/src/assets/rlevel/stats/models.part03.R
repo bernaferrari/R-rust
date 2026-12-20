@@ -31,12 +31,13 @@ model.response <- function(data, type = "any") {
     else return(NULL)
 }
 
-# Plain numeric predictors have no factor levels. Validate the requested
-# names before skipping data-frame subsetting so unknown columns still fail.
+# Collect levels only after validating the requested terms against the frame.
 .getXlevels <- function(Terms, m) {
     vars <- attr(Terms, "variables")
-    if (length(vars) > 2L && !is.null(.Internal(rportNumericDesign(Terms, m, FALSE))))
-        return(structure(list(), names = character()))
+    if (length(vars) > 2L) {
+        found <- .Internal(rportAdditiveDesign(Terms, m, FALSE, NULL))
+        if (!is.null(found)) return(found)
+    }
     xvars <- vapply(vars, deparse2, "")[-1L]
     if ((yvar <- attr(Terms, "response")) > 0) xvars <- xvars[-yvar]
     if (length(xvars)) {

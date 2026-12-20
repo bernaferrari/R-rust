@@ -94,5 +94,7 @@ test("matrix kernels handle rounding, rank deficiency and missing values", async
       models
   )
   expect(result.error).toBeUndefined()
-  expect(result.output).toBe("matrix checks passed\nmodel checks passed\n")
+  expect(result.output).toBe(
+    "matrix checks passed\nmodel checks passed\ncontrasts and transformations passed\n"
+  )
 })

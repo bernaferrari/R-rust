@@ -36,11 +36,11 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
     vars <- attr(formula, "variables")
     predvars <- attr(formula, "predvars") %||% vars
     variables <- eval(predvars, data, env)
-    varnames <- character(max(0L, length(vars) - 1L))
-    if (length(vars) >= 2L) {
-        for (i in 2L:length(vars)) {
-            varnames[i - 1L] <- deparse2(vars[[i]])
-        }
+    varnames <- .Internal(rportModelVariableNames(vars))
+    if (is.null(varnames)) {
+        varnames <- character(max(0L, length(vars) - 1L))
+        if (length(vars) >= 2L)
+            for (i in 2L:length(vars)) varnames[i - 1L] <- deparse2(vars[[i]])
     }
     names(variables) <- varnames
     if (is.null(attr(formula, "predvars"))) {
@@ -119,11 +119,10 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
                 }
             }
         }
-    } else if (.Internal(rportNumericFrame(d, FALSE))) {
-        classes <- rep.int("numeric", length(d))
-        names(classes) <- names(d)
-    } else if (drop.unused.levels) {
-        d <- .drop_unused_frame_levels(d)
+    } else {
+        classes <- .Internal(rportModelFrameClasses(d))
+        if (is.null(classes) && drop.unused.levels)
+            d <- .drop_unused_frame_levels(d)
     }
     attr(formula, "dataClasses") <- classes %||% vapply(d, .MFclass, "")
     attr(d, "terms") <- formula

@@ -3,6 +3,9 @@
 use super::*;
 use r_core::intern::InternedStr;
 
+mod design;
+pub(super) use design::additive_design;
+
 // Build attributes before publishing a fresh object. copy_with_attrib
 // would duplicate its entire payload for each dimension or label change.
 fn with_attributes(
@@ -52,9 +55,54 @@ fn binary(
         .then_some((left, right))
 }
 
-// Walk the left spine without recursion. Leave dots, transformations, repeats,
-// non-syntactic names and changes to the intercept to terms.formula.
-fn additive_symbols(
+// Formula operators carry special meaning at the top level. Ordinary
+// function calls are single variables. Keep the expression intact so R
+// evaluates it in the data mask and dispatches makepredictcall as usual.
+fn variable_label(heap: &Heap, interner: &mut SymbolInterner, var: ValueId) -> Option<InternedStr> {
+    match *heap.object(var)? {
+        RObject::Symbol { name, .. } => {
+            let text = interner.symbol_name(name);
+            if !text.is_ascii()
+                || matches!(text, "." | "...")
+                || r_core::print::deparse_name(text) != text
+            {
+                return None;
+            }
+            Some(interner.symbol_print_name(name))
+        }
+        RObject::Language { car, .. } => {
+            let &RObject::Symbol { name, .. } = heap.object(car)? else {
+                return None;
+            };
+            let head = interner.symbol_name(name);
+            if !head.as_bytes().first()?.is_ascii_alphabetic()
+                || head == "offset"
+                || r_core::print::deparse_name(head) != head
+            {
+                return None;
+            }
+            let text = r_core::print::try_deparse_with_width_control(
+                heap,
+                interner,
+                var,
+                true,
+                500,
+                r_core::print::DEFAULT_DEPARSE_OPTS,
+            )
+            .ok()?;
+            // Multiline labels use different separators in terms and model.frame.
+            if text.contains('\n') || !text.is_ascii() || text.len() >= 500 {
+                return None;
+            }
+            Some(interner.intern_string(&text))
+        }
+        _ => None,
+    }
+}
+
+// Walk the left spine without recursion. Leave dots, repeats and changes
+// to the intercept to terms.formula.
+fn additive_variables(
     heap: &Heap,
     interner: &mut SymbolInterner,
     formula: ValueId,
@@ -73,18 +121,11 @@ fn additive_symbols(
     let mut names = Vec::with_capacity(variables.len());
     let mut seen = std::collections::HashSet::new();
     for &var in &variables {
-        let &RObject::Symbol { name, .. } = heap.object(var)? else {
-            return None;
-        };
-        let text = interner.symbol_name(name);
-        if !seen.insert(name)
-            || !text.is_ascii()
-            || matches!(text, "." | "...")
-            || r_core::print::deparse_name(text) != text
-        {
+        let label = variable_label(heap, interner, var)?;
+        if !seen.insert(label) {
             return None;
         }
-        names.push(interner.symbol_print_name(name));
+        names.push(label);
     }
     Some((variables, names))
 }
@@ -99,7 +140,7 @@ pub(super) fn additive_terms(
     let Some(env) = get_attrib(heap, interner, x, ".Environment") else {
         return Ok(ValueId::NIL);
     };
-    let Some((variables, names)) = additive_symbols(heap, interner, x) else {
+    let Some((variables, names)) = additive_variables(heap, interner, x) else {
         return Ok(ValueId::NIL);
     };
     let n = names.len();
@@ -160,13 +201,19 @@ pub(super) fn additive_terms(
     )
 }
 
-// Call after S3 dispatch. Subclasses, named or classed columns, matrices,
-// ALTREP providers and missing values still go through the R methods.
+// na.omit and na.exclude also subset classed columns when no rows are
+// missing. Only unclassed complete vectors can skip those R methods.
+#[derive(Clone, Copy)]
+enum FrameKind {
+    CompleteNumeric,
+    Model,
+}
+
 fn plain_frame(
     heap: &Heap,
     interner: &SymbolInterner,
     frame: ValueId,
-    complete: bool,
+    kind: FrameKind,
 ) -> Option<usize> {
     let attr = |key| heap.object(get_attrib(heap, interner, frame, key)?);
     let RObject::List(cols) = heap.object(frame)? else {
@@ -178,25 +225,34 @@ fn plain_frame(
     if classes.len() != 1 || interner.string_text(classes[0]) != "data.frame" {
         return None;
     }
-    let n = plain_columns(heap, cols, complete)?;
+    let n = plain_columns(heap, interner, cols, kind)?;
     let RObject::Integer(rows) = attr("row.names")? else {
         return None;
     };
-    if rows.as_slice() != [r_core::object::NA_INTEGER, -(n as i32)]
-        && !(rows.len() == n && rows.iter().enumerate().all(|(i, &v)| v == i as i32 + 1))
-    {
+    // An explicit all-row selection (including na.omit on factors) makes
+    // the compact count positive. Both signs expand to the same labels.
+    let compact = matches!(rows.as_slice(), [r_core::object::NA_INTEGER, count] if count.unsigned_abs() as usize == n);
+    if !compact && !(rows.len() == n && rows.iter().enumerate().all(|(i, &v)| v == i as i32 + 1)) {
         return None;
     }
     Some(n)
 }
 
-fn plain_columns(heap: &Heap, cols: &[ValueId], complete: bool) -> Option<usize> {
+fn plain_columns(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    cols: &[ValueId],
+    kind: FrameKind,
+) -> Option<usize> {
     let n = vector_length(heap, *cols.first()?)?;
     if n == 0 || n > i32::MAX as usize {
         return None;
     }
+    let complete = matches!(kind, FrameKind::CompleteNumeric);
     for &col in cols {
-        if heap.get(col)?.attrib != ValueId::NIL {
+        if heap.get(col)?.attrib != ValueId::NIL
+            && (complete || factor_levels(heap, interner, col).is_none())
+        {
             return None;
         }
         match heap.object(col)? {
@@ -210,7 +266,7 @@ fn plain_columns(heap: &Heap, cols: &[ValueId], complete: bool) -> Option<usize>
 }
 
 // The variables and any extras have already been evaluated in the formula
-// environment. Only unclassed vectors with automatic row names qualify.
+// environment. Only plain vectors and factors with automatic row names qualify.
 pub(super) fn frame_from_columns(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -230,7 +286,7 @@ pub(super) fn frame_from_columns(
     {
         return Ok(ValueId::NIL);
     }
-    let Some(n) = plain_columns(heap, cols, false) else {
+    let Some(n) = plain_columns(heap, interner, cols, FrameKind::Model) else {
         return Ok(ValueId::NIL);
     };
     let body = RObject::List(cols.clone());
@@ -253,159 +309,134 @@ pub(super) fn numeric_frame(
     args: ValueId,
     caller: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller, 2)?;
-    let complete = logical_scalar(heap, operands[1]);
-    let valid = plain_frame(heap, interner, operands[0], complete).is_some();
+    let frame = eval_args(heap, interner, args, caller, 1)?[0];
+    let valid = plain_frame(heap, interner, frame, FrameKind::CompleteNumeric).is_some();
     Ok(heap.alloc(RObject::Logical(vec![i32::from(valid)])))
 }
 
-// Accept only a frame already in formula order with an identity block of
-// main effects below the response row. Check the actual terms attributes:
-// callers can edit terms objects, reorder data or supply a custom frame.
-fn numeric_columns(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    terms: ValueId,
-    frame: ValueId,
-) -> Option<(usize, usize)> {
-    let attr = |id, key| get_attrib(heap, interner, id, key);
-    let RObject::List(cols) = heap.object(frame)? else {
-        return None;
-    };
-    let len = plain_frame(heap, interner, frame, false)?;
-    if cols.len() < 2 {
-        return None;
-    }
-    let RObject::String(names) = heap.object(attr(frame, "names")?)? else {
-        return None;
-    };
-    if names.len() != cols.len() {
-        return None;
-    }
-    for key in ["intercept", "response"] {
-        if !matches!(heap.object(attr(terms, key)?), Some(RObject::Integer(v)) if v.as_slice() == [1])
-        {
-            return None;
-        }
-    }
-    let f = attr(terms, "factors")?;
-    let RObject::Integer(factors) = heap.object(f)? else {
-        return None;
-    };
-    let RObject::Integer(dims) = heap.object(attr(f, "dim")?)? else {
-        return None;
-    };
-    let &[nr, nc] = dims.as_slice() else {
-        return None;
-    };
-    let n = usize::try_from(nr).ok()?;
-    // model.frame appends weights and offsets after the formula variables.
-    // They belong to the fit but must never become design columns.
-    if n < 2
-        || n > names.len()
-        || nc != nr - 1
-        || factors.len() != n.checked_mul(n - 1)?
-        || names[n..]
-            .iter()
-            .any(|&name| !matches!(interner.string_text(name), "(weights)" | "(offset)"))
-    {
-        return None;
-    }
-    let names = &names[..n];
-    let RObject::List(dn) = heap.object(attr(f, "dimnames")?)? else {
-        return None;
-    };
-    if !matches!(heap.object(*dn.first()?), Some(RObject::String(v)) if v == names) {
-        return None;
-    }
-    for (j, col) in factors.chunks_exact(n).enumerate() {
-        if col
-            .iter()
-            .enumerate()
-            .any(|(i, &v)| v != i32::from(i == j + 1))
-        {
-            return None;
-        }
-    }
-    let &RObject::Language { car, mut cdr, .. } = heap.object(attr(terms, "variables")?)? else {
-        return None;
-    };
-    if !matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "list")
-    {
-        return None;
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    for &label in names {
-        let (var, tail, tag) = pairlist_parts(heap, cdr)?;
-        let &RObject::Symbol { name, .. } = heap.object(var)? else {
-            return None;
-        };
-        if tag != ValueId::NIL
-            || interner.symbol_name(name) != interner.string_text(label)
-            || !seen.insert(name)
-        {
-            return None;
-        }
-        cdr = tail;
-    }
-    (cdr == ValueId::NIL).then_some((len, n))
-}
-
-pub(super) fn numeric_design(
+// Use the same renderer as terms, without evaluating the variables again.
+pub(super) fn variable_names(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller, 3)?;
-    let (terms, frame) = (operands[0], operands[1]);
-    let Some((n, p)) = numeric_columns(heap, interner, terms, frame) else {
+    let vars = eval_args(heap, interner, args, caller, 1)?[0];
+    let Some(&RObject::Language { car, mut cdr, .. }) = heap.object(vars) else {
         return Ok(ValueId::NIL);
     };
-    // .getXlevels needs only proof that the predictors are numeric.
-    if !logical_scalar(heap, operands[2]) {
-        return Ok(heap.alloc(RObject::Logical(vec![1])));
+    if !matches!(heap.object(car),Some(RObject::Symbol {name,..}) if interner.symbol_name(*name)=="list")
+    {
+        return Ok(ValueId::NIL);
+    }
+    let mut names = Vec::new();
+    while cdr != ValueId::NIL {
+        let Some((var, tail, tag)) = pairlist_parts(heap, cdr) else {
+            return Ok(ValueId::NIL);
+        };
+        if tag != ValueId::NIL || names.len() >= heap.live_object_count() {
+            return Ok(ValueId::NIL);
+        }
+        let Some(label) = variable_label(heap, interner, var) else {
+            return Ok(ValueId::NIL);
+        };
+        names.push(label);
+        cdr = tail;
+    }
+    Ok(heap.alloc(RObject::String(names)))
+}
+
+// Classify the final frame, after subset and na.action. Fall back if a
+// level must be dropped, because that can change contrasts and warnings.
+pub(super) fn frame_classes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let frame = eval_args(heap, interner, args, caller, 1)?[0];
+    if plain_frame(heap, interner, frame, FrameKind::Model).is_none() {
+        return Ok(ValueId::NIL);
     }
     let Some(RObject::List(cols)) = heap.object(frame) else {
         return Ok(ValueId::NIL);
     };
-    let cells = n.saturating_mul(p);
-    heap.check_allocation(cells, size_of::<f64>())?;
-    heap.check_allocation(n, size_of::<InternedStr>())?;
-    let mut values = Vec::with_capacity(cells);
-    values.resize(n, 1.0);
-    for &id in &cols[1..p] {
-        heap.check_numerical_limits()?;
-        match heap.object(id) {
-            Some(RObject::Real(v)) => values.extend_from_slice(v),
-            Some(RObject::Integer(v)) => values.extend(v.iter().map(|&i| {
-                if i == r_core::object::NA_INTEGER {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    f64::from(i)
-                }
-            })),
-            _ => return Ok(ValueId::NIL),
-        }
-    }
-    let attr = |key| get_attrib(heap, interner, frame, key).and_then(|v| heap.object(v));
-    let Some(RObject::String(names)) = attr("names") else {
+    let Some(names) = get_attrib(heap, interner, frame, "names") else {
         return Ok(ValueId::NIL);
     };
-    let mut names = names[..p].to_vec();
-    names[0] = interner.intern_string("(Intercept)");
-    let rows = heap.alloc(RObject::String(
-        (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
-    ));
-    let labels = heap.alloc(RObject::String(names));
-    let dims = heap.alloc(RObject::Integer(vec![n as i32, p as i32]));
-    let dn = heap.alloc(RObject::List(vec![rows, labels]));
-    let assign = heap.alloc(RObject::Integer((0..p as i32).collect()));
+    if !matches!(heap.object(names), Some(RObject::String(v)) if v.len() == cols.len()) {
+        return Ok(ValueId::NIL);
+    }
+    let mut classes = vec![interner.intern_string("numeric"); cols.len()];
+    for (i, &col) in cols.iter().enumerate() {
+        if let Some(levels) = get_attrib(heap, interner, col, "levels") {
+            let Some(RObject::Integer(v)) = heap.object(col) else {
+                return Ok(ValueId::NIL);
+            };
+            let Some(RObject::String(labels)) = heap.object(levels) else {
+                return Ok(ValueId::NIL);
+            };
+            // factor_levels has already checked every code against the levels.
+            heap.check_allocation(labels.len(), 1)?;
+            let mut used = vec![false; labels.len()];
+            for &code in v {
+                used[code as usize - 1] = true;
+            }
+            if used.contains(&false) {
+                return Ok(ValueId::NIL);
+            }
+            classes[i] = interner.intern_string("factor");
+        }
+    }
     Ok(with_attributes(
         heap,
         interner,
-        RObject::Real(values),
-        &[("dim", dims), ("dimnames", dn), ("assign", assign)],
+        RObject::String(classes),
+        &[("names", names)],
     ))
+}
+
+// A bare factor may carry levels and the factor class only. Subclasses,
+// contrast attributes and nonstandard encodings retain R method dispatch.
+fn factor_levels(heap: &Heap, interner: &SymbolInterner, id: ValueId) -> Option<ValueId> {
+    let RObject::Integer(codes) = heap.object(id)? else {
+        return None;
+    };
+    let mut attrs = heap.get(id)?.attrib;
+    let mut levels = None;
+    let mut factor = false;
+    for _ in 0..2 {
+        let (value, tail, tag) = pairlist_parts(heap, attrs)?;
+        let RObject::Symbol { name, .. } = heap.object(tag)? else {
+            return None;
+        };
+        let RObject::String(v) = heap.object(value)? else {
+            return None;
+        };
+        if heap.get(value)?.attrib != ValueId::NIL {
+            return None;
+        }
+        match interner.symbol_name(*name) {
+            "class" if v.len() == 1 && interner.string_text(v[0]) == "factor" => factor = true,
+            "levels" if v.len() >= 2 && v.len() <= codes.len() => {
+                if v.iter().any(|&level| {
+                    let text = interner.string_text(level);
+                    !text.is_ascii() || text.contains('\0')
+                }) || codes
+                    .iter()
+                    .any(|&code| code <= 0 || code as usize > v.len())
+                {
+                    return None;
+                }
+                levels = Some(value);
+            }
+            _ => return None,
+        }
+        attrs = tail;
+    }
+    if factor && attrs == ValueId::NIL {
+        levels
+    } else {
+        None
+    }
 }

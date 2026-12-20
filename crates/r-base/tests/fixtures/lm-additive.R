@@ -40,3 +40,33 @@ both <- lm.fit(m$x, cbind(y, 2*y))
 stopifnot(max(abs(both$coefficients-cbind(coef(m),2*coef(m)))) < 1e-10,
           max(abs(both$residuals)) < 1e-10)
 cat("model checks passed\n")
+x <- c(2,5,1,4,8,3,9,7,6)
+y <- c(3,1,4,6,3,6,9,6,3)
+g <- factor(c("b","a","c","c","b","a","a","c","b"), levels=c("b","c","a"))
+h <- factor(c("J","K","J","K","J","K","J","K","J"))
+f <- lm(y ~ g + log(x + 2) + h, x=TRUE)
+stopifnot(identical(colnames(f$x), c("(Intercept)", "gc", "ga", "log(x + 2)", "hK")),
+          identical(attr(f$x, "assign"), c(0L,1L,1L,2L,3L)),
+          identical(attr(f$x, "contrasts"), list(g="contr.treatment", h="contr.treatment")),
+          identical(f$xlevels, list(g=levels(g), h=levels(h))),
+          identical(unname(f$x[,2]), as.double(g=="c")),
+          identical(unname(f$x[,3]), as.double(g=="a")),
+          identical(unname(f$x[,4]), log(x+2)),
+          identical(unname(f$x[,5]), as.double(h=="K")),
+          identical(f$x, model.matrix(f)),
+          max(abs(predict(f)-fitted(f))) < 1e-10)
+count <- 0L
+trans <- function(z) {count <<- count+1L; sqrt(z)}
+m <- lm(y ~ trans(x), x=TRUE)
+stopifnot(count==1L, identical(unname(m$x[,2]), sqrt(x)))
+x[1] <- 16
+stopifnot(lm(y~trans(x), x=TRUE)$x[1,2] == 4, count == 2L)
+sub <- lm(y~g+x, subset=g!="a", x=TRUE)
+stopifnot(identical(sub$xlevels$g,c("b","c")),identical(colnames(sub$x),c("(Intercept)","gc","x")))
+other <- lm(y~g, contrasts=list(g="contr.sum"), x=TRUE)
+stopifnot(identical(unname(other$x[,2]), c(1,-1,0,0,1,-1,-1,0,1)))
+opt <- options(contrasts=c("contr.sum","contr.poly"))
+s <- lm(y~g,x=TRUE)
+options(opt)
+stopifnot(identical(s$x,other$x))
+cat("contrasts and transformations passed\n")

@@ -1,0 +1,223 @@
+//! Design matrices and predictor levels for validated additive terms.
+use super::*;
+
+// Accept only a frame already in formula order with an identity block of
+// main effects below the response row. Check the actual terms attributes:
+// callers can edit terms objects, reorder data or supply a custom frame.
+fn additive_columns(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    terms: ValueId,
+    frame: ValueId,
+) -> Option<(usize, usize)> {
+    let attr = |id, key| get_attrib(heap, interner, id, key);
+    let RObject::List(cols) = heap.object(frame)? else {
+        return None;
+    };
+    let len = plain_frame(heap, interner, frame, FrameKind::Model)?;
+    if cols.len() < 2 {
+        return None;
+    }
+    let RObject::String(names) = heap.object(attr(frame, "names")?)? else {
+        return None;
+    };
+    if names.len() != cols.len() {
+        return None;
+    }
+    for key in ["intercept", "response"] {
+        if !matches!(heap.object(attr(terms, key)?), Some(RObject::Integer(v)) if v.as_slice() == [1])
+        {
+            return None;
+        }
+    }
+    let f = attr(terms, "factors")?;
+    let RObject::Integer(factors) = heap.object(f)? else {
+        return None;
+    };
+    let RObject::Integer(dims) = heap.object(attr(f, "dim")?)? else {
+        return None;
+    };
+    let &[nr, nc] = dims.as_slice() else {
+        return None;
+    };
+    let n = usize::try_from(nr).ok()?;
+    // model.frame appends weights and offsets after the formula variables.
+    // They belong to the fit but must never become design columns.
+    if n < 2
+        || n > names.len()
+        || nc != nr - 1
+        || factors.len() != n.checked_mul(n - 1)?
+        || names[n..]
+            .iter()
+            .any(|&name| !matches!(interner.string_text(name), "(weights)" | "(offset)"))
+    {
+        return None;
+    }
+    let names = &names[..n];
+    let RObject::List(dn) = heap.object(attr(f, "dimnames")?)? else {
+        return None;
+    };
+    if !matches!(heap.object(*dn.first()?), Some(RObject::String(v)) if v == names) {
+        return None;
+    }
+    for (j, col) in factors.chunks_exact(n).enumerate() {
+        if col
+            .iter()
+            .enumerate()
+            .any(|(i, &v)| v != i32::from(i == j + 1))
+        {
+            return None;
+        }
+    }
+    let &RObject::Language { car, mut cdr, .. } = heap.object(attr(terms, "variables")?)? else {
+        return None;
+    };
+    if !matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "list")
+    {
+        return None;
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for &label in names {
+        let (var, tail, tag) = pairlist_parts(heap, cdr)?;
+        if tag != ValueId::NIL
+            || variable_label(heap, interner, var)? != label
+            || !seen.insert(label)
+        {
+            return None;
+        }
+        cdr = tail;
+    }
+    (cdr == ValueId::NIL).then_some((len, n))
+}
+
+fn named_values(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    keys: Vec<InternedStr>,
+    values: Vec<ValueId>,
+) -> ValueId {
+    let labels = heap.alloc(RObject::String(keys));
+    with_attributes(heap, interner, RObject::List(values), &[("names", labels)])
+}
+
+pub(in crate::primitives) fn additive_design(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller, 4)?;
+    let (terms, frame) = (operands[0], operands[1]);
+    let Some((n, p)) = additive_columns(heap, interner, terms, frame) else {
+        return Ok(ValueId::NIL);
+    };
+    let Some(RObject::List(cols)) = heap.object(frame) else {
+        return Ok(ValueId::NIL);
+    };
+    let Some(RObject::String(names)) =
+        get_attrib(heap, interner, frame, "names").and_then(|id| heap.object(id))
+    else {
+        return Ok(ValueId::NIL);
+    };
+    let mut keys = Vec::new();
+    let mut levels = Vec::new();
+    let mut width = p;
+    for j in 1..p {
+        if heap.get(cols[j]).is_some_and(|s| s.attrib != ValueId::NIL) {
+            let Some(id) = get_attrib(heap, interner, cols[j], "levels") else {
+                return Ok(ValueId::NIL);
+            };
+            let Some(RObject::String(labels)) = heap.object(id) else {
+                return Ok(ValueId::NIL);
+            };
+            width = width.saturating_add(labels.len() - 2);
+            keys.push(names[j]);
+            levels.push(id);
+        }
+    }
+    // .getXlevels needs the original levels, including the reference group.
+    if !logical_scalar(heap, operands[2]) {
+        return Ok(named_values(heap, interner, keys, levels));
+    }
+    if !keys.is_empty()
+        && !matches!(heap.object(operands[3]), Some(RObject::String(opts)) if opts.first().is_some_and(|&v| interner.string_text(v) == "contr.treatment"))
+    {
+        return Ok(ValueId::NIL);
+    }
+    let cells = n.saturating_mul(width);
+    let bytes = cells
+        .saturating_mul(size_of::<f64>())
+        .saturating_add(n.saturating_mul(size_of::<InternedStr>()))
+        .saturating_add(width.saturating_mul(size_of::<InternedStr>() + size_of::<i32>()));
+    heap.check_allocation(bytes, 1)?;
+    if width > i32::MAX as usize {
+        return Err(EvalError::TypeError("too many columns in model matrix").into());
+    }
+    let mut values = Vec::with_capacity(cells);
+    values.resize(n, 1.0);
+    let mut labels = Vec::with_capacity(width);
+    let mut assign = Vec::with_capacity(width);
+    labels.push(interner.intern_string("(Intercept)"));
+    assign.push(0);
+    let mut factors = levels.into_iter();
+    for j in 1..p {
+        heap.check_numerical_limits()?;
+        match heap.object(cols[j]) {
+            Some(RObject::Real(v)) => values.extend_from_slice(v),
+            Some(RObject::Integer(v))
+                if heap.get(cols[j]).is_some_and(|s| s.attrib != ValueId::NIL) =>
+            {
+                let Some(RObject::String(groups)) = factors.next().and_then(|id| heap.object(id))
+                else {
+                    return Ok(ValueId::NIL);
+                };
+                // Treatment coding leaves out the first level. All indicators
+                // for this term share the same assignment index.
+                for (k, &level) in groups.iter().enumerate().skip(1) {
+                    heap.check_numerical_limits()?;
+                    let label = format!(
+                        "{}{}",
+                        interner.string_text(names[j]),
+                        interner.string_text(level)
+                    );
+                    labels.push(interner.intern_string(&label));
+                    assign.push(j as i32);
+                    values.extend(v.iter().map(|&code| f64::from(code as usize == k + 1)));
+                }
+                continue;
+            }
+            Some(RObject::Integer(v)) => values.extend(v.iter().map(|&i| {
+                if i == r_core::object::NA_INTEGER {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    f64::from(i)
+                }
+            })),
+            _ => return Ok(ValueId::NIL),
+        }
+        labels.push(names[j]);
+        assign.push(j as i32);
+    }
+    let rows = heap.alloc(RObject::String(
+        (1..=n).map(|i| interner.intern_integer(i as i32)).collect(),
+    ));
+    let labels = heap.alloc(RObject::String(labels));
+    let dims = heap.alloc(RObject::Integer(vec![n as i32, width as i32]));
+    let dn = heap.alloc(RObject::List(vec![rows, labels]));
+    let assign = heap.alloc(RObject::Integer(assign));
+    let mut attrs = vec![("dim", dims), ("dimnames", dn), ("assign", assign)];
+    if !keys.is_empty() {
+        let treatment = heap.alloc(RObject::String(vec![
+            interner.intern_string("contr.treatment"),
+        ]));
+        let values = vec![treatment; keys.len()];
+        attrs.push(("contrasts", named_values(heap, interner, keys, values)));
+    }
+    Ok(with_attributes(
+        heap,
+        interner,
+        RObject::Real(values),
+        &attrs,
+    ))
+}

@@ -451,13 +451,23 @@ pub(super) fn call(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
+                        Some(DirectInternal::ModelVariableNames) => {
+                            return super::super::model::variable_names(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
+                        Some(DirectInternal::ModelFrameClasses) => {
+                            return super::super::model::frame_classes(
+                                heap, interner, inner_args, caller_env,
+                            );
+                        }
                         Some(DirectInternal::NumericFrame) => {
                             return super::super::model::numeric_frame(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
-                        Some(DirectInternal::NumericDesign) => {
-                            return super::super::model::numeric_design(
+                        Some(DirectInternal::AdditiveDesign) => {
+                            return super::super::model::additive_design(
                                 heap, interner, inner_args, caller_env,
                             );
                         }
