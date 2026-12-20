@@ -459,6 +459,30 @@ pub(crate) fn axis_char(
     }
 }
 
+/// par-common.c validates both persistent and inline xaxp/yaxp settings.
+pub(crate) fn axis_parameters(
+    heap: &Heap,
+    what: &str,
+    value: ValueId,
+    values: &[f64],
+) -> Result<[f64; 3], RSignal> {
+    length_check(heap, what, value, 3)?;
+    let &[lo, hi, count] = values else {
+        return Err(par_error(what));
+    };
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err(par_error(what));
+    }
+    let n = count as i32;
+    let log = heap
+        .graphics
+        .logical_override(if what == "xaxp" { "xlog" } else { "ylog" });
+    if n == NA_INTEGER || n == 0 || (log && n > 4) || (!log && n < 0) {
+        return Err(par_error(what));
+    }
+    Ok([lo, hi, f64::from(n)])
+}
+
 /// Specify (par.c + par-common.c, FOR_PAR): validate, normalize and
 /// store one parameter. Warnings land in the session's warning sink.
 pub fn specify(
@@ -688,27 +712,8 @@ pub fn specify(
             ParValue::Real(vec![x])
         }
         "xaxp" | "yaxp" => {
-            let v = reals(heap, interner, value);
-            length_check(heap, what, value, 3)?;
-            if !v[0].is_finite() || !v[1].is_finite() {
-                return Err(par_error(what));
-            }
-            let n = if v[2].is_finite() {
-                v[2].trunc() as i32
-            } else {
-                NA_INTEGER
-            };
-            let log = heap
-                .graphics
-                .logical_override(if what == "xaxp" { "xlog" } else { "ylog" });
-            if log {
-                if n == NA_INTEGER || n == 0 || n > 4 {
-                    return Err(par_error(what));
-                }
-            } else if n == NA_INTEGER || n <= 0 {
-                return Err(par_error(what));
-            }
-            ParValue::Real(vec![v[0], v[1], f64::from(n)])
+            let values = reals(heap, interner, value);
+            ParValue::Real(axis_parameters(heap, what, value, &values)?.to_vec())
         }
         "xaxs" | "yaxs" => axis_char(heap, interner, value, what, &['s', 'e', 'i', 'r', 'd'])?,
         "xaxt" | "yaxt" => axis_char(heap, interner, value, what, &['s', 'l', 't', 'n'])?,

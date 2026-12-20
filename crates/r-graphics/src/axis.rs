@@ -20,7 +20,7 @@ use r_core::graphics::layout::ParValue;
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
-use r_core::object::{NA_INTEGER, RObject};
+use r_core::object::{NA_INTEGER, NA_REAL_BITS, RObject};
 use r_core::prim::{eval_matched_args_dots, reals_of_value};
 use r_graphics_engine::{
     Color, DrawOperation, FontFace, Path, PathCommand, PlotParameters, Point, TextAnchor,
@@ -140,6 +140,11 @@ pub(crate) fn label_strings(
                 }
             })
             .collect(),
+        Some(RObject::Raw(values)) => values.iter().map(|v| Some(format!("{v:02x}"))).collect(),
+        Some(RObject::Complex(values)) => values
+            .iter()
+            .map(|&z| (!z.is_na()).then(|| r_core::print::format_complex_scalar_d(z, 15)))
+            .collect(),
         Some(RObject::List(items)) => items
             .iter()
             .map(|item| {
@@ -217,33 +222,122 @@ pub(crate) fn compute_padj(padj: f64, side: i32, las: i32) -> f64 {
     }
 }
 
-fn invalid_numeric(text: &str) -> bool {
-    text != "\0NA" && !text.trim().is_empty() && parse_double_str(text).is_none()
+fn parse_real(text: &str, invalid: &mut bool) -> f64 {
+    parse_double_str(text).unwrap_or_else(|| {
+        *invalid |= text != "\0NA" && !text.trim().is_empty();
+        f64::from_bits(NA_REAL_BITS)
+    })
+}
+
+fn complex_real(z: r_core::object::RComplex, imaginary: &mut bool) -> f64 {
+    if z.r.is_nan() || z.i.is_nan() {
+        return f64::from_bits(NA_REAL_BITS);
+    }
+    *imaginary |= z.i != 0.;
+    z.r
 }
 
 fn axis_real(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) -> f64 {
-    if let Some(RObject::String(strings)) = heap.object(value)
-        && let Some(&first) = strings.first()
-    {
-        let text = interner.string_text(first);
-        let x = parse_double_str(text);
-        if x.is_none() && text != "\0NA" && !text.trim().is_empty() {
-            warn(heap, "NAs introduced by coercion".into());
-        }
-        x.unwrap_or(f64::NAN)
+    let mut warned = false;
+    let (number, message) = match heap.object(value) {
+        Some(RObject::String(strings)) if !strings.is_empty() => (
+            parse_real(interner.string_text(strings[0]), &mut warned),
+            "NAs introduced by coercion",
+        ),
+        Some(RObject::Complex(values)) if !values.is_empty() => (
+            complex_real(values[0], &mut warned),
+            "imaginary parts discarded in coercion",
+        ),
+        _ => return as_real(heap, interner, value),
+    };
+    if warned {
+        warn(heap, message.into());
+    }
+    number
+}
+
+fn axis_integer(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+    let x = axis_real(heap, interner, value);
+    if x.is_nan() {
+        NA_INTEGER
+    } else if x.abs() >= 2147483648. {
+        warn(heap, "NAs introduced by coercion to integer range".into());
+        NA_INTEGER
     } else {
-        as_real(heap, interner, value)
+        x as i32
     }
 }
 
-fn warn_character_numbers(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) {
-    if let Some(RObject::String(strings)) = heap.object(value)
-        && strings
-            .iter()
-            .any(|s| invalid_numeric(interner.string_text(*s)))
-    {
-        warn(heap, "NAs introduced by coercion".into());
+/// coerceVector(..., REALSXP) warns once per atomic vector. Failed parses
+/// produce NA_real_, which stays distinct from NaN in the returned ticks.
+fn axis_reals(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<f64>, RSignal> {
+    heap.check_allocation(vector_length(heap, value).unwrap_or(0), size_of::<f64>())?;
+    let mut warned = false;
+    let (numbers, message) = match heap.object(value) {
+        _ if value == ValueId::NIL => return Ok(Vec::new()),
+        Some(RObject::String(values)) => (
+            values
+                .iter()
+                .map(|&s| parse_real(interner.string_text(s), &mut warned))
+                .collect(),
+            "NAs introduced by coercion",
+        ),
+        Some(RObject::Complex(values)) => (
+            values
+                .iter()
+                .map(|&z| complex_real(z, &mut warned))
+                .collect(),
+            "imaginary parts discarded in coercion",
+        ),
+        Some(RObject::Raw(values)) => return Ok(values.iter().map(|&v| f64::from(v)).collect()),
+        Some(RObject::List(items)) => {
+            if !items.iter().all(|&id| {
+                matches!(
+                    heap.object(id).and_then(r_core::altrep::vector_len),
+                    Some(0 | 1)
+                )
+            }) {
+                return Err(condition(
+                    "'list' object cannot be coerced to type 'double'".into(),
+                ));
+            }
+            let items = items.clone();
+            return items
+                .into_iter()
+                .map(|id| {
+                    if let Some(RObject::Raw(v)) = heap.object(id)
+                        && !v.is_empty()
+                    {
+                        return Err(
+                            EvalError::TypeError("unimplemented type 'raw' in 'asReal'\n").into(),
+                        );
+                    }
+                    Ok(axis_real(heap, interner, id))
+                })
+                .collect();
+        }
+        _ => {
+            return reals_of_value(heap, value).map_err(|_| {
+                let name = r_core::prim::type_name(heap, value);
+                condition(match name {
+                    "environment" => "environments cannot be coerced to other types".into(),
+                    "expression" => "'list' object cannot be coerced to type 'double'".into(),
+                    "language" | "symbol" | "pairlist" => {
+                        format!("'{name}' object cannot be coerced to type 'double'")
+                    }
+                    _ => format!("cannot coerce type '{name}' to vector of type 'double'"),
+                })
+            });
+        }
+    };
+    if warned {
+        warn(heap, message.into());
     }
+    Ok(numbers)
 }
 
 fn axis_width(heap: &mut Heap, interner: &SymbolInterner, value: Option<ValueId>) -> f64 {
@@ -300,7 +394,7 @@ pub fn axis_primitive(
         roots.protect(*value);
     }
     let (options, labels) = AxisOptions::parse(heap, interner, &slots, &dots)?;
-    let scale = AxisScale::from_par(heap, options.horizontal());
+    let scale = AxisScale::from_par(heap, &options);
     let source = slots[1].filter(|v| *v != ValueId::NIL);
     let ticks = Ticks::prepare(heap, interner, source, &scale, labels)?;
     heap.eval.visible = false;
@@ -328,13 +422,15 @@ pub fn axis_primitive(
 /// clipping limits are in the original data units.
 struct AxisScale {
     horizontal: bool,
+    axp: Option<[f64; 3]>,
     log: bool,
     limits: [f64; 2],
     data: [f64; 2],
 }
 
 impl AxisScale {
-    fn from_par(heap: &Heap, horizontal: bool) -> Self {
+    fn from_par(heap: &Heap, options: &AxisOptions) -> Self {
+        let horizontal = options.horizontal();
         let usr = par_reals(heap, "usr");
         let limits = if horizontal {
             [usr[0], usr[1]]
@@ -351,6 +447,7 @@ impl AxisScale {
         };
         Self {
             horizontal,
+            axp: options.style.axp,
             log,
             limits,
             data,
@@ -358,7 +455,19 @@ impl AxisScale {
     }
 
     fn default_ticks(&self, heap: &mut Heap) -> Result<Vec<f64>, RSignal> {
-        let axp = par_reals(heap, if self.horizontal { "xaxp" } else { "yaxp" });
+        let axp = self.axp.unwrap_or_else(|| {
+            let values = par_reals(heap, if self.horizontal { "xaxp" } else { "yaxp" });
+            [values[0], values[1], values[2]]
+        });
+        if !self.log || axp[2] < 0. {
+            // CreateAtVector allocates n + 1 ticks using a signed int.
+            let count = (axp[2].abs() as i32)
+                .checked_add(1)
+                .ok_or(EvalError::TypeError(
+                    "negative length vectors are not allowed",
+                ))?;
+            heap.check_allocation(count as usize, size_of::<f64>())?;
+        }
         let lab = par_reals(heap, "lab");
         let nint = lab
             .get(usize::from(!self.horizontal))
@@ -366,7 +475,7 @@ impl AxisScale {
             .unwrap_or(5.) as i32;
         let mut warnings = Vec::new();
         let ticks = r_core::graphics::axis_scales::create_at_vector(
-            [axp[0], axp[1], axp[2]],
+            axp,
             self.data,
             nint,
             self.log,
@@ -396,20 +505,7 @@ impl Ticks {
     ) -> Result<Self, RSignal> {
         let at = match source {
             None => scale.default_ticks(heap)?,
-            Some(v) => match heap.object(v) {
-                Some(RObject::String(values)) => values
-                    .iter()
-                    .map(|s| {
-                        interner
-                            .string_text(*s)
-                            .trim()
-                            .parse::<f64>()
-                            .unwrap_or(f64::NAN)
-                    })
-                    .collect(),
-                _ => reals_of_value(heap, v)
-                    .map_err(|_| condition("invalid type for axis labels".to_string()))?,
-            },
+            Some(v) => axis_reals(heap, interner, v)?,
         };
 
         let labels = match labels {

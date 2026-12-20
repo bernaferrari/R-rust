@@ -76,3 +76,85 @@ fn reversed_log_axis_keeps_label_permutation_and_skips_missing_and_overlapping_t
         assert!(line.iter().all(|entry| entry.2 == angle));
     }
 }
+
+#[test]
+fn inline_tick_intervals_are_validated_for_both_axes_and_scoped_to_one_call() {
+    Session::new().eval_script(r#"
+pdf(NULL)
+plot.new()
+err <- function(x) tryCatch({force(x); ""}, error=conditionMessage)
+prev <- par(c("xaxp", "yaxp"))
+stopifnot(
+    identical(axis(1, xaxp=c(0,1,4)), c(0,.25,.5,.75,1)),
+    identical(axis(4, yaxp=c(1,0,2.75), xaxp=c(2,6,2)), c(0,.5,1)),
+    identical(axis(3, at=.5, xaxp=c(0,1,2)), .5),
+    identical(err(axis(1, at=.5, xaxp=1:2)), 'graphical parameter "xaxp" has the wrong length'),
+    identical(err(axis(1, yaxp=c(0,1,0))), 'invalid value specified for graphical parameter "yaxp"'),
+    identical(err(axis(1, xaxp=c(0,1,2147483647))), "negative length vectors are not allowed"),
+    identical(err(axis(1, xaxs="z")), 'invalid value specified for graphical parameter "xaxs"'),
+    identical(par(names(prev)), prev)
+)
+plot.window(xlim=c(1,100), ylim=c(0,1), log="x")
+stopifnot(
+    identical(axis(3, xaxp=c(1,100,1)), c(1,10,100)),
+    identical(axis(1, xaxp=c(1,100,-2)), c(1,50.5,100)),
+    identical(err(axis(2, xaxp=c(1,100,5))), 'invalid value specified for graphical parameter "xaxp"')
+)
+invisible(dev.off())
+"#).unwrap();
+}
+
+#[test]
+fn axis_coercion_preserves_missing_ticks_and_warns_once_per_vector() {
+    Session::new()
+        .eval_script(
+            r#"
+pdf(NULL)
+plot.new()
+warnings <- character()
+ticks <- withCallingHandlers(
+    axis("0x1", at=c("1","0x1p-1","NaN",NA,"","bad","oops")),
+    warning=function(w) {
+        warnings <<- c(warnings, conditionMessage(w))
+        invokeRestart("muffleWarning")
+    }
+)
+stopifnot(
+    identical(warnings, "NAs introduced by coercion"),
+    identical(ticks, c(.5,1,NaN,NA,NA,NA,NA)),
+    identical(axis(1, at=list("1",.5,0L)), c(0,.5,1)),
+    identical(axis(1, at=as.raw(1:0)), c(0,1)),
+    identical(axis(1, at=.5, tick="FALSE", lwd=Inf), .5),
+    identical(tryCatch(axis(NA), error=conditionMessage), "invalid axis number -2147483648")
+)
+invisible(dev.off())
+"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn axis_renders_raw_and_complex_labels_and_skips_missing_values() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        plot.new()
+        axis(1, at=c(0,.5,1), labels=as.raw(c(1,10,255)))
+        axis(2, at=c(0,.5,1), labels=c(1i,NA_complex_,3-2i))
+    "#,
+        )
+        .unwrap();
+    let labels: Vec<_> = session
+        .heap
+        .graphics
+        .scene()
+        .operations()
+        .iter()
+        .filter_map(|op| match op {
+            DrawOperation::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["01", "0a", "ff", "0+1i", "3-2i"]);
+}

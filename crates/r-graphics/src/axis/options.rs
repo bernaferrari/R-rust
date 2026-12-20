@@ -40,16 +40,9 @@ impl AxisOptions {
         let side_value = slots[0].ok_or_else(|| {
             condition("argument \"side\" is missing, with no default".to_string())
         })?;
-        let side = as_integer(heap, interner, side_value);
+        let side = axis_integer(heap, interner, side_value);
         if !(1..=4).contains(&side) {
-            return Err(condition(format!(
-                "invalid axis number {}",
-                if side == NA_INTEGER {
-                    "NA".to_string()
-                } else {
-                    side.to_string()
-                }
-            )));
+            return Err(condition(format!("invalid axis number {side}")));
         }
         let x_axis = side == 1 || side == 3;
 
@@ -69,24 +62,11 @@ impl AxisOptions {
                 }
             },
         };
-        let flag = |slot: Option<ValueId>, default: bool| -> bool {
-            match slot.and_then(|v| heap.object(v)) {
-                Some(RObject::Logical(v) | RObject::Integer(v)) if !v.is_empty() => {
-                    if v[0] == NA_INTEGER {
-                        default
-                    } else {
-                        v[0] != 0
-                    }
-                }
-                Some(RObject::Real(v)) if !v.is_empty() => {
-                    if v[0].is_nan() {
-                        default
-                    } else {
-                        v[0] != 0.0
-                    }
-                }
-                _ => default,
-            }
+        let flag = |slot: Option<ValueId>, default: bool| match slot
+            .map(|v| r_core::prim::scalar_as_logical(heap, interner, v))
+        {
+            None | Some(NA_INTEGER) => default,
+            Some(n) => n != 0,
         };
         let doticks = flag(slots[3], true);
         let outer = flag(slots[6], false);
@@ -141,11 +121,7 @@ impl AxisOptions {
         }
         let hadj = real_slot(heap, interner, slots[13]);
         let padj: Vec<f64> = match slots[14] {
-            Some(v) => {
-                warn_character_numbers(heap, interner, v);
-                heap.check_allocation(vector_length(heap, v).unwrap_or(0), size_of::<f64>())?;
-                crate::par_specify::reals(heap, interner, v)
-            }
+            Some(v) => axis_reals(heap, interner, v)?,
             None => vec![f64::NAN],
         };
         if padj.is_empty() {
@@ -213,6 +189,7 @@ pub(super) struct InlinePars {
     pub tcl: f64,
     pub xpd: i32,
     axt: String,
+    pub axp: Option<[f64; 3]>,
 }
 
 impl InlinePars {
@@ -235,6 +212,7 @@ impl InlinePars {
         }
         let mut tck = par_real(heap, "tck", f64::NAN);
         let mut tcl = par_real(heap, "tcl", -0.5);
+        let mut axp = None;
         let axt_name = if x_axis { "xaxt" } else { "yaxt" };
         let mut axt = par_text(heap, axt_name, "s");
         let mut xpd = par_int(heap, "xpd", 0);
@@ -246,15 +224,7 @@ impl InlinePars {
             match name {
                 "las" | "font.axis" | "font.main" | "font.sub" | "font.lab" | "xpd" => {
                     length_check(heap, name, value, 1)?;
-                    let v = axis_real(heap, interner, value);
-                    if !v.is_nan() && v.abs() >= 2147483648. {
-                        warn(heap, "NAs introduced by coercion to integer range".into());
-                    }
-                    let n = if v.is_finite() && v.abs() < 2147483648. {
-                        v as i32
-                    } else {
-                        NA_INTEGER
-                    };
+                    let n = axis_integer(heap, interner, value);
                     match name {
                         "las" if (0..=3).contains(&n) => las = n,
                         "las" => return Err(par_error(name)),
@@ -301,15 +271,30 @@ impl InlinePars {
                     }
                 }
                 "mgp" => {
-                    warn_character_numbers(heap, interner, value);
+                    mgp = axis_reals(heap, interner, value)?;
                     length_check(heap, name, value, 3)?;
-                    mgp = crate::par_specify::reals(heap, interner, value);
                     if mgp.len() != 3 || mgp.iter().any(|v| !v.is_finite()) {
                         return Err(par_error(name));
                     }
                     if mgp[0] * mgp[1] < 0. || mgp[0] * mgp[2] < 0. {
                         warn(heap, "`mgp[1:3]' are of differing sign".into());
                     }
+                }
+                "xaxp" | "yaxp" => {
+                    let values = axis_reals(heap, interner, value)?;
+                    let setting = crate::par_specify::axis_parameters(heap, name, value, &values)?;
+                    if (name == "xaxp") == x_axis {
+                        axp = Some(setting);
+                    }
+                }
+                "xaxs" | "yaxs" => {
+                    crate::par_specify::axis_char(
+                        heap,
+                        interner,
+                        value,
+                        name,
+                        &['s', 'e', 'i', 'r', 'd'],
+                    )?;
                 }
                 "xaxt" | "yaxt" => {
                     let setting = crate::par_specify::axis_char(
@@ -347,6 +332,7 @@ impl InlinePars {
             tcl,
             xpd,
             axt,
+            axp,
         })
     }
 }
