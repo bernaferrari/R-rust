@@ -11,9 +11,7 @@ use super::super::dataframe::{as_data_frame_primitive, data_frame_shape};
 use super::super::dispatch::{
     class_vector, dispatch_or_eval_probe, nextmethod_primitive, usemethod_primitive,
 };
-use super::super::factor::{
-    class_contains, factor_primitive, levels_assign_primitive, refactor_dropping_unused,
-};
+use super::super::factor::{class_contains, factor_value, levels_assign_primitive};
 use super::super::matrix::{as_matrix_primitive, is_matrix_primitive};
 use super::super::printing::coerce_s3_method;
 use super::super::s4::{
@@ -236,18 +234,14 @@ fn dispatch_impl(
             if is_factor(heap, interner, operands[0]) {
                 return Ok(operands[0]);
             }
-            factor_primitive(heap, interner, args, caller_env)
+            factor_value(heap, interner, operands[0], caller_env)
         }
         AS_ORDERED => {
-            // GNU's re-factorization rule: character input levels sort;
-            // factor input keeps the original level ORDER but drops
-            // levels absent from the data.
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let factored = if is_factor(heap, interner, operands[0]) {
-                refactor_dropping_unused(heap, interner, operands[0])?
-            } else {
-                factor_primitive(heap, interner, args, caller_env)?
-            };
+            let input = eval_args(heap, interner, args, caller_env, 1)?[0];
+            if super::super::is_ordered_classed(heap, interner, input) {
+                return Ok(input);
+            }
+            let factored = factor_value(heap, interner, input, caller_env)?;
             let ordered = interner.intern_string("ordered");
             let factor_s = interner.intern_string("factor");
             let class_obj = heap.alloc(RObject::String(vec![ordered, factor_s]));

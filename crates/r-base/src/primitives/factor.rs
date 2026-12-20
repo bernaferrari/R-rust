@@ -9,10 +9,6 @@ fn gnu_collate_cmp_bytes(heap: &Heap, left: &[u8], right: &[u8]) -> std::cmp::Or
     r_core::locale::scollate_cmp_bytes(&heap.io.locale_collate, left, right)
 }
 
-fn gnu_collate_cmp_text(heap: &Heap, left: &str, right: &str) -> std::cmp::Ordering {
-    gnu_collate_cmp_bytes(heap, left.as_bytes(), right.as_bytes())
-}
-
 /// Dense integer groups need only one slot per possible level. Limit the
 /// scratch space by both input length and a fixed cap for sparse keys.
 fn integer_factor(values: &[i32]) -> (Vec<i32>, Vec<i32>) {
@@ -70,94 +66,59 @@ fn integer_factor(values: &[i32]) -> (Vec<i32>, Vec<i32>) {
     (codes, levels)
 }
 
-/// Use the same character keys for input, levels and exclusions. In
-/// particular a missing string, the text "NA" and the text "NaN" differ.
-fn factor_texts(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    value: ValueId,
-) -> Result<Vec<String>, RSignal> {
-    let value = materialize_operand(heap, value)?;
-    if is_factor(heap, interner, value) {
-        let labels = coercion::factor_labels(heap, interner, value)?;
-        return Ok(string_vec(heap, interner, labels));
-    }
-    Ok(coercion::character_labels(heap, interner, value)?
-        .into_iter()
-        .map(|id| interner.string_text(id).to_owned())
-        .collect())
-}
-
-/// Build the level index once. The original order determines both the
-/// one-based codes and the first duplicate reported to the caller.
-fn factor_codes(texts: &[String], levels: &[String]) -> Result<Vec<i32>, EvalError> {
-    let mut positions = std::collections::HashMap::with_capacity(levels.len());
-    for (i, level) in levels.iter().enumerate() {
-        if positions.insert(level, i as i32 + 1).is_some() {
-            return Err(EvalError::Condition(format!(
-                "factor level [{}] is duplicated",
-                i + 1
-            )));
-        }
-    }
-    Ok(texts
-        .iter()
-        .map(|text| {
-            positions
-                .get(text)
-                .copied()
-                .unwrap_or(r_core::object::NA_INTEGER)
-        })
-        .collect())
-}
-
-/// `factor(x)`: character input recodes to integer positions into the
-/// sorted unique levels — GNU's integer-codes-plus-labels object shape with
-/// class and levels attributes exactly.
+/// Only a single unnamed argument is eligible for the native fast paths.
+/// The bundled R function owns argument matching, defaults and dispatch.
 pub fn factor_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU factor's x default is character(); the zero-length construction
-    // is the integer-coded empty factor with an empty character level set.
-    // This is also the NULL case after factor's x <- character()
-    // normalization, so factor() and factor(NULL) are identical.
     if args == ValueId::NIL {
-        return finish_factor(heap, interner, Vec::new(), Vec::new(), false);
+        return finish_factor(heap, interner, Vec::new(), Vec::new());
     }
+    if let Some((expr, ValueId::NIL, ValueId::NIL)) = pairlist_parts(heap, args)
+        && expr != ValueId::MISSING
+    {
+        let value = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        return factor_value(heap, interner, value, caller_env);
+    }
+    call_base_factor(heap, interner, args, caller_env)
+}
+
+fn call_base_factor(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let helper = interner.intern_symbol(".factorFrame");
+    let function = heap
+        .packages
+        .base_env_id
+        .and_then(|base| r_core::env::lookup_in_frame(heap, base, helper))
+        .ok_or(EvalError::TypeError("missing base factor implementation"))?
+        .value;
+    let call = heap.alloc(RObject::Language {
+        car: function,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    eval(heap, interner, call, caller_env)
+}
+
+/// Factor an already evaluated value without repeating the caller's effects.
+pub(super) fn factor_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     let roots = heap.eval.eval_roots.frame();
-    let operands = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, 1, &roots)?;
-    if data_frame_shape(heap, interner, operands[0]).is_some() {
-        // A frame's list payload cannot supply level labels. Reuse GNU's
-        // closure with x already forced and the remaining arguments lazy.
-        let helper = interner.intern_symbol(".factorFrame");
-        let function = heap
-            .packages
-            .base_env_id
-            .and_then(|base| r_core::env::lookup_in_frame(heap, base, helper))
-            .ok_or(EvalError::TypeError("missing base factor implementation"))?
-            .value;
-        let (expr, cdr, tag) =
-            pairlist_parts(heap, args).ok_or(EvalError::TypeError("invalid factor arguments"))?;
-        let car = heap.alloc(RObject::Promise {
-            expr,
-            env: caller_env,
-            value: operands[0],
-        });
-        let actuals = roots.protect(heap.alloc(RObject::Pairlist { car, cdr, tag }));
-        let call = roots.protect(heap.alloc(RObject::Language {
-            car: function,
-            cdr: actuals,
-            tag: ValueId::NIL,
-        }));
-        return eval(heap, interner, call, caller_env);
-    }
-    if matches!(
-        pairlist_parts(heap, args),
-        Some((_, ValueId::NIL, ValueId::NIL))
-    ) && let Some(slot) = heap.get(operands[0])
+    roots.protect(value);
+    let value = materialize_operand(heap, value)?;
+    if let Some(slot) = heap.get(value)
         && slot.attrib == ValueId::NIL
         && let RObject::Integer(values) = &slot.body
     {
@@ -167,12 +128,9 @@ pub fn factor_primitive(
             .into_iter()
             .map(|value| interner.intern_string(&value.to_string()))
             .collect();
-        return finish_factor(heap, interner, codes, labels, false);
+        return finish_factor(heap, interner, codes, labels);
     }
-    if matches!(
-        pairlist_parts(heap, args),
-        Some((_, ValueId::NIL, ValueId::NIL))
-    ) && let Some(slot) = heap.get(operands[0])
+    if let Some(slot) = heap.get(value)
         && slot.attrib == ValueId::NIL
         && let RObject::String(values) = &slot.body
         && values
@@ -217,266 +175,24 @@ pub fn factor_primitive(
                     .unwrap_or(r_core::object::NA_INTEGER)
             })
             .collect();
-        return finish_factor(heap, interner, codes, labels, false);
+        return finish_factor(heap, interner, codes, labels);
     }
-    let texts = factor_texts(heap, interner, operands[0])?;
-    // A tagged levels argument supplies the level set verbatim — order and
-    // empties included — exactly as GNU; otherwise levels derive sorted
-    // from the data.
-    let mut tagged_levels: Option<Vec<String>> = None;
-    let mut labels_arg = None;
-    let mut ordered = is_ordered_classed(heap, interner, operands[0]);
-    // GNU's exclude semantics exactly: the tagged argument lists values
-    // removed from the level set, NA excluded by default. exclude absent
-    // NA — the empty string, NULL — and missing values materialize as an
-    // explicit NA level printing <NA>.
-    let mut exclude: Option<Vec<String>> = None;
-    let mut cursor = args;
-    let mut positional = 0usize;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        if tag_name.is_none() {
-            positional += 1;
-        }
-        if (tag_name.as_deref() == Some("levels")) || (tag_name.is_none() && positional == 2) {
-            let v = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            tagged_levels = if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                Some(factor_texts(heap, interner, v)?)
-            } else {
-                None
-            };
-        }
-        if (tag_name.as_deref() == Some("labels")) || (tag_name.is_none() && positional == 3) {
-            let v = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                labels_arg = Some(strings_of_value(heap, interner, v)?);
-            }
-        }
-        if (tag_name.as_deref() == Some("ordered")) || (tag_name.is_none() && positional == 5) {
-            let v = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            ordered = logical_scalar(heap, v);
-        }
-        if (tag_name.as_deref() == Some("exclude")) || (tag_name.is_none() && positional == 4) {
-            let v = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            exclude = Some(factor_texts(heap, interner, v)?);
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let exclude_set = exclude.unwrap_or_else(|| vec!["\0NA".to_string()]);
-    let na_included = !exclude_set.iter().any(|e| e == "\0NA");
-    let mut levels: Vec<String> = match tagged_levels {
-        Some(ls) => ls
-            .into_iter()
-            .filter(|s| !exclude_set.contains(s))
-            .collect(),
-        None => {
-            // GNU orders the unique input before character coercion:
-            // `y <- unique(x); ind <- order(y); levels <- unique(as.character(y)[ind])`.
-            // Numeric-backed classes such as difftime, Date, POSIXct, and ts
-            // order by their underlying numeric values while preserving their
-            // character labels from `texts`.
-            let mut ls: Vec<String> = if is_factor(heap, interner, operands[0])
-                && let Some(levels) = get_attrib(heap, interner, operands[0], "levels")
-                && let Some(RObject::Integer(codes)) = heap.object(operands[0])
-            {
-                // GNU orders a factor by its integer codes (`order(unique(x))`)
-                // before converting to labels. An explicit NA level with an
-                // integer code keeps its code position, while genuinely missing
-                // `NA_integer_` codes sort last and are appended below if
-                // `na_included`.
-                let present_codes: std::collections::HashSet<i32> = codes
-                    .iter()
-                    .copied()
-                    .filter(|&c| c != r_core::object::NA_INTEGER)
-                    .collect();
-                string_vec(heap, interner, levels)
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(idx, level)| {
-                        (na_included || level != "\0NA")
-                            && present_codes.contains(&(*idx as i32 + 1))
-                    })
-                    .map(|(_, level)| level)
-                    .collect()
-            } else {
-                match heap.object(operands[0]) {
-                    Some(RObject::Integer(values)) if texts.len() == values.len() => {
-                        let mut pairs: Vec<(i32, &str)> = values
-                            .iter()
-                            .zip(texts.iter())
-                            .filter(|&(&v, t)| v != r_core::object::NA_INTEGER && t != "\0NA")
-                            .map(|(&v, t)| (v, t.as_str()))
-                            .collect();
-                        pairs.sort_by_key(|&(v, _)| v);
-                        let mut seen = std::collections::HashSet::new();
-                        let mut derived = Vec::new();
-                        for (_, text) in pairs {
-                            if seen.insert(text) {
-                                derived.push(text.to_string());
-                            }
-                        }
-                        derived
-                    }
-                    Some(RObject::Real(values)) if texts.len() == values.len() => {
-                        let mut pairs: Vec<(f64, &str)> = values
-                            .iter()
-                            .zip(texts.iter())
-                            .filter(|&(&v, t)| !v.is_nan() && t != "\0NA")
-                            .map(|(&v, t)| (v, t.as_str()))
-                            .collect();
-                        pairs.sort_by(|(a, _), (b, _)| {
-                            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                        let nan_present = values.iter().any(|&v| r_core::object::is_nan_real(v));
-                        let mut seen = std::collections::HashSet::new();
-                        let mut derived = Vec::new();
-                        for (_, text) in pairs {
-                            if seen.insert(text) {
-                                derived.push(text.to_string());
-                            }
-                        }
-                        if nan_present && seen.insert("NaN") {
-                            derived.push("NaN".to_string());
-                        }
-                        derived
-                    }
-                    Some(RObject::Logical(values)) if texts.len() == values.len() => {
-                        let mut pairs: Vec<(i32, &str)> = values
-                            .iter()
-                            .zip(texts.iter())
-                            .filter(|&(&v, t)| v != r_core::object::NA_INTEGER && t != "\0NA")
-                            .map(|(&v, t)| (v, t.as_str()))
-                            .collect();
-                        pairs.sort_by_key(|&(v, _)| v);
-                        let mut seen = std::collections::HashSet::new();
-                        let mut derived = Vec::new();
-                        for (_, text) in pairs {
-                            if seen.insert(text) {
-                                derived.push(text.to_string());
-                            }
-                        }
-                        derived
-                    }
-                    _ => {
-                        let mut ls: Vec<String> =
-                            texts.iter().filter(|s| *s != "\0NA").cloned().collect();
-                        ls.sort_by(|a, b| gnu_collate_cmp_text(heap, a, b));
-                        ls.dedup();
-                        ls
-                    }
-                }
-            };
-            ls.retain(|s| !exclude_set.contains(s));
-            ls.dedup();
-            ls
-        }
-    };
-    if na_included && texts.iter().any(|s| s == "\0NA") && !levels.iter().any(|s| s == "\0NA") {
-        levels.push("\0NA".to_string());
-    }
-    let mut codes = factor_codes(&texts, &levels)?;
-    // GNU's labels rule: one label is a stem suffixed by the
-    // level index; otherwise the width must equal the level width. Duplicate
-    // labels collapse levels (via levels(f) <- labels in GNU factor.R).
-    // Explicit character labels are CHARSXPs. Converting them to display
-    // text would lose encoding marks and collapse distinct invalid bytes.
-    let labels = if let Some(labels) = labels_arg {
-        if labels.len() == levels.len() {
-            let mut unique_labels = Vec::with_capacity(labels.len());
-            let mut remap: Vec<i32> = Vec::with_capacity(labels.len());
-            for label in labels {
-                if let Some(pos) = unique_labels
-                    .iter()
-                    .position(|&u| charsxp_identical(interner, u, label))
-                {
-                    remap.push(pos as i32 + 1);
-                } else {
-                    unique_labels.push(label);
-                    remap.push(unique_labels.len() as i32);
-                }
-            }
-            for code in &mut codes {
-                if *code != r_core::object::NA_INTEGER {
-                    *code = remap[(*code - 1) as usize];
-                }
-            }
-            unique_labels
-        } else if labels.len() == 1 {
-            let stem = interner.string_text(labels[0]).to_owned();
-            (1..=levels.len())
-                .map(|i| interner.intern_string(&format!("{stem}{i}")))
-                .collect()
-        } else {
-            return Err(EvalError::Condition(format!(
-                "invalid 'labels'; length {} should be 1 or {}",
-                labels.len(),
-                levels.len()
-            ))
-            .into());
-        }
-    } else {
-        levels
-            .iter()
-            .map(|label| interner.intern_string(label))
-            .collect()
-    };
-    let names = get_attrib(heap, interner, operands[0], "names");
-    finish_factor_with_names(heap, interner, codes, labels, ordered, names)
+    let args = promise_args(heap, &[value], caller_env);
+    call_base_factor(heap, interner, args, caller_env)
 }
 
+// Both fast paths construct unique levels before assigning the codes.
 fn finish_factor(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     codes: Vec<i32>,
-    interned: Vec<r_core::intern::InternedStr>,
-    ordered: bool,
+    labels: Vec<r_core::intern::InternedStr>,
 ) -> EvalResult {
-    finish_factor_with_names(heap, interner, codes, interned, ordered, None)
-}
-
-fn finish_factor_with_names(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    codes: Vec<i32>,
-    interned: Vec<r_core::intern::InternedStr>,
-    ordered: bool,
-    names: Option<ValueId>,
-) -> EvalResult {
-    // GNU's levels validation exactly: factor objects can never carry a
-    // duplicated label, the first repeated position naming the error.
-    for j in 1..interned.len() {
-        if interned[..j].contains(&interned[j]) {
-            return Err(
-                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
-            );
-        }
-    }
-    let mut obj = heap.alloc(RObject::Integer(codes));
-    if let Some(names) = names {
-        obj = copy_with_attrib(heap, interner, obj, "names", names).map_err(RSignal::from)?;
-    }
-    let levels_obj = heap.alloc(RObject::String(interned));
-    let obj = copy_with_attrib(heap, interner, obj, "levels", levels_obj).map_err(RSignal::from)?;
-    let class_names: Vec<r_core::intern::InternedStr> = if ordered {
-        vec![
-            interner.intern_string("ordered"),
-            interner.intern_string("factor"),
-        ]
-    } else {
-        vec![interner.intern_string("factor")]
-    };
-    let class_obj = heap.alloc(RObject::String(class_names));
-    copy_with_attrib(heap, interner, obj, "class", class_obj).map_err(RSignal::from)
+    let result = heap.alloc(RObject::Integer(codes));
+    let levels = heap.alloc(RObject::String(labels));
+    let result = copy_with_attrib(heap, interner, result, "levels", levels)?;
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
+    copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)
 }
 
 /// `levels<-` — GNU's full remap discipline. Character vector form maps
@@ -735,10 +451,13 @@ pub fn refactor_dropping_unused(
     let used: Vec<bool> = {
         let mut u = vec![false; levels.len()];
         for code in &codes {
-            if *code != r_core::object::NA_INTEGER && *code >= 1 && (*code as usize) <= levels.len()
-            {
-                u[(*code as usize) - 1] = true;
+            if *code == r_core::object::NA_INTEGER {
+                continue;
             }
+            if *code < 1 || *code as usize > levels.len() {
+                return Err(EvalError::TypeError("malformed factor").into());
+            }
+            u[*code as usize - 1] = true;
         }
         u
     };
@@ -920,62 +639,73 @@ pub(super) fn addna_builtin(
     // NA becomes a trailing level exactly as GNU — missing codes
     // recode to the new level index so is.na reports FALSE for
     // them; ifany guards the addition on actual missingness.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let factored = if is_factor(heap, interner, operands[0]) {
-        operands[0]
+    let roots = heap.eval.eval_roots.frame();
+    let operands = r_core::prim::eval_matched_args_rooted(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "ifany"],
+        &roots,
+    )?;
+    let input = operands[0].ok_or(EvalError::TypeError(
+        "argument 'x' is missing, with no default",
+    ))?;
+    let ifany = operands[1].is_some_and(|v| logical_scalar(heap, v));
+    let factored = if is_factor(heap, interner, input) {
+        input
     } else {
-        factor_primitive(heap, interner, args, caller_env)?
+        factor_value(heap, interner, input, caller_env)?
     };
-    let mut ifany = false;
-    let mut cursor = args;
-    for _ in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        if tag_name == "ifany" {
-            let v = eval(heap, interner, car, caller_env)?;
-            ifany = logical_scalar(heap, v);
-        }
-        cursor = next;
-    }
-    let mut codes: Vec<i32> = match heap.object(factored) {
-        Some(RObject::Integer(v)) => v.clone(),
-        _ => return Err(EvalError::TypeError("addNA requires a factor").into()),
+    let Some(RObject::Integer(codes)) = heap.object(factored) else {
+        return Err(EvalError::TypeError("addNA requires a factor").into());
     };
     let has_na = codes.contains(&r_core::object::NA_INTEGER);
-    let already = match get_attrib(heap, interner, factored, "levels") {
-        Some(l) => string_vec(heap, interner, l).iter().any(|s| s == "\0NA"),
-        None => false,
-    };
-    if already || (ifany && !has_na) {
+    if ifany && !has_na {
         return Ok(factored);
     }
-    let mut levels: Vec<String> = match get_attrib(heap, interner, factored, "levels") {
-        Some(l) => string_vec(heap, interner, l),
-        None => Vec::new(),
+    let Some(RObject::String(levels)) =
+        get_attrib(heap, interner, factored, "levels").and_then(|id| heap.object(id))
+    else {
+        return Err(EvalError::TypeError("malformed factor").into());
     };
-    levels.push("\0NA".to_string());
-    let na_index = levels.len() as i32;
-    for code in codes.iter_mut() {
-        if *code == r_core::object::NA_INTEGER {
-            *code = na_index;
-        }
+    // An explicit NA level and a missing integer code can coexist. In that
+    // case recode missing entries to the existing level, wherever it is.
+    let missing = interner.intern_string("\0NA");
+    let existing = levels.iter().position(|&id| id == missing);
+    if existing.is_some() && !has_na {
+        return Ok(factored);
     }
-    let result = heap.alloc(RObject::Integer(codes));
-    let interned: Vec<_> = levels.iter().map(|s| interner.intern_string(s)).collect();
-    let levels_obj = heap.alloc(RObject::String(interned));
-    let result =
-        copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
-    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
+    let na_code = existing.unwrap_or(levels.len()) as i32 + 1;
+    let mut labels = levels.clone();
+    if existing.is_none() {
+        labels.push(missing);
+    }
+    let codes = codes
+        .iter()
+        .map(|&code| {
+            if code == r_core::object::NA_INTEGER {
+                na_code
+            } else {
+                code
+            }
+        })
+        .collect();
+    let names = get_attrib(heap, interner, factored, "names");
+    let ordered = is_ordered_classed(heap, interner, factored);
+    let mut result = heap.alloc(RObject::Integer(codes));
+    if let Some(names) = names {
+        result = copy_with_attrib(heap, interner, result, "names", names)?;
+    }
+    let levels = heap.alloc(RObject::String(labels));
+    let result = copy_with_attrib(heap, interner, result, "levels", levels)?;
+    let mut classes = Vec::new();
+    if ordered {
+        classes.push(interner.intern_string("ordered"));
+    }
+    classes.push(interner.intern_string("factor"));
+    let class = heap.alloc(RObject::String(classes));
+    copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)
 }
 
 pub(super) fn interaction_builtin(
@@ -988,6 +718,7 @@ pub(super) fn interaction_builtin(
     // factor varying fastest unless lex.order requests lexical
     // factor-major ordering. A lone list argument expands as the
     // factor list, matching the R-level wrapper.
+    let roots = heap.eval.eval_roots.frame();
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut drop = false;
     let mut lex_order = false;
@@ -1004,8 +735,7 @@ pub(super) fn interaction_builtin(
             "drop" => drop = logical_scalar(heap, value),
             "sep" => sep = string_operand(heap, interner, value).unwrap_or_else(|| ".".to_string()),
             "lex.order" => lex_order = logical_scalar(heap, value),
-            "" => inputs.push(value),
-            _ => inputs.push(value),
+            _ => inputs.push(roots.protect(value)),
         }
         cursor = cdr;
     }
@@ -1028,12 +758,7 @@ pub(super) fn interaction_builtin(
                 input
             }
         } else {
-            let fargs = heap.alloc(RObject::Pairlist {
-                car: input,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            factor_primitive(heap, interner, fargs, caller_env)?
+            factor_value(heap, interner, input, caller_env)?
         };
         let codes: Vec<i32> = match heap.object(factored) {
             Some(RObject::Integer(v)) => v.clone(),
