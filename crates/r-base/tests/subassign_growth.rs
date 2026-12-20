@@ -146,3 +146,26 @@ stopifnot(identical(msg(`[[<-`(pairlist(a=1),"z",value=NULL)), "subscript out of
         )
         .unwrap();
 }
+
+#[test]
+fn missing_indices_and_cell_selection_follow_gnu_evaluation_order() {
+    Session::new()
+        .eval_script(
+            r#"
+msg <- function(x) tryCatch(x,error=conditionMessage)
+stopifnot(identical(msg(`[[<-`(list(),,value=stop("value"))), "value"))
+f <- quote(f(x=1))
+for (index in list(NA_integer_,NA_real_,0L,FALSE)) {
+    stopifnot(identical(`[[<-`(f,index,value=3), f))
+}
+stopifnot(identical(`[[<-`(f,-1L,value=3), quote(f(x=3))))
+stopifnot(identical(`[[<-`(f,-2L,value=NULL), pairlist(x=1)))
+stopifnot(identical(msg(`[[<-`(f,TRUE,value=1)), "invalid subscript in list assign"))
+stopifnot(identical(`[[<-`(f,NA,value=NULL),f))
+p <- pairlist(a=1,b=2)
+stopifnot(identical(`[[<-`(p,-1L,value=3),pairlist(a=1,b=3)))
+stopifnot(identical(`[[<-`(p,TRUE,value=NULL),NULL))
+"#,
+        )
+        .unwrap();
+}

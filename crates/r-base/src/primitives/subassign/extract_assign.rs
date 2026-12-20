@@ -23,26 +23,25 @@ pub fn subset2_assign_primitive(
         Replacement::Dispatched(value) => return Ok(value),
         Replacement::Default(source) => roots.protect(materialize_operand(heap, source)?),
     };
-    if indices.is_empty()
-        || indices
-            .iter()
-            .any(|&arg| missing_subscript_arg(heap, interner, arg))
-    {
+    let force = |heap: &mut Heap, interner: &mut SymbolInterner, expr| {
+        let evaluated = eval(heap, interner, expr, caller_env)?;
+        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
+        Ok::<_, RSignal>(roots.protect(materialize_operand(heap, value)?))
+    };
+    // A blank is a marker during evaluation. Report it only after the
+    // remaining index expressions and replacement value have run.
+    let mut subscripts = Vec::with_capacity(indices.len());
+    for &expr in indices {
+        if !missing_subscript_arg(heap, interner, expr) {
+            subscripts.push(force(heap, interner, expr)?);
+        }
+    }
+    let value = force(heap, interner, *rhs)?;
+    if subscripts.is_empty() || subscripts.len() != indices.len() {
         return Err(signal_missing_subscript_error(
             heap, interner, object, caller_env,
         ));
     }
-    let mut force = |expr| {
-        let evaluated = eval(heap, interner, expr, caller_env)?;
-        let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
-        materialize_operand(heap, value)
-    };
-    let subscripts = indices
-        .iter()
-        .copied()
-        .map(&mut force)
-        .collect::<Result<Vec<_>, _>>()?;
-    let value = force(*rhs)?;
     let index = roots.protect(replacement_index(
         heap,
         interner,
@@ -102,6 +101,12 @@ pub fn subset2_assign_primitive(
             .into());
         }
     }
+    if matches!(
+        heap.object(object),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. })
+    ) {
+        return write_cells(heap, interner, object, index, value);
+    }
     let Some(slot) = resolve_slot(heap, object, index, value)? else {
         return Ok(object);
     };
@@ -118,9 +123,6 @@ pub fn subset2_assign_primitive(
                 value
             };
             write_list(heap, interner, object, slot, value)
-        }
-        Some(RObject::Language { .. } | RObject::Pairlist { .. }) => {
-            write_cells(heap, interner, object, slot, value)
         }
         _ if object == ValueId::NIL => write_null(heap, interner, slot, value),
         _ if vector_length(heap, object).is_some() => {
@@ -456,13 +458,56 @@ fn write_list(
     Ok(result)
 }
 
+/// Pairlist assignment uses a selection over cells. Logical subscripts
+/// recycle and negative subscripts exclude one cell, even for `[[<-`.
+enum CellSelection {
+    None,
+    One(Slot),
+    AllExcept(Option<usize>),
+}
+
+fn select_cells(
+    heap: &Heap,
+    index: ValueId,
+    len: usize,
+    deleting: bool,
+) -> Result<CellSelection, RSignal> {
+    use r_core::object::NA_INTEGER;
+    let number = match heap.object(index) {
+        Some(RObject::String(v)) => return Ok(CellSelection::One(Slot::Name(v[0]))),
+        Some(RObject::Logical(v)) => {
+            return Ok(match v[0] {
+                0 => CellSelection::None,
+                NA_INTEGER if len == 1 || deleting => CellSelection::None,
+                _ => CellSelection::AllExcept(None),
+            });
+        }
+        Some(RObject::Integer(v)) if v[0] == NA_INTEGER => return Ok(CellSelection::None),
+        Some(RObject::Integer(v)) => f64::from(v[0]),
+        Some(RObject::Real(v)) => v[0].trunc(),
+        _ => return Err(EvalError::TypeError("invalid subscript in list assign").into()),
+    };
+    if number.is_nan() || number == 0. {
+        return Ok(CellSelection::None);
+    }
+    if number < 0. {
+        let excluded = (-number <= len as f64).then(|| (-number as usize) - 1);
+        return Ok(CellSelection::AllExcept(excluded));
+    }
+    let position = usize::try_from(number as u64)
+        .ok()
+        .filter(|&n| n < usize::MAX)
+        .ok_or(EvalError::TypeError("allocation is too large"))?;
+    Ok(CellSelection::One(Slot::Num(position - 1)))
+}
+
 /// A call's head is its first cell. Keeping tags with their values avoids
 /// shifting argument names when a cell is deleted, including the head.
 fn write_cells(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     object: ValueId,
-    slot: Slot,
+    index: ValueId,
     value: ValueId,
 ) -> EvalResult {
     let mut is_call = matches!(heap.object(object), Some(RObject::Language { .. }));
@@ -473,24 +518,46 @@ fn write_cells(
     } else {
         pairlist_cells(heap, object)
     };
-    let pos = match slot {
-        Slot::Num(pos) => pos,
-        Slot::Name(name) => cells
-            .iter()
-            .position(|&(_, tag)| {
-                matches!(heap.object(tag), Some(RObject::Symbol { name: sym, .. })
-                if interner.symbol_name(*sym) == interner.string_text(name))
-            })
-            .unwrap_or(cells.len()),
+    let deleting = value == ValueId::NIL && get_attrib(heap, interner, object, "dim").is_none();
+    let slot = match select_cells(heap, index, cells.len(), deleting)? {
+        CellSelection::None => return Ok(object),
+        CellSelection::One(slot) => slot,
+        CellSelection::AllExcept(excluded) if deleting => {
+            let Some(keep) = excluded else {
+                return Ok(ValueId::NIL);
+            };
+            return rebuild_cells(heap, object, is_call && keep == 0, vec![cells[keep]]);
+        }
+        CellSelection::AllExcept(excluded) => {
+            let mut positions = (0..cells.len()).filter(|&i| Some(i) != excluded);
+            let Some(pos) = positions.next() else {
+                return Ok(object);
+            };
+            if positions.next().is_some() {
+                return Err(EvalError::TypeError("invalid subscript in list assign").into());
+            }
+            Slot::Num(pos)
+        }
     };
-    if value == ValueId::NIL && get_attrib(heap, interner, object, "dim").is_none() {
+    let (pos, new_tag) = match slot {
+        Slot::Num(pos) => (pos, None),
+        Slot::Name(name) => {
+            let text = match interner.string_text(name) {
+                "\0NA" => "NA",
+                text => text,
+            };
+            let pos = cells.iter().position(|&(_,tag)| {
+                matches!(heap.object(tag), Some(RObject::Symbol { name: sym, .. }) if interner.symbol_name(*sym) == text)
+            });
+            (pos.unwrap_or(cells.len()), Some(text.to_owned()))
+        }
+    };
+    if deleting {
         if pos >= cells.len() {
             return Err(EvalError::TypeError("subscript out of bounds").into());
         }
         cells.remove(pos);
-        if pos == 0 {
-            is_call = false;
-        }
+        is_call &= pos != 0;
     } else {
         if pos >= cells.len() {
             grow_replacement(
@@ -500,14 +567,27 @@ fn write_cells(
                 (ValueId::NIL, ValueId::NIL),
                 size_of::<RObject>(),
             )?;
-            if let Slot::Name(name) = slot {
-                let text = interner.string_text(name).to_owned();
+            if let Some(text) = new_tag {
+                if text.is_empty() {
+                    return Err(
+                        EvalError::TypeError("attempt to use zero-length variable name").into(),
+                    );
+                }
                 let sym = interner.intern_symbol(&text);
                 cells[pos].1 = symbol_object(heap, sym);
             }
         }
         cells[pos].0 = value;
     }
+    rebuild_cells(heap, object, is_call, cells)
+}
+
+fn rebuild_cells(
+    heap: &mut Heap,
+    object: ValueId,
+    is_call: bool,
+    cells: Vec<(ValueId, ValueId)>,
+) -> EvalResult {
     let mut result = ValueId::NIL;
     for (i, (car, tag)) in cells.into_iter().enumerate().rev() {
         result = heap.alloc(if is_call && i == 0 {
