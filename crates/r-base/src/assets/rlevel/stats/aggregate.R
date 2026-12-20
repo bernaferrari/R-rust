@@ -110,7 +110,12 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
     ## Use integer codes for grouping without formatting padded labels.
     single <- missing(drop) && ncol(y) == 1L && .Internal(rportNumericFrame(y)) &&
         .Internal(rportNumericFrame(x))
-    grp <- if (single) as.integer(as.factor(y[[1L]])) else lapply(y, ident)
+    if (single) {
+        ## Complete numeric values produce dense factor codes in key order.
+        ## Reuse the same factor for every column instead of refactoring it.
+        key <- as.factor(y[[1L]])
+        grp <- as.integer(key)
+    } else grp <- lapply(y, ident)
     multi.y <- !drop && ncol(y)
     if(multi.y) {
         lev <- lapply(grp, levels)
@@ -134,13 +139,15 @@ aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
         lev <- as.list(eGrid(lev))
         names(lev) <- NULL
         lev <- do.call(paste, c(rev(lev), list(sep = ".")))
-    } else
-        y <- y[match(sort(unique(grp)), grp, 0L), , drop = FALSE]
+    } else {
+        keys <- if (single) seq_along(levels(key)) else sort(unique(grp))
+        y <- y[match(keys, grp, 0L), , drop = FALSE]
+    }
     z <- lapply(x,
                 function(e) {
                     ## In case of a common length > 1, sapply() gives
                     ## the transpose of what we need ...
-		    ans <- lapply(X = unname(split(e, grp)), FUN = FUN, ...)
+		    ans <- lapply(X = unname(split(e, if (single) key else grp)), FUN = FUN, ...)
                     if(simplify &&
                        length(len <- unique(lengths(ans))) == 1L) {
                         if(len == 1L) {

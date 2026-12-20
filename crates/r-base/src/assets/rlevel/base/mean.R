@@ -25,7 +25,7 @@ mean.default <- function(x, trim = 0, na.rm = FALSE, ...)
         return(NA_real_)
     }
     ## The defaults need neither a missing-value subset nor trim validation.
-    if (missing(trim) && missing(na.rm)) return(.Internal(mean(x)))
+    if (missing(trim) && missing(na.rm) && !is.object(x)) return(.Internal(mean(x)))
     if (isTRUE(na.rm))
 	x <- x[!is.na(x)]
     if(!is.numeric(trim) || length(trim) != 1L)

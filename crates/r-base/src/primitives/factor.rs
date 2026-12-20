@@ -96,24 +96,33 @@ pub fn factor_primitive(
     {
         // ASCII values share canonical interned handles. Sort each distinct
         // level once and use the handles directly to recode the rows.
-        let mut seen = std::collections::HashSet::new();
+        let mut positions = std::collections::HashMap::new();
         let mut labels: Vec<_> = values
             .iter()
             .copied()
-            .filter(|&value| interner.string_bytes(value) != b"\0NA" && seen.insert(value))
+            .filter(|&value| {
+                interner.string_bytes(value) != b"\0NA" && positions.insert(value, 0).is_none()
+            })
             .collect();
-        labels.sort_unstable_by(|&left, &right| {
-            gnu_collate_cmp_bytes(
-                heap,
-                interner.string_bytes(left),
-                interner.string_bytes(right),
-            )
-        });
-        let positions: std::collections::HashMap<_, _> = labels
+        // Without uppercase ASCII, both the byte comparator and the
+        // session's case-folding comparator give the same total order.
+        if labels
             .iter()
-            .enumerate()
-            .map(|(i, &label)| (label, i as i32 + 1))
-            .collect();
+            .all(|&id| !interner.string_bytes(id).iter().any(u8::is_ascii_uppercase))
+        {
+            labels.sort_unstable_by_key(|&id| interner.string_bytes(id));
+        } else {
+            labels.sort_unstable_by(|&left, &right| {
+                gnu_collate_cmp_bytes(
+                    heap,
+                    interner.string_bytes(left),
+                    interner.string_bytes(right),
+                )
+            });
+        }
+        for (i, &label) in labels.iter().enumerate() {
+            positions.insert(label, i as i32 + 1);
+        }
         let codes = values
             .iter()
             .map(|label| {

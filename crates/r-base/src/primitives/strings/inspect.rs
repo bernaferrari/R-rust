@@ -353,9 +353,20 @@ pub fn strsplit_primitive(
             && text.as_ref() != "\0NA"
         {
             let sep = split.as_bytes()[0];
-            let count = text.bytes().filter(|&b| b == sep).count()
-                + usize::from(!text.is_empty() && !text.ends_with(sep as char));
-            let (mut ids, charge) = regex::workspace_vec(heap, count)?;
+            // A short input has at most one field per byte. Collect its
+            // handles on the stack, then allocate exactly the final length.
+            // Long strings retain the checked, charged workspace path.
+            let mut small = [original; 64];
+            let mut used = 0;
+            let wide = text.len() > small.len();
+            let (mut ids, charge) = if wide {
+                let count = text.bytes().filter(|&b| b == sep).count()
+                    + usize::from(!text.ends_with(sep as char));
+                let (ids, charge) = regex::workspace_vec(heap, count)?;
+                (ids, Some(charge))
+            } else {
+                (Vec::new(), None)
+            };
             let mut start = 0;
             for end in 0..=text.len() {
                 if end != 0 && end.is_multiple_of(4096) {
@@ -381,11 +392,19 @@ pub fn strsplit_primitive(
                         id
                     }
                 };
-                ids.push(id);
+                if wide {
+                    ids.push(id);
+                } else {
+                    small[used] = id;
+                }
+                used += 1;
                 start = end + 1;
             }
             drop(charge);
-            heap.check_allocation(ids.len(), regex::STRING_ELEMENT_BYTES)?;
+            heap.check_allocation(used, regex::STRING_ELEMENT_BYTES)?;
+            if !wide {
+                ids = small[..used].to_vec();
+            }
             elements.push(roots.protect(heap.alloc(RObject::String(ids))));
             continue;
         }

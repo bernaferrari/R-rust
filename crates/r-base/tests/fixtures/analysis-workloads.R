@@ -112,4 +112,14 @@ subjects <- c("abc","ab","dabc","aa","b","",NA_character_)
 stopifnot(identical(grepl("^abc?",subjects),c(TRUE,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE)),
           identical(grepl("^a|b",subjects),c(TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE)),
           identical(grepl("^ab[cd]",subjects),c(TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE)))
+# Repeated low-cardinality groups and multiple response columns.
+batch <- data.frame(x=1:6,y=6:1)
+out <- aggregate(batch,list(group=c(3L,-1L,3L,10L,10L,3L)),mean)
+stopifnot(identical(out$group,c(-1L,3L,10L)),
+          identical(out$x,c(2,10/3,4.5)),identical(out$y,c(5,11/3,2.5)))
+values <- c("aa","ab","aa",NA_character_,"a","zz")
+stopifnot(identical(as.integer(factor(values)),c(2L,3L,2L,NA_integer_,1L,4L)))
+# Exercise both sides of the short fixed-field buffer boundary.
+runs <- strrep(",",c(63L,64L,65L,128L))
+stopifnot(identical(lengths(strsplit(runs,",",fixed=TRUE)),c(63L,64L,65L,128L)))
 cat("workload checks passed\n")
