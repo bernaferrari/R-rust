@@ -2,11 +2,78 @@
 
 # R.rs
 
-**R, reimplemented in pure Rust.**
+**An embeddable R runtime written in pure Rust.**
 
-Run R locally in your browser, on Android or inside a Rust app. No separate R installation required.
+Analyze data and draw charts locally on Android, in a browser or in a Rust app. No separate R installation required.
 
-[Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore 18 examples](https://bernaferrari.github.io/R-rust/examples/) · [Android](#rove-for-android) · [Benchmarks](#rrs-and-webr) · [Docs](docs/README.md)
+[Try Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Explore the gallery](https://bernaferrari.github.io/R-rust/examples/) · [Benchmarks](#benchmarks) · [Android](#rove-for-android) · [Docs](docs/README.md)
+
+</div>
+
+<a id="why-r-on-a-phone"></a>
+
+## Why R on a phone?
+
+I want to ask my phone **“Which day do I walk the most?”** and see a calendar. Then I’d ask **“Am I walking more lately?”** and get a trend line.
+
+![Illustrative activity report. Saturday averaged 10,361 steps. Over the last four weeks, daily steps rose 21% from 6,579 to 7,957.](docs/screenshots/walking.svg)
+
+R.rs calculated these averages from 12 weeks of sample data. Each square represents a day. Brighter green means more steps.
+
+As local AI improves, I’d like assistants to have more options than JavaScript. **R.rs can do the analysis behind the scenes.** An app can pass in the data and show you a chart without ever showing you R code.
+
+On Android, Kotlin calls the Rust runtime through UniFFI. In a browser, the same runtime runs in a WebAssembly worker. Rust implementations of [BLAS and LAPACK](docs/performance.md#what-the-modules-contain) handle matrix calculations, and [Vello CPU](docs/loess-and-portable-graphics.md) draws plots without a GPU.
+
+<a id="rove-and-webr"></a>
+<a id="rrs-and-webr"></a>
+
+<a id="benchmarks"></a>
+
+## R.rs vs native GNU R and webR
+
+**R.rs was faster on 51 of 83 native tests against GNU R.** In Chromium, the full R.rs build was more than 5% faster than webR on **54 of 57 tests**. The other three were within 5%.
+
+Here are eight tasks from the [57 tested in both environments](docs/benchmark-comparison.md). Times are **milliseconds per call**. Bold marks the faster result in each pair.
+
+| Task | R.rs native | GNU R native | R.rs browser | webR browser |
+| --- | ---: | ---: | ---: | ---: |
+| Sort 100,000 numbers | **1.3828** | 2.1103 | **2.43** | 3.53 |
+| Join 1,000 rows to a lookup table | **0.0548** | 0.4712 | **1.40** | 2.00 |
+| Read a 1,000-row CSV | 0.2520 | **0.2450** | **1.10** | 1.40 |
+| Fit a line to 1,000 points | 0.2503 | **0.2066** | **0.86** | 1.20 |
+| Smooth a curve through 1,000 points | **1.6320** | 2.6040 | **6.10** | 8.10 |
+| Find distances between 1,000 points | **1.6110** | 7.9142 | **5.30** | 17.90 |
+| Multiply two 192 × 192 matrices | 0.3940 | **0.3529** | **1.43** | 2.75 |
+| Solve 192 linear equations | 0.4419 | **0.3309** | **1.10** | 1.25 |
+
+Each value is the median of three runs after warmup on an Apple M2 Max. We checked the results for every task. The native and browser suites ran separately on different R.rs revisions. Browser timings include communication with the worker.
+
+[All 57 side by side](docs/benchmark-comparison.md) · [83 native results](docs/native-benchmarks.csv) · [Browser results](docs/webr-benchmarks.csv) · [Run the benchmarks](docs/performance.md)
+
+### What changes in slim?
+
+The **slim** browser build cut the compressed download by **18%** in the size comparison by leaving out the full base R manual and [six package development tools](docs/runtime-checkpoints.md#browser-analysis-tools). It still fits models, draws plots and exports PNGs and PDFs.
+
+| Browser build | Compressed core | More than 5% faster than webR |
+| --- | ---: | ---: |
+| R.rs full | 10.61 MB | 54 of 57 |
+| R.rs slim | **8.69 MB** | **55 of 57** |
+| webR 0.6.1 | 11.73 MB | Reference |
+
+[Sizes](docs/performance.md#what-the-modules-contain) use the same Brotli settings for each benchmarked Wasm module. They exclude JavaScript, site assets and separate libraries. In a separate check of [a newer build](https://github.com/bernaferrari/R-rust/commit/0d9fe322e), Chromium downloaded **8.79 MB** for slim including its JavaScript loader.
+
+**Choose webR for broader package support.** R.rs includes standard packages and runs some additional packages written entirely in R. It cannot load compiled CRAN extensions. The [browser workbench](apps/workbench/README.md#browser-workbench) can switch to webR for [packages built for it](https://docs.r-wasm.org/webr/latest/packages.html).
+
+<a id="open-a-plot-in-the-editor"></a>
+<a id="r-workbench-for-android"></a>
+<a id="rove-for-android"></a>
+
+## Rove on the web and Android
+
+Rove is the web and Android IDE built on R.rs. Run a selection, inspect a table or export a chart. On a phone, drag the divider to give the plot more room. On a tablet, keep the editor and the result side by side.
+
+<details>
+<summary><strong>See the browser, phone and tablet screenshots</strong></summary>
 
 <a href="https://bernaferrari.github.io/R-rust/editor/?example=loess">
   <picture>
@@ -15,106 +82,19 @@ Run R locally in your browser, on Android or inside a Rust app. No separate R in
   </picture>
 </a>
 
-</div>
-
-**Rove** is the web and Android IDE powered by **R.rs**, an experimental R runtime. Fit models, inspect data frames and export plots on your device. In the browser, R.rs runs in a WebAssembly worker.
-
-[Try the curve above](https://bernaferrari.github.io/R-rust/editor/?example=loess). Change `span` from `0.3` to `0.8` and watch the fitted line smooth out.
-
-<a id="r-workbench-for-android"></a>
-
-## Rove for Android
-
-Run a selection, recall a command or inspect a variable in the same R session. Drag the divider on a phone or keep the plot beside your script on a tablet.
-
 <p align="center">
   <img src="docs/screenshots/android-phone.png" alt="Android phone showing the temperature script above its line plot" width="24%">
   <img src="docs/screenshots/android-tablet.png" alt="Android tablet showing the script and console beside the temperature plot" width="71%">
 </p>
 
-[Build for Android](apps/workbench/README.md#build-for-android) · [Controls and shortcuts](apps/workbench/README.md#working-on-android) · [Browser workbench](apps/workbench/README.md#browser-workbench)
+</details>
 
-## Why R on a phone?
-
-I don’t think JavaScript should be the only language an AI assistant can run on a phone. As local models improve, I want to ask “How does a car’s weight relate to fuel economy?” and get a [short R script](apps/workbench/examples/fuel-economy.R) I can check and rerun.
-
-R makes it easy to ask a follow-up. Does the relationship hold after accounting for horsepower? Change `mpg ~ wt` to `mpg ~ wt + hp`. In `mtcars`, the estimated drop per extra 1,000 lb goes from 5.34 to 3.88 mpg.
-
-**Pure Rust makes R easy to embed on Android.** The Kotlin app calls the runtime through UniFFI, so you can run that analysis offline today without a WebView or a separate R installation. Rust [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) handle the linear algebra. [Vello CPU](docs/loess-and-portable-graphics.md) renders PNG plots without a GPU.
-
-<a id="rove-and-webr"></a>
-
-## R.rs and webR
-
-**R.rs led on size and speed in our browser tests.** With Brotli compression, the slim R.rs module was **26% smaller** than the webR 0.6.1 core. Slim ran more than 5% faster on **55 of 57** [benchmarks](docs/performance.md#everyday-workloads) and the full build did so on **54 of 57**. All remaining medians were within 5%.
-
-**webR has broader package support.** R.rs includes standard R packages and supports some pure-R packages, but it can’t load native CRAN extensions. Choose **Use WebR for more packages** in the [browser workbench](apps/workbench/README.md#browser-workbench) to run GNU R in WebAssembly and [install packages built for webR](https://docs.r-wasm.org/webr/latest/packages.html), including `Matrix`.
-
-| Measure | R.rs full | R.rs slim | webR |
-| --- | ---: | ---: | ---: |
-| Wasm (MB) | 10.61 | 8.69 | 11.73 |
-| Vector (ms) | 0.43 | 0.41 | 0.45 |
-| `lm` (ms) | 0.86 | 0.82 | 1.20 |
-| `%*%` (ms) | 1.43 | 1.40 | 2.75 |
-| `crossprod` (ms) | 0.73 | 0.73 | 2.25 |
-| `solve` (ms) | 1.10 | 1.03 | 1.25 |
-| Eigenvalues (ms) | 3.00 | 2.90 | 3.20 |
-| `loess` (ms) | 6.10 | 6.00 | 8.10 |
-
-Sizes cover the core Wasm modules with identical Brotli settings. Timings are three-run medians after warmup in Chromium on an Apple M2 Max, with slim built for speed. Both R.rs builds led on all [seven linear fits](docs/performance.md#linear-models). In [15 additional tests](docs/performance.md#data-analysis), both builds led by more than 5% on ten, including `rank()`, `findInterval()` and `scale()`. webR led on four, and short predictions were within 5%.
-
-Both builds had lower median times than webR on all [11 vector and matrix benchmarks](docs/performance.md#vector-and-matrix-operations) in Chromium. For 100,000 integers, `table()` took 0.85 ms in R.rs and 4.65 ms in webR.
-
-**How close is native R.rs to GNU R?** On the same Mac, R.rs ran faster in 51 of [83 native benchmarks](docs/performance.md#native-gnu-r-and-openblas). The median time ratio was 0.92×. R.rs took over 30% longer in 6 cases, with the largest gap at 1.44×.
-
-[Browser CSV](docs/webr-benchmarks.csv) · [Run the benchmark](docs/performance.md#rrs-and-webr-in-chromium) · [Native CSV](docs/native-benchmarks.csv) · [What slim omits](website/README.md#smaller-analysis-build)
-
-## Open a plot in the editor
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="https://bernaferrari.github.io/R-rust/editor/?example=sunflower">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/sunflower-dark.png">
-          <img src="website/public/examples/sunflower.png" alt="Three curves narrow as sample size increases" width="100%">
-        </picture><br>
-        Sampling distributions
-      </a>
-    </td>
-    <td width="50%" align="center">
-      <a href="https://bernaferrari.github.io/R-rust/editor/?example=woven-rosette">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/woven-rosette-dark.png">
-          <img src="website/public/examples/woven-rosette.png" alt="A heatmap of sun, water, growth and stress" width="100%">
-        </picture><br>
-        Correlation matrix
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <a href="https://bernaferrari.github.io/R-rust/editor/?example=constellation">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/constellation-dark.png">
-          <img src="website/public/examples/constellation.png" alt="Seventy simulated paths around an expected trend" width="100%">
-        </picture><br>
-        Simulated paths
-      </a>
-    </td>
-    <td width="50%" align="center">
-      <a href="https://bernaferrari.github.io/R-rust/editor/?example=grid">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="website/public/examples/grid-dark.png">
-          <img src="website/public/examples/grid.png" alt="A twelve-week calendar shaded by activity" width="100%">
-        </picture><br>
-        Calendar with grid
-      </a>
-    </td>
-  </tr>
-</table>
+[Open Rove](https://bernaferrari.github.io/R-rust/editor/?example=loess) · [Build for Android](apps/workbench/README.md#build-for-android) · [Controls and shortcuts](apps/workbench/README.md#working-on-android)
 
 ## Try it locally
+
+<details>
+<summary><strong>Build the website or embed the runtime</strong></summary>
 
 With [Rust and the web build tools](website/README.md#checks-and-production-build) installed, run these commands from the repository root.
 
@@ -127,26 +107,13 @@ pnpm dev
 
 For the terminal, run `scripts/cargo_dev.sh run -p r-host-cli` from the repository root.
 
-<details>
-<summary><strong>Embed R.rs in a Rust app</strong></summary>
-
-Use [`r-runtime`](crates/r-runtime) to keep a session alive between calls and read a typed result.
-
-```rust
-use r_runtime::embed::{PureSession, RValue};
-
-let mut session = PureSession::new();
-let result = session.eval("fit <- lm(mpg ~ wt, data = mtcars); coef(fit)[[2]]");
-if let RValue::Real(Some(slope)) = result.typed {
-    println!("wt slope = {slope:.4}");
-}
-```
+To embed R.rs, use the [Rust session API](crates/r-runtime/src/embed.rs) to keep data between calls and return typed results to your app.
 
 </details>
 
 ## Compatibility
 
-R.rs passed [1,309 curated comparisons with GNU R](docs/conformance.md). Coverage varies by package. Portable builds cannot load arbitrary compiled CRAN binaries. Verify important results against GNU R and only run code you trust.
+R.rs is experimental. It passed [1,309 curated comparisons with GNU R](docs/conformance.md). Coverage varies by package. Portable builds cannot load arbitrary compiled CRAN binaries. Verify important results against GNU R and only run code you trust.
 
 [Package coverage](docs/compatibility-review.md) · [Graphics](docs/loess-and-portable-graphics.md) · [Contributing](docs/README.md#contributing) · [Source map](docs/upstream-port-map.md)
 

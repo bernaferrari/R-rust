@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 376" role="img" aria-labelledby="title desc">
+<title id="title">Walking patterns over twelve weeks</title>
+<desc id="desc">Illustrative data for 84 days. Saturdays had the most steps, averaging 10,361. Daily steps increased 21 percent from 6,579 in weeks five to eight to 7,957 in weeks nine to twelve.</desc>
+<defs>
+  <linearGradient id="area" x1="0" x2="0" y1="0" y2="1">
+    <stop stop-color="#41aaff" stop-opacity=".34"/>
+    <stop offset="1" stop-color="#41aaff" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+<style>
+text{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#f7faff}
+.label{font-size:17px;fill:#c0cedf}
+.small{font-size:15px;fill:#b3c3d5}
+.big{font-size:36px;font-weight:650;letter-spacing:-1px}
+.mint{fill:#80f0cb;font-weight:600}
+.blue{fill:#8acbff;font-weight:600}
+</style>
+<rect width="1000" height="376" rx="24" fill="#101d2d"/>
+<path d="M500 32v312" stroke="#304158"/>
+
+<text x="36" y="44" class="label" text-anchor="start">Most active day</text>
+<text x="36" y="88" class="big" text-anchor="start">Saturday</text>
+<text x="36" y="118" class="label mint" text-anchor="start">10,361 steps on average</text>
+<text x="538" y="44" class="label" text-anchor="start">Daily average over the last four weeks</text>
+<text x="538" y="88" class="big" text-anchor="start">7,957 steps</text>
+<text x="538" y="118" class="label blue" text-anchor="start">Up 21% from 6,579 in the previous four weeks</text>
+<g>
+<text x="36" y="165" class="small" text-anchor="start">Mon</text>
+<rect x="87" y="150" width="26" height="20" rx="4" fill="#28515d"><title>Week 1, Mon · 4,860 steps</title></rect>
+<rect x="118" y="150" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 2, Mon · 5,660 steps</title></rect>
+<rect x="149" y="150" width="26" height="20" rx="4" fill="#23384a"><title>Week 3, Mon · 3,890 steps</title></rect>
+<rect x="180" y="150" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 4, Mon · 6,240 steps</title></rect>
+<rect x="211" y="150" width="26" height="20" rx="4" fill="#23384a"><title>Week 5, Mon · 4,260 steps</title></rect>
+<rect x="242" y="150" width="26" height="20" rx="4" fill="#28515d"><title>Week 6, Mon · 4,950 steps</title></rect>
+<rect x="273" y="150" width="26" height="20" rx="4" fill="#23384a"><title>Week 7, Mon · 4,260 steps</title></rect>
+<rect x="304" y="150" width="26" height="20" rx="4" fill="#28515d"><title>Week 8, Mon · 5,310 steps</title></rect>
+<rect x="335" y="150" width="26" height="20" rx="4" fill="#28515d"><title>Week 9, Mon · 4,970 steps</title></rect>
+<rect x="366" y="150" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 10, Mon · 5,530 steps</title></rect>
+<rect x="397" y="150" width="26" height="20" rx="4" fill="#318983"><title>Week 11, Mon · 6,500 steps</title></rect>
+<rect x="428" y="150" width="26" height="20" rx="4" fill="#318983"><title>Week 12, Mon · 7,040 steps</title></rect>
+<text x="36" y="190" class="small" text-anchor="start">Tue</text>
+<rect x="87" y="175" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 1, Tue · 6,210 steps</title></rect>
+<rect x="118" y="175" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 2, Tue · 5,880 steps</title></rect>
+<rect x="149" y="175" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 3, Tue · 5,750 steps</title></rect>
+<rect x="180" y="175" width="26" height="20" rx="4" fill="#318983"><title>Week 4, Tue · 6,800 steps</title></rect>
+<rect x="211" y="175" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 5, Tue · 6,310 steps</title></rect>
+<rect x="242" y="175" width="26" height="20" rx="4" fill="#28515d"><title>Week 6, Tue · 5,010 steps</title></rect>
+<rect x="273" y="175" width="26" height="20" rx="4" fill="#318983"><title>Week 7, Tue · 7,120 steps</title></rect>
+<rect x="304" y="175" width="26" height="20" rx="4" fill="#28515d"><title>Week 8, Tue · 4,500 steps</title></rect>
+<rect x="335" y="175" width="26" height="20" rx="4" fill="#3ba596"><title>Week 9, Tue · 7,750 steps</title></rect>
+<rect x="366" y="175" width="26" height="20" rx="4" fill="#3ba596"><title>Week 10, Tue · 7,930 steps</title></rect>
+<rect x="397" y="175" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 11, Tue · 6,470 steps</title></rect>
+<rect x="428" y="175" width="26" height="20" rx="4" fill="#318983"><title>Week 12, Tue · 6,890 steps</title></rect>
+<text x="36" y="215" class="small" text-anchor="start">Wed</text>
+<rect x="87" y="200" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 1, Wed · 6,400 steps</title></rect>
+<rect x="118" y="200" width="26" height="20" rx="4" fill="#28515d"><title>Week 2, Wed · 5,110 steps</title></rect>
+<rect x="149" y="200" width="26" height="20" rx="4" fill="#318983"><title>Week 3, Wed · 6,910 steps</title></rect>
+<rect x="180" y="200" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 4, Wed · 5,520 steps</title></rect>
+<rect x="211" y="200" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 5, Wed · 6,380 steps</title></rect>
+<rect x="242" y="200" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 6, Wed · 6,340 steps</title></rect>
+<rect x="273" y="200" width="26" height="20" rx="4" fill="#318983"><title>Week 7, Wed · 6,610 steps</title></rect>
+<rect x="304" y="200" width="26" height="20" rx="4" fill="#28515d"><title>Week 8, Wed · 5,010 steps</title></rect>
+<rect x="335" y="200" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 9, Wed · 5,700 steps</title></rect>
+<rect x="366" y="200" width="26" height="20" rx="4" fill="#3ba596"><title>Week 10, Wed · 7,590 steps</title></rect>
+<rect x="397" y="200" width="26" height="20" rx="4" fill="#50c2a5"><title>Week 11, Wed · 8,600 steps</title></rect>
+<rect x="428" y="200" width="26" height="20" rx="4" fill="#318983"><title>Week 12, Wed · 6,920 steps</title></rect>
+<text x="36" y="240" class="small" text-anchor="start">Thu</text>
+<rect x="87" y="225" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 1, Thu · 5,550 steps</title></rect>
+<rect x="118" y="225" width="26" height="20" rx="4" fill="#23384a"><title>Week 2, Thu · 3,510 steps</title></rect>
+<rect x="149" y="225" width="26" height="20" rx="4" fill="#318983"><title>Week 3, Thu · 6,510 steps</title></rect>
+<rect x="180" y="225" width="26" height="20" rx="4" fill="#28515d"><title>Week 4, Thu · 4,930 steps</title></rect>
+<rect x="211" y="225" width="26" height="20" rx="4" fill="#23384a"><title>Week 5, Thu · 3,520 steps</title></rect>
+<rect x="242" y="225" width="26" height="20" rx="4" fill="#28515d"><title>Week 6, Thu · 4,560 steps</title></rect>
+<rect x="273" y="225" width="26" height="20" rx="4" fill="#23384a"><title>Week 7, Thu · 4,410 steps</title></rect>
+<rect x="304" y="225" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 8, Thu · 5,670 steps</title></rect>
+<rect x="335" y="225" width="26" height="20" rx="4" fill="#3ba596"><title>Week 9, Thu · 7,520 steps</title></rect>
+<rect x="366" y="225" width="26" height="20" rx="4" fill="#3ba596"><title>Week 10, Thu · 7,620 steps</title></rect>
+<rect x="397" y="225" width="26" height="20" rx="4" fill="#28515d"><title>Week 11, Thu · 5,470 steps</title></rect>
+<rect x="428" y="225" width="26" height="20" rx="4" fill="#318983"><title>Week 12, Thu · 7,490 steps</title></rect>
+<text x="36" y="265" class="small" text-anchor="start">Fri</text>
+<rect x="87" y="250" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 1, Fri · 6,270 steps</title></rect>
+<rect x="118" y="250" width="26" height="20" rx="4" fill="#28515d"><title>Week 2, Fri · 5,080 steps</title></rect>
+<rect x="149" y="250" width="26" height="20" rx="4" fill="#318983"><title>Week 3, Fri · 7,250 steps</title></rect>
+<rect x="180" y="250" width="26" height="20" rx="4" fill="#318983"><title>Week 4, Fri · 7,090 steps</title></rect>
+<rect x="211" y="250" width="26" height="20" rx="4" fill="#28515d"><title>Week 5, Fri · 4,590 steps</title></rect>
+<rect x="242" y="250" width="26" height="20" rx="4" fill="#318983"><title>Week 6, Fri · 7,260 steps</title></rect>
+<rect x="273" y="250" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 7, Fri · 5,620 steps</title></rect>
+<rect x="304" y="250" width="26" height="20" rx="4" fill="#3ba596"><title>Week 8, Fri · 7,840 steps</title></rect>
+<rect x="335" y="250" width="26" height="20" rx="4" fill="#2c6b70"><title>Week 9, Fri · 6,130 steps</title></rect>
+<rect x="366" y="250" width="26" height="20" rx="4" fill="#318983"><title>Week 10, Fri · 7,180 steps</title></rect>
+<rect x="397" y="250" width="26" height="20" rx="4" fill="#3ba596"><title>Week 11, Fri · 8,310 steps</title></rect>
+<rect x="428" y="250" width="26" height="20" rx="4" fill="#318983"><title>Week 12, Fri · 7,090 steps</title></rect>
+<text x="36" y="290" class="small mint" text-anchor="start">Sat</text>
+<rect x="87" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 1, Sat · 10,890 steps</title></rect>
+<rect x="118" y="275" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 2, Sat · 10,040 steps</title></rect>
+<rect x="149" y="275" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 3, Sat · 9,760 steps</title></rect>
+<rect x="180" y="275" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 4, Sat · 9,950 steps</title></rect>
+<rect x="211" y="275" width="26" height="20" rx="4" fill="#50c2a5"><title>Week 5, Sat · 8,640 steps</title></rect>
+<rect x="242" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 6, Sat · 11,220 steps</title></rect>
+<rect x="273" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 7, Sat · 10,590 steps</title></rect>
+<rect x="304" y="275" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 8, Sat · 9,880 steps</title></rect>
+<rect x="335" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 9, Sat · 10,680 steps</title></rect>
+<rect x="366" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 10, Sat · 11,320 steps</title></rect>
+<rect x="397" y="275" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 11, Sat · 10,410 steps</title></rect>
+<rect x="428" y="275" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 12, Sat · 10,950 steps</title></rect>
+<text x="36" y="315" class="small" text-anchor="start">Sun</text>
+<rect x="87" y="300" width="26" height="20" rx="4" fill="#318983"><title>Week 1, Sun · 7,390 steps</title></rect>
+<rect x="118" y="300" width="26" height="20" rx="4" fill="#318983"><title>Week 2, Sun · 6,650 steps</title></rect>
+<rect x="149" y="300" width="26" height="20" rx="4" fill="#318983"><title>Week 3, Sun · 6,830 steps</title></rect>
+<rect x="180" y="300" width="26" height="20" rx="4" fill="#50c2a5"><title>Week 4, Sun · 8,770 steps</title></rect>
+<rect x="211" y="300" width="26" height="20" rx="4" fill="#3ba596"><title>Week 5, Sun · 8,390 steps</title></rect>
+<rect x="242" y="300" width="26" height="20" rx="4" fill="#50c2a5"><title>Week 6, Sun · 9,470 steps</title></rect>
+<rect x="273" y="300" width="26" height="20" rx="4" fill="#3ba596"><title>Week 7, Sun · 8,020 steps</title></rect>
+<rect x="304" y="300" width="26" height="20" rx="4" fill="#3ba596"><title>Week 8, Sun · 8,480 steps</title></rect>
+<rect x="335" y="300" width="26" height="20" rx="4" fill="#50c2a5"><title>Week 9, Sun · 9,480 steps</title></rect>
+<rect x="366" y="300" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 10, Sun · 10,530 steps</title></rect>
+<rect x="397" y="300" width="26" height="20" rx="4" fill="#78e1bd"><title>Week 11, Sun · 9,590 steps</title></rect>
+<rect x="428" y="300" width="26" height="20" rx="4" fill="#a2f5d3"><title>Week 12, Sun · 11,130 steps</title></rect>
+</g>
+<text x="87" y="349" class="small" text-anchor="start">Week 1</text>
+<text x="454" y="349" class="small" text-anchor="end">Week 12</text>
+<text x="583" y="301.5" class="small" text-anchor="end">5,500</text>
+<path d="M601 296.5H953" stroke="#314357" stroke-dasharray="4 5"/>
+<text x="583" y="254.5" class="small" text-anchor="end">6,500</text>
+<path d="M601 249.5H953" stroke="#314357" stroke-dasharray="4 5"/>
+<text x="583" y="207.5" class="small" text-anchor="end">7,500</text>
+<path d="M601 202.5H953" stroke="#314357" stroke-dasharray="4 5"/>
+<text x="583" y="160.5" class="small" text-anchor="end">8,500</text>
+<path d="M601 155.5H953" stroke="#314357" stroke-dasharray="4 5"/>
+<path d="M601 235.6 L633 273.5 L665 240.1 L697 224.0 L729 272.4 L761 227.3 L793 241.9 L825 241.5 L857 204.3 L889 167.6 L921 183.4 L953 168.8 V320H601Z" fill="url(#area)"/>
+<path d="M601 235.6 L633 273.5 L665 240.1 L697 224.0 L729 272.4 L761 227.3 L793 241.9 L825 241.5 L857 204.3 L889 167.6 L921 183.4 L953 168.8" fill="none" stroke="#78c2ff" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+<circle cx="601" cy="235.6" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 1 · 6,796 steps per day</title></circle>
+<circle cx="633" cy="273.5" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 2 · 5,990 steps per day</title></circle>
+<circle cx="665" cy="240.1" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 3 · 6,700 steps per day</title></circle>
+<circle cx="697" cy="224.0" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 4 · 7,043 steps per day</title></circle>
+<circle cx="729" cy="272.4" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 5 · 6,013 steps per day</title></circle>
+<circle cx="761" cy="227.3" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 6 · 6,973 steps per day</title></circle>
+<circle cx="793" cy="241.9" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 7 · 6,661 steps per day</title></circle>
+<circle cx="825" cy="241.5" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 8 · 6,670 steps per day</title></circle>
+<circle cx="857" cy="204.3" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 9 · 7,461 steps per day</title></circle>
+<circle cx="889" cy="167.6" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 10 · 8,243 steps per day</title></circle>
+<circle cx="921" cy="183.4" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 11 · 7,907 steps per day</title></circle>
+<circle cx="953" cy="168.8" r="5" stroke="#101d2d" stroke-width="2" fill="#bee3ff"><title>Week 12 · 8,216 steps per day</title></circle>
+<text x="601" y="349" class="small" text-anchor="start">Week 1</text>
+<text x="953" y="349" class="small" text-anchor="end">Week 12</text>
+</svg>
