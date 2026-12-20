@@ -14,107 +14,44 @@ pub fn assign_form(
     if parts.len() != 2 {
         return Err(EvalError::UnsupportedForm("assignment arity").into());
     }
-    let sym = match heap.object(parts[0]) {
-        Some(RObject::Symbol { name, .. }) => *name,
+    match heap.object(parts[0]) {
+        Some(RObject::Symbol { .. }) => {
+            r_core::apply::assign_form(heap, interner, args, caller_env, super_assign)
+        }
         Some(RObject::Language { .. }) => {
             // Replacement desugar: `x[i] <- v` is the replacement call
             // `x <- `[<-`(x, i, v)` — the evaluator recognizes the target's
             // call shape exactly as GNU's eval does.
-            return assign_replacement(
-                heap,
-                interner,
-                parts[0],
-                parts[1],
-                caller_env,
-                super_assign,
-            );
+            assign_replacement(heap, interner, parts[0], parts[1], caller_env, super_assign)
         }
         // GNU's quoted-target form exactly: `">.bar" <- f` assigns the
         // symbol named by the one-element character literal — the idiom
         // non-syntactic method names register through.
         Some(RObject::String(values)) if values.len() == 1 => {
             let text = interner.string_text(values[0]).to_string();
-            interner.intern_symbol(&text)
+            let frame = heap.eval.eval_roots.frame();
+            frame.protect(args);
+            frame.protect(caller_env);
+            let sym = interner.intern_symbol(&text);
+            let rhs_tail = match heap.object(args) {
+                Some(RObject::Pairlist { cdr, .. }) => *cdr,
+                _ => ValueId::NIL,
+            };
+            let sym_obj = heap.alloc(RObject::Symbol {
+                name: sym,
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            });
+            frame.protect(sym_obj);
+            let new_args = heap.alloc(RObject::Pairlist {
+                car: sym_obj,
+                cdr: rhs_tail,
+                tag: ValueId::NIL,
+            });
+            r_core::apply::assign_form(heap, interner, new_args, caller_env, super_assign)
         }
-        _ => {
-            return Err(EvalError::TypeError("assignment target must be a symbol").into());
-        }
-    };
-    let value = eval(heap, interner, parts[1], caller_env)?;
-    let value = force_if_promise(heap, interner, value)?;
-    // Active-binding write interception — GNU fires the binding's closure
-    // with the assigned value instead of replacing the binding, in both
-    // the frame-local and chain-walking forms. Binding locks fire first.
-    {
-        let found = if super_assign {
-            let search_start = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
-            r_core::env::lookup(heap, search_start, sym)
-        } else {
-            r_core::env::lookup_in_frame(heap, caller_env, sym).map(|b| (caller_env, b))
-        };
-        if let Some((_, binding)) = found {
-            if binding.locked {
-                return Err(EvalError::Condition(format!(
-                    "cannot change value of locked binding for '{}'",
-                    interner.symbol_name(sym)
-                ))
-                .into());
-            }
-            if binding.active {
-                invoke_active_write(heap, interner, binding.value, value, caller_env)?;
-                heap.eval.visible = false;
-                return Ok(value);
-            }
-        }
+        _ => Err(EvalError::TypeError("assignment target must be a symbol").into()),
     }
-    if super_assign {
-        // GNU's <<- discipline exactly as eval.c's applydefine: the search
-        // walks the ENCLOSING environments — the current activation frame
-        // never eligible, so a shadowing parameter or local binding is
-        // never the rewrite target — and a fruitless search falls back to
-        // defining in the global environment rather than the frame.
-        let search_start = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
-        match r_core::env::assign(heap, search_start, sym, value) {
-            Ok(r_core::env::AssignOutcome::Assigned)
-            | Ok(r_core::env::AssignOutcome::ReplacedActiveBinding) => {}
-            Ok(r_core::env::AssignOutcome::NoExistingBinding) => {
-                // GNU's fallback exactly — the binding defining in the
-                // global environment exactly as the arrangement arranges,
-                // the .GlobalEnv indirection resolving exactly as the
-                // session bootstrap arranges.
-                let global = {
-                    let marker = interner.intern_symbol(".GlobalEnv");
-                    match r_core::env::lookup(heap, caller_env, marker) {
-                        Some((_, binding)) => binding.value,
-                        None => {
-                            // The chain terminal exactly — the deepest
-                            // environment before the empty sentinel.
-                            let mut cursor = caller_env;
-                            let mut visited = std::collections::HashSet::new();
-                            visited.insert(cursor);
-                            while let Some(next) = r_core::env::enclosure_of(heap, cursor) {
-                                if next.is_sentinel() || !visited.insert(next) {
-                                    break;
-                                }
-                                cursor = next;
-                            }
-                            cursor
-                        }
-                    }
-                };
-                r_core::env::define(heap, global, sym, value).map_err(|_| {
-                    RSignal::error(EvalError::UnsupportedForm("superassign define"))
-                })?;
-            }
-            Err(_) => {
-                return Err(EvalError::TypeError("cannot change value of locked binding").into());
-            }
-        }
-    } else {
-        r_core::env::define(heap, caller_env, sym, value)
-            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("assign define")))?;
-    }
-    Ok(value)
 }
 
 /// `return(value)` — evaluate the operand and signal the unwinding.

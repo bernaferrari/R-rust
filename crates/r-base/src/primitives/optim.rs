@@ -1200,8 +1200,8 @@ pub(super) fn nlm_fit_primitive(
             }
             _ => "",
         };
-        heap.io.output.push_str(text);
-        heap.io.output.push('\n');
+        heap.emit(text);
+        heap.emit("\n");
     }
 
     let mut names = Vec::new();

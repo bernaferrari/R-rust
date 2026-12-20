@@ -86,9 +86,11 @@ pub fn lookup(heap: &Heap, env: ValueId, sym: SymId) -> Option<(ValueId, Binding
     None
 }
 
-/// Enumerate the frame's own binding symbols in insertion order — the
-/// completion pool and ls() walk exactly as GNU's frame scan. Hash frames
-/// lose ordering exactly as GNU's hashtab enumeration does.
+/// Enumerate the frame's own live binding symbols. Ordered frames are
+/// returned in insertion order; hashed frames are sorted by `sym.0` solely for
+/// deterministic order-independent internal callers without `&SymbolInterner`.
+/// User-visible enumeration must use `gnu_entries(interner)` for hashed frames
+/// and reversed `ordered_bindings()` for ordered frames.
 pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
     let mut out = Vec::new();
     let Some(slot) = heap.get(env) else {

@@ -837,6 +837,8 @@ pub struct ObjectFlags {
 impl ObjectFlags {
     const DOTS: u8 = 1 << 0;
     const S4: u8 = 1 << 1;
+    // Decode-staging flags only between `gnuser/decode_compound.rs` and
+    // `gnuser/decode.rs`; live binding flags live on `Binding`.
     const ACTIVE_BINDING: u8 = 1 << 2;
     const LOCKED_BINDING: u8 = 1 << 3;
     const OMITTED_BINDING: u8 = 1 << 4;

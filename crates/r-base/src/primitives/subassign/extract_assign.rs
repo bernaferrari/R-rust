@@ -404,6 +404,23 @@ pub fn subset2_assign_primitive(
             }
         };
         let sym = interner.intern_symbol(&name);
+        if let Some(existing) = r_core::env::lookup_in_frame(heap, object, sym) {
+            if existing.locked {
+                return Err(EvalError::Condition(format!(
+                    "cannot change value of locked binding for '{}'",
+                    name
+                ))
+                .into());
+            }
+            if existing.active {
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(object);
+                roots.protect(existing.value);
+                roots.protect(value);
+                invoke_active_write(heap, interner, existing.value, value, caller_env)?;
+                return Ok(object);
+            }
+        }
         r_core::env::define(heap, object, sym, value).map_err(|error| {
             RSignal::error(EvalError::Condition(
                 error.message(interner.symbol_name(sym)),

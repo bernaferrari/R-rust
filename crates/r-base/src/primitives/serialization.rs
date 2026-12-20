@@ -268,6 +268,38 @@ fn read_workspace(
     Ok(frame)
 }
 
+fn define_restored_binding(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    envir: ValueId,
+    sym: r_core::intern::SymId,
+    name: &str,
+    value: ValueId,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    if let Some(binding) = r_core::env::lookup_in_frame(heap, envir, sym) {
+        if binding.locked {
+            return Err(
+                EvalError::Condition(r_core::env::EnvError::LockedBinding.message(name)).into(),
+            );
+        }
+        if binding.active {
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(envir);
+            roots.protect(binding.value);
+            roots.protect(value);
+            r_core::apply::invoke_active_write(heap, interner, binding.value, value, caller_env)?;
+            return Ok(());
+        }
+    }
+    r_core::env::define(heap, envir, sym, value).map_err(|error| match error {
+        r_core::env::EnvError::LockedBinding => {
+            RSignal::error(EvalError::Condition(error.message(name)))
+        }
+        _ => RSignal::error(EvalError::TypeError("cannot add binding")),
+    })
+}
+
 /// RestoreToEnv accepts either a tagged pairlist or a list with names.
 pub fn load_primitive(
     heap: &mut Heap,
@@ -306,8 +338,7 @@ pub fn load_primitive(
                 unreachable!()
             };
             let item = items[index];
-            r_core::env::define(heap, envir, sym, item)
-                .map_err(|_| EvalError::TypeError("cannot add binding"))?;
+            define_restored_binding(heap, interner, envir, sym, &name, item, caller_env)?;
         }
         heap.eval.visible = false;
         return Ok(names);
@@ -327,8 +358,7 @@ pub fn load_primitive(
             heap.emit(&format!("  {name}\n"));
         }
         names.push(interner.intern_string(&name));
-        r_core::env::define(heap, envir, sym, car)
-            .map_err(|_| EvalError::TypeError("cannot add binding"))?;
+        define_restored_binding(heap, interner, envir, sym, &name, car, caller_env)?;
         cursor = cdr;
     }
     heap.eval.visible = false;
@@ -508,8 +538,7 @@ pub fn data_primitive(
         }
         if let Some(value) = value {
             let sym = interner.intern_symbol(name);
-            r_core::env::define(heap, envir, sym, value)
-                .map_err(|_| RSignal::error(EvalError::TypeError("cannot add binding")))?;
+            define_restored_binding(heap, interner, envir, sym, name, value, caller_env)?;
         } else {
             let (left, right) = attributes::squote_marks(heap, interner);
             conditions::signal_warning(
@@ -1706,11 +1735,8 @@ pub(super) fn dget_builtin(
     // The central contract owns the read exactly as every file
     // primitive arranges — virtual bytes, enabled-mode misses,
     // the gated host otherwise.
-    let bytes = r_core::vfile::read_file(heap, &path).map_err(|e| {
-        RSignal::from(EvalError::TypeError(Box::leak(
-            format!("cannot open file: {e}").into_boxed_str(),
-        )))
-    })?;
+    let bytes = r_core::vfile::read_file(heap, &path)
+        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?;
     let source = String::from_utf8_lossy(&bytes).to_string();
     let parsed = parse_source(heap, interner, &source)?;
     let items = match heap.object(parsed) {

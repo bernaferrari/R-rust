@@ -586,8 +586,8 @@ pub struct IoState {
     pub path_policy: Option<crate::path_policy::PathPolicy>,
     /// The host-configured output byte budget — emission past the
     /// cap drops silently, the memory protection exactly as the
-    /// facade's output limit. Sink writes bypass: they never
-    /// accumulate in memory.
+    /// facade's output limit. Both console and diversion buffers
+    /// share this single per-emission charge.
     pub output_byte_cap: Option<usize>,
     /// Whether the cap dropped emission this evaluation — the transcript
     /// marker decision rides this exactly as the facade's truncated flag.
@@ -852,29 +852,23 @@ impl IoState {
     }
 
     fn emit_channel(&mut self, text: &str, message: bool) {
-        let mut remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
+        let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
             cap.saturating_sub(self.output_bytes_emitted)
         });
-        let truncated = &mut self.output_capture_truncated;
-        let mut append = |dest: &mut String| {
-            let mut end = text.len().min(remaining);
-            if end < text.len() {
-                *truncated = true;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
+        let mut end = text.len().min(remaining);
+        if end < text.len() {
+            self.output_capture_truncated = true;
+            while !text.is_char_boundary(end) {
+                end -= 1;
             }
-            remaining -= end;
-            self.output_bytes_emitted += end;
-            dest.push_str(&text[..end]);
-        };
+        }
+        self.output_bytes_emitted += end;
+        let added = &text[..end];
         if message {
             if let Some(capture) = &mut self.message_diversion {
-                append(&mut capture.text);
+                capture.text.push_str(added);
             } else {
-                let before = self.message_output.len();
-                append(&mut self.message_output);
-                let added = &self.message_output[before..];
+                self.message_output.push_str(added);
                 self.console_stream.send(true, added.as_bytes());
                 Self::record_message(
                     &mut self.message_ranges,
@@ -887,18 +881,16 @@ impl IoState {
             return;
         }
         for destination in self.output_diversions.iter_mut().rev() {
-            append(&mut destination.text);
+            destination.text.push_str(added);
             if !destination.split {
                 return;
             }
         }
-        let before = self.output.len();
-        append(&mut self.output);
-        let added = &self.output.as_bytes()[before..];
-        self.console_stream.send(false, added);
-        self.output_bytes.extend_from_slice(added);
-        self.transcript_bytes.extend_from_slice(added);
-        self.transcript.push_str(&self.output[before..]);
+        self.output.push_str(added);
+        self.console_stream.send(false, added.as_bytes());
+        self.output_bytes.extend_from_slice(added.as_bytes());
+        self.transcript_bytes.extend_from_slice(added.as_bytes());
+        self.transcript.push_str(added);
     }
 }
 

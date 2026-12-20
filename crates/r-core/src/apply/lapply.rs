@@ -1,7 +1,7 @@
 use crate::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use crate::heap::Heap;
 use crate::id::ValueId;
-use crate::intern::SymbolInterner;
+use crate::intern::{InternedStr, SymbolInterner};
 use crate::object::RObject;
 
 /// The element-extraction plan for one lapply input — GNU's lazy per-index
@@ -256,10 +256,10 @@ impl ElementPlan {
 /// applies — which lapply's never does (that arrangement is sapply's).
 fn iteration_names_impl(
     heap: &Heap,
-    interner: &SymbolInterner,
+    interner: &mut SymbolInterner,
     x: ValueId,
     use_char_values: bool,
-) -> Vec<String> {
+) -> Vec<InternedStr> {
     if matches!(
         heap.object(x),
         Some(RObject::Pairlist { .. } | RObject::Language { .. })
@@ -267,14 +267,15 @@ fn iteration_names_impl(
         let mut out = Vec::new();
         let mut cursor = x;
         let mut cycle = crate::prim::CycleGuard::new(cursor);
+        let empty = interner.intern_string("");
         while let Some(RObject::Pairlist { cdr, tag, .. } | RObject::Language { cdr, tag, .. }) =
             heap.object(cursor)
         {
             match heap.object(*tag) {
                 Some(RObject::Symbol { name, .. }) => {
-                    out.push(interner.symbol_name(*name).to_string());
+                    out.push(interner.symbol_print_name(*name));
                 }
-                _ => out.push(String::new()),
+                _ => out.push(empty),
             }
             if *cdr == ValueId::NIL {
                 break;
@@ -288,18 +289,18 @@ fn iteration_names_impl(
                 break;
             }
         }
-        if out.iter().all(String::is_empty) {
+        if out.iter().all(|&v| v == empty) {
             out.clear();
         }
         return out;
     }
     match crate::attrib::get_attrib(heap, interner, x, "names") {
-        Some(n) => crate::attrib::string_vec(heap, interner, n),
+        Some(n) => match heap.object(n) {
+            Some(RObject::String(values)) => values.clone(),
+            _ => Vec::new(),
+        },
         None => match heap.object(x) {
-            Some(RObject::String(vals)) if use_char_values => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
+            Some(RObject::String(vals)) if use_char_values => vals.clone(),
             _ => Vec::new(),
         },
     }
@@ -758,11 +759,7 @@ fn lapply_extent(
     // attribute; lapply never names by character values.
     let iter_names = iteration_names_impl(heap, interner, x, false);
     let result = if !iter_names.is_empty() {
-        let interned: Vec<_> = iter_names
-            .iter()
-            .map(|n| interner.intern_string(n))
-            .collect();
-        let names_obj = heap.alloc(RObject::String(interned));
+        let names_obj = heap.alloc(RObject::String(iter_names));
         crate::prim::copy_with_attrib(heap, interner, results_list, "names", names_obj)
             .map_err(RSignal::from)?
     } else {

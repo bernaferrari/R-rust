@@ -258,12 +258,9 @@ pub fn s4_slot_get(
         None => String::new(),
     };
     if !class_name.is_empty() && heap.eval.s4_classes.contains_key(&class_name) {
-        return Err(EvalError::TypeError(Box::leak(
-            format!(
-                "no slot of name \"{}\" for this object of class \"{}\"",
-                slot_name, class_name
-            )
-            .into_boxed_str(),
+        return Err(EvalError::Condition(format!(
+            "no slot of name \"{}\" for this object of class \"{}\"",
+            slot_name, class_name
         ))
         .into());
     }

@@ -101,7 +101,7 @@ pub fn assign_form(
                     let marker = interner.intern_symbol(".GlobalEnv");
                     match crate::env::lookup(heap, caller_env, marker) {
                         Some((_, binding)) => binding.value,
-                        None => {
+                        None => heap.packages.global_env_id.unwrap_or_else(|| {
                             // The chain terminal exactly — the deepest
                             // environment before the empty sentinel.
                             let mut cursor = caller_env;
@@ -114,24 +114,28 @@ pub fn assign_form(
                                 cursor = next;
                             }
                             cursor
-                        }
+                        }),
                     }
                 };
-                crate::env::define(heap, global, sym, value).map_err(|error| match error {
-                    crate::env::EnvError::LockedEnvironment => {
-                        RSignal::error(EvalError::Condition(
-                            "cannot add bindings to a locked environment".to_string(),
-                        ))
+                if let Some(existing) = crate::env::lookup_in_frame(heap, global, sym) {
+                    if existing.locked {
+                        return Err(EvalError::Condition(
+                            crate::env::EnvError::LockedBinding.message(interner.symbol_name(sym)),
+                        )
+                        .into());
                     }
-                    crate::env::EnvError::LockedBinding => {
-                        RSignal::error(EvalError::Condition(format!(
-                            "cannot change value of locked binding for '{}'",
-                            interner.symbol_name(sym)
-                        )))
+                    if existing.active {
+                        frame.protect(global);
+                        frame.protect(existing.value);
+                        invoke_active_write(heap, interner, existing.value, value, caller_env)?;
+                        heap.eval.visible = false;
+                        return Ok(value);
                     }
-                    crate::env::EnvError::NotAnEnvironment => {
-                        RSignal::error(EvalError::TypeError("invalid assignment environment"))
-                    }
+                }
+                crate::env::define(heap, global, sym, value).map_err(|error| {
+                    RSignal::error(EvalError::Condition(
+                        error.message(interner.symbol_name(sym)),
+                    ))
                 })?;
             }
             Err(crate::env::EnvError::LockedEnvironment) => {

@@ -69,36 +69,7 @@ pub fn checked_message(
     Ok(text)
 }
 
-/// Strict UTF-8 unit decode — the same validation the printing code's
-/// converter arranges, rejecting overlongs, surrogates, and truncation.
-/// Answers the scalar and its byte length, or None when the sequence at
-/// `pos` is not one valid unit.
-pub fn decode_utf8_unit_strict(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
-    let b0 = *bytes.get(pos)?;
-    if b0 < 0x80 {
-        return Some((b0 as u32, 1));
-    }
-    let (len, min, mut acc) = if (0xC2..0xE0).contains(&b0) {
-        (2usize, 0x80u32, (b0 & 0x1F) as u32)
-    } else if (0xE0..0xF0).contains(&b0) {
-        (3, 0x800, (b0 & 0x0F) as u32)
-    } else if (0xF0..0xF5).contains(&b0) {
-        (4, 0x10000, (b0 & 0x07) as u32)
-    } else {
-        return None;
-    };
-    for i in 1..len {
-        let cont = *bytes.get(pos + i)?;
-        if (cont & 0xC0) != 0x80 {
-            return None;
-        }
-        acc = (acc << 6) | ((cont & 0x3F) as u32);
-    }
-    if acc < min || (0xD800..0xE000).contains(&acc) || acc > 0x10FFFF {
-        return None;
-    }
-    Some((acc, len))
-}
+pub use crate::locale::decode_utf8_unit_strict;
 
 /// The host Unicode projection of byte-oriented diagnostic text: valid
 /// UTF-8 units pass through verbatim — newlines and other controls

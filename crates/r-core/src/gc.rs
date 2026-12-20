@@ -375,84 +375,15 @@ fn is_marked(marks: &[u32], id: ValueId) -> bool {
             .is_some_and(|&generation| generation == id.generation())
 }
 
-fn mark_reachable_waking(
+fn mark_reachable_inner(
     heap: &Heap,
     marks: &mut [u32],
     worklist: &mut Vec<ValueId>,
     weak_edges: &mut Vec<(ValueId, ValueId)>,
-    waiting: &mut HashMap<ValueId, Vec<ValueId>>,
-) {
-    let mut newly_marked = Vec::new();
-    while let Some(id) = worklist.pop() {
-        let Some(mark) = id.slot_index().and_then(|index| marks.get_mut(index)) else {
-            continue;
-        };
-        if *mark != 0 {
-            continue;
-        }
-        let Some(slot) = heap.get(id) else {
-            continue;
-        };
-        *mark = id.generation();
-        if let Some(woken) = waiting.remove(&id) {
-            worklist.extend(woken);
-        }
-        if slot.attrib != ValueId::NIL {
-            worklist.push(slot.attrib);
-        }
-        if let RObject::WeakRef { key, value, .. } = &slot.body {
-            weak_edges.push((*key, *value));
-        }
-        match &slot.body {
-            RObject::Environment { frame, enclos } if Some(id) == heap.packages.base_env_id => {
-                if let Some((base, sym)) = heap.arena.last_value_binding
-                    && base == id
-                {
-                    frame.trace_except(sym, worklist);
-                    worklist.push(*enclos);
-                } else {
-                    slot.body.trace_edges(worklist);
-                }
-            }
-            RObject::Closure { .. } => {
-                slot.body.trace_edges(worklist);
-                if let Some(code) = heap.compiled_body(id) {
-                    worklist.push(code);
-                }
-            }
-            RObject::List(items) | RObject::Expression(items) => {
-                for &child in items {
-                    if let Some(index) = child.slot_index()
-                        && heap.arena.atomic_leaf_generations[index] == child.generation()
-                        && child.generation() != 0
-                        && marks[index] == 0
-                    {
-                        marks[index] = child.generation();
-                        newly_marked.push(child);
-                    } else {
-                        worklist.push(child);
-                    }
-                }
-                for child in newly_marked.drain(..) {
-                    if let Some(woken) = waiting.remove(&child) {
-                        worklist.extend(woken);
-                    }
-                }
-            }
-            _ => slot.body.trace_edges(worklist),
-        }
-    }
-}
-
-/// Drain strong edges with generation-checked access. Save weak edges at
-/// discovery so the fixpoint does not have to scan the arena.
-fn mark_reachable(
-    heap: &Heap,
-    marks: &mut [u32],
-    worklist: &mut Vec<ValueId>,
-    weak_edges: &mut Vec<(ValueId, ValueId)>,
+    mut waiting: Option<&mut HashMap<ValueId, Vec<ValueId>>>,
     mut defer: impl FnMut(ValueId, &RObject) -> bool,
 ) {
+    let mut newly_marked = Vec::new();
     while let Some(id) = worklist.pop() {
         let Some(mark) = id.slot_index().and_then(|index| marks.get_mut(index)) else {
             continue;
@@ -469,6 +400,11 @@ fn mark_reachable(
             continue;
         }
         *mark = id.generation();
+        if let Some(waiting) = waiting.as_deref_mut()
+            && let Some(woken) = waiting.remove(&id)
+        {
+            worklist.extend(woken);
+        }
         if slot.attrib != ValueId::NIL {
             worklist.push(slot.attrib);
         }
@@ -508,15 +444,51 @@ fn mark_reachable(
                     };
                     let generation = heap.arena.atomic_leaf_generations[index];
                     if generation != 0 && generation == item.generation() {
-                        *mark = generation;
+                        if *mark == 0 {
+                            *mark = generation;
+                            if waiting.is_some() {
+                                newly_marked.push(item);
+                            }
+                        }
                     } else if *mark == 0 {
                         worklist.push(item);
+                    }
+                }
+                if let Some(waiting) = waiting.as_deref_mut() {
+                    for child in newly_marked.drain(..) {
+                        if let Some(woken) = waiting.remove(&child) {
+                            worklist.extend(woken);
+                        }
                     }
                 }
             }
             body => body.trace_edges(worklist),
         }
     }
+}
+
+fn mark_reachable_waking(
+    heap: &Heap,
+    marks: &mut [u32],
+    worklist: &mut Vec<ValueId>,
+    weak_edges: &mut Vec<(ValueId, ValueId)>,
+    waiting: &mut HashMap<ValueId, Vec<ValueId>>,
+) {
+    mark_reachable_inner(heap, marks, worklist, weak_edges, Some(waiting), |_, _| {
+        false
+    });
+}
+
+/// Drain strong edges with generation-checked access. Save weak edges at
+/// discovery so the fixpoint does not have to scan the arena.
+fn mark_reachable(
+    heap: &Heap,
+    marks: &mut [u32],
+    worklist: &mut Vec<ValueId>,
+    weak_edges: &mut Vec<(ValueId, ValueId)>,
+    defer: impl FnMut(ValueId, &RObject) -> bool,
+) {
+    mark_reachable_inner(heap, marks, worklist, weak_edges, None, defer);
 }
 
 #[cfg(test)]

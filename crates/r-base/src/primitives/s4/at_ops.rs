@@ -122,12 +122,9 @@ pub(in crate::primitives) fn at_op_builtin(
         } else {
             object_class.as_str()
         };
-        return Err(EvalError::TypeError(Box::leak(
-            format!(
-                "no applicable method for `@` applied to an object of class \"{}\"",
-                effective
-            )
-            .into_boxed_str(),
+        return Err(EvalError::Condition(format!(
+            "no applicable method for `@` applied to an object of class \"{}\"",
+            effective
         ))
         .into());
     }

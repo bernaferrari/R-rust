@@ -69,7 +69,9 @@ impl Jit {
                 .slot_index()
                 .and_then(|slot| self.cache.get(slot % CACHE_SLOTS))
                 .and_then(Option::as_ref)
-                .is_some_and(|e| e.key == closure && e.body == body && e.code.is_some())
+                .is_some_and(|e| {
+                    e.key == closure && e.body == body && e.bytecode.is_none() && e.code.is_some()
+                })
         {
             return true;
         }
@@ -91,8 +93,10 @@ impl Jit {
     }
 
     /// Explicit compiler output remains distinguishable from automatic JIT entries.
-    pub(crate) fn explicitly_compiled(&self, closure: ValueId) -> bool {
-        self.explicit.contains_key(&closure)
+    pub(crate) fn explicitly_compiled(&self, closure: ValueId, body: ValueId) -> bool {
+        self.explicit
+            .get(&closure)
+            .is_some_and(|code| code.source == body)
     }
 }
 
@@ -136,6 +140,7 @@ impl Default for Jit {
 struct Entry {
     key: ValueId,
     body: ValueId,
+    bytecode: Option<ValueId>,
     code: Option<Rc<Instruction>>,
 }
 
@@ -403,10 +408,33 @@ pub(super) fn program(
     // The enclosing activation roots key and its compiled-body association.
     if matches!(trigger, Trigger::Closure)
         && let Some(bytecode) = heap.compiled_body(key)
-        && let Some(code) = imported::lower(heap, bytecode, body)
     {
-        return Some(Rc::new(code));
+        let index = key.slot_index().map(|slot| slot % CACHE_SLOTS);
+        if let Some(code) = index
+            .and_then(|i| jit.cache.get(i))
+            .and_then(Option::as_ref)
+            .filter(|e| e.key == key && e.body == body && e.bytecode == Some(bytecode))
+            .and_then(|e| e.code.as_ref())
+        {
+            return Some(Rc::clone(code));
+        }
+        if let Some(code) = imported::lower(heap, bytecode, body) {
+            let code = Rc::new(code);
+            if let Some(i) = index {
+                if heap.eval.jit.cache.is_empty() {
+                    heap.eval.jit.cache.resize_with(CACHE_SLOTS, || None);
+                }
+                heap.eval.jit.cache[i] = Some(Entry {
+                    key,
+                    body,
+                    bytecode: Some(bytecode),
+                    code: Some(Rc::clone(&code)),
+                });
+            }
+            return Some(code);
+        }
     }
+    let jit = &heap.eval.jit;
     if let Some(code) = jit.explicit.get(&key)
         && code.source == body
     {
@@ -417,7 +445,7 @@ pub(super) fn program(
         .cache
         .get(index)
         .and_then(Option::as_ref)
-        .filter(|e| e.key == key && e.body == body);
+        .filter(|e| e.key == key && e.body == body && e.bytecode.is_none());
     if let Some(code) = hit.and_then(|e| e.code.as_ref()) {
         return Some(Rc::clone(code));
     }
@@ -443,6 +471,7 @@ pub(super) fn program(
     heap.eval.jit.cache[index] = Some(Entry {
         key,
         body,
+        bytecode: None,
         code: code.clone(),
     });
     code
@@ -648,12 +677,21 @@ pub fn compile_function_with_options(
 // Dropping a compiled closure also releases its instruction storage. The
 // program only borrows handles from its source, which the closure traces.
 pub(crate) fn after_sweep(heap: &mut Heap) {
-    if heap.eval.jit.explicit.is_empty() {
-        return;
-    }
     let mut explicit = std::mem::take(&mut heap.eval.jit.explicit);
     explicit.retain(|id, _| heap.get(*id).is_some());
     heap.eval.jit.explicit = explicit;
+    let mut cache = std::mem::take(&mut heap.eval.jit.cache);
+    for slot in &mut cache {
+        if slot.as_ref().is_some_and(|entry| {
+            heap.get(entry.key).is_none()
+                || entry
+                    .bytecode
+                    .is_some_and(|bc| heap.compiled_body(entry.key) != Some(bc))
+        }) {
+            *slot = None;
+        }
+    }
+    heap.eval.jit.cache = cache;
 }
 
 #[cfg(test)]

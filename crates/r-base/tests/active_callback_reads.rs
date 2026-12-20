@@ -98,3 +98,122 @@ stopifnot(
         )
         .unwrap();
 }
+
+#[test]
+fn env_double_bracket_assign_respects_active_and_locked() {
+    Session::new()
+        .eval_script(
+            r##"
+backing <- 1L
+writes <- 0L
+e <- new.env(parent = globalenv())
+makeActiveBinding("x", function(v) {
+    if (missing(v)) {
+        backing
+    } else {
+        writes <<- writes + 1L
+        backing <<- v
+    }
+}, e)
+e[["x"]] <- 5
+stopifnot(
+    bindingIsActive("x", e),
+    identical(backing, 5),
+    writes == 1L
+)
+
+e[["y"]] <- 10
+lockBinding("y", e)
+err <- tryCatch(
+    {
+        e[["y"]] <- 20
+        ""
+    },
+    error = conditionMessage
+)
+stopifnot(
+    grepl("locked binding", err),
+    identical(e[["y"]], 10)
+)
+"##,
+        )
+        .unwrap();
+}
+
+#[test]
+fn local_complex_assign_invokes_active_binding() {
+    Session::new()
+        .eval_script(
+            r##"
+backing <- c(10, 20, 30)
+writes <- 0L
+f <- function() {
+    makeActiveBinding("x", function(v) {
+        if (missing(v)) {
+            backing
+        } else {
+            writes <<- writes + 1L
+            backing <<- v
+        }
+    }, environment())
+    x[2] <- 99
+    stopifnot(bindingIsActive("x", environment()))
+}
+f()
+stopifnot(
+    identical(backing, c(10, 99, 30)),
+    writes == 1L
+)
+"##,
+        )
+        .unwrap();
+}
+
+#[test]
+fn superassign_fallback_detached_env_respects_active_and_locked() {
+    Session::new()
+        .eval_script(
+            r##"
+backing <- 1
+writes <- 0L
+makeActiveBinding("g_active", function(v) {
+    if (missing(v)) {
+        backing
+    } else {
+        writes <<- writes + 1L
+        backing <<- v
+    }
+}, .GlobalEnv)
+g_locked <- 7
+lockBinding("g_locked", .GlobalEnv)
+
+detached <- new.env(parent = emptyenv())
+detached[["<<-"]] <- get("<<-", baseenv())
+set_active <- function() g_active <<- 42
+environment(set_active) <- detached
+set_active()
+stopifnot(
+    bindingIsActive("g_active", .GlobalEnv),
+    !exists("g_active", envir = detached, inherits = FALSE),
+    identical(backing, 42),
+    writes == 1L
+)
+
+set_locked <- function() g_locked <<- 99
+environment(set_locked) <- detached
+err <- tryCatch(
+    {
+        set_locked()
+        ""
+    },
+    error = conditionMessage
+)
+stopifnot(
+    grepl("locked binding", err),
+    !exists("g_locked", envir = detached, inherits = FALSE),
+    identical(g_locked, 7)
+)
+"##,
+        )
+        .unwrap();
+}

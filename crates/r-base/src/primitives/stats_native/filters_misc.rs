@@ -4,7 +4,6 @@
 use super::super::*;
 use super::helpers::{invalid_input, strict_integer_vector};
 
-#[allow(clippy::manual_is_multiple_of)]
 fn nextn0(mut n: i32, factors: &[i32]) -> i32 {
     while n < i32::MAX {
         let mut rest = n;
@@ -24,13 +23,12 @@ fn nextn0(mut n: i32, factors: &[i32]) -> i32 {
     r_core::object::NA_INTEGER
 }
 
-#[allow(clippy::manual_is_multiple_of)]
 fn nextn0_u64(mut n: u64, factors: &[i32]) -> u64 {
     while n < u64::MAX {
         let mut rest = n;
         for &factor in factors {
             let factor = factor as u64;
-            while rest % factor == 0 {
+            while rest.is_multiple_of(factor) {
                 rest /= factor;
                 if rest == 1 {
                     return n;

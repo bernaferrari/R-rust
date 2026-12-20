@@ -217,38 +217,60 @@ fn define_superassignment_fallback(
         let marker = interner.intern_symbol(".GlobalEnv");
         match r_core::env::lookup(heap, caller_env, marker) {
             Some((_, binding)) => binding.value,
-            None => {
+            None => heap.packages.global_env_id.unwrap_or_else(|| {
                 let mut cursor = caller_env;
-                let mut seen = std::collections::HashSet::new();
-                while seen.insert(cursor) {
-                    match r_core::env::enclosure_of(heap, cursor) {
-                        Some(next) if next != cursor && !next.is_sentinel() => cursor = next,
-                        _ => break,
+                let mut tortoise = cursor;
+                let mut power = 1usize;
+                let mut steps = 0usize;
+                while let Some(next) = r_core::env::enclosure_of(heap, cursor) {
+                    if next == cursor || next.is_sentinel() || next == tortoise {
+                        break;
                     }
+                    steps += 1;
+                    if steps == power {
+                        tortoise = next;
+                        power = power.saturating_mul(2);
+                        steps = 0;
+                    }
+                    cursor = next;
                 }
                 cursor
-            }
+            }),
         }
     };
-    write_replacement_binding(heap, interner, global, sym, value)
+    write_replacement_binding(heap, interner, global, caller_env, sym, value)
 }
 
-/// Check the lock at writeback. Indexes and user-defined replacement
-/// functions run first and can change the lock while they evaluate.
-/// Low-level env::define itself permits replacing a locked cell.
+/// Check the lock and active-binding state at writeback. Indexes and
+/// user-defined replacement functions run first and can change either while
+/// they evaluate. Low-level env::define itself permits replacing a locked
+/// or active cell.
 fn write_replacement_binding(
     heap: &mut Heap,
-    interner: &SymbolInterner,
+    interner: &mut SymbolInterner,
     target: ValueId,
+    caller_env: ValueId,
     sym: r_core::intern::SymId,
     value: ValueId,
 ) -> Result<(), RSignal> {
-    let result = if r_core::env::binding_is_locked(heap, target, sym) {
-        Err(r_core::env::EnvError::LockedBinding)
-    } else {
-        r_core::env::define(heap, target, sym, value)
-    };
-    result.map_err(|error| EvalError::Condition(error.message(interner.symbol_name(sym))).into())
+    if let Some(existing) = r_core::env::lookup_in_frame(heap, target, sym) {
+        if existing.locked {
+            return Err(EvalError::Condition(
+                r_core::env::EnvError::LockedBinding.message(interner.symbol_name(sym)),
+            )
+            .into());
+        }
+        if existing.active {
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(target);
+            roots.protect(existing.value);
+            roots.protect(value);
+            r_core::apply::invoke_active_write(heap, interner, existing.value, value, caller_env)?;
+            return Ok(());
+        }
+    }
+    r_core::env::define(heap, target, sym, value)
+        .map_err(|error| EvalError::Condition(error.message(interner.symbol_name(sym))).into())
 }
 
 fn final_complex_assignment(
@@ -291,7 +313,7 @@ fn final_complex_assignment(
             }
         }
     } else {
-        write_replacement_binding(heap, interner, caller_env, sym, value)
+        write_replacement_binding(heap, interner, caller_env, caller_env, sym, value)
     }
 }
 
@@ -351,8 +373,11 @@ fn complex_assignment_define(
         && r_core::env::lookup_in_frame(heap, caller_env, base_sym).is_none()
         && r_core::env::lookup(heap, caller_env, base_sym).is_some()
     {
-        r_core::env::define(heap, caller_env, base_sym, base_value)
-            .map_err(|_| RSignal::error(EvalError::UnsupportedForm("assign define")))?;
+        r_core::env::define(heap, caller_env, base_sym, base_value).map_err(|error| {
+            RSignal::error(EvalError::Condition(
+                error.message(interner.symbol_name(base_sym)),
+            ))
+        })?;
     }
 
     let tmp_sym_obj = symbol_object(heap, tmp_sym);
@@ -550,7 +575,7 @@ pub fn assign_replacement(
         && !binding.active
         && heap.reuse_detached_array(old, binding.value, *result)
     {
-        write_replacement_binding(heap, interner, caller_env, sym, old)?;
+        write_replacement_binding(heap, interner, caller_env, caller_env, sym, old)?;
     }
     outcome
 }

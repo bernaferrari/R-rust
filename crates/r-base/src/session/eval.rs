@@ -167,6 +167,8 @@ impl Session {
     /// expression's output. The first error aborts the remaining script.
     /// Returns the accumulated standard output.
     pub fn eval_script(&mut self, source: &str) -> Result<String, SessionError> {
+        self.heap.io.output_bytes_emitted = 0;
+        self.heap.io.output_capture_truncated = false;
         let mut script = match Script::new(self, source) {
             Ok(expressions) => expressions,
             Err(error) => {
@@ -254,10 +256,8 @@ impl Session {
             if !self.heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                 save_last_warning(&mut self.heap, &mut self.interner, &pending);
-                self.heap
-                    .io
-                    .output
-                    .push_str(&format_warning_block(&pending, self.heap.warning_limit()));
+                let block = format_warning_block(&pending, self.heap.warning_limit());
+                self.heap.emit(&block);
             }
             // Finalizers are boundary cleanup after the statement's own
             // value printing and warning flush, so their output never
@@ -275,6 +275,8 @@ impl Session {
     /// follows the script contract exactly as `eval_script`; the caller
     /// reads the heap state directly for the value snapshot.
     pub fn eval_value(&mut self, source: &str) -> Result<ValueId, SessionError> {
+        self.heap.io.output_bytes_emitted = 0;
+        self.heap.io.output_capture_truncated = false;
         let mut script = Script::new(self, source).map_err(|error| {
             self.render_parse_error(&error);
             SessionError::Parse(error)

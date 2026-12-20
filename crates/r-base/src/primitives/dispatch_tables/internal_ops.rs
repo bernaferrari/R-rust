@@ -257,8 +257,19 @@ pub(super) fn delayed_assign(
         value: ValueId::UNBOUND,
     });
     let sym = interner.intern_symbol(&name);
-    r_core::env::define(heap, assign_env_v, sym, promise)
-        .map_err(|_| RSignal::error(EvalError::UnsupportedForm("delayedAssign define")))?;
+    if let Some(existing) = r_core::env::lookup_in_frame(heap, assign_env_v, sym)
+        && existing.locked
+    {
+        return Err(EvalError::Condition(
+            r_core::env::EnvError::LockedBinding.message(interner.symbol_name(sym)),
+        )
+        .into());
+    }
+    r_core::env::define(heap, assign_env_v, sym, promise).map_err(|error| {
+        RSignal::error(EvalError::Condition(
+            error.message(interner.symbol_name(sym)),
+        ))
+    })?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }

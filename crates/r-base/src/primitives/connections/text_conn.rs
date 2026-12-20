@@ -70,9 +70,21 @@ pub(super) fn make_text_connection(
         text_encoding: TextEncoding::Native,
     };
     if let Some((env, sym)) = target
-        && r_core::env::binding_is_locked(heap, env, sym)
+        && let Some(existing) = r_core::env::lookup_in_frame(heap, env, sym)
     {
-        return Err(EvalError::TypeError("binding is locked").into());
+        if existing.locked {
+            return Err(EvalError::Condition(
+                r_core::env::EnvError::LockedBinding.message(names.symbol_name(sym)),
+            )
+            .into());
+        }
+        if existing.active {
+            return Err(EvalError::Condition(format!(
+                "cannot bind text connection to active binding '{}'",
+                names.symbol_name(sym)
+            ))
+            .into());
+        }
     }
     let conn = make_connection_object(
         heap,
@@ -82,10 +94,12 @@ pub(super) fn make_text_connection(
     )?;
     if let Some((env, sym)) = target {
         let value = text_connection_value(heap, names, conn, false)?;
-        r_core::env::define(heap, env, sym, value)
-            .map_err(|_| EvalError::TypeError("cannot bind text connection"))?;
-        r_core::env::lock_binding(heap, env, sym)
-            .map_err(|_| EvalError::TypeError("cannot lock text connection binding"))?;
+        r_core::env::define(heap, env, sym, value).map_err(|error| {
+            RSignal::error(EvalError::Condition(error.message(names.symbol_name(sym))))
+        })?;
+        r_core::env::lock_binding(heap, env, sym).map_err(|error| {
+            RSignal::error(EvalError::Condition(error.message(names.symbol_name(sym))))
+        })?;
         if let Some(index) = connection_index(heap, conn) {
             heap.io.text_connection_targets.insert(index, (env, sym));
         }

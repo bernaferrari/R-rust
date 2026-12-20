@@ -9,7 +9,7 @@
 use crate::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use crate::heap::Heap;
 use crate::id::ValueId;
-use crate::intern::SymbolInterner;
+use crate::intern::{SymId, SymbolInterner};
 use crate::object::{AltrepLogicalType, RObject};
 
 /// R's typeof label, including compact vectors without materialization.
@@ -513,11 +513,6 @@ fn replace_attribute_chain(
     Ok(head)
 }
 
-/// `x$name` — exact-match extraction by name. The second operand is a
-/// literal symbol, never evaluated — GNU's argument discipline for `$`.
-/// The slice implements exact matching only; GNU's partial matching is
-/// documented as future work. Atomic vectors extract a length-one vector
-/// of the same type; list elements unbox exactly as `[[`.
 /// Convert an evaluated argument into the cascade's value shape —
 /// GNU's elementwise coercion exactly, strings passing through for
 /// the character-valued parameters.
@@ -603,6 +598,97 @@ pub fn eval_matched_args(
 /// cell that filled it, in original call order.
 pub type MatchedArgsIndexed = (Vec<Option<ValueId>>, Vec<Option<usize>>);
 
+fn collect_arg_items(heap: &Heap, mut cursor: ValueId) -> Vec<(Option<SymId>, ValueId)> {
+    let mut items = Vec::new();
+    let mut cycle = CycleGuard::new(cursor);
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let name = if tag == ValueId::NIL {
+            None
+        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            Some(*name)
+        } else {
+            None
+        };
+        items.push((name, car));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+        if let Some(unique_len) = cycle.advance(cursor, |id| match heap.object(id) {
+            Some(RObject::Pairlist { cdr, .. }) => Some(*cdr),
+            _ => None,
+        }) {
+            items.truncate(unique_len);
+            break;
+        }
+    }
+    items
+}
+
+fn find_unique_partial_slot(
+    slots: &[Option<ValueId>],
+    names: &[&str],
+    prefix: &str,
+) -> Option<usize> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    for (slot, (bound, formal)) in slots.iter().zip(names).enumerate() {
+        if bound.is_none() && formal.starts_with(prefix) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(slot);
+        }
+    }
+    found
+}
+
+fn check_duplicate_formal_match(
+    interner: &SymbolInterner,
+    items: &[(Option<SymId>, ValueId)],
+    unused: &[usize],
+    names: &[&str],
+) -> Result<(), RSignal> {
+    for &i in unused {
+        if let Some(tag_id) = items[i].0 {
+            let tag = interner.symbol_name(tag_id);
+            if names.contains(&tag) {
+                return Err(RSignal::error(EvalError::Condition(format!(
+                    "formal argument \"{}\" matched by multiple actual arguments",
+                    tag
+                ))));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unused_arguments_error(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    items: &[(Option<SymId>, ValueId)],
+    unused: &[usize],
+) -> RSignal {
+    let parts: Vec<String> = unused
+        .iter()
+        .map(|&i| {
+            let expr = crate::print::deparse(heap, interner, items[i].1);
+            match items[i].0 {
+                Some(tag_id) => format!("{} = {}", interner.symbol_name(tag_id), expr),
+                None => expr,
+            }
+        })
+        .collect();
+    let message = if parts.len() == 1 {
+        format!("unused argument ({})", parts[0])
+    } else {
+        format!("unused arguments ({})", parts.join(", "))
+    };
+    RSignal::error(EvalError::Condition(message))
+}
+
 /// [`eval_matched_args`] plus the provenance metadata GNU's matchArgs
 /// implies: alongside each formal slot value, the index of the supplied
 /// argument cell that filled it (in original call order). Primitives
@@ -620,30 +706,15 @@ pub fn eval_matched_args_indexed(
     let mut indices: Vec<Option<usize>> = vec![None; names.len()];
     // Collect (tag, value) pairs without evaluating — matching is
     // structural exactly as GNU's argument resolution precedes forcing.
-    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let name = if tag == ValueId::NIL {
-            None
-        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-            Some(interner.symbol_name(*name).to_string())
-        } else {
-            None
-        };
-        items.push((name, car));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
+    let items = collect_arg_items(heap, args);
     // Exact-name pass first.
     let mut used = vec![false; items.len()];
-    for (slot, param) in names.iter().enumerate() {
+    for (slot, &param) in names.iter().enumerate() {
         for (i, (tag, car)) in items.iter().enumerate() {
             if used[i] {
                 continue;
             }
-            if tag.as_deref() == Some(param) {
+            if tag.map(|id| interner.symbol_name(id)) == Some(param) {
                 let value = eval(heap, interner, *car, caller_env)?;
                 let forced = force_if_promise(heap, interner, value)?;
                 slots[slot] = Some(materialize_operand(heap, forced)?);
@@ -660,33 +731,26 @@ pub fn eval_matched_args_indexed(
         if used[i] {
             continue;
         }
-        let Some(prefix) = tag.as_deref() else {
+        let Some(tag_id) = *tag else {
             continue;
         };
-        if prefix.is_empty() {
+        let Some(slot) = find_unique_partial_slot(&slots, names, interner.symbol_name(tag_id))
+        else {
             continue;
-        }
-        let candidates: Vec<usize> = names
-            .iter()
-            .enumerate()
-            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(prefix))
-            .map(|(slot, _)| slot)
-            .collect();
-        if candidates.len() == 1 {
-            let slot = candidates[0];
-            heap.warn_partial_argument(
-                interner,
-                prefix,
-                names[slot],
-                caller_env,
-                heap.eval.primitive_call,
-            )?;
-            let value = eval(heap, interner, *car, caller_env)?;
-            let forced = force_if_promise(heap, interner, value)?;
-            slots[slot] = Some(materialize_operand(heap, forced)?);
-            indices[slot] = Some(i);
-            used[i] = true;
-        }
+        };
+        let prefix = interner.symbol_name(tag_id).to_owned();
+        heap.warn_partial_argument(
+            interner,
+            &prefix,
+            names[slot],
+            caller_env,
+            heap.eval.primitive_call,
+        )?;
+        let value = eval(heap, interner, *car, caller_env)?;
+        let forced = force_if_promise(heap, interner, value)?;
+        slots[slot] = Some(materialize_operand(heap, forced)?);
+        indices[slot] = Some(i);
+        used[i] = true;
     }
     // Positional filling for the untagged remainder.
     let mut next_slot = 0;
@@ -712,42 +776,8 @@ pub fn eval_matched_args_indexed(
     // expressions deparsed into the message.
     let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
     if !unused.is_empty() {
-        for &i in &unused {
-            if let Some(tag) = items[i].0.as_deref()
-                && names.contains(&tag)
-            {
-                return Err(RSignal::error(EvalError::Condition(format!(
-                    "formal argument \"{}\" matched by multiple actual arguments",
-                    tag
-                ))));
-            }
-        }
-        let parts: Vec<String> = unused
-            .iter()
-            .map(|&i| {
-                let expr = crate::print::deparse(heap, interner, items[i].1);
-                match items[i].0.as_deref() {
-                    Some(tag) => format!("{} = {}", tag, expr),
-                    None => expr,
-                }
-            })
-            .collect();
-        let label = if parts.len() == 1 {
-            "unused argument"
-        } else {
-            "unused arguments"
-        };
-        let joined = if parts.len() == 1 {
-            parts[0].clone()
-        } else {
-            format!("({})", parts.join(", "))
-        };
-        let message = if parts.len() == 1 {
-            format!("{} ({})", label, joined)
-        } else {
-            format!("{} {}", label, joined)
-        };
-        return Err(RSignal::error(EvalError::Condition(message)));
+        check_duplicate_formal_match(interner, &items, &unused, names)?;
+        return Err(unused_arguments_error(heap, interner, &items, &unused));
     }
     Ok((slots, indices))
 }
@@ -775,7 +805,9 @@ pub fn eval_matched_args_rooted(
 /// Structural argument matching without evaluating argument expressions —
 /// exact, partial, and positional passes plus unused/duplicate diagnostics
 /// matching [`eval_matched_args_indexed`] for SPECIAL primitives such as
-/// `on.exit` and `browser`.
+/// `on.exit` and `browser`. Cannot emit `warnPartialMatchArgs` warnings
+/// because it borrows `heap` and `interner` immutably and takes no
+/// `caller_env`.
 pub fn match_raw_args(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -789,29 +821,14 @@ pub fn match_raw_args(
         None => (names, false),
     };
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
-    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let name = if tag == ValueId::NIL {
-            None
-        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-            Some(interner.symbol_name(*name).to_string())
-        } else {
-            None
-        };
-        items.push((name, car));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
+    let items = collect_arg_items(heap, args);
     let mut used = vec![false; items.len()];
-    for (slot, param) in names.iter().enumerate() {
+    for (slot, &param) in names.iter().enumerate() {
         for (i, (tag, car)) in items.iter().enumerate() {
             if used[i] {
                 continue;
             }
-            if tag.as_deref() == Some(param) {
+            if tag.map(|id| interner.symbol_name(id)) == Some(param) {
                 slots[slot] = Some(*car);
                 used[i] = true;
                 break;
@@ -822,20 +839,11 @@ pub fn match_raw_args(
         if used[i] {
             continue;
         }
-        let Some(prefix) = tag.as_deref() else {
+        let Some(tag_id) = *tag else {
             continue;
         };
-        if prefix.is_empty() {
-            continue;
-        }
-        let candidates: Vec<usize> = names
-            .iter()
-            .enumerate()
-            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(prefix))
-            .map(|(slot, _)| slot)
-            .collect();
-        if candidates.len() == 1 {
-            slots[candidates[0]] = Some(*car);
+        if let Some(slot) = find_unique_partial_slot(&slots, names, interner.symbol_name(tag_id)) {
+            slots[slot] = Some(*car);
             used[i] = true;
         }
     }
@@ -855,45 +863,11 @@ pub fn match_raw_args(
     }
     let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
     if !unused.is_empty() {
-        for &i in &unused {
-            if let Some(tag) = items[i].0.as_deref()
-                && names.contains(&tag)
-            {
-                return Err(RSignal::error(EvalError::Condition(format!(
-                    "formal argument \"{}\" matched by multiple actual arguments",
-                    tag
-                ))));
-            }
-        }
+        check_duplicate_formal_match(interner, &items, &unused, names)?;
         if dots {
             return Ok(slots);
         }
-        let parts: Vec<String> = unused
-            .iter()
-            .map(|&i| {
-                let expr = crate::print::deparse(heap, interner, items[i].1);
-                match items[i].0.as_deref() {
-                    Some(tag) => format!("{} = {}", tag, expr),
-                    None => expr,
-                }
-            })
-            .collect();
-        let label = if parts.len() == 1 {
-            "unused argument"
-        } else {
-            "unused arguments"
-        };
-        let joined = if parts.len() == 1 {
-            parts[0].clone()
-        } else {
-            format!("({})", parts.join(", "))
-        };
-        let message = if parts.len() == 1 {
-            format!("{} ({})", label, joined)
-        } else {
-            format!("{} {}", label, joined)
-        };
-        return Err(RSignal::error(EvalError::Condition(message)));
+        return Err(unused_arguments_error(heap, interner, &items, &unused));
     }
     Ok(slots)
 }
@@ -918,30 +892,15 @@ pub fn eval_matched_args_dots(
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
     // Collect (tag, value) pairs without evaluating — matching is
     // structural exactly as GNU's argument resolution precedes forcing.
-    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let name = if tag == ValueId::NIL {
-            None
-        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-            Some(interner.symbol_name(*name).to_string())
-        } else {
-            None
-        };
-        items.push((name, car));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
+    let items = collect_arg_items(heap, args);
     // Exact-name pass first.
     let mut used = vec![false; items.len()];
-    for (slot, param) in names.iter().enumerate() {
+    for (slot, &param) in names.iter().enumerate() {
         for (i, (tag, car)) in items.iter().enumerate() {
             if used[i] {
                 continue;
             }
-            if tag.as_deref() == Some(param) {
+            if tag.map(|id| interner.symbol_name(id)) == Some(param) {
                 let value = eval(heap, interner, *car, caller_env)?;
                 let forced = force_if_promise(heap, interner, value)?;
                 slots[slot] = Some(materialize_operand(heap, forced)?);
@@ -957,32 +916,25 @@ pub fn eval_matched_args_dots(
         if used[i] {
             continue;
         }
-        let Some(prefix) = tag.as_deref() else {
+        let Some(tag_id) = *tag else {
             continue;
         };
-        if prefix.is_empty() {
+        let Some(slot) = find_unique_partial_slot(&slots, names, interner.symbol_name(tag_id))
+        else {
             continue;
-        }
-        let candidates: Vec<usize> = names
-            .iter()
-            .enumerate()
-            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(prefix))
-            .map(|(slot, _)| slot)
-            .collect();
-        if candidates.len() == 1 {
-            let slot = candidates[0];
-            heap.warn_partial_argument(
-                interner,
-                prefix,
-                names[slot],
-                caller_env,
-                heap.eval.primitive_call,
-            )?;
-            let value = eval(heap, interner, *car, caller_env)?;
-            let forced = force_if_promise(heap, interner, value)?;
-            slots[slot] = Some(materialize_operand(heap, forced)?);
-            used[i] = true;
-        }
+        };
+        let prefix = interner.symbol_name(tag_id).to_owned();
+        heap.warn_partial_argument(
+            interner,
+            &prefix,
+            names[slot],
+            caller_env,
+            heap.eval.primitive_call,
+        )?;
+        let value = eval(heap, interner, *car, caller_env)?;
+        let forced = force_if_promise(heap, interner, value)?;
+        slots[slot] = Some(materialize_operand(heap, forced)?);
+        used[i] = true;
     }
     // Positional filling for the untagged remainder.
     let mut next_slot = 0;
@@ -1003,30 +955,17 @@ pub fn eval_matched_args_dots(
     }
     // A second exact actual for a fixed formal is GNU's multiple-match
     // error even when `...` would otherwise absorb ordinary leftovers.
-    for (i, (tag, _)) in items.iter().enumerate() {
-        if used[i] {
-            continue;
-        }
-        if let Some(tag) = tag.as_deref()
-            && names.contains(&tag)
-        {
-            return Err(RSignal::error(EvalError::Condition(format!(
-                "formal argument \"{}\" matched by multiple actual arguments",
-                tag
-            ))));
-        }
-    }
+    let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
+    check_duplicate_formal_match(interner, &items, &unused, names)?;
     // Everything unconsumed is dots: evaluate each expression exactly
     // once, in supplied order, after every fixed-formal match has forced.
     let mut leftovers = Vec::new();
-    for (i, (tag, car)) in items.iter().enumerate() {
-        if used[i] {
-            continue;
-        }
-        let value = eval(heap, interner, *car, caller_env)?;
+    for i in unused {
+        let (tag, car) = items[i];
+        let value = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, value)?;
         let value = materialize_operand(heap, forced)?;
-        leftovers.push((tag.clone(), value));
+        leftovers.push((tag.map(|id| interner.symbol_name(id).to_owned()), value));
     }
     Ok((slots, leftovers))
 }
@@ -1049,54 +988,39 @@ pub fn bind_formals(
     formals: &[&str],
 ) -> Result<Vec<Option<ValueId>>, RSignal> {
     let mut slots: Vec<Option<ValueId>> = vec![None; formals.len()];
-    let mut pending: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+    let items = collect_arg_items(heap, args);
+    let mut pending: Vec<(Option<SymId>, ValueId)> = Vec::new();
+    for (tag, car) in items {
         if car == ValueId::MISSING {
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
             continue;
         }
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
-        pending.push((tag_name, materialize_operand(heap, forced)?));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        pending.push((tag, materialize_operand(heap, forced)?));
     }
     // Exact-name pass first — GNU's partial matching then claims unique-
     // prefix tags before positional fill, exactly as matchArgs arranges.
-    let mut unmatched_tagged: Vec<(String, ValueId)> = Vec::new();
+    let mut unmatched_tagged: Vec<(SymId, ValueId)> = Vec::new();
     let mut positional: Vec<ValueId> = Vec::new();
     for (tag, value) in pending {
         match tag
-            .as_deref()
+            .map(|id| interner.symbol_name(id))
             .and_then(|n| formals.iter().position(|f| *f == n))
         {
             Some(slot) if slots[slot].is_none() => slots[slot] = Some(value),
             Some(_) => {}
             None => match tag {
-                Some(name) if !name.is_empty() => unmatched_tagged.push((name, value)),
+                Some(id) if !interner.symbol_name(id).is_empty() => {
+                    unmatched_tagged.push((id, value));
+                }
                 _ => positional.push(value),
             },
         }
     }
-    for (name, value) in unmatched_tagged {
-        let candidates: Vec<usize> = formals
-            .iter()
-            .enumerate()
-            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(name.as_str()))
-            .map(|(slot, _)| slot)
-            .collect();
-        if candidates.len() == 1 {
-            slots[candidates[0]] = Some(value);
+    for (tag_id, value) in unmatched_tagged {
+        if let Some(slot) = find_unique_partial_slot(&slots, formals, interner.symbol_name(tag_id))
+        {
+            slots[slot] = Some(value);
         }
     }
     let mut iter = positional.into_iter();

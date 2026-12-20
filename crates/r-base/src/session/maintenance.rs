@@ -237,10 +237,10 @@ impl Session {
     pub(super) fn drain_finalizers_into_output(&mut self) {
         let drain = self.drain_pending_finalizers(None);
         for line in drain.errors.lines() {
-            self.heap.io.output.push_str(line);
+            self.heap.emit(line);
         }
         if let Some(warnings) = drain.warnings {
-            self.heap.io.output.push_str(&warnings);
+            self.heap.emit(&warnings);
         }
     }
 

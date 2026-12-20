@@ -28,8 +28,35 @@ pub(in crate::primitives) fn bind_list_to_env(
             return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
         }
         let sym = interner.intern_symbol(&name);
-        r_core::env::define(heap, target, sym, *item)
-            .map_err(|_| EvalError::TypeError("cannot add bindings to a locked environment"))?;
+        if let Some(existing) = r_core::env::lookup_in_frame(heap, target, sym) {
+            if existing.locked {
+                return Err(EvalError::Condition(
+                    r_core::env::EnvError::LockedBinding.message(interner.symbol_name(sym)),
+                )
+                .into());
+            }
+            if existing.active {
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(target);
+                roots.protect(existing.value);
+                for &pending in &items[pos..] {
+                    roots.protect(pending);
+                }
+                let caller_env = heap
+                    .eval
+                    .contexts
+                    .last()
+                    .map(|ctx| ctx.frame)
+                    .unwrap_or(target);
+                invoke_active_write(heap, interner, existing.value, *item, caller_env)?;
+                continue;
+            }
+        }
+        r_core::env::define(heap, target, sym, *item).map_err(|error| {
+            RSignal::error(EvalError::Condition(
+                error.message(interner.symbol_name(sym)),
+            ))
+        })?;
     }
     Ok(target)
 }

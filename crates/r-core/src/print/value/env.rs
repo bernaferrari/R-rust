@@ -141,10 +141,14 @@ pub fn encode_environment(heap: &Heap, interner: &SymbolInterner, env: ValueId) 
 /// A non-address identity for imported bytecode or an explicitly compiled
 /// function. Automatic JIT entries do not change the source closure.
 pub fn closure_bytecode_line(heap: &Heap, closure: ValueId) -> Option<String> {
+    let body = match heap.object(closure) {
+        Some(RObject::Closure { body, .. }) => *body,
+        _ => return None,
+    };
     let code = heap.compiled_body(closure).or_else(|| {
         heap.eval
             .jit
-            .explicitly_compiled(closure)
+            .explicitly_compiled(closure, body)
             .then_some(closure)
     })?;
     Some(format!("<bytecode: 0x{:x}>", display_identity(code)))

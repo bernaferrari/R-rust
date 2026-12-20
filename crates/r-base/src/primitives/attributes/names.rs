@@ -27,13 +27,26 @@ pub fn names_primitive(
     if operands[0] == ValueId::EMPTY_ENV
         || matches!(heap.object(operands[0]), Some(RObject::Environment { .. }))
     {
-        let names = r_core::env::frame_symbols(heap, operands[0])
-            .into_iter()
-            .map(|symbol| {
-                let name = interner.symbol_name(symbol).to_owned();
-                interner.intern_string(&name)
-            })
-            .collect();
+        let names = if let Some(RObject::Environment { frame, .. }) = heap.object(operands[0]) {
+            match frame {
+                r_core::object::EnvFrame::Hash(map) => map
+                    .gnu_entries(interner)
+                    .into_iter()
+                    .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                    .map(|(symbol, _)| interner.symbol_print_name(symbol))
+                    .collect(),
+                ordered => ordered
+                    .ordered_bindings()
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                    .map(|(symbol, _)| interner.symbol_print_name(*symbol))
+                    .collect(),
+            }
+        } else {
+            Vec::new()
+        };
         return Ok(heap.alloc(RObject::String(names)));
     }
     raw_names(heap, interner, operands[0])
