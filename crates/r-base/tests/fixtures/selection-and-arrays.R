@@ -61,3 +61,17 @@ fit <- qr(u)
 stopifnot(fit$rank == 7L, fit$pivot[8] == 4L,
           max(abs(qr.Q(fit) %*% qr.R(fit) - u[,fit$pivot])) < 1e-12,
           identical(aperm(u,1:2),u),identical(aperm(u),t(u)))
+
+# Complete columns share a divisor. Missing data require individual counts.
+m <- matrix(sin(1:60),20,dimnames=list(NULL,c("a","b","c")))
+for (v in list(m, m[1,,drop=FALSE], replace(m, c(2L,3L,31L),NA_real_))) {
+    z <- scale(v,center=FALSE)
+    ref <- apply(v,2,function(col) {
+        col <- col[!is.na(col)]
+        sqrt(sum(col^2)/max(1,length(col)-1L))
+    })
+    stopifnot(identical(attr(z,"scaled:scale"),ref),identical(dimnames(z),dimnames(v)))
+}
+a <- matrix(as.double(1:153),17)
+b <- matrix(as.double(1:63),9)
+stopifnot(identical(a %*% b, t(crossprod(b, t(a)))))

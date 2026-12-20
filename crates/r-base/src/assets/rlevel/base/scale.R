@@ -41,7 +41,12 @@ scale.default <- function(x, center = TRUE, scale = TRUE)
 		v <- v[!is.na(v)]
 		sqrt(sum(v^2) / max(1, length(v) - 1L))
 	    }
-            scale <- apply(x, 2L, f)
+            ## Complete double columns share the same divisor. Reduce
+            ## their squares together, keeping f for per-column omissions.
+            if (is.double(x) && !is.object(x) && is.matrix(x) &&
+                nrow(x) > 0L && nc > 0L && !anyNA(x)) {
+                scale <- sqrt(colSums(x * x) / max(1, nrow(x) - 1L))
+            } else scale <- apply(x, 2L, f)
 	    x <- sweep(x, 2L, scale, `/`, check.margin=FALSE)
 	}
     }

@@ -538,6 +538,28 @@ fn matrix_product_real(
             let b2 = &b[(jj + 2) * inner..][..inner];
             let b3 = &b[(jj + 3) * inner..][..inner];
             let mut ii = 0;
+            // Use the wider register file on arm64 for eight rows at a
+            // time. Each lane still visits the inner dimension in order.
+            #[cfg(target_arch = "aarch64")]
+            while ii + 8 <= rows4 {
+                let mut tile = [[0.0; 8]; 4];
+                for k0 in (0..inner).step_by(k_block) {
+                    heap.check_numerical_limits()?;
+                    let end = (k0 + k_block).min(inner);
+                    for k in k0..end {
+                        let x = &a[k * rows + ii..][..8];
+                        for (col, y) in tile.iter_mut().zip([b0[k], b1[k], b2[k], b3[k]]) {
+                            for lane in 0..8 {
+                                col[lane] = blas_madd(x[lane], y, col[lane]);
+                            }
+                        }
+                    }
+                }
+                for (j, col) in tile.iter().enumerate() {
+                    out[(jj + j) * rows + ii..][..8].copy_from_slice(col);
+                }
+                ii += 8;
+            }
             while ii < rows4 {
                 let (mut c00, mut c10, mut c20, mut c30) = (0.0, 0.0, 0.0, 0.0);
                 let (mut c01, mut c11, mut c21, mut c31) = (0.0, 0.0, 0.0, 0.0);
