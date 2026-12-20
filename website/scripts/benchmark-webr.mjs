@@ -59,6 +59,8 @@ const setup = `
   b <- x[1:192]
   predictor <- x[1:1000]
   response <- 3 + 2 * predictor + x[1001:2000]
+  X <- cbind(1, predictor)
+  U <- matrix(x[1:16000], ncol = 16)
   "ready"
 `
 const cases = [
@@ -68,6 +70,21 @@ const cases = [
   ["crossprod(A)", 6],
   ["solve(S, b)", 4],
 ]
+
+if (process.argv.includes("--extended")) {
+  cases.push(
+    ["unique(x)", 1],
+    ["order(x)", 3],
+    ["sort(x)", 3],
+    ["quantile(x)", 3],
+    ["lm.fit(X, response)$coefficients", 5],
+    ["qr(U)$qr", 3],
+    ["dist(U)", 1],
+    ["solve(S, b, tol = 0)", 4],
+    ["eigen(S, symmetric = TRUE, only.values = TRUE)$values", 1],
+    ["fitted(loess(response ~ predictor))", 1]
+  )
+}
 
 const browser = await chromium.launch()
 try {
@@ -168,7 +185,7 @@ try {
         const checks = []
         for (const name of names) {
           const result = await engines[name](
-            'paste(length(y), sprintf("%.15g", sum(y * y)))'
+            'v <- as.double(y); paste(length(v), sprintf("%.15g", sum(v * v)), sprintf("%.15g", sum(seq_along(v) * v)))'
           )
           checks.push(result.split(" ").map(Number))
         }
@@ -195,10 +212,13 @@ try {
     )
     assert.ok(
       checks.every(
-        ([n, norm]) =>
-          n > 0 && n === checks[0][0] && matches(norm, checks[0][1])
+        ([n, norm, weighted]) =>
+          n > 0 &&
+          n === checks[0][0] &&
+          matches(norm, checks[0][1]) &&
+          matches(weighted, checks[0][2])
       ),
-      expression + " length or sum of squares mismatch"
+      expression + " length, sum of squares or position-weighted sum mismatch"
     )
     const times = [medians.full, medians.slim, medians.webr]
       .map((ms) => ms.toFixed(2))

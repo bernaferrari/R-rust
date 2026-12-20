@@ -17,24 +17,24 @@ pnpm build:runtime:slim
 pnpm bench:webr
 ```
 
-Once built, rerun just `pnpm bench:webr` from `website/`. Add `--sizes` to
-compress the binaries and reproduce the size comparison. This takes longer
-than the timing run. See the [build requirements](../website/README.md#checks-and-production-build).
+From `website/`, run `pnpm bench:webr --extended` for the additional vector
+and statistics tests below. Use `pnpm bench:webr --sizes` to recompress the
+binaries and reproduce the size comparison. See the [build requirements](../website/README.md#checks-and-production-build).
 
 ### What ran
 
 The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
 M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
-`32387b8f5`. Each engine used a separate worker. All three loaded local
+`5e93cc360`. Each engine used a separate worker. All three loaded local
 assets, initialized their sessions and created the same inputs before timing.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `x * x + 2 * x + 1` | 0.42 | 0.51 | 0.47 |
-| `coef(lm(response ~ predictor))` | 6.22 | 9.14 | 1.20 |
-| `A %*% B` | 1.47 | 1.88 | 2.88 |
-| `crossprod(A)` | 0.82 | 1.05 | 2.33 |
-| `solve(S, b)` | 2.05 | 2.43 | 1.28 |
+| `x * x + 2 * x + 1` | 0.42 | 0.50 | 0.46 |
+| `coef(lm(response ~ predictor))` | 5.70 | 8.68 | 1.16 |
+| `A %*% B` | 1.40 | 1.82 | 2.77 |
+| `crossprod(A)` | 0.78 | 1.03 | 2.28 |
+| `solve(S, b)` | 2.00 | 2.40 | 1.27 |
 
 The vector has 100,000 doubles. The linear fit uses 1,000 observations
 and one predictor. Both matrices are 192 × 192 doubles. The solve uses
@@ -42,11 +42,40 @@ and one predictor. Both matrices are 192 × 192 doubles. The solve uses
 
 Each row reports the median time per operation over nine measured batches
 after three warmups. The order rotates each round. Each batch runs the R
-expression several times, then returns one checksum. Timing includes parsing,
+expression 1–12 times and returns one checksum. Timing includes parsing,
 evaluation, the checksum and one worker round trip per batch. The harness
-compares sums after every batch and checks final lengths and sums of squares.
+compares sums after every batch. It also checks final lengths, sums of squares
+and position-weighted sums to catch ordering errors.
 It accepts differences up to `1e-8 * max(1, abs(reference))`. Matching summaries
 are a sanity check. See [conformance](conformance.md) for numerical tests.
+
+### Extended comparison
+
+Times are milliseconds per call. The first column of timings uses the full
+build at `1f973026c`. The other three use the same versions as the table above.
+
+| Operation | Previous full | Full | Slim | webR |
+| --- | ---: | ---: | ---: | ---: |
+| `unique(x)` | 1664.00 | 3.40 | 6.10 | 2.90 |
+| `order(x)` | 45.20 | 3.10 | 6.63 | 2.50 |
+| `sort(x)` | 45.33 | 3.50 | 7.33 | 3.60 |
+| `quantile(x)` | 45.90 | 3.97 | 8.07 | 2.53 |
+| `lm.fit(X, response)` coefficients | 0.38 | 0.26 | 0.56 | 0.20 |
+| `qr(U)` factors | 3.50 | 0.43 | 0.83 | 0.47 |
+| `dist(U)` | 96.10 | 21.20 | 20.30 | 17.90 |
+| `solve(S, b, tol = 0)` | 1.77 | 1.77 | 2.15 | 1.07 |
+| Symmetric eigenvalues of `S` | 62.10 | 3.70 | 5.50 | 3.10 |
+| `loess(response ~ predictor)` fitted values | 648.90 | 12.00 | 15.60 | 8.70 |
+
+The vector contains 100,000 values with repeated keys. `unique()` now uses a
+hash set and the single-key numeric sort uses stable radix passes for large
+inputs. The default interpolated LOESS fit computes leverages without building
+the full 1,000 × 1,000 hat matrix. Exact statistics still use that matrix.
+
+`X` contains the intercept and predictor from the `lm()` example. Passing it
+to `lm.fit()` skips formula processing and model construction. `U` has 1,000
+rows and 16 columns. Setting `tol = 0` isolates the cost of solving without
+the reciprocal condition check. The default `solve()` keeps that check.
 
 ### Matrix products in Wasm
 
@@ -62,15 +91,17 @@ can expose a difference from a fused native BLAS. For example,
 `-1 + (1 + 2^-27) * (1 - 2^-27)` gives zero with separate rounding and
 `-2^-54` with a fused multiply-add. The [browser regression test](../website/tests/fixtures/wasm-matrix-products.R)
 covers this case, non-finite values and rectangular matrices.
-Native builds and the statistical fitting routines keep their previous
-rounding policies.
+The Wasm QR, Euclidean distance and symmetric reduction kernels also round
+products separately. LOESS sums each QR reflector’s dot product sequentially on Wasm.
+These changes can affect the last bits of a result. Native builds retain
+their previous rounding and reduction order.
 
 ### What the modules contain
 
 | File | Raw bytes | Brotli bytes |
 | --- | ---: | ---: |
-| Rove full Wasm | 20,230,545 | 10,605,106 |
-| Rove slim Wasm | 16,998,936 | 8,332,911 |
+| Rove full Wasm | 20,207,976 | 10,772,297 |
+| Rove slim Wasm | 16,993,354 | 8,332,729 |
 | webR `R.wasm` | 18,653,928 | 11,733,949 |
 | webR `libRblas.so` | 384,530 | 55,226 |
 | webR `libRlapack.so` | 1,895,617 | 505,099 |
