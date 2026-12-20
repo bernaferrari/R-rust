@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::keys::{
-    StringOrder, atomic_compare_elements, atomic_is_missing, comparison_error, sort_scalars,
+    StringOrder, atomic_compare_elements, atomic_is_missing, comparison_error, sortable,
     stable_multi_order, unsupported_comparison,
 };
 
@@ -37,9 +37,7 @@ pub fn order_internal_primitive(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
         };
-        if unsupported_comparison(heap, *key).is_none()
-            && sort_scalars(heap, interner, *key).is_none()
-        {
+        if unsupported_comparison(heap, *key).is_none() && !sortable(heap, *key) {
             return Err(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
@@ -127,7 +125,7 @@ pub fn radixsort_internal_primitive(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
         };
-        if sort_scalars(heap, interner, *key).is_none() {
+        if !sortable(heap, *key) {
             return Err(
                 EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into(),
             );
@@ -269,7 +267,7 @@ pub fn rank_internal_primitive(
             if len > 1 {
                 return Err(comparison_error(kind, "greater").into());
             }
-        } else if sort_scalars(heap, interner, x).is_none() {
+        } else if !sortable(heap, x) {
             return Err(
                 EvalError::Condition("only atomic vectors can be sorted".to_string()).into(),
             );

@@ -426,50 +426,62 @@ pub fn unique_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let value = operands[0];
-    // Tagged walk: incomparables and fromLast.
-    let mut from_last = false;
-    let mut incomparables_na = false;
-    let mut cursor = args;
-    let mut positional_seen = 0usize;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional_seen += 1;
-        if positional_seen > 1 {
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, evaluated)?;
-            match tag_name.as_deref() {
-                Some("fromLast") => {
-                    if let Some(RObject::Logical(vals)) = heap.object(v) {
-                        from_last = !vals.is_empty()
-                            && vals[0] != 0
-                            && vals[0] != r_core::object::NA_INTEGER;
-                    }
-                }
-                Some("incomparables") => {
-                    // NA in incomparables means NA values never compare.
-                    incomparables_na = match heap.object(v) {
-                        Some(RObject::Logical(vals)) => vals.contains(&r_core::object::NA_INTEGER),
-                        Some(RObject::Real(vals)) => vals.iter().any(|x| x.is_nan()),
-                        Some(RObject::String(vals)) => {
-                            vals.iter().any(|x| interner.string_text(*x) == "\0NA")
-                        }
-                        _ => v != ValueId::NIL,
-                    };
-                }
-                _ => {}
-            }
-        }
-        if cdr == ValueId::NIL {
+    duplicated_builtin(heap, interner, UNIQUE, args, caller_env)
+}
+
+fn unique_values(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    duplicated: &[i32],
+) -> EvalResult {
+    macro_rules! select {
+        ($variant:ident, $values:expr) => {
+            RObject::$variant(
+                $values
+                    .iter()
+                    .zip(duplicated)
+                    .filter_map(|(&v, &dup)| (dup == 0).then_some(v))
+                    .collect(),
+            )
+        };
+    }
+    let selected = match heap.object(value) {
+        Some(RObject::Real(values)) => select!(Real, values),
+        Some(RObject::Integer(values)) => select!(Integer, values),
+        Some(RObject::Logical(values)) => select!(Logical, values),
+        Some(RObject::String(values)) => select!(String, values),
+        Some(RObject::Raw(values)) => select!(Raw, values),
+        Some(RObject::Complex(values)) => select!(Complex, values),
+        Some(RObject::List(values)) => select!(List, values),
+        Some(RObject::Expression(values)) => select!(Expression, values),
+        _ => return Err(EvalError::TypeError("unique requires an atomic vector").into()),
+    };
+    let mut result = heap.alloc(selected);
+    // Preserve classes and levels, but drop attributes tied to the old shape.
+    let mut cursor = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+    let mut seen = std::collections::HashSet::new();
+    while cursor != ValueId::NIL && seen.insert(cursor) {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
             break;
+        };
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            let name = interner.symbol_name(*name).to_owned();
+            if !matches!(name.as_str(), "names" | "dim" | "dimnames") {
+                result = copy_with_attrib(heap, interner, result, &name, car).unwrap_or(result);
+            }
         }
         cursor = cdr;
     }
+    Ok(result)
+}
 
+fn unique_matrix(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    from_last: bool,
+) -> Option<ValueId> {
     // GNU's unique.matrix/unique.array arrangement exactly as duplicated.R
     // arranges — unclassed dimmed input deduplicating along the first
     // margin, the surviving rows subset with drop = FALSE so dimensions
@@ -569,7 +581,7 @@ pub fn unique_primitive(
                                     result = v;
                                 }
                             }
-                            return Ok(result);
+                            return Some(result);
                         }
                     }};
                 }
@@ -608,160 +620,7 @@ pub fn unique_primitive(
         }
     }
 
-    // Generic dedup over an indexable equality relation — keeps the first
-    /// (or last, then re-ordered) occurrence per equivalence class.
-    macro_rules! dedup {
-        ($variant:ident, $values:expr, $is_na:expr, $eq:expr) => {{
-            let values: &Vec<_> = $values;
-            let is_na = $is_na;
-            let eq = $eq;
-            let n = values.len();
-            let mut keep = vec![false; n];
-            let order: Vec<usize> = if from_last {
-                (0..n).rev().collect()
-            } else {
-                (0..n).collect()
-            };
-            let mut representatives: Vec<usize> = Vec::new();
-            for &i in &order {
-                let vi = &values[i];
-                if is_na(vi) && incomparables_na {
-                    keep[i] = true;
-                    continue;
-                }
-                // Reverse iteration encounters last occurrences first, so
-                // the plain keep-first-seen rule yields fromLast exactly —
-                // output ordering restores original indices either way.
-                let duplicate = representatives.iter().any(|&r| eq(&values[r], vi));
-                if !duplicate {
-                    keep[i] = true;
-                    representatives.push(i);
-                }
-            }
-            let out: Vec<_> = (0..n)
-                .filter(|&i| keep[i])
-                .map(|i| values[i].clone())
-                .collect();
-            // GNU's attribute rules exactly — class and levels riding
-            // the deduplicated output exactly as unique arranges, names
-            // and dimensional attributes never copying.
-            let result = heap.alloc(RObject::$variant(out));
-            let mut result = result;
-            let attrib = heap
-                .get(value)
-                .map(|slot| slot.attrib)
-                .unwrap_or(ValueId::NIL);
-            let mut acursor = attrib;
-            let mut aseen = std::collections::HashSet::new();
-            while acursor != ValueId::NIL && aseen.insert(acursor) {
-                // Extract before mutation — the attrib walk borrows
-                // immutably while copy_with_attrib mutates.
-                let parts = match heap.object(acursor) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
-                    _ => None,
-                };
-                match parts {
-                    Some((car, cdr, tag)) => {
-                        let aname = match heap.object(tag) {
-                            Some(RObject::Symbol { name, .. }) => {
-                                Some(interner.symbol_name(*name).to_string())
-                            }
-                            _ => None,
-                        };
-                        if let Some(aname) = aname {
-                            if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
-                                result = copy_with_attrib(heap, interner, result, &aname, car)
-                                    .unwrap_or(result);
-                            }
-                        }
-                        acursor = cdr;
-                    }
-                    None => break,
-                }
-            }
-            return Ok(result);
-        }};
-    }
-
-    match heap.object(value) {
-        None | Some(RObject::Nil) => Ok(ValueId::NIL),
-        Some(RObject::Real(values)) => {
-            dedup!(Real, values, |v: &f64| v.is_nan(), |a: &f64, b: &f64| {
-                // Bitwise equality: NaN payloads compare by bits so
-                // canonical NaN and NA_real_ dedupe separately, and
-                // NaN equals itself exactly as GNU's dedup requires.
-                if a.is_nan() && b.is_nan() {
-                    a.to_bits() == b.to_bits()
-                } else {
-                    a == b
-                }
-            });
-        }
-        Some(RObject::List(values)) => {
-            dedup!(
-                List,
-                values,
-                |_: &ValueId| false,
-                |a: &ValueId, b: &ValueId| { structural_identical(heap, interner, *a, *b) }
-            );
-        }
-        Some(RObject::Expression(values)) => {
-            dedup!(
-                Expression,
-                values,
-                |_: &ValueId| false,
-                |a: &ValueId, b: &ValueId| { structural_identical(heap, interner, *a, *b) }
-            );
-        }
-        Some(RObject::Integer(values)) => {
-            dedup!(
-                Integer,
-                values,
-                |v: &i32| *v == r_core::object::NA_INTEGER,
-                |a: &i32, b: &i32| a == b
-            );
-        }
-        Some(RObject::Logical(values)) => {
-            dedup!(
-                Logical,
-                values,
-                |v: &i32| *v == r_core::object::NA_INTEGER,
-                |a: &i32, b: &i32| a == b
-            );
-        }
-        Some(RObject::String(values)) => {
-            dedup!(
-                String,
-                values,
-                |v: &r_core::intern::InternedStr| interner.string_text(*v) == "\0NA",
-                |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a == b
-            );
-        }
-        Some(RObject::Raw(values)) => {
-            dedup!(Raw, values, |_: &u8| false, |a: &u8, b: &u8| a == b);
-        }
-        Some(RObject::Complex(values)) => {
-            dedup!(
-                Complex,
-                values,
-                |v: &r_core::object::RComplex| v.r.is_nan() || v.i.is_nan(),
-                |a: &r_core::object::RComplex, b: &r_core::object::RComplex| {
-                    let r_eq = if a.r.is_nan() && b.r.is_nan() {
-                        a.r.to_bits() == b.r.to_bits()
-                    } else {
-                        a.r == b.r
-                    };
-                    let i_eq = if a.i.is_nan() && b.i.is_nan() {
-                        a.i.to_bits() == b.i.to_bits()
-                    } else {
-                        a.i == b.i
-                    };
-                    r_eq && i_eq
-                }
-            );
-        }
-        _ => Err(EvalError::TypeError("unique requires an atomic vector").into()),
-    }
+    None
 }
 
 /// pmatch(x, table, nomatch, duplicates.ok) — GNU's two-pass partial string
@@ -1321,6 +1180,41 @@ pub fn matcharg_primitive(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+// Normalize only the key. The output keeps the original sign of zero and
+// NaN payload of the surviving element.
+fn real_duplicate_key(x: f64) -> u64 {
+    if x == 0.0 {
+        0
+    } else if r_core::object::is_na_real(x) {
+        r_core::object::NA_REAL_BITS
+    } else if x.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        x.to_bits()
+    }
+}
+
+// anyDuplicated can stop at the first hit without allocating a mask.
+fn scan_duplicates(
+    n: usize,
+    from_last: bool,
+    any: bool,
+    mut duplicate: impl FnMut(usize) -> bool,
+) -> Vec<i32> {
+    let mut result = vec![0; if any { 1 } else { n }];
+    for offset in 0..n {
+        let i = if from_last { n - 1 - offset } else { offset };
+        if duplicate(i) {
+            if any {
+                result[0] = (i + 1) as i32;
+                break;
+            }
+            result[i] = 1;
+        }
+    }
+    result
+}
+
 pub(super) fn duplicated_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1355,13 +1249,8 @@ pub(super) fn duplicated_builtin(
         let v = roots.protect(force_if_promise(heap, interner, vpre)?);
         match tname.as_deref() {
             Some("fromLast") => from_last = logical_scalar(heap, v),
-            Some("incomparables") => {
-                // FALSE is the empty incomparables case; every other
-                // atomic value participates through match() equality.
-                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.as_slice() == [0]) {
-                    incomparables_value = Some(v);
-                }
-            }
+            Some("incomparables") => incomparables_value = Some(v),
+            Some("nmax") => {}
             _ => positional.push(v),
         }
         cursor = next;
@@ -1369,92 +1258,42 @@ pub(super) fn duplicated_builtin(
     if positional.is_empty() {
         return Err(EvalError::TypeError("duplicated requires a vector").into());
     }
-    if positional[0] == ValueId::NIL {
-        return if id == DUPLICATED {
-            Ok(heap.alloc(RObject::Logical(Vec::new())))
-        } else {
-            Ok(heap.alloc(RObject::Integer(vec![0])))
-        };
+    let x = positional[0];
+    if x == ValueId::NIL {
+        return Ok(match id {
+            UNIQUE => ValueId::NIL,
+            DUPLICATED => heap.alloc(RObject::Logical(Vec::new())),
+            _ => heap.alloc(RObject::Integer(vec![0])),
+        });
     }
+    let incomparables_value = incomparables_value
+        .or_else(|| positional.get(1).copied())
+        .filter(|&v| !matches!(heap.object(v), Some(RObject::Logical(l)) if l.as_slice() == [0]));
     if incomparables_value.is_none()
-        && let Some(value) = positional.get(1).copied()
-        && !matches!(heap.object(value), Some(RObject::Logical(l)) if l.as_slice() == [0])
+        && let Some(RObject::Altrep(provider)) = heap.object(x)
+        && provider.compact_integer_sequence().is_some()
     {
-        incomparables_value = Some(value);
-    }
-    if let Some(RObject::List(values) | RObject::Expression(values)) = heap.object(positional[0]) {
-        let mut duplicated = vec![0; values.len()];
-        let forward = 0..values.len();
-        let mut order: Box<dyn Iterator<Item = usize>> = if from_last {
-            Box::new(forward.rev())
-        } else {
-            Box::new(forward)
-        };
-        let mut seen = Vec::new();
-        for index in &mut order {
-            let value = values[index];
-            if seen
-                .iter()
-                .any(|&previous| structural_identical(heap, interner, previous, value))
-            {
-                if id != DUPLICATED {
-                    return Ok(heap.alloc(RObject::Integer(vec![(index + 1) as i32])));
-                }
-                duplicated[index] = 1;
-            } else {
-                seen.push(value);
-            }
+        if id == ANYDUPLICATED {
+            return Ok(heap.alloc(RObject::Integer(vec![0])));
         }
-        return if id == DUPLICATED {
-            Ok(heap.alloc(RObject::Logical(duplicated)))
-        } else {
-            Ok(heap.alloc(RObject::Integer(vec![0])))
-        };
-    }
-    // Use the same atomic equality as match and unique. In particular,
-    // signed zeros compare equal and NA is distinct from ordinary NaN.
-    if incomparables_value.is_none()
-        && let Some(RObject::Altrep(provider)) = heap.object(positional[0])
-        && let Some(_seq) = provider.compact_integer_sequence()
-    {
-        return if id == DUPLICATED {
+        if id == DUPLICATED {
             let n = provider.len();
             heap.check_allocation(n, size_of::<i32>())?;
-            Ok(heap.alloc(RObject::Logical(vec![0; n])))
-        } else {
-            Ok(heap.alloc(RObject::Integer(vec![0])))
-        };
-    }
-    let value = roots.protect(materialize_operand(heap, positional[0])?);
-    if incomparables_value.is_none()
-        && let Some(RObject::Integer(values) | RObject::Logical(values)) = heap.object(value)
-    {
-        let n = values.len();
-        let mut seen = std::collections::HashSet::<i32>::with_capacity(n.min(4096));
-        let mut dup = if id == DUPLICATED {
-            vec![0i32; n]
-        } else {
-            Vec::new()
-        };
-        for offset in 0..n {
-            let i = if from_last { n - 1 - offset } else { offset };
-            if !seen.insert(values[i]) {
-                if id != DUPLICATED {
-                    return Ok(heap.alloc(RObject::Integer(vec![(i + 1) as i32])));
-                }
-                dup[i] = 1;
-            }
+            return Ok(heap.alloc(RObject::Logical(vec![0; n])));
         }
-        return Ok(heap.alloc(if id == DUPLICATED {
-            RObject::Logical(dup)
-        } else {
-            RObject::Integer(vec![0])
-        }));
+        if heap.get(x).is_some_and(|slot| slot.attrib == ValueId::NIL) {
+            return Ok(x);
+        }
     }
-    let vals = match_keys(heap, interner, value);
+    let value = roots.protect(materialize_operand(heap, x)?);
+    if id == UNIQUE
+        && let Some(result) = unique_matrix(heap, interner, value, from_last)
+    {
+        return Ok(result);
+    }
     // GNU unique.c coerces exclusions to the type of x before comparison.
     // In particular, logical NA must exclude NA_character_ but not "NA".
-    let mut incomparable_keys = std::collections::HashSet::new();
+    let mut exclusions = None;
     if let Some(v) = incomparables_value
         && vector_length(heap, v).is_some_and(|n| n > 0)
     {
@@ -1475,28 +1314,53 @@ pub(super) fn duplicated_builtin(
             (Some(RObject::Raw(_)), _) => coercion::coerce_raw(heap, interner, v, caller_env)?,
             _ => v,
         };
-        incomparable_keys.extend(match_keys(heap, interner, converted));
+        exclusions = Some(roots.protect(converted));
     }
-    let n = vals.len();
-    let mut seen = std::collections::HashSet::new();
-    let mut dup = if id == DUPLICATED {
-        vec![0i32; n]
-    } else {
-        Vec::new()
-    };
-    for offset in 0..n {
-        let i = if from_last { n - 1 - offset } else { offset };
-        let key = vals[i].as_str();
-        if !incomparable_keys.contains(key) && !seen.insert(key) {
-            if id != DUPLICATED {
-                return Ok(heap.alloc(RObject::Integer(vec![(i + 1) as i32])));
-            }
-            dup[i] = 1;
+    let any = id == ANYDUPLICATED;
+    let flags = match heap.object(value) {
+        Some(RObject::List(values) | RObject::Expression(values)) => {
+            let mut seen = Vec::new();
+            let excluded = match exclusions.and_then(|v| heap.object(v)) {
+                Some(RObject::List(v) | RObject::Expression(v)) => v.as_slice(),
+                _ => &[],
+            };
+            scan_duplicates(values.len(), from_last, any, |i| {
+                let matches = |&v| structural_identical(heap, interner, v, values[i]);
+                if excluded.iter().any(matches) {
+                    return false;
+                }
+                if seen.iter().any(matches) {
+                    return true;
+                }
+                seen.push(values[i]);
+                false
+            })
         }
+        Some(RObject::Integer(values) | RObject::Logical(values)) if exclusions.is_none() => {
+            let mut seen = std::collections::HashSet::with_capacity(values.len().min(4096));
+            scan_duplicates(values.len(), from_last, any, |i| !seen.insert(values[i]))
+        }
+        Some(RObject::Real(values)) if exclusions.is_none() => {
+            let mut seen = std::collections::HashSet::with_capacity(values.len().min(4096));
+            scan_duplicates(values.len(), from_last, any, |i| {
+                !seen.insert(real_duplicate_key(values[i]))
+            })
+        }
+        _ => {
+            let keys = match_keys(heap, interner, value);
+            let mut excluded = std::collections::HashSet::new();
+            if let Some(v) = exclusions {
+                excluded.extend(match_keys(heap, interner, v));
+            }
+            let mut seen = std::collections::HashSet::new();
+            scan_duplicates(keys.len(), from_last, any, |i| {
+                !excluded.contains(&keys[i]) && !seen.insert(keys[i].as_str())
+            })
+        }
+    };
+    match id {
+        UNIQUE => unique_values(heap, interner, value, &flags),
+        DUPLICATED => Ok(heap.alloc(RObject::Logical(flags))),
+        _ => Ok(heap.alloc(RObject::Integer(flags))),
     }
-    Ok(heap.alloc(if id == DUPLICATED {
-        RObject::Logical(dup)
-    } else {
-        RObject::Integer(vec![0])
-    }))
 }

@@ -2,8 +2,8 @@
 
 use super::super::*;
 use super::keys::{
-    SortScalar, atomic_compare_elements, atomic_is_missing, compare_sort_scalars,
-    permute_atomic_value, rebuild_sort_value, sort_scalars,
+    SortScalar, StringOrder, compare_sort_scalars, permute_atomic_value, rebuild_sort_value,
+    sort_scalars, sortable, stable_multi_order,
 };
 
 /// GNU's internal sorted_fpass entry. rport does not carry ALTREP sortedness
@@ -47,7 +47,7 @@ pub fn sort_internal_primitive(
     if matches!(heap.object(x), Some(RObject::Raw(_))) {
         return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
     }
-    if sort_scalars(heap, interner, x).is_none() {
+    if !sortable(heap, x) {
         return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
     }
     let decreasing = logical_or_na(heap, operands[1]);
@@ -55,24 +55,14 @@ pub fn sort_internal_primitive(
         return Err(EvalError::Condition("'decreasing' must be TRUE or FALSE".to_string()).into());
     }
     let decreasing = decreasing == Some(true);
-    let n = vector_length(heap, x).unwrap_or(0);
-    let mut indices: Vec<usize> = (0..n).collect();
-    indices.sort_by(|&a, &b| {
-        use std::cmp::Ordering;
-        let am = atomic_is_missing(heap, interner, x, a);
-        let bm = atomic_is_missing(heap, interner, x, b);
-        let ord = match (am, bm) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => {
-                let plain =
-                    atomic_compare_elements(heap, interner, x, a, b).unwrap_or(Ordering::Equal);
-                if decreasing { plain.reverse() } else { plain }
-            }
-        };
-        ord.then(a.cmp(&b))
-    });
+    let indices = stable_multi_order(
+        heap,
+        interner,
+        &[x],
+        &[decreasing],
+        Some(true),
+        StringOrder::Locale,
+    )?;
     permute_atomic_value(heap, interner, x, &indices).map_err(RSignal::from)
 }
 

@@ -219,6 +219,89 @@ pub(super) fn comparison_error(kind: &str, routine: &str) -> EvalError {
     EvalError::Condition(format!("unimplemented type '{kind}' in '{routine}'\n"))
 }
 
+pub(super) fn sortable(heap: &Heap, x: ValueId) -> bool {
+    matches!(
+        heap.object(x),
+        Some(
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+        )
+    )
+}
+
+// The missing-value bucket is independent of direction. Flipping the sign
+// bit for positive doubles and all bits for negative doubles gives unsigned
+// keys in numeric order, with space at both ends for missing values.
+fn numeric_order(
+    heap: &Heap,
+    x: ValueId,
+    decreasing: bool,
+    na_last: Option<bool>,
+) -> Option<Vec<usize>> {
+    let missing = if na_last == Some(false) { 0 } else { u64::MAX };
+    let direction = if decreasing { u64::MAX } else { 0 };
+    let keys: Vec<u64> = match heap.object(x)? {
+        RObject::Real(values) => values
+            .iter()
+            .map(|&v| {
+                if v.is_nan() {
+                    return missing;
+                }
+                let bits = if v == 0.0 { 0 } else { v.to_bits() };
+                let sign = 1 << 63;
+                direction ^ if bits & sign == 0 { bits ^ sign } else { !bits }
+            })
+            .collect(),
+        RObject::Integer(values) | RObject::Logical(values) => values
+            .iter()
+            .map(|&v| {
+                if v == r_core::object::NA_INTEGER {
+                    missing
+                } else {
+                    direction ^ u64::from(v as u32 ^ (1 << 31))
+                }
+            })
+            .collect(),
+        _ => return None,
+    };
+    let mut indices: Vec<_> = (0..keys.len())
+        .filter(|&i| na_last.is_some() || keys[i] != missing)
+        .collect();
+    if indices.len() < 1024 {
+        indices.sort_by_key(|&i| keys[i]);
+        return Some(indices);
+    }
+    // Stable least-significant-byte passes keep the original order of ties,
+    // including mixed NA/NaN. Skip uniform bytes (common for integers).
+    let mut scratch = vec![0; indices.len()];
+    for shift in (0..64).step_by(8) {
+        let bucket = |i: usize| ((keys[i] >> shift) & 255) as usize;
+        let mut offsets = [0usize; 256];
+        for &i in &indices {
+            offsets[bucket(i)] += 1;
+        }
+        if offsets[bucket(indices[0])] == indices.len() {
+            continue;
+        }
+        let mut start = 0;
+        for offset in &mut offsets {
+            let count = *offset;
+            *offset = start;
+            start += count;
+        }
+        for &i in &indices {
+            let offset = &mut offsets[bucket(i)];
+            scratch[*offset] = i;
+            *offset += 1;
+        }
+        std::mem::swap(&mut indices, &mut scratch);
+    }
+    Some(indices)
+}
+
 pub(super) fn stable_multi_order(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -229,6 +312,16 @@ pub(super) fn stable_multi_order(
 ) -> Result<Vec<usize>, EvalError> {
     if keys.is_empty() {
         return Ok(Vec::new());
+    }
+    if let [key] = keys
+        && let Some(indices) = numeric_order(
+            heap,
+            *key,
+            decreasing.first().copied().unwrap_or(false),
+            na_last,
+        )
+    {
+        return Ok(indices);
     }
     let n = vector_length(heap, keys[0]).unwrap_or(0);
     let mut appearance_ranks: Vec<Option<Vec<usize>>> = Vec::with_capacity(keys.len());
