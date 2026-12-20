@@ -156,3 +156,20 @@ test("editor scrolls the final line into view and download feedback resets", asy
     { timeout: 2000 }
   )
 })
+
+test("changing theme recolors the example and keeps edited R intact", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" })
+  await page.goto("/editor/")
+  const editor = page.locator(".cm-content")
+  await expect(editor).toContainText('par(bg = "#171e1c"')
+  await page.getByRole("button", { name: "Switch to light theme" }).click()
+  await expect(editor).not.toContainText("par(bg")
+  await editor.click()
+  await page.keyboard.press("ControlOrMeta+A")
+  const draft = 'plot(1:5, col = "#39796c")'
+  await page.keyboard.insertText(draft)
+  await page.getByRole("button", { name: "Switch to dark theme" }).click()
+  await expect(editor).toHaveText(draft)
+})

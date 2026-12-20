@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/screenshots/android-*.png"
+      - "apps/workbench/examples/fuel-economy.R"
       - "crates/**"
       - "scripts/build_wasm_runtime.sh"
       - "scripts/optimize_wasm_runtime.py"

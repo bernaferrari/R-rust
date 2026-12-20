@@ -13,6 +13,8 @@ import {
   Square,
   RotateCcw,
   Download,
+  FileDown,
+  Smartphone,
   Copy,
   Check,
   Link2,
@@ -28,7 +30,7 @@ import {
 } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
 import { RRuntime, type RuntimeMode, type RuntimeStatus } from "@/runtime"
-import { examples, type Example } from "@/data/examples"
+import { examples, getExampleCode, type Example } from "@/data/examples"
 import { pageHref } from "@/pages"
 import { buildShareUrl, MAX_SHARE_CODE_LENGTH } from "@/lib/share"
 const CodeEditor = lazy(() => import("./CodeEditor"))
@@ -71,7 +73,11 @@ export function Playground({
   const selectedExample = examples.find(
     (example) => example.id === input.exampleId
   )
-  const [code, setCode] = useState(input.code)
+  // Theme changes may restyle a recipe, but never rewrite a draft or shared script.
+  const [draft, setDraft] = useState<string>()
+  const code =
+    draft ??
+    (selectedExample ? getExampleCode(selectedExample, dark) : input.code)
   const [mode, setMode] = useState<"plot" | "console">(
     input.mode === "console" ? "console" : "plot"
   )
@@ -141,9 +147,7 @@ export function Playground({
 
   useEffect(() => {
     if (input.key === lastInputKey.current) return
-    const sameInitialSnippet = lastInputKey.current === 0 && input.code === code
     lastInputKey.current = input.key
-    if (sameInitialSnippet) return
     clearTimeout(autoTimer.current)
     clearTimeout(stopTimer.current)
     ++runId.current
@@ -151,7 +155,7 @@ export function Playground({
     void runtime.current?.resetSession().catch(() => {})
     setBusy(false)
     setSlowRun(false)
-    setCode(input.code)
+    setDraft(undefined)
     setMode(input.mode === "console" ? "console" : "plot")
     setOutput("")
     setError("")
@@ -224,7 +228,7 @@ export function Playground({
     busyRunIdRef.current = null
     if (busy) runtime.current?.reset()
     setBusy(false)
-    setCode(next)
+    setDraft(next)
     if (!next.trim()) {
       setPng("")
       setOutput("")
@@ -312,57 +316,108 @@ export function Playground({
           </p>
         </div>
       )}
-      <div className="playground-example-bar">
-        <div className="editor-header-actions">
-          <Select
-            value={input.exampleId ?? "custom"}
-            onValueChange={(value) => {
-              const example = examples.find((x) => x.id === value)
-              if (example) onSelect(example)
-            }}
-          >
-            <SelectTrigger
-              className="recipe-select"
-              aria-label="Choose an R example"
+      <TooltipProvider>
+        <div className="playground-example-bar">
+          <div className="editor-header-actions">
+            <Select
+              value={input.exampleId ?? "custom"}
+              onValueChange={(value) => {
+                const example = examples.find((x) => x.id === value)
+                if (example) onSelect(example)
+              }}
             >
-              <SelectValue>
-                <span className="recipe-label">
-                  {selectedExample?.mode === "plot" && (
-                    <img
-                      className="recipe-thumbnail"
-                      src={`${import.meta.env.BASE_URL}examples/${selectedExample.id}${dark ? "-dark" : ""}.png`}
-                      alt=""
-                    />
-                  )}
-                  {selectedExample?.title ?? "Custom code"}
-                </span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent
-              className="recipe-options"
-              align="end"
-              alignItemWithTrigger={false}
-            >
-              {examples.map((example) => (
-                <SelectItem key={example.id} value={example.id}>
+              <SelectTrigger
+                className="recipe-select"
+                aria-label="Choose an R example"
+              >
+                <SelectValue>
                   <span className="recipe-label">
-                    {example.mode === "plot" ? (
+                    {selectedExample?.mode === "plot" && (
                       <img
                         className="recipe-thumbnail"
-                        src={`${import.meta.env.BASE_URL}examples/${example.id}${dark ? "-dark" : ""}.png`}
+                        src={`${import.meta.env.BASE_URL}examples/${selectedExample.id}${dark ? "-dark" : ""}.png`}
                         alt=""
-                        loading="lazy"
                       />
-                    ) : (
-                      <span className="recipe-thumbnail recipe-code">R</span>
                     )}
-                    {example.title}
+                    <span className="recipe-title">
+                      {selectedExample?.title ?? "Custom code"}
+                    </span>
                   </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <TooltipProvider>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent
+                className="recipe-options"
+                align="end"
+                alignItemWithTrigger={false}
+              >
+                {examples.map((example) => (
+                  <SelectItem key={example.id} value={example.id}>
+                    <span className="recipe-label">
+                      {example.mode === "plot" ? (
+                        <img
+                          className="recipe-thumbnail"
+                          src={`${import.meta.env.BASE_URL}examples/${example.id}${dark ? "-dark" : ""}.png`}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span className="recipe-thumbnail recipe-code">R</span>
+                      )}
+                      {example.title}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    className="save-script"
+                    variant="ghost"
+                    aria-label="Save script"
+                    disabled={!code.trim()}
+                    onClick={() => {
+                      const name = `${selectedExample?.id ?? "analysis"}.R`
+                      saveFile(code, "text/plain;charset=utf-8", name)
+                      toast.success(`Downloading ${name}`, {
+                        description:
+                          "In R Workbench for Android, choose Files → Open file.",
+                      })
+                    }}
+                  >
+                    <FileDown />
+                    <span>Save script</span>
+                  </Button>
+                }
+              />
+              <TooltipContent>Download R script (.R)</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    className="icon-control"
+                    aria-label="Copy R code"
+                    onClick={copy}
+                  >
+                    <span
+                      className="copy-icon-swap"
+                      data-copied={copied}
+                      aria-hidden="true"
+                    >
+                      <Check className="copy-check" />
+                      <Copy className="copy-original" />
+                    </span>
+                  </Button>
+                }
+              />
+              <TooltipContent>Copy R code</TooltipContent>
+            </Tooltip>
+
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -388,46 +443,29 @@ export function Playground({
               />
               <TooltipContent>Share link</TooltipContent>
             </Tooltip>
-          </TooltipProvider>
-          <Button
-            variant="ghost"
-            className="icon-control"
-            aria-label="Reset R session"
-            onClick={reset}
-          >
-            <RotateCcw />
-          </Button>
-        </div>
-      </div>
 
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    className="icon-control"
+                    aria-label="Reset R session"
+                    onClick={reset}
+                  >
+                    <RotateCcw />
+                  </Button>
+                }
+              />
+              <TooltipContent>Reset R session</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+      </TooltipProvider>
       <div className="workbench">
         <div className="workbench-body">
           <div className="editor-pane">
             <div className="editor-surface">
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="outline"
-                        className="icon-control editor-copy"
-                        aria-label="Copy R code"
-                        onClick={copy}
-                      >
-                        <span
-                          className="copy-icon-swap"
-                          data-copied={copied}
-                          aria-hidden="true"
-                        >
-                          <Check className="copy-check" />
-                          <Copy className="copy-original" />
-                        </span>
-                      </Button>
-                    }
-                  />
-                  <TooltipContent>Copy</TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
               {editorReady ? (
                 <Suspense
                   fallback={
@@ -612,23 +650,29 @@ export function Playground({
           <span role="status">{feedback}</span>
         </div>
       </div>
-      <details id="compatibility" className="compat-note">
-        <summary>What can I run?</summary>
-        <p>
-          Run R functions, vectors and data frames; seeded random numbers, FFT,
-          linear algebra and LOESS; base plots, grid layouts and grob trees; and
-          mathematical labels with fractions, Greek letters and radicals.
-        </p>
-        <p>
-          Still incomplete: arbitrary CRAN packages and native extensions,
-          advanced grid editing and grob measurement, exact device typography,
-          and parts of GNU R’s compiler and platform APIs. The examples are
-          tested working paths; they do not imply full GNU R compatibility.
-        </p>
-        <a href={`${import.meta.env.BASE_URL}compatibility/`}>
-          Current support and limits ↗
+      <div className="playground-help">
+        <details id="compatibility" className="compat-note">
+          <summary>What can I run?</summary>
+          <p>
+            Run R functions, vectors and data frames; seeded random numbers,
+            FFT, linear algebra and LOESS; base plots, grid layouts and grob
+            trees; and mathematical labels with fractions, Greek letters and
+            radicals.
+          </p>
+          <p>
+            Still incomplete: arbitrary CRAN packages and native extensions,
+            advanced grid editing and grob measurement, exact device typography,
+            and parts of GNU R’s compiler and platform APIs. The examples are
+            tested working paths; they do not imply full GNU R compatibility.
+          </p>
+          <a href={`${import.meta.env.BASE_URL}compatibility/`}>
+            Current support and limits ↗
+          </a>
+        </details>
+        <a href={pageHref("android")}>
+          <Smartphone size={15} />R on Android
         </a>
-      </details>
+      </div>
     </section>
   )
 }

@@ -81,13 +81,21 @@ and requires no API key. CI mocks Ollama’s HTTP responses.
 
 ## Focused pages and search metadata
 
-The footer links to `/console/`, `/editor/`, `/examples/`, `/local-ai/`, `/embedding/`, and
+The footer links to `/console/`, `/editor/`, `/examples/`, `/android/`, `/local-ai/`, `/embedding/`, and
 `/compatibility/`. Each is rendered to its own HTML file with a unique title,
 description, heading and Open Graph metadata. The editor is the same worker-backed
 playground without the marketing sections. Gallery cards open the selected recipe
 in that editor. No account or shared-script service is involved.
 
-Set the full public URL when building for deployment:
+The Android tour uses the [native screenshots](../docs/screenshots) and opens
+[the workbench example](../apps/workbench/examples/fuel-economy.R) in the
+editor. **Save script** downloads the current editor text as a UTF-8 `.R` file.
+In R Workbench, use **Files → Open file** to open it and run the script.
+The transfer is manual. Session objects stay in their original runtime.
+Keep the app revision in [Android.tsx](src/components/Android.tsx) aligned
+with a tested source build when updating the tour.
+
+Set the full public URL when building for deployment.
 
 ```bash
 SITE_URL=https://your-domain.example/ pnpm build

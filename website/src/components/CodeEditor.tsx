@@ -12,13 +12,14 @@ const darkComments = syntaxHighlighting(
 )
 const extensions = [
   StreamLanguage.define(r),
+  EditorView.lineWrapping,
   EditorView.theme({
     "&": {
       fontSize: "14px",
       fontFamily: '"SFMono-Regular", Consolas, monospace',
     },
     ".cm-scroller": { overflow: "auto", lineHeight: "1.65" },
-    ".cm-content": { padding: "12px 52px 12px 8px" },
+    ".cm-content": { padding: "12px 10px 12px 8px" },
     ".cm-gutters": { border: "none", paddingLeft: "8px" },
     ".cm-lineNumbers .cm-gutterElement": {
       padding: "0 8px 0 5px",
@@ -54,7 +55,7 @@ export default function CodeEditor({
       <CodeMirror
         value={code}
         theme={dark ? "dark" : "light"}
-        height="440px"
+        height="var(--editor-height)"
         extensions={dark ? [...extensions, darkComments] : extensions}
         onChange={onChange}
         aria-label="R code editor"

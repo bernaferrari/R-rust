@@ -20,7 +20,7 @@ async function main() {
   })
   page.on("pageerror", (error) => consoleErrors.push(error.message))
   try {
-    await page.goto(serverUrl, { waitUntil: "networkidle" })
+    await page.goto(serverUrl, { waitUntil: "domcontentloaded" })
     const results = await page.evaluate(async () => {
       const [{ RRuntime }, { examples, getExampleCode }] = await Promise.all([
         import("/src/runtime/index.ts"),

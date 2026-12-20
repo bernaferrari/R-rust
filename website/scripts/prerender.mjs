@@ -19,7 +19,7 @@ for (const [key, page] of Object.entries(pages)) {
     .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/s, `<meta property="og:title" content="${escape(page.title)}" />`)
     .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/s, `<meta property="og:description" content="${escape(page.description)}" />`)
   const metadata = ['<meta name="twitter:card" content="summary_large_image" />']
-  metadata.push(`<link rel="canonical" href="${escape(canonical)}" />`, `<meta property="og:url" content="${escape(canonical)}" />`, `<meta property="og:image" content="${escape(new URL("examples/loess.png", site).href)}" />`)
+  metadata.push(`<link rel="canonical" href="${escape(canonical)}" />`, `<meta property="og:url" content="${escape(canonical)}" />`, `<meta property="og:image" content="${escape(new URL(page.image ?? "examples/loess.png", site).href)}" />`)
   html = html.replace("</head>", metadata.join("\n") + "\n</head>")
   const dest = resolve(root, "dist", page.path, "index.html")
   await mkdir(dirname(dest), { recursive: true })

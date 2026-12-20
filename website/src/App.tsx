@@ -6,10 +6,10 @@ import {
   NavigationMenuTrigger,
   NavigationMenuContent,
 } from "@/components/ui/navigation-menu"
+import { AndroidFeature, AndroidPage } from "@/components/Android"
 import { RConsole } from "@/components/RConsole"
 import { useState, useSyncExternalStore } from "react"
 import {
-  ArrowDown,
   ArrowUpRight,
   ArrowRight,
   Check,
@@ -28,12 +28,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { Button } from "@/components/ui/button"
 import { Playground, type PlaygroundInput } from "@/components/Playground"
 import { LocalAI } from "@/components/LocalAI"
-import {
-  examples,
-  categories,
-  getExampleCode,
-  type Example,
-} from "@/data/examples"
+import { examples, categories, type Example } from "@/data/examples"
 import { toggleTheme, useDarkTheme } from "@/theme"
 import { pages, pageHref, type Page } from "@/pages"
 import { CompatibilityPage } from "@/components/CompatibilityPage"
@@ -206,7 +201,7 @@ function EmbedSection() {
   return (
     <section id="embed" className="section embed-section">
       <div className="embed-copy">
-        <span className="eyebrow">04 / TAKE IT WITH YOU</span>
+        <span className="eyebrow">FOR BUILDERS</span>
         <h2>
           Your interface.
           <br />
@@ -222,14 +217,14 @@ function EmbedSection() {
             <Globe2 />
             Browser · WebAssembly
           </span>
-          <span>
+          <a href={pageHref("ai")}>
             <Sparkles />
-            Local AI · R as a tool
-          </span>
-          <span>
+            Local AI with Ollama <ArrowUpRight size={14} />
+          </a>
+          <a href={pageHref("android")}>
             <Smartphone />
-            Mobile · Kotlin & Swift bindings
-          </span>
+            R Workbench for Android <ArrowUpRight size={14} />
+          </a>
         </div>
         <a className="text-link" href={`${github}/tree/main/crates/r-runtime`}>
           Explore the embedding APIs <ArrowUpRight size={17} />
@@ -283,6 +278,12 @@ function EmbedSection() {
     </section>
   )
 }
+const primaryPages = [
+  { key: "editor", label: "Editor", icon: Code2 },
+  { key: "console", label: "Console", icon: Terminal },
+  { key: "android", label: "Android", icon: Smartphone },
+] as const
+
 export default function App({ page = "home" }: { page?: Page | "missing" }) {
   const home = page === "home"
   const dark = useDarkTheme()
@@ -320,7 +321,7 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
         }
       : selected
         ? {
-            code: getExampleCode(selected, dark),
+            code: selected.code,
             mode: selected.mode,
             exampleId: selected.id,
             key: selected.id,
@@ -332,7 +333,7 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
       return
     }
     setInput({
-      code: getExampleCode(example, dark),
+      code: example.code,
       mode: example.mode,
       exampleId: example.id,
       key: Date.now(),
@@ -361,7 +362,7 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
           className="site-navigation"
         >
           <NavigationMenuList>
-            {(["editor", "console"] as const).map((key) => (
+            {primaryPages.map(({ key, label, icon: Icon }) => (
               <NavigationMenuItem className="site-navigation-direct" key={key}>
                 <NavigationMenuLink
                   className="site-navigation-link"
@@ -369,12 +370,8 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                   active={page === key}
                   aria-current={page === key ? "page" : undefined}
                 >
-                  {key === "editor" ? (
-                    <Code2 size={16} aria-hidden="true" />
-                  ) : (
-                    <Terminal size={16} aria-hidden="true" />
-                  )}
-                  {key === "editor" ? "Editor" : "Console"}
+                  <Icon size={16} aria-hidden="true" />
+                  {label}
                 </NavigationMenuLink>
               </NavigationMenuItem>
             ))}
@@ -425,26 +422,30 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
         id="main-content"
         className={home ? undefined : `focused-page page-${page}`}
       >
-        {!home && page !== "editor" && page !== "console" && (
-          <div className="page-intro">
-            <a href={pageHref("home")}>Rove /</a>
-            <h1>
-              {page === "missing"
-                ? "A little off the path."
-                : pages[page].label}
-            </h1>
-            <p>
-              {page === "missing"
-                ? "This page doesn’t exist. Open the editor or explore the examples to find your next idea."
-                : pages[page].description}
-            </p>
-          </div>
-        )}
+        {!home &&
+          page !== "editor" &&
+          page !== "console" &&
+          page !== "android" && (
+            <div className="page-intro">
+              <a href={pageHref("home")}>Rove /</a>
+              <h1>
+                {page === "missing"
+                  ? "A little off the path."
+                  : pages[page].label}
+              </h1>
+              <p>
+                {page === "missing"
+                  ? "This page doesn’t exist. Open the editor or explore the examples to find your next idea."
+                  : pages[page].description}
+              </p>
+            </div>
+          )}
         {page === "missing" && (
           <a className="primary-link" href={pageHref("editor")}>
             Open the editor <ArrowRight size={18} />
           </a>
         )}
+        {page === "android" && <AndroidPage />}
         {page === "compatibility" && <CompatibilityPage />}
         {page === "console" && <RConsole />}
         {page === "editor" && (
@@ -456,7 +457,7 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
               <div className="hero-copy">
                 <div className="hero-kicker">
                   <span className="tiny-orbit" />
-                  R, REBUILT IN RUST. READY FOR ANYWHERE.
+                  R, REBUILT IN RUST
                 </div>
                 <h1>
                   R belongs
@@ -464,25 +465,21 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                   <em>everywhere.</em>
                 </h1>
                 <p>
-                  The joy of R, right in your browser. Explore data, make
-                  beautiful plots, and give your local AI a statistical
-                  superpower.
+                  Fit a model and watch the plot change as you type. Explore R
+                  in your browser or on Android.
                 </p>
                 <div className="hero-actions">
                   <a className="primary-link" href={pageHref("editor")}>
                     Open the R editor <ArrowRight size={18} />
                   </a>
-                  <a
-                    className="secondary-link"
-                    href={home ? "#examples" : pageHref("examples")}
-                  >
-                    Take a look around <ArrowDown size={16} />
+                  <a className="secondary-link" href={pageHref("android")}>
+                    <Smartphone size={16} /> Android app
                   </a>
                 </div>
                 <div className="hero-assurances">
                   <span>
                     <Check size={13} />
-                    No installation
+                    No account
                   </span>
                   <span>
                     <Check size={13} />
@@ -515,32 +512,7 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                 </figure>
               </div>
             </section>
-            <div
-              className="runtime-destinations"
-              aria-label="Runtime capabilities"
-            >
-              <div className="destination-heading">
-                <strong>Take R with you.</strong>
-                <span>Rust at the core · Vello graphics</span>
-              </div>
-              <div className="destination-list">
-                <a href={home ? "#playground" : pageHref("editor")}>
-                  <Globe2 size={22} />
-                  <strong>Web</strong>
-                  <span>WebAssembly</span>
-                </a>
-                <a href={home ? "#embed" : pageHref("embed")}>
-                  <Smartphone size={22} />
-                  <strong>Mobile</strong>
-                  <span>Swift & Kotlin</span>
-                </a>
-                <a href={pageHref("ai")}>
-                  <Sparkles size={22} />
-                  <strong>Local AI</strong>
-                  <span>Your model, your device</span>
-                </a>
-              </div>
-            </div>
+            <AndroidFeature />
           </>
         )}
         {(home || page === "editor") && (

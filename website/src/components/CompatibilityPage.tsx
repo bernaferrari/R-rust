@@ -26,7 +26,7 @@ const contracts = [
   [
     "Embedding",
     "Owned Rust values, session handles, Wasm workers, and Swift/Kotlin bindings.",
-    "APIs are experimental. Mobile host integration and platform-specific graphics need application-level work.",
+    "Embedding APIs are experimental. Native CRAN extensions are unsupported in R Workbench for Android.",
   ],
 ] as const
 export function CompatibilityPage() {
@@ -42,6 +42,18 @@ export function CompatibilityPage() {
           Explore working examples <ArrowUpRight size={16} />
         </a>
       </div>
+      <section className="compatibility-summary">
+        <h2>R on Android</h2>
+        <p>
+          The native app runs R-rust on your device through Kotlin bindings.
+          Open scripts and project folders, import local tables and inspect
+          objects in the same session. Run your script again after restarting to
+          recreate its objects.
+        </p>
+        <a className="text-link" href={pageHref("android")}>
+          Explore R Workbench for Android <ArrowUpRight size={16} />
+        </a>
+      </section>
       <div className="contract-list">
         {contracts.map(([name, supported, limits]) => (
           <section key={name}>

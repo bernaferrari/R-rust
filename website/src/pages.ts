@@ -1,10 +1,12 @@
+import tablet from "../../docs/screenshots/android-tablet.png"
+
 export const pages = {
   home: {
     path: "",
     label: "Home",
     title: "Rove — R belongs everywhere.",
     description:
-      "Explore R in your browser: runnable examples, Vello graphics and local AI, powered by a Rust and WebAssembly runtime.",
+      "Run R in your browser or on Android. Explore editable examples, fit models and make plots locally with Rove and R Workbench.",
   },
   console: {
     path: "console/",
@@ -27,6 +29,14 @@ export const pages = {
       "18 runnable R examples — Statistics, graphics and simulations | Rove",
     description:
       "Explore editable R examples: LOESS curves, distributions, grid calendars, probability formulas, sampling simulations and everyday data analysis.",
+  },
+  android: {
+    path: "android/",
+    label: "Android",
+    title: "R Workbench for Android — R on phones and tablets | Rove",
+    description:
+      "Explore R Workbench, a native Android app for writing R scripts, running a local console, inspecting data frames and plotting on phones and tablets.",
+    image: tablet,
   },
   ai: {
     path: "local-ai/",
