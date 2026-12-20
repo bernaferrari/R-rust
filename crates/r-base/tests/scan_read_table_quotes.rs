@@ -254,3 +254,22 @@ fn read_table_handles_escaped_and_doubled_quotes_in_probe_lines() {
         )
         .expect("PR#7789 read.table escaped and doubled quotes");
 }
+
+#[test]
+fn plain_records_preserve_empty_fields_and_partial_reads() {
+    Session::new()
+        .eval_script(
+            r#"
+csv <- 'a,b,c\n1,2,3\n4,"x,y",6\n7,"x\ny",9\n10,,12\n13,14,\n15,16,17\n18,19,20'
+d <- read.csv(text=csv)
+stopifnot(identical(d$a,c(1L,4L,7L,10L,13L,15L,18L)),
+          identical(d$b,c("2","x,y","x\ny","","14","16","19")), is.na(d$c[5]))
+con <- textConnection(c("ab,cd,,ef","gh,ij,kl,mn"))
+first <- scan(con,"",sep=",",nmax=2,quiet=TRUE)
+rest <- scan(con,"",sep=",",quiet=TRUE)
+close(con)
+stopifnot(identical(first,c("ab","cd")),identical(rest,c("","ef","gh","ij","kl","mn")))
+"#,
+        )
+        .unwrap();
+}

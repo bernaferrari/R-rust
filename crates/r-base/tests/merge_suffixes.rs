@@ -72,3 +72,23 @@ stopifnot(identical(err,"'by.x' and 'by.y' specify different numbers of columns"
         )
         .unwrap();
 }
+
+#[test]
+fn numeric_join_retains_exact_keys_and_duplicate_order() {
+    Session::new()
+        .eval_script(
+            r#"
+# Numeric matching must distinguish adjacent doubles and coalesce signed zero.
+a <- data.frame(k=c(1,1+.Machine$double.eps,-0,3,3),i=1:5)
+b <- data.frame(k=c(0,1,3,3,4),j=1:5)
+m <- merge(a,b,by="k")
+stopifnot(nrow(m)==6L, identical(m$i,c(3L,1L,4L,4L,5L,5L)),
+          identical(m$j,c(1L,2L,3L,4L,3L,4L)))
+o <- merge(a,b,by="k",all=TRUE)
+stopifnot(nrow(o)==8L,is.na(o$j[3L]),is.na(o$i[8L]))
+d <- data.frame(k=c(1,2,3), n=1:3)
+stopifnot(identical(merge(d,d,by="k",incomparables=2)$k,c(1,3)))
+"#,
+        )
+        .unwrap();
+}

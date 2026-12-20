@@ -88,6 +88,23 @@ fn escaped(chars: &mut Input<'_>) -> char {
 }
 
 impl Syntax {
+    fn plain_line<'a>(&self, bytes: &'a [u8]) -> Option<&'a str> {
+        bytes.first()?;
+        let end = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(bytes.len());
+        let line = &bytes[..end];
+        if !line.is_ascii()
+            || line.contains(&0)
+            || line.contains(&b'\r')
+            || self.quotes.bytes().any(|q| line.contains(&q))
+        {
+            return None;
+        }
+        std::str::from_utf8(line).ok()
+    }
+
     // A newline ends a record except inside quotes. In whitespace mode a
     // closing quote also finishes the field immediately.
     fn record(
@@ -97,6 +114,35 @@ impl Syntax {
         field: &mut String,
         mut emit: impl FnMut(&str) -> Result<bool, EvalError>,
     ) -> Result<bool, EvalError> {
+        // Borrow ordinary delimited fields straight from the connection.
+        // Validate the whole line before emitting anything: quoted records
+        // can span lines and must go through the state machine unchanged.
+        if let Some(sep) = self.sep
+            && sep.is_ascii()
+            && sep != '\n'
+            && self.comment.is_none()
+            && !self.escapes
+            && self.strip == [false]
+            && chars.pushed.is_empty()
+            && chars.pending.len() == 0
+            && let Some(line) = self.plain_line(chars.bytes)
+        {
+            if line.is_empty() && self.skip_blank {
+                chars.bytes = &chars.bytes[1..];
+                return Ok(false);
+            }
+            let mut start = 0;
+            for (end, _) in line.match_indices(sep) {
+                chars.bytes = &chars.bytes[end + 1 - start..];
+                if emit(&line[start..end])? {
+                    return Ok(true);
+                }
+                start = end + 1;
+            }
+            chars.bytes = &chars.bytes[(line.len() + 1 - start).min(chars.bytes.len())..];
+            emit(&line[start..])?;
+            return Ok(false);
+        }
         let mut fields = 0;
         field.clear();
         let mut quoted = None;
@@ -314,6 +360,12 @@ struct Input<'a> {
 
 impl Input<'_> {
     fn peek(&self) -> Option<char> {
+        if self.pushed.is_empty() && self.pending.len() == 0 {
+            let &b = self.bytes.first()?;
+            if b.is_ascii() && b != 0 && b != b'\r' {
+                return Some(char::from(b));
+            }
+        }
         self.clone().next()
     }
 
