@@ -142,16 +142,14 @@ fn approx1_gnu(
         // the interpolation formula. Rust/LLVM is free to canonicalize NaNs
         // in fused arithmetic, so retain the payload explicitly when either
         // endpoint carries GNU's NA rather than an ordinary NaN.
-        if y[i].to_bits() == r_core::object::NA_REAL_BITS
-            || y[j].to_bits() == r_core::object::NA_REAL_BITS
-        {
+        if r_core::object::is_na_real(y[i]) || r_core::object::is_na_real(y[j]) {
             return f64::from_bits(r_core::object::NA_REAL_BITS);
         }
         let ratio = (v - x[i]) / (x[j] - x[i]);
         (y[j] - y[i]).mul_add(ratio, y[i])
     } else {
-        let left_na = f1 != 0.0 && y[i].to_bits() == r_core::object::NA_REAL_BITS;
-        let right_na = f2 != 0.0 && y[j].to_bits() == r_core::object::NA_REAL_BITS;
+        let left_na = f1 != 0.0 && r_core::object::is_na_real(y[i]);
+        let right_na = f2 != 0.0 && r_core::object::is_na_real(y[j]);
         if left_na || right_na {
             return f64::from_bits(r_core::object::NA_REAL_BITS);
         }

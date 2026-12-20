@@ -36,7 +36,7 @@ pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, Ev
                 Some(RObject::Complex(values)) => out.extend(values.iter().copied()),
                 Some(RObject::Real(values)) => {
                     for &v in values {
-                        if v.is_nan() && v.to_bits() as u32 == r_core::object::NA_REAL_BITS as u32 {
+                        if r_core::object::is_na_real(v) {
                             out.push(r_core::object::RComplex {
                                 r: na_real,
                                 i: na_real,
@@ -437,7 +437,7 @@ fn cumulative_complex(
     values: &[r_core::object::RComplex],
     product: bool,
 ) -> Vec<r_core::object::RComplex> {
-    use r_core::object::{NA_REAL_BITS, RComplex, is_na_real};
+    use r_core::object::{NA_REAL_BITS, RComplex};
 
     let mut acc = RComplex {
         r: if product { 1.0 } else { 0.0 },
@@ -461,7 +461,7 @@ fn cumulative_complex(
     if acc.r.is_nan() || acc.i.is_nan() {
         let mut missing = None;
         for (z, result) in values.iter().zip(&mut out) {
-            if is_na_real(z.r) || is_na_real(z.i) {
+            if z.is_na() {
                 missing = Some(f64::from_bits(NA_REAL_BITS));
             } else if missing.is_none() && (z.r.is_nan() || z.i.is_nan()) {
                 missing = Some(f64::NAN);
@@ -509,7 +509,7 @@ pub(in crate::primitives) fn cumsum_builtin(
         let mut missing = false;
         let mut out = Vec::with_capacity(input.len());
         for (i, x) in input.into_iter().enumerate() {
-            missing |= x.to_bits() == r_core::object::NA_REAL_BITS;
+            missing |= r_core::object::is_na_real(x);
             let n = i as f64 + 1.0;
             sum += x;
             let variance = if i == 0 || missing {

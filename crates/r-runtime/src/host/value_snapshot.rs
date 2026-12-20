@@ -11,7 +11,7 @@
 use crate::value::heap::Heap;
 use crate::value::id::ValueId;
 use crate::value::intern::SymbolInterner;
-use crate::value::object::{NA_INTEGER, NA_REAL_BITS, RObject};
+use crate::value::object::{NA_INTEGER, RObject, is_na_real};
 
 use super::values::{RAttribute, RComplexValue, RMetadata, RValue};
 
@@ -142,13 +142,7 @@ fn snapshot_at(heap: &Heap, interner: &SymbolInterner, id: ValueId, depth: usize
         RObject::Real(values) => {
             let converted: Vec<Option<f64>> = values
                 .iter()
-                .map(|v| {
-                    if v.to_bits() == NA_REAL_BITS {
-                        None
-                    } else {
-                        Some(*v)
-                    }
-                })
+                .map(|&v| (!is_na_real(v)).then_some(v))
                 .collect();
             if converted.len() == 1 {
                 RValue::Real(converted[0])
@@ -160,7 +154,7 @@ fn snapshot_at(heap: &Heap, interner: &SymbolInterner, id: ValueId, depth: usize
             let converted: Vec<Option<RComplexValue>> = values
                 .iter()
                 .map(|c| {
-                    if c.r.to_bits() == NA_REAL_BITS || c.i.to_bits() == NA_REAL_BITS {
+                    if c.is_na() {
                         None
                     } else {
                         Some(RComplexValue {
@@ -383,6 +377,35 @@ mod tests {
             eval_snapshot("c('a', NA_character_, 'c')"),
             RValue::StringVector(vec![Some("a".into()), None, Some("c".into())])
         );
+    }
+
+    #[test]
+    fn snapshots_distinguish_quiet_na_from_other_nans() {
+        use r_core::object::RComplex;
+
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let na = f64::from_bits(0xfff8_0000_0000_07a2);
+        let real = heap.alloc(RObject::Real(vec![na, f64::NAN]));
+        let RValue::RealVector(values) = snapshot_value(&heap, &interner, real) else {
+            panic!("expected real vector");
+        };
+        assert_eq!(values[0], None);
+        assert!(values[1].is_some_and(f64::is_nan));
+
+        let complex = heap.alloc(RObject::Complex(vec![
+            RComplex { r: na, i: 0.0 },
+            RComplex { r: 1.0, i: na },
+            RComplex {
+                r: f64::NAN,
+                i: 0.0,
+            },
+        ]));
+        let RValue::ComplexVector(values) = snapshot_value(&heap, &interner, complex) else {
+            panic!("expected complex vector");
+        };
+        assert_eq!(values[..2], [None, None]);
+        assert!(values[2].as_ref().is_some_and(|z| z.real.is_nan()));
     }
 
     #[test]

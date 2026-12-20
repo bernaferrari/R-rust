@@ -545,7 +545,7 @@ pub fn coerce_column_piece(
             let converted: Vec<i32> = values
                 .iter()
                 .map(|&v| {
-                    if v.to_bits() == r_core::object::NA_REAL_BITS || v.is_nan() {
+                    if v.is_nan() {
                         r_core::object::NA_INTEGER
                     } else {
                         v as i32

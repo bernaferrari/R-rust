@@ -65,12 +65,7 @@ fn real_subtotal<const WIDE: bool>(values: &[f64], na_rm: bool) -> f64 {
     let sum = accumulator.finish(true);
     // A missing value takes precedence over an ordinary NaN within the
     // same argument. Keep this independent of the host's payload selection.
-    if !na_rm
-        && sum.is_nan()
-        && values
-            .iter()
-            .any(|v| v.is_nan() && v.to_bits() as u32 == NA_REAL_BITS as u32)
-    {
+    if !na_rm && sum.is_nan() && values.iter().any(|&v| r_core::object::is_na_real(v)) {
         f64::from_bits(NA_REAL_BITS)
     } else {
         sum

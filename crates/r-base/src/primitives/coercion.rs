@@ -528,17 +528,16 @@ pub(super) fn character_labels(
                     )
                 })
                 .collect(),
-            RObject::Complex(values) => values
-                .iter()
-                .map(|&z| {
-                    intern(
-                        (!r_core::object::is_na_real(z.r) && !r_core::object::is_na_real(z.i))
-                            .then(|| {
-                                r_core::print::format_complex_scalar_with_scipen(z, 15, scipen)
-                            }),
-                    )
-                })
-                .collect(),
+            RObject::Complex(values) => {
+                values
+                    .iter()
+                    .map(|&z| {
+                        intern((!z.is_na()).then(|| {
+                            r_core::print::format_complex_scalar_with_scipen(z, 15, scipen)
+                        }))
+                    })
+                    .collect()
+            }
             _ => unreachable!(),
         };
         return Ok(out);

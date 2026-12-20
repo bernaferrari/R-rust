@@ -326,7 +326,7 @@ pub fn simplify_sapply(
                     }
                     Some(RObject::Real(v)) => {
                         let text = if v[0].is_nan() {
-                            if v[0].to_bits() == r_core::object::NA_REAL_BITS {
+                            if r_core::object::is_na_real(v[0]) {
                                 "\0NA".to_string()
                             } else {
                                 "NaN".to_string()

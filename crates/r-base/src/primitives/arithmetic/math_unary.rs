@@ -1,8 +1,8 @@
 use super::super::*;
 use super::attributes::{math2_attrib, shallow_duplicate_attrib};
 use super::complex::{
-    complex_na, complex_sqrt, complex_zacos, complex_zacosh, complex_zasin, complex_zasinh,
-    complex_zatan, complex_zatanh,
+    complex_sqrt, complex_zacos, complex_zacosh, complex_zasin, complex_zasinh, complex_zatan,
+    complex_zatanh,
 };
 use super::complex_ops;
 use r_math::special::mlutils::R_pow_di as pow_di;
@@ -87,7 +87,7 @@ pub(super) fn fround_gnu(x: f64, digits: f64) -> f64 {
     const MAX10E: i32 = 308;
     if x.is_nan() || digits.is_nan() {
         let na_bits = r_core::object::NA_REAL_BITS;
-        if x.to_bits() == na_bits || digits.to_bits() == na_bits {
+        if r_core::object::is_na_real(x) || r_core::object::is_na_real(digits) {
             return f64::from_bits(na_bits);
         }
         return x + digits;
@@ -135,6 +135,14 @@ pub(super) fn fround_gnu(x: f64, digits: f64) -> f64 {
     if negative { -rounded } else { rounded }
 }
 
+/// An incoming NaN propagates silently. Only a new NaN signals a warning.
+fn produced_nan(input: &[f64], output: &[f64]) -> bool {
+    input
+        .iter()
+        .zip(output)
+        .any(|(&x, &y)| !x.is_nan() && r_core::object::is_nan_real(y))
+}
+
 fn math_unary_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -149,21 +157,17 @@ fn math_unary_inner(
     // principal logarithm, sqrt the principal root.
     if let Some(RObject::Complex(vals)) = heap.object(input) {
         let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-        let is_na = |z: &r_core::object::RComplex| {
-            z.r.to_bits() == r_core::object::NA_REAL_BITS
-                || z.i.to_bits() == r_core::object::NA_REAL_BITS
-        };
         if op == ABS {
             let out: Vec<f64> = vals
                 .iter()
-                .map(|z| if is_na(z) { na } else { z.r.hypot(z.i) })
+                .map(|z| if z.is_na() { na } else { z.r.hypot(z.i) })
                 .collect();
             return Ok(heap.alloc(RObject::Real(out)));
         }
         let out: Vec<r_core::object::RComplex> = vals
             .iter()
             .map(|z| {
-                if is_na(z) {
+                if z.is_na() {
                     r_core::object::RComplex { r: na, i: na }
                 } else {
                     match op {
@@ -234,13 +238,9 @@ fn math_unary_inner(
     let out: Vec<f64> = values
         .iter()
         .map(|v| {
-            // GNU's math1 loop preserves incoming NaN payloads exactly and
-            // only NA inputs canonicalize to NA — `ISNAN(x)` guarding the
-            // copyback there covers both because NA is one particular NaN
-            // payload. Distinguishing the bit pattern here keeps ordinary
-            // NaN from collapsing into NA.
-            if v.to_bits() == r_core::object::NA_REAL_BITS {
-                f64::from_bits(r_core::object::NA_REAL_BITS)
+            // GNU math1 copies incoming NaNs, including the NA payload.
+            if v.is_nan() {
+                *v
             } else {
                 match op {
                     SQRT => v.sqrt(),
@@ -265,20 +265,7 @@ fn math_unary_inner(
             }
         })
         .collect();
-    // GNU's domain warning exactly: a NaN produced from non-NaN input
-    // raises "NaNs produced" — the deferred attribution reconstructing
-    // the primitive call from its raw argument syntax exactly as
-    // findCall answers it.
-    let na_bits = r_core::object::NA_REAL_BITS;
-    let produced = out.iter().any(|v| v.is_nan() && v.to_bits() != na_bits)
-        && values.iter().enumerate().any(|(i, v)| {
-            !v.is_nan()
-                && out
-                    .get(i)
-                    .map(|o| o.is_nan() && o.to_bits() != na_bits)
-                    .unwrap_or(false)
-        });
-    if produced {
+    if produced_nan(&values, &out) {
         let fname = match op {
             SQRT => "sqrt",
             LOG => "log",
@@ -399,7 +386,7 @@ pub fn trig_unary(
                     let part = if z.r.is_nan() { z.r } else { z.i };
                     return RComplex { r: part, i: part };
                 }
-                if complex_na(*z) {
+                if z.is_na() {
                     return RComplex { r: na, i: na };
                 }
                 let (a, b) = (z.r, z.i);
@@ -506,7 +493,7 @@ pub fn trig_unary(
         .iter()
         .map(|v| {
             if v.is_nan() {
-                f64::from_bits(r_core::object::NA_REAL_BITS)
+                *v
             } else {
                 match op {
                     SIN => v.sin(),
@@ -543,18 +530,7 @@ pub fn trig_unary(
             }
         })
         .collect();
-    // GNU's domain warning exactly as math_unary arranges — a NaN
-    // produced from non-NaN input raising the deferred "NaNs produced"
-    // with the primitive call reconstructed from raw argument syntax.
-    let na_bits = r_core::object::NA_REAL_BITS;
-    let produced = values.iter().enumerate().any(|(i, v)| {
-        !v.is_nan()
-            && out
-                .get(i)
-                .map(|o| o.is_nan() && o.to_bits() != na_bits)
-                .unwrap_or(false)
-    });
-    if produced {
+    if produced_nan(&values, &out) {
         let fname = match op {
             GAMMAFN => "gamma",
             LGAMMAFN => "lgamma",

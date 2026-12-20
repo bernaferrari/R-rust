@@ -133,7 +133,7 @@ fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId)
         }
         RObject::Complex(values) => {
             if values.len() == 1 {
-                if is_na_real(values[0].r) || is_na_real(values[0].i) {
+                if values[0].is_na() {
                     na_text()
                 } else {
                     format_complex(values[0])

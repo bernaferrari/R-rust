@@ -497,7 +497,7 @@ fn format_complex(
             // NA-bits renders the whole element as the
             // bare NA string right-justified to the full
             // complex width — never part-wise NA text.
-            if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
+            if z.is_na() {
                 let pad = total.saturating_sub(2);
                 return interner.intern_string(&format!("{}NA", " ".repeat(pad)));
             }

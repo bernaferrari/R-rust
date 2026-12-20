@@ -307,7 +307,7 @@ pub fn format_complex_scalar_with_scipen(
     digits: i32,
     scipen: i32,
 ) -> String {
-    if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+    if z.is_na() {
         return "NA".to_string();
     }
     let sign = if z.i < 0.0 { "-" } else { "+" };

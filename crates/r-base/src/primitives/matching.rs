@@ -114,7 +114,7 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
         Some(RObject::Complex(vals)) => vals
             .iter()
             .map(|z| {
-                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
+                if z.is_na() {
                     // GNU unique.c: any complex value with an NA real or imag part
                     // hashes as NA_complex_, matching both other NA_complex_ and NA.
                     "n:NA".to_string()
@@ -171,7 +171,7 @@ fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) 
         Some(RObject::Real(vals)) => vals
             .iter()
             .map(|v| {
-                if v.to_bits() == r_core::object::NA_REAL_BITS {
+                if r_core::object::is_na_real(*v) {
                     key("\0NA".to_string())
                 } else if v.is_nan() {
                     key("NaN".to_string())
@@ -183,7 +183,7 @@ fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) 
         Some(RObject::Complex(vals)) => vals
             .iter()
             .map(|&z| {
-                if r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i) {
+                if z.is_na() {
                     key("\0NA".to_owned())
                 } else {
                     key(r_core::print::format_complex_scalar_with_scipen(z, 15, 0))

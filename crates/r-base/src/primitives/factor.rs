@@ -70,6 +70,47 @@ fn integer_factor(values: &[i32]) -> (Vec<i32>, Vec<i32>) {
     (codes, levels)
 }
 
+/// Use the same character keys for input, levels and exclusions. In
+/// particular a missing string, the text "NA" and the text "NaN" differ.
+fn factor_texts(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<String>, RSignal> {
+    let value = materialize_operand(heap, value)?;
+    if is_factor(heap, interner, value) {
+        let labels = coercion::factor_labels(heap, interner, value)?;
+        return Ok(string_vec(heap, interner, labels));
+    }
+    Ok(coercion::character_labels(heap, interner, value)?
+        .into_iter()
+        .map(|id| interner.string_text(id).to_owned())
+        .collect())
+}
+
+/// Build the level index once. The original order determines both the
+/// one-based codes and the first duplicate reported to the caller.
+fn factor_codes(texts: &[String], levels: &[String]) -> Result<Vec<i32>, EvalError> {
+    let mut positions = std::collections::HashMap::with_capacity(levels.len());
+    for (i, level) in levels.iter().enumerate() {
+        if positions.insert(level, i as i32 + 1).is_some() {
+            return Err(EvalError::Condition(format!(
+                "factor level [{}] is duplicated",
+                i + 1
+            )));
+        }
+    }
+    Ok(texts
+        .iter()
+        .map(|text| {
+            positions
+                .get(text)
+                .copied()
+                .unwrap_or(r_core::object::NA_INTEGER)
+        })
+        .collect())
+}
+
 /// `factor(x)`: character input recodes to integer positions into the
 /// sorted unique levels — GNU's integer-codes-plus-labels object shape with
 /// class and levels attributes exactly.
@@ -178,77 +219,7 @@ pub fn factor_primitive(
             .collect();
         return finish_factor(heap, interner, codes, labels, false);
     }
-    // GNU coerces the input to character before deriving levels, matching
-    // as.character — integer and real payloads format through the same
-    // scalar discipline, logicals through TRUE/FALSE.
-    let texts = {
-        let direct = string_vec(heap, interner, operands[0]);
-        // factor input coerces through its level labels, matching GNU's
-        // asCharacterFactor — integer codes never become the
-        // character payload itself. This is also what table's manual
-        // addNA refacttoring relies upon.
-        if is_factor(heap, interner, operands[0])
-            && let Some(levels_id) = get_attrib(heap, interner, operands[0], "levels")
-            && let Some(RObject::Integer(codes)) = heap.object(operands[0])
-        {
-            let levels = string_vec(heap, interner, levels_id);
-            codes
-                .iter()
-                .map(|&code| {
-                    if code == r_core::object::NA_INTEGER
-                        || code < 1
-                        || code as usize > levels.len()
-                    {
-                        "\0NA".to_string()
-                    } else {
-                        levels[(code - 1) as usize].clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-        } else {
-            match heap.object(operands[0]) {
-                Some(RObject::Integer(v)) if !v.is_empty() && direct.len() < v.len() => v
-                    .iter()
-                    .map(|x| {
-                        if *x == r_core::object::NA_INTEGER {
-                            "\0NA".to_string()
-                        } else {
-                            x.to_string()
-                        }
-                    })
-                    .collect(),
-                Some(RObject::Real(v)) if !v.is_empty() && direct.len() < v.len() => v
-                    .iter()
-                    .map(|x| {
-                        // GNU coerces through as.character — the pinned
-                        // DBL_DIG rendering from StringFromReal, never the
-                        // shortest round-trip text. NA alone is the missing
-                        // sentinel; every other NaN payload produces the literal
-                        // "NaN" level text (matching factor(c(NaN, 1))),
-                        // and Inf renders capitalized as in EncodeReal0.
-                        if x.to_bits() == r_core::object::NA_REAL_BITS {
-                            "\0NA".to_string()
-                        } else {
-                            r_core::print::format_real_scalar_d(*x, 15)
-                        }
-                    })
-                    .collect(),
-                Some(RObject::Logical(v)) if !v.is_empty() && direct.len() < v.len() => v
-                    .iter()
-                    .map(|x| {
-                        if *x == r_core::object::NA_INTEGER {
-                            "\0NA".to_string()
-                        } else if *x != 0 {
-                            "TRUE".to_string()
-                        } else {
-                            "FALSE".to_string()
-                        }
-                    })
-                    .collect(),
-                _ => direct,
-            }
-        }
-    };
+    let texts = factor_texts(heap, interner, operands[0])?;
     // A tagged levels argument supplies the level set verbatim — order and
     // empties included — exactly as GNU; otherwise levels derive sorted
     // from the data.
@@ -274,45 +245,7 @@ pub fn factor_primitive(
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             tagged_levels = if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                Some(match heap.object(v) {
-                    Some(RObject::Integer(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            if *x == r_core::object::NA_INTEGER {
-                                "\0NA".to_string()
-                            } else {
-                                x.to_string()
-                            }
-                        })
-                        .collect(),
-                    Some(RObject::Real(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            if x.to_bits() == r_core::object::NA_REAL_BITS {
-                                "\0NA".to_string()
-                            } else {
-                                r_core::print::format_real_scalar_d(*x, 15)
-                            }
-                        })
-                        .collect(),
-                    Some(RObject::Logical(vals)) => vals
-                        .iter()
-                        .map(|x| {
-                            if *x == r_core::object::NA_INTEGER {
-                                "\0NA".to_string()
-                            } else if *x != 0 {
-                                "TRUE".to_string()
-                            } else {
-                                "FALSE".to_string()
-                            }
-                        })
-                        .collect(),
-                    _ => strings_of_value(heap, interner, v)
-                        .map_err(RSignal::from)?
-                        .iter()
-                        .map(|id| interner.string_text(*id).to_string())
-                        .collect(),
-                })
+                Some(factor_texts(heap, interner, v)?)
             } else {
                 None
             };
@@ -332,85 +265,7 @@ pub fn factor_primitive(
         if (tag_name.as_deref() == Some("exclude")) || (tag_name.is_none() && positional == 4) {
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
-            if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                // exclude participates after as.character coercion as in
-                // factor(); numeric NA/NaN both denote the
-                // missing-value exclusion sentinel.
-                // A factor-valued exclude coerces through its level
-                // labels, matching GNU's match(levels, exclude)
-                // — as.character maps the integer codes before matching,
-                // never the raw codes themselves.
-                let as_factor_labels = if is_factor(heap, interner, v)
-                    && let Some(levels_id) = get_attrib(heap, interner, v, "levels")
-                    && let Some(RObject::Integer(codes)) = heap.object(v)
-                {
-                    let labels = string_vec(heap, interner, levels_id);
-                    Some(
-                        codes
-                            .iter()
-                            .map(|&code| {
-                                if code == r_core::object::NA_INTEGER
-                                    || code < 1
-                                    || code as usize > labels.len()
-                                {
-                                    "\0NA".to_string()
-                                } else {
-                                    labels[(code - 1) as usize].clone()
-                                }
-                            })
-                            .collect::<Vec<String>>(),
-                    )
-                } else {
-                    None
-                };
-                exclude = Some(if let Some(labels) = as_factor_labels {
-                    labels
-                } else {
-                    match heap.object(v) {
-                        Some(RObject::Integer(vals)) => vals
-                            .iter()
-                            .map(|x| {
-                                if *x == r_core::object::NA_INTEGER {
-                                    "\0NA".to_string()
-                                } else {
-                                    x.to_string()
-                                }
-                            })
-                            .collect(),
-                        Some(RObject::Real(vals)) => vals
-                            .iter()
-                            .map(|x| {
-                                // Numeric exclusion matches through the same
-                                // as.character text representation used for the
-                                // level set — NA denoting the missing-value
-                                // sentinel while NaN excludes only the genuine
-                                // "NaN" level, matching factor's
-                                // match(levels, exclude).
-                                if x.to_bits() == r_core::object::NA_REAL_BITS {
-                                    "\0NA".to_string()
-                                } else {
-                                    r_core::print::format_real_scalar_d(*x, 15)
-                                }
-                            })
-                            .collect(),
-                        Some(RObject::Logical(vals)) => vals
-                            .iter()
-                            .map(|x| {
-                                if *x == r_core::object::NA_INTEGER {
-                                    "\0NA".to_string()
-                                } else if *x != 0 {
-                                    "TRUE".to_string()
-                                } else {
-                                    "FALSE".to_string()
-                                }
-                            })
-                            .collect(),
-                        _ => string_vec(heap, interner, v),
-                    }
-                });
-            } else {
-                exclude = Some(Vec::new());
-            }
+            exclude = Some(factor_texts(heap, interner, v)?);
         }
         if cdr == ValueId::NIL {
             break;
@@ -476,19 +331,13 @@ pub fn factor_primitive(
                         let mut pairs: Vec<(f64, &str)> = values
                             .iter()
                             .zip(texts.iter())
-                            .filter(|&(&v, t)| {
-                                v.to_bits() != r_core::object::NA_REAL_BITS
-                                    && !v.is_nan()
-                                    && t != "\0NA"
-                            })
+                            .filter(|&(&v, t)| !v.is_nan() && t != "\0NA")
                             .map(|(&v, t)| (v, t.as_str()))
                             .collect();
                         pairs.sort_by(|(a, _), (b, _)| {
                             a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
                         });
-                        let nan_present = values
-                            .iter()
-                            .any(|v| v.is_nan() && v.to_bits() != r_core::object::NA_REAL_BITS);
+                        let nan_present = values.iter().any(|&v| r_core::object::is_nan_real(v));
                         let mut seen = std::collections::HashSet::new();
                         let mut derived = Vec::new();
                         for (_, text) in pairs {
@@ -535,24 +384,7 @@ pub fn factor_primitive(
     if na_included && texts.iter().any(|s| s == "\0NA") && !levels.iter().any(|s| s == "\0NA") {
         levels.push("\0NA".to_string());
     }
-    // Check explicit levels for duplicates before labels remapping (GNU factor.R).
-    for j in 1..levels.len() {
-        if levels[..j].contains(&levels[j]) {
-            return Err(
-                EvalError::Condition(format!("factor level [{}] is duplicated", j + 1)).into(),
-            );
-        }
-    }
-    let mut codes: Vec<i32> = texts
-        .iter()
-        .map(|s| {
-            levels
-                .iter()
-                .position(|l| l == s)
-                .map(|p| p as i32 + 1)
-                .unwrap_or(r_core::object::NA_INTEGER)
-        })
-        .collect();
+    let mut codes = factor_codes(&texts, &levels)?;
     // GNU's labels rule: one label is a stem suffixed by the
     // level index; otherwise the width must equal the level width. Duplicate
     // labels collapse levels (via levels(f) <- labels in GNU factor.R).

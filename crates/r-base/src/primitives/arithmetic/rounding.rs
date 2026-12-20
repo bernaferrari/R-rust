@@ -22,7 +22,7 @@ fn fprec(x: f64, digits: f64) -> f64 {
         // arithmetic canonicalizes, so the payload propagates explicitly:
         // an NA in either operand answers NA, plain NaN otherwise.
         let na_bits = r_core::object::NA_REAL_BITS;
-        if x.to_bits() == na_bits || digits.to_bits() == na_bits {
+        if r_core::object::is_na_real(x) || r_core::object::is_na_real(digits) {
             return f64::from_bits(na_bits);
         }
         return x + digits;

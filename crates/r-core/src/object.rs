@@ -7,7 +7,6 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Complex number payload matching R's `Rcomplex`.
 /// The integer NA sentinel, matching GNU's `NA_INTEGER` exactly so both
 /// representations agree bit-for-bit during the migration.
 pub const NA_INTEGER: i32 = i32::MIN;
@@ -31,10 +30,18 @@ pub fn is_nan_real(value: f64) -> bool {
     value.is_nan() && !is_na_real(value)
 }
 
+/// Complex number payload matching R's `Rcomplex`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RComplex {
     pub r: f64,
     pub i: f64,
+}
+
+impl RComplex {
+    /// Either component can carry R's NA payload. Ordinary NaNs are distinct.
+    pub fn is_na(self) -> bool {
+        is_na_real(self.r) || is_na_real(self.i)
+    }
 }
 
 pub use crate::primitive_ids::PrimitiveId;

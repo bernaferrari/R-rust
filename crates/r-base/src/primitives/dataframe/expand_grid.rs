@@ -9,11 +9,10 @@ fn expand_grid_numeric_texts(reals: &[f64]) -> Vec<String> {
     }
     let (width, decimals, exp_mode, _, _) = format_real_vector_params(reals, 7, 0, 0);
     let scientific = exp_mode != 0;
-    let na_bits = r_core::object::NA_REAL_BITS;
     let texts: Vec<String> = reals
         .iter()
         .map(|&v| {
-            if v.to_bits() == na_bits {
+            if r_core::object::is_na_real(v) {
                 "NA".to_string()
             } else if v.is_nan() {
                 "NaN".to_string()

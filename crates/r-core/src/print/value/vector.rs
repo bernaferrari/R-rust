@@ -133,10 +133,8 @@ pub(super) fn format_atomic_vector(
         // another — the sign printing explicitly between them.
         RObject::Complex(values) => {
             let printed = &values[..n_print.min(values.len())];
-            let finite: Vec<&crate::object::RComplex> = printed
-                .iter()
-                .filter(|z| !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i))
-                .collect();
+            let finite: Vec<&crate::object::RComplex> =
+                printed.iter().filter(|z| !z.is_na()).collect();
             let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
             let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
             let (wr, dr, er) = format_real_params_d(&re_parts, print_digits);
@@ -144,7 +142,7 @@ pub(super) fn format_atomic_vector(
             printed
                 .iter()
                 .map(|z| {
-                    if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+                    if z.is_na() {
                         na_text.to_string()
                     } else {
                         let re_text = encode_real(z.r, wr, dr, er);
@@ -285,7 +283,7 @@ pub(super) fn format_atomic_vector(
                             out.push_str(&" ".repeat(print_gap));
                         }
                         let z = values[i];
-                        if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+                        if z.is_na() {
                             out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
                         }
                         out.push_str(element);

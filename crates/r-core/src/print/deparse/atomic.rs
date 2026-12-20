@@ -256,23 +256,14 @@ pub(super) fn deparse_complex_elements(
     opts: u32,
     scipen: i32,
 ) -> (bool, Vec<String>) {
-    let na = crate::object::NA_REAL_BITS;
-    let mut all_na = opts & KEEPNA != 0;
-    if opts & KEEPNA != 0 {
-        for z in vals {
-            if !(z.r.to_bits() == na) && !(z.i.to_bits() == na) {
-                all_na = false;
-                break;
-            }
-        }
-    }
+    let all_na = opts & KEEPNA != 0 && vals.iter().all(|z| z.is_na());
     let surround = all_na && opts & S_COMPAT != 0;
     let all_na = all_na && opts & S_COMPAT == 0;
     let elements = vals
         .iter()
         .map(|z| {
-            let real_na = z.r.to_bits() == na;
-            let imag_na = z.i.to_bits() == na;
+            let real_na = crate::object::is_na_real(z.r);
+            let imag_na = crate::object::is_na_real(z.i);
             if real_na && imag_na {
                 if all_na {
                     "NA_complex_".to_string()

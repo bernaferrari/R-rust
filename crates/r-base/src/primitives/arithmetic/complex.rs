@@ -224,7 +224,7 @@ pub(in crate::primitives) fn as_complex_vec_checked(
 
 /// Is this complex element NA — either part carrying GNU's NA payload.
 pub fn complex_na(z: r_core::object::RComplex) -> bool {
-    r_core::object::is_na_real(z.r) || r_core::object::is_na_real(z.i)
+    z.is_na()
 }
 
 /// Binary arithmetic preserves partially missing components and recycles
@@ -515,9 +515,7 @@ pub(in crate::primitives) fn complex_ctor(
                 // the unit exponential carries cosine and sine directly.
                 // An NA operand propagates as the complex NA rather than
                 // washing out to NaN through the arithmetic.
-                if m.to_bits() == r_core::object::NA_REAL_BITS
-                    || a.to_bits() == r_core::object::NA_REAL_BITS
-                {
+                if r_core::object::is_na_real(m) || r_core::object::is_na_real(a) {
                     RComplex {
                         r: f64::from_bits(r_core::object::NA_REAL_BITS),
                         i: 0.0,

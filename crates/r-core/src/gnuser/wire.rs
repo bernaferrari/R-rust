@@ -351,12 +351,10 @@ impl Buffer {
     pub(super) fn out_real(&mut self, d: f64) {
         match self.format {
             WireFormat::Ascii | WireFormat::AsciiHex => {
-                if d.is_nan() {
-                    if d.to_bits() == NA_REAL_BITS {
-                        self.out.extend_from_slice(b"NA\n");
-                    } else {
-                        self.out.extend_from_slice(b"NaN\n");
-                    }
+                if crate::object::is_na_real(d) {
+                    self.out.extend_from_slice(b"NA\n");
+                } else if d.is_nan() {
+                    self.out.extend_from_slice(b"NaN\n");
                 } else if d.is_infinite() {
                     if d < 0.0 {
                         self.out.extend_from_slice(b"-Inf\n");

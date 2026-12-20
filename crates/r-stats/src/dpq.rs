@@ -705,23 +705,18 @@ pub fn dpq_primitive(
     let mut produced_nan = false;
     let out: Vec<f64> = (0..out_len)
         .map(|i| {
-            let x0 = xs[i % xs.len()];
+            let x = xs[i % xs.len()];
             let param1 = param1s[i % param1s.len()];
             let param2 = param2s[i % param2s.len()];
             let ncp = ncps[i % ncps.len()];
-            let x = x0;
             // GNU's SETUP_Math behavior: any NA input answers the
             // canonical NA without entering the kernel; otherwise any NaN
             // input answers NaN the same way. Missing inputs therefore
             // never raise the wrapper's produced-NaN aggregate.
-            let input_na = x0.to_bits() == r_core::object::NA_REAL_BITS
-                || param1.to_bits() == r_core::object::NA_REAL_BITS
-                || param2.to_bits() == r_core::object::NA_REAL_BITS
-                || ncp.to_bits() == r_core::object::NA_REAL_BITS;
-            let input_nan = x0.is_nan() || param1.is_nan() || param2.is_nan() || ncp.is_nan();
-            if input_na {
+            let inputs = [x, param1, param2, ncp];
+            if inputs.into_iter().any(r_core::object::is_na_real) {
                 f64::from_bits(r_core::object::NA_REAL_BITS)
-            } else if input_nan {
+            } else if inputs.into_iter().any(f64::is_nan) {
                 f64::NAN
             } else {
                 let value = match which {

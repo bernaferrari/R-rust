@@ -558,7 +558,7 @@ pub(in crate::primitives) fn nzchar_builtin(
             .collect(),
         Some(RObject::Real(v)) => v
             .iter()
-            .map(|&x| (x.to_bits() != r_core::object::NA_REAL_BITS).then_some(true))
+            .map(|&x| (!r_core::object::is_na_real(x)).then_some(true))
             .collect(),
         _ => strings_of_value(heap, interner, x)
             .map_err(RSignal::from)?

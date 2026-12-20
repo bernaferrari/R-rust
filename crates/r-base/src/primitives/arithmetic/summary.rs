@@ -660,12 +660,12 @@ fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::
     let mut re_missing: Option<f64> = None;
     let mut im_missing: Option<f64> = None;
     for z in vals {
-        if z.r.to_bits() == r_core::object::NA_REAL_BITS {
+        if r_core::object::is_na_real(z.r) {
             re_missing = Some(na);
         } else if re_missing.is_none() && z.r.is_nan() {
             re_missing = Some(z.r);
         }
-        if z.i.to_bits() == r_core::object::NA_REAL_BITS {
+        if r_core::object::is_na_real(z.i) {
             im_missing = Some(na);
         } else if im_missing.is_none() && z.i.is_nan() {
             im_missing = Some(z.i);

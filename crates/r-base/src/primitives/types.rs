@@ -404,9 +404,7 @@ fn compare_identical(
     };
     let number_same = |a: f64, b: f64| {
         if a.is_nan() && b.is_nan() && options.single_na {
-            let is_na =
-                |number: f64| number.to_bits() as u32 == r_core::object::NA_REAL_BITS as u32;
-            is_na(a) == is_na(b)
+            r_core::object::is_na_real(a) == r_core::object::is_na_real(b)
         } else if options.num_eq && !a.is_nan() && !b.is_nan() {
             a == b
         } else {

@@ -78,12 +78,8 @@ fn column_widths_and_params(
                         // each matrix column, excluding elements either of whose
                         // components carries the low-word NA payload and formatting
                         // the real and imaginary-magnitude lanes independently.
-                        let finite: Vec<&crate::object::RComplex> = slice
-                            .iter()
-                            .filter(|z| {
-                                !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
-                            })
-                            .collect();
+                        let finite: Vec<&crate::object::RComplex> =
+                            slice.iter().filter(|z| !z.is_na()).collect();
                         let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
                         let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
                         let (wr, dr, er) = format_real_params_d(&re_parts, digits);
@@ -263,9 +259,7 @@ pub(super) fn format_gnu_matrix_trunc(
     let missing = |idx: usize| match object {
         RObject::Integer(v) | RObject::Logical(v) => v[idx] == NA_INTEGER,
         RObject::Real(v) => crate::object::is_na_real(v[idx]),
-        RObject::Complex(v) => {
-            crate::object::is_na_real(v[idx].r) || crate::object::is_na_real(v[idx].i)
-        }
+        RObject::Complex(v) => v[idx].is_na(),
         RObject::String(v) => string_is_na(interner.string_text(v[idx])),
         _ => false,
     };
@@ -428,7 +422,7 @@ pub(super) fn format_gnu_matrix_trunc(
                         }
                         RObject::Complex(values) => {
                             let z = values.get(idx).copied().unwrap_or_default();
-                            if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+                            if z.is_na() {
                                 format!("{}{}", " ".repeat(widths[j].saturating_sub(2)), "NA")
                             } else if let Some((_, dr, er, wi, di, ei)) = complex_params[j] {
                                 // The total column width includes print.gap and

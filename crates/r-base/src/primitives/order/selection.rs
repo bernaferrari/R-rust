@@ -514,10 +514,7 @@ pub(in crate::primitives) fn is_unsorted_builtin(
     // Keys as (primary, secondary, is_na) triples — complex ordering
     // uses both parts, everything else keys on the primary alone.
     let keys: Vec<(f64, f64, bool)> = match heap.object(xval) {
-        Some(RObject::Real(vals)) => vals
-            .iter()
-            .map(|v| (*v, 0.0, v.to_bits() == r_core::object::NA_REAL_BITS))
-            .collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| (*v, 0.0, v.is_nan())).collect(),
         Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
             .iter()
             .map(|&v| {
@@ -531,10 +528,7 @@ pub(in crate::primitives) fn is_unsorted_builtin(
         Some(RObject::Complex(vals)) => vals
             .iter()
             .map(|z| {
-                let na = z.r.to_bits() == r_core::object::NA_REAL_BITS
-                    || z.i.to_bits() == r_core::object::NA_REAL_BITS
-                    || z.r.is_nan()
-                    || z.i.is_nan();
+                let na = z.r.is_nan() || z.i.is_nan();
                 (z.r, z.i, na)
             })
             .collect(),

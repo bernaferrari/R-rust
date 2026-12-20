@@ -510,7 +510,7 @@ pub fn concat_primitive_inner(
                     }
                     Flat::Real(values) => {
                         for v in values {
-                            let text = if v.to_bits() == r_core::object::NA_REAL_BITS {
+                            let text = if r_core::object::is_na_real(v) {
                                 "\0NA".to_string()
                             } else if v.fract() == 0.0 && v.abs() < 1e15 {
                                 format!("{}", v as i64)

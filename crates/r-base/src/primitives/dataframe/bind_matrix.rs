@@ -88,14 +88,14 @@ impl BindBlock {
                 }
             }),
             (String(d), Real(s)) => self.write(d, s, |x| {
-                if x.to_bits() == NA_REAL_BITS {
+                if r_core::object::is_na_real(x) {
                     interner.intern_string("\0NA")
                 } else {
                     interner.intern_string(&r_core::print::format_real(x))
                 }
             }),
             (String(d), Complex(s)) => self.write(d, s, |z| {
-                if z.r.to_bits() == NA_REAL_BITS || z.i.to_bits() == NA_REAL_BITS {
+                if z.is_na() {
                     interner.intern_string("\0NA")
                 } else {
                     interner.intern_string(&r_core::print::format_complex(z))

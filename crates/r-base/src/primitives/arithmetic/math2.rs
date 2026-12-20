@@ -78,7 +78,6 @@ pub fn math2_primitive(
                 RComplex { r: real, i: imag }
             };
             let n = xs.len().max(ys.len());
-            let na_bits = r_core::object::NA_REAL_BITS;
             let mut naflag = false;
             let out: Vec<RComplex> = (0..n)
                 .map(|i| {
@@ -88,10 +87,9 @@ pub fn math2_primitive(
                     // every part of both operands carries the NA bits does
                     // the element answer NA directly — anything less flows
                     // through the computation exactly as GNU arranges.
-                    if yv.r.to_bits() == na_bits
-                        && yv.i.to_bits() == na_bits
-                        && xv.r.to_bits() == na_bits
-                        && xv.i.to_bits() == na_bits
+                    if [yv.r, yv.i, xv.r, xv.i]
+                        .into_iter()
+                        .all(r_core::object::is_na_real)
                     {
                         return RComplex { r: na, i: na };
                     }
@@ -188,7 +186,7 @@ pub fn math2_primitive(
             let y = ys[i % ys.len()];
             // GNU's if_NA_Math2_set exactly — the NA payload wins outright,
             // any other NaN input answering R_NaN before the kernel runs.
-            if x.to_bits() == na_bits || y.to_bits() == na_bits {
+            if r_core::object::is_na_real(x) || r_core::object::is_na_real(y) {
                 f64::from_bits(na_bits)
             } else if x.is_nan() || y.is_nan() {
                 f64::NAN
