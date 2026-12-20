@@ -34,18 +34,20 @@ Run a selection, recall a command or inspect a variable in the same R session. D
 
 The [browser workbench](apps/workbench/README.md#browser-workbench) lets you switch from Rove’s default Rust runtime to [webR](https://docs.r-wasm.org/webr/latest/), which runs GNU R in WebAssembly and supports more packages.
 
-Rove’s slim Wasm module was **29% smaller** than webR 0.6.1 with the same Brotli settings. The table compares core modules only. Timings are medians after warmup in Chromium on an Apple M2 Max.
+Rove’s slim Wasm module was **27% smaller** than webR 0.6.1 with the same Brotli settings. Sizes cover core modules only. Slim uses the [faster build setting](docs/performance.md#rove-and-webr-in-chromium). Timings are medians after warmup in Chromium on an Apple M2 Max.
 
 | Measure | Rove | Slim | webR |
 | --- | ---: | ---: | ---: |
-| Wasm (MB) | 10.59 | 8.35 | 11.73 |
-| Vector (ms) | 0.44 | 0.52 | 0.45 |
-| `lm` (ms) | 0.96 | 1.44 | 1.16 |
-| `%*%` (ms) | 1.38 | 1.70 | 2.73 |
-| `crossprod` (ms) | 0.73 | 0.93 | 2.25 |
-| `solve` (ms) | 1.90 | 2.23 | 1.23 |
+| Wasm (MB) | 10.79 | 8.58 | 11.73 |
+| Vector (ms) | 0.45 | 0.40 | 0.46 |
+| `lm` (ms) | 1.04 | 1.22 | 1.30 |
+| `%*%` (ms) | 1.50 | 1.65 | 2.97 |
+| `crossprod` (ms) | 0.83 | 0.88 | 2.42 |
+| `solve` (ms) | 2.13 | 2.13 | 1.45 |
 
-Full Rove led on [four of six linear fits](docs/performance.md#linear-models). webR led on the categorical and log-transformed fits and the linear solve. Both Rove builds were faster at matrix multiplication. Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
+Both Rove builds led on [six of seven linear fits](docs/performance.md#linear-models) and matrix multiplication. webR led on the fit with a row subset, linear solves and loops. [See all 57 comparisons](docs/performance.md#everyday-workloads).
+
+Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
 
 [Run the benchmark](docs/performance.md#rove-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
 

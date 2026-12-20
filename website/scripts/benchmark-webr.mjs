@@ -1,5 +1,4 @@
 // Standalone, local browser comparison. See docs/performance.md for setup.
-import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { cpus } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -104,12 +103,77 @@ if (process.argv.includes("--models")) {
   )
 }
 
+// Work with common R objects, identical in each worker. Construct the
+// inputs once so every timing measures the operation named in its row.
+if (process.argv.includes("--workloads")) {
+  setup += `
+    numbers <- x[1:10000]
+    ids <- seq_len(1000)
+    key <- ids %% 20L
+    groups <- factor(key)
+    records <- data.frame(id=ids, key=key, value=predictor)
+    lookup <- data.frame(key=0:19, weight=seq_len(20))
+    text <- paste0("sample_", key, "_", ids)
+    csv <- paste(c("id,key", paste(ids, key, sep=",")), collapse="\\n")
+    flags <- as.integer(response > 3)
+    recordsNew <- data.frame(predictor = predictor + 0.25)
+    model <- lm(response ~ predictor)
+    baseLoop <- function(z) {
+      total <- 0
+      for (a in z) total <- total + a * a
+      total
+    }
+    "ready"
+  `
+  cases.push(
+    ["sum(x)", 12],
+    ["mean(x)", 12],
+    ["sd(x)", 8],
+    ["median(numbers)", 4],
+    ["cor(U)", 3],
+    ["cumsum(x)", 6],
+    ["sqrt(abs(x))", 6],
+    ["log1p(abs(x))", 4],
+    ["ifelse(numbers > 0, numbers, 0)", 3],
+    ["numbers[numbers > 0]", 5],
+    ["match(numbers, numbers)", 2],
+    ["duplicated(numbers)", 3],
+    ["table(groups)", 3],
+    ["tapply(predictor, groups, mean)", 2],
+    ["rowsum(predictor, key)", 3],
+    ["records[records$key < 5, ]$value", 4],
+    ["aggregate(value ~ key, records, mean)$value", 1],
+    ["merge(records, lookup, by = 'key')$weight", 1],
+    ["read.csv(text = csv)$key", 1],
+    ["grepl('^sample_1[0-9]_', text)", 3],
+    ["nchar(gsub('[0-9]+', 'X', text))", 2],
+    ["lengths(strsplit(text, '_', fixed = TRUE))", 2],
+    ["as.integer(factor(text))", 2],
+    ["baseLoop(predictor)", 2],
+    ["vapply(abs(predictor), sqrt, 0.0)", 2],
+    ["apply(U, 2, mean)", 2],
+    ["colMeans(U)", 6],
+    ["rowSums(U)", 6],
+    ["chol(S)", 2],
+    ["svd(U, nu = 0, nv = 0)$d", 1],
+    ["Mod(fft(x[1:8192]))", 3],
+    ["predict(model, newdata = recordsNew)", 3],
+    ["coef(glm(flags ~ predictor, family = binomial()))", 1],
+    ["coef(lm(response ~ predictor, subset = predictor > 0))", 2],
+    ["dnorm(numbers)", 3],
+    ["pnorm(numbers)", 3],
+    ["unname(t.test(predictor)$statistic)", 2]
+  )
+}
+
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage()
+  const seconds = process.argv.includes("--workloads") ? 300 : 120
   const timeout = setTimeout(
-    () => page.close({ reason: "Benchmark timed out after 120 seconds" }),
-    120_000
+    () =>
+      page.close({ reason: `Benchmark timed out after ${seconds} seconds` }),
+    seconds * 1000
   )
   page.on("close", () => clearTimeout(timeout))
   // Keep both engines and webR's libraries local, including worker requests.
@@ -181,33 +245,43 @@ try {
       }
       const rows = []
       for (const [expression, count] of cases) {
-        const code = `for (i in 1:${count}) y <- ${expression}
+        let current
+        try {
+          const code = `for (i in 1:${count}) y <- ${expression}
                     sprintf("%.15g", sum(y))`
-        const names = Object.keys(engines)
-        const samples = { full: [], slim: [], webr: [] }
-        const answers = []
-        // Rotate first position, warm up three times and keep nine batches.
-        for (let i = 0; i < 12; i++) {
-          for (const name of names) {
-            const start = performance.now()
-            const answer = await engines[name](code)
-            const elapsed = performance.now() - start
-            answers.push(answer.trim() ? Number(answer) : NaN)
-            if (i >= 3) samples[name].push(elapsed / count)
+          const names = Object.keys(engines)
+          const samples = { full: [], slim: [], webr: [] }
+          const answers = { full: [], slim: [], webr: [] }
+          // Rotate first position, warm up three times and keep nine batches.
+          for (let i = 0; i < 12; i++) {
+            for (const name of names) {
+              current = name
+              const start = performance.now()
+              const answer = await engines[name](code)
+              const elapsed = performance.now() - start
+              answers[name].push(answer.trim() ? Number(answer) : NaN)
+              if (i >= 3) samples[name].push(elapsed / count)
+            }
+            names.push(names.shift())
           }
-          names.push(names.shift())
-        }
-        const medians = Object.fromEntries(
-          names.map((name) => [name, samples[name].sort((a, b) => a - b)[4]])
-        )
-        const checks = []
-        for (const name of names) {
-          const result = await engines[name](
-            'v <- as.double(y); paste(length(v), sprintf("%.15g", sum(v * v)), sprintf("%.15g", sum(seq_along(v) * v)))'
+          const medians = Object.fromEntries(
+            names.map((name) => [name, samples[name].sort((a, b) => a - b)[4]])
           )
-          checks.push(result.split(" ").map(Number))
+          const checks = []
+          for (const name of Object.keys(engines)) {
+            current = name
+            const result = await engines[name](
+              `v <- as.double(y)
+               n <- length(v)
+               at <- if (n <= 128) seq_len(n) else 1 + floor((0:127) * (n - 1) / 127)
+               paste(sprintf("%.15g", c(n, sum(v * v), sum(seq_along(v) * v), v[at])), collapse = " ")`
+            )
+            checks.push(result.split(" ").map(Number))
+          }
+          rows.push({ expression, medians, answers, checks })
+        } catch (error) {
+          rows.push({ expression, failure: current + ": " + error.message })
         }
-        rows.push({ expression, medians, answers, checks })
       }
       return rows
     },
@@ -223,21 +297,35 @@ try {
   console.log(
     "| R expression | Full (ms) | Slim (ms) | webR (ms) |\n| --- | ---: | ---: | ---: |"
   )
-  for (const { expression, medians, answers, checks } of rows) {
-    assert.ok(
-      answers.every((x) => matches(x, answers[0])),
-      expression + " sum mismatch"
-    )
-    assert.ok(
-      checks.every(
-        ([n, norm, weighted]) =>
-          n > 0 &&
-          n === checks[0][0] &&
-          matches(norm, checks[0][1]) &&
-          matches(weighted, checks[0][2])
-      ),
-      expression + " length, sum of squares or position-weighted sum mismatch"
-    )
+  // Keep reporting independent rows after a failure, but never count an
+  // exception or an output mismatch as a performance result.
+  for (const { expression, medians, answers, checks, failure } of rows) {
+    let issue = failure
+    if (!issue) {
+      const reference = checks[2]
+      for (const [index, name] of ["full", "slim", "webr"].entries()) {
+        if (!answers[name].every((x) => matches(x, answers.webr[0]))) {
+          issue = name + " sum mismatch"
+          break
+        }
+        const result = checks[index]
+        if (
+          result[0] <= 0 ||
+          result[0] !== reference[0] ||
+          result.length !== reference.length ||
+          !result.every((x, i) => matches(x, reference[i]))
+        ) {
+          issue =
+            name + " length, sum of squares, weighted sum or sample mismatch"
+          break
+        }
+      }
+    }
+    if (issue) {
+      process.exitCode = 1
+      console.error(expression, issue)
+      continue
+    }
     const times = [medians.full, medians.slim, medians.webr]
       .map((ms) => ms.toFixed(2))
       .join(" | ")

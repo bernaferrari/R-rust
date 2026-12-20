@@ -72,7 +72,10 @@ Run `RPORT_WASM_PKG=../target/website-runtime pnpm dev` to switch back.
 [Compare Rove with webR in Chromium](../docs/performance.md#rove-and-webr-in-chromium).
 After setup, run `pnpm bench:webr` for the five core timings. Add `--models`
 for [six linear fits](../docs/performance.md#linear-models), `--extended` for
-more statistics and vector operations, or `--sizes` for Brotli sizes.
+more numerical routines, `--workloads` for [37 everyday operations](../docs/performance.md#everyday-workloads),
+or `--sizes` for Brotli sizes. The published comparison uses
+`CARGO_PROFILE_RELEASE_OPT_LEVEL=s pnpm build:runtime:slim`. The default
+slim build uses `z` to minimize size.
 
 ## Checks and production build
 

@@ -13,29 +13,34 @@ cd website
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
 pnpm build:runtime
-pnpm build:runtime:slim
-pnpm bench:webr
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s pnpm build:runtime:slim
+pnpm bench:webr --extended --models --workloads
 ```
 
-From `website/`, run `pnpm bench:webr --extended --models` to include all the
-vector, statistics and [linear model](#linear-models) tests below. Use
-`pnpm bench:webr --sizes` to recompress the binaries and reproduce the size
-comparison. See the [build requirements](../website/README.md#checks-and-production-build).
+The one-command override builds slim with Rust’s `s` optimization level.
+It trades some compressed size for speed. Plain `pnpm build:runtime:slim`
+still defaults to `z`. Neither command changes your local Cargo settings.
+
+Run `pnpm bench:webr` for the five core timings. Add `--models` for five more
+[linear models](#linear-models), `--extended` for ten numerical tests or
+`--workloads` for 37 [everyday operations](#everyday-workloads).
+Use `--sizes` to recompress the binaries and reproduce the size comparison.
+See the [build requirements](../website/README.md#checks-and-production-build).
 
 ### What ran
 
 The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
 M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
-`01eb67a4f`. Each engine used a separate worker. All three loaded local
+`4ba12fd06`. Each engine used a separate worker. All three loaded local
 assets, initialized their sessions and created the same inputs before timing.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `x * x + 2 * x + 1` | 0.44 | 0.52 | 0.45 |
-| `coef(lm(response ~ predictor))` | 0.96 | 1.44 | 1.16 |
-| `A %*% B` | 1.38 | 1.70 | 2.73 |
-| `crossprod(A)` | 0.73 | 0.93 | 2.25 |
-| `solve(S, b)` | 1.90 | 2.23 | 1.23 |
+| `x * x + 2 * x + 1` | 0.45 | 0.40 | 0.46 |
+| `coef(lm(response ~ predictor))` | 1.04 | 1.22 | 1.30 |
+| `A %*% B` | 1.50 | 1.65 | 2.97 |
+| `crossprod(A)` | 0.83 | 0.88 | 2.42 |
+| `solve(S, b)` | 2.13 | 2.13 | 1.45 |
 
 The vector has 100,000 doubles. The linear fit uses 1,000 observations
 and one predictor. Both matrices are 192 × 192 doubles. The solve uses
@@ -47,34 +52,37 @@ the median across three runs. The order rotates each round. Each batch runs the 
 expression 1–12 times and returns one checksum. Timing includes parsing,
 evaluation, the checksum and one worker round trip per batch. The harness
 compares sums after every batch. It also checks final lengths, sums of squares
-and position-weighted sums to catch ordering errors.
+and position-weighted sums. It compares all values for results with up to 128
+entries and 128 evenly spaced values for longer results. If any check fails,
+the script reports the error, skips that timing and exits with a failure status
+after the remaining comparisons.
 It accepts differences up to `1e-8 * max(1, abs(reference))`. Matching summaries
 are a sanity check. See [conformance](conformance.md) for numerical tests.
 
 ### Linear models
 
-Run `pnpm bench:webr --models` to compare six `coef(lm(...))` calls on the
-same 1,000 observations. Times are milliseconds per fit. The two previous
-builds are from `87700d531`. The data frame and factor are created before
-timing. Each call constructs a fresh model.
+Run `pnpm bench:webr --models` for the first six `coef(lm(...))` calls
+on 1,000 observations. Add `--workloads` for the row subset. Times are
+milliseconds per fit. The earlier results are from `01eb67a4f` with slim
+at `z`. The data frame and factor are created before timing. Each call
+constructs a fresh model.
 
 | Predictors or options | Previous full | Full | Previous slim | Slim | webR |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| One numeric predictor | 5.72 | 0.96 | 8.58 | 1.44 | 1.16 |
-| Same predictor from a data frame | 5.84 | 0.80 | 8.52 | 1.26 | 1.04 |
-| Three numeric predictors | 9.32 | 0.88 | 14.04 | 1.36 | 1.32 |
-| Factor and numeric predictor | 9.47 | 4.10 | 14.33 | 6.27 | 1.80 |
-| Log-transformed predictor | 6.35 | 2.35 | 9.65 | 3.70 | 1.10 |
-| One predictor with weights | 5.88 | 0.88 | 8.85 | 1.42 | 1.15 |
+| One numeric predictor | 0.96 | 1.04 | 1.44 | 1.22 | 1.30 |
+| Same predictor from a data frame | 0.80 | 0.88 | 1.26 | 1.06 | 1.22 |
+| Three numeric predictors | 0.88 | 0.90 | 1.36 | 1.08 | 1.54 |
+| Factor and numeric predictor | 4.10 | 1.43 | 6.27 | 1.67 | 2.03 |
+| Log-transformed predictor | 2.35 | 0.93 | 3.70 | 1.10 | 1.30 |
+| One predictor with weights | 0.88 | 1.00 | 1.42 | 1.18 | 1.35 |
+| Subset where predictor > 0 | — | 2.10 | — | 2.60 | 1.45 |
 
-The full build finished four of the six fits faster than webR. webR led
-on all six against slim. Most of the improvement came from preparing the
-data for QR. Rove now builds
-simple additive terms and numeric design matrices in Rust. It checks column
-names, types, lengths and formula order each time. Factors and transformations
-still need more general handling. The [regression tests](../crates/r-base/tests/fixtures/lm-additive.R)
-check row names, missing values, factor levels, weights, offsets and changes
-to the input between fits.
+Rove now builds additive terms, numeric columns and ordinary treatment
+contrasts in Rust. R still evaluates transformations and custom methods on each
+call. The [regression tests](../crates/r-base/tests/fixtures/lm-additive.R)
+check reference levels, contrasts, transformed variables, weights, offsets,
+missing rows and changes to the input between fits. The row subset is new
+to this comparison. webR completed it 0.65 ms faster than full Rove.
 
 ### Extended comparison
 
@@ -83,16 +91,16 @@ build at `1f973026c`. The other three use the same versions as the [core timings
 
 | Operation | Previous full | Full | Slim | webR |
 | --- | ---: | ---: | ---: | ---: |
-| `unique(x)` | 1664.00 | 2.90 | 5.30 | 2.60 |
-| `order(x)` | 45.20 | 3.00 | 6.43 | 2.47 |
-| `sort(x)` | 45.33 | 3.37 | 7.13 | 3.53 |
-| `quantile(x)` | 45.90 | 3.87 | 7.87 | 2.43 |
-| `lm.fit(X, response)` coefficients | 0.38 | 0.22 | 0.46 | 0.20 |
-| `qr(U)` factors | 3.50 | 0.37 | 0.67 | 0.47 |
-| `dist(U)` | 96.10 | 20.50 | 20.10 | 17.50 |
-| `solve(S, b, tol = 0)` | 1.77 | 1.72 | 2.02 | 1.05 |
-| Symmetric eigenvalues of `S` | 62.10 | 3.50 | 4.90 | 3.00 |
-| `loess(response ~ predictor)` fitted values | 648.90 | 9.20 | 11.50 | 7.90 |
+| `unique(x)` | 1664.00 | 3.30 | 3.40 | 3.10 |
+| `order(x)` | 45.20 | 3.37 | 3.63 | 2.77 |
+| `sort(x)` | 45.33 | 3.77 | 4.13 | 3.97 |
+| `quantile(x)` | 45.90 | 4.50 | 4.87 | 2.87 |
+| `lm.fit(X, response)` coefficients | 0.38 | 0.30 | 0.34 | 0.24 |
+| `qr(U)` factors | 3.50 | 0.47 | 0.50 | 0.60 |
+| `dist(U)` | 96.10 | 22.10 | 21.20 | 19.30 |
+| `solve(S, b, tol = 0)` | 1.77 | 1.93 | 1.90 | 1.25 |
+| Symmetric eigenvalues of `S` | 62.10 | 3.90 | 4.10 | 3.70 |
+| `loess(response ~ predictor)` fitted values | 648.90 | 10.30 | 11.20 | 9.00 |
 
 The vector contains 100,000 values with repeated keys. `unique()` now uses a
 hash set and the single-key numeric sort uses stable radix passes for large
@@ -103,6 +111,98 @@ the full 1,000 × 1,000 hat matrix. Exact statistics still use that matrix.
 to `lm.fit()` skips formula processing and model construction. `U` has 1,000
 rows and 16 columns. Setting `tol = 0` isolates the cost of solving without
 the reciprocal condition check. The default `solve()` keeps that check.
+
+### Everyday workloads
+
+[Download all 57 comparisons](webr-benchmarks.csv) with each of the three runs
+and the medians in milliseconds. Each operation counts once. The middle
+column groups timings within 5% of webR to make small differences easier to
+spot. This threshold is descriptive. No significance test was performed.
+
+| Across 57 operations | Faster than webR | Within 5% | Slower than webR |
+| --- | ---: | ---: | ---: |
+| Full | 26 | 3 | 28 |
+| Slim (`s`) | 25 | 1 | 31 |
+
+Full Rove had the largest relative lead on `mean(x)` at 0.31 ms compared
+with 4.41 ms for webR. Its largest relative gap was the 8,192-point FFT
+including magnitudes, at 1.73 ms compared with 0.47 ms. Computing the
+1,000-row binomial model took 4.50 ms in both.
+
+These 37 additional tests use the same vector `x` and 1,000-row model inputs
+as the core tests. `numbers` takes the first 10,000 values of `x`. The data
+frame, CSV and string vector contain 1,000 rows each. Groups use 20 keys.
+The loop sums squared values in R. CSV input is a two-column string already
+in memory. Timing excludes worker startup and downloads.
+
+<details>
+<summary>Summary statistics and vectors</summary>
+
+| R expression | Full (ms) | Slim (ms) | webR (ms) |
+| --- | ---: | ---: | ---: |
+| `sum(x)` | 0.27 | 0.28 | 1.65 |
+| `mean(x)` | 0.31 | 0.32 | 4.41 |
+| `sd(x)` | 1.32 | 1.59 | 10.59 |
+| `median(numbers)` | 0.55 | 0.63 | 0.40 |
+| `cor(U)` | 2.57 | 2.47 | 10.40 |
+| `cumsum(x)` | 0.33 | 0.38 | 2.13 |
+| `sqrt(abs(x))` | 0.53 | 0.53 | 0.97 |
+| `log1p(abs(x))` | 1.20 | 1.20 | 1.32 |
+| `ifelse(numbers > 0, numbers, 0)` | 0.33 | 0.40 | 0.43 |
+| `numbers[numbers > 0]` | 0.14 | 0.14 | 0.16 |
+| `match(numbers, numbers)` | 0.60 | 0.60 | 0.50 |
+| `duplicated(numbers)` | 0.43 | 0.47 | 0.33 |
+
+</details>
+
+<details>
+<summary>Tables, CSV and strings</summary>
+
+| R expression | Full (ms) | Slim (ms) | webR (ms) |
+| --- | ---: | ---: | ---: |
+| `table(groups)` | 0.33 | 0.40 | 0.30 |
+| `tapply(predictor, groups, mean)` | 0.75 | 0.90 | 0.70 |
+| `rowsum(predictor, key)` | 0.43 | 0.47 | 0.33 |
+| `records[records$key < 5, ]$value` | 0.35 | 0.38 | 0.28 |
+| `aggregate(value ~ key, records, mean)$value` | 3.10 | 3.60 | 2.70 |
+| `merge(records, lookup, by = 'key')$weight` | 1.50 | 1.70 | 2.00 |
+| `read.csv(text = csv)$key` | 2.60 | 3.00 | 1.60 |
+| `grepl('^sample_1[0-9]_', text)` | 0.40 | 0.47 | 0.37 |
+| `nchar(gsub('[0-9]+', 'X', text))` | 0.95 | 1.25 | 0.75 |
+| `lengths(strsplit(text, '_', fixed = TRUE))` | 0.90 | 1.00 | 0.45 |
+| `as.integer(factor(text))` | 0.95 | 1.10 | 0.70 |
+
+</details>
+
+<details>
+<summary>Iteration and matrices</summary>
+
+| R expression | Full (ms) | Slim (ms) | webR (ms) |
+| --- | ---: | ---: | ---: |
+| `baseLoop(predictor)` | 1.25 | 1.45 | 0.50 |
+| `vapply(abs(predictor), sqrt, 0.0)` | 0.90 | 1.15 | 0.45 |
+| `apply(U, 2, mean)` | 1.60 | 1.85 | 1.65 |
+| `colMeans(U)` | 0.17 | 0.22 | 0.38 |
+| `rowSums(U)` | 0.20 | 0.23 | 0.43 |
+| `chol(S)` | 1.30 | 1.40 | 1.20 |
+| `svd(U, nu = 0, nv = 0)$d` | 0.90 | 1.10 | 1.00 |
+| `Mod(fft(x[1:8192]))` | 1.73 | 1.80 | 0.47 |
+
+</details>
+
+<details>
+<summary>Models and distributions</summary>
+
+| R expression | Full (ms) | Slim (ms) | webR (ms) |
+| --- | ---: | ---: | ---: |
+| `predict(model, newdata = recordsNew)` | 1.37 | 1.57 | 0.83 |
+| `coef(glm(flags ~ predictor, family = binomial()))` | 4.50 | 4.90 | 4.50 |
+| `coef(lm(response ~ predictor, subset = predictor > 0))` | 2.10 | 2.60 | 1.45 |
+| `dnorm(numbers)` | 0.30 | 0.33 | 0.40 |
+| `pnorm(numbers)` | 0.37 | 0.37 | 0.47 |
+| `unname(t.test(predictor)$statistic)` | 0.50 | 0.50 | 0.55 |
+
+</details>
 
 ### Matrix products in Wasm
 
@@ -127,8 +227,8 @@ their previous rounding and reduction order.
 
 | File | Raw bytes | Brotli bytes |
 | --- | ---: | ---: |
-| Rove full Wasm | 20,034,572 | 10,594,080 |
-| Rove slim Wasm | 17,005,662 | 8,347,102 |
+| Rove full Wasm | 20,229,160 | 10,790,751 |
+| Rove slim Wasm | 17,584,021 | 8,575,648 |
 | webR `R.wasm` | 18,653,928 | 11,733,949 |
 | webR `libRblas.so` | 384,530 | 55,226 |
 | webR `libRlapack.so` | 1,895,617 | 505,099 |
