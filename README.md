@@ -38,14 +38,14 @@ Rove’s slim Wasm module was **29% smaller** than webR 0.6.1 with the same Brot
 
 | Measure | Rove | Slim | webR |
 | --- | ---: | ---: | ---: |
-| Wasm (MB) | 10.60 | 8.33 | 11.73 |
-| Vector (ms) | 0.42 | 0.48 | 0.46 |
-| `lm` (ms) | 5.96 | 8.64 | 1.12 |
-| `%*%` (ms) | 76.65 | 74.90 | 2.80 |
-| `crossprod` (ms) | 39.67 | 38.82 | 2.28 |
-| `solve` (ms) | 1.97 | 2.33 | 1.22 |
+| Wasm (MB) | 10.61 | 8.33 | 11.73 |
+| Vector (ms) | 0.42 | 0.51 | 0.47 |
+| `lm` (ms) | 6.22 | 9.14 | 1.20 |
+| `%*%` (ms) | 1.47 | 1.88 | 2.88 |
+| `crossprod` (ms) | 0.82 | 1.05 | 2.33 |
+| `solve` (ms) | 2.05 | 2.43 | 1.28 |
 
-Vector arithmetic was close. webR was faster on the 192 × 192 matrices and the linear fit. Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
+Both Rove builds were faster at multiplying 192 × 192 matrices. webR was faster at fitting the linear model and solving the linear system. Rove ships its [BLAS and LAPACK routines](docs/performance.md#what-the-modules-contain) in Rust, so you don’t need a system BLAS or a Fortran compiler.
 
 [Run the benchmark](docs/performance.md#rove-and-webr-in-chromium) · [Native R and OpenBLAS](docs/performance.md#native-gnu-r-and-openblas) · [What slim omits](website/README.md#smaller-analysis-build)
 

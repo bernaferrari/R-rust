@@ -25,16 +25,16 @@ than the timing run. See the [build requirements](../website/README.md#checks-an
 
 The [benchmark](../website/scripts/benchmark-webr.mjs) ran locally on an Apple
 M2 Max with Chromium 161.0.8219.4, Node 24.22.3 and the Rove runtime at
-`1e62d9f6a`. Each engine used a separate worker. All three loaded local
+`32387b8f5`. Each engine used a separate worker. All three loaded local
 assets, initialized their sessions and created the same inputs before timing.
 
 | R expression | Full (ms) | Slim (ms) | webR (ms) |
 | --- | ---: | ---: | ---: |
-| `x * x + 2 * x + 1` | 0.42 | 0.48 | 0.46 |
-| `coef(lm(response ~ predictor))` | 5.96 | 8.64 | 1.12 |
-| `A %*% B` | 76.65 | 74.90 | 2.80 |
-| `crossprod(A)` | 39.67 | 38.82 | 2.28 |
-| `solve(S, b)` | 1.97 | 2.33 | 1.22 |
+| `x * x + 2 * x + 1` | 0.42 | 0.51 | 0.47 |
+| `coef(lm(response ~ predictor))` | 6.22 | 9.14 | 1.20 |
+| `A %*% B` | 1.47 | 1.88 | 2.88 |
+| `crossprod(A)` | 0.82 | 1.05 | 2.33 |
+| `solve(S, b)` | 2.05 | 2.43 | 1.28 |
 
 The vector has 100,000 doubles. The linear fit uses 1,000 observations
 and one predictor. Both matrices are 192 × 192 doubles. The solve uses
@@ -48,12 +48,29 @@ compares sums after every batch and checks final lengths and sums of squares.
 It accepts differences up to `1e-8 * max(1, abs(reference))`. Matching summaries
 are a sanity check. See [conformance](conformance.md) for numerical tests.
 
+### Matrix products in Wasm
+
+On the same benchmark, the full build went from 76.65 to 1.47 ms for
+`A %*% B` and from 39.67 to 0.82 ms for `crossprod(A)` between
+`1e62d9f6a` and `32387b8f5`. The slim build went from 74.90 to 1.88 ms
+and from 38.82 to 1.05 ms respectively.
+
+For real matrix products, Wasm now rounds the multiplication before
+the addition, matching webR 0.6.1. This avoids a software fused multiply-add
+inside the dot product. The order of summation is unchanged. Cancellation
+can expose a difference from a fused native BLAS. For example,
+`-1 + (1 + 2^-27) * (1 - 2^-27)` gives zero with separate rounding and
+`-2^-54` with a fused multiply-add. The [browser regression test](../website/tests/fixtures/wasm-matrix-products.R)
+covers this case, non-finite values and rectangular matrices.
+Native builds and the statistical fitting routines keep their previous
+rounding policies.
+
 ### What the modules contain
 
 | File | Raw bytes | Brotli bytes |
 | --- | ---: | ---: |
-| Rove full Wasm | 20,232,398 | 10,599,116 |
-| Rove slim Wasm | 16,999,072 | 8,332,379 |
+| Rove full Wasm | 20,230,545 | 10,605,106 |
+| Rove slim Wasm | 16,998,936 | 8,332,911 |
 | webR `R.wasm` | 18,653,928 | 11,733,949 |
 | webR `libRblas.so` | 384,530 | 55,226 |
 | webR `libRlapack.so` | 1,895,617 | 505,099 |
