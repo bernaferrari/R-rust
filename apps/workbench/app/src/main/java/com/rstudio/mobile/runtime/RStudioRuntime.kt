@@ -836,33 +836,23 @@ class RStudioRuntime(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportDataTo(uri: Uri) {
-        val table = _state.value.dataTable ?: return
-        val sourceName = _state.value.dataSourceName
+        val state = _state.value
+        val table = state.dataTable ?: return
+        val sourceName = state.dataSourceName
+        val owner = session
         runTask("Exporting data…") {
+            val snapshot = state.lastValue
+            check(sourceName != null || snapshot != null) { "Missing table result" }
             withContext(Dispatchers.IO) {
                 context.contentResolver.openOutputStream(uri, "wt").use { output ->
                     requireNotNull(output) { "Could not open data destination" }
                     output.bufferedWriter(Charsets.UTF_8).use { writer ->
                         if (sourceName == null) {
-                            writeCsvPage(writer, table.columns, table.rows)
+                            writer.writeSnapshotCsv(requireNotNull(snapshot))
                         } else {
-                            var offset = 0UL
-                            var totalRows = ULong.MAX_VALUE
-                            var rowsWritten: ULong
-                            var wroteHeader = false
-                            do {
-                                val page = session.dataFramePage(sourceName, offset, EXPORT_PAGE_SIZE)
-                                val next = page.toDataTable(sourceName)
-                                    ?: error("$sourceName is no longer a rectangular table")
-                                if (!wroteHeader) {
-                                    writeCsvHeader(writer, next.columns)
-                                    wroteHeader = true
-                                }
-                                writeCsvRows(writer, next.rows)
-                                if (totalRows == ULong.MAX_VALUE) totalRows = page.totalRows
-                                rowsWritten = next.rows.size.toULong()
-                                offset += rowsWritten
-                            } while (offset < totalRows && rowsWritten > 0UL)
+                            writer.writeDataFrameCsv { offset ->
+                                owner.dataFramePage(sourceName, offset, EXPORT_PAGE_SIZE)
+                            }
                         }
                     }
                 }
@@ -1363,27 +1353,6 @@ private fun DataFramePage.toDataTable(title: String): DataTable? =
         rowOffset = offset.coerceAtMost(Int.MAX_VALUE.toULong()).toInt(),
     )
 
-private fun writeCsvPage(
-    writer: java.io.BufferedWriter,
-    columns: List<String>,
-    rows: List<List<String>>,
-) {
-    writeCsvHeader(writer, columns)
-    writeCsvRows(writer, rows)
-}
-
-private fun writeCsvHeader(writer: java.io.BufferedWriter, columns: List<String>) {
-    writer.write(columns.joinToString(",") { csvCell(it) })
-    writer.newLine()
-}
-
-private fun writeCsvRows(writer: java.io.BufferedWriter, rows: List<List<String>>) {
-    rows.forEach { row ->
-        writer.write(row.joinToString(",") { csvCell(it) })
-        writer.newLine()
-    }
-}
-
 class RStudioRuntimeFactory(private val application: Application) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
@@ -1429,11 +1398,12 @@ fun RValue.toDataTable(maxRows: Int = DATA_PAGE_SIZE, startRow: Int = 0): DataTa
     val isMatrixLike = metadata.dim.orEmpty().size == 2 && kind != RValueKind.LIST
 
     if (isDataFrame && kind == RValueKind.LIST && listValues.isNotEmpty()) {
-        val columns = metadata.names.orEmpty()
-            .mapIndexed { index, name -> name?.takeIf { it.isNotBlank() } ?: "V${index + 1}" }
+        val columns = List(listValues.size) { index ->
+            metadata.names?.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "V${index + 1}"
+        }
         val rowCount = listValues.maxOf { it.vectorLength() }
         val from = startRow.coerceIn(0, rowCount)
-        val rows = (from until minOf(rowCount, from + maxRows)).map { row ->
+        val rows = (from until (from + maxRows.coerceIn(0, rowCount - from))).map { row ->
             listValues.map { column -> column.valueAt(row) }
         }
         return DataTable(
@@ -1453,7 +1423,7 @@ fun RValue.toDataTable(maxRows: Int = DATA_PAGE_SIZE, startRow: Int = 0): DataTa
             ?.mapIndexed { index, name -> name?.takeIf { it.isNotBlank() } ?: "V${index + 1}" }
             ?: (1..colCount).map { "V$it" }
         val from = startRow.coerceIn(0, rowCount)
-        val rows = (from until minOf(rowCount, from + maxRows)).map { row ->
+        val rows = (from until (from + maxRows.coerceIn(0, rowCount - from))).map { row ->
             (0 until colCount).map { col -> valueAt(row + col * rowCount) }
         }
         return DataTable("matrix ${rowCount}x$colCount", columns, rows, rowCount, from)
@@ -1505,9 +1475,6 @@ internal fun projectDirectoryCommand(projectRoot: String?, appFilesDir: String):
 private fun escapeRString(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 
-private fun csvCell(value: String): String =
-    if (value.any { it == ',' || it == '"' || it == '\n' }) "\"${value.replace("\"", "\"\"")}\"" else value
-
 private fun String.sanitizeFileName(): String =
     replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "untitled.R" }
 
@@ -1540,5 +1507,4 @@ private const val MAX_CONSOLE_CHARS = 250_000
 private const val MAX_CONSOLE_HISTORY = 100
 private const val MAX_PLOT_HISTORY = 20
 private const val DATA_PAGE_SIZE = 200
-private const val EXPORT_PAGE_SIZE = 500UL
 private const val MAX_PACKAGE_BYTES = 100L * 1024L * 1024L
