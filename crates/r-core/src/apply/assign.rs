@@ -174,7 +174,7 @@ pub fn assign_form(
 /// Fire an active binding's write closure with the assigned value exactly
 /// as the registry's `invoke_active_write` arranges: the value rides as a
 /// pre-forced promise the application machinery itself roots.
-fn invoke_active_write(
+pub fn invoke_active_write(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     fun: ValueId,

@@ -51,13 +51,13 @@ pub fn s4_all_slots(heap: &Heap, class: &str) -> Vec<(String, String)> {
             break;
         }
         match heap.eval.s4_classes.get(&name) {
-            Some((slots, parent, _validity)) => {
-                for (sname, stype) in slots {
+            Some(entry) => {
+                for (sname, stype) in &entry.slots {
                     if seen.insert(sname.clone()) {
                         out.push((sname.clone(), stype.clone()));
                     }
                 }
-                current = parent.clone();
+                current = entry.parent.clone();
             }
             None => break,
         }

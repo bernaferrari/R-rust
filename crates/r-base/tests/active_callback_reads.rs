@@ -48,3 +48,53 @@ stopifnot(identical(probe(), list(5L, 5L, list())), hits == 4L)
         )
         .unwrap();
 }
+
+#[test]
+fn complex_superassign_invokes_active_binding() {
+    Session::new()
+        .eval_script(
+            r##"
+backing <- c(10, 20, 30)
+writes <- 0L
+env <- new.env(parent = globalenv())
+makeActiveBinding("x", function(v) {
+    if (missing(v)) {
+        backing
+    } else {
+        writes <<- writes + 1L
+        backing <<- v
+    }
+}, env)
+setter <- function() {
+    x[2] <<- 99
+}
+environment(setter) <- env
+setter()
+stopifnot(
+    bindingIsActive("x", env),
+    identical(backing, c(10, 99, 30)),
+    writes == 1L
+)
+
+locked_env <- new.env(parent = globalenv())
+locked_env$y <- c(1, 2, 3)
+lockBinding("y", locked_env)
+locked_setter <- function() {
+    y[1] <<- 42
+}
+environment(locked_setter) <- locked_env
+err <- tryCatch(
+    {
+        locked_setter()
+        ""
+    },
+    error = conditionMessage
+)
+stopifnot(
+    grepl("locked binding", err),
+    identical(locked_env$y, c(1, 2, 3))
+)
+"##,
+        )
+        .unwrap();
+}

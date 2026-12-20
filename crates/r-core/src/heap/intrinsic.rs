@@ -69,11 +69,7 @@ impl EvalState {
             out.extend(handlers.iter().copied());
         }
         out.extend(self.s3_dispatch.iter().map(|(_, object, _)| *object));
-        out.extend(
-            self.s4_classes
-                .values()
-                .filter_map(|(_, _, validity)| *validity),
-        );
+        out.extend(self.s4_classes.values().filter_map(|entry| entry.validity));
         for methods in self.primitive_methods.values() {
             out.extend(methods.generic);
             out.extend(methods.table);

@@ -151,9 +151,14 @@ pub fn setclass_primitive(
             if is_virtual {
                 heap.eval.s4_classes.remove(&class_name);
             } else {
-                heap.eval
-                    .s4_classes
-                    .insert(class_name, (slots, contains_first, validity));
+                heap.eval.s4_classes.insert(
+                    class_name,
+                    r_core::heap::S4ClassEntry {
+                        slots,
+                        parent: contains_first,
+                        validity,
+                    },
+                );
             }
         }
     }
@@ -168,10 +173,11 @@ pub fn s4_inherits(heap: &Heap, class: &str, target: &str) -> bool {
         if name == target {
             return true;
         }
-        current = match heap.eval.s4_classes.get(&name) {
-            Some((_, parent, _validity)) => parent.clone(),
-            None => None,
-        };
+        current = heap
+            .eval
+            .s4_classes
+            .get(&name)
+            .and_then(|entry| entry.parent.clone());
     }
     false
 }

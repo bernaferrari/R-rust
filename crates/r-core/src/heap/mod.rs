@@ -204,16 +204,17 @@ pub type WarningDispatcher = fn(
     ValueId,
 ) -> Result<(), crate::eval::RSignal>;
 
-/// S4 class registry shape — name → (ordered slots with types, contains
-/// parent) exactly as GNU's class table.
-pub type S4ClassTable = std::collections::HashMap<
-    String,
-    (
-        Vec<(String, String)>,
-        Option<String>,
-        Option<crate::id::ValueId>,
-    ),
->;
+/// S4 class registry entry — ordered slot declarations, primary `contains`
+/// parent, and optional validity method closure.
+#[derive(Debug, Clone)]
+pub struct S4ClassEntry {
+    pub slots: Vec<(String, String)>,
+    pub parent: Option<String>,
+    pub validity: Option<crate::id::ValueId>,
+}
+
+/// S4 class registry shape — name → [`S4ClassEntry`].
+pub type S4ClassTable = std::collections::HashMap<String, S4ClassEntry>;
 
 /// Per-session evaluator state. The session lends its symbol interner
 /// separately so evaluation can mutate both disjoint owners.

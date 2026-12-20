@@ -261,6 +261,25 @@ fn final_complex_assignment(
 ) -> Result<(), RSignal> {
     if outer {
         let search_start = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
+        if let Some((_, binding)) = r_core::env::lookup(heap, search_start, sym) {
+            if binding.locked {
+                return Err(EvalError::Condition(format!(
+                    "cannot change value of locked binding for '{}'",
+                    interner.symbol_name(sym)
+                ))
+                .into());
+            }
+            if binding.active {
+                r_core::apply::invoke_active_write(
+                    heap,
+                    interner,
+                    binding.value,
+                    value,
+                    caller_env,
+                )?;
+                return Ok(());
+            }
+        }
         match r_core::env::assign(heap, search_start, sym, value) {
             Ok(r_core::env::AssignOutcome::Assigned)
             | Ok(r_core::env::AssignOutcome::ReplacedActiveBinding) => Ok(()),

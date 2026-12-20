@@ -39,7 +39,7 @@ mod handlers;
 mod lapply;
 mod substitute;
 
-pub use assign::{assign_form, transparent_assign_target};
+pub use assign::{assign_form, invoke_active_write, transparent_assign_target};
 pub use conditions::{
     condition_call, has_condition_handlers, make_condition, make_condition_bytes,
     set_error_message_bytes, signal_condition,

@@ -7,6 +7,7 @@ use std::vec::Vec;
 
 pub mod afm;
 pub mod font;
+pub mod math;
 pub mod ps;
 pub use font::{FontBook, default_font_book};
 
@@ -507,5 +508,3 @@ pub use pdf::{
 };
 pub use scene::{DisplayList, DrawOperation, Scene};
 pub use svg::scene_to_svg;
-
-pub mod math;

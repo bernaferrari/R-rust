@@ -47,32 +47,7 @@ pub(in crate::primitives) fn extracted_binding(
     read_binding(heap, interner, binding, caller_env)
 }
 
-/// Active-binding write — invoke the stored closure with the assigned
-/// value as its single pre-forced argument, exactly as GNU.
-pub fn invoke_active_write(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    fun: ValueId,
-    value: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let forced = heap.alloc(RObject::Promise {
-        expr: value,
-        env: caller_env,
-        value,
-    });
-    let arg_node = heap.alloc(RObject::Pairlist {
-        car: forced,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    match heap.object(fun).cloned() {
-        Some(RObject::Closure { formals, body, env }) => r_core::eval::apply_closure_public(
-            heap, interner, formals, body, env, arg_node, caller_env,
-        ),
-        _ => Err(EvalError::NotCallable.into()),
-    }
-}
+pub use r_core::apply::invoke_active_write;
 
 /// GNU reg.finalizer(e, f, onexit): register a closure finalizer through the
 /// heap's weak-reference mechanism. Keys are environments or external pointers,

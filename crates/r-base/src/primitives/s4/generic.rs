@@ -81,7 +81,10 @@ fn inheritance_distance(heap: &Heap, class: &str, target: &str) -> Option<usize>
         if current == "integer" && target == "numeric" {
             return Some(distance + 1);
         }
-        let Some((_, Some(parent), _)) = heap.eval.s4_classes.get(current) else {
+        let Some(entry) = heap.eval.s4_classes.get(current) else {
+            break;
+        };
+        let Some(parent) = entry.parent.as_deref() else {
             break;
         };
         current = parent;

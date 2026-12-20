@@ -589,8 +589,103 @@ pub(super) fn kernsmooth_linbin(
     }
     heap.check_allocation(count as usize, size_of::<f64>())?;
     let mut result = vec![0.0; count as usize];
-    r_system_math::kernsmooth_linbin(&x, lower, upper, truncate != 0, &mut result)
-        .ok_or_else(invalid)?;
+    kernsmooth_linbin_kernel(&x, lower, upper, truncate != 0, &mut result).ok_or_else(invalid)?;
     let bins = heap.alloc(RObject::Real(result));
     foreign_copyback_result(heap, interner, tagged, values, &[(6, bins)])
+}
+
+/// Apply KernSmooth's linear binning kernel to a caller-owned output buffer.
+///
+/// This is a safe Rust translation of linbin.f from KernSmooth 2.23-27.
+/// Copyright (C) 1995 M. P. Wand. Unlimited use and distribution.
+fn kernsmooth_linbin_kernel(
+    values: &[f64],
+    lower: f64,
+    upper: f64,
+    truncate: bool,
+    bins: &mut [f64],
+) -> Option<()> {
+    let count = bins.len();
+    if count < 2 || !values.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let delta = (upper - lower) / (count - 1) as f64;
+    if !delta.is_finite() || delta <= 0.0 {
+        return None;
+    }
+
+    bins.fill(0.0);
+    let countf = count as f64;
+    for &value in values {
+        let location = (value - lower) / delta + 1.0;
+        if location >= 1.0 && location < countf {
+            let index = location as usize;
+            let fraction = location - index as f64;
+            bins[index - 1] += 1.0 - fraction;
+            bins[index] += fraction;
+        } else if !truncate {
+            bins[if location < 1.0 { 0 } else { count - 1 }] += 1.0;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod linbin_tests {
+    use super::kernsmooth_linbin_kernel;
+
+    #[test]
+    fn linbin_splits_mass_between_neighboring_bins() {
+        let mut bins = [99.0; 5];
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[0.375], 0.0, 1.0, true, &mut bins),
+            Some(())
+        );
+        assert_eq!(bins, [0.0, 0.5, 0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn linbin_places_exact_grid_points_in_their_bin() {
+        let mut bins = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[0.5], 0.0, 1.0, true, &mut bins),
+            Some(())
+        );
+        assert_eq!(bins, [0.0, 0.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn linbin_truncates_or_accumulates_outside_values() {
+        let mut truncated = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[-1.0, 2.0], 0.0, 1.0, true, &mut truncated),
+            Some(())
+        );
+        assert_eq!(truncated, [0.0; 5]);
+
+        let mut kept = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[-1.0, 2.0], 0.0, 1.0, false, &mut kept),
+            Some(())
+        );
+        assert_eq!(kept, [1.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn linbin_rejects_invalid_input_without_touching_bins() {
+        let mut bins = [7.0; 5];
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[0.4], 1.0, 1.0, true, &mut bins),
+            None
+        );
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[f64::NAN], 0.0, 1.0, true, &mut bins),
+            None
+        );
+        assert_eq!(
+            kernsmooth_linbin_kernel(&[0.4], 0.0, 1.0, true, &mut bins[..1]),
+            None
+        );
+        assert_eq!(bins, [7.0; 5]);
+    }
 }
