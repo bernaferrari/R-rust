@@ -26,7 +26,7 @@ pub const MAX_ALPHA_J: f64 = 1e7;
 
 fn warn_order_cap(alpha: f64, workspace: bool, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
-    if workspace {
+    let _ = if workspace {
         write!(
             &mut message,
             "besselJ(x, nu): nu={} > 1e7; too large for bessel_j() algorithm",
@@ -38,14 +38,13 @@ fn warn_order_cap(alpha: f64, workspace: bool, warnings: &mut WarningSink) {
             "besselJ(x, nu): nu={} too large for bessel_j() algorithm",
             General(alpha)
         )
-    }
-    .expect("bounded Bessel order diagnostic");
+    };
     ml_warn_message_to(message.text(), warnings);
 }
 
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
-    if ncalc < 0 {
+    let _ = if ncalc < 0 {
         writeln!(
             &mut message,
             "bessel_j({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
@@ -59,8 +58,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
-    }
-    .expect("bounded Bessel calculation diagnostic");
+    };
     ml_warn_message_to(message.text(), warnings);
 }
 

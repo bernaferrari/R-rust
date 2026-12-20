@@ -35,7 +35,7 @@ pub const MAX_ALPHA_I: f64 = 1e9;
 
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
-    if ncalc < 0 {
+    let _ = if ncalc < 0 {
         writeln!(
             &mut message,
             "bessel_i({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
@@ -49,8 +49,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
-    }
-    .expect("bounded Bessel I diagnostic");
+    };
     ml_warn_message_to(message.text(), warnings);
 }
 

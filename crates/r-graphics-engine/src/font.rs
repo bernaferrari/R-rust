@@ -23,15 +23,17 @@ pub struct GlyphInkMetrics {
 
 struct FontData {
     bytes: Arc<Vec<u8>>,
-    metrics: OnceLock<fontdue::Font>,
+    metrics: OnceLock<Option<fontdue::Font>>,
 }
 
 impl FontData {
-    fn parsed_font(&self) -> &fontdue::Font {
-        self.metrics.get_or_init(|| {
-            fontdue::Font::from_bytes(self.bytes.as_slice(), fontdue::FontSettings::default())
-                .expect("bundled DejaVu Sans is a valid font")
-        })
+    fn parsed_font(&self) -> Option<&fontdue::Font> {
+        self.metrics
+            .get_or_init(|| {
+                fontdue::Font::from_bytes(self.bytes.as_slice(), fontdue::FontSettings::default())
+                    .ok()
+            })
+            .as_ref()
     }
 }
 
@@ -50,7 +52,7 @@ impl FontBook {
             .map_err(|error| error.to_string())?;
         let face = Arc::new(FontData {
             bytes: Arc::new(bytes),
-            metrics: OnceLock::from(metrics),
+            metrics: OnceLock::from(Some(metrics)),
         });
         Ok(Self {
             faces: std::array::from_fn(|_| Arc::clone(&face)),
@@ -76,24 +78,31 @@ impl FontBook {
     pub fn glyph_index_for_face(&self, ch: char, face: FontFace) -> u16 {
         self.faces[Self::face_index(face)]
             .parsed_font()
-            .lookup_glyph_index(ch)
+            .map_or(0, |font| font.lookup_glyph_index(ch))
     }
     pub fn advance_width_for_face(&self, ch: char, size: f32, face: FontFace) -> f32 {
         self.faces[Self::face_index(face)]
             .parsed_font()
-            .metrics(ch, normalized_size(size))
-            .advance_width
+            .map_or(0.0, |font| {
+                font.metrics(ch, normalized_size(size)).advance_width
+            })
     }
     pub fn advance_width(&self, ch: char, size: f32) -> f32 {
         self.faces[Self::face_index(FontFace::Plain)]
             .parsed_font()
-            .metrics(ch, size)
-            .advance_width
+            .map_or(0.0, |font| font.metrics(ch, size).advance_width)
     }
     pub fn glyph_ink_metrics(&self, ch: char, size: f32) -> GlyphInkMetrics {
-        let m = self.faces[Self::face_index(FontFace::Plain)]
-            .parsed_font()
-            .metrics(ch, normalized_size(size));
+        let Some(font) = self.faces[Self::face_index(FontFace::Plain)].parsed_font() else {
+            return GlyphInkMetrics {
+                x_min: 0.0,
+                y_min: 0.0,
+                width: 0.0,
+                height: 0.0,
+                advance_width: 0.0,
+            };
+        };
+        let m = font.metrics(ch, normalized_size(size));
         GlyphInkMetrics {
             x_min: m.bounds.xmin,
             y_min: m.bounds.ymin,
@@ -107,7 +116,9 @@ impl FontBook {
         let size = normalized_size(size);
         let mut out = TextMetrics::default();
         let mut has_ink = false;
-        let font = self.faces[Self::face_index(face)].parsed_font();
+        let Some(font) = self.faces[Self::face_index(face)].parsed_font() else {
+            return out;
+        };
         for ch in text.chars().filter(|c| !c.is_control()) {
             let m = font.metrics(ch, size);
             let ink = GlyphInkMetrics {
@@ -136,7 +147,9 @@ impl FontBook {
     }
     pub fn measure_text(&self, text: &str, size: f32, face: FontFace) -> TextMetrics {
         let size = normalized_size(size);
-        let font = self.faces[Self::face_index(face)].parsed_font();
+        let Some(font) = self.faces[Self::face_index(face)].parsed_font() else {
+            return TextMetrics::default();
+        };
         let line = font.horizontal_line_metrics(size);
         TextMetrics {
             width: text

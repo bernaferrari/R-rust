@@ -106,7 +106,7 @@ fn format_c_g(v: f64) -> String {
     let exp = v.abs().log10().floor() as i32;
     if !(-4..6).contains(&exp) {
         let raw = format!("{:.5e}", v);
-        let (mantissa, exponent) = raw.split_once('e').unwrap();
+        let (mantissa, exponent) = raw.split_once('e').unwrap_or((raw.as_str(), "0"));
         let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
         let exp_num: i32 = exponent.parse().unwrap_or(0);
         return format!(

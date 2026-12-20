@@ -26,18 +26,17 @@ pub const MAX_ALPHA_Y: f64 = 1e7;
 
 fn warn_order_cap(alpha: f64, warnings: &mut WarningSink) {
     let mut message = Text::<128>::new();
-    write!(
+    let _ = write!(
         &mut message,
         "besselY(x, nu): nu={} too large for bessel_y() algorithm",
         General(alpha)
-    )
-    .expect("bounded Bessel Y cap diagnostic");
+    );
     ml_warn_message_to(message.text(), warnings);
 }
 
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
-    if ncalc < -1 {
+    let _ = if ncalc < -1 {
         writeln!(
             &mut message,
             "bessel_y({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
@@ -51,8 +50,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
-    }
-    .expect("bounded Bessel Y diagnostic");
+    };
     ml_warn_message_to(message.text(), warnings);
 }
 

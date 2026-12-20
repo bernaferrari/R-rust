@@ -127,7 +127,7 @@ pub fn quantile_primitive(
         )
         .into());
     }
-    values.sort_by(|a, b| a.partial_cmp(b).expect("missing values were removed"));
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let probs = match slots[1] {
         Some(value) if value == ValueId::NIL => Vec::new(),
         Some(value) => reals_of_value(heap, value)?,

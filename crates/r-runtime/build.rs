@@ -3,18 +3,20 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-fn main() {
+fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     if env::var_os("CARGO_CFG_TARGET_ARCH").as_deref() == Some(std::ffi::OsStr::new("wasm32")) {
-        pack_upstream_base_sources().expect("pack embedded GNU base sources");
+        pack_upstream_base_sources()?;
     }
     println!("cargo:rustc-env=RUST_LAPACK_BACKEND=faer-pure-rust");
+    Ok(())
 }
 
 fn pack_upstream_base_sources() -> io::Result<()> {
     let source_dir = Path::new("upstream/base/R");
     println!("cargo:rerun-if-changed={}", source_dir.display());
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build output"));
+    let output =
+        PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
     pack_r_directory(source_dir, &output.join("upstream-base"))
 }
 

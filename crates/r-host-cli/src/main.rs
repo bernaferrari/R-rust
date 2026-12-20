@@ -65,7 +65,7 @@ impl Interrupts {
     // Serialize cancellation with the handoff between the prompt and evaluation.
     // Each command owns its token so a late cancellation cannot affect the next.
     fn interrupt(&self) -> bool {
-        let mut phase = self.0.lock().unwrap();
+        let mut phase = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Phase::Evaluating(token) = &*phase {
             token.cancel();
             false
@@ -77,13 +77,13 @@ impl Interrupts {
 
     fn take_interrupted(&self) -> bool {
         matches!(
-            std::mem::take(&mut *self.0.lock().unwrap()),
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner())),
             Phase::Interrupted
         )
     }
 
     fn begin(&self) -> Option<CancellationToken> {
-        let mut phase = self.0.lock().unwrap();
+        let mut phase = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*phase, Phase::Interrupted) {
             *phase = Phase::Reading;
             return None;
@@ -94,7 +94,7 @@ impl Interrupts {
     }
 
     fn finish(&self) {
-        *self.0.lock().unwrap() = Phase::Reading;
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Reading;
     }
 
     fn install(interactive: bool) -> Result<Arc<Self>> {
@@ -707,11 +707,11 @@ fn run_commands(
         if !interactive {
             continue;
         }
-        history.push(command);
         let update = format!(
             ".rport.history <- c(.rport.history, {})",
-            r_string_literal(history.last().expect("just pushed"))
+            r_string_literal(&command)
         );
+        history.push(command);
         if session.eval(&update).is_err() {
             eprintln!("Error: failed to record command in history");
         }

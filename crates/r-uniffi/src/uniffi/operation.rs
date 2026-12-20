@@ -216,7 +216,9 @@ impl OperationTable {
             return state_status(&operation.state);
         }
 
-        let operation = self.entries.remove(&id).expect("entry checked above");
+        let Some(operation) = self.entries.remove(&id) else {
+            return self.take_tombstone(id);
+        };
         self.completed_fifo.retain(|&(completed, bytes)| {
             if completed == id {
                 self.retained_bytes -= bytes;

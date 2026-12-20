@@ -277,7 +277,9 @@ fn dgeqp3(
         for (column, (partial, original)) in
             trailing.chunks_exact_mut(rows).zip(&mut norms[j + 1..])
         {
-            let (head, tail) = column[j..].split_first_mut().unwrap();
+            let Some((head, tail)) = column[j..].split_first_mut() else {
+                continue;
+            };
             if factor != 0.0 {
                 // DLARF1F computes the tail dot first, then adds the
                 // implicit 1's contribution. Summing head first changes

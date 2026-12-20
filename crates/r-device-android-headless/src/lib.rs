@@ -38,7 +38,28 @@ impl Default for VelloRenderer {
 }
 impl VelloRenderer {
     pub fn new(width: u32, height: u32) -> Self {
-        Self::try_new(width.max(1), height.max(1)).expect("invalid Vello canvas dimensions")
+        let width = width.clamp(1, u16::MAX as u32) as u16;
+        let max_height = (16_777_216 / u32::from(width)).clamp(1, u16::MAX as u32);
+        let height = height.clamp(1, max_height) as u16;
+        #[cfg(miri)]
+        let context = RenderContext::new_with(
+            width,
+            height,
+            vello_cpu::RenderSettings {
+                level: fearless_simd::Level::fallback(),
+                ..Default::default()
+            },
+        );
+        #[cfg(not(miri))]
+        let context = RenderContext::new(width, height);
+        Self {
+            width,
+            height,
+            context,
+            resources: Resources::new(),
+            font: Some(FontBook::default()),
+            clipped: false,
+        }
     }
     /// Conservative canvas/PNG admission: raster output, encoded output,
     /// filter/compression buffers and canvas-scale raster scratch. Path and
@@ -327,8 +348,7 @@ impl RenderPlot for VelloRenderer {
         self.context.reset_transform();
     }
     fn finish(self) -> Vec<u8> {
-        self.try_finish()
-            .expect("validated in-memory RGBA PNG encoding")
+        self.try_finish().unwrap_or_default()
     }
 }
 

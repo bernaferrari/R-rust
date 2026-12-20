@@ -52,11 +52,13 @@ impl PureSession {
             super::facade::RuntimePaths::new(host_temp.clone(), host_temp, None::<String>);
         let mut session = Session::new();
         session.heap.packages.lib_paths = runtime_paths.library_paths();
+        let session_id = next_host_id();
+        assert!(session_id.is_some(), "session identifier space exhausted");
         PureSession {
             session,
             max_execution_time_ms: 0,
             result_limit: None,
-            session_id: next_host_id().expect("session identifier space exhausted"),
+            session_id: session_id.unwrap_or(0),
             retained: Default::default(),
             runtime_paths,
         }

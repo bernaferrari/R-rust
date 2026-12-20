@@ -118,7 +118,7 @@ pub(super) fn bgrat(
     if b * z == 0.0 {
         // Keep the numerical fallback, and tell callers the expansion failed.
         let mut message = Text::<192>::new();
-        write!(
+        let _ = write!(
             &mut message,
             "bgrat(a={}, b={}, x={}, y={}): z={}, b*z == 0 underflow, hence inaccurate pbeta()",
             General(a),
@@ -126,8 +126,7 @@ pub(super) fn bgrat(
             General(x),
             General(y),
             General(z),
-        )
-        .expect("bounded bgrat underflow diagnostic");
+        );
         crate::error::ml_warn_message_to(message.text(), warnings);
         *ierr = 1;
         return;

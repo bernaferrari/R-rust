@@ -380,19 +380,14 @@ fn encoding_names() -> &'static [&'static str; 256] {
             }
         }
         assert_eq!(names.len(), 256, "ISOLatin1.enc must carry 256 glyph names");
-        let boxed: Box<[&'static str; 256]> = names
-            .into_iter()
-            .map(|name| {
-                // These names are immutable literals in the embedded encoding
-                // file.  Leak one small copy per process rather than perform
-                // fallible indexing in every glyph lookup.
-                Box::leak(name.to_owned().into_boxed_str()) as &'static str
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice()
-            .try_into()
-            .expect("256 encoding names");
-        *boxed
+        let mut table = [""; 256];
+        for (slot, name) in table.iter_mut().zip(names) {
+            // These names are immutable literals in the embedded encoding
+            // file. Leak one small copy per process rather than perform
+            // fallible indexing in every glyph lookup.
+            *slot = Box::leak(name.to_owned().into_boxed_str());
+        }
+        table
     })
 }
 

@@ -497,10 +497,10 @@ pub fn supsmu_native(
                     let pair = &mut columns[2 * column * n..2 * (column + 1) * n];
                     let (fit, error) = pair.split_at_mut(n);
                     let plan = Plan::new(n, span_i, periodic, variance, true)
-                        .expect("default spans bounded by validated observation count");
+                        .ok_or(NativeError::PeriodicSpan)?;
                     smooth(input, plan, fit, selected, trace.as_deref_mut());
                     let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
-                        .expect("default span bounded");
+                        .ok_or(NativeError::PeriodicSpan)?;
                     smooth(
                         Input {
                             x,
@@ -531,7 +531,7 @@ pub fn supsmu_native(
                     }
                 }
                 let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
-                    .expect("default span bounded");
+                    .ok_or(NativeError::PeriodicSpan)?;
                 smooth(
                     Input {
                         x,
@@ -558,7 +558,7 @@ pub fn supsmu_native(
                     };
                 }
                 let plan = Plan::new(n, common.supsmu_spans[0], periodic, variance, false)
-                    .expect("default span bounded");
+                    .ok_or(NativeError::PeriodicSpan)?;
                 smooth(
                     Input {
                         x,

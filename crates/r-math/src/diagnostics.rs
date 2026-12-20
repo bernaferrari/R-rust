@@ -14,7 +14,7 @@ impl<const N: usize> Text<N> {
         }
     }
     pub fn text(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).expect("formatted UTF-8")
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
     }
 }
 

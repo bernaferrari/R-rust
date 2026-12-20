@@ -28,7 +28,11 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
         let n = xs.len();
         let dist: Vec<f64> = xs.iter().map(|&x| (x - q) * (x - q)).collect();
         let mut idx: Vec<usize> = (0..n).collect();
-        idx.sort_by(|&a, &b| dist[a].partial_cmp(&dist[b]).unwrap());
+        idx.sort_by(|&a, &b| {
+            dist[a]
+                .partial_cmp(&dist[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let rho = dist[idx[nf - 1]] * f64::max(1.0, span);
         if rho <= 0.0 {
             return (0.0, 0.0);
@@ -110,7 +114,11 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
     let (blo, bhi) = (lo - mu, hi + mu);
     let ntol = ((n as f64) * 0.2).floor().max(1.0) as usize;
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| xs[a].partial_cmp(&xs[b]).unwrap());
+    order.sort_by(|&a, &b| {
+        xs[a]
+            .partial_cmp(&xs[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let sx: Vec<f64> = order.iter().map(|&i| xs[i]).collect();
     // Count-driven recursive splitting exactly as ehg124: leaf when the
     /// point count drops to ntol; split value is the data value at the
@@ -142,7 +150,7 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
     } else {
         split(&sx, blo, bhi, ntol, &mut vertices, &mut leaves);
     }
-    vertices.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    vertices.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     vertices.dedup();
     let fits: Vec<(f64, f64)> = vertices
         .iter()

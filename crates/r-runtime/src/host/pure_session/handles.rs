@@ -128,7 +128,7 @@ impl PureSession {
             .arena
             .retained_roots
             .get(token)
-            .expect("validated");
+            .ok_or_else(|| "stale value handle".to_owned())?;
         bounded_snapshot(
             &self.session.heap,
             &self.session.interner,
@@ -161,7 +161,7 @@ impl PureSession {
             .arena
             .retained_roots
             .get(token)
-            .expect("validated");
+            .ok_or_else(|| "stale value handle".to_owned())?;
         self.begin_evaluation();
         let global_env = self.session.global_env;
         let heap = &mut self.session.heap;
