@@ -3,7 +3,7 @@
 //! pivoting, reflector application and triangular coefficient solve, plus
 //! the faer-backed singular value decomposition.
 
-use crate::blas_madd;
+use crate::matrix_madd as blas_madd;
 use faer::c64;
 use r_core::attrib::get_attrib;
 use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};

@@ -71,7 +71,7 @@ impl Metric {
             // Each accumulator is a double, even when R's sum() uses
             // long double. The reference arm64 compiler contracts x*x+s.
             match self {
-                Self::Euclidean => sum = r_stats::blas_madd(diff, diff, sum),
+                Self::Euclidean => sum = r_stats::matrix_madd(diff, diff, sum),
                 Self::Maximum => sum = sum.max(diff),
                 Self::Manhattan => sum += diff,
                 Self::Canberra => {

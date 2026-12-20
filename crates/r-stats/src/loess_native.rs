@@ -169,7 +169,12 @@ pub fn raw(
         } else {
             weights
         };
-        let state = loessf::loess_fit_exact_multi(x, n, d, y, &rw, span, degree, cell);
+        let work = match statistics {
+            "exact" => loessf::FitWork::Exact,
+            "1.approx" => loessf::FitWork::Diagonal,
+            _ => loessf::FitWork::Surface,
+        };
+        let state = loessf::interpolate(x, (n, d), y, &rw, (span, degree, cell), work);
         out.fitted = Some(state.fitted.clone());
         match statistics {
             "1.approx" => {

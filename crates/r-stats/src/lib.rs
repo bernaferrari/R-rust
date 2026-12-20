@@ -72,6 +72,19 @@ pub fn blas_madd(x: f64, y: f64, sum: f64) -> f64 {
     }
 }
 
+/// Matrix products, QR, symmetric reduction and Euclidean distances use
+/// separate product and addition rounding on Wasm.
+/// Strict Wasm has no fused instruction and would emulate each FMA in software.
+/// Other statistical routines retain their existing rounding policy.
+#[inline]
+pub fn matrix_madd(x: f64, y: f64, sum: f64) -> f64 {
+    if cfg!(target_arch = "wasm32") {
+        x * y + sum
+    } else {
+        blas_madd(x, y, sum)
+    }
+}
+
 pub use contingency::{r2dtable_native, r2dtable_primitive, rcont2, rsmirnov_primitive};
 pub use dpq::{
     bessel_i_primitive, bessel_j_primitive, bessel_k_primitive, bessel_y_primitive, dpq_primitive,

@@ -71,6 +71,7 @@ fn reduce<E>(
     tau: &mut [f64],
     poll: &impl Fn() -> Result<(), E>,
 ) -> Result<(), E> {
+    use crate::matrix_madd;
     let n = d.len();
     for k in 0..n - 1 {
         poll()?;
@@ -86,21 +87,21 @@ fn reduce<E>(
                 let col = &rest[j * n + first..(j + 1) * n];
                 let c = t * x[j];
                 let mut sum = 0.0;
-                y[j] = blas_madd(c, col[j], y[j]);
+                y[j] = matrix_madd(c, col[j], y[j]);
                 for i in j + 1..x.len() {
-                    y[i] = blas_madd(c, col[i], y[i]);
-                    sum = blas_madd(col[i], x[i], sum);
+                    y[i] = matrix_madd(c, col[i], y[i]);
+                    sum = matrix_madd(col[i], x[i], sum);
                 }
-                y[j] = blas_madd(t, sum, y[j]);
+                y[j] = matrix_madd(t, sum, y[j]);
             }
             let c = -0.5 * t * ddot(x, y);
             for (yi, &xi) in y.iter_mut().zip(x.iter()) {
-                *yi = blas_madd(c, xi, *yi);
+                *yi = matrix_madd(c, xi, *yi);
             }
             for j in 0..x.len() {
                 let col = &mut rest[j * n + first..(j + 1) * n];
                 for i in j..x.len() {
-                    col[i] = blas_madd(-y[i], x[j], blas_madd(-x[i], y[j], col[i]));
+                    col[i] = matrix_madd(-y[i], x[j], matrix_madd(-x[i], y[j], col[i]));
                 }
             }
         }

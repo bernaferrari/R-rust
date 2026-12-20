@@ -734,6 +734,33 @@ pub fn loess_fit_exact_multi(
     degree: usize,
     cell: f64,
 ) -> LoessState {
+    interpolate(
+        xcm_input,
+        (n, d),
+        ys,
+        weights,
+        (span, degree, cell),
+        FitWork::Exact,
+    )
+}
+
+/// Only exact statistics consume the n-by-n hat matrix. The default
+/// approximation needs the diagonal alone, and robust refits need neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FitWork {
+    Surface,
+    Diagonal,
+    Exact,
+}
+
+pub(crate) fn interpolate(
+    xcm_input: &[f64],
+    (n, d): (usize, usize),
+    ys: &[f64],
+    weights: &[f64],
+    (span, degree, cell): (f64, usize, f64),
+    work: FitWork,
+) -> LoessState {
     let vc = 1usize << d;
     let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
     let k = match degree {
@@ -775,8 +802,14 @@ pub fn loess_fit_exact_multi(
     let mut diagonal = vec![0.0f64; n + 1];
     // lf/lq — the per-vertex coefficient storage exactly as setlf arranges.
     let nvmax_cap = tess.nvmax;
-    let mut lf = vec![0.0f64; (d + 1) * tess.nvmax * nf];
-    let mut lq = vec![0usize; tess.nvmax * nf + tess.nvmax]; // one-based padded
+    let (mut lf, mut lq) = if work == FitWork::Exact {
+        (
+            vec![0.0f64; (d + 1) * tess.nvmax * nf],
+            vec![0usize; tess.nvmax * nf + tess.nvmax],
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     // ehg139 initializes psi once before the vertex loop. The partially
     // sorted permutation is deliberately carried from one vertex to the
     // next; that state changes the tie ordering and therefore downstream
@@ -803,40 +836,45 @@ pub fn loess_fit_exact_multi(
         for j in 0..d {
             vval[(j + 1) + (l - 1) * (d + 1)] = fit.derivs[j];
         }
-        // lq(l,·) — the neighborhood indices exactly as setlf arranges.
-        for i5 in 1..=nf {
-            lq[(l - 1) * nf + i5] = fit.psi[i5];
+        if work == FitWork::Surface {
+            continue;
         }
-        // lf — ehg139's exact setlf construction. For each right singular
-        // direction j, seed eta with the j-th column of U in its first k
-        // positions, transform it by Q through DQRSL job=10000, scale by
-        // sigma⁺w, then accumulate V sigma⁺ Uᵀ Qᵀ W neighbor rows. The j/i/i5
-        // loop order is significant: the Fortran accumulates lf in precisely
-        // this order and contracts the multiply into the existing sum.
-        let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
-        for j in 1..=k {
-            let mut eta = vec![0.0f64; nf];
-            for i5 in 1..=k {
-                eta[i5 - 1] = fit.u_mat[(i5 - 1) + (j - 1) * 15];
-            }
-            crate::linpack::dqrsl_qy(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
-            let scale = if tol < fit.sigma[j - 1] {
-                1.0 / fit.sigma[j - 1]
-            } else {
-                0.0
-            };
+        if work == FitWork::Exact {
+            // lq(l,·) — the neighborhood indices exactly as setlf arranges.
             for i5 in 1..=nf {
-                eta[i5 - 1] *= scale * fit.w[i5];
+                lq[(l - 1) * nf + i5] = fit.psi[i5];
             }
-            for i in 1..=nf {
-                let i7 = eta[i - 1];
-                for i5 in 0..=d {
-                    let idx = i5 + (l - 1) * (d + 1) + (i - 1) * (d + 1) * nvmax_cap;
-                    if i5 < k {
-                        let ev = fit.e_mat[i5 + (j - 1) * 15];
-                        lf[idx] = ev.mul_add(i7, lf[idx]);
-                    } else {
-                        lf[idx] = 0.0;
+            // lf — ehg139's exact setlf construction. For each right singular
+            // direction j, seed eta with the j-th column of U in its first k
+            // positions, transform it by Q through DQRSL job=10000, scale by
+            // sigma⁺w, then accumulate V sigma⁺ Uᵀ Qᵀ W neighbor rows. The j/i/i5
+            // loop order is significant: the Fortran accumulates lf in precisely
+            // this order and contracts the multiply into the existing sum.
+            let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+            for j in 1..=k {
+                let mut eta = vec![0.0f64; nf];
+                for i5 in 1..=k {
+                    eta[i5 - 1] = fit.u_mat[(i5 - 1) + (j - 1) * 15];
+                }
+                crate::linpack::dqrsl_qy(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
+                let scale = if tol < fit.sigma[j - 1] {
+                    1.0 / fit.sigma[j - 1]
+                } else {
+                    0.0
+                };
+                for i5 in 1..=nf {
+                    eta[i5 - 1] *= scale * fit.w[i5];
+                }
+                for i in 1..=nf {
+                    let i7 = eta[i - 1];
+                    for i5 in 0..=d {
+                        let idx = i5 + (l - 1) * (d + 1) + (i - 1) * (d + 1) * nvmax_cap;
+                        if i5 < k {
+                            let ev = fit.e_mat[i5 + (j - 1) * 15];
+                            lf[idx] = ev.mul_add(i7, lf[idx]);
+                        } else {
+                            lf[idx] = 0.0;
+                        }
                     }
                 }
             }
@@ -898,36 +936,41 @@ pub fn loess_fit_exact_multi(
             }
         }
     }
-    // lowesl/ehg191 — the hat matrix exactly: row j of L answers the
-    // interpolation-weighted combination of the per-vertex influences for
-    // data point j.
-    let mut lmat = vec![0.0f64; n * n]; // column-major as lowesc consumes
-    for j in 1..=n {
-        // vval2 — the per-vertex influence of point j exactly as ehg191
-        // arranges: lf values where point j is neighbor p of the vertex fit.
-        let mut vval2 = vec![0.0f64; (d + 1) * tess.nvmax];
-        for i in 1..=nv {
-            // scan p=nf..1 for lq(i,p)==j exactly as the Fortran backward scan
-            let mut p = nf;
-            while p >= 1 && lq[(i - 1) * nf + p] != j {
-                p -= 1;
-            }
-            if p >= 1 && lq[(i - 1) * nf + p] == j {
-                for i1 in 0..=d {
-                    vval2[i1 + (i - 1) * (d + 1)] =
-                        lf[i1 + (i - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
+    let (lmat, trl, delta1, delta2) = if work == FitWork::Exact {
+        // lowesl/ehg191 — the hat matrix exactly: row j of L answers the
+        // interpolation-weighted combination of the per-vertex influences for
+        // data point j.
+        let mut lmat = vec![0.0f64; n * n]; // column-major as lowesc consumes
+        for j in 1..=n {
+            // vval2 — the per-vertex influence of point j exactly as ehg191
+            // arranges: lf values where point j is neighbor p of the vertex fit.
+            let mut vval2 = vec![0.0f64; (d + 1) * tess.nvmax];
+            for i in 1..=nv {
+                // scan p=nf..1 for lq(i,p)==j exactly as the Fortran backward scan
+                let mut p = nf;
+                while p >= 1 && lq[(i - 1) * nf + p] != j {
+                    p -= 1;
+                }
+                if p >= 1 && lq[(i - 1) * nf + p] == j {
+                    for i1 in 0..=d {
+                        vval2[i1 + (i - 1) * (d + 1)] =
+                            lf[i1 + (i - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
+                    }
                 }
             }
+            // l(i,j) = ehg128(x_i) over the influence surface exactly.
+            for i in 1..=n {
+                let zi: Vec<f64> = (1..=d).map(|j| xcm[(i - 1) + (j - 1) * n]).collect();
+                let lv = ehg128(&zi, d, &tess, &vval2);
+                lmat[(i - 1) + (j - 1) * n] = lv;
+            }
         }
-        // l(i,j) = ehg128(x_i) over the influence surface exactly.
-        for i in 1..=n {
-            let zi: Vec<f64> = (1..=d).map(|j| xcm[(i - 1) + (j - 1) * n]).collect();
-            let lv = ehg128(&zi, d, &tess, &vval2);
-            lmat[(i - 1) + (j - 1) * n] = lv;
-        }
-    }
-    // lowesc — the delta statistics exactly.
-    let (trl, delta1, delta2) = lowesc(&mut lmat, n);
+        // lowesc — the delta statistics exactly.
+        let (trl, delta1, delta2) = lowesc(&mut lmat, n);
+        (lmat, trl, delta1, delta2)
+    } else {
+        (Vec::new(), 0.0, 0.0, 0.0)
+    };
     // lowese — the fitted surface at the data points exactly.
     let mut fitted = vec![0.0f64; n];
     for i in 0..n {
@@ -1503,7 +1546,7 @@ pub fn lowesa(trl: f64, n: usize, d: usize, tau: usize, nsing: usize) -> (f64, f
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_fit, ehg126, loess_fit_exact};
+    use super::{FitWork, direct_fit, ehg126, interpolate, loess_fit_exact};
 
     #[test]
     fn ehg126_uses_nvmax_stride_and_bit_reversed_corners() {
@@ -1574,6 +1617,15 @@ mod tests {
             0.6748288836227263,
         ];
         let state = loess_fit_exact(&xs, &ys, &weights, 0.9, 1, 0.18);
+        for work in [FitWork::Diagonal, FitWork::Surface] {
+            let reduced = interpolate(&xs, (xs.len(), 1), &ys, &weights, (0.9, 1, 0.18), work);
+            assert_eq!(reduced.fitted, state.fitted);
+            assert_eq!(reduced.vval, state.vval);
+            if work == FitWork::Diagonal {
+                assert_eq!(reduced.diagonal, state.diagonal);
+            }
+            assert!(reduced.lmat.is_empty() && reduced.lf.is_empty() && reduced.lq.is_empty());
+        }
         assert_eq!(state.diagonal.len(), expected.len());
         for (actual, oracle) in state.diagonal.iter().zip(expected.iter()) {
             assert!(

@@ -432,6 +432,28 @@ pub fn dqrdc_job0(x: &mut [f64], ldx: usize, n: usize, p: usize, qraux: &mut [f6
     }
 }
 
+// The stored diagonal belongs to R. Use the leading entry of the
+// Householder vector from qraux instead. On Wasm, walk the contiguous
+// tail directly with separate rounding, avoiding the temporary vector
+// and software FMA in every LOESS leverage calculation.
+fn apply_reflector(column: &[f64], head: f64, y: &mut [f64]) {
+    if cfg!(target_arch = "wasm32") {
+        let dot = column[1..]
+            .iter()
+            .zip(&y[1..])
+            .fold(head * y[0], |sum, (&x, &v)| sum + x * v);
+        let t = -dot / head;
+        y[0] += t * head;
+        daxpy(t, &column[1..], &mut y[1..]);
+    } else {
+        // Retain the native OpenBLAS reduction order, including its vector lanes.
+        let mut house = column.to_vec();
+        house[0] = head;
+        let t = -ddot_indexed(house.len(), &house, 0, 1, y, 0, 1) / head;
+        daxpy_indexed(house.len(), t, &house, 0, 1, y, 0, 1);
+    }
+}
+
 /// LINPACK dqrsl for job=1000: overwrite `qty` with Qᵀy.
 pub fn dqrsl_qty(x: &[f64], ldx: usize, n: usize, k: usize, qraux: &[f64], qty: &mut [f64]) {
     let ju = k.min(n.saturating_sub(1));
@@ -439,14 +461,8 @@ pub fn dqrsl_qty(x: &[f64], ldx: usize, n: usize, k: usize, qraux: &[f64], qty: 
         if qraux[j] == 0.0 {
             continue;
         }
-        let len = n - j + 1;
         let start = ix1(j, j, ldx);
-        // x(j,j) is qraux(j) during the transformation exactly as LINPACK's
-        // temporary restoration arranges.
-        let mut house = x[start..start + len].to_vec();
-        house[0] = qraux[j];
-        let t = -ddot_indexed(len, &house, 0, 1, qty, j - 1, 1) / qraux[j];
-        daxpy_indexed(len, t, &house, 0, 1, qty, j - 1, 1);
+        apply_reflector(&x[start..start + (n - j + 1)], qraux[j], &mut qty[j - 1..n]);
     }
 }
 
@@ -458,12 +474,8 @@ pub fn dqrsl_qy(x: &[f64], ldx: usize, n: usize, k: usize, qraux: &[f64], qy: &m
         if qraux[j] == 0.0 {
             continue;
         }
-        let len = n - j + 1;
         let start = ix1(j, j, ldx);
-        let mut house = x[start..start + len].to_vec();
-        house[0] = qraux[j];
-        let t = -ddot_indexed(len, &house, 0, 1, qy, j - 1, 1) / qraux[j];
-        daxpy_indexed(len, t, &house, 0, 1, qy, j - 1, 1);
+        apply_reflector(&x[start..start + (n - j + 1)], qraux[j], &mut qy[j - 1..n]);
     }
 }
 
