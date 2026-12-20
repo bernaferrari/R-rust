@@ -31,7 +31,7 @@ use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{copy_with_attrib, eval_args, raw_args, string_operand};
+use r_core::prim::{copy_with_attrib, eval_args, raw_args, string_operand, type_name};
 use r_core::primitive_ids::{
     AS_CHARACTER, AS_COMPLEX, AS_DATA_FRAME, AS_FACTOR, AS_INTEGER, AS_LIST, AS_LOGICAL, AS_MATRIX,
     AS_NUMERIC, AS_ORDERED, AS_RAW, AS_VECTOR, AT_ASSIGN, AT_OP, ATTR, ATTR_ASSIGN, ATTRIBUTES,
@@ -281,8 +281,8 @@ fn dispatch_impl(
         OLDCLASS_ASSIGN => attrib_replacement(heap, interner, args, caller_env, "\0oldClass"),
         IS_OBJECT => {
             // GNU: object-ness is exactly the presence of a class attribute.
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let present = get_attrib(heap, interner, operands[0], "class").is_some();
+            let value = types::metadata_operand(heap, interner, args, caller_env)?;
+            let present = get_attrib(heap, interner, value, "class").is_some();
             Ok(heap.alloc(RObject::Logical(vec![present as i32])))
         }
         IS_S4_TEST => {
@@ -453,13 +453,13 @@ fn dispatch_impl(
             coercion::coerce_complex(heap, interner, operands[0], caller_env)
         }
         IS_COMPLEX => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let yes = matches!(heap.object(operands[0]), Some(RObject::Complex(_)));
+            let value = types::metadata_operand(heap, interner, args, caller_env)?;
+            let yes = type_name(heap, value) == "complex";
             Ok(heap.alloc(RObject::Logical(vec![yes as i32])))
         }
         IS_RAW => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let yes = matches!(heap.object(operands[0]), Some(RObject::Raw(_)));
+            let value = types::metadata_operand(heap, interner, args, caller_env)?;
+            let yes = type_name(heap, value) == "raw";
             Ok(heap.alloc(RObject::Logical(vec![yes as i32])))
         }
         AS_RAW => coercion::as_raw_builtin(heap, interner, args, caller_env),
