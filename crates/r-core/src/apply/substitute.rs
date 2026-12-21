@@ -20,10 +20,9 @@ pub fn substitute_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    let result = substitute_extent(heap, interner, args, caller_env, &frame);
-    heap.eval.primitive_call = saved_call;
+    let result = heap.with_primitive_call(call_expr, |heap| {
+        substitute_extent(heap, interner, args, caller_env, &frame)
+    });
     if result.is_ok() {
         // The registry's central visibility discipline marks substitute
         // visible after a successful call; interception must not inherit

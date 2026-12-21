@@ -51,7 +51,7 @@ use control::{brace_form_at, condition_truth, eval_block, run_for, run_while};
 use dots::{args_have_dots, splice_dots};
 use limits::{
     collect_between_statements, control_args, eval_cancelled, eval_deadline_exceeded,
-    eval_depth_ceiling, eval_stack_guard, finish_evaluation,
+    eval_depth_ceiling, eval_stack_guard, with_evaluation,
 };
 pub(crate) use match_call::expression as promise_expression;
 use node::{eval_checked, eval_node, eval_symbol, resolve_call_head};

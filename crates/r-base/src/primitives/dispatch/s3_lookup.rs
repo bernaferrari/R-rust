@@ -525,14 +525,9 @@ pub(super) fn s3_apply_args_named_with_call(
             )?;
             force_if_promise(heap, interner, applied)
         }
-        Some(RObject::Primitive(builtin)) => {
-            let roots = heap.eval.eval_roots.frame();
-            let saved = roots.protect(heap.eval.primitive_call);
-            heap.eval.primitive_call = roots.protect(dispatch_call);
-            let result = call_primitive(heap, interner, builtin, arg_node, caller_env);
-            heap.eval.primitive_call = saved;
-            result
-        }
+        Some(RObject::Primitive(builtin)) => heap.with_primitive_call(dispatch_call, |heap| {
+            call_primitive(heap, interner, builtin, arg_node, caller_env)
+        }),
         _ => Err(EvalError::NotCallable.into()),
     }
 }

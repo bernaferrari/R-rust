@@ -70,20 +70,27 @@ pub fn local_form(
     for &expr in &body_exprs {
         roots.protect(expr);
     }
-    let outer_handlers = heap.eval.exit_handlers.remove(&target_env);
+    let mut outer_handlers = heap.eval.exit_handlers.remove(&target_env);
     if let Some(handlers) = &outer_handlers {
         for &handler in handlers {
             roots.protect(handler);
         }
     }
-    let result = body_exprs.into_iter().try_fold(ValueId::NIL, |_, expr| {
-        crate::eval::eval(heap, interner, expr, target_env)
-    });
-    let result = crate::eval::finish_closure_activation(heap, interner, target_env, result);
-    if let Some(handlers) = outer_handlers {
-        heap.eval.exit_handlers.insert(target_env, handlers);
-    }
-    result
+    heap.with_cleanup(
+        |heap| {
+            if let Some(handlers) = outer_handlers.take() {
+                heap.eval.exit_handlers.insert(target_env, handlers);
+            } else {
+                heap.eval.exit_handlers.remove(&target_env);
+            }
+        },
+        |heap| {
+            let result = body_exprs.into_iter().try_fold(ValueId::NIL, |_, expr| {
+                crate::eval::eval(heap, interner, expr, target_env)
+            });
+            crate::eval::finish_closure_activation(heap, interner, target_env, result)
+        },
+    )
 }
 
 /// `eval(expr, envir, enclos)` — the evaluator-transparent port of the
@@ -102,24 +109,9 @@ pub fn eval_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    // The wrapper forces its operands in the caller. Only the second,
-    // payload context owns the environment selected by envir/enclos.
-    let nargs = crate::prim::raw_args(heap, args).len();
-    heap.eval.contexts.push(crate::heap::ContextFrame {
-        frame: ValueId::NIL,
-        call: call_expr,
-        closure: ValueId::NIL,
-        nargs,
-        callenv: caller_env,
-        supplied: ValueId::NIL,
-        srcref: heap.eval.current_srcref,
-    });
-    let result = eval_extent(heap, interner, args, caller_env, &frame);
-    heap.eval.contexts.pop();
-    heap.eval.primitive_call = saved_call;
-    result
+    heap.with_wrapper_context(call_expr, args, caller_env, |heap| {
+        eval_extent(heap, interner, args, caller_env, &frame)
+    })
 }
 
 /// Resolve the data mask shared by direct eval and the registry path.
@@ -276,51 +268,53 @@ fn eval_extent(
         .contexts
         .last()
         .ok_or(EvalError::TypeError("missing eval context"))?;
-    heap.eval.contexts.push(crate::heap::ContextFrame {
+    let context = crate::heap::ContextFrame {
         frame: eval_env,
         ..wrapper
-    });
-    // do_eval uses the expression vector's own source references. The
-    // original call site is rooted by the wrapper context until restoration.
-    heap.eval.current_srcref = ValueId::NIL;
-    let outcome = match heap.object(operands[0]) {
-        Some(RObject::Bytecode(_)) => {
-            crate::eval::jit::eval_bytecode(heap, interner, operands[0], eval_env)
-        }
-        Some(RObject::Expression(items)) => {
-            // The clone is only the walking cursor: every item remains
-            // reachable through operands[0], which eval_args_up_to_rooted
-            // protected as soon as it was produced.
-            let items = items.clone();
-            let refs = crate::attrib::get_attrib(heap, interner, operands[0], "srcref");
-            if let Some(refs) = refs {
-                frame.protect(refs);
+    };
+    let outcome = heap.with_context(context, |heap| {
+        // do_eval uses the expression vector's own source references. The
+        // original call site is rooted by the wrapper context until restoration.
+        heap.eval.current_srcref = ValueId::NIL;
+        match heap.object(operands[0]) {
+            Some(RObject::Bytecode(_)) => {
+                crate::eval::jit::eval_bytecode(heap, interner, operands[0], eval_env)
             }
-            let mut res = Ok(ValueId::NIL);
-            for (i, item) in items.into_iter().enumerate() {
-                heap.eval.current_srcref = match refs.and_then(|id| heap.object(id)) {
-                    Some(RObject::List(entries)) => entries.get(i).copied().unwrap_or(ValueId::NIL),
-                    _ => ValueId::NIL,
-                };
-                match eval(heap, interner, item, eval_env) {
-                    Ok(v) => {
-                        res = Ok(v);
-                    }
-                    Err(sig) => {
-                        res = Err(sig);
-                        break;
+            Some(RObject::Expression(items)) => {
+                // The clone is only the walking cursor: every item remains
+                // reachable through operands[0], which eval_args_up_to_rooted
+                // protected as soon as it was produced.
+                let items = items.clone();
+                let refs = crate::attrib::get_attrib(heap, interner, operands[0], "srcref");
+                if let Some(refs) = refs {
+                    frame.protect(refs);
+                }
+                let mut res = Ok(ValueId::NIL);
+                for (i, item) in items.into_iter().enumerate() {
+                    heap.eval.current_srcref = match refs.and_then(|id| heap.object(id)) {
+                        Some(RObject::List(entries)) => {
+                            entries.get(i).copied().unwrap_or(ValueId::NIL)
+                        }
+                        _ => ValueId::NIL,
+                    };
+                    match eval(heap, interner, item, eval_env) {
+                        Ok(v) => {
+                            res = Ok(v);
+                        }
+                        Err(sig) => {
+                            res = Err(sig);
+                            break;
+                        }
                     }
                 }
+                res
             }
-            res
+            _ if operands[0] == ValueId::MISSING => Err(crate::eval::unnamed_missing_argument(
+                heap, interner, eval_env,
+            )),
+            _ => eval(heap, interner, operands[0], eval_env),
         }
-        _ if operands[0] == ValueId::MISSING => Err(crate::eval::unnamed_missing_argument(
-            heap, interner, eval_env,
-        )),
-        _ => eval(heap, interner, operands[0], eval_env),
-    };
-    heap.eval.current_srcref = wrapper.srcref;
-    heap.eval.contexts.pop();
+    });
     match outcome {
         Err(RSignal::Return(value, target)) if target == eval_env => Ok(value),
         other => other,

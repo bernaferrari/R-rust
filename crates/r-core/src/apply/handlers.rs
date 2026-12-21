@@ -212,11 +212,9 @@ pub fn trycatch_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    let result = trycatch_extent(heap, interner, args, caller_env, call_expr, &frame);
-    heap.eval.primitive_call = saved_call;
-    result
+    heap.with_primitive_call(call_expr, |heap| {
+        trycatch_extent(heap, interner, args, caller_env, call_expr, &frame)
+    })
 }
 
 /// The tryCatch extent proper — byte-exact registry semantics with the
@@ -240,12 +238,8 @@ fn trycatch_extent(
         true,
         call_expr,
     )?;
-    let depth = heap.conditions.calling_handlers.len();
-    heap.conditions
-        .calling_handlers
-        .extend_from_slice(&handlers);
-    let result = eval(heap, interner, expr, caller_env);
-    heap.conditions.calling_handlers.truncate(depth);
+    let result =
+        heap.with_calling_handlers(&handlers, |heap| eval(heap, interner, expr, caller_env));
     let mut outcome = match result {
         Err(RSignal::RestartInvoke(invoke)) => {
             if let Some(entry) = handlers.iter().find(|entry| entry.exit == Some(invoke.id)) {
@@ -267,6 +261,7 @@ fn trycatch_extent(
         crate::eval::protect_eval_result_payload(frame, &outcome);
         let _pending = heap.hold_pending_error(&mut outcome);
         let visible = heap.eval.visible;
+        // A non-local return from finally supplies its own visibility.
         eval(heap, interner, *cleanup, caller_env)?;
         heap.eval.visible = visible;
     }
@@ -289,25 +284,9 @@ pub fn with_calling_handlers_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    // Keep one traceback entry per dynamic invocation, independent of
-    // the number of registered classes. As in eval_form, the expression
-    // still evaluates in the caller and the form owns no closure frame.
-    let nargs = crate::prim::raw_args(heap, args).len();
-    heap.eval.contexts.push(crate::heap::ContextFrame {
-        frame: ValueId::NIL,
-        call: call_expr,
-        closure: ValueId::NIL,
-        nargs,
-        callenv: caller_env,
-        supplied: ValueId::NIL,
-        srcref: heap.eval.current_srcref,
-    });
-    let result = with_calling_handlers_extent(heap, interner, args, caller_env, call_expr, &frame);
-    heap.eval.contexts.pop();
-    heap.eval.primitive_call = saved_call;
-    result
+    heap.with_wrapper_context(call_expr, args, caller_env, |heap| {
+        with_calling_handlers_extent(heap, interner, args, caller_env, call_expr, &frame)
+    })
 }
 
 fn with_calling_handlers_extent(
@@ -329,11 +308,7 @@ fn with_calling_handlers_extent(
         false,
         call_expr,
     )?;
-    let depth = heap.conditions.calling_handlers.len();
-    heap.conditions.calling_handlers.extend(handlers);
-    let result = eval(heap, interner, expr, caller_env);
-    heap.conditions.calling_handlers.truncate(depth);
-    result
+    heap.with_calling_handlers(&handlers, |heap| eval(heap, interner, expr, caller_env))
 }
 
 /// `withRestarts(expr, ...)` — register tagged restart handlers for the
@@ -352,11 +327,9 @@ pub fn with_restarts_form(
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.eval.primitive_call;
-    heap.eval.primitive_call = call_expr;
-    let result = with_restarts_extent(heap, interner, args, caller_env, &frame);
-    heap.eval.primitive_call = saved_call;
-    result
+    heap.with_primitive_call(call_expr, |heap| {
+        with_restarts_extent(heap, interner, args, caller_env, &frame)
+    })
 }
 
 fn with_restarts_extent(
@@ -419,26 +392,40 @@ fn with_restarts_extent(
         call,
     };
     let previous = heap.conditions.restart_context.replace(context);
-    // withRestartList wraps the last specification around the first.
-    heap.conditions
-        .restart_stack
-        .extend(pending.into_iter().rev());
-    let mut result = eval(heap, interner, expr, caller_env);
-    // Remove each extent before running its handler. Later siblings
-    // are still in scope if an earlier handler invokes another restart.
-    // Do not propagate errors until all entries and metadata are removed.
-    while heap.conditions.restart_stack.len() > depth_before {
-        let Some(entry) = heap.conditions.restart_stack.pop() else {
-            break;
-        };
-        if let Err(RSignal::RestartInvoke(invoke)) = &result
-            && invoke.id == entry.id
-        {
-            crate::eval::protect_eval_result_payload(frame, &result);
-            result = apply_closure_value(heap, interner, entry.handler, &invoke.args, caller_env);
-        }
-    }
-    heap.conditions.restart_context = previous;
+    let result = heap.with_cleanup(
+        |heap| {
+            heap.conditions.restart_stack.truncate(depth_before);
+            heap.conditions.restart_context = previous;
+        },
+        |heap| {
+            // withRestartList wraps the last specification around the first.
+            heap.conditions
+                .restart_stack
+                .extend(pending.into_iter().rev());
+            let mut result = eval(heap, interner, expr, caller_env);
+            // Remove each extent before running its handler. Later siblings
+            // are still in scope if an earlier handler invokes another restart.
+            // Do not propagate errors until all entries and metadata are removed.
+            while heap.conditions.restart_stack.len() > depth_before {
+                let Some(entry) = heap.conditions.restart_stack.pop() else {
+                    break;
+                };
+                if let Err(RSignal::RestartInvoke(invoke)) = &result
+                    && invoke.id == entry.id
+                {
+                    crate::eval::protect_eval_result_payload(frame, &result);
+                    result = apply_closure_value(
+                        heap,
+                        interner,
+                        entry.handler,
+                        &invoke.args,
+                        caller_env,
+                    );
+                }
+            }
+            result
+        },
+    );
     let value = frame.protect(result?);
     force_if_promise(heap, interner, value)
 }

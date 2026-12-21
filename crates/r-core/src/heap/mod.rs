@@ -12,6 +12,7 @@ mod finalizers;
 mod intrinsic;
 mod pressure;
 mod roots;
+mod scopes;
 mod state;
 mod storage;
 pub use state::{

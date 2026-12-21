@@ -212,8 +212,7 @@ pub fn apply_closure_with_bindings(
 
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.
-    let call_srcref = heap.eval.current_srcref;
-    heap.eval.contexts.push(ContextFrame {
+    let context = ContextFrame {
         frame,
         call: call_expr,
         closure: closure_id,
@@ -224,24 +223,23 @@ pub fn apply_closure_with_bindings(
         // argument promises still forcing in the generic's frame.
         callenv: context_callenv.unwrap_or(caller_env),
         supplied,
-        srcref: call_srcref,
-    });
-    // eval.c::applyClosure saves the call site in the context. A closure
-    // without source must not attribute its body to that outer statement.
-    heap.eval.current_srcref =
-        crate::attrib::get_attrib(heap, interner, closure_id, "srcref").unwrap_or(ValueId::NIL);
-    // The closure boundary absorbs a `return` signal — exactly one frame
-    // of unwinding — while break/next/errors propagate outward.
-    // .addCondHands installs local handlers for this activation only.
-    // Restore the previous depth before unwinding on every R signal.
-    let handler_depth = heap.conditions.calling_handlers.len();
-    let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
-    let result = eval_checked(heap, interner, body, frame, code.as_deref());
-    heap.conditions.calling_handlers.truncate(handler_depth);
-    let final_result = finish_closure_activation(heap, interner, frame, result);
-    heap.eval.current_srcref = call_srcref;
-    heap.eval.contexts.pop();
-    final_result
+        srcref: heap.eval.current_srcref,
+    };
+    heap.with_context(context, |heap| {
+        // eval.c::applyClosure saves the call site in the context. A closure
+        // without source must not attribute its body to that outer statement.
+        heap.eval.current_srcref =
+            crate::attrib::get_attrib(heap, interner, closure_id, "srcref").unwrap_or(ValueId::NIL);
+        // The closure boundary absorbs a `return` signal — exactly one frame
+        // of unwinding — while break/next/errors propagate outward.
+        // .addCondHands installs local handlers for this activation only.
+        // Restore the previous depth before unwinding on every R signal.
+        let result = heap.with_calling_handlers(&[], |heap| {
+            let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
+            eval_checked(heap, interner, body, frame, code.as_deref())
+        });
+        finish_closure_activation(heap, interner, frame, result)
+    })
 }
 
 fn return_value_for_frame(outcome: &EvalResult, frame: ValueId) -> Option<ValueId> {
@@ -269,7 +267,7 @@ pub fn finish_closure_activation(
     // on.exit handlers fire on every exit path exactly as GNU — normal
     // completion, return, and error unwinding alike — in registration
     // order within the closure's own frame.
-    if let Some(handlers) = heap.eval.exit_handlers.remove(&frame) {
+    let result = if let Some(handlers) = heap.eval.exit_handlers.remove(&frame) {
         // Removal from the registry is what allows the frame to finish;
         // until each handler has run, however, the not-yet-evaluated tail
         // exists only in this Rust Vec — and the body's own result sits in
@@ -280,7 +278,6 @@ pub fn finish_closure_activation(
         // R_run_onexits re-protects the remainder and the context value.
         let handler_roots = heap.eval.eval_roots.frame();
         handler_roots.protect(frame);
-        heap.eval.exiting_frames.push(frame);
         for handler in &handlers {
             handler_roots.protect(*handler);
         }
@@ -297,51 +294,59 @@ pub fn finish_closure_activation(
         // return fired and preserved across the remaining handlers.
         let body_visible = heap.eval.visible;
         let saved_exit_return_value = heap.eval.exit_return_value;
-        let mut outcome = result;
-        heap.eval.exit_return_value = return_value_for_frame(&outcome, frame);
-        // Visibility captured at the in-flight handler return — Some only
-        // while the winning outcome is a handler-raised return, reset the
-        // moment any later non-return signal supersedes it.
-        let mut handler_return_visible: Option<bool> = None;
-        for handler in handlers {
-            let _pending = heap.hold_pending_error(&mut outcome);
-            if let Err(signal) = eval(heap, interner, handler, frame) {
-                // Any signal a handler raises supersedes the in-flight
-                // outcome exactly as GNU's retargeting jumps: a later
-                // return masks a body error, a later error masks an
-                // earlier return, and the remaining handlers still run to
-                // completion before the final outcome unwinds — endcontext
-                // re-entering around each intermediate jump. The new
-                // payload joins the rooted set before the next handler can
-                // trigger a collection.
-                handler_return_visible = match &signal {
-                    RSignal::Return(_, target)
-                        if *target == ValueId::NO_TARGET || *target == frame =>
-                    {
-                        Some(heap.eval.visible)
-                    }
-                    RSignal::Tailcall(_, target) if *target == frame => Some(heap.eval.visible),
-                    _ => None,
-                };
-                outcome = Err(signal);
+        let depth = heap.eval.exiting_frames.len();
+        let (outcome, handler_return_visible) = heap.with_cleanup(
+            |heap| {
+                heap.eval.exiting_frames.truncate(depth);
+                heap.eval.exit_handlers.remove(&frame);
+                heap.eval.exit_return_value = saved_exit_return_value;
+                heap.eval.visible = body_visible;
+            },
+            |heap| {
+                heap.eval.exiting_frames.push(frame);
+                let mut outcome = result;
                 heap.eval.exit_return_value = return_value_for_frame(&outcome, frame);
-                protect_eval_result_payload(&handler_roots, &outcome);
-            }
+                // Visibility captured at the in-flight handler return — Some only
+                // while the winning outcome is a handler-raised return, reset the
+                // moment any later non-return signal supersedes it.
+                let mut handler_return_visible: Option<bool> = None;
+                for handler in handlers {
+                    let _pending = heap.hold_pending_error(&mut outcome);
+                    if let Err(signal) = eval(heap, interner, handler, frame) {
+                        // Any signal a handler raises supersedes the in-flight
+                        // outcome exactly as GNU's retargeting jumps: a later
+                        // return masks a body error, a later error masks an
+                        // earlier return, and the remaining handlers still run to
+                        // completion before the final outcome unwinds — endcontext
+                        // re-entering around each intermediate jump. The new
+                        // payload joins the rooted set before the next handler can
+                        // trigger a collection.
+                        handler_return_visible = match &signal {
+                            RSignal::Return(_, target)
+                                if *target == ValueId::NO_TARGET || *target == frame =>
+                            {
+                                Some(heap.eval.visible)
+                            }
+                            RSignal::Tailcall(_, target) if *target == frame => {
+                                Some(heap.eval.visible)
+                            }
+                            _ => None,
+                        };
+                        outcome = Err(signal);
+                        heap.eval.exit_return_value = return_value_for_frame(&outcome, frame);
+                        protect_eval_result_payload(&handler_roots, &outcome);
+                    }
+                }
+                (outcome, handler_return_visible)
+            },
+        );
+        if let Some(visible) = handler_return_visible {
+            heap.eval.visible = visible;
         }
-        heap.eval.exiting_frames.pop();
-        heap.eval.exit_handlers.remove(&frame);
-        heap.eval.exit_return_value = saved_exit_return_value;
-        heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
-        return match outcome {
-            Err(RSignal::Return(value, target))
-                if target == ValueId::NO_TARGET || target == frame =>
-            {
-                Ok(value)
-            }
-            Err(RSignal::Tailcall(value, target)) if target == frame => Ok(value),
-            other => other,
-        };
-    }
+        outcome
+    } else {
+        result
+    };
     match result {
         Err(RSignal::Return(value, target)) if target == ValueId::NO_TARGET || target == frame => {
             Ok(value)

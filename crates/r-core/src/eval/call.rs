@@ -215,34 +215,9 @@ pub(crate) fn call(
                     // The actual call rides the heap for the dispatch exactly as
                     // GNU's Rf_printcall discipline — mathlib warning attribution
                     // deparses the user's own invocation, alias head included.
-                    // Replace/restore keeps nested primitive dispatches exact.
-                    let saved_call = heap.eval.primitive_call;
-                    heap.eval.primitive_call = call_expr;
-                    let saved_special = heap.eval.special_internal_env;
-                    let internal = if id == crate::primitive_ids::INTERNAL {
-                        let name = internal_name(heap, interner, args);
-                        // The internal specials in GNU names.c (eval code
-                        // ending in 10) evaluate operands in the interpreter,
-                        // even when their wrapper is compiled. Do not change
-                        // the lookup mode of nested or forwarded closures.
-                        heap.eval.special_internal_env = matches!(
-                            name,
-                            Some(
-                                "Recall"
-                                    | "cbind"
-                                    | "rbind"
-                                    | "withVisible"
-                                    | "eapply"
-                                    | "lapply"
-                                    | "vapply"
-                                    | "NextMethod"
-                            )
-                        )
-                        .then_some(caller_env);
-                        name
-                    } else {
-                        None
-                    };
+                    let internal = (id == p::INTERNAL)
+                        .then(|| internal_name(heap, interner, args))
+                        .flatten();
                     // return only evaluates and forces its expression. The
                     // other transparent primitives guard selection or option
                     // validation themselves. Outer opaque guards still win.
@@ -266,18 +241,36 @@ pub(crate) fn call(
                         ) || matches!(internal, Some("do.call" | "lapply" | "vapply" | "match"));
                     let roots = transparent.then(|| heap.eval.eval_roots.frame());
                     if let Some(roots) = &roots {
-                        roots.protect_all(&[saved_call, call_expr, args, caller_env]);
+                        roots.protect_all(&[call_expr, args, caller_env]);
                     }
                     let opaque = (!transparent).then(|| heap.enter_opaque_primitive());
-                    let dispatched = match heap.eval.primitive_dispatcher {
-                        Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
-                        None => Err(RSignal::error(EvalError::TypeError(
-                            "primitive dispatcher not installed",
-                        ))),
-                    };
+                    // Only internal specials evaluate raw operands in the
+                    // interpreter, even inside a compiled wrapper.
+                    let special = matches!(
+                        internal,
+                        Some(
+                            "Recall"
+                                | "cbind"
+                                | "rbind"
+                                | "withVisible"
+                                | "eapply"
+                                | "lapply"
+                                | "vapply"
+                                | "NextMethod"
+                        )
+                    );
+                    let dispatched = heap.with_primitive_call(call_expr, |heap| {
+                        if id == p::INTERNAL {
+                            heap.eval.special_internal_env = special.then_some(caller_env);
+                        }
+                        match heap.eval.primitive_dispatcher {
+                            Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
+                            None => Err(RSignal::error(EvalError::TypeError(
+                                "primitive dispatcher not installed",
+                            ))),
+                        }
+                    });
                     drop(opaque);
-                    heap.eval.special_internal_env = saved_special;
-                    heap.eval.primitive_call = saved_call;
                     if id == p::DOT_CALL
                         && let Err(error) = heap.check_after_dot_call()
                     {
@@ -411,6 +404,10 @@ pub fn eval_replacement_setter(
     assign_call: ValueId,
     env_id: ValueId,
 ) -> EvalResult {
+    // A direct invocation needs the same native stack baseline as eval().
+    if heap.limits.eval_depth == 0 {
+        eval_entry_guard(heap)?;
+    }
     let setter_is_primitive = match heap.object(setter) {
         Some(RObject::Language { car, .. }) => match heap.object(*car) {
             Some(RObject::Symbol { name, .. }) => crate::env::lookup(heap, env_id, *name)
@@ -419,27 +416,21 @@ pub fn eval_replacement_setter(
         },
         _ => false,
     };
-    heap.limits.eval_depth += 1;
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect_all(&[setter, assign_call, env_id]);
-    let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
-    let outer = heap.eval.replacement_call.replace((setter, assign_call));
-    let result = eval_node(heap, interner, setter, env_id);
-    heap.eval.replacement_call = outer;
-    if matches!(result, Err(RSignal::Error(_)))
-        && setter_is_primitive
-        && heap.conditions.error_call == setter
-        && assign_call != ValueId::NIL
-    {
-        heap.conditions.error_call = assign_call;
-    }
-    let result = match result {
-        Err(RSignal::Error(error))
-            if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
+    with_evaluation(heap, |heap| {
+        let outer = heap.eval.replacement_call.replace((setter, assign_call));
+        let result = heap.with_cleanup(
+            |heap| heap.eval.replacement_call = outer,
+            |heap| eval_node(heap, interner, setter, env_id),
+        );
+        if matches!(result, Err(RSignal::Error(_)))
+            && setter_is_primitive
+            && heap.conditions.error_call == setter
+            && assign_call != ValueId::NIL
         {
-            crate::apply::signal_eval_error(heap, interner, *error, env_id)
+            heap.conditions.error_call = assign_call;
         }
-        other => other,
-    };
-    finish_evaluation(heap, previous_signal, result)
+        super::node::signal_node_error(heap, interner, result, env_id)
+    })
 }

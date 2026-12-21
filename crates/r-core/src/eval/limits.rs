@@ -287,19 +287,33 @@ pub(crate) fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
     Ok(())
 }
 
-pub(super) fn finish_evaluation(
+/// Both ordinary nodes and synthetic replacement setters own one level
+/// of evaluation. Only a propagating R error carries a new signal flag
+/// into the caller. The outermost evaluation also checks constants.
+#[inline]
+pub(super) fn with_evaluation(
     heap: &mut Heap,
-    previous_signal: bool,
-    result: EvalResult,
+    body: impl FnOnce(&mut Heap) -> EvalResult,
 ) -> EvalResult {
-    heap.conditions.error_signaled = previous_signal
-        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
-    if heap.limits.eval_depth == 1 {
-        heap.conditions.error_signaled = false;
-    }
-    heap.limits.eval_depth -= 1;
-    if heap.limits.eval_depth == 0 && heap.modified_constants(result.is_err()) {
-        return Err(EvalError::TypeError("compiler constants were modified!").into());
+    let depth = heap.limits.eval_depth;
+    let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
+    heap.limits.eval_depth += 1;
+    let (result, signaled) = heap.with_cleanup(
+        |heap| {
+            heap.limits.eval_depth = depth;
+            heap.conditions.error_signaled = depth != 0 && previous_signal;
+        },
+        |heap| {
+            let result = body(heap);
+            (result, heap.conditions.error_signaled)
+        },
+    );
+    if depth == 0 {
+        if heap.modified_constants(result.is_err()) {
+            return Err(EvalError::TypeError("compiler constants were modified!").into());
+        }
+    } else if signaled && matches!(result, Err(RSignal::Error(_))) {
+        heap.conditions.error_signaled = true;
     }
     result
 }

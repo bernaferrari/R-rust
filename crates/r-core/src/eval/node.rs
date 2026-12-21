@@ -32,7 +32,6 @@ pub(super) fn eval_checked(
     instruction: Option<&jit::Instruction>,
 ) -> EvalResult {
     eval_entry_guard(heap)?;
-    heap.limits.eval_depth += 1;
     // Every active evaluation pair is a root exactly as GNU's RCNTXT
     // expression/environment pair is. The frame owns a clone of the heap's
     // root stack, so safe Rust can keep it open across the mutable heap
@@ -40,33 +39,28 @@ pub(super) fn eval_checked(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
-    let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    with_evaluation(heap, |heap| {
         let result = match instruction {
             Some(code) => jit::execute(code, heap, interner, env_id),
             None => eval_node(heap, interner, expr, env_id),
         };
-        match result {
-            Err(RSignal::Error(error))
-                if !heap.conditions.error_signaled
-                    && crate::apply::has_condition_handlers(heap) =>
-            {
-                crate::apply::signal_eval_error(heap, interner, *error, env_id)
-            }
-            other => other,
+        signal_node_error(heap, interner, result, env_id)
+    })
+}
+
+pub(super) fn signal_node_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: EvalResult,
+    env_id: ValueId,
+) -> EvalResult {
+    match result {
+        Err(RSignal::Error(error))
+            if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
+        {
+            crate::apply::signal_eval_error(heap, interner, *error, env_id)
         }
-    }));
-    match outcome {
-        Ok(result) => finish_evaluation(heap, previous_signal, result),
-        Err(payload) => {
-            heap.conditions.error_signaled = if heap.limits.eval_depth == 1 {
-                false
-            } else {
-                previous_signal
-            };
-            heap.limits.eval_depth = heap.limits.eval_depth.saturating_sub(1);
-            std::panic::resume_unwind(payload);
-        }
+        other => other,
     }
 }
 
