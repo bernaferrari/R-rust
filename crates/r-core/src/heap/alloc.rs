@@ -74,9 +74,9 @@ impl Heap {
                     } => (*generation, *next_free),
                     SlotState::Occupied(_) => unreachable!("free list points at occupied slot"),
                 };
-                let generation = generation
-                    .checked_add(1)
-                    .expect("retired heap slot on free list");
+                let Some(generation) = generation.checked_add(1) else {
+                    unreachable!("retired heap slot on free list");
+                };
                 *slot_entry = SlotState::Occupied(make_slot(generation));
                 self.arena.slots.set_occupied(free_index as usize, true);
                 self.arena.atomic_leaf_generations[free_index as usize] =
