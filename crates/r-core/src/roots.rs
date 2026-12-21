@@ -74,6 +74,7 @@ impl RootStack {
 /// RAII guard for one root frame. Root additional handles with [`protect`].
 ///
 /// [`protect`]: RootFrame::protect
+#[must_use = "dropping the frame releases all of its protected values"]
 pub struct RootFrame {
     stack: RootStack,
     /// The frame count including this frame at creation — the guard is
@@ -151,8 +152,9 @@ impl Drop for RootFrame {
     }
 }
 
-/// A stable token for a long-lived root. Copy-able and generation-checked:
-/// releasing twice or after-table-reset is a no-op rather than a use-after-free.
+/// A stable token for a long-lived root. A token belongs to the table
+/// that issued it. Releasing a stale token in that table is a no-op.
+#[must_use = "keep the token to release the retained root"]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RootToken {
     index: u32,
@@ -193,9 +195,10 @@ enum RootEntry {
         id: ValueId,
     },
     Free {
-        generation: u32,
+        next_generation: u32,
         next_free: Option<u32>,
     },
+    Retired,
 }
 
 impl RootTable {
@@ -208,14 +211,13 @@ impl RootTable {
         match self.free_head {
             Some(index) => {
                 let entry = &mut self.entries[index as usize];
-                let (generation, next_free) = match entry {
-                    RootEntry::Free {
-                        generation,
-                        next_free,
-                    } => (*generation, *next_free),
-                    RootEntry::Occupied { .. } => unreachable!(),
+                let RootEntry::Free {
+                    next_generation: generation,
+                    next_free,
+                } = *entry
+                else {
+                    unreachable!("root free list points at an unavailable entry");
                 };
-                let generation = generation.wrapping_add(1).max(1);
                 *entry = RootEntry::Occupied { generation, id };
                 self.free_head = next_free;
                 RootToken { index, generation }
@@ -274,17 +276,21 @@ impl RootTable {
             }
             _ => return,
         };
-        *entry = RootEntry::Free {
-            generation,
-            next_free: self.free_head,
+        // A wrapped generation would validate the first token ever issued
+        // for this index. Retire it without disturbing other free entries.
+        *entry = match generation.checked_add(1) {
+            Some(next_generation) => RootEntry::Free {
+                next_generation,
+                next_free: self.free_head.replace(token.index),
+            },
+            None => RootEntry::Retired,
         };
-        self.free_head = Some(token.index);
     }
 
     pub fn roots(&self) -> impl Iterator<Item = ValueId> + '_ {
         self.entries.iter().filter_map(|entry| match entry {
             RootEntry::Occupied { id, .. } => Some(*id),
-            RootEntry::Free { .. } => None,
+            RootEntry::Free { .. } | RootEntry::Retired => None,
         })
     }
 
@@ -387,5 +393,45 @@ mod tests {
         let token2 = table.register(id);
         assert_ne!(token, token2);
         assert_eq!(table.get(token2), Some(id));
+    }
+
+    #[test]
+    fn exhausted_root_generation_retires_only_its_own_entry() {
+        let mut table = RootTable::new();
+        let id = ValueId::new(3, 1);
+        let first = table.register(id);
+        let neighbor = table.register(id);
+        // Skip the intervening reuse cycles, then issue the last valid token.
+        let penultimate = RootToken {
+            generation: u32::MAX - 1,
+            ..first
+        };
+        table.entries[first.index as usize] = RootEntry::Occupied {
+            generation: penultimate.generation,
+            id,
+        };
+        table.release(penultimate);
+        let last = table.register(id);
+        assert_eq!(last.index, first.index);
+        assert_eq!(last.generation, u32::MAX);
+        assert_eq!(table.get(RootToken::from_bits(last.to_bits())), Some(id));
+
+        table.release(neighbor);
+        table.release(last);
+        table.release(last);
+        assert_eq!(table.live_count(), 0);
+        assert_eq!(table.roots().count(), 0);
+        let reused = table.register(id);
+        let fresh = table.register(id);
+        assert_eq!(reused.index, neighbor.index);
+        assert_ne!(fresh.index, first.index);
+        assert_ne!(fresh.index, neighbor.index);
+        for stale in [first, penultimate, last, neighbor] {
+            assert_eq!(table.get(stale), None);
+            assert!(!table.replace(stale, ValueId::NIL));
+            table.release(stale);
+        }
+        assert_eq!(table.get(reused), Some(id));
+        assert_eq!(table.get(fresh), Some(id));
     }
 }

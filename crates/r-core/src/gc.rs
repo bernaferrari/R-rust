@@ -370,13 +370,20 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             }
             freed_payload += crate::heap::payload_estimate(&slot.body);
             heap.arena.padding -= crate::heap::spare(&slot.body);
+            // A slot at its final generation stays vacant permanently.
+            // Keep it off the free list so allocation admission accounts
+            // for any new page needed after the last reusable slot.
+            let next_free = if generation == u32::MAX {
+                None
+            } else {
+                heap.arena.free_head.replace(index as u32)
+            };
             *state = SlotState::Free {
                 generation,
-                next_free: heap.arena.free_head,
+                next_free,
             };
             heap.arena.slots.set_occupied(index, false);
             heap.arena.atomic_leaf_generations[index] = 0;
-            heap.arena.free_head = Some(index as u32);
             heap.dec_live();
             collected += 1;
         }
@@ -644,6 +651,45 @@ mod tests {
         assert!(heap.is_live(fresh));
         assert!(!heap.is_live(garbage), "stale handle must stay invalid");
         assert_ne!(garbage, fresh);
+    }
+
+    #[test]
+    fn exhausted_heap_generation_retires_only_its_own_slot() {
+        let mut heap = Heap::new();
+        let first = heap.alloc(RObject::Raw(vec![1]));
+        let index = first.slot_index().unwrap();
+        // Exercise the last reuse without waiting for billions of rounds.
+        heap.get_mut(first).unwrap().generation = u32::MAX - 1;
+        assert_eq!(collect_empty(&mut heap).collected, 1);
+        let last = heap.alloc(RObject::Raw(vec![2]));
+        assert_eq!(last.slot_index(), Some(index));
+        assert_eq!(last.generation(), u32::MAX);
+        assert_eq!(heap.arena.atomic_leaf_generations[index], u32::MAX);
+
+        let neighbor = heap.alloc(RObject::Raw(vec![3]));
+        let token = heap.arena.retained_roots.register(last);
+        assert_eq!(collect_empty(&mut heap).collected, 1);
+        assert!(heap.is_live(last));
+        heap.arena.retained_roots.release(token);
+        assert_eq!(collect_empty(&mut heap).collected, 1);
+        assert_eq!(heap.arena.atomic_leaf_generations[index], 0);
+        assert_eq!(
+            heap.arena.slots.occupied_block(index / 64) & (1 << (index % 64)),
+            0
+        );
+        assert_eq!(heap.live_count(), 0);
+        assert_eq!(heap.live_objects().count(), 0);
+        assert_eq!(collect_empty(&mut heap).collected, 0);
+        let reused = heap.alloc(RObject::Raw(vec![4]));
+        let fresh = heap.alloc(RObject::Raw(vec![5]));
+        assert_eq!(reused.slot_index(), neighbor.slot_index());
+        assert_ne!(fresh.slot_index(), Some(index));
+        assert_ne!(fresh.slot_index(), reused.slot_index());
+        for stale in [first, last, neighbor] {
+            assert!(heap.get(stale).is_none());
+            assert!(heap.get_mut(stale).is_none());
+        }
+        assert_eq!(collect_empty(&mut heap).collected, 2);
     }
 
     #[test]

@@ -298,6 +298,38 @@ mod tests {
     }
 
     #[test]
+    fn retired_slot_cannot_bypass_next_page_admission() {
+        let mut heap = Heap::new();
+        heap.set_resident_limit(None);
+        let stack = crate::roots::RootStack::new();
+        let frame = stack.frame();
+        for _ in 1..PAGE {
+            frame.protect(heap.alloc(RObject::S4Object));
+        }
+        let last = heap.alloc(RObject::S4Object);
+        heap.get_mut(last).unwrap().generation = u32::MAX;
+        let result = gc::collect(
+            &mut heap,
+            &gc::RootSet {
+                stack: &stack,
+                table: &crate::roots::RootTable::new(),
+                extra: &[],
+            },
+        );
+        assert_eq!(result.collected, 1);
+        assert_eq!(heap.arena.free_head, None);
+        heap.set_resident_limit(Some(heap.payload_bytes() + 64));
+        assert!(heap.try_alloc(RObject::S4Object).is_err());
+        assert_eq!(heap.arena.slots.len(), PAGE);
+        assert_eq!(heap.live_count(), PAGE - 1);
+
+        heap.set_resident_limit(None);
+        let fresh = heap.try_alloc(RObject::S4Object).unwrap();
+        assert_eq!(fresh.slot_index(), Some(PAGE));
+        assert!(!heap.is_live(last));
+    }
+
+    #[test]
     fn page_boundary_growth_is_admitted_before_allocating_next_page() {
         let mut heap = Heap::new();
         heap.set_resident_limit(None);
