@@ -61,7 +61,7 @@ export:
 import:
     path: issues.jsonl
 sync:
-    remote: "git+ssh://git@github.com/bernaferrari/R-rust.git"
+    # remote: "git+ssh://git@github.com/bernaferrari/R-rust.git"
 
 # Integration settings (access with 'bd config get/set')
 # Non-secret keys (stored in the database):
