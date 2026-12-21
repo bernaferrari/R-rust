@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn special_callback_dots() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 err <- function(x) tryCatch(force(x), error=function(c) list(conditionCall(c), conditionMessage(c)))
@@ -41,7 +41,8 @@ stopifnot(
 
 #[test]
 fn substitution_uses_first_named_binding_without_forcing_the_expression() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 bindings <- pairlist(x=3L, x=9L, y=4L)
@@ -62,7 +63,8 @@ stopifnot(identical(f(stop("must stay lazy")), quote(stop("must stay lazy"))))
 
 #[test]
 fn substitution_reads_active_bindings_in_order_and_roots_results() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 e <- new.env()
@@ -81,7 +83,7 @@ stopifnot(identical(substitute(f(x, g(x), x), e), quote(f(1L, g(2L), 3L))),
 
 #[test]
 fn substitution_splices_only_local_dots_and_preserves_unforced_expressions() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(r#"
 msg <- function(x) tryCatch(x,error=conditionMessage)
 outer <- function(...) (function() substitute(list(...)))()

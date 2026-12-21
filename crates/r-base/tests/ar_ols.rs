@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn ar_ols_and_predict_return_the_fitted_model_and_forecast_errors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 ## ar.ols() - PR#17517

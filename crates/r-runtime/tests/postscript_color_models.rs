@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn postscript_gray_and_grey_use_distinct_pinned_operators() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     for (model, first, second) in [
         ("gray", "0.2130 setgray", "0.0720 setgray"),

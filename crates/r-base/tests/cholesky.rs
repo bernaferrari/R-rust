@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn lapack_internals_evaluate_and_root_all_arguments_before_arity_checks() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 visit <- character()
 keep <- function(tag,x) {visit <<- c(visit,tag);invisible(gc()); invisible(x)}
 r <- withVisible(.Internal(La_chol(keep("a",matrix(4)),keep("p",FALSE),keep("t",-1))))
@@ -29,7 +29,8 @@ stopifnot(identical(err(.Internal(La_chol(matrix(4),FALSE))),
 
 #[test]
 fn upper_factor_pivot_names_and_leading_inverse_match_lapack() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 a <- matrix(c(4,999,999,2,5,999,0,3,9),3,dimnames=list(c("A","B","C"),c("X","Y","Z")))
@@ -56,7 +57,8 @@ stopifnot(identical(attributes(b),attributes(a)),
 
 #[test]
 fn coercion_warnings_precede_invalid_size_and_pivot_errors() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 z <- matrix(1+1i)
@@ -83,7 +85,8 @@ withCallingHandlers({
 
 #[test]
 fn nested_pivot_handlers_and_errors_retain_the_original_method_calls() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(stats)
@@ -121,7 +124,7 @@ print(tryCatch(chol(x,pivot=TRUE),warning=conditionCall))
 
 #[test]
 fn stock_generic_resolves_explicit_and_registered_methods() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 library(stats)
 stopifnot(is.function(chol), is.function(chol.default))
 print(body(chol))
@@ -143,7 +146,8 @@ print(tryCatch(chol2inv(1,LINPACK=FALSE),error=conditionMessage))
 
 #[test]
 fn s4_method_can_delegate_back_to_the_matrix_default() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(stats)
@@ -160,7 +164,8 @@ print(chol(matrix(9)))
 
 #[test]
 fn rank_deficiency_warning_names_the_default_method() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(c(1,2,2,4),2)
@@ -176,7 +181,8 @@ invisible(chol(x,pivot=TRUE))
 
 #[test]
 fn cholesky_reconstructs_across_block_and_tail_sizes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (n in c(7L,8L,9L,15L,16L,17L,37L)) {

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn mixed_logical_results_preserve_missing_values_and_numeric_type() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

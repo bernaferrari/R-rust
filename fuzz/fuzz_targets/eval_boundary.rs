@@ -2,15 +2,15 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
-use r_embed::RSession;
+use r_runtime::embed::PureSession;
 use rport_fuzz::Token;
 
 thread_local! {
-    // RSession holds raw pointers (not Send); libFuzzer's default mode is
+    // PureSession is thread-local. libFuzzer's default mode is
     // single-threaded, so a thread-local session is the right shape. One
     // session per process: engine init under ASan is expensive, and a
     // long-lived console fed many inputs matches the real embedding.
-    static SESSION: std::cell::RefCell<Option<RSession>> =
+    static SESSION: std::cell::RefCell<Option<PureSession>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
         {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
-                *slot = Some(RSession::new().expect("session init must not fail"));
+                *slot = Some(PureSession::try_new().expect("session init must not fail"));
             }
         }
         let mut slot = cell.borrow_mut();
@@ -30,7 +30,9 @@ fuzz_target!(|data: &[u8]| {
         // stop at the data boundary (the earlier unbounded loop here was
         // the source of the giant mallocs under ASan).
         while !u.is_empty() {
-            let Ok(token) = Token::arbitrary(&mut u) else { break };
+            let Ok(token) = Token::arbitrary(&mut u) else {
+                break;
+            };
             script.push_str(&rport_fuzz::render_token(&token));
         }
         // Errors are fine; panics escaping eval() are the bug class.

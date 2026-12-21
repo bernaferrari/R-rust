@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn deparse_quote_expressions_pairlists_named_exprs_and_warnings() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -49,7 +49,7 @@ cat("ok\n")
 
 #[test]
 fn named_integer_sequences_render_attribute_names_explicitly() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 seq1 <- structure(2:1,dim=2L,dimnames=list(g=c("x","y")))
 named <- structure(1:2,names=c("x","y"),info=list(g="x"))
 plain <- structure(1:2,info=list(g="x"))

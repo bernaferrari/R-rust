@@ -4,7 +4,8 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn arima_free_fit_rounding_matches_gnu() {
-    r_base::session::Session::new()
+    r_base::session::Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(1.2, 2.1, 1.7, 2.8, 3.2, 2.6, 3.4, 2.9, 3.8, 3.1)

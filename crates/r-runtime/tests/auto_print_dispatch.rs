@@ -8,7 +8,7 @@ use r_runtime::embed::PureSession;
 /// PrintValueEnv arranges.
 #[test]
 fn auto_print_dispatches_methods_and_preserves_bytes() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"print.zz <- function(x) cat("zz-method len", length(x), "\n")
 structure(1:3, class="zz")
 1:3
@@ -47,7 +47,7 @@ matrix(1:4, 2)
 /// outside any tryCatch the value's own expression wrapped.
 #[test]
 fn auto_print_method_errors_escape_expression_handlers() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"print.qq <- function(x) stop("method-error")
 tryCatch(structure(1, class="qq"), error=function(e) cat("caught\n"))
 cat("never-reached\n")
@@ -59,7 +59,7 @@ cat("never-reached\n")
 #[test]
 fn console_bytes_survive_nested_capture_failure_and_recovery() {
     use r_runtime::embed::RValue;
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
         r#"cat("first")
 1+1

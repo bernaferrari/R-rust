@@ -5,7 +5,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn up_preserves_named_child_and_down_restores_it() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert!(
         session
             .render_with_dimensions(
@@ -31,7 +31,7 @@ fn up_preserves_named_child_and_down_restores_it() {
 
 #[test]
 fn pop_removes_child_while_up_keeps_it() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert!(
         session
             .render_with_dimensions(
@@ -71,7 +71,7 @@ fn pop_removes_child_while_up_keeps_it() {
 
 #[test]
 fn seek_preserves_nested_branch_for_down_navigation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert!(
         session
             .render_with_dimensions(
@@ -97,7 +97,7 @@ fn seek_preserves_nested_branch_for_down_navigation() {
 
 #[test]
 fn seek_finds_sibling_and_repeated_names_in_persisted_tree() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert!(
         session
             .render_with_dimensions(
@@ -126,7 +126,7 @@ fn seek_finds_sibling_and_repeated_names_in_persisted_tree() {
 
 #[test]
 fn repeated_child_names_restore_the_correct_parent_coordinates() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             "
@@ -162,7 +162,7 @@ fn repeated_child_names_restore_the_correct_parent_coordinates() {
 
 #[test]
 fn vp_path_selects_repeated_nested_names() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert!(
         session
             .render_with_dimensions(
@@ -193,7 +193,7 @@ fn vp_path_selects_repeated_nested_names() {
 
 #[test]
 fn replay_restores_grid_tree_for_down_and_conversion() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             "
@@ -220,7 +220,7 @@ fn replay_restores_grid_tree_for_down_and_conversion() {
 
 #[test]
 fn resized_replay_restores_coordinates_and_invalid_metadata_keeps_current_grid() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             "
@@ -263,7 +263,7 @@ fn resized_replay_restores_coordinates_and_invalid_metadata_keeps_current_grid()
 fn string_and_grob_widths_match_gnu_r_4_6_1() {
     // 72 points per inch on the portable device. Compare ratios so each
     // renderer can use its own font metrics.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.render_with_dimensions(r#"
         library(grid)
         grid.newpage()
@@ -344,7 +344,7 @@ fn string_and_grob_widths_match_gnu_r_4_6_1() {
 fn expression_metrics_through_lazy_comparison_fit_default_stack() {
     // 72 points per inch on the portable device. Compare ratios so each
     // renderer can use its own font metrics.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             r#"
@@ -363,7 +363,7 @@ fn expression_metrics_through_lazy_comparison_fit_default_stack() {
 
 #[test]
 fn text_units_follow_the_active_viewport_during_conversion_and_drawing() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             r#"
@@ -390,7 +390,7 @@ fn text_units_follow_the_active_viewport_during_conversion_and_drawing() {
 
 #[test]
 fn data_units_resolve_at_draw_time_and_measure_recycled_grobs() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             r#"
@@ -430,7 +430,7 @@ fn data_units_resolve_at_draw_time_and_measure_recycled_grobs() {
 
 #[test]
 fn named_grid_metrics_follow_the_page_and_immediate_parent() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             r#"
@@ -465,7 +465,7 @@ fn named_grid_metrics_follow_the_page_and_immediate_parent() {
 
 #[test]
 fn replay_rebuilds_named_grobs_and_records_each_step_once() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .render_with_dimensions(
             r#"
@@ -494,7 +494,7 @@ fn replay_rebuilds_named_grobs_and_records_each_step_once() {
 
 #[test]
 fn viewport_only_replay_replaces_the_previous_tree() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(
             r#"

@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn each_group_calls_its_primitive_default_with_the_original_operands() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session
         .eval_output(
             r#"
@@ -35,7 +35,7 @@ fn each_group_calls_its_primitive_default_with_the_original_operands() {
 
 #[test]
 fn time_series_arithmetic_uses_the_registered_stats_methods() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let output = session
         .eval_output(include_str!("fixtures/stats-namespace-public-contract.R"))

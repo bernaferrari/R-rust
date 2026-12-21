@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn normal_quantiles_preserve_positions_and_line_uses_distribution() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 pdf(NULL)
 msg <- tryCatch(qqline(I(1:12)),error=conditionMessage)
 stopifnot(identical(msg, "plot.new has not been called yet"))

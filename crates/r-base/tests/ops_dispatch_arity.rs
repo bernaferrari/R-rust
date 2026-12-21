@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn ops_group_dispatch_precedes_binary_arity_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(pi, class='testit')
@@ -22,7 +22,7 @@ cat('plus',`+`(x),'\n')
 
 #[test]
 fn logic_group_dispatch_precedes_binary_arity_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(TRUE, class='testit')

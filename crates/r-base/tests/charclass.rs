@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn charclass_gnu_utf8_integer_errors_and_warning_reentry() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         cl <- utils::charClass
         text <- "Aá١²́😀9"
         Encoding(text) <- "UTF-8"
@@ -45,7 +45,7 @@ fn charclass_gnu_utf8_integer_errors_and_warning_reentry() {
 
 #[test]
 fn charclass_records_bounded_errors_across_handler_gc() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         for (n in c(100L,1000L)) {
             options(warning.length=n)
             for (class in list(strrep("本",700),"invalid",NA_character_,character(),c("alpha","digit"))) {
@@ -62,7 +62,7 @@ fn charclass_records_bounded_errors_across_handler_gc() {
 
 #[test]
 fn bounded_character_class_matches_caught_and_top_level_paths() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(include_str!("fixtures/charclass-bounded.R"))
         .unwrap();

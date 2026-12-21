@@ -9,7 +9,7 @@ x <- c(q, s, NA_real_, NaN, 1)
 
 #[test]
 fn quiet_and_signed_na_survive_math_and_serialization() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"
 cat(is.nan(sin(x)), "\n")
 cat(is.nan(gamma(x)), "\n")
@@ -34,7 +34,7 @@ cat(deparse(complex(real=x, imaginary=x)), "\n")
 
 #[test]
 fn coercion_and_ordering_keep_missing_values_distinct_from_nan_text() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"
 cat(is.na(c(x, "text")), "\n")
 cat(is.na(rbind(x, "text")[1, ]), "\n")

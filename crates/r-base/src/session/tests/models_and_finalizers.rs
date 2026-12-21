@@ -6,7 +6,7 @@ use super::*;
 /// promise is forced.
 #[test]
 fn closure_argument_matching_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 f <- function(alpha, alpine, ...) list(alpha, alpine, ...)
 r <- f(al = 1, alpha = 2)
@@ -54,7 +54,7 @@ stopifnot(startsWith(err, 'unused argument'))
 
 #[test]
 fn baked_namespace_lazy_force_shape_and_serialization_identity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ns <- asNamespace('stats')
 stopifnot(identical(environmentName(ns), 'stats'))
@@ -83,7 +83,7 @@ stopifnot(!identical(as.environment(2), ns))
 
 #[test]
 fn model_selection_changed_model_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 y <- c(1, 2, 1, 4, 6, 5, 8, 7, 9)
 x <- 1:9
@@ -124,7 +124,7 @@ stopifnot(is.call(uneval))
 /// compares translated text rather than bytes.
 #[test]
 fn selection_batch_repairs_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## logical matrix masking exactly — comparisons stamp dim, the mask
 ## reading linearly over elements rather than as coordinate rows.
@@ -198,7 +198,7 @@ stopifnot(!identical(iv1, iv2))
 
 #[test]
 fn cdqrls_lm_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let residuals = if SEPARATE_BLAS {
         "c(0, 0, 0)"
     } else {
@@ -234,7 +234,7 @@ stopifnot(max(abs(as.vector(q0) - c(1.653333333333333321, .200000000000000011, .
 
 #[test]
 fn state_space_native_registration_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 y <- c(1.2, 2.1, 1.7, 2.8, 3.2, 2.6)
 numeq <- function(x, y) length(x) == length(y) && all(is.na(x) == is.na(y)) && max(abs(x[!is.na(x)] - y[!is.na(y)])) < 1e-12
@@ -291,7 +291,7 @@ stopifnot(max(abs(as.numeric(pr$pred) - c(2.3542147828390227, 2.2586645663480982
 
 #[test]
 fn arima_transform_css_native_registration_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 numeq <- function(x, y) length(x) == length(y) && max(abs(x - y)) < 1e-12
 arma <- as.integer(c(2,1,1,1,4,1,1))
@@ -317,7 +317,7 @@ stopifnot(identical(.Call(stats:::C_TSconv,c(1,-1),c(1,0,0,-1)), c(1,-1,0,-1,1))
 
 #[test]
 fn getq0bis_rossignol_native_registration_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 numeq <- function(x, y) length(x) == length(y) && max(abs(x - y)) < 1e-12
 z <- .Call(stats:::C_getQ0bis, c(.5,-.2), c(.3,.1), .Machine$double.eps)
@@ -337,7 +337,7 @@ stopifnot(max(abs(coef(f) - c(.79833864714102210,-.30734519545435335,2.546267922
 
 #[test]
 fn stats_optimizer_arima_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     // Exact platform-specific GNU results from scripts/numerical_oracle.R.
     // Linux x86-64 rounds AS 241 products separately and accumulates
     // the corrected sample mean in extended precision.
@@ -651,7 +651,7 @@ stopifnot(identical(bad2, "caught"))
 /// silently continuing.
 #[test]
 fn optimizer_arima_admission_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## Oversized seasonal period rejects rather than overflowing packed
 ## dimension arithmetic.
@@ -707,7 +707,7 @@ stopifnot(identical(err, "caught"))
 
 #[test]
 fn finalizer_runs_after_statement_effects_with_key_argument() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("fin <- function(x) { seen <<- x; cat('fin\\n') }")
         .expect("finalizer definition");
@@ -727,7 +727,7 @@ fn finalizer_runs_after_statement_effects_with_key_argument() {
 
 #[test]
 fn exit_finalizers_run_newest_first_through_the_r_surface() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             "e <- new.env()\n\
@@ -743,7 +743,7 @@ fn exit_finalizers_run_newest_first_through_the_r_surface() {
 
 #[test]
 fn exit_finalizer_errors_are_contained_and_later_ones_run() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             "e <- new.env()\n\
@@ -761,7 +761,7 @@ fn exit_finalizer_errors_are_contained_and_later_ones_run() {
 
 #[test]
 fn finalizer_error_is_contained_and_later_finalizers_still_run() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("fin_ok <- function(x) cat('ok\\n')\nfin_error <- function(x) { cat('errfin\\n'); stop('boom') }")
         .expect("finalizer definitions");
@@ -779,7 +779,7 @@ fn finalizer_error_is_contained_and_later_finalizers_still_run() {
 
 #[test]
 fn wilcox_signrank_public_wrappers_use_registered_nmath_kernels() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(pwilcox(c(-1,0,1),1,1), c(0,0.5,1)))
 stopifnot(identical(dwilcox(c(-1,0,1,2),1,2), c(0,1/3,1/3,1/3)))
@@ -796,7 +796,7 @@ stopifnot(isTRUE(all.equal(psignrank(sx,3),cumsum(dsignrank(sx,3)), tolerance=64
 
 #[test]
 fn integrate_finite_range_uses_registered_quadpack_kernel() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ii <- integrate(dbeta, 0, 1, 0.8, 0.5, ncp=1000)
 stopifnot(identical(ii$subdivisions, 10L), abs(ii$value - 1) < 3e-7)
@@ -810,7 +810,7 @@ stopifnot(identical(sv$subdivisions, 6L), abs(sv$value - 2) < 1e-12)
 
 #[test]
 fn reg_tests_1e_rep_format_active_binding_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## PR#18926 rep() overflow and mismatch messages
 repXerr <- quote({
@@ -857,7 +857,7 @@ stopifnot(
 
 #[test]
 fn reg_tests_1e_dcf_utf8_and_closure_wrappers_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## Sys.info and body are closures so formals(g) <- formals(g) and body(h) <- body(h) work
 for (f in c(Sys.info, body, lm)) {
@@ -910,7 +910,7 @@ stopifnot(
 
 #[test]
 fn reg_tests_1e_contextstack_overflow_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 nTXT <- 50L
 txtL <- list(
@@ -931,7 +931,7 @@ stopifnot(all(isErr))
 
 #[test]
 fn reg_tests_2_aggregate_seq_double_and_unload_hooks_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## aggregate.ts supports ndeltat, nfrequency, ts.eps, and ...
 x <- rep(6:10, 1:5)
@@ -972,7 +972,7 @@ stopifnot(identical(events, c("B stats4", "A stats4")))
 
 #[test]
 fn reg_tests_2_list_matrix_na_print_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 m22 <- matrix(list(NA_complex_, 3, "A string", NA_complex_), 2, 2)
 out <- capture.output(print(m22, na.print = "<missing value>"))
@@ -991,7 +991,7 @@ stopifnot(
 
 #[test]
 fn reg_tests_1e_ls_str_missing_arg_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 M <- alist(.=)$.
 stopifnot(missing(M))
@@ -1007,7 +1007,7 @@ stopifnot(identical(out, "M : <missing>"))
 
 #[test]
 fn reg_tests_1e_as_data_frame_closure_and_deprecation_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## base::as.data.frame is a closure so setGeneric("as.data.frame") works
 stopifnot(is.function(as.data.frame), !is.primitive(as.data.frame))
@@ -1035,7 +1035,7 @@ stopifnot(grepl("deprecated.*as\\.data\\.frame\\.vector", w2))
 
 #[test]
 fn reg_tests_1e_parse_latex_and_bibentry_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## Conversion of LaTeX accents: \~{n} etc vs. \~{}, accented I and i
 stopifnot(identical(
@@ -1097,7 +1097,7 @@ tools::parseLatex("\\newenvironment{x}{\\begin{foo}}{\\end{foo}}")
 
 #[test]
 fn reg_tests_2_terms_expand_dots_parens_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(
     identical(deparse(formula(terms(breaks ~ ., data = warpbreaks))),
@@ -1123,7 +1123,7 @@ stopifnot(
 
 #[test]
 fn namespace_package_name_and_stats4_generic_identity_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## Bundled namespaces carry .packageName so library(grid)/library(parallel)
 ## do not trigger getPackageName() warnings when methods is loaded.
@@ -1150,7 +1150,7 @@ stopifnot(identical(as.character(getMethod("plot", "MyClass")@defined), c("MyCla
 
 #[test]
 fn reg_tests_1d_and_2_matchvar_pmin_rownames_methods_parity() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ## reg-tests-1d.R:1906: missing-argument symbol inside AST call (y[, 1])
 e <- quote(y[, 1])

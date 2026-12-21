@@ -2,7 +2,8 @@ use r_base::session::Session;
 
 #[test]
 fn manova_summary_uses_anova_formatting_for_residuals_and_probabilities() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 set.seed(42)

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn margin_wrappers_match_arguments_once_and_restore_dimension_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(c(NA,NaN,1,4,2,NA),2,dimnames=list(c("a","b"), LETTERS[1:3]))
@@ -24,7 +25,7 @@ stopifnot(identical(rowMeans(z,FALSE,2L),matrix(as.double(4:9),2,3,dimnames=dimn
 
 #[test]
 fn internal_margins_reduce_only_the_requested_rectangle_and_check_their_arguments() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 stopifnot(identical(.colMeans(1:7,2L,3L),c(1.5,3.5,5.5)),
           identical(.rowSums(1:7,2L,3L),c(9,12)),
           identical(.colSums(c(TRUE,NA,FALSE,TRUE),2L,2L),c(NA,1)),
@@ -62,7 +63,7 @@ stopifnot(identical(err(rowSums(1:5)), "'x' must be an array of at least two dim
 
 #[test]
 fn compact_prefix_needs_only_the_result_and_large_empty_margins_are_budgeted() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 512 * 1024);
     // GNU serialize(1:1000000, NULL, ascii=TRUE) supplies a compact
     // input independently of the colon operator's dense allocation policy.

@@ -48,24 +48,26 @@ fn main() -> ExitCode {
         }
     }
 
-
     // GNU evaluates with generous expression-stack headroom; the macOS
     // main thread's 8MB cannot hold the interpreter's deep recursion, so
     // evaluation runs on a worker thread with a large explicit stack —
     // the same headroom the conformance harness arranges through
     // RUST_MIN_STACK for its own threads.
-    let (tx, rx) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new()
         .stack_size(1024 * 1024 * 1024)
         .spawn(move || {
-            let mut session = PureSession::new();
+            let mut session = PureSession::try_new()?;
             session.enable_host_process_capabilities();
-            let result = session.eval(&code);
-            let _ = tx.send(result);
+            Ok::<_, r_runtime::embed::RSessionError>(session.eval(&code))
         })
         .expect("spawn evaluation worker");
-    let outcome = rx.recv().expect("evaluation worker result");
-    worker.join().expect("evaluation worker join");
+    let outcome = match worker.join().expect("evaluation worker join") {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            eprintln!("rport-upstream-run: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(&outcome.stdout_bytes);
     let _ = stdout.flush();

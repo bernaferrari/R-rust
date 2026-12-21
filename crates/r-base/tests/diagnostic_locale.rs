@@ -10,7 +10,7 @@ fn diagnostic_tail_uses_the_session_encoding() {
         (NativeEncoding::Latin1, "c3 61 ff"),
         (NativeEncoding::Utf8, "61 61"),
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = encoding;
         let result = session.eval_full(
             r#"

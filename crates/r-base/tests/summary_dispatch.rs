@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn summary_s3_calls_and_promises_receive_evaluated_arguments_and_exact_trailing_flag() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 Summary.probe <- function(..., na.rm=FALSE) {
   invisible(gc())
   call <- sys.call()
@@ -31,7 +31,8 @@ stopifnot(identical(msg, 'formal argument "na.rm" matched by multiple actual arg
 
 #[test]
 fn summary_s4_preserves_primitive_head_and_dispatches_after_moving_na_rm() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(methods)
@@ -58,7 +59,8 @@ stopifnot(identical(any(x), list(quote(any), list(), FALSE)),
 
 #[test]
 fn summary_direct_s4_method_quick_matches_positional_class_before_formals() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(methods)
@@ -81,7 +83,8 @@ stopifnot(identical(any(foo=x), list(TRUE, "foo", FALSE, FALSE)),
 
 #[test]
 fn summary_inherited_s4_methods_keep_named_matching_and_first_two_pretest() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(methods)
@@ -101,7 +104,8 @@ stopifnot(identical(any(x), "group"),
 
 #[test]
 fn summary_method_removal_restores_default_and_other_groups_keep_unevaluated_expressions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(methods)

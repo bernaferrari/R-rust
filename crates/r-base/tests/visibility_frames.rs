@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn visibility_frames() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 probe <- function() {

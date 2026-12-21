@@ -46,7 +46,7 @@ fn default_byte_diagnostic_rows_match_oracle() {
         .map(|row| row.split('\t').map(str::to_string).collect())
         .collect();
     assert_eq!(rows.len(), 13);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let utf8 = session.eval("isTRUE(l10n_info()[[\"UTF-8\"]])").stdout == "[1] TRUE\n";
     assert!(utf8, "the portable profile is a UTF-8 locale");

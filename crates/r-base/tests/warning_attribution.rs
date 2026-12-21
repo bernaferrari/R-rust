@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn nested_handler_warning_uses_its_own_call_after_collection() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         options(warn=2)
         original <- tryCatch(warning(simpleWarning("boom", call=quote(origin(1)))), error=identity)
@@ -31,7 +31,9 @@ fn nested_handler_warning_uses_its_own_call_after_collection() {
 
 #[test]
 fn numeric_literal_warning_has_only_the_renderer_separator() {
-    let result = Session::new().eval_full("0x110p-5L\n1e-3L\nwarning('preserved ',call.=FALSE)\n");
+    let result = Session::try_new()
+        .expect("initialize session")
+        .eval_full("0x110p-5L\n1e-3L\nwarning('preserved ',call.=FALSE)\n");
     assert!(result.error.is_none());
     assert_eq!(
         result.stderr,
@@ -45,7 +47,7 @@ fn numeric_literal_warning_has_only_the_renderer_separator() {
 
 #[test]
 fn warning_handler_and_default_action_use_separate_limits() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         options(warning.length=100L, warn=2L)
         seen <- NULL
         capture <- function(expr) withCallingHandlers(expr, warning=function(e) {
@@ -68,7 +70,7 @@ fn warning_handler_and_default_action_use_separate_limits() {
 
 #[test]
 fn native_warning_bytes_survive_handlers_escalation_and_deferred_output() {
-    let result = Session::new().eval_full(r#"
+    let result = Session::try_new().expect("initialize session").eval_full(r#"
         s <- rawToChar(as.raw(c(97,233,98)))
         warning(s,call.=FALSE)
         stopifnot(identical(charToRaw(names(warnings())),charToRaw(s)))

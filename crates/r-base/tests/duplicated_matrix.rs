@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn duplicated_matrix_margin_zero_preserves_array_attributes_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"m. <- cbind(M=c(3,2,7,2),F=c(6,2,7,2))

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn base_environment_wrapper_and_internal_caller_agree() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(typeof(base::environment) == "closure",

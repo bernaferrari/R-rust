@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn binding_recycles_original_encoded_strings_and_coerces_other_cells() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 q <- "\u00e9"

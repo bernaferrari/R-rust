@@ -6,7 +6,7 @@ fn validate_modes_and_report_directory_inputs() {
         if !browser && !cfg!(unix) {
             continue;
         }
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         if browser {
             r_core::vfile::enable_browser_files(&mut session.heap);
         }

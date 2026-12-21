@@ -52,8 +52,8 @@ exact scene pixels and PNG quadrant/rotation assertions, rather than merely
 checking that a PNG exists. An independently executed pinned GNU R 4.7
 `C_raster` PDF image stream confirmed the row order.
 
-Both real `RSession::new()` and the constructor with an explicit empty library
-search policy exercise direct typed native raster/text calls. The portable
+Both `PureSession::try_new()` and `PureSession::try_new_with_path_policy` with
+an empty library search policy exercise direct typed native raster/text calls. The portable
 `graphics` namespace now supplies qualified public wrappers. The margin-text
 acceptance uses those wrappers and the attached unqualified call in fresh
 sessions without host package discovery or global helper injection.

@@ -25,7 +25,10 @@ if (dev.cur() > 1) {
 probe(.External(grDevices:::C_PDF, NULL))
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "ok\n",
             "postscript \n",
@@ -66,7 +69,10 @@ report()
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "0.240666666667,0.139,0.333333333333,0.120333333333\n",
             "0.110333333333,0.110333333333,0.110333333333,0.310333333333\n",
@@ -121,7 +127,10 @@ p(strheight("a","figure"))
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "error|plot.new has not been called yet\n",
             "0.0115833333333\n",
@@ -140,7 +149,7 @@ invisible(dev.off())
 
 #[test]
 fn registered_postscript_writes_both_declared_type1_families() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output(

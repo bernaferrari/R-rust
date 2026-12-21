@@ -27,7 +27,7 @@ use r_runtime::nmath::dist::beta::{dbeta_inner, pbeta_inner, qbeta_inner};
 
 #[test]
 fn real_vector_loops_preserve_signed_zero_attributes_and_missing_values() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(include_str!("fixtures/real-vector-arithmetic.R"))
         .unwrap();
@@ -36,7 +36,7 @@ fn real_vector_loops_preserve_signed_zero_attributes_and_missing_values() {
 
 #[test]
 fn sum_preserves_sequence_values_and_gnu_missing_and_overflow_rules() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(include_str!("fixtures/sum-sequence-contract.R"))
         .unwrap();
@@ -310,7 +310,7 @@ rb <- optim(c(-1.2, 1), fr, grr, method = "BFGS")
 
 #[test]
 fn bfgs_rosenbrock_satisfies_portable_convergence_contract() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(&mut session, ROSENBROCK_SETUP);
 
     // Convergence code: 0 = success, exactly as the C vmmin reported it.
@@ -335,7 +335,7 @@ fn bfgs_rosenbrock_satisfies_portable_convergence_contract() {
 
 #[test]
 fn bfgs_quadratic_recovers_the_exact_minimum() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(
         &mut session,
         r#"
@@ -374,7 +374,7 @@ ones <- rep(1, n)
 
 #[test]
 fn lm_qr_recovers_rank_on_known_rank_problems() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(&mut session, DESIGN_SETUP);
     // Full-rank design: x3 is an independent mixture of (x1, x2) — still
     // algebraically independent of them.
@@ -408,7 +408,7 @@ xdep <- cbind(x1, x2, x3dep)
 
 #[test]
 fn qr_factorization_is_structured_and_reconstructs_the_input() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(&mut session, DESIGN_SETUP);
     setup(
         &mut session,
@@ -437,7 +437,7 @@ rr <- qr.R(qrx)
 
 #[test]
 fn lm_qr_residuals_are_orthogonal_to_the_column_space() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(&mut session, DESIGN_SETUP);
     // Out-of-span signal: the quadratic and interaction terms are not in
     // the column space of (1, x1, x2), so the residual is nonzero and the
@@ -476,7 +476,7 @@ xb <- fitted(fit)
 
 #[test]
 fn lm_qr_exact_system_has_machine_level_residual() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     setup(&mut session, DESIGN_SETUP);
     // Consistent system: y lies exactly in the column space, so the
     // coefficients recover the truth and the residual is pure rounding —

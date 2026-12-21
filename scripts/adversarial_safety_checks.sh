@@ -200,13 +200,13 @@ fn adversarial_eval_errors_and_subsets_do_not_panic() {
     ];
 
     for code in fixed {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         configure_bounds(&mut session);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.eval(code)));
         assert!(result.is_ok(), "eval panicked for fixed input: {code:?}");
     }
 
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for seed in 0..adversarial_iterations().min(512) {
         configure_bounds(&mut session);
         let a = (seed % 7) as i32 - 2;
@@ -224,7 +224,7 @@ fn adversarial_eval_errors_and_subsets_do_not_panic() {
 #[test]
 fn adversarial_generated_eval_boundary_never_panics() {
     let mut rng = Lcg(0x5eed_1234_abcd_ef01);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for index in 0..adversarial_iterations() {
         configure_bounds(&mut session);
         let script = script_for(&mut rng);
@@ -242,7 +242,7 @@ fn adversarial_generated_eval_boundary_never_panics() {
 
 #[test]
 fn adversarial_owned_value_conversion_handles_generated_vectors() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for seed in 0..adversarial_iterations().min(128) {
         let len = (seed % 8) + 1;
         let values = (0..len)
@@ -271,7 +271,7 @@ fn adversarial_owned_value_conversion_handles_generated_vectors() {
 #[test]
 fn adversarial_handle_boundary_never_panics() {
     let mut rng = Lcg(0xfeed_0bad_c0de_1234);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for index in 0..adversarial_iterations().min(512) {
         configure_bounds(&mut session);
         let payload = script_for(&mut rng);
@@ -307,7 +307,7 @@ fn adversarial_handle_boundary_never_panics() {
 
     configure_bounds(&mut session);
     let handle = session.define_handle("42").expect("define fixed handle");
-    let mut other_session = PureSession::new();
+    let mut other_session = PureSession::try_new().expect("initialize session");
     assert!(
         other_session.read_handle(&handle).is_err(),
         "a handle must not cross sessions"
@@ -316,7 +316,7 @@ fn adversarial_handle_boundary_never_panics() {
 
 #[test]
 fn adversarial_resource_limits_contain_runaway_evaluation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     configure_bounds(&mut session);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         session.eval("while (TRUE) 1")

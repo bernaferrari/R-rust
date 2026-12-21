@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn stratified_effects_means_and_contrasts_use_the_fitted_design() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 N <- c(0,1,0,1,1,1,0,0,0,1,1,0,1,1,0,0,1,0,1,0,1,1,0,0)
@@ -33,7 +34,8 @@ stopifnot(identical(names(effects$tables), c("N","P","K","N:P","N:K","P:K","N:P:
 
 #[test]
 fn projection_columns_and_contrasts_follow_the_model_terms() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(7, 1, 3, 6, 10, 13)

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn logical_operators_validate_only_evaluated_arguments_like_gnu() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         err <- function(expr) tryCatch(expr,error=conditionMessage)
         stopifnot(identical(err(!"TRUE"),"invalid argument type"),
                   identical(err(!NULL),"invalid argument type"),

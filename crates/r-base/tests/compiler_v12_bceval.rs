@@ -43,7 +43,7 @@ fn poison_closure_bytecode(session: &mut Session, fn_name: &str, trap: r_core::V
 
 #[test]
 fn compiler_lowers_v12_math_builtins_switch_subset_and_complex_assign() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 library(compiler)
@@ -145,7 +145,7 @@ stopifnot(
 
 #[test]
 fn bceval_executes_all_v12_opcodes_directly_with_poisoned_source() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -397,7 +397,7 @@ stopifnot(identical(calls, 1L), identical(s3_out, list(9L, 1L)))
 
 #[test]
 fn bceval_executes_startloopcntxt_break_and_next_from_nested_try() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

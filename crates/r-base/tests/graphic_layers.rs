@@ -4,7 +4,7 @@ use r_graphics_engine::{Color, DrawOperation, PathCommand};
 
 #[test]
 fn registered_clip_erase_and_compound_paths() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 msg <- function(expr) tryCatch({force(expr);"success"},error=conditionMessage)
 stopifnot(identical(msg(polypath(0:1,0:1)), "plot.new has not been called yet"))

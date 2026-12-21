@@ -3,7 +3,7 @@ use r_graphics_engine::{Color, DrawOperation};
 
 #[test]
 fn png_physical_units_and_constructor_errors() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 check <- function(width,height,units,res,expected,bg) {
     png(filename=tempfile(fileext=".png"),width=width,height=height,units=units,res=res,bg=bg,pointsize=14)
     stopifnot(isTRUE(all.equal(dev.size("in"),expected)),isTRUE(all.equal(par("din"),expected)),identical(par("bg"),bg),par("ps")==14)
@@ -24,7 +24,7 @@ stopifnot(identical(err(png("",width=2)),"'filename' must be a non-empty charact
 
 #[test]
 fn png_background_changes_only_on_page_boundaries() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

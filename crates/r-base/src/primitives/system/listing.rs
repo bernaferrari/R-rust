@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn listing_checks_cancellation_between_entries_and_bounds_work() {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         let heap = &mut session.heap;
         let cancel = Arc::new(AtomicBool::new(false));
         heap.limits.cancellation = Some(cancel.clone());

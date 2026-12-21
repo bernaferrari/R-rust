@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn scalar_vector_modes_and_dispatch_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session.eval_script(r#"
 for(m in list(NULL,TRUE,1L,NA_character_,character(),c("integer","raw"), "real","single","bogus")) {

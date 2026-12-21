@@ -6,7 +6,7 @@ use r_base::session::Session;
 // boundaries, then resume the same state through sample.int and runif.
 #[test]
 fn uniform_kinds_round_trip() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 check <- function(kind, n, initial, expected, ids, switched) {
     suppressWarnings(set.seed(2106L, kind))
     stopifnot(identical(RNGkind()[1],kind),length(.Random.seed)==n,
@@ -48,7 +48,8 @@ check("L'Ecuyer-CMRG",7,c(110407L,-1476597751L,1163346998L),
 
 #[test]
 fn invalid_kinds_and_truncated_state() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(expr) tryCatch(expr,error=function(e)conditionMessage(e))
@@ -65,7 +66,7 @@ stopifnot(identical(err(runif(1)), "'.Random.seed' has wrong length"))
 // draws in distributions that consume both uniform and normal values.
 #[test]
 fn normal_kinds_and_distribution_continuity() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 check <- function(kind, header, expected, state) {
     set.seed(-71L,"L'Ecuyer-CMRG")
     suppressWarnings(RNGkind(normal.kind=kind))
@@ -93,7 +94,7 @@ check("Kinderman-Ramage",110507,
 
 #[test]
 fn box_muller_spare_and_normal_errors() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 set.seed(9L,normal.kind="Box-Muller")
 x <- rnorm(4)
 set.seed(9L)

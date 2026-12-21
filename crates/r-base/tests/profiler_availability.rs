@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn registered_profilers_report_disabled_support_after_argument_evaluation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(x) tryCatch({ force(x); "unexpected success" }, error=conditionMessage)

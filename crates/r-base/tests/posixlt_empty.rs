@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn empty_strptime_round_trips_and_mutated_unbalanced_lt_errors_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"d0 <- strptime(as.Date(logical(0)), format='%Y-%m-%d', tz='GMT')

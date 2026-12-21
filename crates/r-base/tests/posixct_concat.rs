@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn c_posixct_preserves_only_unanimous_tzone_and_aggregates_plain_instants() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(rep(0, 4), class = c('POSIXct', 'POSIXt'))

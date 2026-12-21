@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn data_frame_na_mask_respects_row_names_matrix_columns_and_column_dispatch() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(x=c(1,NA), b=c(FALSE,TRUE), c=I(matrix(c(1,NA,NA,4), 2)))
@@ -28,7 +29,8 @@ stopifnot(identical(unname(is.na(d)[,1]), c(TRUE,FALSE)))
 
 #[test]
 fn defunct_is_r_reports_the_original_call_and_condition_fields() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 e <- tryCatch(is.R(), error=identity)

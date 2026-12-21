@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rnorm_handles_vector_lengths_without_advancing_the_wrong_number_of_draws() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 set.seed(42)

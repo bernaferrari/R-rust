@@ -5,7 +5,7 @@ use r_runtime::embed::PureSession;
 /// oracle arranges, with values matching bit-for-bit.
 #[test]
 fn acf_structure_matches_gnu_exactly() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"x <- acf(c(1:20), plot=FALSE)
 cat(class(x), "\n")
 cat(paste(dim(x$acf), collapse=","), "\n")

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn table_subsetting_and_arbitrary_array_margins() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
             x <- table(v=c("a","b","a"))

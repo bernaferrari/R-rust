@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn primitive_alias_methods_dispatch_through_the_shared_method_table() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"setClass('foo', representation(x='numeric', y='numeric'))

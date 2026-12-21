@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn c_locale_reports_all_numeric_and_monetary_fields() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical(Sys.setlocale("LC_MONETARY","C"),"C"))
@@ -23,8 +24,8 @@ stopifnot(identical(names(Sys.localeconv()), keys),
 #[test]
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn native_monetary_categories_are_independent_and_session_owned() {
-    let mut first = Session::new();
-    let mut second = Session::new();
+    let mut first = Session::try_new().expect("initialize session");
+    let mut second = Session::try_new().expect("initialize session");
     second
         .eval_script(r#"invisible(Sys.setlocale("LC_MONETARY","C"))"#)
         .unwrap();
@@ -74,7 +75,8 @@ invisible(Sys.setlocale("LC_MONETARY","en_US.UTF-8"))
 #[test]
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn portable_sessions_keep_utf8_and_c_formatting() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         stopifnot(l10n_info()[["UTF-8"]], identical(Sys.getlocale("LC_MONETARY"),"C"),

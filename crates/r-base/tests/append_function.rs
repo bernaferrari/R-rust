@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn append_matches_gnus_insertion_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat('a',paste(append(1:5,0:1,after=3),collapse=','),'\n')

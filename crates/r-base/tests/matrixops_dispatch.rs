@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn matrixops_primitives_dispatch_s3_methods_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(pi, class='testit')
@@ -27,7 +27,7 @@ for (f in c('%*%','crossprod','tcrossprod')) {
 
 #[test]
 fn matrixops_group_methods_and_operand_promises_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(pi, class='testit')
@@ -48,7 +48,7 @@ cat('specific', make() %*% make(), 'evaluations', n, '\n')
 
 #[test]
 fn matrix_extent_and_recycling_diagnostics() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 check <- function(expr) tryCatch({ force(expr); "ok" },warning=conditionMessage,error=conditionMessage)
@@ -71,7 +71,7 @@ stopifnot(identical(check(matrix(1:5,5,0)), "non-empty data for zero-extent matr
 
 #[test]
 fn matrix_allocation_obeys_session_memory_limit() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120000);
     let error = session.eval_script("matrix(1, 200L, 200L)").unwrap_err();
     assert!(error.to_string().contains("memory limit exceeded"));
@@ -81,7 +81,8 @@ fn matrix_allocation_obeys_session_memory_limit() {
 
 #[test]
 fn matrix_operands_survive_gc_in_later_arguments_and_warning_handlers() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- withCallingHandlers(

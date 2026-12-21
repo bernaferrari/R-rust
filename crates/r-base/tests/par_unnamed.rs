@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn unnamed_par_arguments_report_one_based_positions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 pdf(NULL)

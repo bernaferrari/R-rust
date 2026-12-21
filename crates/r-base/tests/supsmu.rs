@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn supersmoother_uses_r_comparison_and_coercion_dispatch() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- 1:25
@@ -41,7 +42,8 @@ fn supersmoother_uses_r_comparison_and_coercion_dispatch() {
 
 #[test]
 fn short_supsmu_input_is_rejected_before_reading_boundary_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         short <- tryCatch(

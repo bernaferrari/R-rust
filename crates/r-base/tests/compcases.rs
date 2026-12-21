@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn registered_external_compcases_forces_each_argument_once() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 s <- stats:::C_compcases
@@ -28,7 +29,7 @@ stopifnot(identical(s$numParameters, -1L),
 
 #[test]
 fn compcases_errors_keep_caller_and_registration_failures_distinct() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 s <- stats:::C_compcases
 f <- function(...) .External(s,...)
 empty <- tryCatch(f(), error=identity)

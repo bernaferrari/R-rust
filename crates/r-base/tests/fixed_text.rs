@@ -3,7 +3,7 @@ use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
 fn session() -> Session {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     r_core::vfile::enable_browser_files(&mut session.heap);
     session

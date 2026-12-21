@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn smooth_spline_tiny_range_round_infinite_digits_and_character_stack_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"dt <- seq(as.POSIXct('2011-01-01'), as.POSIXct('2011-01-01 10:00:00'), by='min')

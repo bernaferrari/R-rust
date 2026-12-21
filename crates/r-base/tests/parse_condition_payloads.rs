@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn parse_condition_payloads() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 caught <- function(text, keep=FALSE)

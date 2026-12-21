@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn simulated_pearson_report_wraps_method_and_statistics_independently() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 invisible(Sys.setlocale("LC_CTYPE", "C"))

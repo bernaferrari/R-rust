@@ -1,7 +1,7 @@
 use r_runtime::host::RValue;
 use r_runtime::host::pure_session::PureSession;
 use std::{hint::black_box, time::Instant};
-fn main() {
+fn main() -> Result<(), r_runtime::embed::RSessionError> {
     let iterations = std::env::var("RMATH_BENCH_ITERS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -20,7 +20,7 @@ fn main() {
         ("math_rnorm", "rnorm(1)"),
         ("unif_rand", "runif(1)"),
     ] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new()?;
         let start = Instant::now();
         for _ in 0..iterations {
             let result = session.eval(black_box(code));
@@ -36,4 +36,5 @@ fn main() {
             start.elapsed()
         );
     }
+    Ok(())
 }

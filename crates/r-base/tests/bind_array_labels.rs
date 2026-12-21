@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn bind_preserves_one_dimensional_labels_and_missing_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 z <- table(addNA(factor(c(1,1,3),levels=1:3)))

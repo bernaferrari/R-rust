@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn base_s3_methods_and_grid_gtree_work() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 # 10 newly exported base S3 methods are callable directly and via getS3method
@@ -53,7 +54,8 @@ unlink(tf)
 
 #[test]
 fn parallel_package_exports_and_lecuyer_streams_match_gnu_r() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(parallel)
@@ -194,6 +196,9 @@ stopifnot(identical(rawToChar(raw_bytes), "hello\nworld\n"))
 "#,
         zip_path.to_str().unwrap()
     );
-    Session::new().eval_script(&script).unwrap();
+    Session::try_new()
+        .expect("initialize session")
+        .eval_script(&script)
+        .unwrap();
     let _ = std::fs::remove_file(&zip_path);
 }

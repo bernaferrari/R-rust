@@ -2,7 +2,8 @@ use r_base::session::Session;
 
 #[test]
 fn clock_input_supports_character_differences_and_custom_formats() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- as.difftime(c("0:3:20", "11:23:15"))
@@ -20,7 +21,8 @@ fn clock_input_supports_character_differences_and_custom_formats() {
 
 #[test]
 fn format_closure_matches_dput_without_truncating_dump() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 op <- options(deparse.max.lines=NULL) # here

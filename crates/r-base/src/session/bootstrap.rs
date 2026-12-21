@@ -171,15 +171,6 @@ pub(super) fn startup_env_flag(name: &str) -> bool {
     }
 }
 
-/// Compatibility entry point for callers that require a valid installation.
-///
-/// # Panics
-/// Panics if setup fails. Use [`try_bootstrap_env`] to handle the error.
-pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
-    try_bootstrap_env(heap, interner)
-        .unwrap_or_else(|error| unreachable!("session bootstrap failed: {error}"))
-}
-
 /// Initialize a fresh runtime. Discard the heap on failure because earlier
 /// expressions may already have installed bindings.
 pub fn try_bootstrap_env(
@@ -301,7 +292,6 @@ fn initialize(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<ValueId,
     // references exactly as GNU's globalenv/baseenv items.
     heap.packages.global_env_id = Some(user);
     heap.packages.base_env_id = Some(base);
-    try_sync_dot_options(heap, interner)?;
     define_base(heap, interner, ".GlobalEnv", user)?;
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
@@ -335,8 +325,9 @@ fn initialize(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<ValueId,
     let base_namespace = env::new_environment(heap, user);
     copy_bindings(heap, interner, base, base_namespace)?;
     heap.packages.base_namespace_id = Some(base_namespace);
+    sync_dot_options(heap, interner).map_err(|error| BootstrapError::Setup(error.to_string()))?;
 
-    register_baked_packages(heap, interner, base)?;
+    register_baked_packages(heap, interner, base, base_namespace)?;
     attach_default_packages(heap, interner, base, user)?;
     populate_rlevel_namespaces(heap, interner, base, base_namespace)?;
     install_internal_wrappers(heap, interner, base_namespace)?;
@@ -696,6 +687,7 @@ fn register_baked_packages(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     base: ValueId,
+    lexical_base: ValueId,
 ) -> Result<(), BootstrapError> {
     // Baked packages with conversion lazy databases install their real
     // namespace object graph here. The lazy promises are deliberately in
@@ -703,7 +695,6 @@ fn register_baked_packages(
     // still overwrite the same names exactly as the current flat bootstrap
     // arrangement requires, while every otherwise missing GNU binding now
     // has its database-backed definition.
-    let lexical_base = heap.packages.base_namespace_id.unwrap_or(base);
     crate::packages::initialize_baked_package_namespaces(heap, interner, lexical_base);
     crate::packages::link_primitive_namespace_bindings(heap, interner, base);
     // The registry names the base namespace, not package:base. GNU's
@@ -816,10 +807,10 @@ fn attach_default_packages(
             .namespace_runtime
             .get(package)
             .and_then(|runtime| runtime.attached_env)
-            .or_else(|| heap.packages.package_registry.get(package).copied());
-        if let Some(ns) = attached {
-            chain_envs.push(ns);
-        }
+            .ok_or_else(|| {
+                BootstrapError::Setup(format!("missing attachment for default package {package}"))
+            })?;
+        chain_envs.push(attached);
     }
     chain_envs.push(autoloads);
     chain_envs.push(base);
@@ -839,16 +830,11 @@ fn attach_default_packages(
 
 /// `.Options` — GNU's object form of the live options store, rebound in
 /// baseenv after every mutation exactly as do_options arranges.
-pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
-    // After startup, options() may already be unwinding a failed mutation.
-    // Refresh the mirror without replacing the original evaluation error.
-    let _ = try_sync_dot_options(heap, interner);
-}
-
-fn try_sync_dot_options(
+pub fn sync_dot_options(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-) -> Result<(), BootstrapError> {
+) -> Result<(), r_core::eval::EvalError> {
+    use r_core::eval::EvalError;
     let items: Vec<ValueId> = heap.eval.options.iter().map(|(_, v)| *v).collect();
     let names: Vec<r_core::intern::InternedStr> = heap
         .eval
@@ -859,14 +845,18 @@ fn try_sync_dot_options(
     let result = heap.alloc(RObject::List(items));
     let names_vec = heap.alloc(RObject::String(names));
     let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec)
-        .map_err(|error| BootstrapError::Setup(format!("naming .Options: {error}")))?;
+        .map_err(|error| EvalError::Condition(format!("naming .Options: {error}")))?;
     let sym = interner.intern_symbol(".Options");
-    for target in [heap.packages.base_env_id, heap.packages.base_namespace_id]
-        .into_iter()
-        .flatten()
-    {
+    let base = heap.packages.base_env_id.ok_or(EvalError::TypeError(
+        "missing base environment for .Options",
+    ))?;
+    let namespace = heap
+        .packages
+        .base_namespace_id
+        .ok_or(EvalError::TypeError("missing base namespace for .Options"))?;
+    for target in [base, namespace] {
         env::define_unlocked_internal(heap, target, sym, named).map_err(|error| {
-            BootstrapError::Setup(format!("defining .Options: {}", error.message(".Options")))
+            EvalError::Condition(format!("defining .Options: {}", error.message(".Options")))
         })?;
     }
     Ok(())
@@ -951,6 +941,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn bootstrap_never_substitutes_a_namespace_for_a_missing_attachment() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let base = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let user = env::new_environment(&mut heap, base);
+        let stats = env::new_environment(&mut heap, base);
+        heap.register_loaded_namespace("stats", stats);
+        let error = attach_default_packages(&mut heap, &mut interner, base, user).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "missing attachment for default package stats"
+        );
+    }
+
+    #[test]
+    fn options_reports_mirror_failures_and_keeps_successful_prefix_updates() {
+        let mut session = crate::session::Session::try_new().expect("initialize session");
+        let outcome = session.eval_full("options(width=125L, digits=0L)");
+        assert!(outcome.error.is_some());
+        session
+            .eval_script("stopifnot(.Options$width == 125L, getOption('width') == 125L)")
+            .unwrap();
+
+        session.heap.packages.base_namespace_id = None;
+        let outcome = session.eval_full("options(width=130L)");
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("missing base namespace for .Options")
+        );
     }
 
     #[test]

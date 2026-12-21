@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn range_omits_null_only_after_summary_dispatch() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical(range(1:3,NULL), c(1L,3L)),

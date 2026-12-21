@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn raw_pairs_use_truncation_and_translate_only_for_large_offsets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 z <- .Call(stats:::C_bw_den,10L,c(-3,0,1,1,7))
@@ -25,7 +26,7 @@ stopifnot(identical(.Call(stats:::C_bw_den_binned,1:5),c(20,40,26,14,5)),
 
 #[test]
 fn cross_validation_scores_and_public_selectors_use_both_binning_paths() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 x <- c(1,2,1,2)
 z <- c(.Call(stats:::C_bw_ucv,4,"0.5",x,c(1.2,2)),
        .Call(stats:::C_bw_bcv,4,0.5,x,1.2),
@@ -44,7 +45,7 @@ stopifnot(identical(round(s(1000),6),c(3.696201,3.702764,3.874882,3.814052)),
 
 #[test]
 fn bandwidth_calls_report_gnu_errors_and_guard_empty_bin_storage() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(x) tryCatch(x,error=conditionMessage)
 stopifnot(identical(err(.Call(stats:::C_bw_den,4,1:3)), "REAL() can only be applied to a 'numeric', not a 'integer'"),
           identical(err(.Call(stats:::C_bw_den_binned,1)), "INTEGER() can only be applied to a 'integer', not a 'double'"),
@@ -60,7 +61,7 @@ stopifnot(identical(.Call(stats:::C_bw_den_binned,integer()),numeric()),
 
 #[test]
 fn bandwidth_workspaces_respect_the_session_cap() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for expr in [
         ".Call(stats:::C_bw_den,200000L,c(1,2))",
         ".Call(stats:::C_bw_den_binned,1:200000)",

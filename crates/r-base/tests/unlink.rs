@@ -16,7 +16,7 @@ impl Sandbox {
     }
 
     fn session(&self) -> Session {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         let root = self.path().to_string_lossy().into_owned();
         session.heap.io.temp_dir = Some(root.clone());
         session.heap.io.path_policy = Some(PathPolicy::new(vec![root.clone()], root));
@@ -57,7 +57,7 @@ within_tmp()
     let sandbox = Sandbox::default();
     sandbox.session().eval_script(probe).unwrap();
     assert_eq!(fs::read_dir(sandbox.path()).unwrap().count(), 0);
-    let mut browser = Session::new();
+    let mut browser = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut browser.heap);
     browser.eval_script(probe).unwrap();
 }
@@ -175,7 +175,7 @@ fn recursive_listing_rejects_excessive_depth_instead_of_returning_partial_result
 fn unlink_validates_all_controls_before_deleting_any_path() {
     let sandbox = Sandbox::default();
     let mut native = sandbox.session();
-    let mut browser = Session::new();
+    let mut browser = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut browser.heap);
     for session in [&mut native, &mut browser] {
         session.eval_script(r#"

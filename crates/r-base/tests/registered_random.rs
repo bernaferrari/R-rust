@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn registered_generators_share_the_public_stream_with_native_parameters() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 compare <- function(native, public, type="double") {
@@ -43,7 +44,8 @@ compare(.Call(stats:::C_rweibull,n,2,3),rweibull(6L,2,3))
 
 #[test]
 fn registered_generators_validate_recycle_and_publish_after_the_warning() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 set.seed(782)
@@ -86,7 +88,7 @@ stopifnot(identical(ans,c(2L,NA_integer_,NA_integer_,2L,NA_integer_)),
 
 #[test]
 fn registered_generator_checks_the_allocation_before_consuming_the_seed() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("set.seed(782); before <- .Random.seed; routine <- stats:::C_runif")
         .unwrap();

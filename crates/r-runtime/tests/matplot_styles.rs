@@ -3,7 +3,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn matplot_uses_gnu_column_styles_and_matrix_recycling() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let scene = session.record_scene(r#"
 stopifnot(is.function(graphics::matplot), !is.primitive(graphics::matplot))
 par(mar=rep(0,4))

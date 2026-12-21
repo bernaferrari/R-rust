@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn do_call_allows_gc_in_assembled_calls_and_respects_enclosing_guards() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script("target <- new.env(); target$total <- 0L; gctorture(TRUE)")
         .unwrap();
     let source = r#"

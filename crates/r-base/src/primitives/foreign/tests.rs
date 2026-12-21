@@ -2,7 +2,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn renctest_translates_latin1_through_ascii_native_copyback() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     let full = session.eval_full(
         r#"require("tools", quietly = TRUE)
@@ -21,7 +21,7 @@ cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x,
 
 #[test]
 fn renctest_preserves_unmarked_native_bytes_byte_exactly() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     let full = session.eval_full(
         r#"require("tools", quietly = TRUE)
@@ -39,7 +39,7 @@ cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x,
 
 #[test]
 fn renctest_utf8_native_copyback_is_encoding_neutral() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     let full = session.eval_full(
         r#"require("tools", quietly = TRUE)

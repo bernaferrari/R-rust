@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn lm_expands_dot_and_exact_kappa_uses_qr_factor() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"data(longley)
@@ -22,7 +22,8 @@ cat(isTRUE(all.equal(23845862, kappa(fm1, exact=TRUE))), '\n', sep='')
 
 #[test]
 fn lm_preserves_non_syntactic_predictors_and_strips_terms_attributes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 names(swiss)[6] <- "Infant Mortality"
@@ -45,7 +46,8 @@ stopifnot(identical(fit2$xlevels, list("a b" = c("a","b"))))
 
 #[test]
 fn multivariate_confidence_intervals_select_response_coefficients_in_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 fit <- lm(cbind(mpg, disp) ~ wt + hp, mtcars)

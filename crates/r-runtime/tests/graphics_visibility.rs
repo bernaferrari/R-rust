@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn graphics_generics_are_invisible_but_explicit_print_null_is_visible() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let drawing = session
         .eval_interactive("plot(1:3); lines(1:3); points(1:3)", 320, 240)
         .unwrap();

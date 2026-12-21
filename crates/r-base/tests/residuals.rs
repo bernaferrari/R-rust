@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn resid_dispatches_as_residuals_including_positional_arguments() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         stopifnot(identical(resid,residuals))

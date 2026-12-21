@@ -19,7 +19,7 @@ const DIAGNOSTIC: &str = concat!(
 
 #[test]
 fn automatic_show_reports_errors_and_warnings_in_the_same_statement() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(SETUP).unwrap();
     for script in ["x", "x\ncat('unreached')"] {
         let full = session.eval_full(script);
@@ -38,7 +38,7 @@ fn automatic_show_reports_errors_and_warnings_in_the_same_statement() {
 
 #[test]
 fn nested_show_errors_still_reach_the_callers_handler() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(SETUP).unwrap();
     let full = session.eval_full(r#"
         setClass("ShowOuter", slots=c(child="ShowFail"))

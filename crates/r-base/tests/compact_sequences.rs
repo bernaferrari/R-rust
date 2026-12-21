@@ -6,7 +6,7 @@ use r_base::session::Session;
 fn gnu_compact_integer_sequences_are_usable_before_expansion() {
     // GNU serialize(list(a=1:3,b=c("x",NA)), NULL, version=3).
     // Each operation receives a fresh lazy value.
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 wire <- as.raw(c(88,10,0,0,0,3,0,4,7,0,0,3,5,0,0,0,0,5,85,84,70,45,56,0,0,2,19,0,0,0,2,0,0,0,238,0,0,0,2,0,0,0,1,0,4,0,9,0,0,0,14,99,111,109,112,97,99,116,95,105,110,116,115,101,113,0,0,0,2,0,0,0,1,0,4,0,9,0,0,0,4,98,97,115,101,0,0,0,2,0,0,0,13,0,0,0,1,0,0,0,13,0,0,0,254,0,0,0,14,0,0,0,3,64,8,0,0,0,0,0,0,63,240,0,0,0,0,0,0,63,240,0,0,0,0,0,0,0,0,0,254,0,0,0,16,0,0,0,2,0,4,0,9,0,0,0,1,120,0,0,0,9,255,255,255,255,0,0,4,2,0,0,0,1,0,4,0,9,0,0,0,5,110,97,109,101,115,0,0,0,16,0,0,0,2,0,4,0,9,0,0,0,1,97,0,4,0,9,0,0,0,1,98,0,0,0,254))
 x <- list(a=1:3,b=c("x",NA))
 decode <- function() unserialize(wire)
@@ -37,7 +37,7 @@ stopifnot(identical(v[,1],rep(5L,3)))
 
 #[test]
 fn compact_reductions_do_not_require_a_dense_payload() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 2 * 1024 * 1024);
     // GNU serialize(10000000:1, NULL, ascii=TRUE), 40 MB when dense.
     session.eval_script(r#"
@@ -57,7 +57,7 @@ stopifnot(any(unserialize(cross)), !all(unserialize(cross)),
 
 #[test]
 fn long_integer_ranges_stay_compact_through_inspection_and_indexing() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 4 * 1024 * 1024);
     let output = session.eval_script(r#"
 x <- -199900000:2e9

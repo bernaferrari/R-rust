@@ -19,7 +19,10 @@ cat(tryCatch(strwidth(expression(group(x))),error=conditionMessage),"\n")
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "18 18 0 \n",
             "TRUE TRUE TRUE TRUE TRUE TRUE TRUE TRUE TRUE \n",

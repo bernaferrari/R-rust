@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn round_and_signif_match_internal_formals_before_positions() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat(round(pi, 2), round(x=pi, digits=2), round(d=2, x=pi), round(pi, d=2), '\n')
@@ -29,7 +29,7 @@ cat(all.equal(round(d=2, x=pi), 3.14), '\n')
 /// must reach round.Date instead of erroring in the primitive.
 #[test]
 fn round_dispatches_group_methods_before_strict_formal_matching() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"Math.foo <- function(x, ...) { cat('dispatched\n'); NextMethod() }
@@ -86,7 +86,8 @@ cat('r11', e9, '\n')
 
 #[test]
 fn pretty_date_methods_and_missing_calendar_components() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         p <- methods("pretty")

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn fisher_exact_rxc_and_simulated_tables_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"show <- function(label, value) cat(label, sprintf('%.17g', value), '\n', sep=' ')

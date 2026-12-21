@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn check_exclusive_forms_before_forcing_local_and_keep_computed_arguments_alive() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(x) tryCatch(x, error=conditionMessage)

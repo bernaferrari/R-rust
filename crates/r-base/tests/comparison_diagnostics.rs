@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn comparison_attributes_coercion_and_operand_errors_to_distinct_calls() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 f <- function(x) x < 3L
 for (h in list(f, compiler::cmpfun(f))) {
     x <- list(NULL)
@@ -25,7 +25,8 @@ for (h in list(f, compiler::cmpfun(f))) {
 
 #[test]
 fn ops_dispatch_precedes_vector_validation_and_forces_once() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 called <- 0L
@@ -50,7 +51,8 @@ stopifnot(called == 2L)
 
 #[test]
 fn list_comparison_uses_the_atomic_operand_type_on_either_side() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- function(x,y) y == x

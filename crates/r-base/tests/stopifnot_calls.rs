@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn assertion_and_missing_object_calls_follow_the_promise_environment() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 capture <- function(x) tryCatch(x, error=identity)
@@ -34,7 +35,8 @@ stopifnot(identical(one, 1), inherits(bad, "try-error"),
 
 #[test]
 fn expression_forms_preserve_the_evaluation_call_and_target_environment() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 capture <- function(x) tryCatch(x, error=conditionCall)

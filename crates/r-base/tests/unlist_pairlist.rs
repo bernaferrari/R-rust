@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn tagged_pairlists_flatten_like_lists_with_nested_names_and_complex_values() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 ## unlist(<pairlist w/ list>, recursive=FALSE), PR#17950
 l.ex <- list(a = list(1:5, LETTERS[1:5]), b = "Z", c = NA)
 stopifnot(identical(

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn registration_errors_belong_to_the_primitive_and_not_the_handler() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 check <- function(expr) {

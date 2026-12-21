@@ -5,7 +5,7 @@ use r_core::support::extended::USE_EXTENDED;
 
 #[test]
 fn public_numeric_coercion_values_and_warnings_match_gnu() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 inputs <- c("", " ", "\t\n", "0", "-0", "+0", "1", "-2.5", ".5", "1.",
             "  +1.25e2 ", "3.141592653589793", "0.99999999999999978",
             "0.99999999999999977", "0.99999999999999979", "1e-308", "5e-324", "1e309",
@@ -67,7 +67,7 @@ for(s in inputs) for(mode in c("double", "integer", "complex")) {
 
 #[test]
 fn list_coercion_validates_before_per_element_warnings() {
-    Session::new().eval_script(r#"for (mode in c("double","integer","complex")) {
+    Session::try_new().expect("initialize session").eval_script(r#"for (mode in c("double","integer","complex")) {
     cast <- function(v) switch(mode,double=as.double(v),integer=as.integer(v),complex=as.complex(v))
     notes <- character()
     probe <- function(x) withCallingHandlers(cast(x),warning=function(w){
@@ -84,7 +84,8 @@ fn list_coercion_validates_before_per_element_warnings() {
 
 #[test]
 fn vector_and_storage_modes_signal_before_publication() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"x <- c("1","bad","",NA_character_)
 notes <- character()
@@ -111,7 +112,8 @@ stopifnot(identical(as.vector(c("1+2i","0x1p1"),"complex"),c(1+2i,2+0i)))
 
 #[test]
 fn coercion_preserves_scipen_and_outdec_after_option_restore() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         op <- options(scipen=-5, OutDec=",")

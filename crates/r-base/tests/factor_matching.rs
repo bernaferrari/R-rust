@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn match_and_membership_use_factor_labels_before_common_type_coercion() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- factor(c("b", "a", NA))
@@ -33,7 +34,7 @@ stopifnot(
 
 #[test]
 fn empty_table_match_checks_the_result_before_reserving() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script("x <- rep(1L,100000L)").unwrap();
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120000);
     let error = session.eval_script("match(x,character())").unwrap_err();
@@ -47,7 +48,8 @@ fn empty_table_match_checks_the_result_before_reserving() {
 
 #[test]
 fn factor_matches_formals_and_preserves_the_supplied_level_set() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(2, 1, NA, NaN)
@@ -66,7 +68,8 @@ stopifnot(
 
 #[test]
 fn factor_conversions_evaluate_the_input_once() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 n <- 0L
@@ -83,7 +86,7 @@ stopifnot(n == 3L, is.factor(a), is.ordered(b), identical(a,c),
 
 #[test]
 fn ordered_factors_and_missing_levels_preserve_their_identity() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 x <- ordered(c(a="b", b=NA), levels=c("b", "a"))
 y <- addNA(x)
 mixed <- structure(c(1L,2L,NA_integer_), levels=c("b",NA_character_), class="factor")
@@ -98,7 +101,8 @@ stopifnot(identical(as.ordered(x), x), is.ordered(y), identical(names(y), names(
 
 #[test]
 fn direct_levels_require_unique_values_but_factor_labels_can_merge() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 dup <- function(v) tryCatch(`levels<-`(1:2, v), error=conditionMessage)
@@ -118,7 +122,8 @@ stopifnot(
 
 #[test]
 fn interaction_is_a_base_closure_and_merges_colliding_labels() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- interaction(c("a.b", "a"), c("c", "b.c"))

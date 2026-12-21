@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn parallel_extrema_preserve_missing_payloads_and_reject_unordered_inputs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (f in list(pmin, pmax)) {

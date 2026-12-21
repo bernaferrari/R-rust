@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn abort_restart_unwinds_without_signalling_an_error_and_leaves_session_usable() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for invocation in [
         r#"try(invokeRestart("abort"), silent = TRUE)"#,
         r#"tryInvokeRestart("abort")"#,
@@ -25,7 +25,7 @@ fn abort_restart_unwinds_without_signalling_an_error_and_leaves_session_usable()
 
 #[test]
 fn restart_order_handler_scope_and_registration_rollback() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r#"
             withRestarts(invokeRestart("first"),
@@ -46,7 +46,7 @@ fn restart_order_handler_scope_and_registration_rollback() {
 fn embedded_base_assignments_are_installed() {
     use r_core::{env, object::RObject, parser::parse_native_expressions};
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let namespace = session.heap.packages.base_namespace_id.unwrap();
     let (_, source) = crate::assets::namespace_sources()
         .find(|(name, _)| *name == "base")
@@ -90,7 +90,7 @@ fn embedded_base_assignments_are_installed() {
 fn lazy_stats_overlays_stay_light_and_force_cleanly() {
     use r_core::{env, object::RObject};
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     assert!(
         crate::assets::STATS_LAZY_BINDINGS.len() >= 400,
         "expected >=400 lazy stats overlays, got {}",
@@ -124,7 +124,7 @@ fn lazy_stats_overlays_stay_light_and_force_cleanly() {
 fn dataset_attachment_shares_the_namespace_promise() {
     use r_core::{env, id::ValueId, object::RObject};
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let symbol = session.interner.intern_symbol("iris");
     let runtime = &session.heap.packages.namespace_runtime["datasets"];
     let binding = |frame| {
@@ -156,7 +156,7 @@ fn dataset_attachment_shares_the_namespace_promise() {
 /// the display shell R_GlobalEnv as its environment.
 #[test]
 fn primitive_args_prototypes_are_populated_and_visible_to_args() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -175,7 +175,7 @@ stopifnot(identical(environment(args(base::sum)), globalenv()))
 
 #[test]
 fn ifelse_forces_only_selected_branches_and_keeps_test_attributes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r#"
 stopifnot(identical(ifelse(TRUE, 3L, stop("unused")), 3L),
@@ -191,7 +191,7 @@ stopifnot(identical(ifelse(TRUE, 3L, stop("unused")), 3L),
 
 #[test]
 fn parentheses_make_assignment_and_invisible_values_visible() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full("(x <- 42L); (invisible(x)); { invisible(x) }");
     assert_eq!(full.error, None);
     assert_eq!(full.stdout, "[1] 42\n[1] 42\n");
@@ -205,7 +205,7 @@ fn parentheses_make_assignment_and_invisible_values_visible() {
 #[test]
 fn startup_parse_option_family_restoration_regression() {
     {
-        let session = Session::new();
+        let session = Session::try_new().expect("initialize session");
         let logical_option = |name: &str| {
             session
                 .heap
@@ -232,7 +232,7 @@ fn startup_parse_option_family_restoration_regression() {
         );
     }
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 for (nm in c('keep.source', 'keep.source.pkgs', 'keep.parse.data', 'keep.parse.data.pkgs'))
     stopifnot(is.logical(getOption(nm)), length(getOption(nm)) == 1L)
@@ -259,7 +259,7 @@ stopifnot(identical(getOption('keep.source'), FALSE),
 /// exactly once through the shared promise objects.
 #[test]
 fn usemethod_forwards_supplied_arguments_exactly() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 g <- function(x, b=5, k=2, ...) { unused_local <- 17; UseMethod('g') }
 g.foo <- function(object,b=10,k=11,...) c(b,k,length(list(...)))
@@ -280,7 +280,7 @@ stopifnot(f()[stop('unused')] == 7, i==3L)
 /// method, while ordinary locals still do not forward.
 #[test]
 fn usemethod_dispatch_ignores_generic_frame_mutation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 g <- function(x, y=2, ...) { x <- 99; y <- 98; z <- 97; UseMethod('g') }
 g.foo <- function(object, y=10, z=20, ...) c(object, y, z)
@@ -302,7 +302,7 @@ stopifnot(identical(h(structure(1, class='foo')), structure(1, class='foo')))
 /// /tmp/rport-r18-usemethod-oracle-probe.R.
 #[test]
 fn usemethod_method_return_is_nonlocal_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 trace <- character()
 f <- function(x) { trace <<- c(trace, 'generic-before'); UseMethod('f'); trace <<- c(trace, 'generic-after'); 'generic-value' }
@@ -335,7 +335,7 @@ stopifnot(identical(x(structure(1,class='a')), 'ok'),
 /// verbatim object. Oracle probe: /tmp/rport-r18-factor-coercion-oracle.R.
 #[test]
 fn factor_logical_coercion_internal_dispatch_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- factor(c('FALSE','TRUE','maybe',NA))
 expected <- c(FALSE, TRUE, NA, NA)
@@ -364,7 +364,7 @@ stopifnot(identical(as.logical(side()), TRUE), i == 1L)
 /// factor_replace_lattice_probe.R.
 #[test]
 fn factor_double_bracket_replacement_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 z0 <- z <- factor(c('Two','Two','Three'), levels=c('One','Two','Three'))
 names(z0) <- names(z) <- c('p','q','r')
@@ -396,7 +396,7 @@ stopifnot(identical(as.integer(unclass(w)), c(2L,NA_integer_,3L)),
 /// /tmp/rport-r18-encoding-steps.R and summary-names-probe.R.
 #[test]
 fn invalid_native_bytes_survive_paste_and_usebytes_gsub_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- '\xca'
 p <- paste0('     ', x)
@@ -436,7 +436,7 @@ stopifnot(identical(cn, nm))
 /// unlist_encoding_probe.R and posix_usebytes_probe.R.
 #[test]
 fn invalid_native_bytes_survive_unlist_and_posix_usebytes_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- '\xca'
 y <- '\xcb'
@@ -471,7 +471,7 @@ stopifnot(identical(cn, c('a', paste('m.', nm, sep = '', collapse = ''))))
 /// /tmp/rport-r18-oracle-octmine.R.
 #[test]
 fn octmode_hexmode_bitwise_dispatch_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 o0 <- as.octmode(integer(0))
 stopifnot(identical(o0, o0 & '400'), identical(o0, '400' & o0),
@@ -515,7 +515,7 @@ stopifnot(identical(strtoi(character(0), 8L), integer(0)),
 /// exactly through the faer eigen path.
 #[test]
 fn warning_newline_unname_and_cmdscale_add_constant() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 q <- c(0, 2.5e-312, 1.6e-310, 8e-311, 0.5, 1, NA_real_)
 w <- tryCatch(pbeta(q, 1e-15, 1), warning=function(w) w)
@@ -545,7 +545,7 @@ stopifnot(max(abs(A %*% e3$vectors - e3$vectors %*% diag(e3$values))) < 1e-9)
 
 #[test]
 fn srcref_spans_keep_flag_and_mlm_data_env() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 e <- parse(text='\tβ <- 3;  v', keep.source=TRUE)
 refs <- attr(e, "srcref")
@@ -608,7 +608,7 @@ stopifnot(is.null(colnames(coef(um))))
 /// UseMethod and nested wrappers exactly as the oracle arranges.
 #[test]
 fn nlm_admission_derivative_contract_and_spline_validation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 quad <- nlm(function(x) (x-3)^2 + 1, 0, hessian=TRUE)
 stopifnot(abs(quad$estimate - 3) < 1e-6, abs(quad$minimum - 1) < 1e-9, quad$code == 1L)
@@ -672,7 +672,7 @@ stopifnot(identical(strsplit("abc", NULL)[[1]], c("a","b","c")))
 /// and latin1 counting one character per byte.
 #[test]
 fn encoding_marks_durable_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 a <- 'é'
 b <- rawToChar(charToRaw(a))
@@ -743,7 +743,7 @@ stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
 /// state feeding rawConnectionValue.
 #[test]
 fn rbg1_stream_contract_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 obj <- list(a = 1:3)
 s <- serialize(connection = NULL, object = obj)

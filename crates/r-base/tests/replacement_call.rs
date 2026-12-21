@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn registered_time_series_replacement_names_the_method_and_keeps_the_object() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 xx <- x <- ts(1:6, frequency=7)
@@ -24,7 +25,8 @@ stopifnot(identical(tsp(x),tsp(xx)), x[2] == 99L)
 
 #[test]
 fn replacement_calls_preserve_lazy_subscripts_rhs_expressions_and_argument_tags() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 seen <- NULL

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn complex_group_primitives_match_the_z_formal_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script("try(Arg(zZ=NULL),silent=TRUE); cat(geterrmessage())\n")
         .expect("Arg matching probe");
@@ -16,7 +16,8 @@ fn complex_group_primitives_match_the_z_formal_like_gnu() {
 
 #[test]
 fn match_call_ignores_diagnostic_frames_when_selecting_its_default_definition() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"f <- function(x, payload) UseMethod("f")
 f.default <- function(x, payload) {
@@ -36,7 +37,8 @@ stopifnot(identical(f(2), quote(f.default(x=2))))
 
 #[test]
 fn top_level_match_call_retains_its_head_and_matches_its_own_formals() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"m <- match.call
 stopifnot(identical(m(), quote(m())))
@@ -52,7 +54,8 @@ stopifnot(identical(tryCatch(m(1),error=conditionMessage),"invalid 'definition' 
 
 #[test]
 fn complex_concatenation_and_cumulative_missing_components() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 cx <- function(r,i) complex(real=r, imaginary=i)

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rbind_method_uses_the_inner_call_and_matrix_warning_uses_the_user_call() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 callOf <- function(expr) tryCatch(expr,warning=conditionCall)

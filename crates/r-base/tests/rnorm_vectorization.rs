@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn rnorm_recycles_parameters_and_preserves_infinite_means() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- rnorm(2, mean=c(-Inf,Inf))

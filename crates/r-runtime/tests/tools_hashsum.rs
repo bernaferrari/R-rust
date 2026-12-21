@@ -5,7 +5,7 @@ use r_runtime::embed::PureSession;
 /// hex lowercase exactly as the C streams arrange.
 #[test]
 fn md5sum_sha256sum_match_gnu_exactly() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(tools::md5sum(bytes=charToRaw("abc")), "\n")
 cat(tools::md5sum(bytes=charToRaw("")), "\n")
 cat(tools::sha256sum(bytes=charToRaw("abc")), "\n")

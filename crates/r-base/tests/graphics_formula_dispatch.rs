@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn plot_points_and_lines_dispatch_registered_formula_methods_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"A <- data.matrix(anscombe)

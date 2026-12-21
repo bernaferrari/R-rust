@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn ts_unary_attrs_last_value_stopifnot_exprs_and_base_helpers_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -50,7 +50,8 @@ cat("OK\n")
 
 #[test]
 fn short_reads_consume_input_and_validate_options_before_reading() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         err <- function(expr) tryCatch(expr, error=conditionMessage)
@@ -80,7 +81,8 @@ fn short_reads_consume_input_and_validate_options_before_reading() {
 
 #[test]
 fn list_coercion_deparses_named_scalars_and_preserves_literal_strings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- list(c(one=1L),c(one=TRUE),c(one="A"),c(one=NA),
@@ -98,7 +100,8 @@ fn list_coercion_deparses_named_scalars_and_preserves_literal_strings() {
 
 #[test]
 fn inherits_uses_class_positions_and_format_expands_matrix_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         types <- c("character","numeric","integer","double","array","matrix")

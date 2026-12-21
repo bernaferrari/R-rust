@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn compose_and_partial_capture_once_and_forward_named_arguments() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- Compose(function(a,b) a+b, "sqrt", function(x) x+1)

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn lapply_binds_a_fresh_index_and_preserves_subscript_syntax() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## check that internal index in lapply is guarded against mutation
@@ -36,7 +37,8 @@ stopifnot(identical(lapply(list(NULL, 2L), inspect),
 
 #[test]
 fn lapply_match_call_sees_the_original_tagged_promises() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 inspect <- function(z, ...) {
@@ -53,7 +55,8 @@ stopifnot(identical(lapply(X=list(1L), FUN=inspect, x=2, mean), list(1L)))
 
 #[test]
 fn lapply_matches_before_forcing_fun_then_x() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 f <- function(z,k,unused) {gc(); z + k}

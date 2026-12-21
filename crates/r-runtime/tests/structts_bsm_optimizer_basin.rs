@@ -14,7 +14,7 @@ use r_runtime::embed::PureSession;
 /// historical basin separation.
 #[test]
 fn structts_bsm_explicit_init_stays_in_gnu_optimizer_basin() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"probe_bsm <- function(label, x) {
     xv <- as.ts(x)
     dim(xv) <- NULL

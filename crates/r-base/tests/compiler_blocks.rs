@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn compiler_blocks_loops_and_references() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 library(compiler)

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn list_expression_and_frame_modes_preserve_gnu_attributes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## checking is.vector(as.vector(.)) for lists and expressions

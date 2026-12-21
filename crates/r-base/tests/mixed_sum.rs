@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn variadic_sums_and_imaginary_parts_follow_gnu() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 i <- rep(1073741824L, 2)
@@ -26,7 +27,8 @@ stopifnot(identical(Im(structure(NA_real_,class="widget")),73))
 
 #[test]
 fn sprintf_distinguishes_arithmetic_na_from_nan() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- sum(NA_real_, NaN)

@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn event_environment_rechecks_the_requested_device_after_lazy_arguments() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -37,7 +37,7 @@ fn log_axes_survive_nested_devices_and_independent_sessions() {
         for axis in ["x", "y"] {
             let barrier = &barrier;
             scope.spawn(move || {
-                let mut session = Session::new();
+                let mut session = Session::try_new().expect("initialize session");
                 let setup = session.eval_script(&format!(
                     r#"
                     pdf(NULL)
@@ -49,7 +49,7 @@ fn log_axes_survive_nested_devices_and_independent_sessions() {
                 ));
                 barrier.wait();
                 setup.unwrap();
-                let mut nested = Session::new();
+                let mut nested = Session::try_new().expect("initialize session");
                 nested
                     .eval_script("pdf(NULL); plot.new(); plot.window(1:2,1:2)")
                     .unwrap();
@@ -79,7 +79,8 @@ fn log_axes_survive_nested_devices_and_independent_sessions() {
 }
 #[test]
 fn device_bindings_follow_open_switch_and_close_in_both_base_frames() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         for (e in list(baseenv(), asNamespace("base"))) {
@@ -106,7 +107,8 @@ fn device_bindings_follow_open_switch_and_close_in_both_base_frames() {
 
 #[test]
 fn locked_device_name_rejects_new_devices_without_changing_state() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         lockBinding(".Device",baseenv())
@@ -125,7 +127,8 @@ fn locked_device_name_rejects_new_devices_without_changing_state() {
 
 #[test]
 fn frame_advances_panels_and_preserves_the_palette() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 par(mfrow=c(2,2))
@@ -145,7 +148,7 @@ stopifnot(identical(msg,"Incorrect number of arguments (1), expecting 0 for 'C_p
 #[test]
 fn scene_overflow_is_recoverable_without_a_truncated_page() {
     use r_graphics_engine::Scene;
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("pdf(NULL); plot.new(); plot.window(0:1,0:1)")
         .unwrap();
@@ -166,7 +169,7 @@ fn scene_overflow_is_recoverable_without_a_truncated_page() {
 
 #[test]
 fn ask_new_page_shares_per_device_state_with_par() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         graphics.off()
         options(device=function(...) pdf(NULL),device.ask.default=FALSE)

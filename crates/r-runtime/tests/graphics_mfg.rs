@@ -4,7 +4,7 @@ use r_runtime::embed::PureSession;
 // pdf(NULL, width=640/72, height=480/72). The split also exercises
 // the persistent graphics state across independent evaluations.
 fn check_transcript(script: &str, expected: &str) {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let mut output = String::new();
     for part in script.split("# boundary") {
         let out = session.eval_output(part);

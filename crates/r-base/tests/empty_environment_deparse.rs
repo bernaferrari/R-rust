@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn empty_environment_deparse() {
-    let output = Session::new()
+    let output = Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 warnings <- character()

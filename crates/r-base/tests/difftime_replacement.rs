@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn difftime_replacement_converts_the_rhs_without_mutating_aliases() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## "difftime" objects pmin() .. & modifications when "units" differ -- PR#18066

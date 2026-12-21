@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// and failures exactly as the initialize expression arranges.
 #[test]
 fn glm_binomial_matches_gnu_exactly() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"g <- glm(cbind(c(1,2),c(3,2)) ~ c(1,2), family=binomial)
 cat(paste(round(coef(g),4), collapse=","), "\n")
 cat(g$converged, round(g$null.deviance,4), "\n")

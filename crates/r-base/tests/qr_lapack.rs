@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn lapack_pivoting_and_scaled_real_reflectors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(c(3,4,3,4), 2L)
@@ -37,7 +38,8 @@ stopifnot(identical(tryCatch(qr(matrix(numeric(),0L,4L),LAPACK=TRUE),error=condi
 ))]
 #[test]
 fn aliased_column_matches_the_pinned_lapack_diagnostics() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 set.seed(1)

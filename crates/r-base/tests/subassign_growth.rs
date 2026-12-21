@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn sparse_replacement_rejects_growth_before_padding() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 512 * 1024);
     for code in [
         "x <- list(1L); x[[1000000]] <- 2L",
@@ -25,7 +25,8 @@ fn sparse_replacement_rejects_growth_before_padding() {
 
 #[test]
 fn sparse_replacement_preserves_existing_tail_and_pads_new_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- list(a=1L,b=2L)
@@ -46,7 +47,8 @@ stopifnot(identical(x,structure(c(5L,2L,NA_integer_,4L), names=c("a","b","",""))
 
 #[test]
 fn expression_double_bracket_subassign_matches_gnu() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 options(warn = 2)
@@ -109,7 +111,8 @@ stopifnot(is.expression(e11), identical(attr(e11, "foo"), "bar"), identical(e11[
 
 #[test]
 fn replacement_evaluates_operands_once_and_keeps_method_indices_lazy() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 log <- character()
@@ -129,7 +132,8 @@ stopifnot(identical(`[[<-`(x,stop("forced"),value=42L),42L))
 
 #[test]
 fn replacement_resolves_matrix_slots_and_preserves_call_tags() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(x) tryCatch(x,error=conditionMessage)
@@ -149,7 +153,8 @@ stopifnot(identical(msg(`[[<-`(pairlist(a=1),"z",value=NULL)), "subscript out of
 
 #[test]
 fn missing_indices_and_cell_selection_follow_gnu_evaluation_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(x) tryCatch(x,error=conditionMessage)
@@ -172,7 +177,7 @@ stopifnot(identical(`[[<-`(p,TRUE,value=NULL),NULL))
 
 #[test]
 fn list_replacement_rebuilds_labels_only_when_resized() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 msg <- function(x) tryCatch(x,error=conditionMessage)
 x <- structure(list(1L,2L,3L,4L),dim=c(2L,2L),dimnames=list(c("a","b"),c("c","d")),note="test")
 for (y in list(`[[<-`(x,2,value=NULL), `[[<-`(x,5,value=5L))) {
@@ -192,7 +197,7 @@ stopifnot(identical(`[<-`(list(a=1),"z",value=NULL),list(a=1)))
 
 #[test]
 fn missing_indices_distinguish_single_and_double_brackets() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 msg <- function(x) tryCatch(x,error=conditionMessage)
 x <- structure(1:2,names=c("a",NA_character_))
 stopifnot(identical(`[[<-`(x,NA_character_,value=3L),structure(c(1L,3L),names=names(x))))
@@ -213,7 +218,8 @@ stopifnot(identical(`[[<-`(NULL,NA_real_,value=NULL),NULL))
 
 #[test]
 fn promotion_preserves_names_precision_and_missing_payloads() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(a=1L,b=2L)
@@ -230,7 +236,8 @@ stopifnot(identical(Re(z),c(NaN,NA_real_,0)), identical(Im(z),c(0,0,1)))
 
 #[test]
 fn logical_growth_and_sparse_deletion_pad_before_writing() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- list(a=1L,b=2L)

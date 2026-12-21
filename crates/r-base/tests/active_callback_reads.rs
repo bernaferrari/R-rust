@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn active_callback_reads() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 hits <- 0L
@@ -51,7 +52,8 @@ stopifnot(identical(probe(), list(5L, 5L, list())), hits == 4L)
 
 #[test]
 fn complex_superassign_invokes_active_binding() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 backing <- c(10, 20, 30)
@@ -101,7 +103,8 @@ stopifnot(
 
 #[test]
 fn env_double_bracket_assign_respects_active_and_locked() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 backing <- 1L
@@ -142,7 +145,8 @@ stopifnot(
 
 #[test]
 fn local_complex_assign_invokes_active_binding() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 backing <- c(10, 20, 30)
@@ -171,7 +175,8 @@ stopifnot(
 
 #[test]
 fn superassign_fallback_detached_env_respects_active_and_locked() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 backing <- 1

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn call_empty_replacement() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- call("round", 10.5)

@@ -4,7 +4,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn native_cat_bytes_keep_channel_order_and_separators() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     let src = r#"v <- rawToChar(as.raw(255))
 cat("A","B",sep=v)
@@ -26,7 +26,7 @@ cat(v)
 
 #[test]
 fn native_bytes_charge_the_console_cap_once_across_both_channels() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.output_byte_cap = Some(3);
     let result = session
         .eval_full("v <- rawToChar(as.raw(255)); cat(v); cat(v,file=stderr()); cat(v,v,sep='')");
@@ -40,7 +40,7 @@ fn native_bytes_charge_the_console_cap_once_across_both_channels() {
 
 #[test]
 fn cat_fill_coerces_numeric_width_before_enabling_labels() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let result = session.eval_full(
         r#"
 suppressWarnings(cat(c("a","b"),fill=0.75,labels="L"))
@@ -56,7 +56,7 @@ cat(c("a","b"),fill=3.75,labels="L")
 
 #[test]
 fn cat_fill_uses_item_bytes_and_separator_columns() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     let result = session.eval_full(
         r#"
@@ -78,7 +78,7 @@ fn cat_fill_encodes_wrapped_labels_and_pads_empty_fields() {
         (NativeEncoding::Ascii, r"\377"),
         (NativeEncoding::Utf8, r"\xff"),
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = native;
         let result = session.eval_full(
             r#"

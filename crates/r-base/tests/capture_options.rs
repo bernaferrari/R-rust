@@ -4,7 +4,7 @@ use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
 fn check(script: &str, expected: &str) {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     let out = session.eval_script(script);
     assert!(out.is_ok(), "eval failed: {out:?}");

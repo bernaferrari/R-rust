@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn strptime_os_consumes_the_complete_strtod_seconds_token() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"Sys.setenv(TZ='UTC')

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn newdata_recomputes_both_formula_and_call_offsets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         DF <- data.frame(counts = c(18, 17, 15, 20, 10, 20, 25, 13, 12),

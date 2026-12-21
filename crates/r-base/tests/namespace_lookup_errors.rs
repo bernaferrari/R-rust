@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn missing_namespace_bindings_keep_the_lookup_condition_and_call() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 capture <- function(expr) tryCatch(expr,error=identity)

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn format_scientific_uses_gnu_scipen_and_mantissa_digits() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(format(12345, scientific=TRUE), "1.2345e+04"))
 stopifnot(identical(format(12345, sci=TRUE), "1.2345e+04"))
@@ -32,7 +32,7 @@ cat("ok\n")
 
 #[test]
 fn grouped_numbers_check_decimal_mark_collisions_in_each_format_call() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 capture <- function(expr) {
     warnings <- character()
     value <- withCallingHandlers(expr, warning=function(w) {

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn concat_compacts_evaluated_nulls_before_method_dispatch() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## c() generic removes all NULL elements --- *but* the first --- before dispatch

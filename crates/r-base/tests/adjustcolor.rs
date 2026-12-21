@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn adjustcolor_validates_offset_before_forcing_the_transform() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(is.function(grDevices::adjustcolor), !is.primitive(grDevices::adjustcolor))
@@ -26,7 +27,8 @@ stopifnot(
 
 #[test]
 fn adjustcolor_transforms_channels_and_recycles_column_offsets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(

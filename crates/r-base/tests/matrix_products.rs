@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn complex_nonfinite_products_follow_scalar_arithmetic() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 vals <- c(0,1,NaN,Inf)
@@ -24,7 +25,7 @@ stopifnot(identical(getOption("matprod"), "default"),
 
 #[test]
 fn matrix_product_checks_output_budget_and_keeps_inputs_usable() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- rep(1+2i, 2000L); invisible(gc())")
         .unwrap();

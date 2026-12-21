@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn pretty_clamps_and_signals_extreme_cells_in_gnu_order() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 collect <- function(expr) {
     messages <- calls <- character()
     value <- withCallingHandlers(expr, warning = function(w) {

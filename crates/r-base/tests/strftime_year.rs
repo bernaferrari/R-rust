@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn bare_year_uses_target_calendar_policy_and_explicit_width_wins() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(r#"cat(format(as.POSIXlt(ISOdate(774,7,10)), "%Y %04Y"))"#)
         .unwrap();

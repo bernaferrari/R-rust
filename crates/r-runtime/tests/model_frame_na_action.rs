@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn model_frame_respects_missing_data_policy() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(
             r#"

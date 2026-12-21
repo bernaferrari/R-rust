@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn captured_dots_preserve_tags_promises_and_type_without_forcing() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 maker <- function(...) (function(...) environment())(...)[["..."]]
 x <- maker(ch=stop("forced"), 2, three=1+2)
 y <- maker(ch=stop("forced"), 2, three=1+2)

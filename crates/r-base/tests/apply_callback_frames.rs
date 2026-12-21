@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn apply_callback_frames() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 inspect <- function(x,k,...) {

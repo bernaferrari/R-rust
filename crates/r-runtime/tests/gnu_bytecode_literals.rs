@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn imported_gnu_bytecode_literals_and_closure_bodies_are_independent() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.import_file(
         "literals.rds",

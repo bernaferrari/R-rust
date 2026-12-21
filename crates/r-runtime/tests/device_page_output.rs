@@ -3,7 +3,7 @@ use r_runtime::embed::PureSession;
 #[test]
 fn shutdown_and_dev_off_write_identical_numbered_pages_including_banked_devices() {
     for implicit in [true, false] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         session.enable_browser_files();
         session
             .eval_output(
@@ -37,7 +37,7 @@ fn shutdown_and_dev_off_write_identical_numbered_pages_including_banked_devices(
 
 #[test]
 fn pdf_opens_its_first_destination_before_installing_the_device() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output(

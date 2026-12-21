@@ -7,7 +7,7 @@ fn browser_metadata_stays_in_virtual_files() {
     let host_session = IoState::default();
     let host = host_session.session_temp_path().unwrap().join("resident");
     std::fs::write(&host, b"host bytes").unwrap();
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     let path = host.to_string_lossy().replace('\\', "/");
     session.eval_script(&format!(r#"
@@ -37,7 +37,7 @@ fn host_access_respects_read_only_grants_and_dangling_links() {
     std::fs::write(&leaf, b"abc").unwrap();
     let link = root.join("dangling");
     std::os::unix::fs::symlink("missing", &link).unwrap();
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let path = link.to_string_lossy();
     session
         .eval_script(&format!(

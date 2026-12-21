@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rank_classed_raw_uses_subset_and_ops_for_sort_and_ties() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## sort(), order(), rank() for "raw - object":

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn internal_method_call() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 rep.int.apple <- function(x,times) list(sys.call(),match.call(),substitute(x),substitute(times),sys.parent(),sys.nframe())

@@ -2,7 +2,7 @@
 
 #[test]
 fn strsplit_only_inherits_names_from_the_input() {
-    r_base::session::Session::new()
+    r_base::session::Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 x <- structure(c(one = "é:b", two = NA_character_), extra = 1L)

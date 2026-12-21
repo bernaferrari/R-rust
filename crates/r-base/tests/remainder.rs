@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn real_remainders_preserve_payloads_and_signal_per_quotient() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

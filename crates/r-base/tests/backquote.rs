@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn bquote_splices_expression_vectors_and_uses_explicit_environment() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 ## `class<-` was mutating outside of an assignment context
 x <- c(1)
 xx <- `class<-`(x, "foo")

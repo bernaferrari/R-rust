@@ -15,7 +15,7 @@ use r_device_vello_gpu::GpuRenderer;
 use r_runtime::embed::PureSession;
 
 async fn render_plot() -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new()?;
     let scene = session
         .record_scene(
             "plot(1:10, main=expression(frac(alpha[1],sqrt(beta))))",

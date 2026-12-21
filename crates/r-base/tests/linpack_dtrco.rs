@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn triangular_condition_estimates_keep_tags_and_padded_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(identical(.F_dtrco$numParameters,6L),
@@ -26,7 +27,8 @@ stopifnot(identical(kappa(x,method="direct",triangular=TRUE),3))
 
 #[test]
 fn malformed_dtrco_buffers_fail_before_access_and_allow_recovery() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 check <- function(...) {

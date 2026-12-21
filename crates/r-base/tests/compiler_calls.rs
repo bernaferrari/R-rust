@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn compiler_calls_preserve_source_and_optimization_levels() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({
@@ -46,7 +47,8 @@ local({
 
 #[test]
 fn compiler_folds_unmasked_finite_scalars_without_discarding_the_source() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({
@@ -74,7 +76,8 @@ local({
 
 #[test]
 fn compiler_nested_calls_and_closures_retain_their_source() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({

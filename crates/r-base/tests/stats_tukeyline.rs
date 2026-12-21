@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn tukeyline_preserves_call_and_original_order_while_polishing() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(8,1,3,5,2,3,6)
@@ -24,7 +25,8 @@ stopifnot(identical(names(z),c("call","coefficients","residuals","fitted.values"
 
 #[test]
 fn line_handles_ties_incomplete_pairs_and_two_point_fits() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(1,1,1,2,2,2)
@@ -43,7 +45,7 @@ for (n in 2:50) {
 
 #[test]
 fn line_validates_input_before_building_the_groups() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(x) tryCatch(x,error=conditionMessage)
 stopifnot(identical(err(line(c(1,NA),c(2,4))),"insufficient observations"),
           identical(err(line(1:3,1:4)),"'x' and 'y' lengths differ"),

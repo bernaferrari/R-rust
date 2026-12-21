@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn simple_messages_keep_the_invoking_statement_without_leaking_source_locations() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 capture <- function(f) tryCatch(f(), message=conditionCall)
@@ -37,7 +38,8 @@ stopifnot(identical(attr(m,"srcref"),attr(program,"srcref")[[2L]]))
 
 #[test]
 fn repeated_closure_calls_keep_the_same_statement_after_jit_compilation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- eval(parse(text="function(x) {\n x+x\n if(TRUE) message('test')\n x\n}",keep.source=TRUE)[[1]])

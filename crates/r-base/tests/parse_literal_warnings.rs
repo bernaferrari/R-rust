@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn nested_parse_signals_only_consumed_literals_in_its_handler_scope() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 seen <- character()
 capture <- function(expr) withCallingHandlers(expr, warning=function(w) {
     stopifnot(identical(conditionCall(w)[[1L]], quote(parse)))
@@ -27,8 +27,9 @@ stopifnot(identical(msg,"(converted from warning) non-integer value 1e-3L qualif
 
 #[test]
 fn nested_parse_preserves_the_outer_schedule() {
-    let result =
-        Session::new().eval_full("invisible(suppressWarnings(parse(text='1e-3L')))\n0x110p-5L\n");
+    let result = Session::try_new()
+        .expect("initialize session")
+        .eval_full("invisible(suppressWarnings(parse(text='1e-3L')))\n0x110p-5L\n");
     assert!(result.error.is_none());
     assert_eq!(
         result.stderr,

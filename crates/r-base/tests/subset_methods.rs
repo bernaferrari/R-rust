@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn subset_and_with_dispatch_without_forcing_selection_expressions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(a=1:4,b=c(1L,3L,NA,5L),c=letters[1:4])

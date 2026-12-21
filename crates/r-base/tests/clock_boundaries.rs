@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn strptime_checks_midnight_before_the_calendar_and_preserves_fractional_seconds() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- strptime(c("2024-02-29 24:00:00","2023-12-31 24:00:00.125",
@@ -24,7 +25,8 @@ stopifnot(z$year==124,z$mon==0,z$mday==1,z$hour==2,z$min==30)
 
 #[test]
 fn strptime_preserves_local_leap_seconds_without_a_normalized_dst_hint() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- strptime(c("2023-12-31 23:59:60","2024-02-29 24:00:00","2024-03-10 12:34:60"),

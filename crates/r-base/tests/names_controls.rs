@@ -7,7 +7,7 @@ use r_core::locale::NativeEncoding;
 fn names_setters_match_gnu() {
     macro_rules! check {
         ($name:literal) => {{
-            let mut session = Session::new();
+            let mut session = Session::try_new().expect("initialize session");
             session.heap.io.native_encoding = NativeEncoding::Utf8;
             let script = include_str!(concat!(
                 "../../r-runtime/tests/fixtures/names-",
@@ -37,7 +37,7 @@ fn names_setters_match_gnu() {
 
 #[test]
 fn names_metadata_aliases_and_failed_writes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     let output = session.eval_script(r#"
 v <- structure(c("TRUE", "FALSE", NA_character_), names=1:3, class="unknown")
@@ -74,7 +74,7 @@ cat("names controls passed\n")
 
 #[test]
 fn names_calls_as_character_in_the_caller() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -110,7 +110,7 @@ cat("names dispatch passed\n")
 
 #[test]
 fn invalid_names_targets_are_rejected_before_length_checks() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         for (x in list(quote(s), function(x) x, new.env())) {
             for (v in list(character(), "a", 1:2)) {
@@ -131,7 +131,7 @@ fn invalid_names_targets_are_rejected_before_length_checks() {
 
 #[test]
 fn symbol_attributes_follow_setter_order_without_mutating_the_symbol() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
             check <- function(v) {

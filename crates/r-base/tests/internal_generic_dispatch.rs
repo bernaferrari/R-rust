@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn internal_generics_dispatch_before_primitive_fallbacks_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(pi, class='testit')
@@ -45,7 +45,7 @@ cat('seq', seq.int(x, x), '\n')
 
 #[test]
 fn internal_replacement_generics_dispatch_before_attribute_fallbacks_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- structure(pi, class='testit')
@@ -62,7 +62,7 @@ cat('set', `dim<-`(x, 1), `dimnames<-`(x, list('a')), `levels<-`(x, 'a'), `names
 
 #[test]
 fn internal_generic_fallback_evaluates_first_argument_once() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"n <- 0
@@ -77,7 +77,7 @@ cat('evaluations', n, '\n')
 
 #[test]
 fn data_frame_column_errors_keep_the_selected_call() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -113,7 +113,7 @@ fn data_frame_column_errors_keep_the_selected_call() {
 
 #[test]
 fn concatenation_forwards_cached_operands_through_next_method() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 sm <- symnum(m <- matrix(1:8 %% 3 == 0, 2))
@@ -138,7 +138,8 @@ stopifnot(inherits(try(c(structure(1, class = "track"), stop("forced")), silent 
 
 #[test]
 fn factor_levels_replacement_preserves_metadata() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- factor(c("c","b","a","c"), ordered=TRUE)
@@ -162,7 +163,8 @@ stopifnot(identical(levels(f),"NA"), identical(as.integer(f),c(1L,NA_integer_,1L
 
 #[test]
 fn as_raw_evaluates_once_before_method_dispatch_and_fallback_arity() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(x) tryCatch(x, error=conditionMessage)

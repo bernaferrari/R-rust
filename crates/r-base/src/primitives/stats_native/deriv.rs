@@ -85,7 +85,7 @@ mod derivative_tests {
 
     #[test]
     fn derivative_methods_build_reusable_graphs_and_recover_from_errors() {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.eval_script(r#"
 f <- deriv3(~ x * y + x ^ 2, c("x","y"), c("y","x"))
 z <- f(3,2)

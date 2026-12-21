@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn namespace_queries_follow_lexical_boundaries_and_export_metadata() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session
         .eval_output(
             r#"
@@ -36,7 +36,7 @@ fn namespace_queries_follow_lexical_boundaries_and_export_metadata() {
 
 #[test]
 fn hist_dispatches_in_the_graphics_namespace_and_keeps_the_input_label() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session
         .eval_output(
             r#"

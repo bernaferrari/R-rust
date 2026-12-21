@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rep_int_admission() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 fail <- function(expr, message) {
@@ -42,7 +43,7 @@ fail(rep.int(emptyenv(),2), "attempt to replicate an object of type 'environment
 #[test]
 fn output_budget_is_checked_before_scalar_or_scheduled_expansion() {
     for times in ["500000", "c(500000,1)"] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.eval_script("x <- c(1L, 2L)").unwrap();
         session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120_000);
         let error = session

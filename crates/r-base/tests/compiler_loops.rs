@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn compiled_loops_bind_counter_values_and_preserve_visibility() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({
@@ -60,7 +61,7 @@ for (sum_fn in list(sum_loop, compiler::cmpfun(sum_loop))) {
 
 #[test]
 fn bceval_executes_nested_loops_control_flow_short_circuit_and_baseguard() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 library(compiler)
@@ -206,7 +207,7 @@ fn bceval_executes_directly_with_poisoned_source_metadata() {
     // Compile rich multi-loop/if/&&/<<- functions, replace constant[0] (source)
     // with stop("fell back to source!"), and verify eval_bytecode executes the
     // bytecode VM directly without touching retained source.
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"

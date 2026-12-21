@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn public_version_and_serialization_use_the_pinned_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(
             r#"

@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn time_series_windows_and_alignment() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"local({
 x <- ts((1:10)/10,start=2.5,end=107.5,frequency=.2)

@@ -84,7 +84,7 @@ fn bytecode_version_validation_reports_the_database_record_location() {
 
 #[test]
 fn lazy_fetch_reads_one_browser_extent_and_restores_each_persistent_name() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session.heap.io.browser_files_enabled = true;
     let marker = env::new_environment(&mut session.heap, ValueId::EMPTY_ENV);
     let data = session.heap.alloc(RObject::Raw(vec![0; 16385]));
@@ -134,9 +134,9 @@ fn lazy_fetch_reads_one_browser_extent_and_restores_each_persistent_name() {
 
 #[test]
 fn lazy_fetch_reactivates_only_predecoded_bundled_namespaces() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session.heap.io.browser_files_enabled = true;
-    let mut writer = crate::session::Session::new();
+    let mut writer = crate::session::Session::try_new().expect("initialize session");
     for name in ["stats4", "outside"] {
         let ns = if name == "stats4" {
             writer.heap.packages.namespace_runtime[name]
@@ -333,7 +333,7 @@ fn global_binding(session: &mut crate::session::Session, name: &str) -> ValueId 
 
 #[test]
 fn written_database_roundtrips_persistent_cycles_promises_and_srcrefs_through_reader() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -569,7 +569,7 @@ fn lazy_record_compression_lattice_covers_zlib_bzip2_lzma2_and_stored_fallbacks(
 
 #[test]
 fn installed_package_reader_admits_compressed_records_before_allocation_and_recovers() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     vfile::enable_browser_files(&mut session.heap);
     vfile::browser_create_dir(&mut session.heap, "/pkg/R", true).expect("create /pkg/R");
     // Build an incompressible raw payload so the compressed .rdb record
@@ -638,7 +638,7 @@ fn installed_package_reader_admits_compressed_records_before_allocation_and_reco
 
 #[test]
 fn failed_shared_environment_decode_does_not_mark_reference_materialized() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     vfile::enable_browser_files(&mut session.heap);
     vfile::browser_create_dir(&mut session.heap, "/pkg/R", true).expect("create /pkg/R");
     session
@@ -740,7 +740,7 @@ fn failed_shared_environment_decode_does_not_mark_reference_materialized() {
 
 #[test]
 fn install_namespace_database_retains_freshly_created_lazydata_environment() {
-    let mut session = crate::session::Session::new();
+    let mut session = crate::session::Session::try_new().expect("initialize session");
     vfile::enable_browser_files(&mut session.heap);
     vfile::browser_create_dir(&mut session.heap, "/lib/freshld/R", true).expect("create R dir");
     vfile::browser_create_dir(&mut session.heap, "/lib/freshld/data", true)

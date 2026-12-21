@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn complex_axis_limits_preserve_directed_zero() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"extremes <- c(1000, -1000, Inf, -Inf)
 for (s in c(1,-1)) {
@@ -32,7 +33,7 @@ suppressWarnings(stopifnot(all(Im(sin(x)) == 0), all(Im(cos(x)) == 0), all(Re(si
 
 #[test]
 fn fresh_nan_warns_once_per_complex_trig_call() {
-    let output=Session::new().eval_script(r#"for (f in list(sin,cos,sinh,cosh)) {
+    let output=Session::try_new().expect("initialize session").eval_script(r#"for (f in list(sin,cos,sinh,cosh)) {
     for (x in list(complex(real=c(Inf,Inf,-Inf)), complex(imaginary=c(Inf, Inf)), complex(real=c(NaN,NA)), complex(imaginary=c(NaN, NA)))) {
         invisible(withCallingHandlers(f(x),warning=function(w) {
             cat(conditionMessage(w), deparse(conditionCall(w)), "\n", sep="|")
@@ -53,7 +54,8 @@ NaNs produced in function "cosh"|f(x)|
 
 #[test]
 fn complex_logarithms_and_gamma_family_do_not_use_hyperbolic_tangent() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"for (f in list(log10, log2)) {
     base <- if (identical(f, log2)) 2 else 10
@@ -88,7 +90,7 @@ NaNs produced in function "log2"
 
 #[test]
 fn factorial_wrappers_keep_the_gamma_call_in_errors() {
-    let output = Session::new()
+    let output = Session::try_new().expect("initialize session")
         .eval_script(
             r#"stopifnot(is.function(factorial), typeof(factorial)=="closure", typeof(lfactorial)=="closure",
           identical(formals(factorial), formals(function(x) NULL)), identical(formals(lfactorial), formals(function(x) NULL)))
@@ -107,7 +109,8 @@ for(f in list(factorial,lfactorial)) {
 
 #[test]
 fn logarithm_base_preserves_component_limits() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"for (f in list(log2, log10)) {
     big <- .Machine$double.xmax

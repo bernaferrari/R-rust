@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn asis_columns_keep_classes_formatting_and_gnu_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"z <- rep(as.POSIXct('2020-01-02 03:04:05', tz='UTC'), 2)
@@ -51,7 +51,8 @@ shownames('check-false', data.frame(1:5, check.names=FALSE))
 
 #[test]
 fn as_is_preserves_column_labels_in_constructor_and_rbind() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- setNames(1:10, letters[1:10])
@@ -78,7 +79,8 @@ for (cl in c("AsIs","model.matrix")) {
 
 #[test]
 fn spliced_frames_supply_row_names_independently_of_asis_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 desc <- structure(c("a", NA, "z"), names=c("A",NA,"Z"))

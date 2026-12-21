@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn merge_suffix_duplicates_and_ambiguous_keys_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"d1 <- data.frame(a = 1:3, b = 1:3, b.x = 3:1)
@@ -51,7 +51,8 @@ cat('matrixcol', typeof(ans[['y']]), paste(dim(ans[['y']]),collapse=','), paste(
 
 #[test]
 fn merge_resolves_each_side_before_suffixing_non_key_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- data.frame(key=c("a","b"),right=11:12,value=1:2,row.names=c("A","B"))
@@ -75,7 +76,8 @@ stopifnot(identical(err,"'by.x' and 'by.y' specify different numbers of columns"
 
 #[test]
 fn numeric_join_retains_exact_keys_and_duplicate_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 # Numeric matching must distinguish adjacent doubles and coalesce signed zero.

@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn s4_trycatch_frames() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 setClass("ContextRoot", slots=c(value="integer"))
 setClass("ContextChild", contains="ContextRoot")
 invisible(setGeneric("contextProbe", function(x) standardGeneric("contextProbe")))

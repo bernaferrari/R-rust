@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn long_formula_labels_use_the_maximum_cutoff_and_keep_newlines() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 form <- cbind(log(inflowd1),log(inflowd2),log(inflowd3),
     log(inflowd4),log(inflowd5),log(inflowd6)) ~ precip*I(Tmax^2)
 result <- terms(form)
@@ -24,7 +24,7 @@ cat("ok\n")
 
 #[test]
 fn formula_errors_report_the_method_and_preserve_operator_order() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 df <- data.frame(y=1:3,x=2:4,z=3:5,w=4:6,u=5:7)
 names(df) <- c("y","x","z","z","x")
 check <- function(expr, call, msg) {

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn positional_zone_overrides_dst_hints_and_missing_instants_have_no_era() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         Sys.setenv(TZ="Australia/Melbourne")
@@ -31,7 +32,8 @@ fn positional_zone_overrides_dst_hints_and_missing_instants_have_no_era() {
 
 #[test]
 fn missing_and_infinite_text_timestamps_keep_the_same_zone_as_instants() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for(z in c("GMT","UTC","Etc/UTC","Australia/Melbourne")) {

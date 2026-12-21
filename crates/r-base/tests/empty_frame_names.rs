@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn explicit_row_names_determine_extent_without_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         d <- data.frame(row.names=1:3)

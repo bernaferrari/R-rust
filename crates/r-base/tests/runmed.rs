@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn running_medians_keep_missing_value_policy_and_window_contracts() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 x <- c(NA, NA, 1:3/4)
 z <- c(6,4,3,2,1,6,9,8,5,3)
 for (alg in c("T","S")) {

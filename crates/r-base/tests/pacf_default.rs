@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn pacf_uses_stats_default_and_named_structure_data() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(identical(do.call(pacf,list(lynx,plot=FALSE))$series, deparse1(lynx)))
@@ -25,7 +26,8 @@ stopifnot(identical(f(1:2)$acf, array(-0.5,c(1,1,1))))
 
 #[test]
 fn pacf_rejects_out_of_range_registered_lag_without_allocating() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 for(lag in c(0,NA,Inf,2,1e18)) {

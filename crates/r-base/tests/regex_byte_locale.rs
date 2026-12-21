@@ -5,7 +5,7 @@ use r_core::locale::NativeEncoding;
 #[test]
 fn byte_subjects_use_session_class_tables_without_changing_unicode_mode() {
     for encoding in [NativeEncoding::Ascii, NativeEncoding::Utf8] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = encoding;
         let darwin = cfg!(target_os = "macos") && encoding == NativeEncoding::Utf8;
         session

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn raw_and_escaped_projection_charge_their_owner_through_collection() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.conditions.error_call = ValueId::NO_CALL;
     let base = session.heap.payload_bytes();
     let raw = b"Error: \xff\xe2\x82\n";
@@ -35,7 +35,7 @@ fn raw_and_escaped_projection_charge_their_owner_through_collection() {
 
 #[test]
 fn denied_call_rendering_reports_memory_limit_and_recovers() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let input = format!("f(\"{}\")", "x".repeat(2048));
     let call =
         parse_native_expressions(&input, &mut session.heap, &mut session.interner).unwrap()[0];
@@ -55,7 +55,7 @@ fn denied_call_rendering_reports_memory_limit_and_recovers() {
 
 #[test]
 fn host_escape_checks_the_raw_buffer_and_returned_projection_together() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let base = session.heap.payload_bytes();
     for (available, expected) in [(9, "memory limit exceeded"), (10, "\\xff\\xff")] {
         session.heap.limits.memory_cap_bytes = Some(base + available);
@@ -74,7 +74,7 @@ fn host_escape_checks_the_raw_buffer_and_returned_projection_together() {
 
 #[test]
 fn finalizer_diagnostic_and_table_survive_gc_or_report_denial_without_storage() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let mut errors = FinalizerErrors::default();
     let base = session.heap.payload_bytes();
     session.heap.limits.memory_cap_bytes = Some(base);
@@ -101,7 +101,7 @@ fn finalizer_diagnostic_and_table_survive_gc_or_report_denial_without_storage() 
 
 #[test]
 fn parse_projection_admits_source_capacity_and_rendering_together() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let mut text = String::with_capacity(4096);
     text.push_str("bad");
     let error = ParseError(text, None);
@@ -122,7 +122,8 @@ fn parse_projection_admits_source_capacity_and_rendering_together() {
 
 #[test]
 fn matrix_index_subsetting_skips_zero_rows_and_rejects_negatives() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(1:6, ncol = 2L)
@@ -141,7 +142,7 @@ stopifnot(identical(err_oob, "subscript out of bounds"))
 
 #[test]
 fn options_error_handler_continues_script_and_runs_callbacks() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r#"
 options(error = expression(NULL))
@@ -164,7 +165,8 @@ cat("after_call\n")
 
 #[test]
 fn nls_plinear_selfstart_and_summary_rmat_regression() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 Lob.329 <- Loblolly[Loblolly$Seed == "329", ]
@@ -192,7 +194,8 @@ stopifnot(inherits(fm_warn, "nls"), warned, !fm_warn$convInfo$isConv)
 
 #[test]
 fn constr_optim_barrier_gradient_and_axis_expression_labels_regression() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 fr <- function(x) {
@@ -221,7 +224,7 @@ axis(1, at = 1, labels = quote(alpha + beta))
 
 #[test]
 fn readlines_preserves_raw_bytes_and_inline_script_stdin() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let mut script = Vec::new();
     script.extend_from_slice(b"inp <- readLines(n = 2)\n");
     script.extend_from_slice(b"caf\xe9\n");
@@ -245,7 +248,7 @@ fn readlines_preserves_raw_bytes_and_inline_script_stdin() {
 
 #[test]
 fn merge_factor_keys_and_print_attr_and_list_matrix_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 authors <- data.frame(
@@ -301,7 +304,7 @@ print(m)
 
 #[test]
 fn reg_plot_graphics_warnings_and_points_validation_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 options(warn = 1)
@@ -357,7 +360,7 @@ plot(y74, log = "y", xlab = "", ylab = "", xaxt = "n")
 
 #[test]
 fn env_profile_debug_browser_and_deparse_cutoff_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 n <- 123L
@@ -392,7 +395,7 @@ stopifnot(identical(getOption("deparse.cutoff"), 60L))
 
 #[test]
 fn rank_deficient_vcov_confint_logic_warn_stem_hist_and_arima_xreg_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 options(warn = 1, useFancyQuotes = FALSE)
@@ -463,7 +466,7 @@ stopifnot("xreg_vec" %in% names(coef(afit)))
 
 #[test]
 fn complex_log_base_round_missing_scipen_missing_subscript_and_s3method_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 options(warn = 1)
@@ -542,7 +545,7 @@ stopifnot(identical(coef(structure(1, class = "foo")), "the coef.foo() method"))
 
 #[test]
 fn expression_duplicated_summary_dup_narm_colon_length_and_predict_newdata_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 options(warn = 1)
@@ -607,7 +610,7 @@ invisible(predict(fit, newdata = data.frame(z = 1:2)))
 
 #[test]
 fn eval_full_bytes_streaming_preserves_keep_source_srcref() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = br#"
 line <- readLines(n = 1)
 hello-inline
@@ -631,7 +634,7 @@ options(op)
 
 #[test]
 fn modern_base_r4_functions_and_internals_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 # sort_by (R 4.4)
@@ -702,7 +705,7 @@ stopifnot(isFALSE(chooseOpsMethod(1, 2, "+", "+", NULL, FALSE)),
 
 #[test]
 fn remaining_base_s3_methods_and_system_internals_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 # Date, POSIX, difftime, ordered, factor, noquote S3 methods
@@ -780,7 +783,7 @@ stopifnot(exists("median", envir = e, inherits = FALSE))
 
 #[test]
 fn graphics_utils_100pct_and_grid_core_primitives_work_end_to_end() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session.eval_full(
         r#"
 # graphics::plot and utils::osVersion

@@ -5,7 +5,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn read_lines_removes_only_the_first_utf8_signature_per_call() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     session
         .eval_script(

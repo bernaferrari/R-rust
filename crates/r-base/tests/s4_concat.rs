@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn default_concatenation_uses_formal_objects_underlying_storage() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"local({
 setClass("ConcatNumeric",contains="numeric")

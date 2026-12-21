@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn parse_data_records_reductions_with_lookahead_and_empty_statements() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 ## check that parse lines are properly initialized in the parser
 d <- getParseData(parse(text="{;}", keep.source=TRUE))
 l <- d[ d[,"token"] == "exprlist", "line1" ]

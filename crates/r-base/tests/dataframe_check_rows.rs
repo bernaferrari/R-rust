@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn data_frame_check_rows_merges_component_row_names_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"dfA <- data.frame(A=1:2, B=3:4, row.names=letters[1:2])

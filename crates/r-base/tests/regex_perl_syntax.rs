@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn pcre_classes_codepoints_and_extended_graphemes_match_gnu() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c("a", "é", "你", "🙂", "á", "👩‍💻", "🇵🇹", "\r\n", "각", "क्क",
@@ -31,7 +32,7 @@ fn pcre_classes_codepoints_and_extended_graphemes_match_gnu() {
 
 #[test]
 fn pcre_compile_warning_reasons_and_suffixes_match_gnu() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         check <- function(pattern, reason, at) {
             seen <- character()
             err <- withCallingHandlers(tryCatch(regexpr(pattern,"ab",perl=TRUE),error=conditionMessage),
@@ -61,7 +62,8 @@ fn pcre_compile_warning_reasons_and_suffixes_match_gnu() {
 
 #[test]
 fn branch_reset_and_duplicate_names_keep_logical_capture_slots() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         m <- regexpr("(?|a(b)|c(d)(e))(f)", c("abf","cdef","x"), perl=TRUE)
@@ -80,7 +82,7 @@ fn branch_reset_and_duplicate_names_keep_logical_capture_slots() {
 
 #[test]
 fn subroutine_calls_restore_captures_while_relative_references_compare_text() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         for (p in c("([ab])(?1)", "([ab])\\g<1>", "(?<x>[ab])(?&x)")) {
             m <- regexpr(p,c("aa","ab","ba","bb"),perl=TRUE)
             stopifnot(all(m == 1L), all(attr(m,"capture.start") == 1L))
@@ -94,7 +96,7 @@ fn subroutine_calls_restore_captures_while_relative_references_compare_text() {
 
 #[test]
 fn closed_subroutines_restore_nested_captures_and_reject_zero_references() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         for (p in c("((a|b))(?1)", "(?<outer>(?<inner>a|b))(?&outer)", "(?<outer>(?<inner>a|b))\\g<outer>")) {
             m <- regexpr(p,c("aa","ab","ba","bb"),perl=TRUE)
             stopifnot(all(m == 1L), all(attr(m,"match.length")==2L),
@@ -111,7 +113,7 @@ fn closed_subroutines_restore_nested_captures_and_reject_zero_references() {
 
 #[test]
 fn pcre_braced_octal_and_control_escapes_match_gnu_diagnostics() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn character_coordinates_require_array_dimnames() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 tryCid <- function(x) tryCatch(x, error=identity); tryCmsg <- function(x) tryCatch(x,error=conditionMessage); englishMsgs <- TRUE
 ## PR#18244:  <array_NULL_dimnames>[ <char-matrix> ]
 m <- matrix(1:9, 3)

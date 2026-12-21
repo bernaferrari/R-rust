@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn derivative_table_matches_the_gnu_oracle_byte_exactly() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(include_str!(
             "../../r-runtime/tests/fixtures/deriv-table-audit.R"
@@ -18,7 +18,7 @@ fn derivative_table_matches_the_gnu_oracle_byte_exactly() {
 
 #[test]
 fn derivative_symbols_preserve_missing_labels_and_atom_parentheses() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 stopifnot(identical(names(formals(deriv(quote(x),NA_character_,TRUE))), "NA"),
           identical(names(formals(deriv(quote(x),"x",NA_character_))), "NA"),
           identical(deriv(quote(sin(x)*sin(x)), "x",tag=NA_character_),
@@ -39,7 +39,8 @@ stopifnot(identical(z[[1L]][[2L]],quote(.value <- (x+NA_real_)*(x+NA_real_))))
 
 #[test]
 fn derivative_late_argument_can_detach_source_collect_reenter_and_fail() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 local({

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn compiler_retains_reference_tables_through_nested_functions_and_promises() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({

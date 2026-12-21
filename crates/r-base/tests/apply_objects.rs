@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn apply_converts_classed_inputs_once_before_iteration() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"emit <- function(tag, value) cat(tag, "|", paste(names(value), collapse=","), "|", paste(value, collapse=","), "\n", sep="")
 z <- .POSIXct(c(0,5e8,1e9,1.5e9),tz="UTC")
 names(z) <- letters[1:4]
@@ -54,7 +54,7 @@ recovered||2,3
 fn posix_histogram_formats_classed_breaks() {
     // GNU tests/reg-tests-1a.R, PR 1662 vicinity. Drawing reaches
     // axis.POSIXct and extendDateTimeFormat, unlike plot=FALSE.
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"h <- hist(.leap.seconds, breaks=5)
 cat("hist|",paste(h$counts,collapse=","),"|",paste(h$breaks,collapse=","),"\n",sep="")
 "#;
@@ -67,7 +67,8 @@ cat("hist|",paste(h$counts,collapse=","),"|",paste(h$breaks,collapse=","),"\n",s
 
 #[test]
 fn apply_converts_language_and_pairlist_inputs_with_tags() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 call <- quote(f(x, arg = `a b`))
@@ -84,7 +85,8 @@ stopifnot(identical(vapply(p, identity, 1L), c(x = 1L, y = 2L)))
 
 #[test]
 fn classed_apply_uses_physical_length_and_dispatches_double_bracket_in_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 assertErrV <- function(...) tools::assertError(..., verbose=TRUE)

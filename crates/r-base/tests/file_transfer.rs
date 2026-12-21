@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn virtual_copy_and_rename_follow_the_same_vector_contract() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     let output = session
         .eval_script(include_str!(
@@ -21,7 +21,7 @@ fn virtual_copy_and_rename_follow_the_same_vector_contract() {
 
 #[test]
 fn confined_sessions_expand_only_session_homes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session
         .eval_script(
@@ -61,7 +61,7 @@ fn copies_preserve_requested_permissions_and_timestamps() {
             .set_modified(timestamp)
             .unwrap();
     }
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.path_policy = Some(r_core::path_policy::PathPolicy::new(
         vec![],
         root.to_string_lossy().into_owned(),

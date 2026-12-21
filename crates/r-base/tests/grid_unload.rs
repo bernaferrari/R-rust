@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn grid_unload_releases_devices_and_rebuilds_a_fresh_namespace() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 options(warn=1, useFancyQuotes=FALSE)
@@ -54,7 +55,7 @@ stopifnot(identical(tryCatch(unloadNamespace("base"),error=conditionMessage),
 
 #[test]
 fn source_importers_prevent_unloading_their_grid_provider() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     for (path, contents) in [
         (

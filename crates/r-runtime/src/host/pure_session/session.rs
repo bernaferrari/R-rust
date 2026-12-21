@@ -19,12 +19,6 @@ pub(super) fn next_host_id() -> Option<u64> {
         .ok()
 }
 
-impl Default for PureSession {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn limit_result_output(mut output: String, limit: Option<usize>) -> String {
     if let Some(limit) = limit
         && output.len() > limit
@@ -41,13 +35,6 @@ fn limit_result_output(mut output: String, limit: Option<usize>) -> String {
 }
 
 impl PureSession {
-    /// # Panics
-    /// Panics if session initialization fails. Use [`Self::try_new`] when
-    /// the host can report initialization failures to its caller.
-    pub fn new() -> Self {
-        Self::try_new().unwrap_or_else(|error| unreachable!("{error}"))
-    }
-
     /// Construct the session only after installing all required R sources.
     pub fn try_new() -> Result<Self, super::facade::RSessionError> {
         use super::facade::RSessionError::InitFailed;
@@ -85,32 +72,22 @@ impl PureSession {
         self.session.heap.packages.lib_paths.clear();
     }
 
-    /// Create a session confined to a virtual filesystem root exactly as
-    /// the facade's browser sandbox contracts — host paths resolve
-    /// through the policy gate before any filesystem access. The
-    /// permissive constructor is `new` exactly as the native default.
-    pub fn new_with_path_policy(allowed_roots: Vec<String>, virtual_root: &str) -> Self {
-        Self::new().with_path_policy(allowed_roots, virtual_root)
-    }
-
     /// Initialize the interpreter and apply the filesystem policy before
     /// the host receives a session.
     pub fn try_new_with_path_policy(
         allowed_roots: Vec<String>,
         virtual_root: &str,
     ) -> Result<Self, super::facade::RSessionError> {
-        Ok(Self::try_new()?.with_path_policy(allowed_roots, virtual_root))
-    }
-
-    fn with_path_policy(mut self, allowed_roots: Vec<String>, virtual_root: &str) -> Self {
+        let mut session = Self::try_new()?;
         let policy = crate::value::path_policy::PathPolicy::new(allowed_roots, virtual_root);
-        self.session
+        session
+            .session
             .heap
             .packages
             .lib_paths
             .retain(|path| policy.resolve(path).is_ok());
-        self.session.heap.io.path_policy = Some(policy);
-        self
+        session.session.heap.io.path_policy = Some(policy);
+        Ok(session)
     }
 
     /// Parse and evaluate R source into the facade's result contract:

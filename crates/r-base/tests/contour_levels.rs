@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn graphics_contour_checks_levels_at_the_default_method() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 z <- matrix(1:12, 3)

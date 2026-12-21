@@ -4,7 +4,7 @@ use r_graphics_engine::{Color, DrawOperation, PathCommand};
 
 #[test]
 fn xspline_samples_physical_geometry_for_queries_and_retained_paths() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(
         r#"
 pdf(NULL)

@@ -28,7 +28,13 @@ fn main() {
     // session's chronological transcript rather than discarding stdout when
     // a later expression raises. eval_full_bytes preserves both that ordering
     // and raw-byte inline stdin streams (e.g. utf8-regex.R).
-    let mut session = r_runtime::value::session::Session::new();
+    let mut session = match r_runtime::value::session::Session::try_new() {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("failed to initialize R session: {error}");
+            std::process::exit(2);
+        }
+    };
     session.enable_host_process_capabilities();
     let full = session.eval_full_bytes(&code);
     let failed = full.error.is_some();

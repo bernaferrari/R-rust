@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn quoted_vectors_match_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let text = session
         .eval_output(include_str!("fixtures/quote-options-contract.R"))
         .unwrap();
@@ -11,7 +11,7 @@ fn quoted_vectors_match_gnu() {
 
 #[test]
 fn unicode_vector_and_array_columns_match_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let text = session
         .eval_output(include_str!("fixtures/unicode-print-width-contract.R"))
         .unwrap();
@@ -23,7 +23,7 @@ fn unicode_vector_and_array_columns_match_gnu() {
 
 #[test]
 fn s3_print_forwards_lazy_arguments_in_their_original_positions() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let text = session
         .eval_output(
             r#"{

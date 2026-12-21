@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn primitive_arg_matching_and_seq_along_coercion_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -50,7 +50,7 @@ cat("OK\n")
 
 #[test]
 fn restart_arguments_keep_their_tags_across_cleanup_and_forwarding() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -79,7 +79,8 @@ fn restart_arguments_keep_their_tags_across_cleanup_and_forwarding() {
 
 #[test]
 fn partial_matches_are_resolved_in_formal_order_before_forcing() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(x) tryCatch(x, error=conditionMessage)
@@ -102,7 +103,7 @@ stopifnot(identical(log, c("partial argument match of 'me' to 'mean'",
 
 #[test]
 fn duplicated_prefixes_match_in_formal_order_even_with_dots() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 msg <- function(x) tryCatch(x, error=conditionMessage)
 duplicate <- function(name) paste0('formal argument "', name, '" matched by multiple actual arguments')
 stopifnot(identical(msg(rep(1:2, ti=2, tim=3)), duplicate("times")),
@@ -119,7 +120,8 @@ stopifnot(identical(msg(rep(1:2, ti=2, tim=3)), duplicate("times")),
 
 #[test]
 fn eager_matching_emits_partial_warnings_once_and_preserves_argument_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 options(warnPartialMatchArgs=TRUE)
@@ -139,7 +141,8 @@ stopifnot(identical(events, c("each", "times", "partial argument match of 'tim' 
 
 #[test]
 fn blanks_keep_their_source_and_eager_builtins_force_in_call_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(x) tryCatch(x, error=conditionMessage)
@@ -165,7 +168,8 @@ stopifnot(identical(log(base=trace(2), x=trace(8)), 3),
 
 #[test]
 fn binary_log_preserves_nan_payloads_warns_once_and_dispatches_with_missing_base() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 events <- character()

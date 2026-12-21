@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn missing_detects_empty_name_symbol_missingarg() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"argExpr <- quote(expr = )
@@ -22,7 +22,8 @@ cat(g(1), '\n')
 
 #[test]
 fn do_call_restores_missing_slots_before_matching_formals() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         f <- function(x, y = 5L) list(missing(x), missing(y), y)

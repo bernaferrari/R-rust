@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn get_element_uses_exact_names_and_slots_and_replace_leaves_input_intact() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 A <- setClass("A", slots=c(z="character"))

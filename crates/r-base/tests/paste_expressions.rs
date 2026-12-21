@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn expressions_and_lists_keep_one_unevaluated_label_per_element() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- expression(first=alpha, second=beta+1, f(a=1,b=2), stop("not evaluated"))
@@ -29,7 +30,7 @@ stopifnot(identical(paste(1.05,1e9), "1,05 1000000000"))
 
 #[test]
 fn object_columns_preserve_method_errors_and_recycle_zero_short_circuits() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 as.character.label <- function(x,...) {gc(); c("left","right")}
 as.character.invalid <- function(x,...) 3L
 as.character.broken <- function(x,...) stop("dispatched")
@@ -48,7 +49,8 @@ stopifnot(identical(toString(x),"left, right"),
 
 #[test]
 fn paste_rejects_environment_sentinels_and_nonvector_functions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (value in list(emptyenv(), baseenv(), globalenv(), new.env()))

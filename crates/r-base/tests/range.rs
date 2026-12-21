@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn range_preserves_date_class() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "z <- range(as.Date(c(\"2007-11-06\", NA)), na.rm = TRUE)\ncat(class(z), \"\\n\")\nz\n",
@@ -15,7 +15,7 @@ fn range_preserves_date_class() {
 
 #[test]
 fn empty_range_reports_both_reductions_and_respects_handlers() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 check <- function(expr, numeric = TRUE, text = FALSE) {
     seen <- list()
     result <- withCallingHandlers(expr, warning = function(w) {

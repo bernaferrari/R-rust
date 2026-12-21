@@ -3,7 +3,7 @@ use r_core::primitive_ids::SUBSET_ASSIGN;
 
 #[test]
 fn integer_replacements_preserve_aliases_fallback_and_visibility() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let result = session
         .eval_script(
             r#"
@@ -56,7 +56,7 @@ local({
 fn custom_dispatchers_observe_each_replacement() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.eval.primitive_dispatcher = Some(|heap, interner, id, args, env| {
         if id == SUBSET_ASSIGN {
             CALLS.fetch_add(1, Ordering::Relaxed);

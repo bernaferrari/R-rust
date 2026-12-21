@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn scalar_array_writes_reuse_detached_storage_and_preserve_aliases() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(1:4, 2)
@@ -46,7 +47,8 @@ stopifnot(identical(z[1,1], 3L))
 
 #[test]
 fn numeric_writes_preserve_private_identity_and_detach_aliases() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- numeric(5)
@@ -77,7 +79,8 @@ stopifnot(!identical(a,.Internal(address(x))))
 
 #[test]
 fn scalar_writes_keep_nested_references_locks_and_custom_setters() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(1,2,3)
@@ -124,7 +127,8 @@ stopifnot(identical(x,c(1,1)))
 
 #[test]
 fn whole_columns_match_explicit_rows_including_labels_and_drop() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 labels <- list(rows = c("u","v","w"), cols = c("a","b","c"))

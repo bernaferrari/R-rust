@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn dist_manhattan_and_vectorized_asdist_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- matrix(c(0,1,5, 2,2,2), nrow=2, byrow=TRUE)
@@ -24,7 +24,8 @@ cat('asdist',format(d,digits=8),'len',length(d),'size',attr(d,'Size'),'\n')
 
 #[test]
 fn manhattan_accumulates_in_binary64_even_on_wide_sum_hosts() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- rbind(c(0, 0, 0), c(2^53, 1, 1))

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn startup_s4_classes_resolve_inherited_s3_methods_and_keep_calls() {
-    let output = Session::new().eval_script(r#"
+    let output = Session::try_new().expect("initialize session").eval_script(r#"
 g <- setClass("zz",contains="expression")
 stopifnot(identical(.class2(g),extends(class(g))),identical(names(as.list(g)), c("...", "")))
 stopifnot(identical(unname(vapply(g, typeof, "")), c("symbol", "language")))

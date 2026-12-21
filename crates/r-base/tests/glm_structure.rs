@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn glm_preserves_optional_fields_and_recovers_design_from_model_frame() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(y=c(1,3,5,4),x=1:4)
@@ -31,7 +32,8 @@ stopifnot(identical(h$data,environment(h$formula)))
 
 #[test]
 fn binomial_design_and_zero_weight_subsets_match_gnu_r() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- seq_len(40)/10
@@ -53,7 +55,8 @@ check(rep(c(0,1,1,2),10), c(-0.00697369265027461,-0.189768571722437,53.387122381
 
 #[test]
 fn dense_binomial_fit_matches_custom_family_callbacks() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- seq_len(40)/10

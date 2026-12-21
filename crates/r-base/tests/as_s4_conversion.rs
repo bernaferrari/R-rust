@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn basic_and_formal_s4_conversions_match_gnu() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!(
             "../../r-runtime/tests/fixtures/as-s4-conversion/conversion.R"
         ))
@@ -14,7 +15,8 @@ fn basic_and_formal_s4_conversions_match_gnu() {
 }
 #[test]
 fn complete_validation_reference_aliasing_and_nested_data() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"local({
 for (v in list(NA,logical(),NULL,list(1),NaN)) {
@@ -41,7 +43,7 @@ stopifnot(identical(asS3(x,complete=c(2L,1L)),x),
 
 #[test]
 fn singleton_markers_are_local_to_each_session() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"local({
@@ -60,7 +62,8 @@ invisible(asS4(emptyenv()))
 "#,
         )
         .unwrap();
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script("stopifnot(!isS4(NULL), !isS4(emptyenv()))")
         .unwrap();
     session

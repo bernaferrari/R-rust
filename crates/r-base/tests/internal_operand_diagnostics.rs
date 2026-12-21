@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn internal_operand_diagnostics() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 err <- function(x) tryCatch(force(x), error=identity)

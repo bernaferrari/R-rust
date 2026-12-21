@@ -8,7 +8,7 @@ use r_runtime::embed::PureSession;
 /// oracle arranges.
 #[test]
 fn anyna_recursive_lattice_matches_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(anyNA(list(1, NA)), "\n")
 cat(anyNA(list(1, c(NA, 2))), "\n")
 cat(anyNA(list(list(NA))), "\n")
@@ -56,7 +56,7 @@ cat(tryCatch(anyNA(z), error=function(x) paste("ERR",conditionMessage(x))), "\n"
 
 #[test]
 fn original_recursive_dispatch_fixture_matches_pinned_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = include_str!("fixtures/anyna-dispatch/contract.R");
     let expected = include_str!("fixtures/anyna-dispatch/contract.out");
     assert_eq!(session.eval_output(script).unwrap(), expected);

@@ -29,7 +29,7 @@ fn eval_script(session: &mut PureSession, code: &str) -> String {
 /// is live across later collections).
 #[test]
 fn serialize_roundtrip_survives_collection_pressure() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = eval_script(
         &mut session,
         r#"
@@ -54,7 +54,7 @@ cat(loaded, "|", length(e), "|", typeof(e[[3]]), "\n")
 /// the raw `serialize`/`unserialize` pair reproduces a mixed list exactly.
 #[test]
 fn binary_save_and_raw_serialize_roundtrip() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = eval_script(
         &mut session,
         r#"
@@ -76,7 +76,7 @@ cat("raw-identical:", identical(x, back), "\n")
 
 #[test]
 fn nested_closures_on_exit_survive_collection() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = eval_script(
         &mut session,
         "f <- function() { on.exit(cat('outer')); g <- function() { on.exit(cat('inner')); gc(); 7L }; g() }; cat(f())",

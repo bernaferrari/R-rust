@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn shapiro_wilk_matches_gnu_small_and_large_samples() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 sizes <- c(4L,5L,6L,10L,11L,12L,30L)
@@ -30,7 +31,8 @@ stopifnot(identical(shapiro.test(c(0,0,1))$p.value,0),
 
 #[test]
 fn conditional_poisson_matches_gnu_alternatives() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(3,7)

@@ -4,7 +4,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn tre_distinguishes_native_bytes_wide_diagnostics_and_agrep_substitution() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     let result = session.eval_full(
         r#"
@@ -31,7 +31,7 @@ fn tre_distinguishes_native_bytes_wide_diagnostics_and_agrep_substitution() {
 
 #[test]
 fn c_locale_native_regex_positions_are_distinct_from_explicit_byte_attributes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(
@@ -52,7 +52,7 @@ fn c_locale_native_regex_positions_are_distinct_from_explicit_byte_attributes() 
 
 #[test]
 fn substitution_class_escapes_follow_tre_instead_of_unicode_decimal_digits() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     session
         .eval_script(
@@ -77,7 +77,7 @@ fn substitution_class_escapes_follow_tre_instead_of_unicode_decimal_digits() {
 
 #[test]
 fn gregexec_reslices_unmarked_native_text_in_the_original_units() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(
@@ -103,7 +103,7 @@ fn gregexec_reslices_unmarked_native_text_in_the_original_units() {
 
 #[test]
 fn caseless_word_lists_fit_the_tagged_search_budget() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         pattern <- "^(a|an|and|are|as|at|be|but|by|en|for|if|in|is|nor|not|of|on|or|per|so|the|to|v[.]?|via|vs[.]?|from|into|than|that|with)$"
         stopifnot(identical(grepl(pattern, c("THE","from","Vs.","notable"), ignore.case=TRUE),
                             c(TRUE,TRUE,TRUE,FALSE)))
@@ -113,7 +113,8 @@ fn caseless_word_lists_fit_the_tagged_search_budget() {
 
 #[test]
 fn tre_word_boundaries_do_not_consume_literal_letters() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c("cannot do", "cannotb", "cannot!", "cannot", "cannot3")
@@ -129,7 +130,8 @@ fn tre_word_boundaries_do_not_consume_literal_letters() {
 
 #[test]
 fn tre_word_assertions_share_zero_width_semantics_across_searches() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         e <- tryCatch(`!`(), error=identity)

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn unique_keeps_excluded_values_and_distinguishes_missing_keys() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(NA, NaN, NaN, NA, 1)
@@ -23,7 +24,8 @@ stopifnot(identical(unique(x, incomparables=NA), c(NA, NaN, NA, 1)),
 
 #[test]
 fn numeric_order_is_stable_across_radix_passes_and_missing_buckets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- rep(c(NA_real_, 0, -Inf, NaN, -0, Inf, -1, 1), 200)

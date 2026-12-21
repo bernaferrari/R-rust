@@ -6,7 +6,7 @@ use r_core::locale::NativeEncoding;
 #[test]
 fn encode_string_preserves_marked_utf8_and_measures_before_padding() {
     for native in [NativeEncoding::Ascii, NativeEncoding::Utf8] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = native;
         let glibc =
             cfg!(all(target_os = "linux", target_env = "gnu")) && native == NativeEncoding::Ascii;

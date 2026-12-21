@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn max_print_range_coercion_warns_then_rejects_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"probe <- function(label, expr) {

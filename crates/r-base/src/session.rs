@@ -12,7 +12,7 @@ mod diagnostics;
 mod eval;
 mod maintenance;
 
-pub use self::bootstrap::{BootstrapError, bootstrap_env, sync_dot_options, try_bootstrap_env};
+pub use self::bootstrap::{BootstrapError, sync_dot_options, try_bootstrap_env};
 pub use self::diagnostics::{SessionError, render_eval_error};
 pub use self::maintenance::FullEval;
 
@@ -44,22 +44,7 @@ pub struct Session {
     last_quit_status: Option<i32>,
 }
 
-impl Default for Session {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Session {
-    /// Construct a session from the bundled installation. Embedders that
-    /// need to report installation failures should use [`Self::try_new`].
-    ///
-    /// # Panics
-    /// Panics if required bundled code or data cannot be installed.
-    pub fn new() -> Self {
-        Self::try_new().unwrap_or_else(|error| unreachable!("session bootstrap failed: {error}"))
-    }
-
     /// A failed installation never exposes a partially initialized session.
     pub fn try_new() -> Result<Self, BootstrapError> {
         let mut heap = Heap::new();

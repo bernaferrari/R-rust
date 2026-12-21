@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn base_helpers_and_deparse_match_pinned_gnu_r() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(include_str!("fixtures/browser-base.R"))
         .unwrap();
@@ -13,7 +13,7 @@ fn base_helpers_and_deparse_match_pinned_gnu_r() {
 
 #[test]
 fn workspace_image_roundtrips_hidden_bindings_and_preserves_siblings() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     let output = session
         .eval_script(
@@ -38,7 +38,7 @@ cat("OK\n")
 
 #[test]
 fn alternate_library_loads_imports_and_attaches_depends() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     for (name, dependencies, namespace, code) in [
         (
@@ -91,7 +91,7 @@ fn alternate_library_loads_imports_and_attaches_depends() {
 
 #[test]
 fn clustering_summaries_and_call_modes_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(include_str!("fixtures/clustering.R"))
         .unwrap();
@@ -100,7 +100,7 @@ fn clustering_summaries_and_call_modes_match_gnu() {
 
 #[test]
 fn reshape_validates_extents_and_drops_only_the_expected_labels() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(include_str!("fixtures/dimensions.R"))
         .unwrap();
@@ -109,7 +109,7 @@ fn reshape_validates_extents_and_drops_only_the_expected_labels() {
 
 #[test]
 fn require_namespace_reports_only_the_first_load_and_returns_invisibly() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

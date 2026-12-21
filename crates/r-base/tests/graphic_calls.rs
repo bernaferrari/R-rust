@@ -3,7 +3,7 @@ use r_base::session::Session;
 use r_graphics_engine::{Color, DrawOperation, PathCommand};
 #[test]
 fn positional_registered_calls_draw_once_in_the_callers_scene() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 plot.new()
 plot.window(c(0,100),c(0,10))
@@ -51,7 +51,7 @@ stopifnot(identical(k,4L))
 
 #[test]
 fn invalid_native_layers_leave_no_partial_marks() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 plot.new()
 msg <- function(x) tryCatch({force(x);"unexpected success"},error=conditionMessage)
@@ -77,7 +77,7 @@ stopifnot(identical(msg(.External.graphics(graphics:::C_arrows,0,0,1,1,-1,30,2,"
 
 #[test]
 fn registered_raster_uses_row_major_palette_entries_and_preserves_packed_pixels() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 plot.new()
 palette(c("red","blue"))

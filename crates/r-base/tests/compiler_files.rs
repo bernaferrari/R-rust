@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn compiler_exports_and_files_use_the_session_filesystem() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session.eval_script(r##"
 library(compiler)

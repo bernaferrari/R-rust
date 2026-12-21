@@ -7,7 +7,7 @@ use super::*;
 /// missing resources/package names still answer the empty string.
 #[test]
 fn baked_system_file_morley_resource_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -33,7 +33,7 @@ stopifnot(system.file('data/morley.tab', package='no_such_package') == '')
 /// dataset object, including integer columns and character row names.
 #[test]
 fn read_table_infers_row_name_header_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -64,7 +64,7 @@ stopifnot(identical(z, data.frame(B1.B2 = 'B3')))
 /// GNU's connection layer arranges.
 #[test]
 fn compressed_file_connections_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -110,7 +110,7 @@ unlink(tf)
 /// round-trip, and asChar materializes the character payload.
 #[test]
 fn mem_compress_memdecompress_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -165,7 +165,7 @@ stopifnot(identical(err, "'from' must be raw or character"))
 /// visibility stars in methods()/.S3methods().
 #[test]
 fn ls_missing_forwarding_and_print_ls_str_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -213,7 +213,7 @@ stopifnot(!exists('na.omit.data.frame', envir=as.environment('package:stats'), i
 /// produced from partially unnamed list environments.
 #[test]
 fn weighted_mean_zero_column_and_unnamed_environment_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -236,7 +236,7 @@ stopifnot(identical(with(list(a=1, 2), ls()), 'a'))
 /// the PR-fixed oracle arranges.
 #[test]
 fn chisq_test_two_way_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -260,7 +260,7 @@ stopifnot(identical(as.numeric(rowSums(z$observed)), c(5,5,5)))
 /// units<-.difftime keeps its names exactly as do_cum arranges.
 #[test]
 fn datetime_diff_mean_units_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -291,7 +291,7 @@ stopifnot(identical(names(sc), c('secs','mins','hours','days','weeks')))
 /// types retain GNU's exact values including NA probability propagation.
 #[test]
 fn quantile_classed_and_numeric_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -333,7 +333,7 @@ stopifnot(identical(err, "'type' must be an integer in 1..9"))
 /// point estimates across alternatives exactly as the PR-fixed oracle.
 #[test]
 fn wilcox_asymptotic_and_uniroot_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -364,7 +364,7 @@ stopifnot(u$iter == 6, is.na(u$init.it), abs(u$estim.prec - 6.103516e-05) < 1e-8
 /// utf8 conversion propagates scalar NA inputs exactly.
 #[test]
 fn exact_smirnov_and_utf8_na_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -385,7 +385,7 @@ stopifnot(identical(intToUtf8(NA_integer_, multiple=TRUE), NA_character_))
 /// shortcut only applies when a finite zero was actually present.
 #[test]
 fn matrix_vector_promotion_and_det_na_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -410,7 +410,7 @@ stopifnot(is.na(det(matrix(c(1,NA,0,1),2))))
 /// preserves EXPRSXP type.
 #[test]
 fn splines_nextmethod_modelframe_expression_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"
@@ -460,7 +460,7 @@ detach("package:splines")
 
 #[test]
 fn multivariate_acf_and_ccf_print_gnus_lag_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -480,7 +480,7 @@ ccf(z[,1], z[,2], na.action=na.pass, plot=FALSE)
 
 #[test]
 fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("fin <- function(x) { cat('fin\\n'); warning('wfin') }")
         .expect("finalizer definition");

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn map_and_mapply_resolve_character_callbacks_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"local({a <- sum; print(Map("a", list(1:5)))})

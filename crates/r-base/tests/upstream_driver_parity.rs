@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn quit_terminates_cleanly_with_status_and_runs_last_hooks() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r#"
 .Last <- function() cat("ran-last\n")
@@ -26,7 +26,7 @@ stop("must not execute after q()")
         full.output
     );
 
-    let mut nonzero = Session::new();
+    let mut nonzero = Session::try_new().expect("initialize session");
     let full = nonzero.eval_full(r#"quit("no", status = 7L, runLast = FALSE); stop("never")"#);
     assert!(full.error.is_none(), "unexpected error: {:?}", full.error);
     assert_eq!(full.quit_status, Some(7));
@@ -34,7 +34,7 @@ stop("must not execute after q()")
 
 #[test]
 fn pcre_config_stack_and_sys_getenv_full_listing() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     session
         .eval_script(
@@ -72,7 +72,8 @@ fn cbind_dataframe_recall_xtabs_citation_and_deparse_rd() {
     // evaluator's unwind reserve on a 2 MiB default worker thread. Give this
     // fixture the configured debug stack without changing any eval limits.
     let run = || {
-        Session::new()
+        Session::try_new()
+            .expect("initialize session")
             .eval_script(
                 r#"
 # 1. cbind(data.frame, matrix) delegates to base::cbind.data.frame
@@ -129,7 +130,7 @@ stopifnot(is.character(dep), grepl("\\\\Sexpr\\{1\\+1\\}", dep))
 
 #[test]
 fn utf16_and_ucs2_file_connections_decode_cleanly() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     session
         .eval_script(
@@ -169,7 +170,8 @@ for (spec in list(
 
 #[test]
 fn s4_default_prototype_and_inherits_s3_extension() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(methods)

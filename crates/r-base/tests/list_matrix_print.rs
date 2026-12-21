@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn list_matrix_truncates_before_escaping_and_uses_named_row_width() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 cell <- function(x) capture.output(print(as.matrix(list(a=x))))[2]
 prefix <- strrep("x",99)
 stopifnot(identical(cell(prefix), paste0('a "',prefix,'"')),
@@ -22,7 +22,8 @@ stopifnot(identical(capture.output(print(as.matrix(list(a=1:2,bcd=TRUE,c=NA_char
 
 #[test]
 fn byte_encoded_scalar_cells_fail_at_translation_but_vector_labels_print() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- rawToChar(as.raw(255))

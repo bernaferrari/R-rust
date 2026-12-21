@@ -4,7 +4,7 @@ use r_graphics_engine::{Color, DrawOperation, PathCommand};
 
 #[test]
 fn all_symbol_families_preserve_physical_units_and_recycle_colors() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 plot.new()
 plot.window(0:1,0:1)

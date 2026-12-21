@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn date_printing_and_local_s4_dispatch_fit_the_browser_arena() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.node_cap = Some(500_000);
     session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
     for (source, expected) in [
@@ -26,7 +26,7 @@ fn date_printing_and_local_s4_dispatch_fit_the_browser_arena() {
 
 #[test]
 fn first_stats4_attach_collects_during_metadata_caching() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.node_cap = Some(500_000);
     session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
     session.heap.reset_peak_live_count();
@@ -46,7 +46,7 @@ fn first_stats4_attach_collects_during_metadata_caching() {
 
 #[test]
 fn return_collects_inside_a_promise_and_preserves_the_result_during_cleanup() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
     session.heap.reset_peak_payload_bytes();
     let before = session.heap.mid_eval_collection_count();
@@ -74,7 +74,7 @@ fn return_collects_inside_a_promise_and_preserves_the_result_during_cleanup() {
 
 #[test]
 fn collector_statistics_use_session_caps_and_pause_timing() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     assert_eq!(session.eval_script("ncol(gc())").unwrap(), "[1] 6\n");
     session.heap.limits.node_cap = Some(500_000);
     session.heap.limits.memory_cap_bytes = Some(64 * 1024 * 1024);
@@ -100,7 +100,7 @@ fn collector_statistics_use_session_caps_and_pause_timing() {
 
 #[test]
 fn inspection_is_shallow_and_tracing_reports_unsupported() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -125,7 +125,7 @@ fn inspection_is_shallow_and_tracing_reports_unsupported() {
 
 #[test]
 fn crowded_arena_collects_between_statements_before_an_opaque_operand() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script("invisible(lapply(1:2, abs))").unwrap();
     let live = session.heap.live_count();
     session.heap.limits.node_cap = Some(live + 30_000);
@@ -144,7 +144,7 @@ fn crowded_arena_collects_between_statements_before_an_opaque_operand() {
 
 #[test]
 fn completed_statements_release_syntax_without_losing_live_values() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.node_cap = Some(500_000);
     session.eval_script("invisible(1L + 2L)").unwrap();
     let live = session.heap.live_count();
@@ -179,7 +179,7 @@ fn completed_statements_release_syntax_without_losing_live_values() {
 
 #[test]
 fn comparisons_and_matching_allow_collection_while_forcing_a_later_operand() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("burn <- function(x) { for (i in 1:1500) invisible(list(i, i + 1L)); x }")
         .unwrap();

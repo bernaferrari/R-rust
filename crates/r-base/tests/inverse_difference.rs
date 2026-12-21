@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn stats_integration_and_bartlett_correction_match_gnu() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 integrate_once <- function(x, xi, lag) .Call(stats:::C_intgrt_vec,x,xi,lag)
 bartlett <- function(x, lag) .Call(stats:::C_pp_sum,x,lag)
 stopifnot(identical(integrate_once(1:4, c(10L,20L), 2L),c(10,20,11,22,14,26)),
@@ -24,7 +24,8 @@ stopifnot(identical(diffinv(1:3, differences=2, xi=c(5,8)),c(5,8,12,18,27)),
 
 #[test]
 fn integration_rejects_invalid_lengths_before_copying_the_prefix() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         step <- function(xi, lag) .Call(stats:::C_intgrt_vec, 1:3, xi, lag)

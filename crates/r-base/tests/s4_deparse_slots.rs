@@ -7,7 +7,7 @@ fn nested_s4_deparse_uses_declared_slots_and_leaves_other_attributes_intact() {
     // the debug evaluator's unwind reserve. Give this fixture the
     // configured debug stack without changing any evaluation limits.
     let run = || {
-        Session::new().eval_script(r##"
+        Session::try_new().expect("initialize session").eval_script(r##"
 mixW <- setClass("mixW", contains = "numeric")
 Summ <- setClass("Summ", representation(call = "language", wts = "mixW"))
 S <- Summ(call = quote(foo(x)), wts = structure(mixW(pi), CA="sunny"))
@@ -40,7 +40,8 @@ stopifnot(identical(deparse(a, control="all"), 'new("mixW", .Data = 1:3)'))
 
 #[test]
 fn positional_s3_language_payloads_warn_once_without_exposing_extra_data_attributes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 mForm <- setClass("mForm", contains="formula")

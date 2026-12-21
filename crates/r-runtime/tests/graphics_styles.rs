@@ -2,7 +2,7 @@ use r_graphics_engine::{Color, DrawOperation, Path};
 use r_runtime::embed::PureSession;
 
 fn paths(script: &str) -> Vec<Path> {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let code = format!("par(mar=rep(0,4));plot.new();plot.window(c(0,8),c(0,8));{script}");
     let scene = session.record_scene(&code, 480, 360);
     assert!(scene.is_ok(), "record_scene failed: {scene:?}");
@@ -100,7 +100,7 @@ fn legend_draws_independent_line_keys() {
 
 #[test]
 fn line_style_admission_warnings_and_recovery_match_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"par(mar=rep(0,4)); plot(1:5)
 probe <- function(tag,expr) cat(tag,"|",tryCatch(withCallingHandlers({force(expr);"ok"},warning=function(w){cat("W:",conditionMessage(w),"|",sep="");invokeRestart("muffleWarning")}),error=conditionMessage),"\n",sep="")
 probe("legend",legend('topright',c('Raw','Smooth','Twice'),pch=c(1,-1,-1),lwd=c(1,4,2),lty=c(0,2,3),col=1:3))
@@ -189,7 +189,7 @@ fn abline_dispatches_regression_models_and_respects_intercept_terms() {
 
 #[test]
 fn embedded_pages_use_the_background_at_plot_start() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for (code, expected) in [
         ("plot.new()", Color::WHITE),
         ("par(bg='#000000');plot.new();par(bg='red')", Color::BLACK),

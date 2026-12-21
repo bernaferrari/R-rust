@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn table_preserves_as_is_frame_columns_and_restores_warn_after_xtfrm_errors() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 tryCid <- function(x) tryCatch(x, error=identity); tryCmsg <- function(x) tryCatch(x,error=conditionMessage); englishMsgs <- TRUE
 ## dimnames(table(.)) in the 1D list/data.frame case:
 (dnn <- dimnames(table(warpbreaks[3])))

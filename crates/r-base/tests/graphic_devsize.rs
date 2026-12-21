@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn devsize_tracks_the_active_device_and_recovers_from_startup_errors() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 events <- 0L
 options(device=function(...){gc(); events <<- events+1L; pdf(NULL,width=5.125,height=3.25)})

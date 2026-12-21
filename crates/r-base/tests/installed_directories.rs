@@ -5,7 +5,7 @@ use r_base::session::Session;
 #[test]
 fn installed_empty_package_directories_exist_in_both_filesystems() {
     for browser in [false, true] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         if browser {
             r_core::vfile::enable_browser_files(&mut session.heap);
         }

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rep_methods_own_the_result_and_default_operands_are_forced_once() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- strptime(c("31121991","31121992"),"%d%m%Y",tz="UTC")

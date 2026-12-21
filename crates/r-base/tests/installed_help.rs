@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn installed_base_help_includes_prepared_date_time_documentation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- tools::Rd_db("base")
@@ -22,7 +23,7 @@ fn installed_base_help_includes_prepared_date_time_documentation() {
 
 #[test]
 fn browser_archive_decodes_only_selected_records() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(include_str!("../src/assets/browser_rd.R"))
         .unwrap();

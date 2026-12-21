@@ -4,7 +4,7 @@ use r_graphics_engine::{DrawOperation, PathCommand};
 
 #[test]
 fn contour_lines_and_drawing_share_the_same_segments() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r##"
 z <- matrix(c(0,2),2,3)
 count <- 0L
@@ -53,7 +53,7 @@ stopifnot(is.null(contour(z,levels={gc();c(.5,1,1.5)},drawlabels=FALSE,
 
 #[test]
 fn contour_labels_draw_text_and_recycle() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"contour(matrix(c(0,2),2,5),levels=c(.5,1.5),
@@ -73,7 +73,8 @@ fn contour_labels_draw_text_and_recycle() {
 
 #[test]
 fn contour_interpolation_and_truncation_warnings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 z <- matrix(c(0,6),2,5)

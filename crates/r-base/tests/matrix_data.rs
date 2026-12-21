@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn matrix_distinguishes_conversion_failures_from_nonvectors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 error <- function(x) tryCatch(matrix(x), error=conditionMessage)

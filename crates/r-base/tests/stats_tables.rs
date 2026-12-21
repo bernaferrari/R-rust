@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn tables_and_seed_match_the_registered_gnu_sampler() {
-    Session::new().eval_script(
+    Session::try_new().expect("initialize session").eval_script(
         r#"r <- c(0L,4L,9L); cc <- c(5L,0L,4L,4L)
 set.seed(97)
 z <- .Call(stats:::C_r2dtable, 4L,r,cc)
@@ -27,7 +27,7 @@ stopifnot(identical(.Call(stats:::C_r2dtable,0L,r,cc),list()),
 
 #[test]
 fn invalid_margins_and_failed_admission_never_advance_the_seed() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn compiled_integer_loop_matches_interpreter_across_fallbacks() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert_eq!(
         session
             .eval_output(include_str!("fixtures/compiled-integer-loop.R"))
@@ -13,7 +13,7 @@ fn compiled_integer_loop_matches_interpreter_across_fallbacks() {
 
 #[test]
 fn compiled_scalar_assignment_preserves_r_semantics() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert_eq!(
         session
             .eval_output(include_str!("fixtures/compiled-scalar-assignment.R"))
@@ -42,7 +42,7 @@ cat("ok\n")
 
 #[test]
 fn compiled_closures_preserve_promises_dispatch_and_source_when_levels_change() {
-    let mut s = PureSession::new();
+    let mut s = PureSession::try_new().expect("initialize session");
     let output = s.eval_output(
         "old <- compiler::enableJIT(0)
          plain <- function(x) { x; x * 2 }
@@ -72,8 +72,8 @@ fn compiled_closures_preserve_promises_dispatch_and_source_when_levels_change() 
 
 #[test]
 fn jit_levels_are_private_to_each_session() {
-    let mut a = PureSession::new();
-    let mut b = PureSession::new();
+    let mut a = PureSession::try_new().expect("initialize session");
+    let mut b = PureSession::try_new().expect("initialize session");
     let before = b.eval_output("compiler::enableJIT(-1L)").unwrap();
     a.eval_output("compiler::enableJIT(2L)").unwrap();
     assert_eq!(
@@ -85,7 +85,7 @@ fn jit_levels_are_private_to_each_session() {
 
 #[test]
 fn compiled_nested_callback_arithmetic_keeps_lazy_and_dynamic_fallbacks() {
-    let mut s = PureSession::new();
+    let mut s = PureSession::try_new().expect("initialize session");
     assert_eq!(
         s.eval_output(include_str!("fixtures/compiled-scalar-callback.R"))
             .unwrap(),

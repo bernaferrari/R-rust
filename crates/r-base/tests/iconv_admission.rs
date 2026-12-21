@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn literal_expansion_obeys_the_owner_before_allocating_output() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- list(as.raw(rep(c(0,216,0,0),512L))); replacement <- strrep('x',4096L)")
         .unwrap();
@@ -24,7 +24,7 @@ fn literal_expansion_obeys_the_owner_before_allocating_output() {
 #[test]
 fn converted_character_content_counts_once_but_each_raw_vector_counts() {
     for raw in [false, true] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session
             .eval_script(
                 r#"

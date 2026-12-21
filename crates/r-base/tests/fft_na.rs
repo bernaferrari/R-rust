@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn fft_preserves_gnu_na_payload_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 z <- fft(c(1, NA, 3))
 stopifnot(identical(capture.output(print(z)), "[1] NA NA NA"))
@@ -34,7 +34,8 @@ cat("ok\n")
 
 #[test]
 fn smoothed_periodogram_uses_padded_length_and_modified_daniell_kernel() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 pAR <- c(2.7607, -3.82, 2.6535, -0.9238)

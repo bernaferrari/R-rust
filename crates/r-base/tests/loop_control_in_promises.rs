@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn loop_control_in_promises() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 forward <- function(x) { on.exit(invisible(gc()));force(x) }

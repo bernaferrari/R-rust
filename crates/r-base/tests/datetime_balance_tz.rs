@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn balance_posixlt_tz_tables_seq_and_strptime_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -75,7 +75,8 @@ cat("OK\n")
 
 #[test]
 fn olson_names_and_non_hour_transitions_use_the_pinned_zone_database() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         zones <- OlsonNames()
@@ -98,7 +99,8 @@ fn olson_names_and_non_hour_transitions_use_the_pinned_zone_database() {
 
 #[test]
 fn day_of_year_without_year_fills_calendar_fields() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- strptime(c("346 23 40","347 0 10"),"%j %H %M",tz="UTC")
@@ -112,7 +114,7 @@ fn day_of_year_without_year_fills_calendar_fields() {
 
 #[test]
 fn pinned_negative_dst_and_posixlt_year_limits() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     // CI uses GNU zoneinfo 2026c on both the system and internal paths.
     let profile = if cfg!(all(target_os = "linux", target_env = "gnu")) {
         "glibc <- TRUE"
@@ -149,7 +151,8 @@ if (glibc) {
 
 #[test]
 fn oversized_posixlt_fields_warn_before_calendar_arithmetic() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- as.POSIXlt("2000-01-01",tz="UTC")
@@ -178,7 +181,8 @@ check(x,c(NA_real_,NA_real_,946684800,978307200))
 
 #[test]
 fn posixlt_range_warnings_report_the_method_and_original_arguments() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- as.POSIXlt("2000-01-01",tz="UTC")
@@ -204,7 +208,8 @@ check(base::as.POSIXct(x), quote(as.POSIXct.POSIXlt(x)))
 
 #[test]
 fn strptime_compact_dates_rfc822_offsets_and_recycled_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 offset <- function(z) strptime(paste0("20220101",z),"%Y%m%d%z",tz="UTC")

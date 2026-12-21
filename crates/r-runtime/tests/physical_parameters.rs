@@ -24,7 +24,10 @@ invisible(dev.off())
 tryCatch(pdf(NULL,paper="not-a-page"),error=function(e)cat(conditionMessage(e),"\n",sep=""))
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "letter|9,8.1,10.8,6,4,6,4,5.07,2.62,90,522,252,540\n",
             "a4r|6,5.4,7.2,11.192913,7.7677165,11.192913,7.7677165,10.572913,6.8477165,0,805.88976,0,559.27559\n",
@@ -62,7 +65,10 @@ report("selected")
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "pending|1.2,0.25,1,1,1,1,1,0.25,0.5,0.75,0.25,1,2,3,1,0.25,0.25,0.25,0.25,1,1,1,1,0,1,0,1,6.75,4.5\n",
             "applied|1.2,0.3,0.5,1,1,1,1,0.25,0.5,0.75,0.25,1.66667,3.33333,5,1.66667,0.25,0.25,0.25,0.25,1.66667,1.66667,1.66667,1.66667,0,1,0,1,6.75,4.5\n",
@@ -107,7 +113,10 @@ probe("restored")
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "outer|figure margins too large\n",
             "inner|figure margins too large\n",
@@ -138,7 +147,10 @@ for (ps in c(0,1,5,9.8,12,99,900)) {
 }
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "0 6 5.4 7.2 0.1 8.25 5.5 \n",
             "1 6 5.4 7.2 0.1 8.25 5.5 \n",
@@ -153,7 +165,7 @@ for (ps in c(0,1,5,9.8,12,99,900)) {
 
 #[test]
 fn centred_pdf_retains_the_sheet_and_offsets_the_plot_clip() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output(

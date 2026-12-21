@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn disallow_mutation_with_nested_handlers_without_losing_the_stack() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r##"
 ### globalCallingHandlers() when being called inside withCallingHandlers(),  PR#18257
@@ -58,7 +58,7 @@ stopifnot(identical(globalCallingHandlers(), withCallingHandlers(globalCallingHa
 
 #[test]
 fn calling_handlers_contribute_one_trace_entry_per_invocation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r##"
 options(catch.script.errors=TRUE)
@@ -84,7 +84,8 @@ f()
 
 #[test]
 fn nested_calls_observe_the_handler_closure_but_evaluate_in_the_caller() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(typeof(withCallingHandlers) == "closure")

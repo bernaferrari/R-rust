@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn maintainer_reads_built_in_package_description() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script("cat(maintainer('stats'), '\\n', sep=''); cat(suppressWarnings(maintainer('impossible_package_name')), '\\n', sep='')")
         .expect("maintainer probe");
@@ -16,7 +16,7 @@ fn maintainer_reads_built_in_package_description() {
 
 #[test]
 fn str_numeric_scalars_use_gnus_three_digit_format() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "g <- function(x) exp(5*sign(x)*abs(x)^2.1)\nstr(uniroot(function(x) log(g(x)), c(-90,100)))",
@@ -32,7 +32,7 @@ fn str_numeric_scalars_use_gnus_three_digit_format() {
 
 #[test]
 fn as_data_frame_vector_honors_nm() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "as.data.frame(1:2, nm = 'OneToTwo')\nas.data.frame(LETTERS[1:2], nm = 'FirstLetters')",
@@ -46,7 +46,7 @@ fn as_data_frame_vector_honors_nm() {
 
 #[test]
 fn proc_time_reports_real_process_and_elapsed_time() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "pt0 <- proc.time()\nfor (i in 1:2000) sqrt(i)\npt1 <- proc.time()\ncat(paste(names(pt0), collapse=','), '|', paste(class(pt0), collapse=','), '|', length(pt0), '\\n', sep='')\ncat(paste(pt0[1] + pt0[2] > 0, pt1[3] >= pt0[3], pt1[1] >= pt0[1], pt1[2] >= pt0[2], pt1[4] >= pt0[4], pt1[5] >= pt0[5]), '\\n', sep='')",
@@ -60,7 +60,7 @@ fn proc_time_reports_real_process_and_elapsed_time() {
 
 #[test]
 fn serialize_to_connection_returns_visible_null() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "cat('start\\n', sep='')\nserialize(1:3, con <- file(tempfile(), 'wb')); close(con)\ncat('end\\n', sep='')",
@@ -71,7 +71,7 @@ fn serialize_to_connection_returns_visible_null() {
 
 #[test]
 fn deparse_escapes_backslashes_and_backticks_in_invalid_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "f <- function(x) switch(x,\"\\\\dbc\"=2,3)\ncat(paste(deparse(f), collapse='|'), '\\n', sep='')\ncat(paste(deparse(parse(text=deparse(f))[[1]]), collapse='|'), '\\n', sep='')\ncat(deparse(as.name(\"`\"), backtick=TRUE), '\\n', sep='')\ncat(deparse(as.name(\"\\\\\"), backtick=TRUE), '\\n', sep='')\ncat(deparse(as.name(\"a`b\\\\c\"), backtick=TRUE), '\\n', sep='')",
@@ -85,7 +85,7 @@ fn deparse_escapes_backslashes_and_backticks_in_invalid_names() {
 
 #[test]
 fn aov_fit_call_stays_the_originating_aov_call() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "br <- warpbreaks\nfit <- aov(breaks ~ wool + tension, data = br, na.action = na.exclude)\ncat(deparse(fit$call), '\\n')",
@@ -99,7 +99,7 @@ fn aov_fit_call_stays_the_originating_aov_call() {
 
 #[test]
 fn is_na_dispatch_probe_evaluates_random_argument_once() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             "set.seed(1)\ninvisible(is.na(rbeta(5000, 100, 0.001)))\ncat(paste(.Random.seed[1:3], collapse=','), '\\n')",
@@ -110,7 +110,7 @@ fn is_na_dispatch_probe_evaluates_random_argument_once() {
 
 #[test]
 fn external_pointers_print_pointer_shells() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script("y <- file(''); z <- attr(y, 'conn_id'); close(y); print(z)")
         .expect("external pointer print probe");
@@ -122,7 +122,8 @@ fn external_pointers_print_pointer_shells() {
 
 #[test]
 fn replacement_uses_symbol_print_names_except_on_environments() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c(a=2, b=3)
@@ -144,7 +145,8 @@ fn replacement_uses_symbol_print_names_except_on_environments() {
 
 #[test]
 fn non_syntactic_attribute_tags_round_trip_as_data() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         for (n in c("Object created", "next", "a`b", "a\\b", "a\"b")) {
@@ -159,7 +161,8 @@ fn non_syntactic_attribute_tags_round_trip_as_data() {
 
 #[test]
 fn logic_and_comparisons_keep_the_first_matching_labels() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c(a=TRUE,b=FALSE)
@@ -180,7 +183,8 @@ fn logic_and_comparisons_keep_the_first_matching_labels() {
 
 #[test]
 fn empty_subassignment_avoids_growth_but_preserves_atomic_promotion() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- numeric()
@@ -218,7 +222,8 @@ fn empty_subassignment_avoids_growth_but_preserves_atomic_promotion() {
 
 #[test]
 fn symmetry_accepts_zero_square_matrices_before_eigen_rejects_them() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         for (m in list(matrix(1,0,0),matrix(1+0i,0,0))) {
@@ -234,7 +239,8 @@ fn symmetry_accepts_zero_square_matrices_before_eigen_rejects_them() {
 #[test]
 fn connection_pointer_serials_follow_creation_across_close_and_slot_reuse() {
     let run = || {
-        Session::new()
+        Session::try_new()
+            .expect("initialize session")
             .eval_script(
                 r#"
         con <- rawConnection(raw(), "wb")

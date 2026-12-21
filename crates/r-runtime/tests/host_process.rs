@@ -20,7 +20,7 @@ fn assert_process_denied(session: &mut PureSession) {
 
 #[test]
 fn default_and_confined_sessions_deny_process_access() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert_process_denied(&mut session);
     for source in ["setwd('.')", "source('unused.R', chdir=TRUE)"] {
         let err = session.eval_output(source).unwrap_err();
@@ -30,7 +30,8 @@ fn default_and_confined_sessions_deny_process_access() {
         );
     }
 
-    let mut confined = PureSession::new_with_path_policy(Vec::new(), "/");
+    let mut confined = PureSession::try_new_with_path_policy(Vec::new(), "/")
+        .expect("initialize confined session");
     confined.enable_host_process_capabilities();
     assert_process_denied(&mut confined);
     assert!(confined.eval_output("setwd('/')").is_err());
@@ -38,7 +39,7 @@ fn default_and_confined_sessions_deny_process_access() {
 
 #[test]
 fn virtual_directories_remain_session_local_after_process_opt_in() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     session.enable_browser_files();
     assert_process_denied(&mut session);
@@ -58,7 +59,7 @@ fn virtual_directories_remain_session_local_after_process_opt_in() {
 #[cfg(all(unix, not(target_os = "android")))]
 #[test]
 fn native_opt_in_is_session_local() {
-    let mut trusted = PureSession::new();
+    let mut trusted = PureSession::try_new().expect("initialize session");
     trusted.enable_host_process_capabilities();
     assert_eq!(
         trusted
@@ -66,13 +67,13 @@ fn native_opt_in_is_session_local() {
             .unwrap(),
         "[1] \"ok\"\n"
     );
-    assert_process_denied(&mut PureSession::new());
+    assert_process_denied(&mut PureSession::try_new().expect("initialize session"));
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
 #[test]
 fn trusted_process_streams_and_nonzero_status_are_distinct() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     let result = session.eval("system('echo diagnostic >&2'); cat('ok')");
     assert_eq!(result.stdout_bytes, b"ok");
@@ -105,7 +106,7 @@ fn trusted_process_streams_and_nonzero_status_are_distinct() {
 #[cfg(all(unix, not(target_os = "android")))]
 #[test]
 fn trusted_process_timeout_keeps_partial_output_and_session() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     let result = session.eval("dput(system('printf hi; sleep 10', timeout=1, intern=TRUE))");
     assert_eq!(result.stdout, "structure(\"hi\", status = 124L)\n");

@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn anonymous_connections_match_gnu_without_creating_files() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let result = session
         .eval_output(&format!(
@@ -16,7 +16,7 @@ fn anonymous_connections_match_gnu_without_creating_files() {
 
 #[test]
 fn binary_records_and_offsets_survive_across_calls() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let result = session.eval_output(r#"
         writeBin(c("hello", "", "β"), "records.bin")
@@ -58,7 +58,7 @@ fn gzcon_reads_browser_connection_bytes_without_changing_the_source() {
         31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 204, 41, 200, 72, 228, 52, 228, 74, 74, 45, 73, 228,
         52, 226, 2, 0, 93, 220, 253, 18, 15, 0, 0, 0,
     ];
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.import_file("wrapped.gz", GZIP);
     session.import_file("bad.gz", &[31, 139, 7, 1, 2]);
@@ -92,7 +92,7 @@ fn count_fields_temporary_opens_browser_and_gzip_connections() {
         48, 82, 80, 86, 40, 73, 204, 204, 225, 226, 82, 2, 138, 41, 41, 36, 115, 1, 0, 193, 20,
         168, 29, 31, 0, 0, 0,
     ];
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.import_file("fields.txt", b"alpha beta\n1 2 # tail\n\n\"a b\" c\n");
     session.import_file("fields.gz", GZIP);

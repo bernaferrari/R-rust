@@ -19,7 +19,10 @@ fn png_before_first_frame_matches_gnu_for_all_units() {
     ] {
         let code = format!("{setup}\n{controls}\ncat(preplot_result, sep='\\n')");
         assert_eq!(
-            PureSession::new().eval_output(&code).unwrap(),
+            PureSession::try_new()
+                .expect("initialize session")
+                .eval_output(&code)
+                .unwrap(),
             expected,
             "{setup}"
         );
@@ -33,7 +36,10 @@ fn png_character_units_follow_gnu_frame_resets() {
         "png(tempfile(fileext='.png'), width=504, height=504)\n{controls}\ncat(postplot_result, sep='\\n')"
     );
     assert_eq!(
-        PureSession::new().eval_output(&code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(&code)
+            .unwrap(),
         include_str!("fixtures/grconvert-after-plot/controls.out")
     );
 }
@@ -60,7 +66,10 @@ probe(grconvertY(1,"chars","device"))
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "1\n",
             "1\n",
@@ -94,7 +103,10 @@ for (unit in c(3L,5L,9L,11L)) {
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "a b ok 288 576 0.5 1 \n",
             "TRUE \n",
@@ -139,7 +151,10 @@ emit("mfcol")
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         concat!(
             "device|18,18,18,18,4,4|\n",
             "resize|21.6,21.6,17.28,17.28,3.3333333,4.1666667|\n",
@@ -161,7 +176,8 @@ invisible(dev.off())
 fn host_surface_converts_before_drawing_without_creating_a_page() {
     let controls = include_str!("fixtures/grconvert-before-plot/controls.R");
     let code = format!("{controls}\ncat(preplot_result, sep='\\n')");
-    let result = PureSession::new()
+    let result = PureSession::try_new()
+        .expect("initialize session")
         .eval_interactive(&code, 504, 504)
         .unwrap();
     assert_eq!(
@@ -193,7 +209,10 @@ invisible(dev.off())
 invisible(dev.off())
 "#;
     assert_eq!(
-        PureSession::new().eval_output(code).unwrap(),
+        PureSession::try_new()
+            .expect("initialize session")
+            .eval_output(code)
+            .unwrap(),
         "288,576\n108,216\n189.9,306,422.1\n144,288\n72,144\n0,0\n189.9,306,422.1\n1\n189.9,306,422.1\n"
     );
 }

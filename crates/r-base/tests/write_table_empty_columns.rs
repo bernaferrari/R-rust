@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn write_table_empty_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 f <- tempfile()

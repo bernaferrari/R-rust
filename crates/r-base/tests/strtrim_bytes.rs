@@ -23,7 +23,7 @@ fn str_and_strtrim_preserve_native_bytes_and_translate_marks() {
 "#,
         ),
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = native;
         let got = session
             .eval_script(
@@ -42,7 +42,7 @@ for(enc in c("unknown","UTF-8","latin1","bytes")) {
 
 #[test]
 fn strtrim_stops_at_the_first_unit_that_exceeds_the_column_budget() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     session.eval_script(r#"
 x <- rawToChar(as.raw(c(65,255,66)))
@@ -58,7 +58,7 @@ stopifnot(identical(strtrim(x,0L),""),
 #[cfg(target_os = "macos")]
 #[test]
 fn apple_native_translation_preserves_the_prefix_at_cp1252_errors() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(

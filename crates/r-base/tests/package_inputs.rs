@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn language_arguments_are_values_and_keep_only_actual_tags() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- quote(qty * price)[-1]
@@ -18,7 +19,8 @@ fn language_arguments_are_values_and_keep_only_actual_tags() {
 
 #[test]
 fn null_subscripts_retain_vector_type_and_empty_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         for(x in list(1:4,c(a="a"),list(),list(abc=1),as.raw(1:3),c(TRUE,FALSE),expression(a,b))) {
@@ -33,7 +35,7 @@ fn null_subscripts_retain_vector_type_and_empty_names() {
 #[test]
 fn qualified_s3_method_registers_with_the_generics_package() {
     for provider_first in [true, false] {
-        let mut s = Session::new();
+        let mut s = Session::try_new().expect("initialize session");
         r_core::vfile::enable_browser_files(&mut s.heap);
         for (name, text) in [
             ("provider/DESCRIPTION", "Package: provider\nVersion: 1.0\n"),
@@ -80,7 +82,8 @@ fn qualified_s3_method_registers_with_the_generics_package() {
 
 #[test]
 fn next_method_preserves_empty_matrix_margins_and_rebound_indices() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- ts(matrix(1:12, 6, 2), start=c(1980,2), frequency=4)
@@ -103,7 +106,8 @@ fn next_method_preserves_empty_matrix_margins_and_rebound_indices() {
 
 #[test]
 fn method_lookup_resolves_the_actual_generic_before_searching_for_methods() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         m <- getS3method("as.dendrogram","hclust")

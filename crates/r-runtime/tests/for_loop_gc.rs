@@ -19,7 +19,7 @@ use r_runtime::host::pure_session::PureSession;
 /// accumulation loop whose per-iteration scalars are pure garbage.
 #[test]
 fn for_loop_sum_survives_per_iteration_gc() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("s <- 0; for (i in 1:5000) s <- s + i; s");
     assert_eq!(result.typed, RValue::Real(Some(12_502_500.0)));
 }
@@ -31,7 +31,7 @@ fn for_loop_sum_survives_per_iteration_gc() {
 /// mid-computation.
 #[test]
 fn accumulator_survives_interleaved_boundary_collections() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let mut script = String::from("s <- 0\n");
     for chunk in 0..50 {
         let lo = chunk * 100 + 1;
@@ -54,7 +54,7 @@ fn accumulator_survives_interleaved_boundary_collections() {
 /// priming evaluation exactly as the pure session's occupancy tests pin.
 #[test]
 fn loop_garbage_is_reclaimed_at_collection_boundaries() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Priming evaluation: the bootstrap's parse artifacts collect during
     // the first evaluation, so the baseline measures after it.
     session.eval("0");

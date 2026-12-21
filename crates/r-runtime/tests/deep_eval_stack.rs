@@ -122,7 +122,7 @@ fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) {
     let handle = std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut session = PureSession::new();
+            let mut session = PureSession::try_new().expect("initialize session");
             if budget != 0 {
                 session.set_eval_stack_budget(Some(budget));
             }
@@ -275,7 +275,7 @@ fn recursion_within_budget_succeeds_with_correct_values() {
 fn depth_errors_are_catchable_gnu_exact_conditions() {
     // Infinite recursion at the default expressions ceiling — GNU's exact
     // text, catchable exactly as GNU, and the session lives on.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let caught = session
         .eval_output("f <- function() f(); tryCatch(f(), error = function(e) conditionMessage(e))");
     let text = caught.unwrap_or_else(|e| panic!("tryCatch must return the message: {e}"));
@@ -311,7 +311,7 @@ fn node_stack_overflow_is_catchable_and_exact() {
     // A small configured budget makes the measured-stack ceiling fire
     // long before the expressions ceiling — the error must be GNU's
     // exact node-stack text, catchable exactly as GNU.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_eval_stack_budget(Some(mid_recursion_budget()));
     let caught = session.eval_output(
         "h <- function(n) if (n == 0) 0 else h(n - 1); tryCatch(h(10000), error = function(e) conditionMessage(e))",
@@ -333,7 +333,7 @@ fn configured_budget_scales_capacity_in_both_directions() {
     // Lowering the budget must make the same recursion fail shallower;
     // raising it must make deeper recursion legal. Both directions ride
     // the high-water instrumentation the heap keeps per statement.
-    let mut tight = PureSession::new();
+    let mut tight = PureSession::try_new().expect("initialize session");
     tight.set_eval_stack_budget(Some(mid_recursion_budget()));
     let tight_result = tight.eval_output(
         "h <- function(n) if (n == 0) 0 else h(n - 1); tryCatch(h(500), error = function(e) 'ceiling')",
@@ -343,7 +343,7 @@ fn configured_budget_scales_capacity_in_both_directions() {
         "tight budget must ceiling depth-500 recursion: {tight_result:?}"
     );
 
-    let mut generous = PureSession::new();
+    let mut generous = PureSession::try_new().expect("initialize session");
     generous.set_eval_stack_budget(Some(8 << 20));
     let deep = generous.eval_output("h <- function(n) if (n == 0) 0 else h(n - 1); h(100)");
     match deep {
@@ -357,7 +357,7 @@ fn configured_budget_scales_capacity_in_both_directions() {
 
 #[test]
 fn high_water_instrumentation_reports_measured_consumption() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let shallow = session.eval("1 + 1");
     assert_eq!(shallow.value, 2.0);
     let shallow_water = session.inner().heap.limits.eval_stack_high_water;

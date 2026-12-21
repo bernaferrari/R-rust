@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn live_file_input() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 p <- tempfile()
@@ -64,7 +64,7 @@ invisible(unlink(p))
 
 #[test]
 fn admitting_small_requests_does_not_depend_on_the_size_of_the_file() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     let mut bytes = vec![b'x'; 1024 * 1024];
     bytes[..5].copy_from_slice(b"abc\n\0");
@@ -102,7 +102,7 @@ close(r)
 
 #[test]
 fn virtual_file_connection_observes_appends_without_a_snapshot() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session
         .eval_script(
@@ -121,7 +121,8 @@ close(r)
 
 #[test]
 fn text_file_reads_transparently_decode_all_three_codecs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 p <- tempfile()

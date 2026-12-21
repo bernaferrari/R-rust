@@ -2,7 +2,7 @@ use r_runtime::embed::{PureSession, RResourceLimits, RValue};
 
 #[test]
 fn standard_class_definitions_load_and_instances_keep_independent_slots() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(
             r#"
@@ -32,7 +32,7 @@ fn standard_class_definitions_load_and_instances_keep_independent_slots() {
 
 #[test]
 fn method_tables_use_each_generics_signature_and_survive_registration_errors() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output("setGeneric('mix',function(x,y) standardGeneric('mix'))")
         .unwrap();
@@ -59,7 +59,7 @@ fn method_tables_use_each_generics_signature_and_survive_registration_errors() {
 
 #[test]
 fn replacing_a_compiled_closure_body_preserves_formals_and_lexical_scope() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(
             r#"
@@ -80,7 +80,7 @@ fn replacing_a_compiled_closure_body_preserves_formals_and_lexical_scope() {
 
 #[test]
 fn primitive_methods_forward_the_original_call_and_missing_arguments() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(include_str!("fixtures/s4-next-method-public-contract.R"))
         .unwrap();
@@ -118,9 +118,10 @@ fn s4_next_method_fits_browser_limits_after_package_workflows() {
     ];
     for portable in [false, true] {
         let mut session = if portable {
-            PureSession::new_with_path_policy(Vec::new(), "tmp")
+            PureSession::try_new_with_path_policy(Vec::new(), "tmp")
+                .expect("initialize confined session")
         } else {
-            PureSession::new()
+            PureSession::try_new().expect("initialize session")
         };
         if portable {
             session.enable_browser_files();

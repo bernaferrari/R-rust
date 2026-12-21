@@ -4,7 +4,7 @@ use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
 fn special_name_warning(native: NativeEncoding) -> String {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = native;
     let res = session.eval_script(
         r#"getVaW <- function(expr) {
@@ -35,7 +35,7 @@ fn special_name_warning_quotes_follow_native_encoding() {
 
 #[test]
 fn expression_is_vector_and_zero_length_extrema_do_not_panic() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat('isvec expr', is.vector(expression(1)),
@@ -55,7 +55,7 @@ cat('pminchar', length(pmin('a', character(0))),
 
 #[test]
 fn print_dispatch_forwards_user_arguments_and_arrays_splice_into_data_frames() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"obj <- structure(list(), class='foo')
@@ -82,7 +82,7 @@ cat('df3', paste(names(data.frame(x)), collapse='|'), '\n')
 
 #[test]
 fn format_info_uses_digits_option_when_digits_is_null() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"for(di in 1:3) {

@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn s4_method_stack() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 pass <- function(x) {gc(); x}

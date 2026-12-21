@@ -16,7 +16,7 @@ fn eval_ok(session: &mut Session, code: &str) {
 
 #[test]
 fn portable_base_helpers_match_gnu_r() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"
@@ -72,7 +72,7 @@ fn portable_base_helpers_match_gnu_r() {
 
 #[test]
 fn grid_package_100pct_exports_and_compositing_work() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"

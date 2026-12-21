@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn hclust_methods_merge_order_and_members_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"n <- 12; p <- 3

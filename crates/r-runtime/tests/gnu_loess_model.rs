@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn gnu_loess_model_keeps_row_names_and_interpolation_surface() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.import_file("gnu.rds", include_bytes!("fixtures/gnu-loess-surface.rds"));
     let result = session.eval_output(

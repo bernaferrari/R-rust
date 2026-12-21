@@ -68,7 +68,8 @@ fn stats_index_inventory_and_first_record_decode_container() {
 fn stats_bindings_begin_lazy_and_metadata_is_persistent_identity() {
     let mut heap = Heap::new();
     let mut interner = SymbolInterner::new();
-    let _global = crate::session::bootstrap_env(&mut heap, &mut interner);
+    let _global =
+        crate::session::try_bootstrap_env(&mut heap, &mut interner).expect("bootstrap environment");
     let ns = heap.packages.package_registry["stats"];
     let acf = interner.intern_symbol("acf");
     let binding = env::lookup_in_frame(&heap, ns, acf).expect("acf binding");
@@ -153,7 +154,8 @@ fn stats_bindings_begin_lazy_and_metadata_is_persistent_identity() {
 fn methods_attachment_is_separate_exports_copy() {
     let mut heap = Heap::new();
     let mut interner = SymbolInterner::new();
-    let _global = crate::session::bootstrap_env(&mut heap, &mut interner);
+    let _global =
+        crate::session::try_bootstrap_env(&mut heap, &mut interner).expect("bootstrap environment");
     let ns = heap.packages.package_registry["methods"];
     let runtime = heap
         .packages

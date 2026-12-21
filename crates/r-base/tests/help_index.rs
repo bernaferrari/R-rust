@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn help_searches_the_installed_indexes_of_loaded_namespaces() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 ns <- loadedNamespaces()

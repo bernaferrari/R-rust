@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn lowess_preserves_ties_and_validates_native_arguments() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"x <- c(1,2,2,2,3,4,5)
 y <- c(1,7,3,9,2,4,1)
@@ -25,7 +25,8 @@ stopifnot(identical(fit$x,x), identical(fit$y,direct), identical(direct[2],direc
 
 #[test]
 fn ksmooth_converts_points_and_preserves_their_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"x <- c(1L,2L,2L,3L,4L)
 y <- c(2,3,4,2,6)
@@ -44,7 +45,8 @@ stopifnot(identical(z,ksmooth(x,y,"normal",2,x.points=p)),
 
 #[test]
 fn native_smoothers_check_lengths_before_indexing() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 z <- .Call(stats:::C_ksmooth, numeric(), numeric(), 1:2, 1L, 1)
@@ -62,7 +64,7 @@ stopifnot(identical(z,list(x=c(1,2), y=c(NA_real_,NA_real_))),
 
 #[test]
 fn smoother_workspaces_respect_the_session_cap() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- rep(1,65536L); invisible(gc())")
         .unwrap();

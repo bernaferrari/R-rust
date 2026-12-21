@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn hooks_observe_namespace_and_search_path_with_retry_after_failure() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     for (path, contents) in [
         (
@@ -108,7 +108,7 @@ print(getOption("foreign.method"))
 "#,
         ),
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         r_core::vfile::enable_browser_files(&mut session.heap);
         for (path, contents) in [
             (
@@ -171,7 +171,7 @@ Version: 0.1.0
 
 #[test]
 fn source_can_resolve_its_namespace_and_failed_evaluation_rolls_back() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     for (path, contents) in [
         ("DESCRIPTION", "Package: selflookup\nVersion: 1.0\n"),

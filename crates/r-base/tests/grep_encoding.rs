@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn grep_validates_marked_input_before_matching_and_preserves_factor_bytes() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 x <- c("e", "\xe7")
 Encoding(x) <- "UTF-8"
 x <- factor(c(1, 1, 2), c(1, 2), x)

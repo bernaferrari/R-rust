@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn tre_inline_options_are_lexical_and_comments_do_not_consume_input() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(

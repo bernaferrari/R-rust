@@ -108,7 +108,7 @@ cat("gnu-lazyload-ok")
 fn gnu_installed_package_lazyloads_code_sysdata_data_and_cyclic_environments() {
     let root = unique_root("gnu-lazyload");
     let library = write_host_fixture(&root);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(&validation_script(&library.to_string_lossy()))
         .expect("GNU lazyload validation");
@@ -120,7 +120,7 @@ fn gnu_installed_package_lazyloads_code_sysdata_data_and_cyclic_environments() {
 fn gnu_lazyload_unevaluated_namespace_promise_survives_workspace_round_trip() {
     let root = unique_root("gnu-lazyload-workspace");
     let library = write_host_fixture(&root);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(&format!(
             r#"
@@ -162,7 +162,7 @@ fn gnu_lazyload_records_stay_on_disk_until_first_force() {
     let root = unique_root("gnu-lazyload-force");
     let library = write_host_fixture(&root);
     let package = library.join("tinygnu");
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(&format!(
             ".libPaths(\"{}\")\nlibrary(tinygnu)",
@@ -186,7 +186,7 @@ fn gnu_lazyload_rejects_incompatible_bytecode_with_database_location() {
     let library = write_host_fixture(&root);
     let database = library.join("tinygnu").join("R").join("tinygnu.rdb");
     std::fs::write(&database, INVALID_BYTECODE_RDB).expect("install incompatible-bytecode fixture");
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(&format!(
             ".libPaths(\"{}\")\nlibrary(tinygnu)",
@@ -205,7 +205,7 @@ fn gnu_lazyload_rejects_incompatible_bytecode_with_database_location() {
 
 #[test]
 fn gnu_lazyload_reads_every_database_byte_through_browser_vfile() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     for (name, bytes) in fixture_files() {
         session.import_file(&format!("/lib/{name}"), bytes);
@@ -218,7 +218,7 @@ fn gnu_lazyload_reads_every_database_byte_through_browser_vfile() {
 
 #[test]
 fn public_lazyload_filters_shares_environments_and_defers_browser_fetch() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     // Installing promises and running a filtered callback need only the index.
     for (name, bytes) in fixture_files() {

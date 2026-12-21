@@ -3,7 +3,8 @@ use r_base::session::Session;
 use r_core::{gnuser::decode_rds, object::RObject};
 #[test]
 fn plain_and_marked_public_roundtrips_match_gnu() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!(
             "../../r-runtime/tests/fixtures/s4-public-flags/roundtrip.R"
         ))
@@ -15,7 +16,7 @@ fn plain_and_marked_public_roundtrips_match_gnu() {
 }
 #[test]
 fn read_gnu_marked_values_in_both_versions() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     for bytes in [
         include_bytes!("../../r-runtime/tests/fixtures/s4-public-flags/gnu-s4-v2.rds").as_slice(),
         include_bytes!("../../r-runtime/tests/fixtures/s4-public-flags/gnu-s4-v3.rds").as_slice(),
@@ -38,7 +39,7 @@ fn read_gnu_marked_values_in_both_versions() {
 }
 #[test]
 fn s4_is_a_header_bit_except_on_session_references() {
-    Session::new().eval_script(r#"local({
+    Session::try_new().expect("initialize session").eval_script(r#"local({
 for (version in c(2L,3L)) {
     header <- function(x) {
         bytes <- serialize(x,NULL,version=version)

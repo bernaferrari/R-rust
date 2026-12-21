@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn installed_symbol_markers_survive_gc_and_stay_session_local() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"local({
 name <- function() as.name(paste0("symbol","_alias_",113L))
 invisible(asS4(name()))
@@ -29,7 +29,8 @@ suppressWarnings(class(x) <- NULL)
 stopifnot(!isS4(y))
 })
 invisible(asS4(quote(symbol_session_probe)))"#).unwrap();
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script("stopifnot(!isS4(quote(symbol_session_probe)))")
         .unwrap();
     session

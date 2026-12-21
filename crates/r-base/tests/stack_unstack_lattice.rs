@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn unlist_preserves_logical_and_raw_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat(typeof(unlist(list(TRUE, TRUE))), '\n')
@@ -20,7 +20,7 @@ cat(typeof(unlist(list(TRUE, 1L))), '\n')
 
 #[test]
 fn rep_and_rep_int_preserve_factor_class_and_levels() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"f <- factor(c('a','b'), levels=c('b','a','c'))
@@ -39,7 +39,7 @@ cat(paste(class(r3),collapse=','), '\n')
 
 #[test]
 fn tapply_vector_valued_results_form_list_array() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"t <- tapply(1:4, c(1,1,2,2), as.vector)

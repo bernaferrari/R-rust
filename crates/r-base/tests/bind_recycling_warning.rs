@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn only_matrix_bind_coalesces_recycling_warnings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 warningsOf <- function(expr) {

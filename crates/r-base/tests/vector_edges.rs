@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn repetition_respects_zero_each_and_uses_the_same_schedule_for_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(a=1L, b=2L)
@@ -23,7 +24,7 @@ stopifnot(identical(rep(x,each=0),structure(integer(), names=character())),
 
 #[test]
 fn oversized_repetition_is_rejected_before_allocating_the_result() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 512 * 1024);
     for code in [
         "rep(1L, 1000000)",

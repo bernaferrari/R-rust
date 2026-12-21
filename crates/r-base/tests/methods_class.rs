@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn methods_uses_its_s3_warning_and_enumerates_s4_environments() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical(gsub("([.[])", "X\\1Y", ".ab["),"X.YabX[Y"),

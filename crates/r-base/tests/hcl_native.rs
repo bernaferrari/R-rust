@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn hcl_uses_the_registered_routine_and_recycles_alpha() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(identical(hcl(), "#FFC5D0"),
@@ -25,7 +26,8 @@ stopifnot(identical(hcl(h,180,50,.8,FALSE),rep(NA_character_,3)),
 
 #[test]
 fn hcl_validates_all_channels_and_preserves_empty_inputs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 for (v in list(hcl(NULL),hcl(numeric()),hcl(c=numeric()),hcl(l=NULL),hcl(alpha=numeric())))

@@ -12,7 +12,7 @@ use crate::session::Session;
 // Only trusted, bundled namespaces. Never interpolate a DLL name from
 // the census into R code or try to open an external package.
 fn inventory_session() -> Session {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(r#"loadNamespace("grid"); library(splines)"#)
         .expect("bundled namespace installation failed");

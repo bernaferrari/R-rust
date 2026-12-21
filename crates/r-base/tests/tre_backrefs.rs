@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn tre_references_match_exact_capture_text_and_keep_the_longest_span() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(

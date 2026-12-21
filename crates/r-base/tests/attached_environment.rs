@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn attachment_attributes_follow_gnu_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(is.null(attributes(globalenv())), is.null(attributes(.BaseNamespaceEnv)),

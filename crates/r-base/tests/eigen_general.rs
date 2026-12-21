@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn general_eigenvalues_balance_large_row_and_column_scales() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 v <- function(x) eigen(x,symmetric=FALSE,only.values=TRUE)$values
@@ -21,7 +22,8 @@ for (scale in c(1e-300,1,1e300)) {
 
 #[test]
 fn nonsymmetric_values_and_eigenvectors_agree() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for(a in list(matrix(c(0,1,-1,0),2),matrix(c(1,2,3,4),2),
@@ -38,7 +40,8 @@ for(a in list(matrix(c(0,1,-1,0),2),matrix(c(1,2,3,4),2),
 
 #[test]
 fn classical_scaling_recovers_the_additive_constant_and_point_energy() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 o <- cmdscale(eurodist,k=1L,add=TRUE,eig=TRUE,x.ret=TRUE)
@@ -56,7 +59,8 @@ stopifnot(abs(fit$ac-1690.1711850423346) < 1e-10,
     // The last two roots straddle zero on the pinned Darwin arm64
     // oracle. Linux's reference BLAS gives a different numerical rank.
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Session::new()
+        Session::try_new()
+            .expect("initialize session")
             .eval_script(
                 r#"
 for (scale in c(0.5,1,2)) {
@@ -74,7 +78,8 @@ for (scale in c(0.5,1,2)) {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 fn classical_scaling_preserves_the_linux_oracle_ranks() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 a <- cmdscale(eurodist,k=1L,add=TRUE,eig=TRUE)

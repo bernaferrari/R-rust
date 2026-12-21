@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn recursive_index_parents() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- list(a=1:3, b=2:4)

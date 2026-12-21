@@ -7,7 +7,7 @@ use r_runtime::embed::PureSession;
 /// oracle arranges.
 #[test]
 fn posixct_character_cascade_matches_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(as.numeric(as.POSIXct("2024-01-02 12:00", tz="UTC")), "\n")
 cat(as.numeric(as.POSIXct("2024-01-02 12:00:30", tz="UTC")), "\n")
 cat(as.numeric(as.POSIXct("2024/01/02 12:00", tz="UTC")), "\n")

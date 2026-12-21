@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn fixed_position_functions_warn_in_gnu_order_and_survive_gc() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         ignore <- "argument 'ignore.case = TRUE' will be ignored"
@@ -35,7 +36,8 @@ fn fixed_position_functions_warn_in_gnu_order_and_survive_gc() {
 
 #[test]
 fn byte_captures_follow_the_whole_input_vector_and_preserve_offsets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         m <- regexec("(.)(.)", "é", useBytes=TRUE)[[1L]]
@@ -62,7 +64,8 @@ fn byte_captures_follow_the_whole_input_vector_and_preserve_offsets() {
 
 #[test]
 fn perl_global_empty_matches_advance_one_byte_with_character_offsets() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         m <- gregexpr("a*", c("", "éα你", "a", NA_character_), perl=TRUE)
@@ -100,7 +103,8 @@ fn perl_global_empty_matches_advance_one_byte_with_character_offsets() {
 
 #[test]
 fn tre_uses_original_case_and_preserves_non_utf8_pattern_bytes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         stopifnot(identical(grepRaw("a",charToRaw("Aa"),ignore.case=TRUE,all=TRUE),1:2))

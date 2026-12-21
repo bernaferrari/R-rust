@@ -79,7 +79,7 @@ const result = await runtime.run(reviewedCode, "plot");
   Mobile: `// The same interpreter, embedded in your Rust host.
 use r_runtime::embed::PureSession;
 
-let mut r = PureSession::new();
+let mut r = PureSession::try_new()?;
 let result = r.eval("mean(c(4, 8, 15, 16))");
 // result.output is "[1] 10.75\\n"
 let png = r.render_with_dimensions(

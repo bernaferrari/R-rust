@@ -256,10 +256,14 @@ pub fn options_primitive(
             }
             Ok(())
         })();
-        if changed {
-            crate::session::sync_dot_options(heap, interner);
-        }
-        outcome?;
+        // A failed later option may follow a successful change. Synchronize
+        // the visible bindings in either case, preserving the first error.
+        let sync = if changed {
+            crate::session::sync_dot_options(heap, interner)
+        } else {
+            Ok(())
+        };
+        outcome.and(sync)?;
         heap.eval.visible = visible;
     }
     let items: Vec<ValueId> = result_set.iter().map(|(_, v)| *v).collect();

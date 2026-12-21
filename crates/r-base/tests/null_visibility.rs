@@ -22,10 +22,12 @@ stopifnot(length(x) == 2L, is.null(x[[1]]), is.null(x[[2]]),
                     list(c(2L,1L,2L,4L,1L,4L,2L,2L),c(2L,7L,2L,10L,7L,10L,2L,2L))))
 "##;
     let expected = "NULL\nafter cat\nNULL\nNULL\nNULL\nNULL\nNULL\n";
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     assert_eq!(session.eval_script(source).unwrap(), expected);
     assert_eq!(session.eval_script("\n # no expression\n").unwrap(), "");
-    let full = Session::new().eval_full(source);
+    let full = Session::try_new()
+        .expect("initialize session")
+        .eval_full(source);
     assert!(full.error.is_none(), "{}", full.stderr);
     assert_eq!(full.stdout, expected);
 }

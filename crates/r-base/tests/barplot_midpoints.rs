@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn barplot_uses_the_graphics_generic_and_returns_the_midpoint_shape() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 stopifnot(identical(gray(c(.3,.9), NULL), gray(c(.3,.9))),

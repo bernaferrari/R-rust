@@ -16,7 +16,7 @@ fn eval_ok(session: &mut Session, code: &str) {
 
 #[test]
 fn binding_and_dot_introspection_internals() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"
@@ -96,7 +96,7 @@ fn binding_and_dot_introspection_internals() {
 
 #[test]
 fn tailcall_frame_jump_and_promise_forwarding() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"
@@ -120,7 +120,7 @@ fn tailcall_frame_jump_and_promise_forwarding() {
 
 #[test]
 fn r46_base_corner_fixes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"
@@ -175,7 +175,7 @@ fn r46_base_corner_fixes() {
 
 #[test]
 fn r47_reg_tests_1e_corner_fixes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     eval_ok(
         &mut session,
         r#"

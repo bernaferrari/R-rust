@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn s4_method_print() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 setClass("FunctionObj",contains="function",slots=c(id="integer"))

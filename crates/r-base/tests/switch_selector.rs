@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn switch_requires_a_scalar_vector_before_forcing_alternatives() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 bad <- function(x) tryCatch(switch(x, stop("unexpected"), 2), error=conditionMessage)
 for (x in list(1:3, integer(), c("a","b"), quote(a+b), new.env(), NULL, list(1,2))) {
   stopifnot(identical(bad(x), "EXPR must be a length 1 vector"))

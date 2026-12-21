@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn pipe_parse_errors_preserve_the_call_class_and_source_location() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         for (keep in c(TRUE, FALSE)) {
             file <- if (keep) "<text>" else "<input>"
@@ -23,7 +23,7 @@ fn pipe_parse_errors_preserve_the_call_class_and_source_location() {
 
 #[test]
 fn warning_expression_runs_after_handlers_and_before_the_default_policy() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let out = session
         .eval_script(
             r#"

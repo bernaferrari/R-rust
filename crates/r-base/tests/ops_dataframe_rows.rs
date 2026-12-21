@@ -2,7 +2,8 @@ use r_base::session::Session;
 
 #[test]
 fn dataframe_comparisons_distinguish_automatic_and_explicit_rows() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(1:10)

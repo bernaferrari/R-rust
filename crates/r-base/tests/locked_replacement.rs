@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn locked_replacement_preserves_binding_after_evaluating_setters() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 

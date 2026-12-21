@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn unname_drops_names_and_dimnames_but_keeps_dim() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"a <- matrix(1:6, 2, dimnames=list(A=NULL, B=NULL))
@@ -20,7 +20,8 @@ cat(is.null(names(unname(d))), identical(row.names(unname(d)), row.names(d)), '\
 
 #[test]
 fn margin_assignment_validates_rank_and_coerces_dimnames() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(1:6, 2L, dimnames = list(row = NULL, column = NULL))
@@ -54,7 +55,8 @@ stopifnot(ct[,"0"]== 1:50,
 
 #[test]
 fn dimnames_coerces_symbol_lists_and_na_and_rejects_non_vectors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(1:4, 2L, 2L)

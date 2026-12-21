@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn length_one_is_sorted_and_na_dominates_longer_results_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"for (x in list(NA, c(NA,NA), c(1,NA), c(NA,1), 1, numeric(0), c(NA,1,2), c(2,1,NA))) {

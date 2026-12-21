@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn base_character_methods_are_registered_and_coerce_without_redispatch() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         tab <- get(".__S3MethodsTable__.", asNamespace("base"))
         for (name in c("as.character.factor", "as.character.default", "summary.default")) {
             method <- get(name, envir=baseenv(), inherits=FALSE)
@@ -38,7 +38,8 @@ fn base_character_methods_are_registered_and_coerce_without_redispatch() {
 
 #[test]
 fn registered_default_does_not_hide_formal_character_methods() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         invisible(setClass("MyCode", slots=c(text="character")))

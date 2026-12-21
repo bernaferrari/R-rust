@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn tre_noncapturing_groups_scope_repeats_and_preserve_capture_numbers() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(
@@ -26,7 +26,7 @@ stopifnot(grepl("(?:a)b", "ab"),
 fn tre_gregexec_counts_utf8_positions_with_optional_context() {
     // GNU tests/utf8-regex.R: the full match includes optional context
     // while the two numbered captures cover only letters and digits.
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(
@@ -46,7 +46,7 @@ stopifnot(identical(as.integer(m[[1L]]),c(1L,7L,8L,10L,10L,12L)),
 
 #[test]
 fn tre_position_errors_distinguish_wide_ascii_and_byte_paths() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(

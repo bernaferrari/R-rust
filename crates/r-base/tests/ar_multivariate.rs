@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn multivariate_ar_yule_walker_and_predict_match_gnu_regression_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"set.seed(42)
@@ -38,7 +38,8 @@ cat('preddim',paste(dim(xpred),collapse=','),'range',format(range(xpred),digits=
 
 #[test]
 fn yule_walker_uses_observed_counts_for_incomplete_time_series() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- ar(presidents, na.action=na.pass)
@@ -55,7 +56,8 @@ fn yule_walker_uses_observed_counts_for_incomplete_time_series() {
 
 #[test]
 fn registered_eureka_checks_all_buffers_and_preserves_user_inputs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         reject <- function(expr) inherits(try(expr,silent=TRUE),"try-error")
@@ -80,7 +82,8 @@ fn registered_eureka_checks_all_buffers_and_preserves_user_inputs() {
 
 #[test]
 fn burg_computes_successive_orders_and_both_prediction_variances() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c(1,8,4,6,-2,9,3,2,0,3,8,5,9,7,8,0)
@@ -100,7 +103,8 @@ fn burg_computes_successive_orders_and_both_prediction_variances() {
 
 #[test]
 fn whittle_selects_the_minimum_aic_and_preserves_copyback_tails() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- c(1,.2,.2,1,.7,.2,.35,.5,.4,.15,.29,.32)

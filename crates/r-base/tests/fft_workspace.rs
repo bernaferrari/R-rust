@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn fft_admits_the_simultaneous_peak_and_releases_it_on_failure() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- rep(1,65537L); m <- matrix(x,65537L,1L); invisible(gc())")
         .unwrap();
@@ -22,7 +22,8 @@ fn fft_admits_the_simultaneous_peak_and_releases_it_on_failure() {
 
 #[test]
 fn fft_shapes_and_reused_column_scratch_preserve_results() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- array(1:210,c(2,3,5,7))

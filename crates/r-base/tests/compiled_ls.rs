@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn compiled_base_closure_exposes_bytecode_and_its_source_body() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 tryCid <- function(expr) tryCatch(expr, error = identity)

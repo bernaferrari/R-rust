@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn model_frame_terms_predvars_and_call_tags_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"A <- warpbreaks
@@ -37,7 +37,8 @@ cat(identical(as.vector(m1[, 2]), as.vector(m2[, 2])), identical(e, tt), paste(c
 
 #[test]
 fn response_names_supply_missing_model_frame_rows() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- 1:10
@@ -65,7 +66,7 @@ stopifnot(identical(rownames(model.frame(ym ~ x, data=df)), rows),
 
 #[test]
 fn glm_stores_factor_levels_for_character_prediction_data() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 worms <- data.frame(sex=gl(2,6), Dose=factor(rep(2^(0:5),2)),

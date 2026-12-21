@@ -10,7 +10,7 @@ fn probe_one() {
         std::fs::read_to_string(root.join(format!("cases/{case}.R"))).expect("case source");
     let golden =
         oracle::read_golden(&root, &case).unwrap_or_else(|e| panic!("golden for {case}: {e}"));
-    let mut session = r_runtime::value::session::Session::new();
+    let mut session = r_runtime::value::session::Session::try_new().expect("initialize session");
     match session.eval_script(&source) {
         Ok(output) => {
             std::fs::write(

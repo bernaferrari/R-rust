@@ -6,7 +6,8 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn rosenbrock_optimizer_results_match_pinned_gnu() {
-    r_base::session::Session::new()
+    r_base::session::Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 fr <- function(p) 100 * (p[2] - p[1]^2)^2 + (1 - p[1])^2

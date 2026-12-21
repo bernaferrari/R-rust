@@ -4,7 +4,7 @@ use r_graphics_engine::{Color, DrawOperation, PathCommand};
 
 #[test]
 fn registered_grids_and_xy_add_colored_paths_to_the_existing_window() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(
         r#"
 plot.new()
@@ -48,7 +48,7 @@ stopifnot(is.null(plot.xy(list(x=c(.1,.9),y=c(.2,.8)),"p", col="red",pch=16)))
 
 #[test]
 fn registered_grid_errors_precede_any_geometry() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 fc <- function(x=0:1,y=0:1,z=matrix(c(0,2,0,2),2),levels=0:2,col=c("red","blue")) .External.graphics(graphics:::C_filledcontour,x,y,z,levels,col)
 xy <- function(z=list(c(0,1),c(0,1)),type="l") .External.graphics(graphics:::C_plotXY,z,type,1L,1L,"red",NA,1,1)
@@ -91,7 +91,7 @@ stopifnot(identical(msg(.External.graphics(graphics:::C_image,0:2,0:2,0L,"red"))
 }
 #[test]
 fn perspective_checks_and_projects_the_original_grid() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(
         r#"
 p <- function(x=0:1,y=0:1,z=matrix(1:4,2),...) persp(x,y,z,box=FALSE,axes=FALSE,...)

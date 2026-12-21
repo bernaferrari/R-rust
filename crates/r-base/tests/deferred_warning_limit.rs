@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn deferred_warning_limit_applies_after_handlers_and_resets_on_change() {
-    let result=Session::new().eval_full(r##"
+    let result=Session::try_new().expect("initialize session").eval_full(r##"
 stopifnot(identical(getOption("nwarnings"),50L))
 for(i in 1:51) warning(i)
 stopifnot(length(warnings())==50L)

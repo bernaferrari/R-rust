@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn as_data_frame_matrix_preserves_zero_column_row_extent_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"x <- data.frame(a=1:3)
@@ -21,7 +21,8 @@ stopifnot(identical(dim(as.data.frame(matrix(logical(0), 0, 0))), c(0L, 0L)))
 
 #[test]
 fn implicit_matrix_class_uses_the_r_method_and_forces_input_once() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- rbind(x=1:3,x=2:4,z=0)

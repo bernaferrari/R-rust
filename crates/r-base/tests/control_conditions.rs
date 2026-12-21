@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn control_conditions_and_while_test_jumps_match_gnu() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 check <- function(x, expected) {
     yes <- quote(1L)
     no <- quote(0L)
@@ -40,7 +40,8 @@ stopifnot(identical(tryCatch(for(i in new.env()) NULL,error=conditionMessage),
 
 #[test]
 fn intermediate_context_unwinding_and_restart_continuations_match_gnu() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 # 1. Exiting frame remains active on the context stack during on.exit:

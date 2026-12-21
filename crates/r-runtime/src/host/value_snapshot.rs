@@ -336,7 +336,7 @@ mod tests {
 
     /// Evaluate a one-expression script and snapshot its final value.
     fn eval_snapshot(source: &str) -> RValue {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         let value = session.eval_value(source).expect("evaluation succeeds");
         snapshot_value(&session.heap, &session.interner, value)
     }

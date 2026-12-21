@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn registered_table_simulations_score_identical_draws() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 f <- function(r,c,B) .Call(stats:::C_Fisher_sim,r,c,B)
 h <- function(r,c,B,E) .Call(stats:::C_chisq_sim,r,c,B,E)
 m <- matrix(c(7L,2L,5L,4L,9L,1L,2L,1L,7L),3L)
@@ -25,7 +25,8 @@ stopifnot(identical(f(r,s,3.8),a[1:3]))
 
 #[test]
 fn registered_deviance_preserves_response_attributes_and_scalar_weights() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 dev <- function(y,mu,wt) .Call(stats:::C_binomial_dev_resids,y,mu,wt)
@@ -49,7 +50,8 @@ stopifnot(identical(attributes(y),attributes(z)),
 
 #[test]
 fn malformed_table_workspaces_fail_before_advancing_the_seed() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- function(r,c,B) .Call(stats:::C_Fisher_sim,r,c,B)

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn str_unclasses_self_recursive_list_alikes_before_descending() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#""[[.foo" <- function(x, i) x
@@ -18,7 +18,7 @@ str(x)
 
 #[test]
 fn expressions_option_defaults_and_reconfigures_the_eval_ceiling() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat(getOption("expressions"), "\n")
@@ -45,7 +45,8 @@ options(expressions = 5000)
 // Exercise the full closure chain on the default libtest stack.
 #[test]
 fn str_s4_formal_class_matches_gnu() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 cn <- "integer or NULL"

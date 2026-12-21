@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn modelmatrix_receives_evaluated_terms_and_returns_unadorned_design() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 routine <- stats:::C_modelmatrix
@@ -32,7 +33,7 @@ stopifnot(is.null(rownames(m0)), identical(colnames(m0),c("xa","xb")),
 
 #[test]
 fn modelmatrix_validates_frames_and_attributes_rhs_errors_to_the_caller() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 routine <- stats:::C_modelmatrix
 msg <- function(t,d) tryCatch(.External2(routine,t,d),error=conditionMessage)
 t <- terms(y ~ x)
@@ -52,7 +53,8 @@ stopifnot(identical(conditionCall(e), quote(model.matrix.default(y ~ r, data=A))
 
 #[test]
 fn numeric_predictors_use_storage_without_class_coercion() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- as.Date("2024-01-01") + 0:2
@@ -73,7 +75,8 @@ for (x in list(as.difftime(1:3,units="secs"), as.POSIXct(1:3,origin="1970-01-01"
 
 #[test]
 fn modelmatrix_warnings_are_attributed_to_the_caller_across_collection() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 design <- function() .External2(stats:::C_modelmatrix,terms(y ~ y),list(1:3))

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn infer_complex_table_columns_before_falling_back_to_factors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
             d <- read.table(text=c("C","1.1+0i","NA","3"),header=TRUE,stringsAsFactors=TRUE)

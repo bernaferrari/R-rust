@@ -4,7 +4,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn grid_draws_recycled_root_units_on_the_current_device() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let scene = session
         .record_scene(
             "library(grid)
@@ -38,7 +38,7 @@ fn grid_draws_recycled_root_units_on_the_current_device() {
 #[test]
 fn grid_loads_lazily_and_its_names_belong_to_one_session() {
     for _ in 0..2 {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         let output = session
             .eval_output(
                 "cat('grid' %in% loadedNamespaces())
@@ -57,7 +57,7 @@ fn grid_loads_lazily_and_its_names_belong_to_one_session() {
 
 #[test]
 fn correlation_keeps_matrix_axes_and_computes_each_column_pair() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let values = session
         .eval_output(
             "x <- cbind(a=c(1,2,3), b=c(3,1,2))
@@ -71,7 +71,7 @@ fn correlation_keeps_matrix_axes_and_computes_each_column_pair() {
 
 #[test]
 fn interpreted_callers_can_edit_custom_grobs_and_preserve_quoted_arguments() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session
         .eval_output(
             "jit <- compiler::enableJIT(0)
@@ -99,7 +99,7 @@ fn interpreted_callers_can_edit_custom_grobs_and_preserve_quoted_arguments() {
 
 #[test]
 fn rotated_viewport_maps_each_primitive_and_restores_the_parent() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let scene = session
         .record_scene(
             r#"
@@ -146,7 +146,7 @@ fn rotated_viewport_maps_each_primitive_and_restores_the_parent() {
 
 #[test]
 fn rotated_grid_coordinates_survive_navigation_and_replay() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .record_scene(
             r#"
@@ -176,7 +176,7 @@ fn rotated_grid_coordinates_survive_navigation_and_replay() {
 
 #[test]
 fn viewport_clip_follows_rotated_ancestors_and_navigation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let scene = session
         .record_scene(
             r#"

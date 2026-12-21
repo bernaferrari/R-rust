@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn as_list_closure_generic_lattice_follows_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(r#"cat('== generic ==\n')
 cat('typeof', typeof(as.list), '\n')
@@ -147,7 +147,7 @@ custom custom-fired
 
 #[test]
 fn atomic_list_and_expression_items_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat(identical(as.list(c(a=1L,b=NA_integer_)),list(a=1L,b=NA_integer_)),
@@ -167,7 +167,7 @@ fn atomic_list_and_expression_items_match_gnu() {
 #[test]
 fn failed_expansion_preserves_the_session_and_input() {
     for nodes in [true, false] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.eval_script("x <- numeric(10000)").unwrap();
         let reason = if nodes {
             session.heap.limits.node_cap = Some(session.heap.live_count() + 2000);
@@ -188,7 +188,7 @@ fn failed_expansion_preserves_the_session_and_input() {
 
 #[test]
 fn simple_list_version_constants_and_plain_version_info() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical("simple.list",class(R.version[1:7])),identical(version,R.version),

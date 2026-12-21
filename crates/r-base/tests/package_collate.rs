@@ -2,7 +2,7 @@
 use r_base::session::Session;
 
 fn fixture(collate: &str) -> Session {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     let description = format!("Package: collated\nVersion: 1.0\n{collate}\n");
     for (name, text) in [

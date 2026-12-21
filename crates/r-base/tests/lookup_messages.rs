@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn lookup_errors_bound_the_message_but_preserve_the_symbol() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         lookup <- function(expr) {
             .Internal(seterrmessage("seed"))
             result <- tryCatch(expr, error=function(error) error)

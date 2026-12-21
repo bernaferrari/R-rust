@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// matrices still read NULL.
 #[test]
 fn colnames_reads_dataframe_names_exactly_as_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"d <- data.frame(a=1:3, b=4:6, c=7:9)
 print(colnames(d))
 print(colnames(d[, -1]))

@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn caught_evaluator_messages() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 direct <- tryCatch((NULL)(42L), error=identity)
 g <- function() (3)(4)
 nested <- tryCatch(g(), error=identity)

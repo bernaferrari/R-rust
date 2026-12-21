@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn s4_length_and_extract_methods_shape_mapply_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"setClass('A', representation(aa='integer'))
@@ -35,7 +35,7 @@ cat('extract',extract_source()[[2]],'evals',extract_evals,'\n')
 
 #[test]
 fn mapply_interleaves_extraction_with_callback_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"setClass('A', representation(aa='integer'))
@@ -60,7 +60,7 @@ print(mapply(function(x) { cat('fun',x,'\n'); x }, a, SIMPLIFY=FALSE))
 
 #[test]
 fn mapply_preserves_gnu_substitution_surface() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"setClass('A', representation(aa='integer'))
@@ -88,7 +88,7 @@ invisible(length(a)); invisible(a[[1]])
 
 #[test]
 fn mapply_recycling_warning_is_attributed_to_the_mapply_call() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script("print(mapply(function(x, y) x + y, 1:2, 1:3, SIMPLIFY = FALSE))\n")
         .expect("mapply recycling warning probe");
@@ -105,7 +105,8 @@ fn mapply_recycling_warning_is_attributed_to_the_mapply_call() {
 
 #[test]
 fn mapply_keeps_empty_names_and_pads_shorter_first_inputs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## mapply() & Map() follow usual "max-or-0-if" recycling rule and keeps

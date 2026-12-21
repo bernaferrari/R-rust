@@ -4,7 +4,7 @@ use std::io::BufWriter;
 
 #[test]
 fn buffered_stream_failure_is_reported_at_write_or_close() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for size in [1, 8192] {
         let con = session.eval_value("con <- file('', 'w+')").unwrap();
         // A read-only handle supplies a deterministic write failure,
@@ -36,7 +36,7 @@ fn buffered_stream_failure_is_reported_at_write_or_close() {
 #[cfg(target_os = "linux")]
 #[test]
 fn full_device_distinguishes_small_and_large_table_writes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

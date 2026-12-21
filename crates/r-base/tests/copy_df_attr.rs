@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 fn check(code: &str) {
     for portable in [false, true] {
-        let mut s = Session::new();
+        let mut s = Session::try_new().expect("initialize session");
         s.heap.io.browser_files_enabled = portable;
         let res = s.eval_script(code);
         assert!(res.is_ok(), "portable={portable}: {res:?}");
@@ -72,7 +72,8 @@ fn stock_data_frame_method_handles_indices_dropping_conditions_and_dispatch() {
 
 #[test]
 fn double_bracket_data_frame_replacement_uses_row_then_column() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(women[[2, 1]] == women[2, 1])
@@ -96,7 +97,8 @@ stopifnot(inherits(try(df[[1, "bad"]] <- 0, silent=TRUE), "try-error"),
 
 #[test]
 fn data_frame_replacement_uses_class_dimensions_and_length() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 testdata <- data.frame(a=1:2, b = c(TRUE, NA))

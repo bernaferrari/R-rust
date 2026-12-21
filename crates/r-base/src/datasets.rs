@@ -42,7 +42,8 @@ mod tests {
     fn test_session() -> (Heap, SymbolInterner, ValueId) {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
-        let env = crate::session::bootstrap_env(&mut heap, &mut interner);
+        let env = crate::session::try_bootstrap_env(&mut heap, &mut interner)
+            .expect("bootstrap environment");
         (heap, interner, env)
     }
 

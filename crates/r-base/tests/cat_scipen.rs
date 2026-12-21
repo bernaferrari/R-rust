@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn cat_uses_the_active_scientific_penalty_for_real_and_complex_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 ## format(x, scientific = FALSE)  for large x

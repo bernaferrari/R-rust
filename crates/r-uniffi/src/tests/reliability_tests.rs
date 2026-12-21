@@ -32,7 +32,7 @@ fn constructor_fails_when_init_exceeds_handshake_deadline() {
     let result = RSession::initialize(
         Box::new(|| {
             std::thread::sleep(Duration::from_millis(250));
-            Ok(r_runtime::embed::PureSession::new())
+            r_runtime::embed::PureSession::try_new().map_err(|error| error.to_string())
         }),
         Duration::from_millis(80),
     );

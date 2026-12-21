@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn compiled_missing_formal() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 err <- function(x) tryCatch(force(x),error=identity)
@@ -32,7 +33,8 @@ verify(err(eval(quote(expr=))),"evalError",NULL,quote(eval(quote(expr=))))
 
 #[test]
 fn compiler_leaf_layout_and_package_serialization() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 local({
@@ -69,7 +71,8 @@ local({
 
 #[test]
 fn compiler_options_respect_jit_and_update_atomically() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 local({

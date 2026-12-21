@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn rwishart_native_draw_shape_and_leading_values_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"set.seed(42)

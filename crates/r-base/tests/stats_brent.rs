@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn brent_keeps_callbacks_live_and_returns_the_abscissa() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 trace <- numeric()
@@ -26,7 +27,7 @@ stopifnot(identical(names(fit),c("maximum","objective")),
 
 #[test]
 fn brent_validates_arguments_and_propagates_errors() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(x) tryCatch(x,error=conditionMessage)
 stopifnot(identical(err(.External2(stats:::C_do_fmin,"sin",1,2,0.1)),"attempt to minimize non-function"),
           identical(err(.External2(stats:::C_do_fmin,sin,1,2)),"Incorrect number of arguments (3), expecting 4 for 'do_fmin'"),
@@ -43,7 +44,8 @@ stopifnot(identical(err(.External2(stats:::C_do_fmin,"sin",1,2,0.1)),"attempt to
 
 #[test]
 fn brent_replaces_non_finite_values_with_distinct_warnings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 check <- function(value,expected) {

@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn package_and_compiled_method_contracts_share_a_session() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     macro_rules! check {
         ($name:literal) => {
@@ -31,8 +31,8 @@ fn package_and_compiled_method_contracts_share_a_session() {
 #[test]
 fn public_methods_match_gnu_with_default_and_empty_library_paths() {
     for mut session in [
-        PureSession::new(),
-        PureSession::new_with_path_policy(Vec::new(), ""),
+        PureSession::try_new().expect("initialize session"),
+        PureSession::try_new_with_path_policy(Vec::new(), "").expect("initialize confined session"),
     ] {
         assert_eq!(
             session

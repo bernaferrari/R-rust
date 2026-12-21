@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn scan_and_read_table_honor_field_start_quotes_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- c("a b' c",
@@ -40,7 +40,8 @@ cat('scan',paste(scan(f,''),collapse='|'),'\n')
 
 #[test]
 fn fixed_width_records_preserve_fields_and_forward_table_options() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         f <- tempfile()
@@ -68,7 +69,8 @@ fn fixed_width_records_preserve_fields_and_forward_table_options() {
 
 #[test]
 fn delimited_reader_respects_quotes_and_comment_boundaries() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         x <- read.table(text = c("# skip", "id,label", '1," a # b "', "2, c # comment"),
@@ -83,7 +85,8 @@ fn delimited_reader_respects_quotes_and_comment_boundaries() {
 
 #[test]
 fn bounded_scan_leaves_open_connections_at_the_next_field() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- tempfile()
@@ -118,7 +121,8 @@ close(con)
 
 #[test]
 fn seeking_a_buffered_text_file_reports_its_physical_offset() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- tempfile()
@@ -148,7 +152,8 @@ unlink(f)
 
 #[test]
 fn whitespace_scan_pushes_one_byte_back_until_the_next_text_read() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- tempfile()
@@ -189,7 +194,8 @@ close(con)
 
 #[test]
 fn bounded_table_reads_leave_the_next_record_on_the_connection() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         con <- textConnection(c("skip", "# ignored", "", "name,age",
@@ -212,7 +218,7 @@ fn bounded_table_reads_leave_the_next_record_on_the_connection() {
 
 #[test]
 fn table_header_observes_logical_records_and_incomplete_final_lines() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
         con <- textConnection(c("# ignored", "a,b", '"X', 'Y",9', "next"))
         x <- .External(utils:::C_readtablehead, con, 2L, "#", TRUE, '"', ",", FALSE)
         stopifnot(identical(x, c("a,b", '"X\nY",9')), identical(readLines(con), "next"))
@@ -227,7 +233,8 @@ fn table_header_observes_logical_records_and_incomplete_final_lines() {
 
 #[test]
 fn read_table_handles_escaped_and_doubled_quotes_in_probe_lines() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         tf <- tempfile()
@@ -257,7 +264,8 @@ fn read_table_handles_escaped_and_doubled_quotes_in_probe_lines() {
 
 #[test]
 fn plain_records_preserve_empty_fields_and_partial_reads() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 csv <- 'a,b,c\n1,2,3\n4,"x,y",6\n7,"x\ny",9\n10,,12\n13,14,\n15,16,17\n18,19,20'
@@ -276,7 +284,8 @@ stopifnot(identical(first,c("ab","cd")),identical(rest,c("","ef","gh","ij","kl",
 
 #[test]
 fn decimal_records_retry_on_late_exceptions_and_respect_options() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 plain <- "a,b\n1,2\n-2,+3\n4,5\n6,7\n8,9\n10,11"
@@ -298,7 +307,8 @@ stopifnot(identical(read.csv(text=plain)$a,c(1L,-2L,4L,6L,8L,10L)),
 
 #[test]
 fn integer_text_still_dispatches_custom_character_conversion() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 calls <- 0L

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn arma_uses_registered_recursion_and_accepts_empty_coefficients() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"ar <- c(.75, -.125)
 ma <- c(1, .5)
@@ -25,7 +26,7 @@ for (n in list(0, -1, NA_integer_, numeric())) {
 
 #[test]
 fn isotonic_knots_and_original_observation_order() {
-    Session::new().eval_script(r#"y <- c(a=3,b=4,c=5,d=3,e=4,f=5)
+    Session::try_new().expect("initialize session").eval_script(r#"y <- c(a=3,b=4,c=5,d=3,e=4,f=5)
 ans <- .Call(stats:::C_isoreg,y)
 stopifnot(identical(ans, list(y=y,yc=c(0,3,7,12,15,19,24),yf=c(3,4,4,4,4,5),iKnots=c(1L,2L,4L,5L,6L))))
 emp <- .Call(stats:::C_isoreg, numeric())
@@ -43,7 +44,7 @@ stopifnot(identical(names(z),c("x","y","yf","yc","iKnots","isOrd","ord","call"))
 
 #[test]
 fn tree_labels_follow_first_leaf_order_and_support_duplicate_cuts() {
-    Session::new().eval_script(r#"tree <- list(merge=matrix(c(-3,-1,1,-4,-2,2),3), labels=letters[1:4],height=c(.5,1,2))
+    Session::try_new().expect("initialize session").eval_script(r#"tree <- list(merge=matrix(c(-3,-1,1,-4,-2,2),3), labels=letters[1:4],height=c(.5,1,2))
 r <- .Call(stats:::C_cutree,tree$merge,c(1L,2L,3L,4L,2L))
 expected <- cbind(rep(1L,4),c(1L,1L,2L,2L),c(1L,2L,3L,3L),1:4,c(1L,1L,2L,2L))
 stopifnot(identical(r,expected),
@@ -55,7 +56,8 @@ stopifnot(identical(r,expected),
 
 #[test]
 fn malformed_merge_references_are_rejected_without_mutation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (x in list(c(-1L,-1L), c(-2L,0L), c(1L,-2L), c(NA_integer_,-1L),
@@ -71,7 +73,7 @@ for (x in list(c(-1L,-1L), c(-2L,0L), c(1L,-2L), c(NA_integer_,-1L),
 
 #[test]
 fn admission_precedes_large_native_workspaces() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             "y <- rep(1,32768); m <- matrix(c(-1L,-2L),1,2); k <- rep(1L,100000); invisible(gc())",

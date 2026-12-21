@@ -6,7 +6,7 @@ use super::*;
 /// shape rebuild through R_binary's separate dimension rules.
 #[test]
 fn binary_arithmetic_copy_most_attribs_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ob <- structure(1, class = "test", foo = "kept")
 ob <- 1 + ob
@@ -92,7 +92,7 @@ stopifnot(is.object(cz), identical(class(cz), "CC"), identical(attr(cz, "foo"), 
 /// levels span the relevant dimension while retaining the matrix dim.
 #[test]
 fn row_col_as_factor_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- col(matrix(0, 5, 5), as.factor=TRUE)
 stopifnot(identical(dim(x), c(5L, 5L)), identical(levels(x), as.character(1:5)))
@@ -112,7 +112,7 @@ stopifnot(identical(levels(y), c("1", "2")), identical(as.integer(y[2, 3]), 2L))
 /// PR#13305 least-squares probe through qr.coef.
 #[test]
 fn cbind_complex_atomic_lattice_and_qr_solve_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- cbind(as.complex(1:3), as.complex(1))
 stopifnot(is.complex(x), identical(dim(x), c(3L, 2L)))
@@ -140,7 +140,7 @@ stopifnot(identical(ans, "[1]  2+0i 38+0i"))
 /// method's expression labels ignore deparse.level.
 #[test]
 fn cbind_rbind_deparse_level_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- 1:2
 verylongsymbolname <- 1:2
@@ -202,7 +202,7 @@ stopifnot(identical(exprerr, "cannot create a matrix from type 'expression'"))
 /// character name selects the matching search entry.
 #[test]
 fn attach_detach_default_and_position_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 attach(mtcars)
 stopifnot(identical(search()[2], "mtcars"), exists("qsec"))
@@ -229,7 +229,7 @@ stopifnot(identical(bad, "invalid 'name' argument"))
 /// failed gzcon call leaves the source text connection undamaged.
 #[test]
 fn get_connection_identity_after_failed_gzcon_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(getConnection(1), stdout()))
 ac <- getAllConnections()
@@ -254,7 +254,7 @@ stopifnot(identical(missing, "there is no connection 99"))
 /// holes rather than forcing them to the logical-TRUE missing marker.
 #[test]
 fn matrix_missing_extent_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -271,7 +271,7 @@ stopifnot(identical(dim(matrix(1:6, , 3)), c(2L, 3L)),
 /// consequently pads even a zero-length input back to one NA.
 #[test]
 fn naresid_all_excluded_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -291,7 +291,7 @@ stopifnot(identical(na.action(fit), fit$na.action))
 /// installing those special attributes.
 #[test]
 fn mostattributes_dataframe_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -321,7 +321,7 @@ stopifnot(identical(names(w), letters[1:4]))
 /// syntax. This is the PR#14398 case exercised by reg-tests-1b.
 #[test]
 fn tre_interval_validation_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -352,7 +352,7 @@ for (pattern in c("a{2+}", "a{0,2+}", "a{1,2+}", "a{2,<1}")) {
 /// extraction path then carries the balanced bit through reversal.
 #[test]
 fn posixlt_reversal_balanced_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -372,7 +372,7 @@ stopifnot(identical(attr(lt[2:1], "balanced"), TRUE),
 /// same rule applies when format is explicit.
 #[test]
 fn as_date_trailing_input_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -389,7 +389,7 @@ stopifnot(identical(as.Date("2008-04-22 09:45"), as.Date("2008-04-22")),
 /// concatenation path accepts bytes across every coercion target.
 #[test]
 fn mood_htest_and_raw_condition_concat_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 set.seed(123)
 x <- rnorm(50, 10, 5)
@@ -429,7 +429,7 @@ stopifnot(identical(conditionMessage(eq),
 /// not gain parentheses, while lower-precedence operands retain them.
 #[test]
 fn unary_deparse_precedence_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(deparse(quote(-(x+y))), "-(x + y)"),
           identical(deparse(quote((-x)+y)), "(-x) + y"),
@@ -457,7 +457,7 @@ stopifnot(identical(deparse(quote(-(x+y))), "-(x + y)"),
 /// their classed warning surface.
 #[test]
 fn formula_environment_and_reformulate_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 e <- new.env(parent = globalenv())
 f0 <- as.formula("~ x")
@@ -493,7 +493,7 @@ stopifnot(identical(conditionMessage(err), "invalid formula \"x\": not a call"))
 /// methodless classed objects fall back to the underlying xlength.
 #[test]
 fn seq_along_length_dispatch_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- structure(list(a = 1, value = 1:7), class = "FOO")
 length.FOO <- function(x) length(x$value)
@@ -520,7 +520,7 @@ stopifnot(identical(seq_along(z), 1:4))
 /// pre-S4 result remains identical to .S3methods().
 #[test]
 fn methods_s3_registry_and_s4_union_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 m1 <- methods(na.omit)
 stopifnot(identical(m1, .S3methods("na.omit")))
@@ -544,7 +544,7 @@ stopifnot(identical(as.logical(info$isS4), c(TRUE, TRUE, FALSE, FALSE, FALSE)),
 /// real-or-imaginary coercion; NaN/NA components propagate as logical NA.
 #[test]
 fn complex_logic_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -559,7 +559,7 @@ stopifnot(TRUE & -3i, FALSE | 0+1i, TRUE && 1i, 0+0i || 1+0i,
 /// character(), producing the same empty integer-coded factor as NULL.
 #[test]
 fn factor_zero_argument_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(factor(), factor(NULL)),
           identical(factor(), structure(integer(), levels = character(), class = "factor")))
@@ -575,7 +575,7 @@ stopifnot(identical(factor(), factor(NULL)),
 /// Error(sub/x) is structural terms syntax rather than an evaluable call.
 #[test]
 fn colon_integer_boundary_and_aov_error_marker_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 M <- .Machine$integer.max
 s <- (M - 2):(M + .1)
@@ -604,7 +604,7 @@ stopifnot(identical(class(junk), "summary.aovlist"),
 /// datetime class through sort/subset/mean.
 #[test]
 fn connections_and_posix_median_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- structure(c(0, 0), class = c("POSIXct", "POSIXt"), tzone = "UTC")
 m <- median(x)
@@ -628,7 +628,7 @@ unlink(tmp)
 
 #[test]
 fn close_all_connections_and_compiled_curve_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 tmp <- tempfile()
 zz <- file(tmp, open = "wt")
@@ -659,7 +659,7 @@ stopifnot(identical(length(res2$x), 5L),
 /// the positive-order values bit-identically.
 #[test]
 fn bessel_surface_and_negative_integer_order_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(capture.output(print(besselI(1:3, 2))),
     "[1] 0.1357477 0.6889484 2.2452124"))
@@ -681,7 +681,7 @@ stopifnot(identical(besselI(1:5, -2), besselI(1:5, 2)))
 /// matrices print through PrintGenericVector's compact character cells.
 #[test]
 fn list_matrix_cbind_and_print_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 e <- environment()
 a <- matrix(list(e), ncol = 1, nrow = 2)
@@ -706,7 +706,7 @@ stopifnot(identical(ans2, c("     [,1] [,2]", "[1,] 1    3   ", "[2,] 2    4   "
 /// data.frame constructor exactly as transform(mtcars, t1=3) requires.
 #[test]
 fn transform_scalar_replication_and_deparse_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 z <- transform(data.frame(a=1:3), b=2, a=0)
 stopifnot(identical(z$a, c(0, 0, 0)), identical(z$b, c(2, 2, 2)))
@@ -725,7 +725,7 @@ stopifnot(length(parse(text=deparse(transform))) == 1L)
 /// real/imaginary pieces separately.
 #[test]
 fn prettynum_drop0_marks_zero_and_complex_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cn <- c("1.107", "2.3120", "3.14e+0", "4.2305400", "120.0",
         "5.31e-01", "6.3333e-20", "8.1e100", "9.9e+00", "10.1e-0")
@@ -770,7 +770,7 @@ stopifnot(identical(format(z, drop0trailing=TRUE), as.character(z)))
 
 #[test]
 fn tapply_uses_implicit_array_class_without_materializing_it() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 z <- tapply(character(0), factor(letters)[FALSE], length)
 stopifnot(identical(class(z), "array"), is.null(attr(z, "class")), !is.object(z))
@@ -807,7 +807,7 @@ stopifnot(!"names" %in% names(attributes(b)))
 /// the minimal list.
 #[test]
 fn transformed_model_frame_zero_row_merge_and_null_subassign_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(all.vars(y ~ log(x) + z), c("y", "x", "z")))
 stopifnot(identical(all.vars(y ~ x + x, unique = FALSE), c("y", "x", "x")))
@@ -869,7 +869,7 @@ stopifnot(all.equal(p1, p2))
 /// and g scientific branches.
 #[test]
 fn show_visibility_and_formatc_hybrid_lattice_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r##"
 x <- structure(1:3, class = "myClass")
 vis <- withVisible(show(x))
@@ -897,7 +897,7 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
 /// connection-backed scan/seek positions follow GNU.
 #[test]
 fn dataframe_rows_chol2inv_and_scan_connection_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 d <- data.frame(x = c(a = 1, b = 2))
 stopifnot(identical(row.names(d), c("a", "b")), is.null(names(d$x)))
@@ -934,7 +934,7 @@ stopifnot(identical(first, c(1, 2)), identical(second, c(1, 2)), identical(pos, 
 /// printCoefmat/print.anova exactly.
 #[test]
 fn drop1_dot_terms_and_anova_printing_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 dd <- stackloss
 dd[1,3] <- NA
@@ -967,7 +967,7 @@ stopifnot(identical(getOption("OutDec"), "."), identical(getOption("show.signif.
 /// records with exactly one blank line.
 #[test]
 fn write_dcf_folding_and_record_layout_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 zz <- textConnection("foo", "w")
 write.dcf(list(Description = 'what a fat goat .haha'), file = zz, indent = 1, width = 10)

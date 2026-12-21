@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn symmetry_honors_attributes_tolerances_and_complex_conjugation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 ## isSymmetric(<1x1-matrix>) and <0x0 matrix>  with dimnames

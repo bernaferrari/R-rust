@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn dist_and_as_matrix_handle_zero_and_labelled_sizes_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"x <- matrix(,0,0)
@@ -37,7 +37,8 @@ print(as.matrix(d1))
 
 #[test]
 fn as_dist_dispatches_and_preserves_or_overrides_display_flags() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(c(0L, 2L, 3L, 2L, 0L, 4L, 3L, 4L, 0L), 3L)
@@ -58,7 +59,7 @@ stopifnot(identical(as.dist(structure(1, class="demo")), "dispatched"))
 
 #[test]
 fn native_distance_metrics_and_attributes_match_gnu() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 x <- rbind(a=c(1,2,NA,NaN,4), b=c(4,6,Inf,10,4), c=c(1,3,0,-Inf,4), d=c(0,0,0,0,0))

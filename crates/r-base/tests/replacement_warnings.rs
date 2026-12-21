@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn factor_handlers_and_immediate_warnings_see_current_rhs() {
-    let result = Session::new().eval_full(
+    let result = Session::try_new().expect("initialize session").eval_full(
         r##"x <- data.frame(var=factor(LETTERS[1:3]))
 withCallingHandlers(x[[1]][2] <- "3",warning=function(e) dput(conditionCall(e)))
 stopifnot(is.na(x$var[2]))
@@ -32,7 +32,7 @@ Warning in `[<-.factor`(`*tmp*`, 2, value = "3") :
 
 #[test]
 fn deferred_warnings_follow_the_shared_promise_through_nested_setters() {
-    let result = Session::new().eval_full(
+    let result = Session::try_new().expect("initialize session").eval_full(
         r##"a <- list(list(factor(LETTERS[1:3])))
 a[[1]][[1]][2] <- "bad"
 x <- list(factor(c("a","b")))
@@ -82,7 +82,7 @@ Warning in `h<-`(`*tmp*`, value = 19L) : h
 
 #[test]
 fn helpers_and_new_warning_batches_keep_their_own_calls() {
-    let result = Session::new().eval_full(
+    let result = Session::try_new().expect("initialize session").eval_full(
         r##"f <- function(x) x
 helper <- function() warning("helper")
 `f<-` <- function(x,value) {
@@ -118,7 +118,7 @@ In helper() : helper
 
 #[test]
 fn warning_calls_omit_attributes_but_keep_names_and_integer_types() {
-    let result = Session::new().eval_full(
+    let result = Session::try_new().expect("initialize session").eval_full(
         r##"ww <- function(x) warning('hello')
 a <- factor(c("A",NA,"C"),levels=LETTERS[1:3])
 eval(as.call(list(as.name('ww'),a)))
@@ -150,7 +150,8 @@ In ww(c(a = 3L, b = 7L)) : hello
 
 #[test]
 fn assignment_warnings_preserve_the_source_call() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(1:4, 2)

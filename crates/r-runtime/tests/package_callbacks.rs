@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn matrix_and_variadic_callbacks_preserve_identity_and_named_arguments() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval_output(r#"
        x <- matrix(1:4,2)
        stopifnot(identical(apply(x,2L,rank,na.last="keep"),matrix(c(1,2,1,2),2)))
@@ -18,7 +18,7 @@ fn matrix_and_variadic_callbacks_preserve_identity_and_named_arguments() {
 
 #[test]
 fn palette_updates_are_atomic_and_numeric_colours_use_the_current_palette() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let output = session
         .eval_output(include_str!("fixtures/palette-public-contract.R"))
@@ -28,7 +28,7 @@ fn palette_updates_are_atomic_and_numeric_colours_use_the_current_palette() {
 
 #[test]
 fn unlist_coerces_to_the_result_type_and_preserves_requested_names() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(include_str!("fixtures/unlist-coercion.R"))
         .unwrap();
@@ -37,7 +37,7 @@ fn unlist_coerces_to_the_result_type_and_preserves_requested_names() {
 
 #[test]
 fn sampling_validates_inputs_before_drawing_and_matches_gnu_rng_state() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     assert_eq!(
         session
             .eval_output(include_str!("fixtures/sample-condition-contract.R"))
@@ -69,7 +69,7 @@ fn registered_tools_and_methods_adapters_match_gnu_contracts() {
             include_str!("fixtures/s4-cache-new-contract.out"),
         ),
     ] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         assert_eq!(session.eval_output(source).unwrap(), expected);
     }
 }
@@ -86,14 +86,14 @@ fn correlation_and_arima_keep_matrix_names() {
             include_str!("fixtures/arima0-public-contract.out"),
         ),
     ] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         assert_eq!(session.eval_output(source).unwrap(), expected);
     }
 }
 
 #[test]
 fn subsetting_argument_names_survive_model_call_deparse() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(
             r#"
@@ -106,7 +106,7 @@ fn subsetting_argument_names_survive_model_call_deparse() {
 
 #[test]
 fn split_preserves_factor_level_and_input_order_when_bucketing() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(
             r#"

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn nbinom_mu_kernels_preserve_tail_precision_and_poisson_limits() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -49,7 +49,7 @@ cat("ok\n")
 
 #[test]
 fn logistic_log_tails_and_rmultinom_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -80,7 +80,7 @@ cat("ok\n")
 
 #[test]
 fn noncentral_and_discrete_random_wrappers_match_gnu_semantics() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -116,7 +116,8 @@ cat("ok\n")
 
 #[test]
 fn birthday_probabilities_and_quantiles_honor_coincidence_count() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(pbirthday(950,coincident=250)==0,pbirthday(950,coincident=200)>0,
@@ -135,7 +136,7 @@ for (k in c(2,3,4,5)) {
 
 #[test]
 fn distribution_formals_distinguish_alternatives_from_flags() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(r#"
 msg <- function(x) tryCatch(x, error=conditionMessage)
 n <- 0L
@@ -162,7 +163,8 @@ stopifnot(
 
 #[test]
 fn distribution_recycling_preserves_attributes_and_explicit_noncentrality() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(1:4,2)
@@ -189,7 +191,7 @@ stopifnot(
 
 #[test]
 fn distribution_flags_and_validation_follow_call_evaluation_order() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(r#"
 msg <- function(x) tryCatch(x, error=conditionMessage)
 stopifnot(
@@ -211,7 +213,8 @@ stopifnot(
 
 #[test]
 fn rate_conversion_uses_base_arithmetic_and_global_ops_methods() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 rate <- structure(c(1,2), names=c("x","y"), note="test", class="custom")
@@ -231,7 +234,7 @@ stopifnot(identical(dexp(1, getRate(), log={gc(); FALSE}), expected),
 
 #[test]
 fn rate_expressions_survive_collection_without_caching_argument_values() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

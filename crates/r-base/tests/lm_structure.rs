@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn lm_returns_only_the_requested_model_components() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 set.seed(123)
@@ -33,7 +34,8 @@ stopifnot(identical(names(full), c(fields, "model", "x", "y")),
 
 #[test]
 fn lm_preserves_component_order_after_row_omission_and_manova_keeps_its_call() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(a=c(4,6,NA,7,8), b=factor(c(1,1,2,2,2)), wt=1:5, off=c(1,4,8,2,5))
@@ -52,14 +54,16 @@ stopifnot(identical(mm$call[[1L]], quote(manova)), is.matrix(mm$y),
 
 #[test]
 fn additive_models_preserve_terms_and_reevaluate_data_and_na_actions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!("fixtures/lm-additive.R"))
         .unwrap();
 }
 
 #[test]
 fn numeric_design_falls_back_for_reordered_and_classed_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- data.frame(y=c(4,2,7,1), a=c(1,4,3,2), b=c(4,6,2,7))
@@ -82,7 +86,8 @@ stopifnot(identical(rownames(na.omit(d)), c("1","3","4")))
 
 #[test]
 fn empty_qr_input_returns_an_r_error_and_keeps_the_session_alive() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- tryCatch(.lm.fit(matrix(numeric(), 0, 2), numeric()), error=conditionMessage)
@@ -95,7 +100,7 @@ stopifnot(max(abs(.lm.fit(cbind(1, 1:4), 1:4)$coefficients - c(0,1))) < 1e-12)
 
 #[test]
 fn qr_rejects_oversized_coefficient_matrices_before_fitting() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- matrix(1, 2, 1000); y <- matrix(2, 2, 1000); invisible(gc())")
         .unwrap();

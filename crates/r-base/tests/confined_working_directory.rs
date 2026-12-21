@@ -16,8 +16,8 @@ fn project_directory_is_local_to_one_session_and_preserves_grants() {
     let root = files.to_string_lossy().replace('\\', "/");
     let cache = cache.to_string_lossy().replace('\\', "/");
     let policy = PathPolicy::new(vec![root.clone(), cache.clone()], &root);
-    let mut first = Session::new();
-    let mut second = Session::new();
+    let mut first = Session::try_new().expect("initialize session");
+    let mut second = Session::try_new().expect("initialize session");
     first.heap.io.path_policy = Some(policy.clone());
     second.heap.io.path_policy = Some(policy);
     let process = std::env::current_dir().unwrap();

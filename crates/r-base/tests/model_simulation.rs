@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn simulate_preserves_weighted_fit_labels_and_scopes_explicit_seeds() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         set.seed(71)
         m <- lm(mpg ~ hp, data=mtcars, weights=seq_len(nrow(mtcars)))
@@ -26,7 +26,7 @@ fn simulate_preserves_weighted_fit_labels_and_scopes_explicit_seeds() {
 
 #[test]
 fn matrix_influence_matches_simplified_univariate_fits() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

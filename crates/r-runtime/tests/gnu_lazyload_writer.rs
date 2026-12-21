@@ -21,7 +21,7 @@ fn global_binding(session: &mut r_base::session::Session, name: &str) -> ValueId
 }
 
 fn writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
-    let mut session = r_base::session::Session::new();
+    let mut session = r_base::session::Session::try_new().expect("initialize session");
     let res = session.eval_script(
         r#"
 shared_env <- new.env(parent=globalenv())
@@ -198,7 +198,7 @@ cat("gnu-r-writer-bytecode-ok")
 }
 
 fn namespace_writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
-    let mut session = r_base::session::Session::new();
+    let mut session = r_base::session::Session::try_new().expect("initialize session");
     let res = session.eval_script(
         r#"
 tinyns <- new.env(parent=globalenv())

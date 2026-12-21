@@ -3,7 +3,7 @@ use r_graphics_engine::{Color, DrawOperation, FontFace};
 
 #[test]
 fn inline_axis_parameters_are_checked_and_scoped() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 pdf(NULL)
 err <- function(x) tryCatch({force(x);""},error=conditionMessage)
 stopifnot(identical(err(axis(1)),"plot.new has not been called yet"))
@@ -28,7 +28,7 @@ invisible(dev.off())
 
 #[test]
 fn axis_retains_tick_and_axis_line_widths_dashes_and_label_style() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         plot.new()
         axis(1,at=c(.25,.75),labels=c("quarter","three-quarters"),lty=2,lwd=2,lwd.ticks=1,cex.axis=1.5,col.axis="blue",font.axis=3,las=2)
@@ -42,7 +42,7 @@ fn axis_retains_tick_and_axis_line_widths_dashes_and_label_style() {
 
 #[test]
 fn reversed_log_axis_keeps_label_permutation_and_skips_missing_and_overlapping_text() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
         plot.new()
         plot.window(xlim=c(100,1),ylim=c(0,4),log="x")
@@ -79,7 +79,7 @@ fn reversed_log_axis_keeps_label_permutation_and_skips_missing_and_overlapping_t
 
 #[test]
 fn inline_tick_intervals_are_validated_for_both_axes_and_scoped_to_one_call() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 pdf(NULL)
 plot.new()
 err <- function(x) tryCatch({force(x); ""}, error=conditionMessage)
@@ -106,7 +106,8 @@ invisible(dev.off())
 
 #[test]
 fn axis_coercion_preserves_missing_ticks_and_warns_once_per_vector() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 pdf(NULL)
@@ -135,7 +136,7 @@ invisible(dev.off())
 
 #[test]
 fn axis_renders_raw_and_complex_labels_and_skips_missing_values() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

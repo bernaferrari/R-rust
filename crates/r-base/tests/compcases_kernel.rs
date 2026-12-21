@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn complete_cases_counts_rows_and_checks_shapes_before_scanning() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(expr) tryCatch({force(expr); "unexpected success"}, error=conditionMessage)
@@ -29,7 +30,7 @@ stopifnot(
 
 #[test]
 fn complete_cases_denies_large_empty_matrix_output_before_allocation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- matrix(integer(), 1000000L, 0L)")
         .unwrap();

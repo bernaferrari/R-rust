@@ -1,7 +1,7 @@
 use r_runtime::embed::PureSession;
 
 fn pdf(code: &str) -> String {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let res = session.eval_output(code);
     assert!(res.is_ok(), "pdf eval failed: {res:?}");

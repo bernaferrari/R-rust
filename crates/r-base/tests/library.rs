@@ -3,7 +3,7 @@
 use r_base::session::Session;
 
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut s.heap);
     for (file, text) in [
         (
@@ -156,7 +156,7 @@ fn virtual_library_can_be_selected_before_its_first_package_upload() {
 
 #[test]
 fn implicit_s4_generics_respect_conflict_policy_on_attach_and_reattach() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
         withCallingHandlers(library(stats4), packageStartupMessage=function(m) stop("unexpected generic conflict"))

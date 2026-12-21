@@ -17,7 +17,8 @@ use oracle::{normalize, read_golden};
 // Rscript and the release runner redirect both streams into one file.
 // Keep diagnostics in emission order and reject lossy UTF-8 projection.
 fn transcript(source: &str) -> Result<String, String> {
-    let mut session = crate::value::session::Session::new();
+    let mut session =
+        crate::value::session::Session::try_new().map_err(|error| error.to_string())?;
     session.enable_host_process_capabilities();
     let full = session.eval_full(source);
     if let Some(error) = full.error {

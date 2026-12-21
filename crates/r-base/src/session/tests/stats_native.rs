@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn stats_spline_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cs <- get("C_SplineCoef", asNamespace("stats"))
 ce <- get("C_SplineEval", asNamespace("stats"))
@@ -74,7 +74,7 @@ stopifnot(identical(sprintf("%.17e", sh$y[1:5]),
 
 #[test]
 fn stats_approx_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 ca <- get("C_Approx", asNamespace("stats"))
 ct <- get("C_ApproxTest", asNamespace("stats"))
@@ -134,7 +134,7 @@ stopifnot(identical(sprintf("%.17e", ad$y),
 
 #[test]
 fn stats_holtwinters_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 hw <- get("C_HoltWinters", asNamespace("stats"))
 level0 <- structure(double(9), dim = c(3L, 3L), foo = "kept")
@@ -214,7 +214,7 @@ stopifnot(identical(conditionMessage(shape), "HoltWinters level needs at least 9
 
 #[test]
 fn stats_multi_burg_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 mb <- get("C_multi_burg", asNamespace("stats"))
 numeq <- function(x, y, tol = 1e-13) length(x) == length(y) && max(abs(x - y)) < tol
@@ -290,7 +290,7 @@ stopifnot(identical(conditionMessage(shape),
 
 #[test]
 fn stats_stl_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cs <- get("C_stl", asNamespace("stats"))
 x37 <- 1:37/3 + ((1:37) %% 6)/8 + ((1:37)^2 %% 11)/20
@@ -374,7 +374,7 @@ stopifnot(identical(conditionMessage(badshape),
 
 #[test]
 fn stats_pppred_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cp <- get("C_pppred", asNamespace("stats"))
 model <- c(
@@ -456,7 +456,7 @@ stopifnot(identical(conditionMessage(badshape),
 
 #[test]
 fn stats_supsmu_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cs <- get("C_supsmu", asNamespace("stats"))
 x <- (0:23)/23

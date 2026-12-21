@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn date_and_strptime_dispatch_coercion_and_internal_contract() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 n <- 0L
 get_date <- function() { n <<- n+1L; factor("2000-01-02") }
 stopifnot(identical(as.numeric(as.Date(get_date())),10958), n == 1L,
@@ -40,7 +40,8 @@ stopifnot(identical(w, quote(strptime("2023-366",tz="UTC",format="%Y-%j"))))
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[test]
 fn bundled_zoneinfo_warns_before_scanning_even_empty_input() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 msg <- function(tz) tryCatch({strptime(character(), "%Z", tz); NULL}, warning=conditionMessage)
@@ -55,7 +56,8 @@ stopifnot(identical(msg("Bad/Zone"), "unknown timezone 'Bad/Zone'"),
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[test]
 fn bundled_unknown_zones_use_posix_fixed_offsets_or_gmt() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 check <- function(tz, abbr, offset) {

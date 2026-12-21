@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn symmetric_heatmap_reverses_row_dendrogram_and_evaluates_overlay() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(c(4, 1, 6, 2, 7, 9, 1, 2, 3), 3L)

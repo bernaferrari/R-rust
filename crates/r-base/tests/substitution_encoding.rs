@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn substitution_validates_marked_inputs_in_gnu_order() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         bad <- rawToChar(as.raw(c(97,255)))
         Encoding(bad) <- "UTF-8"
         check <- function(expr, expected) {
@@ -29,7 +29,8 @@ fn substitution_validates_marked_inputs_in_gnu_order() {
 
 #[test]
 fn substitution_marks_translated_results_and_keeps_unmatched_encodings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- sub("a", "\u00e4", c("a", "b"))

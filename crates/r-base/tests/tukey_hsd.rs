@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn tukey_hsd_uses_complete_model_frame_rows() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"br <- warpbreaks

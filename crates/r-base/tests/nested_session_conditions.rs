@@ -4,14 +4,14 @@ use r_core::primitive_ids::GETWD;
 
 #[test]
 fn nested_session_cannot_consume_the_callers_handlers() {
-    let mut outer = Session::new();
+    let mut outer = Session::try_new().expect("initialize session");
     // Enter a second interpreter on the same thread during a real
     // primitive call, with a calling handler active in the first one.
     outer.heap.eval.primitive_dispatcher = Some(|heap, interner, id, args, env| {
         if id == GETWD {
             let depth = heap.conditions.calling_handlers.len();
             assert!(depth > 0);
-            let mut inner = Session::new();
+            let mut inner = Session::try_new().expect("initialize session");
             let result = inner.eval_full(
                 r#"
 invisible(gc())

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn unlist_preserves_nonvector_leaves_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"f <- function(x) x

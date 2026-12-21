@@ -13,7 +13,7 @@ fn split_pressure_releases_subjects_delimiters_and_piece_ids() {
         "strsplit('abc', programs, perl=TRUE)",
         "strsplit('abc', complex)",
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.eval_script("long <- strrep('a',120000L); many <- rep('x',50000L); programs <- rep('x',8L); complex <- strrep('(x)',3000L); invisible(gc())").unwrap();
         let cap = session.heap.payload_bytes() + 512 * 1024;
         session.heap.limits.memory_cap_bytes = Some(cap);
@@ -38,7 +38,7 @@ fn split_pressure_releases_subjects_delimiters_and_piece_ids() {
 
 #[test]
 fn split_streams_recycled_unicode_and_preserves_empty_fields_and_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(
@@ -61,7 +61,7 @@ fn split_streams_recycled_unicode_and_preserves_empty_fields_and_names() {
 
 #[test]
 fn counting_fixed_fields_does_not_allocate_a_list_or_skip_user_code() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

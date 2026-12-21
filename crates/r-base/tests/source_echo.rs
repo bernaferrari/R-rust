@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn source_echo_uses_retained_source_lines_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"options(keep.source=TRUE)
 f <- tempfile()
 writeLines(c('# comment', '2+3', 'x <- 7', 'pi', '# tail'), f)
@@ -31,7 +31,7 @@ source(f, echo=TRUE)
 
 #[test]
 fn script_boundaries_honor_keep_source_across_gc_and_option_changes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -59,7 +59,8 @@ fn script_boundaries_honor_keep_source_across_gc_and_option_changes() {
 
 #[test]
 fn closure_identity_ignores_only_outer_source_attributes_by_default() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         options(keep.source=TRUE)
@@ -80,7 +81,7 @@ fn closure_identity_ignores_only_outer_source_attributes_by_default() {
 
 #[test]
 fn source_exprs_respects_original_lines_blanks_and_prompts() {
-    let output=Session::new().eval_script(r##"
+    let output=Session::try_new().expect("initialize session").eval_script(r##"
 for (text in list(c("1;2+","","3"), c("# header", " 1;2", "", "  3  ", "# tail"),c("1;","2+","3"))) {
  p <- parse(text=text,keep.source=TRUE)
  source(exprs=p,echo=TRUE)
@@ -95,7 +96,8 @@ for (text in list(c("1;2+","","3"), c("# header", " 1;2", "", "  3  ", "# tail")
 
 #[test]
 fn quiet_files_retain_source_independently_of_echo_and_use_their_own_defaults() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 p <- tempfile()

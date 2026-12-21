@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn str_data_frame_honors_list_len_in_every_strict_width_mode() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"dm <- as.data.frame(matrix(1:1000, nrow=5, ncol=200))

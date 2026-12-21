@@ -115,12 +115,15 @@ stopifnot(identical(grepl("(?ir)^((k)(?1)?\\2)$", c("kKKk", "kK\u212ak"), perl =
 
 #[test]
 fn nested_calls_restore_captures_and_definition_flags() {
-    Session::new().eval_script(PCRE_PARITY_SCRIPT).unwrap();
+    Session::try_new()
+        .expect("initialize session")
+        .eval_script(PCRE_PARITY_SCRIPT)
+        .unwrap();
 }
 
 #[test]
 fn recursive_subroutine_respects_session_memory_cap_and_recovers() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let baseline = session.heap.payload_bytes();
     session.heap.limits.memory_cap_bytes = Some(baseline + 32 * 1024);
     let err = session

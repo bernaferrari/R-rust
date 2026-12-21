@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn ansari_exact_ranks_and_bounded_errors() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
             p <- function(x,m,n) .Call(stats:::C_pAnsari,x,m,n)

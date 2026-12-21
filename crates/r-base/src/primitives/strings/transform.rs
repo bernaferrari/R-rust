@@ -573,7 +573,7 @@ mod casing_tests {
 
     #[test]
     fn malformed_input_only_allocates_the_visible_diagnostic_and_overflow_byte() {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         let input = [0xff; 32_768];
         let base = session.heap.payload_bytes();
         session.heap.limits.memory_cap_bytes = Some(base + 8169);

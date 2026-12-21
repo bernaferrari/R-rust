@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn cstack_info_reports_recursive_usage_ordering() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"f <- function(depth) if(depth < 20) f(depth+1) else Cstack_info()
@@ -23,7 +23,8 @@ cat(z[2] > z10[2], z[4] > z10[4], z[3] == 1, z[1] >= z[2], '\n')
 
 #[test]
 fn cstack_info_wrapper_and_internal_have_distinct_argument_rules() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(is.function(Cstack_info), !is.primitive(Cstack_info), is.null(formals(Cstack_info)),

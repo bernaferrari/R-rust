@@ -1804,7 +1804,7 @@ mod bounded_container_tests {
 
     #[test]
     fn connections_advance_in_source_bytes_and_require_explicit_decompression() {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         session
             .eval_script(
                 r#"

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn colmeans_data_frame_and_by_data_frame_print_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"X <- data.frame(a = 1:10)

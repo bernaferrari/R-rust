@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn validate_tre_delimiters_and_directory_patterns() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
 error_text <- function(expr) tryCatch(expr, error = conditionMessage)
 warn <- character()

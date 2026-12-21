@@ -4,7 +4,7 @@ use r_graphics_engine::DrawOperation;
 
 #[test]
 fn quoted_labels_are_typeset_without_reevaluation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"

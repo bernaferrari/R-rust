@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn open_remove_and_mkdir_issues_are_catchable_and_mufflable() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session.eval_script(r##"
 capture <- function(expr) {
@@ -33,7 +33,7 @@ stopifnot(identical(capture(readLines(p)),list(error,message)),
 #[test]
 fn rejected_or_read_only_modes_preserve_existing_bytes() {
     for browser in [false, true] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         if browser {
             r_core::vfile::enable_browser_files(&mut session.heap);
         }

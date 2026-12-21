@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn check_foreground_and_background_for_vector_devices() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.eval_output(r##"
 check <- function(dev,file) {
@@ -32,7 +32,7 @@ unlink(tmp)
 
 #[test]
 fn retained_pages_keep_their_own_color() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output(

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn recursive_replacement_preserves_calls_and_deparses_the_deep_left_operand() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## Wrong deparse()ing: not setting parens around ' if(..) .. else .. ' --- PR#18232

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn makeclosure_registers_the_nested_program_before_assignment() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 local({

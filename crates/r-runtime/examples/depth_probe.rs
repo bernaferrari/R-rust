@@ -69,10 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scenario = &args[2];
     let depth: usize = args[3].parse()?;
     let source = scenario_source(scenario, depth)?;
-    let handle = std::thread::Builder::new()
-        .stack_size(stack_bytes)
-        .spawn(move || {
-            let mut session = PureSession::new();
+    let handle = std::thread::Builder::new().stack_size(stack_bytes).spawn(
+        move || -> Result<(), r_runtime::embed::RSessionError> {
+            let mut session = PureSession::try_new()?;
             if let Ok(budget) = std::env::var("RPORT_PROBE_BUDGET")
                 && let Ok(bytes) = budget.parse::<usize>()
             {
@@ -93,7 +92,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(output) => println!("ok:{}|water={water}", output.trim()),
                 Err(message) => println!("err:{message}|water={water}"),
             }
-        })?;
-    let _ = handle.join();
+            Ok(())
+        },
+    )?;
+    handle.join().map_err(|_| "depth probe thread panicked")??;
     Ok(())
 }

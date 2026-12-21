@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn tracebacks_skip_only_requested_frames_and_dots_stay_lazy() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 f <- function(...) .traceback(0, max.lines=1)

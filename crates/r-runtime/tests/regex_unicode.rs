@@ -4,7 +4,7 @@ macro_rules! contract {
     ($test:ident,$fixture:literal) => {
         #[test]
         fn $test() {
-            let mut session = PureSession::new();
+            let mut session = PureSession::try_new().expect("initialize session");
             let result = session
                 .eval_output(include_str!(concat!("fixtures/", $fixture, ".R")))
                 .unwrap();

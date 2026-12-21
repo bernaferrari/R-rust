@@ -228,7 +228,7 @@ mod tests {
     use r_core::locale::NativeEncoding;
 
     fn run(script: &str, native: NativeEncoding) -> crate::session::FullEval {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = native;
         session.eval_full(script)
     }

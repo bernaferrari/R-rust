@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn parse_reports_token_position_and_numbered_source_without_requiring_srcrefs() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 messageOf <- function(x) tryCatch(x,error=conditionMessage)

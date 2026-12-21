@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn autoload_env_setnames_kmeans_cor_body_formals_and_array_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

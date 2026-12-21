@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn numeric_source_uses_the_session_penalty_and_a_decimal_point() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 options(scipen=999L, OutDec=",")

@@ -5,7 +5,7 @@ use r_runtime::embed::PureSession;
 /// condition rather than unwinding a caller's loop.
 #[test]
 fn break_next_error_at_site_exactly_as_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"f <- function() { break }
 cat(tryCatch(f(), error=conditionMessage), "\n")
 cat(tryCatch({for(i in 1:2) { f() }; "loop-done"}, error=conditionMessage), "\n")

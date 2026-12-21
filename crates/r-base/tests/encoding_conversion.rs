@@ -5,7 +5,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn conversion_honors_marks_attributes_and_native_locale() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn difftime_arithmetic_units_attributes_and_errors_follow_gnu() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 hr <- as.difftime(c(a = 1, b = NA_real_), units = "hours")
 minutes <- as.difftime(30, units = "mins")
 ints <- structure(c(a = 1L, b = NA_integer_), class = "difftime", units = "hours")

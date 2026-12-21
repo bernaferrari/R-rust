@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn s4_trace_class_union_sealed_call_next_method_and_is_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"
@@ -81,7 +81,7 @@ cat("ok\n")
 
 #[test]
 fn s4_generic_trace_s3_fun_trace_valid_object_is_generic_and_arg_err_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

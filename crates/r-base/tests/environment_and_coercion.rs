@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn with_uses_existing_environment_but_list_bindings_are_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 v <- list(x=c(1))
@@ -26,7 +27,8 @@ stopifnot(identical(v$x,1))
 
 #[test]
 fn language_diagnostics_distinguish_pairlists() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- quote(foo(1))

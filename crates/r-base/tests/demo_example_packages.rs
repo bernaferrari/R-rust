@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn find_package_demos_and_examples_work_on_resident_library() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

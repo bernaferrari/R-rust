@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn deparse_groups_operators_but_keeps_literal_and_ordinary_call_heads() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

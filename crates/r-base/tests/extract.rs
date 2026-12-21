@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn double_bracket_character_indices_and_exact_matching_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"report <- function(label, f) {
@@ -65,7 +65,7 @@ report('l[["alp", exact = FALSE, exact = TRUE]]', function() l[["alp", exact = F
 
 #[test]
 fn double_bracket_numeric_recursive_and_matrix_indices_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"report <- function(label, f) {
@@ -124,7 +124,7 @@ report("m[[1, 1, 1]]", function() m[[1, 1, 1]])
 
 #[test]
 fn empty_and_na_names_extend_through_character_replacement() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"report <- function(label, f) {
@@ -171,7 +171,7 @@ report('atomic null replacement', function() { x <- c(a = 1, b = 2); x[["zz"]] <
 
 #[test]
 fn vector_subset_drops_plain_class_but_factor_fallback_survives() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"x <- structure(c(a=1, b=2), class='foo')

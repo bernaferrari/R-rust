@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn rep_missing_and_invalid_sources() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 error <- function(x) tryCatch(force(x), error = identity)

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn uniroot_replaces_infinite_iteration_values_and_reports_endpoint_iterations_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"g <- function(x) exp(5*sign(x)*abs(x)^2.1)

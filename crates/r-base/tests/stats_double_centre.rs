@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn centering_mutates_the_input_and_preserves_attributes() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(c(1,2,3,7),2,dimnames=list(c("a","b"),c("x","y")))
@@ -22,7 +23,8 @@ stopifnot(identical(x,z),identical(alias,z),identical(attributes(z),before),
 
 #[test]
 fn centering_uses_ordered_binary64_row_then_column_sums() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 m <- matrix(c(1e16,1,0.1,1,0.5,1e-8,-1e16,3,9),3)
@@ -40,7 +42,8 @@ stopifnot(identical(d,as.matrix(as.dist(d))), identical(rownames(fit$points),let
 
 #[test]
 fn centering_rejects_short_inputs_before_modifying_them() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(x) tryCatch(x,error=conditionMessage)

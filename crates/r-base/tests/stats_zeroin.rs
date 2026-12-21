@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn zeroin_uses_cached_endpoints_and_returns_iteration_metadata() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 seen <- numeric()
@@ -29,7 +30,7 @@ stopifnot(identical(seen,c(1,4/3)),identical(z,c(4/3,-1,2-4/3)))
 
 #[test]
 fn zeroin_validates_inputs_and_propagates_callback_errors() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(x) tryCatch(x,error=conditionMessage)
 run <- function(f=sin,a=-1,b=1,fa=-1,fb=1,tol=1e-5,m=1L)
     .External2(stats:::C_zeroin2,f,a,b,fa,fb,tol,m)
@@ -49,7 +50,7 @@ stopifnot(identical(err(run("sin")),"attempt to minimize non-function"),
 
 #[test]
 fn uniroot_reports_nonconvergence_and_extension_steps() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(x) tryCatch(x,error=conditionMessage)
 f <- function(x) x^2 - 2
 stopifnot(identical(err(uniroot(f,c(0,2),maxiter=0)),"'maxiter' must be positive"),

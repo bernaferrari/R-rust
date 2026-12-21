@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn raw_coercion_strips_names_and_keeps_warning_order() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical(as.vector(0, "raw"), as.raw(0)),

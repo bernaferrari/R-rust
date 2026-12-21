@@ -12,7 +12,7 @@ fn bootstrap_returns_a_session_with_installed_wrappers() {
 
 #[test]
 fn arithmetic_eval_matches_script_semantics() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("1 + 2");
     assert_eq!(result.stdout, "[1] 3\n");
     assert_eq!(result.typed, RValue::Real(Some(3.0)));
@@ -22,7 +22,7 @@ fn arithmetic_eval_matches_script_semantics() {
 
 #[test]
 fn multi_expression_scripts_accumulate_output() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("x <- 10\nx\nprint(x * 2)");
     assert_eq!(result.stdout, "[1] 10\n[1] 20\n");
     assert_eq!(result.typed, RValue::Real(Some(20.0)));
@@ -30,7 +30,7 @@ fn multi_expression_scripts_accumulate_output() {
 
 #[test]
 fn errors_render_gnu_style_and_preserve_prior_output() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("print(1)\nstop('boom')\nprint(2)");
     assert_eq!(result.stdout, "[1] 1\n");
     assert!(result.stderr.starts_with("Error: boom"));
@@ -39,7 +39,7 @@ fn errors_render_gnu_style_and_preserve_prior_output() {
 
 #[test]
 fn unbound_variables_render_gnu_message() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("no_such_object");
     assert_eq!(
         result.typed,
@@ -49,7 +49,7 @@ fn unbound_variables_render_gnu_message() {
 
 #[test]
 fn warnings_separate_onto_stderr() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("warning('careful')\n1");
     assert!(
         result.stderr.contains("careful"),
@@ -61,7 +61,7 @@ fn warnings_separate_onto_stderr() {
 
 #[test]
 fn vectors_snapshot_through_facade_types() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("c(1L, NA, 3L)");
     assert_eq!(
         result.typed,
@@ -71,7 +71,7 @@ fn vectors_snapshot_through_facade_types() {
 
 #[test]
 fn pre_cancelled_token_aborts_immediately() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     token.cancel();
     let result = session.eval_result_cancellable("1 + 1", &token);
@@ -86,7 +86,7 @@ fn pre_cancelled_token_aborts_immediately() {
 #[test]
 fn console_listener_can_cancel_before_the_next_expression_and_does_not_leak() {
     use std::sync::{Arc, Mutex};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     let flag = token.shared_flag();
     let fragments = Arc::new(Mutex::new(Vec::new()));
@@ -116,7 +116,7 @@ fn console_listener_can_cancel_before_the_next_expression_and_does_not_leak() {
 
 #[test]
 fn console_listener_receives_one_complete_warning_block() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let capture = events.clone();
@@ -142,7 +142,7 @@ fn console_listener_receives_one_complete_warning_block() {
 
 #[test]
 fn console_listener_observes_deferred_diagnostics_and_propagates_write_failure() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     let error = session
         .eval_streaming("warning('selected')", &token, |diagnostic, bytes| {
@@ -157,7 +157,7 @@ fn console_listener_observes_deferred_diagnostics_and_propagates_write_failure()
 
 #[test]
 fn cancellation_mid_loop_unwinds_evaluation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     // The canceller thread flips the shared cell directly — the same
     // atomic the SIGINT handler drives through token.cancel().
@@ -180,7 +180,7 @@ fn cancellation_mid_loop_unwinds_evaluation() {
 
 #[test]
 fn uncancelled_token_lets_evaluation_finish() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let token = crate::host::facade::HostCancellationToken::new();
     let result = session.eval_result_cancellable("40 + 2", &token);
     assert!(result.is_ok(), "evaluation completes: {result:?}");
@@ -188,7 +188,7 @@ fn uncancelled_token_lets_evaluation_finish() {
 
 #[test]
 fn configured_depth_limit_catches_infinite_recursion() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Exercise the expressions ceiling before the independently measured stack limit.
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 25,
@@ -210,7 +210,7 @@ fn configured_depth_limit_catches_infinite_recursion() {
 
 #[test]
 fn shallow_recursion_stays_within_the_default_ceiling() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Depth-20 self-recursion through the fibonacci shape — far inside
     // the GNU 5000 default exactly as ordinary consumer code is.
     let result =
@@ -220,7 +220,7 @@ fn shallow_recursion_stays_within_the_default_ceiling() {
 
 #[test]
 fn execution_deadline_aborts_unbounded_loops() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 0,
         max_execution_time_ms: 50,
@@ -242,7 +242,7 @@ fn execution_deadline_aborts_unbounded_loops() {
 
 #[test]
 fn heap_occupancy_reports_live_nodes() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("x <- 1:100");
     assert!(session.heap_live_nodes() > 0);
 }
@@ -259,7 +259,7 @@ fn long_loop_allocation_peak_plateaus() {
     let mut peaks_payload = Vec::new();
     let mut mid_collections = Vec::new();
     for size in [25_000u32, 50_000, 100_000] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         // Prime bootstrap collections exactly as the occupancy tests
         // do, then measure one evaluation without bootstrap occupancy
         // drowning the signal.
@@ -347,7 +347,7 @@ fn on_exit_result_survives_handler_loop_collection() {
     // The audit's counterexample exactly: the body result sits in the
     // activation's Rust local while the handler loop collects — the
     // pre-fix design swept it before the return completed.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let full = session.session.eval_full(&format!(
         "f <- function() {{ on.exit({{ {} }}); numeric(1000) }}\nf()",
         gc_churn(1000)
@@ -364,7 +364,7 @@ fn on_exit_result_survives_handler_loop_collection() {
 fn on_exit_return_signal_survives_handler_loop_collection() {
     // The return() variant — the result rides the Return unwinding
     // payload rather than normal completion.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let full = session.session.eval_full(&format!(
         "f <- function() {{ on.exit({{ {} }}); return(numeric(1000)) }}\nf()",
         gc_churn(1000)
@@ -384,7 +384,7 @@ fn unevaluated_tail_survives_eval_value_loop_collection() {
     // mid-loop collector before the RAII batch frame. The first
     // expression churns; the second is the answer the tail must still
     // evaluate to.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let handle = session
         .define_handle(&format!("{}\n40 + 2", gc_churn(800)))
         .expect("define");
@@ -398,7 +398,7 @@ fn unevaluated_tail_survives_eval_value_loop_collection() {
 fn promise_survives_loop_collection_before_forcing() {
     // f(42) binds x as an unforced promise; the loop's mid-evaluation
     // collections cross before the body ever forces it.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(&format!(
         "f <- function(x) {{ {}; x }}\nf(42)",
         gc_churn(600)
@@ -415,7 +415,7 @@ fn promise_survives_loop_collection_before_forcing() {
 fn for_loop_sequence_elements_survive_collection() {
     // The input is a temporary. Body-loop collections must preserve
     // its iteration values even when no environment binds the input.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(&format!(
         "total <- 0\nfor (x in 1:400) {{ {}; total <- total + x }}\ntotal",
         gc_churn(2)
@@ -431,7 +431,7 @@ fn for_loop_sequence_elements_survive_collection() {
 
 #[test]
 fn for_loop_integer_snapshot_survives_source_changes() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
         r#"
 input <- c(1L, 2L, 3L)
@@ -451,7 +451,7 @@ sum(seen)
 
 #[test]
 fn for_loop_boxes_only_visited_integers_under_a_node_budget() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("input <- integer(100000L)");
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 0,
@@ -470,7 +470,7 @@ fn for_loop_list_elements_survive_collection() {
     // List elements pass through iteration unboxed exactly as GNU —
     // the temporary list dies after the explode, so its elements ride
     // only the root frame across the body's collections.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(&format!(
             "mk <- function() {{ v <- vector(\"list\", 60); for (j in 1:60) v[[j]] <- numeric(2000); v }}\ntotal <- 0\nfor (el in mk()) {{ {}; total <- total + length(el) }}\ntotal",
             gc_churn(2)
@@ -488,7 +488,7 @@ fn return_payload_survives_loop_iteration_boundary() {
     // A return() crossing the loop boundary carries its value through
     // the safepoint itself — the iteration-end collection must not
     // sweep the payload before the control frame consumes it.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
             "f <- function() {\n  i <- 0\n  while (i < 1000) {\n    i <- i + 1\n    junk <- numeric(2000)\n    if (i == 999) return(numeric(1000))\n  }\n}\nv <- f()\nlength(v)"
         );
@@ -504,7 +504,7 @@ fn return_payload_survives_loop_iteration_boundary() {
 fn break_and_next_survive_loop_collections() {
     // Break/next carry no payload, but the control flow itself must
     // stay exact across iteration-boundary collections.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
             "i <- 0\nb <- 0\nwhile (TRUE) {\n  i <- i + 1\n  junk <- numeric(2000)\n  if (i >= 1000) break\n  if (i %% 2 == 0) next\n  b <- b + 1\n}\nb"
         );
@@ -518,7 +518,7 @@ fn break_and_next_survive_loop_collections() {
 
 #[test]
 fn bounded_switch_s3_method_collects_discarded_block_values() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 0,
         max_execution_time_ms: 0,
@@ -548,7 +548,7 @@ fn opaque_primitive_extent_vetoes_loop_collection() {
     // exactly as usual. tryCatch once filled this role, but its port is
     // evaluator-transparent now, so the veto characterization moves to
     // an extent that genuinely remains opaque.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let before_opaque = session.session.heap.mid_eval_collection_count();
     let opaque_result =
@@ -615,7 +615,7 @@ fn lapply_extent_loop_allocation_peak_plateaus() {
     let mut peaks_payload = Vec::new();
     let mut mid_collections = Vec::new();
     for size in [25_000u32, 50_000, 100_000] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         session.eval("0");
         session.session.heap.reset_peak_live_count();
         session.session.heap.reset_peak_payload_bytes();
@@ -677,7 +677,7 @@ fn lapply_element_iteration_collects_mid_extent() {
     // at all, scale with the element count, and keep the result exact.
     let mut mid_collections = Vec::new();
     for size in [25_000u32, 50_000, 100_000] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         session.eval("0");
         let mid_before = session.session.heap.mid_eval_collection_count();
         let script = format!(
@@ -721,7 +721,7 @@ fn lapply_results_survive_mid_extent_collections() {
     // documentation described, since swept results would read back as
     // stale handles or recycled slots. Distinctive per-element payloads
     // read back at the end make any sweep visible.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
             "v <- lapply(1:300, function(k) { junk <- numeric(2000); rep(k, 5) })\nsum(unlist(lapply(v, sum)))"
         );
@@ -751,7 +751,7 @@ fn lapply_input_and_closure_survive_mid_extent_collections() {
     // the port's root frame. Iterating a large computed input with
     // per-element garbage exercises exactly that rooting — a swept
     // input or closure ends the iteration in error.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
             "v <- lapply(seq_len(200) * 1.5, function(k) { junk <- numeric(2000); k * 2 })\nsum(unlist(v))"
         );
@@ -781,7 +781,7 @@ fn assignment_rhs_loop_collects_mid_evaluation() {
     // collect exactly as they do in statement position. Before the
     // port, the assignment's opaque extent vetoed every one of these
     // collections.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!("x <- {{ {} }}\n0", gc_churn(1000)));
@@ -802,7 +802,7 @@ fn assignment_wrapped_lapply_collects_end_to_end() {
     // transparent through both forms — the assignment port covering
     // the outer extent, the lapply port the inner. Either veto alone
     // would hold every collection off for the whole iteration.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!("v <- {}\nv[[2]]", lapply_gc_churn(1000)));
@@ -822,7 +822,7 @@ fn assignment_wrapped_lapply_collects_end_to_end() {
 fn superassignment_rhs_loop_collects_mid_evaluation() {
     // `<<-` shares the simple-symbol port: the enclosing frame write
     // must not reintroduce the veto either.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!("x <<- {{ {} }}\n0", gc_churn(1000)));
@@ -842,7 +842,7 @@ fn lapply_extent_root_stack_empties_at_statement_boundary() {
     // The boundary invariant extends to the transparent primitive
     // forms: the lapply extent frame and the assignment frame close as
     // evaluation unwinds, error paths included.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("v <- lapply(1:100, function(k) { junk <- numeric(100); k })");
     assert_eq!(
         session.session.heap.eval.eval_roots.frame_depth(),
@@ -863,7 +863,7 @@ fn lapply_error_mid_iteration_propagates_exactly() {
     // error in element k unwinds the whole extent with the partial
     // result list unreachable — semantically invisible, but the error
     // itself must surface byte-identically.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval(
             "tryCatch(lapply(1:5, function(k) if (k == 3) stop(\"midway\") else k), error = function(e) conditionMessage(e))"
         );
@@ -903,7 +903,7 @@ fn assert_extent_peak_plateaus(label: &str, shape: impl Fn(u32) -> String) {
     let mut peaks_payload = Vec::new();
     let mut mid_collections = Vec::new();
     for size in [25_000u32, 50_000, 100_000] {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         session.eval("0");
         session.session.heap.reset_peak_live_count();
         session.session.heap.reset_peak_payload_bytes();
@@ -965,7 +965,7 @@ fn eval_expression_loop_allocation_peak_plateaus() {
 // collections separately from bootstrap and end-of-script maintenance.
 fn check_gc_torture(label: &str, exercise: impl FnOnce(&mut PureSession)) -> usize {
     let started = web_time::Instant::now();
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let before = session.inner().heap.mid_eval_collection_count();
     exercise(&mut session);
     let heap = &session.inner().heap;
@@ -1085,7 +1085,7 @@ fn with_calling_handlers_body_loop_collects_mid_evaluation() {
     // Registration itself is not the proof — the allocation-heavy loop
     // is the first operand's own evaluation, inside the dynamic extent
     // the opaque implementation used to veto wholesale.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1106,7 +1106,7 @@ fn with_calling_handlers_body_loop_collects_mid_evaluation() {
 
 #[test]
 fn with_restarts_body_loop_collects_mid_evaluation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1130,7 +1130,7 @@ fn trycatch_error_handler_body_collects_and_preserves_condition() {
     // The handler application is user evaluation inside tryCatch's
     // extent too: the condition object must survive the handler body's
     // own collections and still produce byte-identical output afterwards.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1152,7 +1152,7 @@ fn trycatch_error_handler_body_collects_and_preserves_condition() {
 fn trycatch_condition_survives_handler_expression_collection() {
     // GNU forces the handler expressions in list(...) before evaluating
     // the guarded expression. Their loops must still be able to collect.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1172,7 +1172,7 @@ fn trycatch_condition_survives_handler_expression_collection() {
 
 #[test]
 fn list_retains_earlier_values_during_argument_collection() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1188,7 +1188,7 @@ x$second"#,
 
 #[test]
 fn trycatch_preserves_condition_during_handler_body_collection() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1204,7 +1204,7 @@ fn restart_handler_body_collects_and_preserves_invocation_payload() {
     // The restart frame pops before its handler applies. The invocation
     // argument and popped handler therefore ride only the transparent
     // form's scoped frame across collections inside the handler body.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1228,7 +1228,7 @@ fn eval_data_mask_survives_evaluated_loop_collections() {
     // A list envir materializes a fresh data-mask frame that no user
     // environment references. It must stay rooted while the eval'd
     // loop collects, then still supply the binding afterwards.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("0");
     let mid_before = session.session.heap.mid_eval_collection_count();
     let result = session.eval(&format!(
@@ -1252,7 +1252,7 @@ fn condition_eval_root_stack_empties_at_statement_boundary() {
     // Every transparent condition/eval extent frame is scoped: normal,
     // handled-error, restart-invocation, and unhandled-error paths all
     // close LIFO before the statement boundary.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("tryCatch(stop(\"boom\"), error = function(e) 1)");
     session.eval("withRestarts(invokeRestart(\"escape\", 1), escape = function(x) x)");
     session.eval("withCallingHandlers(1, warning = function(w) w)");
@@ -1272,7 +1272,7 @@ fn eval_root_stack_empties_at_statement_boundary() {
     // evaluation unwinds, so the stack is empty at rest. A leaked frame
     // would retain garbage forever — and signal a LIFO violation in
     // the making.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("{ i <- 0; while (i < 100) { i <- i + 1; x <- numeric(100) } }");
     assert_eq!(
         session.session.heap.eval.eval_roots.frame_depth(),
@@ -1294,7 +1294,7 @@ fn eval_root_stack_empties_at_statement_boundary() {
 fn control_form_semantic_parity() {
     // Invisibility and error behavior of the intercepted forms — the
     // byte-exact GNU contract the dispatch bypass must preserve.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Loop results are invisible: nothing prints for the while itself.
     let result = session.eval("while (FALSE) 1");
     assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
@@ -1344,7 +1344,7 @@ fn control_form_semantic_parity() {
 
 #[test]
 fn retained_values_survive_across_evaluations() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let handle = session.define_retained("c(1, 2, 3)").expect("define");
     // Later evaluations must not disturb the retained value — the
     // root keeps it live exactly as the FFI surface needs.
@@ -1359,8 +1359,8 @@ fn retained_values_survive_across_evaluations() {
 
 #[test]
 fn retained_handles_reject_foreign_live_and_dropped_sessions() {
-    let mut owner = PureSession::new();
-    let mut other = PureSession::new();
+    let mut owner = PureSession::try_new().expect("initialize session");
+    let mut other = PureSession::try_new().expect("initialize session");
     let foreign = owner.define_retained("11L").unwrap();
     let local = other.define_retained("22L").unwrap();
     assert_ne!(foreign, local);
@@ -1396,8 +1396,8 @@ fn retained_handles_reject_foreign_live_and_dropped_sessions() {
 
 #[test]
 fn numeric_handles_cannot_release_a_typed_root_in_another_session() {
-    let mut owner = PureSession::new();
-    let mut other = PureSession::new();
+    let mut owner = PureSession::try_new().expect("initialize session");
+    let mut other = PureSession::try_new().expect("initialize session");
     let number = owner.define_retained("1L").unwrap();
     let typed = other.define_handle("2L").unwrap();
     assert!(other.retained_snapshot(number).is_err());
@@ -1408,7 +1408,7 @@ fn numeric_handles_cannot_release_a_typed_root_in_another_session() {
 
 #[test]
 fn released_handles_go_stale() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let handle = session.define_retained("42").expect("define");
     assert!(session.validate_retained(handle));
     session.remove_retained(handle);
@@ -1421,7 +1421,7 @@ fn released_handles_go_stale() {
 
 #[test]
 fn set_retained_replaces_the_value() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let roots = |s: &PureSession| s.session.heap.arena.retained_roots.live_count();
     let before = roots(&session);
     let handle = session.define_retained("1").unwrap();
@@ -1448,7 +1448,7 @@ fn set_retained_replaces_the_value() {
 
 #[test]
 fn result_budget_checks_metadata_shared_values_and_handles_before_export() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_result_limit(Some(1024));
     for source in [
         "strrep('a',2048)",
@@ -1476,7 +1476,7 @@ fn result_budget_checks_metadata_shared_values_and_handles_before_export() {
 
 #[test]
 fn result_budget_covers_diagnostics_and_raw_stdout() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_result_limit(Some(256));
     let result = session.eval("cat(strrep('x',512)); message(strrep('y',512))");
     assert_eq!(result.stdout_bytes.len(), 256);
@@ -1509,7 +1509,7 @@ fn register_synthetic_package(session: &mut PureSession) {
 
 #[test]
 fn library_attaches_namespace_into_the_search_path() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     register_synthetic_package(&mut session);
     let namespace = session.session.heap.packages.package_registry["synthetic"];
     let namespace_parent = crate::value::env::enclosure_of(&session.session.heap, namespace);
@@ -1544,7 +1544,7 @@ fn library_attaches_namespace_into_the_search_path() {
 
 #[test]
 fn namespace_access_resolves_without_attach() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     register_synthetic_package(&mut session);
     // :: reaches into the namespace directly — no library() needed,
     // exactly as GNU's namespace access precedes attachment.
@@ -1559,7 +1559,7 @@ fn namespace_access_resolves_without_attach() {
 
 #[test]
 fn require_answers_boolean() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     register_synthetic_package(&mut session);
     // GNU: require returns its logical INVISIBLY — nothing auto-prints
     // at the top level, but the value binds exactly as any other.
@@ -1575,7 +1575,7 @@ fn require_answers_boolean() {
 
 #[test]
 fn missing_package_errors_with_gnu_message() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let err = session
         .eval_output("library(nonexistent)")
         .expect_err("expected an error");
@@ -1587,7 +1587,7 @@ fn missing_package_errors_with_gnu_message() {
 
 #[test]
 fn missing_namespace_member_errors() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     register_synthetic_package(&mut session);
     let err = session
         .eval_output("synthetic::absent_name")
@@ -1597,7 +1597,7 @@ fn missing_namespace_member_errors() {
 
 #[test]
 fn memory_cap_unwinds_runaway_allocation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // A cap far below what the loop allocates — each iteration's
     // vector payload accumulates until the poll trips exactly as the
     // facade's arena cap unwinds the old world.
@@ -1610,7 +1610,7 @@ fn memory_cap_unwinds_runaway_allocation() {
 
 #[test]
 fn generous_memory_cap_lets_evaluation_finish() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
     let result = session.eval_output("sum(1:100)");
     assert!(result.is_ok(), "err: {:?}", result.err());
@@ -1619,7 +1619,7 @@ fn generous_memory_cap_lets_evaluation_finish() {
 
 #[test]
 fn rendering_scene_and_file_devices_account_for_retained_bytes() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
     let before = session.payload_bytes();
@@ -1652,7 +1652,7 @@ fn rendering_scene_and_file_devices_account_for_retained_bytes() {
 
 #[test]
 fn render_plot_scene_rejects_snapshot_when_memory_cap_is_too_tight() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
     let baseline = session.eval_output("1 + 1");
     assert!(baseline.is_ok());
@@ -1682,7 +1682,7 @@ fn render_plot_scene_rejects_snapshot_when_memory_cap_is_too_tight() {
 
 #[test]
 fn output_cap_truncates_runaway_emission() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_output_limit(Some(256));
     // Each iteration emits well past 256 bytes combined — the buffer
     // stops growing exactly as the facade's output limit contracts.
@@ -1701,7 +1701,7 @@ fn output_cap_truncates_runaway_emission() {
 
 #[test]
 fn result_budget_rejects_oversized_exports() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_result_limit(Some(512));
     let result = session.eval("1:1000");
     match result.typed {
@@ -1714,7 +1714,7 @@ fn result_budget_rejects_oversized_exports() {
 
 #[test]
 fn result_budget_admits_fitting_exports() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_result_limit(Some(1024 * 1024));
     let result = session.eval("1:10");
     assert!(
@@ -1726,7 +1726,7 @@ fn result_budget_admits_fitting_exports() {
 
 #[test]
 fn arena_stats_report_live_occupancy() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // GC timing is workload-dependent — the R-level bootstrap's parse
     // trees collect during the first evaluation whenever they cross
     // the threshold — so the baseline measures after a priming
@@ -1744,7 +1744,7 @@ fn arena_stats_report_live_occupancy() {
 
 #[test]
 fn host_and_r_share_session_paths_and_interaction_mode() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let dir = session.runtime_info().temp_dir;
     assert_eq!(
         session.eval("tempdir()").typed,
@@ -1780,7 +1780,7 @@ fn host_and_r_share_session_paths_and_interaction_mode() {
 
 #[test]
 fn runtime_info_reports_active_session() {
-    let session = PureSession::new();
+    let session = PureSession::try_new().expect("initialize session");
     let info = session.runtime_info();
     assert!(info.is_active);
     // The R-visible library paths exactly as .libPaths() reads them —
@@ -1791,7 +1791,7 @@ fn runtime_info_reports_active_session() {
 
 #[test]
 fn node_cap_limits_allocation() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // The baseline measures after a priming evaluation exactly as the
     // occupancy test pins: the bootstrap's parse artifacts collect at
     // the first capped boundary, so an unprimed baseline overstates
@@ -1815,7 +1815,7 @@ fn node_cap_limits_allocation() {
 
 #[test]
 fn resource_limits_read_back_configuration() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_memory_cap_bytes(Some(64 * 1024 * 1024));
     session.set_node_cap(Some(500_000));
     let limits = session.resource_limits();
@@ -1825,7 +1825,7 @@ fn resource_limits_read_back_configuration() {
 
 #[test]
 fn graphics_mfrow_progression_matches_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // The device geometry the oracle pins: 640x480 raster at 72dpi.
     session.session.heap.graphics.set_device_size(640.0, 480.0);
     let script = r#"
@@ -1876,15 +1876,15 @@ plot.new(); emit("col-implicit")
 "#;
     let row_expected = "row-mfg|2,2,2,3|TRUE|TRUE\nrow-false|2,2,2,3|TRUE|TRUE\nrow-first|1,1,2,3|TRUE|FALSE\nrow-next|1,2,2,3|FALSE|FALSE\ninvalid|invalid value specified for graphical parameter \"mfg\"\nrow-after-invalid|1,3,2,3|FALSE|FALSE\n";
     let col_expected = "col-mfg|2,2,2,3|TRUE|TRUE\ncol-false|2,2,2,3|TRUE|TRUE\ncol-first|1,1,2,3|TRUE|FALSE\ncol-next|2,1,2,3|FALSE|FALSE\ncol-implicit|1,2,2,3|FALSE|FALSE\n";
-    let mut row_session = PureSession::new();
+    let mut row_session = PureSession::try_new().expect("initialize session");
     assert_eq!(row_session.eval(row_script).stdout, row_expected, "row");
-    let mut col_session = PureSession::new();
+    let mut col_session = PureSession::try_new().expect("initialize session");
     assert_eq!(col_session.eval(col_script).stdout, col_expected, "col");
 }
 
 #[test]
 fn graphics_mfrow_coercion_matches_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"
 emit <- function(tag) {
   cat(tag, "|", paste(par("mfg"), collapse=","), "|",
@@ -1909,7 +1909,7 @@ emit("col-after-errors")
 
 #[test]
 fn graphics_physical_coupling_matches_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.session.heap.graphics.set_device_size(640.0, 480.0);
     let script = r#"
 emit <- function(tag) {
@@ -1943,7 +1943,7 @@ fn graphics_near_i32_max_values_are_safe() {
     // GNU's overflow-hardened behavior exactly as the oracle pins:
     // huge-but-valid grids step without overflow, and out-of-range
     // mfrow rejects atomically with the exact error text.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"
 par(mfrow=c(46340,46340)); par(mfg=c(46340,46340))
 cat("large|", paste(par("mfg"), collapse=","), "\n", sep="")
@@ -1955,7 +1955,7 @@ cat("max-mfg|", paste(par("mfg"), collapse=","), "|page|", par("page"), "\n", se
     let expected = "large|46340,46340,46340,46340\npage|TRUE|mfg|1,2147483647,1,2147483647\nmax-mfg|1,2147483647,1,2147483647|page|TRUE\n";
     assert_eq!(session.eval(script).stdout, expected, "large values");
 
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let wrap_script = r#"
 par(mfrow=c(46340,46340)); par(mar=rep(0,4))
 cat("start|", paste(par("mfg"), collapse=","), "\n", sep="")
@@ -1977,7 +1977,7 @@ cat("after|", paste(par("mfg"), collapse=","), "|",
 #[test]
 fn graphics_scene_clear_follows_gnu_page_semantics() {
     use r_graphics_engine::{Color, DrawOperation};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let clear_count = |session: &PureSession| session.session.heap.graphics.page_count() as usize;
     // First plot.new on a fresh device clears exactly once, white.
     session.eval("plot.new()");
@@ -2017,7 +2017,7 @@ fn graphics_scene_clear_follows_gnu_page_semantics() {
 #[test]
 fn graphics_lines_emit_scene_paths() {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); lines(c(0,1), c(0,1))");
     let ops = session.session.heap.graphics.scene().operations();
     let paths: Vec<_> = ops
@@ -2041,7 +2041,7 @@ fn graphics_lines_emit_scene_paths() {
         assert!(y0 > y1, "user y increases bottom to top — raster flips");
     }
     // NA breaks the line exactly as GNU's segment splitting.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); lines(c(0,.5,NA,1), c(0,.5,NA,1))");
     let ops = session.session.heap.graphics.scene().operations();
     let moves = ops
@@ -2059,7 +2059,7 @@ fn graphics_lines_emit_scene_paths() {
 #[test]
 fn graphics_user_conversion_hits_plot_corners_exactly() {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.session.heap.graphics.set_device_size(640.0, 480.0);
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); lines(c(0,1), c(0,1))");
     let g = &session.session.heap.graphics;
@@ -2105,7 +2105,7 @@ fn graphics_user_conversion_hits_plot_corners_exactly() {
 #[test]
 fn graphics_rect_emit_fills_and_recycles() {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); rect(0.1, 0.1, 0.5, 0.9)");
     let ops = session.session.heap.graphics.scene().operations();
     let quads: Vec<_> = ops
@@ -2119,7 +2119,7 @@ fn graphics_rect_emit_fills_and_recycles() {
     assert!(matches!(quads[0].commands.last(), Some(PathCommand::Close)));
     // Recycling: scalar left/bottom against vector right/top yields
     // the vector length exactly as GNU's lockstep recycling.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); rect(0, 0, c(.3,.6,.9), 1)");
     let count = session
         .session
@@ -2136,7 +2136,7 @@ fn graphics_rect_emit_fills_and_recycles() {
 #[test]
 fn graphics_rect_honors_named_color_arguments() {
     use r_graphics_engine::{Color, DrawOperation};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); rect(0.1, 0.1, 0.5, 0.5, col=\"red\", border=\"blue\")");
     let ops = session.session.heap.graphics.scene().operations();
     let path = ops
@@ -2150,7 +2150,7 @@ fn graphics_rect_honors_named_color_arguments() {
     assert_eq!(path.fill, Color::RED, "named col fills");
     assert_eq!(path.stroke.color, Color::BLUE, "named border strokes");
     // Palette indices resolve 1-based exactly as col2rgb.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); rect(0.1, 0.1, 0.5, 0.5, col=2)");
     let path = session
         .session
@@ -2182,7 +2182,7 @@ fn graphics_rect_honors_named_color_arguments() {
 #[test]
 fn graphics_points_emit_symbols() {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); points(c(.2,.8), c(.5,.5))");
     let count = session
         .session
@@ -2195,7 +2195,7 @@ fn graphics_points_emit_symbols() {
         .count();
     assert_eq!(count, 2, "two point symbols");
     // filled circle: pch 16 fills exactly as GNU's solid bullet.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); points(0.5, 0.5, pch=16, col=\"red\")");
     let path = session
         .session
@@ -2213,7 +2213,7 @@ fn graphics_points_emit_symbols() {
     assert_eq!(path.fill.a, 255, "filled symbol carries opaque color");
     assert_eq!(path.fill.r, 255, "red channel");
     // plus: pch 3 strokes two lines through the center
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); points(0.5, 0.5, pch=3)");
     let path = session
         .session
@@ -2238,7 +2238,7 @@ fn graphics_points_emit_symbols() {
 
 #[test]
 fn scene_snapshot_roundtrips_through_the_engine_codec() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_device_size(640.0, 480.0);
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); lines(c(0,1), c(0,1))");
     let bytes = session.scene_snapshot();
@@ -2252,7 +2252,7 @@ fn scene_snapshot_roundtrips_through_the_engine_codec() {
 #[test]
 fn graphics_text_emit_labels() {
     use r_graphics_engine::{DrawOperation, TextAnchor};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); text(0.5, 0.5, \"hello\")");
     let ops = session.session.heap.graphics.scene().operations();
     let texts: Vec<_> = ops
@@ -2274,7 +2274,7 @@ fn graphics_text_emit_labels() {
         "12pt base at cex 1"
     );
     // labels recycle against coordinates exactly as GNU.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval("plot.new(); plot.window(c(0,1), c(0,1)); text(c(.2,.8), c(.5,.5), c(\"a\",\"b\"))");
     let count = session
@@ -2291,7 +2291,7 @@ fn graphics_text_emit_labels() {
 
 #[test]
 fn pretty_matches_gnu_tick_sequences() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = session.eval(
         r#"
 cat(paste(pretty(1:100), collapse=","), "\n", sep="")
@@ -2309,7 +2309,7 @@ cat(length(pretty(numeric(0))), "\n", sep="")
 
 #[test]
 fn pretty_date_and_difftime_units_match_the_gnu_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = session.eval(
         r#"
 x <- as.Date("2008-04-22 09:45") + 0:5
@@ -2337,7 +2337,7 @@ mins|10|600|0.1666667
 
 #[test]
 fn cut_datetime_and_calendar_sequences_match_the_gnu_oracle() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let out = session.eval(
         r#"
 x <- seq(as.POSIXct("2000-01-01"), by = "days", length = 20)
@@ -2403,7 +2403,7 @@ fn grconvert_matches_the_margin_oracle() {
     // GNU's exact capture: 160x120 raster, one-line margins, exact
     // axis styles — user corners hit the margin edges in device
     // units exactly as the pinned output.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.session.heap.graphics.set_device_size(160.0, 120.0);
     let out = session.eval(
         r#"
@@ -2418,7 +2418,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
 #[test]
 fn graphics_axis_emit_line_ticks_and_labels() {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); axis(1)");
     let ops = session.session.heap.graphics.scene().operations();
     let paths: Vec<_> = ops
@@ -2445,7 +2445,7 @@ fn graphics_axis_emit_line_ticks_and_labels() {
         .count();
     assert_eq!(labels, 6, "six tick labels");
     // Explicit at= positions win exactly as GAxis.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); axis(2, at=c(0.25, 0.75))");
     let labels: Vec<String> = session
         .session
@@ -2465,7 +2465,7 @@ fn graphics_axis_emit_line_ticks_and_labels() {
 #[test]
 fn graphics_margin_text_is_visible_and_restores_data_clip() {
     use r_graphics_engine::DrawOperation;
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot(1:3, main='LOESS μ'); mtext('note', side=3); lines(1:3)");
     let graphics = &session.session.heap.graphics;
     let regions = graphics.layout.regions();
@@ -2488,7 +2488,7 @@ fn graphics_margin_text_is_visible_and_restores_data_clip() {
 #[test]
 fn graphics_plot_composes_the_full_frame() {
     use r_graphics_engine::DrawOperation;
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot(c(1,2,3), c(2,4,3))");
     let ops = session.session.heap.graphics.scene().operations();
     // The composition emits: the clear, point symbols, two axis
@@ -2504,7 +2504,7 @@ fn graphics_plot_composes_the_full_frame() {
     assert!(paths >= 6, "points + axes + box emit paths: {paths}");
     assert!(texts >= 8, "axis labels emit text: {texts}");
     // plot(x) alone plots against the index exactly as xy.coords.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot(c(5,3,4))");
     let count = session.session.heap.graphics.scene().operations().len();
     assert!(count > 5, "single-vector plot composes");
@@ -2517,7 +2517,7 @@ fn graphics_plot_composes_the_full_frame() {
 fn graphics_segments_abline_polygon_emit_paths() {
     use r_graphics_engine::{DrawOperation, PathCommand};
     // segments recycle endpoints and split nothing without NA.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval(
         "plot.new(); plot.window(c(0,1), c(0,1)); segments(0.1, 0.1, c(0.9, 0.8), c(0.9, 0.2))",
     );
@@ -2532,7 +2532,7 @@ fn graphics_segments_abline_polygon_emit_paths() {
         .count();
     assert_eq!(paths, 2, "recycled endpoints emit two segments");
     // abline h/v span the window exactly.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); abline(h=0.5, v=0.5)");
     let spans: Vec<&r_graphics_engine::Path> = session
         .session
@@ -2548,7 +2548,7 @@ fn graphics_segments_abline_polygon_emit_paths() {
         .collect();
     assert_eq!(spans.len(), 2, "h and v each emit one line");
     // polygon closes its path.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval(
             "plot.new(); plot.window(c(0,1), c(0,1)); polygon(c(0.2, 0.8, 0.5), c(0.2, 0.2, 0.8), col='red')",
         );
@@ -2575,7 +2575,7 @@ fn graphics_segments_abline_polygon_emit_paths() {
 fn graphics_lwd_lty_cascade_into_strokes() {
     use r_graphics_engine::DrawOperation;
     // par(lwd) scales stroke width exactly.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); par(lwd=3); lines(c(0,1), c(0,1))");
     let width = session
         .session
@@ -2592,7 +2592,7 @@ fn graphics_lwd_lty_cascade_into_strokes() {
         .unwrap();
     assert_eq!(width, 3.0, "lwd scales the stroke width");
     // par(lty='dashed') produces the 4,4 dash in width units.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval("plot.new(); plot.window(c(0,1), c(0,1)); par(lty='dashed'); lines(c(0,1), c(0,1))");
     let dashed = session
@@ -2610,7 +2610,7 @@ fn graphics_lwd_lty_cascade_into_strokes() {
         .expect("dashed stroke carries a dash pattern");
     assert_eq!(dashed.intervals, vec![4.0, 4.0], "GNU dashed intervals");
     // solid is the default — no dash pattern.
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("plot.new(); plot.window(c(0,1), c(0,1)); lines(c(0,1), c(0,1))");
     let solid = session
         .session
@@ -2629,7 +2629,7 @@ fn graphics_lwd_lty_cascade_into_strokes() {
 
 #[test]
 fn data_loads_datasets_into_the_calling_environment() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("data(iris)");
     // GNU returns the loaded names invisibly — nothing prints, the
     // binding lands in the calling frame exactly as data() promises.
@@ -2678,7 +2678,7 @@ fn data_loads_datasets_into_the_calling_environment() {
 
 #[test]
 fn save_load_closure_roundtrips_environment_identity() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     for step in [
         "fun <- function(x, y = 2L) x + y",
         "f <- tempfile()",
@@ -2714,7 +2714,7 @@ fn save_load_closure_roundtrips_environment_identity() {
 
 #[test]
 fn file_path_with_an_empty_component_returns_character_zero() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"stopifnot(identical(file.path(character(0), "x"), character()),
                             identical(file.path("x", NULL), character()))"#;
     assert_eq!(session.eval_output(script).unwrap(), "");
@@ -2722,7 +2722,7 @@ fn file_path_with_an_empty_component_returns_character_zero() {
 
 #[test]
 fn browser_files_roundtrip() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.import_file("/data/x.bin", &[1, 2, 3]);
     session.import_file("/data/y.bin", &[4, 5]);
     assert_eq!(
@@ -2743,7 +2743,7 @@ fn browser_files_roundtrip() {
 /// across the normalization exactly as the wasm host consumes it.
 #[test]
 fn browser_enabled_list_files_excludes_runtime_resources_but_r_sees_them() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session.import_file("data/x.bin", &[1, 2, 3]);
     assert_eq!(
@@ -2769,7 +2769,7 @@ fn browser_enabled_list_files_excludes_runtime_resources_but_r_sees_them() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn eval_interactive_renders_drawing_and_skips_arithmetic() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Arithmetic produces output without pixels exactly as the
     // facade's no-drawing contract.
     let plain = session
@@ -2793,8 +2793,8 @@ fn eval_interactive_renders_drawing_and_skips_arithmetic() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn interactive_layers_use_xy_coords_across_commands() {
-    let mut split = PureSession::new();
-    let mut combined = PureSession::new();
+    let mut split = PureSession::try_new().expect("initialize session");
+    let mut combined = PureSession::try_new().expect("initialize session");
     let first = split
         .eval_interactive("plot(1:2)", 240, 180)
         .unwrap()
@@ -2864,7 +2864,7 @@ fn interactive_layers_use_xy_coords_across_commands() {
 
 #[test]
 fn record_scene_captures_owned_operations_and_rejects_blank_evals() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let scene = session
         .record_scene("plot(c(1,2,3), c(1,4,9))", 200, 150)
         .expect("plot records a scene");
@@ -2884,7 +2884,7 @@ fn record_scene_captures_owned_operations_and_rejects_blank_evals() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn render_with_dimensions_yields_png_only_for_drawing() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let png = session
         .render_with_dimensions("plot(c(1,2,3), c(1,4,9))", 200, 150)
         .expect("drawing renders");
@@ -2908,7 +2908,7 @@ fn render_with_dimensions_yields_png_only_for_drawing() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn host_capture_records_raster_plots_and_replays_after_serialization() {
-    let mut source = PureSession::new();
+    let mut source = PureSession::try_new().expect("initialize session");
     source.enable_browser_files();
     source
         .render_with_dimensions(
@@ -2928,7 +2928,7 @@ fn host_capture_records_raster_plots_and_replays_after_serialization() {
         "[1] 1"
     );
 
-    let mut target = PureSession::new();
+    let mut target = PureSession::try_new().expect("initialize session");
     target.enable_browser_files();
     target.import_file("recorded.rds", &recording);
     let replay = target
@@ -2949,7 +2949,7 @@ fn png_dimensions(png: &[u8]) -> (u32, u32) {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn file_device_survives_host_render_at_own_geometry() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output("png('leak.png'); plot(1:3)")
@@ -2972,7 +2972,7 @@ fn file_device_survives_host_render_at_own_geometry() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn device_switch_mid_render_keeps_host_geometry() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
 
     let host = session
@@ -2992,7 +2992,7 @@ fn device_switch_mid_render_keeps_host_geometry() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn superseded_file_device_flushes_at_original_geometry() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output("png('old.png'); plot(1:3)")
@@ -3019,7 +3019,7 @@ fn superseded_file_device_flushes_at_original_geometry() {
 
 #[test]
 fn file_device_survives_record_scene_at_own_geometry() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output("svg('record-leak.svg'); plot(1:3)")
@@ -3045,7 +3045,7 @@ fn file_device_survives_record_scene_at_own_geometry() {
 
 #[test]
 fn dev_off_inside_record_scene_returns_to_host_surface() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
 
     let scene = session
@@ -3069,7 +3069,7 @@ fn dev_off_inside_record_scene_returns_to_host_surface() {
 
 #[test]
 fn close_flushes_pending_svg_device_output() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output("svg('close.svg'); plot(1:3)")
@@ -3089,7 +3089,7 @@ fn close_flushes_pending_svg_device_output() {
 
 #[test]
 fn close_flushes_pending_pdf_device_output() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     session
         .eval_output("pdf('close.pdf'); plot(1:3)")
@@ -3105,7 +3105,7 @@ fn close_flushes_pending_pdf_device_output() {
 
 #[test]
 fn memory_budget_rejects_oversize_allocation_and_recovers() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 1000,
         max_execution_time_ms: 15000,
@@ -3131,7 +3131,7 @@ fn memory_budget_rejects_oversize_allocation_and_recovers() {
 
 #[test]
 fn browser_files_intercept_r_file_operations() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.import_file("data/x.csv", b"1,2\n3,4\n");
     session.enable_browser_files();
     // R code reads the virtual bytes through the connection channel —
@@ -3159,7 +3159,7 @@ fn browser_files_intercept_r_file_operations() {
 
 #[test]
 fn browser_files_connection_reads_stay_virtual() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.import_file("data/lines.txt", b"alpha\nbeta\n");
     session.enable_browser_files();
     // The connection-mediated path — file() plus readLines(con) —
@@ -3188,7 +3188,7 @@ fn browser_files_connection_reads_stay_virtual() {
 
 #[test]
 fn browser_files_writes_never_escape_enabled() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     // writeLines through a connection lands in the virtual store —
     // exportable host-side immediately, exactly as the browser needs.
@@ -3207,7 +3207,7 @@ fn browser_files_writes_never_escape_enabled() {
 
 #[test]
 fn handle_lifecycle_matches_facade_contract() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // Snapshots compare against direct evaluation of the same
     // expression — representation details stay out of the contract.
     let reference = |session: &mut PureSession, expr: &str| session.eval(expr).typed;
@@ -3256,8 +3256,8 @@ fn handle_lifecycle_matches_facade_contract() {
 
 #[test]
 fn handle_rejects_foreign_session() {
-    let mut first = PureSession::new();
-    let mut second = PureSession::new();
+    let mut first = PureSession::try_new().expect("initialize session");
+    let mut second = PureSession::try_new().expect("initialize session");
     let handle = first.define_handle("1").expect("define");
     assert!(second.read_handle(&handle).is_err());
     assert!(second.remove_handle(&handle).is_err());
@@ -3265,7 +3265,7 @@ fn handle_rejects_foreign_session() {
 
 #[test]
 fn retained_values_survive_allocation_pressure() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let handle = session.define_handle("'preserved'").expect("define");
     // Ordinary evaluation allocates and collects freely; the root
     // keeps the retained value live exactly as the facade's private
@@ -3283,7 +3283,7 @@ fn retained_values_survive_allocation_pressure() {
 
 #[test]
 fn baked_package_inventory_reports_base_set() {
-    let session = PureSession::new();
+    let session = PureSession::try_new().expect("initialize session");
     // The inventory is the filesystem scan exactly as GNU's
     // installed.packages — baked runtime packages are not
     // filesystem-installed, so a scratch-pathed session scans empty…
@@ -3299,7 +3299,7 @@ fn baked_package_inventory_reports_base_set() {
 
 #[test]
 fn runtime_paths_configure_and_compute() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.configure_runtime_paths(crate::host::facade::RuntimePaths::new(
         "/data/app",
         "/data/cache",
@@ -3338,7 +3338,7 @@ fn filesystem_package_loads_and_evaluates() {
 
     std::fs::create_dir_all(library.join("tiny/data")).unwrap();
     std::fs::write(library.join("tiny/data/tiny_data.R"), "tiny_data <- 55L\n").unwrap();
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.configure_android_runtime(&crate::host::facade::AndroidRuntimePaths::new(
         root.join("files").to_string_lossy().into_owned(),
         root.join("cache").to_string_lossy().into_owned(),
@@ -3368,7 +3368,7 @@ fn filesystem_package_loads_and_evaluates() {
 #[test]
 fn parallel_sessions_keep_package_data_dispatch_and_output_isolated() {
     fn exercise(value: i32) {
-        let mut session = PureSession::new();
+        let mut session = PureSession::try_new().expect("initialize session");
         session.enable_browser_files();
         session.import_file(
             "lib/tiny/DESCRIPTION",
@@ -3429,12 +3429,12 @@ fn parallel_sessions_keep_package_data_dispatch_and_output_isolated() {
 
 #[test]
 fn null_evaluates_to_null() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let result = session.eval("NULL");
     assert_eq!(result.typed, RValue::Null);
 }
 fn assert_gc_dispatch(code: &str, collects: bool) {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.set_resource_limits(crate::host::values::RResourceLimits {
         max_eval_depth: 0,
         max_execution_time_ms: 0,
@@ -3627,7 +3627,7 @@ stopifnot(answer==42)"#,
 
 #[test]
 fn bounded_gc_uncaught_dispatch_error_restores_state() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.eval("f <- function(x) UseMethod('f')");
     session.eval("f.default <- function(x) { gc(); for (i in 1L) NULL; stop('expected') }");
     let before = session.session.heap.mid_eval_collection_count();
@@ -3645,7 +3645,7 @@ fn bounded_gc_uncaught_dispatch_error_restores_state() {
 #[test]
 #[cfg(feature = "renderplot-device")]
 fn interactive_capture_closes_and_reopens_on_drawing() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     let closed = session
         .eval_interactive(

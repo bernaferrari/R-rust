@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn is_primitive_follows_gnu_baseenv_classification() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat('classify|', is.primitive(sum), '|', is.primitive(eval), '|', is.primitive(match), '|', is.primitive(`<-`), '|\n', sep='')
@@ -22,7 +22,8 @@ cat('exec|', Exec(quote(1+2), baseenv()), '|', Tailcall(sum,1,2), '|\n', sep='')
 
 #[test]
 fn return_visibility_matches_gnu_primitive_and_wrapper_contracts() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 visible <- function(expr) withVisible(expr)$visible
@@ -57,7 +58,7 @@ stopifnot(visible(barplot(1:5,plot=FALSE)),visible(boxplot(1:5,plot=FALSE)),
 
 #[test]
 fn file_operation_status_vectors_are_visible() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session
         .eval_script(

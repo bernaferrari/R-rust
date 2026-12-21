@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn nested_replacement_evaluation_order_and_matrix_margins_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r##"line <- function(...) cat(..., "\n", sep="")
@@ -38,7 +38,7 @@ x<-list(); x$...<-9L; line('dots-dollar|',names(x)[1])
 
 #[test]
 fn nested_replacement_preserves_tmp_and_rhs_promise_shapes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r##"x<-list(c(1L,2L));events<-character()
@@ -69,7 +69,7 @@ cat('tmp-restored:', get('*tmp*'), ':', x[[1]][1], "\n", sep='')
 
 #[test]
 fn nested_replacement_closure_superassignment_and_invalid_forms_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r##"line <- function(...) cat(..., "\n", sep='')
@@ -100,7 +100,7 @@ show('constanttop', quote((1)[1] <- 3))
 
 #[test]
 fn unary_not_preserves_matrix_attributes_for_coefficient_masks() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r##"xm <- matrix(1:4, 2)
@@ -116,7 +116,8 @@ cat(paste(as.vector(ok), collapse=','), "\n", sep='')
 
 #[test]
 fn missing_positions_require_scalar_replacements_on_every_margin() {
-    r_base::session::Session::new()
+    r_base::session::Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (i in list(c(1, NA, 3, 4), c(1L,NA_integer_), c(TRUE,NA,FALSE,FALSE),

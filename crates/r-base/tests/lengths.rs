@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn lengths_observes_class_methods_and_retries_when_elements_are_long() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 x <- structure(list(1:2,letters[1:3]),class="bag")

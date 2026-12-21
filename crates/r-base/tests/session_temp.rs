@@ -10,8 +10,8 @@ fn temp(session: &mut Session) -> PathBuf {
 
 #[test]
 fn native_sessions_own_separate_private_temporary_directories() {
-    let mut a = Session::new();
-    let mut b = Session::new();
+    let mut a = Session::try_new().expect("initialize session");
+    let mut b = Session::try_new().expect("initialize session");
     let first = temp(&mut a);
     let second = temp(&mut b);
     assert_ne!(first, second);
@@ -38,7 +38,7 @@ fn native_sessions_own_separate_private_temporary_directories() {
     drop(a);
     assert!(!first.exists());
     assert!(second.is_dir());
-    let mut hosted = Session::new();
+    let mut hosted = Session::try_new().expect("initialize session");
     hosted.heap.io.temp_dir = Some(second.to_str().unwrap().to_owned());
     assert_eq!(temp(&mut hosted), second);
     drop(hosted);
@@ -47,7 +47,7 @@ fn native_sessions_own_separate_private_temporary_directories() {
 
 #[test]
 fn restricted_native_session_cannot_fall_back_to_the_shared_temp_root() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.heap.io.path_policy = Some(r_core::path_policy::PathPolicy::new(
         Vec::new(),
         String::new(),

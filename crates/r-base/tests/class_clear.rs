@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn zero_length_class_assignment_restores_implicit_class() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"show <- function(label, x) cat(label, paste(class(x), collapse=','), is.null(oldClass(x)), is.null(attr(x,'class')), '\n')
@@ -26,7 +26,7 @@ f <- 1:2; oldClass(f) <- 'foo'; oldClass(f) <- character(0); show('old0',f)
 
 #[test]
 fn class_assignment_coerces_atomic_storage_and_preserves_nonclass_attributes() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         i1 <- 1L; as(i1, "numeric") <- pi
         i2 <- 1L; as(i2, "double") <- pi
         stopifnot(identical(i1,3L), identical(i2,i1))

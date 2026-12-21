@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// answering the full row count rather than the pair length.
 #[test]
 fn compact_row_names_decode_matches_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(nrow(DNase), ncol(DNase), "\n")
 cat(paste(dim(DNase), collapse=","), "\n")
 cat(nrow(DNase[DNase$Run == 1,]), "\n")

@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn page_creation_validates_default_device_and_recovers() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -34,7 +34,7 @@ fn page_creation_validates_default_device_and_recovers() {
 
 #[test]
 fn portable_default_opens_without_writing_files_and_retains_layout() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut session.heap);
     session
         .eval_script(

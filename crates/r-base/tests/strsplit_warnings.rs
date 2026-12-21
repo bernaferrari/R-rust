@@ -5,7 +5,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn strsplit_reports_its_own_call_inside_handlers_and_try() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     session
         .eval_script(

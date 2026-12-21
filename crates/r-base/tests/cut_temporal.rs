@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn numeric_month_and_year_cut_steps_anchor_at_minimum_date() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"Dates <- seq(as.Date('2005/01/01'), as.Date('2009/01/01'), 'day')

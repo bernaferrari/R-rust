@@ -2,7 +2,8 @@
 use r_base::session::Session;
 #[test]
 fn time_series_parameters() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"local({
 x <- matrix(1:6,2)

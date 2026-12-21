@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn gnu_color_names_channels_and_diagnostics() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 pp <- palette(); names(pp) <- pp
 stopifnot(identical(colnames(col2rgb(pp)), unname(pp)),
           all(col2rgb(pp) == col2rgb(1:8)))
@@ -35,7 +35,7 @@ stopifnot(identical(msg(col2rgb(-2.7)),"numerical color values must be >= 0, fou
 
 #[test]
 fn native_color_matrix_checks_allocation_before_reserving() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script("x <- rep('blue', 10000L)").unwrap();
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120000);
     let error = session

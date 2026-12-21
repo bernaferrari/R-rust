@@ -4,7 +4,7 @@ use r_core::locale::NativeEncoding;
 
 #[test]
 fn stop_translates_marked_data_and_returns_native_condition_bytes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(

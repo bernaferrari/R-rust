@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn compact_row_names_compare_by_length_not_automatic_sign() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         a <- data.frame(x=1:5)
@@ -24,7 +25,8 @@ fn compact_row_names_compare_by_length_not_automatic_sign() {
 
 #[test]
 fn frame_duplicates_compare_typed_rows_in_both_directions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         Sys.setenv(TZ="Australia/Melbourne")
@@ -55,7 +57,8 @@ fn frame_duplicates_compare_typed_rows_in_both_directions() {
 
 #[test]
 fn names_replacement_drops_label_attributes_without_modifying_the_input() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         labels <- structure(c("A",NA), names=c("i","j"), other=1L)
@@ -72,7 +75,8 @@ fn names_replacement_drops_label_attributes_without_modifying_the_input() {
 
 #[test]
 fn one_dimensional_arrays_supply_vector_columns_and_row_labels() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 a <- array(1:3,3,dimnames=list(letters[1:3]))
@@ -91,7 +95,7 @@ stopifnot(identical(fit$offset,rep(0,10)),identical(rownames(fit$model),as.chara
 
 #[test]
 fn strings_as_factors_applies_to_character_components() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 a <- c("b","a","b",NA_character_)

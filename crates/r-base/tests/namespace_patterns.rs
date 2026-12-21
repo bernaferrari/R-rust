@@ -21,7 +21,7 @@ fn import(session: &mut Session, package: &str, directives: &str, source: &str) 
 
 #[test]
 fn export_patterns_match_local_names_including_explicit_hidden_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     import(
         &mut session,
         "patternlab",
@@ -50,7 +50,7 @@ private <- function() 6L"#,
 
 #[test]
 fn s4_exports_and_selected_imports_include_the_matching_metadata() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     import_classlab(&mut session);
     import(
         &mut session,
@@ -92,7 +92,7 @@ makeStone <- function() new("Pebble",weight=3)"#,
 
 #[test]
 fn two_providers_extend_the_same_generic_without_losing_methods() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     import_classlab(&mut session);
     import(
         &mut session,
@@ -132,7 +132,7 @@ export(readBoth)"#,
 
 #[test]
 fn a_private_class_is_rejected_and_an_ordinary_function_is_not_a_method() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     import_classlab(&mut session);
     import(
         &mut session,

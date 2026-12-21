@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn merge_preserves_non_key_column_classes_and_missing_rows() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 a <- data.frame(x = 1:4)
@@ -26,7 +27,8 @@ stopifnot(identical(empty$f,x$f[integer()]), identical(empty$d,y$d[integer()]))
 
 #[test]
 fn merge_dispatches_column_subsets_and_protects_earlier_results() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- data.frame(k=1:2, f=factor(c("a","b")))

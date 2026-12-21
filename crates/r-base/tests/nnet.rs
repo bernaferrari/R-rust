@@ -5,7 +5,7 @@ use r_base::session::Session;
 // Minimal namespace for exercising the registered interface directly.
 // The everyday analysis workflow separately runs the original CRAN archive.
 fn session(version: &str, library: &str) -> Session {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut s.heap);
     for (name, text) in [
         (

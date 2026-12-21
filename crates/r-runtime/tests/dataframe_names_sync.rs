@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// follows the rename exactly as the oracle arranges.
 #[test]
 fn dimnames_assignment_synchronizes_names() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"t <- data.frame(a=1:3, b=4:6)
 dimnames(t) <- list(c("x","y","z"), c("A","B"))
 cat(paste(t$A,collapse=","), "\n")

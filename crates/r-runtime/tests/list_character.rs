@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn list_and_expression_comparisons_match_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let text = session
         .eval_output(include_str!("fixtures/list-character-contract.R"))
         .unwrap();
@@ -11,7 +11,8 @@ fn list_and_expression_comparisons_match_gnu() {
 
 #[test]
 fn expression_comparison_keeps_operands_alive_and_preserves_names() {
-    PureSession::new()
+    PureSession::try_new()
+        .expect("initialize session")
         .eval_output(
             r#"
         stopifnot(identical(expression(a=1,b=x+1) == {invisible(gc());c("1","x + 1")},

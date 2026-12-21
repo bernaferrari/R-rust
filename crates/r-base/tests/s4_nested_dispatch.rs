@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn s4_nested_dispatch() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 setClass("MultiBase",slots=c(x="integer"))
 setClass("MultiMid",contains="MultiBase")
 setClass("MultiLeaf",contains="MultiMid")

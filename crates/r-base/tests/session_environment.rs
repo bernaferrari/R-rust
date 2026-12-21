@@ -5,8 +5,8 @@ use r_base::session::Session;
 fn interleaved_sessions_own_parser_flags_sequence_warnings_and_timezone() {
     let host = ["_R_USE_PIPEBIND_", "TZ", "RPORT_EOTC"];
     let before = host.map(std::env::var_os);
-    let mut left = Session::new();
-    let mut right = Session::new();
+    let mut left = Session::try_new().expect("initialize session");
+    let mut right = Session::try_new().expect("initialize session");
     let setup = r##"
 pipeval <- function() tryCatch(eval(parse(text = "4 |> x => sqrt(x)")), error = function(e) "disabled")
 invisible(Sys.unsetenv("_R_USE_PIPEBIND_"))

@@ -32,7 +32,7 @@ fn registry(s: &mut Session, id: PrimitiveId, text: &str) -> EvalResult {
 
 #[test]
 fn registry_control_forms_share_visibility_and_loop_safepoints() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     let value = registry(
         &mut s,
         IF,
@@ -72,7 +72,8 @@ fn registry_control_forms_share_visibility_and_loop_safepoints() {
 
 #[test]
 fn direct_and_do_call_control_forms_match_gnu() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (what in list("if", .Primitive("if"))) {

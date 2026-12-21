@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn grep_denies_compiled_storage_without_reporting_no_match() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script("pat <- strrep('ab',5000L)").unwrap();
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 512 * 1024);
     let err = session.eval_script("grepl(pat,'a')").unwrap_err();
@@ -22,7 +22,7 @@ stopifnot(identical(grepl('^(a|b)+$',c('abba','aX')),c(TRUE,FALSE)),
 
 #[test]
 fn regexpr_admits_capture_rows_for_missing_and_nonmatching_subjects() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script("pat <- paste0(strrep('(a)',64L),'z'); absent <- rep(NA_character_,2048L); miss <- rep('b',2048L)").unwrap();
     for expr in [
         "regexpr(pat, absent, perl=TRUE)",
@@ -55,7 +55,7 @@ fn simultaneous_regex_inputs_and_outputs_share_the_heap_limit() {
         "regexec('a',many,fixed=TRUE)",
         "regexpr('z',wide,fixed=TRUE)",
     ] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session
             .eval_script("many <- rep('a',131072L);wide <- strrep('a',200000L);invisible(gc())")
             .unwrap();
@@ -74,7 +74,7 @@ fn simultaneous_regex_inputs_and_outputs_share_the_heap_limit() {
 
 #[test]
 fn replacement_expansion_obeys_the_same_limit_across_engines_and_encodings() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("subject <- strrep('a',512L); repl <- strrep('x',4096L); invisible(gc())")
         .unwrap();
@@ -103,7 +103,7 @@ fn replacement_expansion_obeys_the_same_limit_across_engines_and_encodings() {
 
 #[test]
 fn perl_compilation_denial_does_not_become_a_warning_or_no_match() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"long <- strrep('ab',5000L); expanded <- strrep('\\X',100L); subject <- strrep('a',8192L); invisible(gc())"#).unwrap();
     let cap = session.heap.payload_bytes() + 512 * 1024;
     session.heap.limits.memory_cap_bytes = Some(cap);
@@ -127,7 +127,7 @@ fn perl_compilation_denial_does_not_become_a_warning_or_no_match() {
 
 #[test]
 fn raw_search_workspace_denial_is_recoverable_in_the_same_session() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("rawSubject <- charToRaw(strrep('a',131072L)); invisible(gc())")
         .unwrap();
@@ -160,7 +160,7 @@ fn raw_search_workspace_denial_is_recoverable_in_the_same_session() {
 
 #[test]
 fn approximate_matcher_and_result_growth_share_the_session_cap() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- rep('a',131072L); pat <- strrep('a',8192L); invisible(gc())")
         .unwrap();
@@ -181,7 +181,7 @@ fn approximate_matcher_and_result_growth_share_the_session_cap() {
 
 #[test]
 fn r_character_publication_is_admitted_at_heap_payload_width() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("x <- rep('a',32768L); invisible(gc())")
         .unwrap();

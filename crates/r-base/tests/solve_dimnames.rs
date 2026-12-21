@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn solve_drops_null_dimname_components_and_names_vector_answers() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"A <- diag(2)

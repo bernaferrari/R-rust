@@ -6,7 +6,7 @@ use r_base::session::Session;
 #[test]
 fn darwin_update_append_starts_at_eof_for_native_files_only() {
     for browser in [false, true] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         if browser {
             r_core::vfile::enable_browser_files(&mut session.heap);
         }

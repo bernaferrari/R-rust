@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn calls_are_indivisible_in_unlist_and_sapply() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         f <- function(i,j) call(":", i, j)
@@ -19,7 +20,8 @@ fn calls_are_indivisible_in_unlist_and_sapply() {
 
 #[test]
 fn constant_model_uses_new_data_rows_without_predictor_columns() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         d <- data.frame(x=1:5, row.names=letters[1:5])
@@ -37,7 +39,7 @@ fn constant_model_uses_new_data_rows_without_predictor_columns() {
 
 #[test]
 fn classed_column_length_and_recycling_follow_methods() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         x <- strptime(c("31121991", "31121992"), "%d%m%Y", tz="UTC")
         for (n in c(2,4)) {
             d <- data.frame(a=seq_len(n))
@@ -55,7 +57,8 @@ fn classed_column_length_and_recycling_follow_methods() {
 
 #[test]
 fn factor_subsetting_preserves_model_contrasts_until_refactoring() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 rate <- gl(2, 10, labels=c("Lo", "Hi"))
@@ -79,7 +82,8 @@ stopifnot(identical(attr(f[c(3,1,4)], "contrasts"), attr(f, "contrasts")),
 
 #[test]
 fn explicit_contrast_count_controls_matrix_width() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- factor(1:3)
@@ -102,7 +106,7 @@ stopifnot(is.null(attr(f, "contrasts")))
 
 #[test]
 fn logit_providers_preserve_attributes_and_gnu_tail_limits() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 g <- glm(y ~ x, family=binomial, data=data.frame(y=c(1,0,1,0), x=c(1,1,0,0)))
@@ -134,7 +138,8 @@ stopifnot(identical(err(link$linkfun(1L)),"Argument mu must be a nonempty numeri
 
 #[test]
 fn prcomp_keeps_singular_values_while_truncating_rotation() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 set.seed(16)

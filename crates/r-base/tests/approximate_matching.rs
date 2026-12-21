@@ -9,7 +9,13 @@ stopifnot(identical(c(list(0L[0]), rep(list(1:4), 2)),
     lapply(0:2, function(m) agrep(patt, chvec, max.distance=m, fixed=FALSE))
 ))
 "#;
-    assert_eq!(Session::new().eval_script(code).unwrap(), "");
+    assert_eq!(
+        Session::try_new()
+            .expect("initialize session")
+            .eval_script(code)
+            .unwrap(),
+        ""
+    );
 }
 
 #[test]
@@ -25,7 +31,10 @@ print(agrepl(pattern(),chvec, max.distance=1,fixed=FALSE))
 print(count)
 "#;
     assert_eq!(
-        Session::new().eval_script(code).unwrap(),
+        Session::try_new()
+            .expect("initialize session")
+            .eval_script(code)
+            .unwrap(),
         concat!(
             "ABC|xyz 0 6 \n",
             "ABC|xyz 1 1 2 3 4 5 6 \n",
@@ -88,7 +97,10 @@ p(agrep("^[[:alpha:]]{3}$",xx,max.distance=0,fixed=FALSE))
 p(agrep("^(a?)*$",xx,max.distance=0,fixed=FALSE))
 "#;
     assert_eq!(
-        Session::new().eval_script(code).unwrap(),
+        Session::try_new()
+            .expect("initialize session")
+            .eval_script(code)
+            .unwrap(),
         concat!(
             "character|abc,ABC|b,e\n",
             "logical|TRUE,TRUE,TRUE,TRUE,TRUE,TRUE,FALSE,FALSE|\n",
@@ -115,7 +127,7 @@ p(agrep("^(a?)*$",xx,max.distance=0,fixed=FALSE))
 
 #[test]
 fn rejects_excessive_nesting_and_count_expansion_before_large_allocations() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for pattern in [
         "((x{255}){255}){255}".to_owned(),
         "(((){255}){255}){255}".to_owned(),
@@ -143,14 +155,18 @@ print(agrep("abc", x, 0, ignore.case=c(TRUE,FALSE)))
 print(agrep("abc", x, 0, ignore.case="T"))
 "#;
     assert_eq!(
-        Session::new().eval_script(code).unwrap(),
+        Session::try_new()
+            .expect("initialize session")
+            .eval_script(code)
+            .unwrap(),
         "[1] 1\n[1] 1\n[1] 4\n[1] 1 2\n[1] 1 2\n"
     );
 }
 
 #[test]
 fn backreferences_only_match_when_tre_selects_its_exact_engine() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c("abc", "ab", "aa", "a1")
@@ -163,7 +179,8 @@ stopifnot(identical(agrep("(a)\\1", x, 0, fixed=FALSE), 3L),
 
 #[test]
 fn posix_substitution_advances_without_reanchoring_or_repeating_endpoints() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 inputs <- c("baaaac", "aaab", "a", "abc", "", "aaa", "aaaabaaac", "zz")
@@ -185,7 +202,7 @@ stopifnot(identical(gsub("a*", "x", "éaaaβ"), "xéxβx"),
 
 #[test]
 fn regmatches_replacement_uses_empty_and_inverted_partitions() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r#"
 x <- c(first="a12b3", second="xyz", third="4")

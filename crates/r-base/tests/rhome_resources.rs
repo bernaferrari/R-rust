@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn rhome_components_env_overrides_and_resident_resources_match_gnu_shape() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"for (nm in c('home','bin','share','doc','include','modules','etc','missing')) cat(nm, R.home(nm), '\n')

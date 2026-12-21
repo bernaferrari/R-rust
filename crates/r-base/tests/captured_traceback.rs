@@ -2,7 +2,7 @@
 use r_base::session::Session;
 #[test]
 fn caught_errors_keep_stop_and_omit_unentered_closures() {
-    let full = Session::new().eval_full(
+    let full = Session::try_new().expect("initialize session").eval_full(
         r#"
 options(catch.script.errors=TRUE)
 f <- function() stop("bad")
@@ -49,7 +49,8 @@ Calls: h
 }
 #[test]
 fn unused_arguments_preserve_names_and_simple_deparse() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 f <- function() {}

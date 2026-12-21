@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn sys_getenv_coerces_unset_and_honors_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"cat(Sys.getenv('__RPORT_NO_SUCH__', FALSE), '\n')

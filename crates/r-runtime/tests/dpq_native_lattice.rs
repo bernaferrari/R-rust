@@ -5,7 +5,7 @@ use r_runtime::embed::PureSession;
 /// scalar tail/log flags, noncentrality variants riding the same path.
 #[test]
 fn dpq_lattice_matches_gnu_exactly() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(plnorm(1), "\n")
 cat(qbeta(0.5, 2, 3), "\n")
 cat(dbinom(0:3, 3, 0.5), "\n")

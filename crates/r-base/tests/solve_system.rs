@@ -5,7 +5,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 #[test]
 fn nonfinite_factors_skip_condition_estimation_for_real_and_complex_systems() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 a <- matrix(NaN, 3, 3, dimnames=list(one=1:3, two=letters[1:3]))
@@ -26,7 +27,7 @@ stopifnot(identical(solve(matrix(Inf),1),0))
 
 #[test]
 fn solve_pivots_complex_rhs_and_validates_shape_before_factoring() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 a <- matrix(c(0,3+1i,2+1i,4-3i),2)
 z <- c(3-5i,1i)
 b <- cbind(z,z)
@@ -50,7 +51,7 @@ stopifnot(identical(msg(solve(matrix(numeric(),0,0))), "'a' is 0-diml"),
 
 #[test]
 fn solve_admits_simultaneous_workspace_and_recovers_after_cancellation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("a <- diag(256L); z <- a+0i; invisible(gc())")
         .unwrap();
@@ -76,7 +77,7 @@ fn solve_admits_simultaneous_workspace_and_recovers_after_cancellation() {
 
 #[test]
 fn solve_checks_compact_lengths_before_materialization() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 1024 * 1024);
     session.eval_script(r#"
 ## GNU serialize(10000000:1, NULL, ascii=TRUE) represents the sequence compactly.

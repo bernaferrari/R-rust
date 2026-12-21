@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn base_registration_order_arity_and_forced_symbol_dispatch() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 r <- getDLLRegisteredRoutines("base")
 stopifnot(identical(names(r$.Call), c("R_addTaskCallback","R_getTaskCallbackNames","R_removeTaskCallback")),
           identical(names(r$.Fortran), c("dqrcf","dqrdc2","dqrqty","dqrqy","dqrrsd","dqrxb","dtrco")),
@@ -28,7 +28,8 @@ stopifnot(identical(msg(.Call(bad, {n <<- n+1L; identity})),
 
 #[test]
 fn task_callbacks_alias_public_handlers_and_release_on_false() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 seen <- 0L
@@ -54,7 +55,8 @@ stopifnot(seen == 10L, !length(.Call(.C_R_getTaskCallbackNames)))
 
 #[test]
 fn qr_registered_jobs_copy_back_factors_scores_and_singular_info() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(c(1,1,1,1, 2,2,2,2, 0,1,2,3), 4L)
@@ -85,7 +87,8 @@ stopifnot(singular$info==2L, identical(singular$coef,c(3,5)), empty$info==88L,
 
 #[test]
 fn qr_rejects_short_or_mistyped_buffers_before_kernel_entry() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 fails <- function(expr) inherits(try(expr, silent=TRUE), "try-error")
@@ -104,7 +107,7 @@ stopifnot(fails(.Fortran(.F_dqrdc2,1,1L,1L,1L,1e-7,0L,0,1L,0)),
 
 #[test]
 fn task_callbacks_see_the_expression_after_boundary_collection() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"

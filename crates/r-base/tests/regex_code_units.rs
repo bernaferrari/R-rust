@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn pcre_code_units_preserve_partial_utf8_matches_and_suffixes() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         for (replacement in c("\\U\\1","\\L\\1")) {
             msg <- tryCatch(sub("(\\C)", replacement, "é", perl=TRUE), error=conditionMessage)
             stopifnot(identical(charToRaw(msg), c(charToRaw("invalid input '"),as.raw(195L),charToRaw("' in 'utf8towcs'"))))
@@ -35,7 +35,7 @@ fn pcre_code_units_preserve_partial_utf8_matches_and_suffixes() {
 
 #[test]
 fn scalar_limits_and_leading_byte_constraints_follow_active_pcre_mode() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         warn <- function(pattern, x) tryCatch(grepl(pattern,x,perl=TRUE), warning=conditionMessage)
         stopifnot(identical(warn("\\N{U+0041}","A"),
             "PCRE pattern compilation error\n\t'\\N{U+dddd} is supported only in Unicode (UTF) mode'\n\tat ''"),
@@ -55,7 +55,7 @@ fn scalar_limits_and_leading_byte_constraints_follow_active_pcre_mode() {
 
 #[test]
 fn pcre_ranges_negation_and_character_types_preserve_atom_boundaries() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         stopifnot(identical(grepl("^[^a]+$", c("x", "xa", "xx", "ax"),perl=TRUE),c(TRUE,FALSE,TRUE,FALSE)))
         for(p in c("[\\x{80}-\\x{ff}]","[\\N{U+0080}-\\N{U+00ff}]", "[\\x80-\\xff]"))
             stopifnot(identical(grepl(p,c("x","é","Ā"),perl=TRUE),c(FALSE,TRUE,FALSE)))
@@ -73,7 +73,7 @@ fn pcre_ranges_negation_and_character_types_preserve_atom_boundaries() {
 
 #[test]
 fn pcre_empty_matches_resume_at_utf8_code_units_and_scalar_escapes_allow_blanks() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         for(p in c("\\H","\\V","\\X","[^a]")) {
             m <- gregexpr(paste0("(?=🙂)|",p),"🙂c",perl=TRUE)[[1L]]
             stopifnot(identical(as.integer(m),c(1L,2L,2L,2L,2L)),
@@ -88,7 +88,8 @@ fn pcre_empty_matches_resume_at_utf8_code_units_and_scalar_escapes_allow_blanks(
 
 #[test]
 fn byte_mode_projects_captures_across_block_boundaries_and_lookaround() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 for (k in c(0L, 1L, 15L, 31L, 32L, 33L, 63L, 64L, 65L, 129L)) {

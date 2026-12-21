@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn min_max_and_difftime_sum_keep_temporal_attributes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"show <- function(label, x) {
@@ -56,7 +56,8 @@ for (label in c('sumDate', 'prodDate', 'sumct', 'prodct', 'proddiff')) {
 
 #[test]
 fn posixlt_summary_converts_instants_and_counts_missing_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 t1 <- strptime(c("1930-08-06", "1925-11-03", "1959-03-28", NA,

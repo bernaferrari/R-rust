@@ -10,7 +10,7 @@ fn classical_scaling_principal_submatrices_keep_the_reference_rank() {
         target_arch = "x86_64",
         target_env = "gnu"
     ));
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(if fused {
             "fused <- TRUE"
@@ -55,7 +55,8 @@ if (fused) {
 
 #[test]
 fn separated_and_repeated_roots_reconstruct_the_original_matrix() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (a in list(matrix(c(2,1,0,1,-1,2,0,2,4),3),

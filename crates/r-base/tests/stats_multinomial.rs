@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn registered_multinomial_uses_scalar_counts_and_preserves_probability_names() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"set.seed(48)
 p <- c(red=1L,green=0L,blue=3L)
@@ -31,7 +32,7 @@ stopifnot(identical(rownames(rmultinom(1L,3L,p)),names(p)))
 
 #[test]
 fn multinomial_admission_precedes_random_draws() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script("set.seed(21); before <- .Random.seed")
         .unwrap();
@@ -52,7 +53,7 @@ fn multinomial_admission_precedes_random_draws() {
 
 #[test]
 fn multinomial_density_is_a_closure_only() {
-    Session::new().eval_script(
+    Session::try_new().expect("initialize session").eval_script(
         r#"stopifnot(identical(typeof(stats::dmultinom),"closure"),
           identical(tryCatch(.Primitive("dmultinom"),error=conditionMessage),"no such primitive function"),
           identical(dmultinom(c(1,0),prob=c(0,1)),0),

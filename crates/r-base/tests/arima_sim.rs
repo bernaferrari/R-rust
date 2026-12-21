@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn arima_sim_rejects_nonpositive_series_lengths() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"msg <- function(n, model) tryCatch({ arima.sim(model, n); 'ok' }, error=function(e) conditionMessage(e))

@@ -28,7 +28,8 @@ fn probe_batch() {
         let source2 = source.clone();
         let golden2 = golden.clone();
         let outcome = std::panic::catch_unwind(move || {
-            let mut session = r_runtime::value::session::Session::new();
+            let mut session =
+                r_runtime::value::session::Session::try_new().expect("initialize session");
             session.eval_script(&source2).map(|o| (o, golden2))
         });
         let verdict = match outcome {

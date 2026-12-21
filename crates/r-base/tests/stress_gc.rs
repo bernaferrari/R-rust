@@ -2,7 +2,7 @@ use r_base::session::Session;
 
 #[test]
 fn torture_requests_real_collections_at_rooted_boundaries() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script("gc(); gctorture(TRUE)").unwrap();
     let before = s.heap.mid_eval_collection_count();
     s.eval_script(
@@ -21,7 +21,7 @@ fn torture_requests_real_collections_at_rooted_boundaries() {
 
 #[test]
 fn torture_schedules_share_state_and_leave_other_sessions_alone() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(
         r#"
         stopifnot(identical(gctorture2(wait=100000L,step=9L), 0L),
@@ -29,7 +29,7 @@ fn torture_schedules_share_state_and_leave_other_sessions_alone() {
     "#,
     )
     .unwrap();
-    let mut other = Session::new();
+    let mut other = Session::try_new().expect("initialize session");
     other.eval_script("stopifnot(!gctorture(FALSE))").unwrap();
     s.eval_script(
         r#"
@@ -48,7 +48,7 @@ fn full_startup_keeps_a_protected_integer_at_the_node_limit() {
 
     // Exercise ordinary startup, then keep the installed namespaces live.
     // Only one additional node is available to the protected scalar.
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let stack = RootStack::new();
     let table = RootTable::new();
     let roots = RootSet {

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn posixlt_matches_rows_before_promoting_lists_to_text() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 d <- as.POSIXlt("2018-01-01", tz="UTC")
@@ -29,7 +30,8 @@ stopifnot(identical(match(x,y),c(2L,1L,2L,3L)),
 
 #[test]
 fn date_character_matching_uses_a_fixed_ymd_format_in_both_directions() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 dates <- as.Date(c("2018-01-01","2018-01-02",NA))
@@ -47,7 +49,7 @@ stopifnot(identical(match(dates,labels),c(2L,1L,3L)),
 
 #[test]
 fn match_and_membership_use_mtfrm_without_changing_xtfrm() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 x <- structure(1:3,class="mark")
 mtfrm.mark <- function(x) {
     stopifnot(identical(.Generic,"mtfrm"),identical(.Method,"mtfrm.mark"))
@@ -79,14 +81,16 @@ stopifnot(identical(match(factor("a"),"a"),1L))
 
 #[test]
 fn analysis_workloads_preserve_matching_csv_and_binomial_semantics() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!("fixtures/analysis-workloads.R"))
         .unwrap();
 }
 
 #[test]
 fn selection_and_array_workloads_preserve_order_and_metadata() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!("fixtures/selection-and-arrays.R"))
         .unwrap();
 }

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn attributed_closures_survive_deparse_and_dput_round_trips() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         f <- structure(function(x,y=2L) x+y, label="add", k=7L)
@@ -25,7 +26,7 @@ fn attributed_closures_survive_deparse_and_dput_round_trips() {
 
 #[test]
 fn a_closure_inside_a_list_prints_its_attributes_once() {
-    let output = Session::new().eval_full(
+    let output = Session::try_new().expect("initialize session").eval_full(
         r#"
         f <- structure(function() 1, class="xyz")
         print(list(f))

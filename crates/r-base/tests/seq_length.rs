@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn seq_int_respects_explicit_length_and_zero_step() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 ## seq.default() w/ integer overflow in border cases: -- PR#17497, Suharto Anggono
 stopifnot(is.integer(iMax <- .Machine$integer.max), iMax == 2^31-1,
           is.integer(iM2 <- iMax-1L), # = 2^31 - 2
@@ -49,7 +49,8 @@ stopifnot(identical(seq.int(from=2,by=0,length.out=3), c(2L,2L,2L)),
 
 #[test]
 fn seq_int_checks_step_direction_and_computes_endpoints_by_index() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(expr) tryCatch(expr, error=conditionMessage)
@@ -76,7 +77,8 @@ stopifnot(identical(err(seq.int(1.2,1,by=1)),"wrong sign in 'by' argument"),
 
 #[test]
 fn seq_interpolates_when_finite_endpoints_have_an_infinite_span() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## more systematically: ------------------------------------------------------
@@ -126,7 +128,8 @@ stopifnot(identical(seq(-1e308, 1e308, length.out = 3), c(-1e308, 0, 1e308)))
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[test]
 fn seq_int_matches_arm64_rounding_at_a_cut_boundary() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- c(-0.999908447265625, 2^-15, 0.999969482421875)

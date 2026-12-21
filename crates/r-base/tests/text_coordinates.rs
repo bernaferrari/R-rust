@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn text_coordinates() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
 plot.new()
 err <- tryCatch(text(list(5, 6), labels="a"), error=identity)

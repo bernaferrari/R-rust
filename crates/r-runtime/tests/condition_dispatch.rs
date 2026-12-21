@@ -4,7 +4,7 @@ macro_rules! contract {
     ($name:ident, $file:literal) => {
         #[test]
         fn $name() {
-            let mut session = PureSession::new();
+            let mut session = PureSession::try_new().expect("initialize session");
             session.enable_browser_files();
             let output = session
                 .eval_output(include_str!(concat!("fixtures/", $file, ".R")))

@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn returned_messages_survive_catches_replacement_and_owner_drop() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let first = session.eval_full("stop('first', call.=FALSE)");
     assert_eq!(first.error.as_deref(), Some("first"));
     assert_eq!(session.uncaught_error_text(), Some("Error: first\n"));
@@ -40,7 +40,7 @@ fn returned_messages_survive_catches_replacement_and_owner_drop() {
 
 #[test]
 fn expression_heads_keep_calls_but_use_anonymous_closure_frames() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -83,7 +83,7 @@ fn expression_heads_keep_calls_but_use_anonymous_closure_frames() {
 
 #[test]
 fn primitive_errors_keep_calls_without_synthetic_closure_frames() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -122,7 +122,8 @@ fn primitive_errors_keep_calls_without_synthetic_closure_frames() {
 
 #[test]
 fn error_and_warning_call_options_can_be_restored_together() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 old <- options(showErrorCalls = FALSE, showWarnCalls = TRUE)

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn quiet_missing_values_keep_their_display_and_width() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (x in list(NA_real_, NA_real_ + 1, -(NA_real_ + 1))) {

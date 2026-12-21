@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn empty_pmin_empty_matrix_and_dots_substitute_do_not_crash() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

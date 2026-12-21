@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn rep_int_dispatch() {
-    Session::new()
+    Session::try_new().expect("initialize session")
         .eval_script(
             r##"
 x <- structure(1:2,class="apple")
@@ -34,7 +34,8 @@ stopifnot(inherits(e,"missingArgError"),is.null(e$name))
 // two method probes. The portable evaluator treats these as data.
 #[test]
 fn replication_does_not_execute_quoted_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         hits <- 0L

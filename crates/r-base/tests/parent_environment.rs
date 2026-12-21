@@ -2,7 +2,8 @@ use r_base::session::Session;
 
 #[test]
 fn parent_replacement_rejects_cycles_without_mutating_aliases() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         root <- new.env(parent=emptyenv())
@@ -25,7 +26,8 @@ fn parent_replacement_rejects_cycles_without_mutating_aliases() {
 
 #[test]
 fn parent_internal_arity_and_s4_environment_access() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         setClass("BoxedEnvironment", contains="environment")
@@ -44,7 +46,8 @@ fn parent_internal_arity_and_s4_environment_access() {
 
 #[test]
 fn remove_validates_unevaluated_dots_before_removing_bindings() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 e <- new.env(parent=emptyenv())

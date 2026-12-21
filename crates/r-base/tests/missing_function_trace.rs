@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn failed_function_lookup_preserves_callers_before_and_after_jit() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let out = session.eval_full(
         r##"
 options(catch.script.errors=TRUE)

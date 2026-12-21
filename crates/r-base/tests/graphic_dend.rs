@@ -4,7 +4,7 @@ use r_graphics_engine::DrawOperation;
 
 #[test]
 fn dendrogram_scales_labels_and_draws_branches_without_recursing() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(
         r#"
 pdf(NULL)

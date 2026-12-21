@@ -25,7 +25,7 @@ fn install(session: &mut Session, name: &str, payload: &[u8]) {
 }
 
 fn compiled_promise(bytes: &[u8], index: i32) -> Session {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     install(&mut session, "f", &edited(bytes, index).0);
     session
 }
@@ -166,7 +166,7 @@ fn replace_word(index: usize, value: i32) -> Vec<u8> {
 
 #[test]
 fn compiled_double_bracket_replacement_preserves_dispatch_visibility_and_order() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     install(&mut session, "f", VECTOR_SETTER);
     install(
         &mut session,
@@ -227,7 +227,7 @@ stopifnot(identical(g(c(5L,6L),2L,stop("unused")),c(5L,2L)))
 
 #[test]
 fn compiled_double_bracket_rejects_empty_stack_bad_joins_and_constants_before_forcing() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for (index, value) in [
         (1, 111),
         (1, 108),
@@ -255,7 +255,7 @@ stopifnot(identical(msg,"invalid byte code constant"), !touched)
 
 #[test]
 fn imported_numeric_switch_merges_shadowed_call_and_direct_no_match() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let bytes = include_bytes!("fixtures/gnu-bytecode-calls/switch-merge.rds");
     install(&mut session, "f", bytes);
     session
@@ -312,7 +312,7 @@ stopifnot(identical(msg, "invalid byte code constant"), !touched)
 
 #[test]
 fn methods_switch_joins_keep_the_pinned_gnu_stream_through_gc_and_serialization() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
 stopifnot(require(methods))
 e <- asNamespace("methods")
@@ -346,7 +346,7 @@ fn wire_versions_normalize_and_unknown_opcodes_never_execute_retained_source() {
         .windows(needle.len())
         .position(|w| w == needle)
         .unwrap();
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     for version in 8_i32..=13 {
         let mut bytes = fixture.to_vec();
         bytes[start..start + 4].copy_from_slice(&version.to_be_bytes());

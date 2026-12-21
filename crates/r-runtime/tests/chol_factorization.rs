@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// reordering all byte-identical to the oracle.
 #[test]
 fn chol_factorization_matches_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(tryCatch(chol(matrix(c(1,2,2,4),2)), error=function(x) paste0("[", conditionMessage(x), "]")), "\n")
 cat(paste(round(chol(matrix(c(4,2,2,3),2)),6),collapse=","), "\n")
 c2 <- chol(matrix(c(4,2,2,3),2), pivot=TRUE)

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn folds_grouping_simplification_and_outer_follow_base_methods() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 stopifnot(identical(Reduce("-",1:4,init=8,right=TRUE,accumulate=TRUE), c(6,-5,7,-4,8)),
           identical(Reduce("-",1:4,init=8), -2),
           identical(Reduce("+",1:4,accumulate=TRUE,simplify=FALSE),list(1L,3L,6L,10L)),

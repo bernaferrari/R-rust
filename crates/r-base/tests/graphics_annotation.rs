@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn graphics_annotation() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.eval_script(r#"
 plot(1)
 err <- tryCatch(strwidth(plot), error=identity)

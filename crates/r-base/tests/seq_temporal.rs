@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn seq_converts_posixlt_endpoints_before_calendar_stepping() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"show <- function(label, x) {
@@ -32,7 +32,7 @@ show('lt days', seq(start, as.POSIXlt(as.Date('2005-01-05')), 'days'))
 
 #[test]
 fn seq_compiled_caller_forwards_missing_end_promise() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"

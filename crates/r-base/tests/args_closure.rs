@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn args_returns_attributeless_null_bodied_closure_shell() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"default <- 1

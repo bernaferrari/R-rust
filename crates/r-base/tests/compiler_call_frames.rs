@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn tagged_calls_preserve_forcing_dispatch_and_forwarded_promises() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 invisible(compiler::enableJIT(0L))
 l <- compiler::cmpfun(function(x, ...) target(q=, r=x, ...))
 f <- compiler::cmpfun(function(x, ...) target(..., y=x, ...))
@@ -43,7 +43,8 @@ stopifnot(identical(restored(3L, w=5L),list(quote(list(w=5L,y=x,w=5L)),list(w=5L
 // constant pool. A source-only fallback cannot produce these code objects.
 #[test]
 fn emitted_call_frames_match_gnu() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 invisible(compiler::enableJIT(0L))

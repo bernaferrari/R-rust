@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn structure_uses_the_base_attribute_assignment() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         stopifnot(is.function(structure), !is.primitive(structure))
         origin <- quote(attributes(.Data) <- c(attributes(.Data), attrib))
         e <- tryCatch(structure(1, 4, b = 2), error=identity)
@@ -29,7 +29,8 @@ fn structure_uses_the_base_attribute_assignment() {
 
 #[test]
 fn empty_class_removes_an_earlier_class_in_the_same_assignment() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- structure(1:3,class="test",m=1L)

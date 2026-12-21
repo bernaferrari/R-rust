@@ -24,7 +24,7 @@ const OMIT: [&str; 6] = [
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database = include_bytes!("../src/assets/packages/tools/tools.rdb");
     let tools = asset_for_package("tools").ok_or("missing tools package")?;
-    let mut session = Session::new();
+    let mut session = Session::try_new()?;
     let function = session
         .eval_value(
             r#"function(...) stop("This package maintenance function requires R.rs Extended in the browser.", call. = FALSE)"#,

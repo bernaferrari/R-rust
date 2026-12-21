@@ -575,7 +575,7 @@ pub fn parse_source(heap: &mut Heap, interner: &mut SymbolInterner, source: &str
 mod native_parse_tests {
     #[test]
     fn native_labels_survive_deparse_parse_in_c_locale() {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = r_core::locale::NativeEncoding::Ascii;
         let result = session.eval_full(
             r#"x <- setNames(3.5^(1:3), paste0("3½^",1:3))
@@ -591,7 +591,7 @@ dput(identical(eval(parse(text=s)), x))
 
     #[test]
     fn parse_c_locale_translates_marked_text_and_rejects_raw_symbol_bytes() {
-        let mut session = crate::session::Session::new();
+        let mut session = crate::session::Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = r_core::locale::NativeEncoding::Ascii;
         let result = session.eval_full(r##"x <- rawToChar(as.raw(c(195,169)))
 check <- function(s,enc="unknown") tryCatch(dput(parse(text=s, encoding=enc)), error=function(e)dput(conditionMessage(e)))

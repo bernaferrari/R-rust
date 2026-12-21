@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn charclass_denies_oversized_results_and_error_text_before_allocation() {
-        let mut s = Session::new();
+        let mut s = Session::try_new().expect("initialize session");
         let mut scalar = |text: &str| {
             s.heap
                 .alloc(RObject::String(vec![s.interner.intern_string(text)]))

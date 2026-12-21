@@ -6,7 +6,7 @@ use r_runtime::embed::PureSession;
 /// the oracle byte-for-byte.
 #[test]
 fn empty_brace_block_shape_matches_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(length(as.list(quote({}))), "\n")
 cat(length(as.list(quote({1}))), "\n")
 cat(tryCatch(typeof(quote({})[[2]]), error=function(x) paste("ERR", conditionMessage(x))), "\n")

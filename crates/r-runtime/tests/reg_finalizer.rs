@@ -2,7 +2,7 @@ use r_runtime::embed::PureSession;
 
 #[test]
 fn reg_finalizer_registers_and_runs_closure() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let output = session
         .eval_output(
             "e <- new.env()\nreg.finalizer(e, function(x) cat(\"fin\\n\"), onexit=TRUE)\nrm(e)\ninvisible(gc())\ncat(\"done\\n\")\n",
@@ -13,7 +13,7 @@ fn reg_finalizer_registers_and_runs_closure() {
 
 #[test]
 fn reg_finalizer_type_errors_match_gnu() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"e <- new.env()
 cat(tryCatch(reg.finalizer(42, function(x) 1), error=conditionMessage), "\n", sep="")
 cat(tryCatch(reg.finalizer(e, 42), error=conditionMessage), "\n", sep="")
@@ -32,7 +32,7 @@ cat(tryCatch(reg.finalizer(e, function(x) 1, onexit=logical(0)), error=condition
 
 #[test]
 fn reg_finalizer_onexit_coercion_accepts_scalar_numerics() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     // GNU coerces through asLogical's first element: numeric 1 is TRUE,
     // length-2 uses the first element — both register without error and
     // print visible NULL.
@@ -54,7 +54,7 @@ fn exit_finalizers_run_at_session_close() {
     let target2 = dir.join("fin2.txt");
     let _ = std::fs::remove_file(&target);
     let _ = std::fs::remove_file(&target2);
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_host_process_capabilities();
     let script = format!(
         "e <- new.env()\n\
@@ -81,7 +81,7 @@ fn exit_finalizers_run_at_session_close() {
 #[test]
 fn close_streaming_orders_shutdown_diagnostics_and_disarms_callbacks() {
     use std::{cell::RefCell, rc::Rc};
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session
         .eval_output(
             r#"e <- new.env()

@@ -4,7 +4,7 @@ use r_runtime::embed::PureSession;
 // page streams so the test covers both device selection and rendering.
 #[test]
 fn pdf_models_apply_to_background_and_text() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     session.enable_browser_files();
     for (model, red, blue) in [
         ("gray", "0.213 g", "0.072 g"),

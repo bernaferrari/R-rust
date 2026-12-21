@@ -6,7 +6,7 @@ use r_core::locale::NativeEncoding;
 #[test]
 fn iconv_honors_each_source_mark_and_preserves_failed_raw_entries() {
     for native in [NativeEncoding::Utf8, NativeEncoding::Ascii] {
-        let mut session = Session::new();
+        let mut session = Session::try_new().expect("initialize session");
         session.heap.io.native_encoding = native;
         session
             .eval_script(
@@ -35,7 +35,7 @@ if (!l10n_info()[["MBCS"]]) {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 fn glibc_c_locale_uses_the_portable_latin1_transliteration_subset() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = NativeEncoding::Ascii;
     session
         .eval_script(
@@ -50,7 +50,7 @@ fn glibc_c_locale_uses_the_portable_latin1_transliteration_subset() {
 
 #[test]
 fn portable_iconv_rejects_unavailable_codecs_in_both_directions() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
         unsupported <- c("SHIFT_JIS", "GB18030", "ISO-2022-JP", "ISO-8859-12")
         stopifnot(!any(unsupported %in% iconvlist()))
         for (name in unsupported) {

@@ -4,7 +4,8 @@ use r_base::session::Session;
 
 #[test]
 fn stop_message_is_bounded_even_when_caught() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         for (n in 8188:8193) for (tail in c("", "é","中","🌐")) {

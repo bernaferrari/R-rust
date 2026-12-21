@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn bind_empty_extents() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- matrix(0, 1, 0)

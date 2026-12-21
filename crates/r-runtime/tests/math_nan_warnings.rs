@@ -9,7 +9,7 @@ use r_runtime::embed::PureSession;
 /// end-of-task print exactly as PrintWarnings arranges.
 #[test]
 fn math_nan_warnings_signal_through_conditions() {
-    let mut session = PureSession::new();
+    let mut session = PureSession::try_new().expect("initialize session");
     let script = r#"cat(tryCatch(sqrt(-1), warning=function(x) paste("WARN", conditionMessage(x))), "\n")
 cat(tryCatch(sqrt(-1), warning=function(x) paste(deparse(conditionCall(x)), collapse="")), "\n")
 cat(tryCatch(log(-1), warning=function(x) paste("WARN", conditionMessage(x))), "\n")

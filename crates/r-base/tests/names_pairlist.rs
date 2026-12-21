@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn pairlist_names_coercion_and_lengths_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"m <- c('a','b','c')
@@ -49,7 +49,8 @@ cat('list deparse:', paste(as.character(list(NULL, character(0), 1:3, quote(g(a)
 
 #[test]
 fn pairlist_names_convert_classed_list_cells_by_storage() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 dates <- structure(list(1),class="Date")
@@ -66,7 +67,8 @@ stopifnot(identical(names(x),c("list(1)","list(2)","list(x + 1)")))
 
 #[test]
 fn pairlist_and_vector_list_have_distinct_identity() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- pairlist(a=1,b=2)
@@ -86,7 +88,8 @@ stopifnot(!identical(a,formals(f)),identical(a,as.list(formals(f))),
 
 #[test]
 fn long_pairlist_names_keep_the_final_label() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         n <- 100001L
@@ -101,7 +104,8 @@ fn long_pairlist_names_keep_the_final_label() {
 
 #[test]
 fn pairlist_axis_names_update_tags_on_a_detached_spine() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- pairlist(a=1,b=2)
@@ -130,7 +134,8 @@ fn pairlist_axis_names_update_tags_on_a_detached_spine() {
 
 #[test]
 fn names_on_s4_storage_use_the_underlying_object_type() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
         invisible(setClass("NamesHolder", slots=c(x="numeric")))
@@ -155,7 +160,7 @@ fn names_on_s4_storage_use_the_underlying_object_type() {
 
 #[test]
 fn native_tags_keep_bytes_and_validate_translated_symbol_names() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Utf8;
     session
         .eval_script(
@@ -185,7 +190,7 @@ for (obj in list(pairlist(a=1),quote(f()))) {
 
 #[test]
 fn pairlist_tag_warning_can_collect_before_publication() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.native_encoding = r_core::locale::NativeEncoding::Ascii;
     session
         .eval_script(

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn locator_and_identify_observe_noninteractive_device_semantics() {
-    let mut s = Session::new();
+    let mut s = Session::try_new().expect("initialize session");
     s.eval_script(r#"
 msg <- function(expr) tryCatch({force(expr);"success"},error=conditionMessage)
 stopifnot(identical(msg(locator(1)), "plot.new has not been called yet"))

@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn matrices_and_recycled_extras_match_model_frames() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## PR#13624 : get_all_vars(*, <matrix>):

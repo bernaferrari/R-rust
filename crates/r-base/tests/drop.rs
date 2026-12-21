@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn drop_dimnames_and_scalar_names_follow_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"enc <- function(v) {

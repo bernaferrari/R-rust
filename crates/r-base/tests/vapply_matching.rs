@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn vapply_matches_before_forcing_and_forwards_named_dots() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 x <- list(simpleWarning("a"), simpleWarning("b"))
@@ -22,7 +23,7 @@ stopifnot(identical(err, 'formal argument "X" matched by multiple actual argumen
 
 #[test]
 fn template_controls_widening_shape_and_eager_failure() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 err <- function(expr) tryCatch(expr, error=conditionMessage)
 calls <- 0L
 f <- function(x) { calls <<- calls+1L; x }

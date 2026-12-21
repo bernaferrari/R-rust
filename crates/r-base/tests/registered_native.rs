@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn registered_native_symbols_preserve_authority_across_argument_evaluation() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 s <- methods:::C_R_identC
 stopifnot(identical(class(s$address), "RegisteredNativeSymbol"),
           identical(s$numParameters, 2L), .Call(s,"x","x"),
@@ -47,7 +47,8 @@ stopifnot(.Call(s$address,"x","x"))
 
 #[test]
 fn loaded_providers_expose_registered_symbols_without_host_loading() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 dlls <- getLoadedDLLs()
@@ -75,7 +76,7 @@ stopifnot(fails(getNativeSymbolInfo("R_identC",PACKAGE="methods")),
 
 #[test]
 fn registered_native_controls_follow_eager_argument_evaluation() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 messageOf <- function(expr) tryCatch({force(expr); "unexpected success"}, error=conditionMessage)
 s <- methods:::C_R_identC
 stopifnot(
@@ -95,7 +96,8 @@ stopifnot(identical(warningsSeen,"ENCODING is defunct and will be ignored"),
 
 #[test]
 fn source_routines_share_one_provider_without_sharing_declarations() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 library(splines)
@@ -119,7 +121,7 @@ stopifnot(identical(s$numParameters, 5L),
 
 #[test]
 fn empty_arguments_and_control_tags_are_checked_before_invocation() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 s <- methods:::C_R_identC
 msg <- function(x) tryCatch({force(x); "unexpected success"}, error=conditionMessage)
 stopifnot(identical(msg(.Call()), "'.NAME' is missing"),
@@ -157,7 +159,7 @@ stopifnot(identical(warned, paste0("'", c("PACKAGE","PACKAGE","NAOK","DUP"), "' 
 fn registered_double_adapters_refuse_float_buffers_before_projection() {
     // Only the valid doubles are GNU oracle cases. Passing float storage
     // to an actual double* routine would violate the native ABI.
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 f <- function(x,out) .Fortran(.F_dtrco,x,1L,1L,out,0,1L)[[4L]]
 lloyd <- function(x,work) .C(stats:::C_kmeans_Lloyd,x,2L,1L,0,1L,integer(2L),10L,integer(1),work)[[9L]]
 msg <- function(expr) tryCatch({ force(expr); "accepted" }, error=conditionMessage)

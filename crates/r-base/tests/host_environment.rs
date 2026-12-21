@@ -12,7 +12,7 @@ fn sys_which_checks_session_grants_and_execute_permission() {
     let file = root.join("command");
     fs::write(&file, b"").unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let root = root.to_string_lossy();
     session
         .eval_script(&format!(
@@ -50,7 +50,7 @@ fn sys_which_checks_session_grants_and_execute_permission() {
 
 #[test]
 fn host_environment_requires_an_active_grant_and_respects_unset() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let denied = r#"
         stopifnot(identical(Sys.getenv(c("HOME","USER","PATH","TAR"),"missing",names=FALSE),rep("missing",4)),
                   identical(path.expand("~/file"),"~/file"),
@@ -101,8 +101,8 @@ fn host_environment_requires_an_active_grant_and_respects_unset() {
 fn children_inherit_only_the_invoking_sessions_overrides() {
     let keys = ["HOME", "RPORT_CHILD_ENV"];
     let before = keys.map(std::env::var_os);
-    let mut left = Session::new();
-    let mut right = Session::new();
+    let mut left = Session::try_new().expect("initialize session");
+    let mut right = Session::try_new().expect("initialize session");
     left.enable_host_process_capabilities();
     right.enable_host_process_capabilities();
     left.eval_script(r##"

@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn nested_formulas_use_registered_print_methods() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 f <- y ~ x + x1
 a <- capture.output(print(list(f)))
 b <- capture.output(print.default(list(f)))

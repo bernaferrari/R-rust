@@ -4,7 +4,7 @@ use r_base::session::Session;
 
 #[test]
 fn scalar_surrogate_and_partial_utf32_units() {
-    Session::new().eval_script(r#"
+    Session::try_new().expect("initialize session").eval_script(r#"
 for (from in c("UTF-32LE","UTF-32BE")) {
     wire <- list(as.raw(c(65,0,0,0)), as.raw(c(0xff,0xff,0x10,0)),
                  as.raw(c(0,0xd8,0,0)), as.raw(c(0x41,0,0)))
@@ -24,7 +24,8 @@ for (from in c("UTF-32LE","UTF-32BE")) {
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 #[test]
 fn extended_utf32_wire_values() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(include_str!("fixtures/iconv-utf32.R"))
         .unwrap();
 }
@@ -32,7 +33,8 @@ fn extended_utf32_wire_values() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 fn glibc_utf32_rejects_non_scalars_before_encoding() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (from in c("UTF-32LE", "UTF-32BE")) {

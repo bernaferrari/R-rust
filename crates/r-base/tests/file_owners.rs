@@ -20,7 +20,7 @@ fn owner_names_follow_the_current_session_grant() {
         .ok()
         .flatten()
         .map_or_else(String::new, |g| g.name);
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(&format!(
             r#"

@@ -4,7 +4,7 @@ use r_graphics_engine::{DrawOperation, FontFace, TextAnchor};
 
 #[test]
 fn title_validates_inline_and_list_arguments_without_mutating_par() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 pdf(NULL,width=7,height=7)
 err <- function(x) tryCatch({force(x);""},error=conditionMessage)
 stopifnot(identical(err(title("before")), "plot.new has not been called yet"))
@@ -29,7 +29,7 @@ invisible(dev.off())
 
 #[test]
 fn title_styles_and_offsets_are_retained_by_plot_and_registered_call() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r##"

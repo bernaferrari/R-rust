@@ -3,7 +3,7 @@ use r_base::session::Session;
 
 #[test]
 fn determinant_preserves_pivot_precision_sign_and_dispatch() {
-    Session::new().eval_script(r##"
+    Session::try_new().expect("initialize session").eval_script(r##"
 a <- matrix(c(1.001, .003, .003, 1.002), 2)
 d <- determinant(a)
 expected <- log(a[1,1]) + log(a[2,2] - a[2,1]/a[1,1]*a[1,2])
@@ -28,7 +28,8 @@ stopifnot(identical(tryCatch(determinant(x, NA), error=conditionMessage),
 
 #[test]
 fn trailing_update_propagates_missing_values_through_zero_multipliers() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 for (log in c(TRUE, FALSE)) {

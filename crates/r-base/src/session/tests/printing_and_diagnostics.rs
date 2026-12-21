@@ -9,7 +9,7 @@ use super::*;
 /// Evidence: oracle bac583951b probe_dev*.R under LC_ALL=C.
 #[test]
 fn numbered_device_table_close_select_scan_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let dir = std::env::temp_dir();
     let path = |name: &str| dir.join(name).display().to_string();
     let script = format!(
@@ -66,7 +66,7 @@ stopifnot(identical(as.integer(dev.cur()), 1L))
 /// rather than treating the argument as a duplicate predicate.
 #[test]
 fn duplicated_incomparables_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -84,7 +84,7 @@ stopifnot(identical(duplicated(c(1, 2, 1)), c(FALSE, FALSE, TRUE)))
 /// follows C_nls_iter, and weights scale both residuals and gradient.
 #[test]
 fn nls_weighted_gauss_newton_trace_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let (last, weighted_last) = if SEPARATE_BLAS {
         (
             "13186.62    (1.19e-06): par = (0.4114651 72.89227 182.2622)",
@@ -132,7 +132,7 @@ stopifnot(identical(wfit$convInfo$finIter, 7L), !is.null(wfit$weights))
 /// rounding residue exactly as swilk.
 #[test]
 fn dataframe_indexing_date_sequence_and_shapiro_boundaries_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 dd <- data.frame(ii = 1:10, xx = pi * -3:6)
 t1 <- try(dd[, "x"], silent = TRUE)
@@ -169,7 +169,7 @@ stopifnot(identical(shapiro.test(c(0, 0, 1))$p.value, 0))
 /// oracle answers in LC_ALL=en_US.UTF-8.
 #[test]
 fn factor_na_level_equality_and_locale_level_order_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     // Collation order is locale-sensitive exactly as GNU's; pin
     // the en_US.UTF-8 oracle evidence explicitly instead of depending
     // on whichever locale the test process inherited.
@@ -207,8 +207,8 @@ stopifnot(identical(xtfrm(c("b", "NA", "a")), c(2L, 3L, 1L)))
 /// Evidence: oracle bac583951b probe_exact.R under LC_ALL=C.
 #[test]
 fn c_locale_collation_is_unsigned_byte_order_regression() {
-    let mut session = Session::new();
-    let mut sibling = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
+    let mut sibling = Session::try_new().expect("initialize session");
     session.heap.io.locale_collate = "en_US.UTF-8".to_owned();
     sibling.heap.io.locale_collate = session.heap.io.locale_collate.clone();
     let script = r#"
@@ -241,7 +241,7 @@ stopifnot(identical("a" == "a", TRUE), identical("NA" == "a", FALSE))
 
 #[test]
 fn math_group_preserves_gnu_attribute_chains() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 x <- ts(1:12, frequency = 12)
 for (z in list(log10(x), sin(x), sign(x), round(x, 1), signif(x, 2))) {
@@ -261,7 +261,7 @@ stopifnot(inherits(try(sign("x"), silent = TRUE), "try-error"))
 
 #[test]
 fn tanpi_half_integer_nan_lattice_matches_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(identical(tanpi(c(0, 1, -1, 0.25, -0.25)), c(0, 0, 0, 1, -1)))
 stopifnot(identical(1 / tanpi(-0), Inf))
@@ -279,7 +279,7 @@ stopifnot(is.nan(sqrt(NaN)), !is.nan(sqrt(NA_real_)))
 
 #[test]
 fn stats_fft_filter_native_oracle_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 cf <- get("C_fft", asNamespace("stats"))
 i <- 0:15
@@ -346,7 +346,7 @@ stopifnot(identical(class(fm), c("mts", "ts")), identical(dim(fm), c(4L, 3L)))
 
 #[test]
 fn closure_environment_printing_matches_gnu_lattice() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 out <- capture.output(print(local(function(x) x)))
 stopifnot(identical(out[1:2], c('function (x) ', 'x')))
@@ -382,7 +382,7 @@ local({
 
 #[test]
 fn print_ts_dispatch_and_calendar_layout_match_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let script = r#"
 stopifnot(!is.primitive(print))
 q <- capture.output(print(ts(1:10, start = c(1959, 2), frequency = 4)))
@@ -456,7 +456,7 @@ stopifnot(identical(capture.output(ts(1:3, start = c(1959, 2), frequency = 4)), 
 
 #[test]
 fn condition_objects_print_through_gnus_rlevel_condition_method() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"print(simpleError("boom"))
@@ -508,7 +508,7 @@ cat("table:", exists("print.condition", tab, inherits=FALSE), exists("print.warn
 
 #[test]
 fn canonical_environments_do_not_print_synthetic_name_attributes() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let output = session
         .eval_script(
             r#"print(.GlobalEnv)
@@ -540,7 +540,7 @@ print(environmentName(.GlobalEnv))
 
 #[test]
 fn eval_full_preserves_stdout_before_an_uncaught_error() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full("cat(\"before\\n\")\nprint(2)\nstop(\"boom\")\n");
     assert_eq!(full.stdout, "before\n[1] 2\n");
     assert_eq!(full.stderr, "Error: boom\n");
@@ -553,7 +553,7 @@ fn eval_full_preserves_stdout_before_an_uncaught_error() {
 /// the option is TRUE instead of halting at the first uncaught error.
 #[test]
 fn catch_script_errors_validates_and_continues_top_level_script() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full("options(catch.script.errors = NA)\n");
     assert!(full.error.is_some());
     assert!(
@@ -563,7 +563,7 @@ fn catch_script_errors_validates_and_continues_top_level_script() {
         full.stderr
     );
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "options(catch.script.errors = TRUE)\nstop(\"caught at top level\")\nprint(2)\n",
     );
@@ -580,7 +580,7 @@ fn catch_script_errors_validates_and_continues_top_level_script() {
 /// time with the warning's settled call.
 #[test]
 fn warning_emission_lattice_matches_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "options(warn=1)\nwarning(\"top\")\nf <- function(x) { warning(\"inside\"); x }\ninvisible(f(1))\ng <- function() { warning(\"nocall\", call.=FALSE); 1 }\ninvisible(g())\noptions(warn=0)\nwarning(\"promoted\", immediate.=TRUE)\n",
     );
@@ -590,12 +590,12 @@ fn warning_emission_lattice_matches_gnu() {
     );
     assert!(full.error.is_none());
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full("warning(\"top\")\n");
     assert_eq!(full.stderr, "Warning message:\ntop \n");
     assert!(full.error.is_none());
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -632,7 +632,7 @@ options(warn=0)
 /// first-line deparse and LONGWARN line break as the oracle.
 #[test]
 fn structure_special_name_deprecation_warning_matches_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "invisible(structure(1:4, .Dim = c(2, 2), .Dimnames = list(c(\"r1\", \"r2\"), c(\"c1\", \"c2\"))))\n",
     );
@@ -642,7 +642,7 @@ fn structure_special_name_deprecation_warning_matches_gnu() {
     );
     assert!(full.error.is_none());
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "options(useFancyQuotes=FALSE)\ninvisible(structure(1, .Dim=1))\noptions(useFancyQuotes='TeX')\ninvisible(structure(1, .Dim=1))\n",
     );
@@ -659,7 +659,7 @@ fn structure_special_name_deprecation_warning_matches_gnu() {
 /// contains only the new handler closure.
 #[test]
 fn global_calling_handlers_report_duplicate_replacement_like_gnu() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         r#"
 hnd1 <- structure(function(...) { NULL })
@@ -680,7 +680,8 @@ globalCallingHandlers(NULL)
 
 #[test]
 fn rounding_uses_gnu_endpoints_and_binary64_scales() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 stopifnot(identical(round(0.45, 1), 0.4),
@@ -698,7 +699,7 @@ stopifnot(identical(round(0.45, 1), 0.4),
 /// path pre-scales before fround rather than leaving the input unrounded.
 #[test]
 fn complex_inverse_trig_and_subnormal_signif_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -723,7 +724,7 @@ stopifnot(all(abs(Im(asin(z)) - c(-1.316958, -1.316951, 1.316958, 1.316951)) < 1
 /// endpoints before interior multiplication rounding.
 #[test]
 fn arithmetic_power_psigamma_and_seq_endpoint_regression() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session
         .eval_script(
             r#"
@@ -737,7 +738,7 @@ stopifnot(identical(t[1], -0.4), identical(t[8], 1))
         )
         .expect("power/seq endpoint regression");
 
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full("invisible(psigamma(c(-3, 1), 0))\n");
     assert_eq!(
         full.stderr,
@@ -748,7 +749,7 @@ stopifnot(identical(t[1], -0.4), identical(t[8], 1))
 
 #[test]
 fn deferred_diagnostics_share_the_console_byte_limit() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     session.heap.io.output_byte_cap = Some(32);
     let full = session.eval_full("cat('before'); warning(strrep('x', 128)); warning('second')");
     assert_eq!(full.stderr.len(), 32 - "before".len());
@@ -761,7 +762,7 @@ fn deferred_diagnostics_share_the_console_byte_limit() {
 
 #[test]
 fn stderr_connection_writes_join_the_chronological_transcript() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "cat(\"out1\\n\")\ncat(\"err1\\n\", file=stderr())\ncat(\"out2\\n\")\ntry(stop(\"boom\"))\ncat(\"out3\\n\")\n",
     );
@@ -775,7 +776,7 @@ fn stderr_connection_writes_join_the_chronological_transcript() {
 
 #[test]
 fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
-    let mut session = Session::new();
+    let mut session = Session::try_new().expect("initialize session");
     let full = session.eval_full(
         "cat(\"a\\n\")\nmessage(\"m\")\ncat(\"b\\n\")\nwarning(\"careful\")\ncat(\"after\\n\")\n",
     );

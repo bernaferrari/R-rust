@@ -3,7 +3,8 @@ use r_base::session::Session;
 
 #[test]
 fn format_c_zeros_match_the_upstream_regression() {
-    let output = Session::new()
+    let output = Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
 ## .format.zeros() when zero.print is "wide":
@@ -38,7 +39,8 @@ for(fz in list(fz1, fz1., fzw7)) stopifnot(identical(grepl("<", fz), x3 == 0))
 
 #[test]
 fn format_c_marks_flags_geometry_and_widths() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r##"
         x <- c(a=0,b=1000)
@@ -58,7 +60,8 @@ fn format_c_marks_flags_geometry_and_widths() {
 
 #[test]
 fn single_coercion_preserves_double_storage_and_dispatches() {
-    Session::new()
+    Session::try_new()
+        .expect("initialize session")
         .eval_script(
             r#"
 x <- structure(1:3, names=letters[1:3])
