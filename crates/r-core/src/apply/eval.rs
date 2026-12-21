@@ -1,4 +1,4 @@
-use crate::eval::{EvalError, EvalResult, RSignal, eval};
+use crate::eval::{EvalError, EvalResult, RSignal, eval_dynamic};
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::SymbolInterner;
@@ -297,7 +297,7 @@ fn eval_extent(
                         }
                         _ => ValueId::NIL,
                     };
-                    match eval(heap, interner, item, eval_env) {
+                    match eval_dynamic(heap, interner, item, eval_env) {
                         Ok(v) => {
                             res = Ok(v);
                         }
@@ -312,7 +312,7 @@ fn eval_extent(
             _ if operands[0] == ValueId::MISSING => Err(crate::eval::unnamed_missing_argument(
                 heap, interner, eval_env,
             )),
-            _ => eval(heap, interner, operands[0], eval_env),
+            _ => eval_dynamic(heap, interner, operands[0], eval_env),
         }
     });
     match outcome {

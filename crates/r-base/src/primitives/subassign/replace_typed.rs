@@ -112,7 +112,7 @@ pub(super) fn apply_replacement(
         let roots = heap.eval.eval_roots.frame();
         roots.protect(object);
         roots.protect(value);
-        let call = super::assignment_call(heap).unwrap_or(ValueId::NIL);
+        let call = super::assignment_call(heap, interner).unwrap_or(ValueId::NIL);
         signal_warning_with_call(
             heap,
             interner,

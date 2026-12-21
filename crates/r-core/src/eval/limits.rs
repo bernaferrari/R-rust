@@ -296,11 +296,13 @@ pub(super) fn with_evaluation(
     body: impl FnOnce(&mut Heap) -> EvalResult,
 ) -> EvalResult {
     let depth = heap.limits.eval_depth;
+    let compiled = heap.eval.jit.active;
     let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
     heap.limits.eval_depth += 1;
     let (result, signaled) = heap.with_cleanup(
         |heap| {
             heap.limits.eval_depth = depth;
+            heap.eval.jit.active = compiled;
             heap.conditions.error_signaled = depth != 0 && previous_signal;
         },
         |heap| {

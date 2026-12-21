@@ -1,6 +1,8 @@
 //! GNU bytecode for self-evaluating constants and ordinary variable lookups.
 //! These plans require no search-path assumptions or operator specialization.
-use super::{EvalError, EvalResult, Heap, RObject, SymbolInterner, ValueId, execute, imported};
+use super::{
+    EvalError, EvalResult, Heap, RObject, SymbolInterner, ValueId, eval_checked, imported,
+};
 use crate::object::{BytecodeChunk, NA_INTEGER};
 use std::rc::Rc;
 
@@ -118,7 +120,7 @@ pub fn eval_bytecode(
     if !heap.eval.jit.disable_bytecode
         && let Some(plan) = imported::lower(heap, code, source)
     {
-        return execute(&plan, heap, names, env);
+        return eval_checked(heap, names, source, env, Some(&plan));
     }
-    crate::eval::eval(heap, names, source, env)
+    crate::eval::eval_dynamic(heap, names, source, env)
 }

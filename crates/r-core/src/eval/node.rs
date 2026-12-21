@@ -3,23 +3,49 @@
 
 use super::*;
 
-/// Evaluate an expression in an environment.
-///
-/// Atomic vectors self-evaluate. Symbols resolve through the environment
-/// chain, forcing promise bindings. Language nodes are calls: the operator
-/// evaluates to a primitive or closure, arguments become promises bound to
-/// the closure's formals, and the body evaluates in the application frame.
-/// Evaluate one expression node in the given environment — the single
-/// recursion point of the tree-walking evaluator. The wrapper carries the
-/// depth resource limit: every recursive descent passes through here, so
-/// the guard decrements exactly once per frame however the node exits.
+/// Evaluate a subexpression in the current execution context. Lazy
+/// arguments keep the context of their call site until they are forced.
 pub fn eval(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
     env_id: ValueId,
 ) -> EvalResult {
+    eval_expression(
+        heap,
+        interner,
+        expr,
+        env_id,
+        Origin::Source {
+            compiled: heap.eval.jit.active,
+        },
+    )
+}
+
+/// An expression supplied to R's eval() starts a new interpreter extent.
+pub fn eval_dynamic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env_id: ValueId,
+) -> EvalResult {
     eval_checked(heap, interner, expr, env_id, None)
+}
+
+// The JIT dispatches some operations through ordinary evaluator code.
+// Those operands retain compiled source attribution without an instruction.
+enum Origin<'a> {
+    Source { compiled: bool },
+    Instruction(&'a jit::Instruction),
+}
+
+impl Origin<'_> {
+    fn compiled(&self) -> bool {
+        match self {
+            Self::Source { compiled } => *compiled,
+            Self::Instruction(_) => true,
+        }
+    }
 }
 
 // Both execution modes share depth, GC rooting, deadline and cancellation checks.
@@ -31,6 +57,18 @@ pub(super) fn eval_checked(
     env_id: ValueId,
     instruction: Option<&jit::Instruction>,
 ) -> EvalResult {
+    let origin = instruction.map_or(Origin::Source { compiled: false }, Origin::Instruction);
+    eval_expression(heap, interner, expr, env_id, origin)
+}
+
+#[inline]
+fn eval_expression(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env_id: ValueId,
+    origin: Origin<'_>,
+) -> EvalResult {
     eval_entry_guard(heap)?;
     // Every active evaluation pair is a root exactly as GNU's RCNTXT
     // expression/environment pair is. The frame owns a clone of the heap's
@@ -40,9 +78,10 @@ pub(super) fn eval_checked(
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
     with_evaluation(heap, |heap| {
-        let result = match instruction {
-            Some(code) => jit::execute(code, heap, interner, env_id),
-            None => eval_node(heap, interner, expr, env_id),
+        heap.eval.jit.active = origin.compiled();
+        let result = match origin {
+            Origin::Instruction(code) => jit::execute(code, heap, interner, env_id),
+            Origin::Source { .. } => eval_node(heap, interner, expr, env_id),
         };
         signal_node_error(heap, interner, result, env_id)
     })
@@ -295,10 +334,18 @@ pub fn force_if_promise(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
-    let (expr, env_id, cached) = match heap.object(value) {
-        Some(RObject::Promise { expr, env, value }) => (*expr, *env, *value),
-        _ => return Ok(value),
+    let Some(slot) = heap.get(value) else {
+        return Ok(value);
     };
+    let RObject::Promise {
+        expr,
+        env: env_id,
+        value: cached,
+    } = slot.body
+    else {
+        return Ok(value);
+    };
+    let flags = slot.flags;
     if cached == ValueId::FORCING {
         // The reentrancy marker: this promise is already being forced
         // further up the stack.
@@ -312,9 +359,6 @@ pub fn force_if_promise(
     // invoke a restart, or reach a collection point.
     let roots = heap.eval.eval_roots.frame();
     roots.protect(value);
-    let interrupted = heap
-        .get(value)
-        .is_some_and(|slot| slot.flags.promise_interrupted());
     if let Some(RObject::Promise { value: cached, .. }) = heap.object_mut(value) {
         *cached = ValueId::FORCING;
     }
@@ -322,7 +366,7 @@ pub fn force_if_promise(
     // and installs the pending-promise unwind record only after that warning
     // returns. If a warning handler jumps out (e.g. tryCatch(..., warning=)),
     // the promise intentionally remains FORCING (tested by 1235_evaluation_edges).
-    if interrupted {
+    if flags.promise_interrupted() {
         heap.evaluator_warning(
             interner,
             "restarting interrupted promise evaluation",
@@ -337,7 +381,15 @@ pub fn force_if_promise(
     } else if matches!(heap.object(expr), Some(RObject::Bytecode(_))) {
         crate::eval::jit::eval_bytecode(heap, interner, expr, env_id)
     } else {
-        eval(heap, interner, expr, env_id)
+        eval_expression(
+            heap,
+            interner,
+            expr,
+            env_id,
+            Origin::Source {
+                compiled: flags.compiled_promise(),
+            },
+        )
     };
     if let Some(slot) = heap.get_mut(value)
         && let RObject::Promise {

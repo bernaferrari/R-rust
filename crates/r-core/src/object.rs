@@ -830,6 +830,9 @@ impl ObjectFlags {
     const OMITTED_BINDING: u8 = 1 << 4;
     const PROMISE_INTERRUPTED: u8 = 1 << 5;
     const ENV_LOCKED: u8 = 1 << 6;
+    // These flags are disjoint by object type. A promise cannot be an
+    // environment, so both fit in the existing two-byte slot header.
+    const COMPILED_PROMISE: u8 = Self::ENV_LOCKED;
     const COMPACT_INT_SEQ: u8 = 1 << 7;
 
     #[inline]
@@ -892,6 +895,14 @@ impl ObjectFlags {
     #[inline]
     pub fn set_omitted_binding(&mut self, value: bool) {
         self.set_bit(Self::OMITTED_BINDING, value);
+    }
+
+    pub(crate) fn compiled_promise(self) -> bool {
+        self.get_bit(Self::COMPILED_PROMISE)
+    }
+
+    pub(crate) fn set_compiled_promise(&mut self) {
+        self.set_bit(Self::COMPILED_PROMISE, true);
     }
 
     /// PRSEEN == 2 for promises that unwound before obtaining a value.

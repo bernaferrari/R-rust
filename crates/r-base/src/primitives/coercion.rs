@@ -756,7 +756,7 @@ fn numeric_warning(
     // GNU's as.vector closure and replacement context are visible to
     // conditionCall. Other primitive coercions inherit the caller's frame.
     let current = heap.eval.primitive_call;
-    let call = if let Some(assignment) = super::subassign::assignment_call(heap) {
+    let call = if let Some(assignment) = super::subassign::assignment_call(heap, interner) {
         assignment
     } else if let Some(RObject::Language { car, .. }) = heap.object(current)
         && let Some(RObject::Symbol { name, .. }) = heap.object(*car)

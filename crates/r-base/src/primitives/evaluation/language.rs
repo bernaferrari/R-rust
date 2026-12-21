@@ -526,10 +526,10 @@ pub(in crate::primitives) fn eval_builtin(
             let items = items.clone();
             let mut last = ValueId::NIL;
             for item in items {
-                last = r_core::eval::eval(heap, interner, item, eval_env)?;
+                last = r_core::eval::eval_dynamic(heap, interner, item, eval_env)?;
             }
             Ok(last)
         }
-        _ => r_core::eval::eval(heap, interner, operands[0], eval_env),
+        _ => r_core::eval::eval_dynamic(heap, interner, operands[0], eval_env),
     }
 }

@@ -508,7 +508,13 @@ fn supplied_promise(heap: &mut Heap, expr: ValueId, caller_env: ValueId) -> Valu
     if expr == ValueId::MISSING || matches!(heap.object(expr), Some(RObject::Promise { .. })) {
         expr
     } else {
-        new_promise(heap, expr, caller_env)
+        let promise = new_promise(heap, expr, caller_env);
+        if heap.eval.jit.active
+            && let Some(slot) = heap.get_mut(promise)
+        {
+            slot.flags.set_compiled_promise();
+        }
+        promise
     }
 }
 

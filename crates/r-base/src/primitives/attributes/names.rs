@@ -457,7 +457,7 @@ pub(in crate::primitives) fn install_tag(
             "unable to translate '{}' to native encoding",
             String::from_utf8_lossy(&text)
         );
-        let call = subassign::assignment_call(heap).unwrap_or(ValueId::NIL);
+        let call = subassign::assignment_call(heap, interner).unwrap_or(ValueId::NIL);
         signal_warning_with_call(heap, interner, &warning, caller_env, call)?;
     }
     let name = interner.intern_bytes_marked_checked(heap, &text, EncMark::Unknown, 0)?;

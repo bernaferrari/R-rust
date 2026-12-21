@@ -26,6 +26,7 @@ const MAX_BLOCK: usize = 64;
 
 #[derive(Debug)]
 pub struct Jit {
+    pub(super) active: bool,
     level: i32,
     compile_packages: i32,
     // Weak generational keys: all instruction operands are descendants of
@@ -44,6 +45,12 @@ pub fn install_base_dispatch(heap: &mut Heap, dispatch: crate::heap::PrimitiveDi
 }
 
 impl Jit {
+    /// Whether the current expression originated in compiled code. A promise
+    /// carries its own origin across the call that eventually forces it.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     fn uses_base_dispatch(&self, heap: &Heap) -> bool {
         self.base_dispatch
             .zip(heap.eval.primitive_dispatcher)
@@ -120,6 +127,7 @@ impl Jit {
         Self {
             level,
             compile_packages,
+            active: false,
             base_dispatch: None,
             cache: Vec::new(),
             explicit: HashMap::new(),
