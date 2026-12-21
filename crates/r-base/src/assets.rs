@@ -176,7 +176,7 @@ pub const R_HOME_ROOT: &str = "/rport/R";
 /// copy (byte-identical to this repository's license file); the texmf entries
 /// carry the directory shape whose recursive listing reg-tests-1b validates.
 pub const R_HOME_FILES: &[(&str, &[u8])] = &[
-    ("doc/COPYING", include_bytes!("../../../COPYING")),
+    ("doc/COPYING", include_bytes!("../../../LICENSE")),
     (
         "share/texmf/bibtex/bib/Rd.bib",
         b"% rport resident texmf bibliography directory\n",

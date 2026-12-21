@@ -13,10 +13,8 @@ inferring one.
 - `README.md` declares **GPL-2.0-or-later**, matching upstream R, and
   `NOTICE.md` instructs release artifacts to keep the upstream R license text
   and source-map documentation together.
-- The root `LICENSE` contains the GNU General Public License, version 2. The
-  root `COPYING` is a byte-identical copy of that text. Both names are kept
-  because Rust tooling conventionally discovers `LICENSE`, while GNU R and the
-  repository's own notices refer to `COPYING`.
+- The root `LICENSE` contains the GNU General Public License, version 2.
+  The runtime exposes those same bytes as `doc/COPYING` under `R.home()`.
 - The `or-later` part of the posture comes from the project metadata and the
   upstream R permission notices; the included license document itself is the
   GPL-2.0 text.
@@ -47,7 +45,7 @@ Two pinned upstream inputs have different roles and commits:
   `COPYING` and a per-file hash manifest. Its manifest records the license as
   `GPL-2.0-or-later` and the GPL-2 text SHA-256 as
   `e6d6a009505e345fe949e1310334fcb0747f28dae2856759de102ab66b722cb4`, the same
-  hash as the root `LICENSE`/`COPYING` at the time this document was written.
+  hash as the root `LICENSE` at the time this document was written.
 
 `r-source/` is an optional, ignored local reference checkout used for audits
 and regeneration. It is not required for a clean build and is not itself a

@@ -42,7 +42,7 @@ verify_bundle() (
     # Require the generated UniFFI binding. An empty directory,
     # an unrelated Kotlin source, or an empty generated file must all fail.
     local required=(
-        README.md CHANGELOG.md NOTICE.md LICENSE COPYING
+        README.md CHANGELOG.md NOTICE.md LICENSE
         docs/license-provenance.md
         docs/loess-and-portable-graphics.md docs/conformance.md
         docs/performance.md docs/release-gate.md docs/release-packaging.md
@@ -128,7 +128,7 @@ mkdir -p \
 CARGO_TARGET_DIR="$HOST_TARGET_DIR" scripts/generate_uniffi_bindings.sh --out-dir "$BUNDLE_DIR/bindings"
 rm -rf "$HOST_TARGET_DIR"
 
-cp -f README.md CHANGELOG.md NOTICE.md LICENSE COPYING "$BUNDLE_DIR/"
+cp -f README.md CHANGELOG.md NOTICE.md LICENSE "$BUNDLE_DIR/"
 cp -f oracle/r-oracle.json "$BUNDLE_DIR/oracle/"
 cp -f \
     docs/license-provenance.md \

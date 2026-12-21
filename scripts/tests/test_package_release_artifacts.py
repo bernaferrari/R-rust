@@ -25,7 +25,7 @@ class ReleaseBundleTests(unittest.TestCase):
 
         self.write("Cargo.toml", '[workspace.package]\nversion = "1.2.3"\n')
         for filename in (
-            "README.md", "CHANGELOG.md", "NOTICE.md", "LICENSE", "COPYING",
+            "README.md", "CHANGELOG.md", "NOTICE.md", "LICENSE",
             "oracle/r-oracle.json", "crates/r-graphics-engine/assets/DejaVu-LICENSE.txt",
             "docs/license-provenance.md",
             "docs/loess-and-portable-graphics.md", "docs/conformance.md",

@@ -23,7 +23,6 @@ target/release-artifacts/rport-<version>/
   CHANGELOG.md
   NOTICE.md
   LICENSE
-  COPYING
   oracle/r-oracle.json
   docs/
   docs/licenses/DejaVu-LICENSE.txt

@@ -32,7 +32,6 @@ const files = [
 ]
 const notices = [
   "LICENSE",
-  "COPYING",
   "NOTICE.md",
   "docs/license-provenance.md",
   "docs/upstream-port-map.tsv",
