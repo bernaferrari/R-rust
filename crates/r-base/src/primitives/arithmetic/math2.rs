@@ -13,6 +13,7 @@ pub fn math2_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
     let mut operands: Vec<ValueId> = Vec::new();
     let mut cursor = args;
     let mut visited = PairlistVisited::new();
@@ -24,7 +25,7 @@ pub fn math2_primitive(
         let value = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, value)?;
         let value = materialize_operand(heap, value)?;
-        operands.push(value);
+        operands.push(roots.protect(value));
         cursor = next;
     }
     if operands.len() != 2 {
@@ -148,6 +149,26 @@ pub fn math2_primitive(
             ));
         }
     }
+    real_math2(
+        heap,
+        interner,
+        op,
+        args,
+        caller_env,
+        [operands[0], operands[1]],
+    )
+}
+
+/// Recycle two evaluated real operands with GNU's NA precedence, warning
+/// policy and attribute selection. Dispatch and argument order are caller-specific.
+pub(super) fn real_math2(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+    operands: [ValueId; 2],
+) -> EvalResult {
     // GNU's isNumeric gate exactly — logical, integer, and real operands
     // reach the elementwise kernel, factor-classed integers excluded
     // exactly as the inherits check arranges; every other type raises
@@ -192,6 +213,9 @@ pub fn math2_primitive(
                 f64::NAN
             } else {
                 let value = match op {
+                    LOG if y == 2.0 => x.log2(),
+                    LOG if y == 10.0 => x.log10(),
+                    LOG => x.ln() / y.ln(),
                     ATAN2 => x.atan2(y),
                     BETA => r_math::special::beta_util::beta_with_warnings(
                         x,
@@ -222,7 +246,9 @@ pub fn math2_primitive(
     // GNU's FINISH_Math2 arrangement exactly — NaN results produced by the
     // kernel warn once, then the recycled output length selects the operand
     // chain it matches, ties favoring the first.
-    if produced_nan {
+    if produced_nan && op == LOG {
+        signal_warning(heap, interner, "NaNs produced", caller_env)?;
+    } else if produced_nan {
         let fname = match op {
             ATAN2 => "atan2",
             BETA => "beta",

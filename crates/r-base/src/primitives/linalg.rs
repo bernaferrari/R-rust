@@ -649,8 +649,13 @@ pub fn solve_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let roots = heap.eval.eval_roots.frame();
-    let mut slots =
-        r_core::prim::match_raw_args(heap, interner, args, &["a", "b", "tol", "LINPACK", "..."])?;
+    let mut slots = r_core::prim::match_raw_args_with_warnings(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["a", "b", "tol", "LINPACK", "..."],
+    )?;
     if slots[3].is_some_and(|v| v != ValueId::MISSING) {
         return Err(
             EvalError::TypeError("the LINPACK argument has been defunct since R 3.1.0").into(),

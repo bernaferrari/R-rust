@@ -429,9 +429,13 @@ pub(in crate::primitives) fn list_builtin(
             _ => None,
         };
         if car == ValueId::MISSING {
-            return Err(
-                EvalError::Condition(format!("argument {} is empty", items.len() + 1)).into(),
-            );
+            return Err(r_core::prim::empty_argument(
+                heap,
+                interner,
+                args,
+                caller_env,
+                items.len() + 1,
+            ));
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         roots.protect(evaluated);

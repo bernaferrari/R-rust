@@ -639,137 +639,128 @@ pub(in crate::primitives) fn log_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's log rules exactly — match formal names (x, base) like
-    // do_log's matchArgs before deciding between unary natural log and
-    // two-argument base-log division.
-    let raw_matched = r_core::prim::match_raw_args(heap, interner, args, &["x", "base"])?;
-    if raw_matched[0].is_none() {
-        return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
+    // The single-argument path keeps its original call for Math dispatch.
+    // Even a wrongly named operand is evaluated before the missing-x error.
+    let missing_x = EvalError::TypeError("argument \"x\" is missing, with no default");
+    if let Some((expr, ValueId::NIL, tag)) = pairlist_parts(heap, args) {
+        if expr == ValueId::MISSING {
+            return Err(missing_x.into());
+        }
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
+            && interner.symbol_name(*name) != "x"
+        {
+            let value = eval(heap, interner, expr, caller_env)?;
+            force_if_promise(heap, interner, value)?;
+            return Err(missing_x.into());
+        }
+        return math_unary(heap, interner, id, args, caller_env);
     }
-    if raw_matched[1].is_some() {
-        let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "base"])?;
-        let x_val = matched[0].ok_or(EvalError::TypeError(
-            "argument \"x\" is missing, with no default",
-        ))?;
-        let b_val = matched[1].ok_or(EvalError::TypeError(
-            "argument \"base\" is missing, with no default",
-        ))?;
-        let operands = vec![x_val, b_val];
-        // GNU's do_log arrangement exactly — classed operands dispatch
-        // the Math group before the default math2 computation answers,
-        // exactly as the general path arranges.
-        if let Some(value) =
-            dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
+
+    let roots = heap.eval.eval_roots.frame();
+    let matched = r_core::prim::eval_then_match_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "base"],
+        r_core::prim::BlankArgument::Keep,
+        &roots,
+    )?;
+    let x = materialize_operand(heap, matched[0].ok_or(missing_x)?)?;
+    let base = match matched[1] {
+        Some(value) => materialize_operand(heap, value)?,
+        None => roots.protect(heap.alloc(RObject::Real(vec![std::f64::consts::E]))),
+    };
+    let operands = [x, base];
+    // GNU's do_log arrangement exactly — classed operands dispatch
+    // the Math group before the default math2 computation answers,
+    // exactly as the general path arranges.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
+    // GNU's fast path for log(x, y) and log(x, base=y) recycles empty
+    // vectors. The general, rematched call rejects an empty base.
+    if vector_length(heap, base) == Some(0) {
+        let simple = pairlist_parts(heap, args)
+            .filter(|&(_, _, tag)| tag == ValueId::NIL)
+            .and_then(|(_, rest, _)| pairlist_parts(heap, rest))
+            .is_some_and(|(_, _, tag)| tag == ValueId::NIL ||
+                matches!(heap.object(tag), Some(RObject::Symbol {name,..}) if interner.symbol_name(*name) == "base"));
+        if !simple
+            || operands
+                .iter()
+                .any(|&v| get_attrib(heap, interner, v, "class").is_some())
         {
-            return Ok(value);
+            return Err(EvalError::TypeError("invalid argument 'base' of length 0").into());
         }
-        if matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
-            || matches!(heap.object(operands[1]), Some(RObject::Complex(_)))
-        {
-            let to_complex =
-                |heap: &Heap, val: ValueId| -> Result<Vec<r_core::object::RComplex>, EvalError> {
-                    match heap.object(val) {
-                        Some(RObject::Complex(v)) => Ok(v.clone()),
-                        Some(RObject::Real(_))
-                        | Some(RObject::Integer(_))
-                        | Some(RObject::Logical(_)) => {
-                            let reals = reals_of_value(heap, val)?;
-                            Ok(reals
-                                .into_iter()
-                                .map(|r| {
-                                    if r.is_nan() {
-                                        r_core::object::RComplex { r, i: r }
-                                    } else {
-                                        r_core::object::RComplex { r, i: 0.0 }
-                                    }
-                                })
-                                .collect())
-                        }
-                        _ => Err(EvalError::TypeError(
-                            "non-numeric argument to mathematical function",
-                        )),
-                    }
-                };
-            let xs = to_complex(heap, operands[0]).map_err(RSignal::from)?;
-            let bs = to_complex(heap, operands[1]).map_err(RSignal::from)?;
-            if xs.is_empty() || bs.is_empty() {
-                let result = heap.alloc(RObject::Complex(Vec::new()));
-                return Ok(if xs.is_empty() {
-                    shallow_duplicate_attrib(heap, result, operands[0])
-                } else {
-                    result
-                });
-            }
-            let clog = |z: r_core::object::RComplex| -> r_core::object::RComplex {
-                if z.r.is_nan() || z.i.is_nan() {
-                    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-                    r_core::object::RComplex { r: na, i: na }
-                } else {
-                    r_core::object::RComplex {
-                        r: complex_ops::log_abs(z),
-                        i: z.i.atan2(z.r),
-                    }
-                }
-            };
-            let out_len = xs.len().max(bs.len());
-            let out: Vec<r_core::object::RComplex> = (0..out_len)
-                .map(|i| complex_ops::divide(clog(xs[i % xs.len()]), clog(bs[i % bs.len()])))
-                .collect();
-            let result = heap.alloc(RObject::Complex(out));
-            return Ok(math2_attrib(
-                heap,
-                result,
-                operands[0],
-                operands[1],
-                out_len,
-                xs.len(),
-                bs.len(),
-            ));
+    }
+    if operands
+        .iter()
+        .any(|&v| matches!(heap.object(v), Some(RObject::Complex(_))))
+    {
+        complex_log_base(heap, interner, operands, caller_env)
+    } else {
+        super::math2::real_math2(heap, interner, id, args, caller_env, operands)
+    }
+}
+
+fn complex_log_base(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    [x, base]: [ValueId; 2],
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::object::{NA_REAL_BITS, RComplex};
+    let mut coerce = |v| -> Result<Vec<RComplex>, RSignal> {
+        let mut invalid = false;
+        let values = super::complex::as_complex_vec_checked(heap, interner, v, &mut invalid)?;
+        if invalid {
+            signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
         }
-        let xs = match reals_of_value(heap, operands[0]) {
-            Ok(v) => v,
-            Err(_) => {
-                return Err(RSignal::error(EvalError::TypeError(
-                    "non-numeric argument to mathematical function",
-                )));
-            }
+        Ok(values)
+    };
+    let xs = coerce(x)?;
+    let bases = coerce(base)?;
+    if xs.is_empty() || bases.is_empty() {
+        return Ok(heap.alloc(RObject::Complex(Vec::new())));
+    }
+    let log = |z: RComplex| RComplex {
+        r: complex_ops::log_abs(z),
+        i: z.i.atan2(z.r),
+    };
+    let has_nan = |z: RComplex| z.r.is_nan() || z.i.is_nan();
+    let na = f64::from_bits(NA_REAL_BITS);
+    let len = xs.len().max(bases.len());
+    let mut produced_nan = false;
+    let mut out = Vec::with_capacity(len);
+    for (a, b) in xs.iter().cycle().zip(bases.iter().cycle()).take(len) {
+        let value = if a.is_na() || b.is_na() {
+            RComplex { r: na, i: na }
+        } else {
+            let value = complex_ops::divide(log(*a), log(*b));
+            produced_nan |= has_nan(value) && !has_nan(*a) && !has_nan(*b);
+            value
         };
-        let bs = match reals_of_value(heap, operands[1]) {
-            Ok(v) => v,
-            Err(_) => {
-                return Err(RSignal::error(EvalError::TypeError(
-                    "non-numeric argument to mathematical function",
-                )));
-            }
-        };
-        // GNU's SETUP_Math2 empty-input rules exactly — either operand empty
-        // answering the empty real vector, the first operand's attribute
-        // chain riding only when the first operand itself is empty.
-        if xs.is_empty() || bs.is_empty() {
-            let result = heap.alloc(RObject::Real(Vec::new()));
-            return Ok(if xs.is_empty() {
-                shallow_duplicate_attrib(heap, result, operands[0])
-            } else {
-                result
-            });
-        }
-        let out_len = xs.len().max(bs.len());
-        let out: Vec<f64> = (0..out_len)
-            .map(|i| xs[i % xs.len()].ln() / bs[i % bs.len()].ln())
-            .collect();
-        let result = heap.alloc(RObject::Real(out));
-        // GNU's FINISH_Math2 arrangement exactly — the recycled output
-        // length selecting the attribute chain it matches, ties favoring
-        // the first operand.
-        return Ok(math2_attrib(
+        out.push(value);
+    }
+    if produced_nan {
+        signal_warning(
             heap,
-            result,
-            operands[0],
-            operands[1],
-            out_len,
-            xs.len(),
-            bs.len(),
-        ));
+            interner,
+            "NaNs produced in function \"log\"",
+            caller_env,
+        )?;
     }
-    math_unary(heap, interner, id, args, caller_env)
+    let result = heap.alloc(RObject::Complex(out));
+    Ok(math2_attrib(
+        heap,
+        result,
+        x,
+        base,
+        len,
+        xs.len(),
+        bases.len(),
+    ))
 }

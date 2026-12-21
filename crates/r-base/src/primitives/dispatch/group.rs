@@ -315,6 +315,9 @@ pub(in crate::primitives) fn group_method_keyed(
         // its forced result. A second promise would hide that expression
         // from substitute() inside the method.
         let promise = match heap.object(expr) {
+            // A method supplies its own default for an explicitly blank
+            // argument, even if the primitive already computed a fallback.
+            _ if expr == ValueId::MISSING => ValueId::MISSING,
             Some(RObject::Promise { value: cached, .. }) if group == "Ops" && *cached == value => {
                 expr
             }

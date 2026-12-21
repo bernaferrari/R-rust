@@ -248,28 +248,16 @@ pub fn rep_dispatch_inner(
     let roots = heap.eval.eval_roots.frame();
     roots.protect(args);
     roots.protect(caller_env);
-    let mut slots = r_core::prim::match_raw_args(
+    let slots = r_core::prim::eval_then_match_args(
         heap,
         interner,
         args,
+        caller_env,
         &["x", "times", "length.out", "each", "..."],
+        r_core::prim::BlankArgument::Keep,
+        &roots,
     )?;
-    // Evaluate in call order, retaining each value through any following
-    // promise, active binding, warning handler or collection.
-    let mut cursor = args;
-    while let Some((car, cdr, _)) = pairlist_parts(heap, cursor) {
-        if car != ValueId::MISSING {
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let value = roots.protect(force_if_promise(heap, interner, evaluated)?);
-            for slot in &mut slots {
-                if *slot == Some(car) {
-                    *slot = Some(value);
-                }
-            }
-        }
-        cursor = cdr;
-    }
-    let arg = |i: usize| slots[i].filter(|&v| v != ValueId::MISSING);
+    let arg = |i: usize| slots[i];
     let source = arg(0).unwrap_or(ValueId::MISSING);
     if matches!(heap.object(source), Some(RObject::Pairlist { .. })) {
         return Err(EvalError::TypeError("replication of pairlists is defunct").into());

@@ -303,7 +303,13 @@ pub(in crate::primitives) fn on_exit_builtin(
     // UNEVALUATED until the enclosing frame exits. Plain on.exit
     // replaces; add=TRUE appends; after=FALSE prepends; a NULL
     // expression without add clears the handlers outright.
-    let matched = r_core::prim::match_raw_args(heap, interner, args, &["expr", "add", "after"])?;
+    let matched = r_core::prim::match_raw_args_with_warnings(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["expr", "add", "after"],
+    )?;
     let expr = matched[0].unwrap_or(ValueId::NIL);
     let add = if let Some(add_expr) = matched[1] {
         let v = eval(heap, interner, add_expr, caller_env)?;

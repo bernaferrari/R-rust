@@ -58,10 +58,11 @@ pub fn file_copy_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = r_core::prim::match_raw_args(
+    let slots = r_core::prim::match_raw_args_with_warnings(
         heap,
         interner,
         args,
+        caller_env,
         &[
             "from",
             "to",
@@ -328,7 +329,13 @@ pub fn file_rename_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = r_core::prim::match_raw_args(heap, interner, args, &["from", "to"])?;
+    let slots = r_core::prim::match_raw_args_with_warnings(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["from", "to"],
+    )?;
     let from = paths(heap, interner, &slots, caller_env, 0)?;
     let to = paths(heap, interner, &slots, caller_env, 1)?;
     if from.len() != to.len() {

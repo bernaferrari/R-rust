@@ -115,6 +115,7 @@ pub(in crate::primitives) fn round_builtin(
     // afterwards — and every downstream step carries the resulting VALUES
     // exactly as GNU's value semantics arrange, so nothing can re-evaluate
     // whether or not a method answers.
+    let roots = heap.eval.eval_roots.frame();
     let mut supplied: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -125,7 +126,7 @@ pub(in crate::primitives) fn round_builtin(
             let forced = force_if_promise(heap, interner, evaluated)?;
             materialize_operand(heap, forced)?
         };
-        supplied.push((val, tag));
+        supplied.push((roots.protect(val), tag));
         if cdr == ValueId::NIL {
             break;
         }
@@ -171,22 +172,23 @@ pub(in crate::primitives) fn round_builtin(
             }
             _ => (0..supplied.len()).collect(),
         };
+        let mut spine = ValueId::NIL;
+        for &i in order.iter().rev() {
+            let tag = if Some(i) == x_index {
+                ValueId::NIL
+            } else {
+                supplied[i].1
+            };
+            spine = heap.alloc(RObject::Pairlist {
+                car: values[i],
+                cdr: spine,
+                tag,
+            });
+        }
+        roots.protect(spine);
         if let Some(xi) = x_index
             && values[xi] != ValueId::MISSING
         {
-            let mut spine = ValueId::NIL;
-            for &i in order.iter().rev() {
-                let tag = if Some(i) == x_index {
-                    ValueId::NIL
-                } else {
-                    supplied[i].1
-                };
-                spine = heap.alloc(RObject::Pairlist {
-                    car: values[i],
-                    cdr: spine,
-                    tag,
-                });
-            }
             let ordered_values: Vec<ValueId> = order.iter().map(|&i| values[i]).collect();
             // GNU's DispatchGroup exactly — round.POSIXt/round.Date answering
             // through the rearranged arguments before any strict matching runs,
@@ -206,25 +208,14 @@ pub(in crate::primitives) fn round_builtin(
                 return Ok(value);
             }
         }
-        // The non-dispatched fallback re-matches strictly exactly as
-        // do_Math2's !dispatched branch arranges — the unused-argument gate
-        // firing only now that every method had the original arguments first.
-        // Using match_raw_args preserves ValueId::MISSING slots instead of
-        // evaluating MISSING into logical TRUE.
-        let mut fallback_spine = ValueId::NIL;
-        for &i in order.iter().rev() {
-            let tag = if Some(i) == x_index {
-                ValueId::NIL
-            } else {
-                supplied[i].1
-            };
-            fallback_spine = heap.alloc(RObject::Pairlist {
-                car: values[i],
-                cdr: fallback_spine,
-                tag,
-            });
-        }
-        r_core::prim::match_raw_args(heap, interner, fallback_spine, &["x", "digits"])?
+        // Reuse the dispatch spine, preserving explicit missing arguments.
+        r_core::prim::match_raw_args_with_warnings(
+            heap,
+            interner,
+            spine,
+            caller_env,
+            &["x", "digits"],
+        )?
     } else {
         // signif exactly as do_Math2's is_signif branch arranges: the strict
         // (x, digits) matching precedes dispatch, so extra actuals error
@@ -237,8 +228,13 @@ pub(in crate::primitives) fn round_builtin(
                 tag: *tag,
             });
         }
-        let strict_slots =
-            r_core::prim::match_raw_args(heap, interner, strict_spine, &["x", "digits"])?;
+        let strict_slots = r_core::prim::match_raw_args_with_warnings(
+            heap,
+            interner,
+            strict_spine,
+            caller_env,
+            &["x", "digits"],
+        )?;
         if let Some(x_value) = strict_slots[0].filter(|&v| v != ValueId::MISSING) {
             // The dispatch arguments arrange in formal order exactly as the
             // matchArgs arrangement answers it — x then digits, digits
@@ -277,14 +273,13 @@ pub(in crate::primitives) fn round_builtin(
     // GNU's digits rules exactly as do_Math2 arranges: absent, the
     // default answers; present but empty errors immediately; non-numeric
     // raises the mathematical-function message exactly as math2's gate.
-    let default_digits = if id == ROUND { 0.0 } else { 6.0 };
     let digits_vec: Vec<f64> = if operands.len() > 1 {
         match reals_of_value(heap, operands[1]) {
             Ok(vals) => {
                 if vals.is_empty() {
                     return Err(EvalError::TypeError("invalid second argument of length 0").into());
                 }
-                vals.clone()
+                vals
             }
             Err(_) => {
                 return Err(

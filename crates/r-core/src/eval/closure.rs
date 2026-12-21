@@ -464,7 +464,7 @@ fn bind_closure_arguments(
         let dot_cells: Vec<(usize, Option<SymId>, ValueId)> = arg_list
             .iter()
             .enumerate()
-            .filter(|(index, _)| used_args[*index] == 0)
+            .filter(|(index, _)| used_args[*index].is_unused())
             .map(|(index, (name, expr))| (index, *name, *expr))
             .collect();
         for (index, name, _) in dot_cells.iter().rev() {

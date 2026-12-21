@@ -334,10 +334,11 @@ fn dispatch_impl(
             // Headless browser(): validate formal argument names like GNU's
             // do_browser matchArgs, honor `expr = FALSE`, and enforce
             // `_R_CHECK_BROWSER_NONINTERACTIVE_` in non-interactive sessions.
-            let matched = r_core::prim::match_raw_args(
+            let matched = r_core::prim::match_raw_args_with_warnings(
                 heap,
                 interner,
                 args,
+                caller_env,
                 &["text", "condition", "expr", "skipCalls"],
             )?;
             let should_browse = if let Some(expr_arg) = matched[2] {

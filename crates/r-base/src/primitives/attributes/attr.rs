@@ -195,16 +195,37 @@ pub fn attr_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let matched = eval_matched_args(heap, interner, args, caller_env, &["x", "which", "exact"])?;
-    let x = matched[0].ok_or(EvalError::TypeError(
-        "argument \"x\" is missing, with no default",
-    ))?;
-    let which = matched[1].ok_or(EvalError::TypeError(
-        "argument \"which\" is missing, with no default",
-    ))?;
-    let name = string_operand(heap, interner, which)
-        .ok_or(EvalError::TypeError("attr name must be character"))?;
-    let exact = matched[2].is_some_and(|v| logical_scalar(heap, v));
+    let roots = heap.eval.eval_roots.frame();
+    let matched = r_core::prim::eval_then_match_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "which", "exact"],
+        r_core::prim::BlankArgument::Reject,
+        &roots,
+    )?;
+    if matched.iter().flatten().count() < 2 {
+        return Err(EvalError::TypeError("either 2 or 3 arguments are required").into());
+    }
+    let x = matched[0].unwrap_or(ValueId::MISSING);
+    let which = matched[1].unwrap_or(ValueId::MISSING);
+    let Some(RObject::String(names)) = heap.object(which) else {
+        return Err(EvalError::TypeError("'which' must be of mode character").into());
+    };
+    let [name] = names.as_slice() else {
+        return Err(EvalError::TypeError("exactly one attribute 'which' must be given").into());
+    };
+    let name = interner.string_text(*name).to_owned();
+    if name == "\0NA" {
+        return Ok(ValueId::NIL);
+    }
+    let exact = matched[2].is_some_and(|v| {
+        !matches!(
+            r_core::prim::scalar_as_logical(heap, interner, v),
+            0 | r_core::object::NA_INTEGER
+        )
+    });
     if name == "names" {
         return raw_names(heap, interner, x);
     }
@@ -216,7 +237,7 @@ pub fn attr_primitive(
         }
         return Ok(v);
     }
-    if !exact && !name.is_empty() {
+    if !exact {
         let mut cursor = heap.get(x).map(|s| s.attrib).unwrap_or(ValueId::NIL);
         let mut matched_attr: Option<(String, ValueId)> = None;
         if "names".starts_with(&name) && get_attrib(heap, interner, x, "names").is_none() {

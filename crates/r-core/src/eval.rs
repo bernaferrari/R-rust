@@ -53,7 +53,7 @@ use limits::{
     collect_between_statements, control_args, eval_cancelled, eval_deadline_exceeded,
     eval_depth_ceiling, eval_stack_guard, with_evaluation,
 };
-pub(crate) use match_call::expression as promise_expression;
+pub(crate) use match_call::{expression as promise_expression, match_positions, match_primitive};
 use node::{eval_checked, eval_node, eval_symbol, resolve_call_head};
 
 use crate::env;

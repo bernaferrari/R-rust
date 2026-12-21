@@ -99,3 +99,89 @@ stopifnot(identical(log, c("partial argument match of 'me' to 'mean'",
         )
         .expect("duplicate partial matches and warning order");
 }
+
+#[test]
+fn duplicated_prefixes_match_in_formal_order_even_with_dots() {
+    Session::new().eval_script(r#"
+msg <- function(x) tryCatch(x, error=conditionMessage)
+duplicate <- function(name) paste0('formal argument "', name, '" matched by multiple actual arguments')
+stopifnot(identical(msg(rep(1:2, ti=2, tim=3)), duplicate("times")),
+          identical(msg(rep(1:2, le=2, len=3)), duplicate("length.out")),
+          identical(msg(rep(1:2, ti=2, tim=stop("forced"))), "forced"),
+          identical(rep(1:2, times=1, tim=3), 1:2),
+          identical(msg(file.copy(character(), "unused", co=TRUE, copy.m=TRUE)), duplicate("copy.mode")),
+          identical(msg(file.copy(character(), "unused", copy.m=TRUE, co=TRUE)), duplicate("copy.mode")),
+          identical(msg(log(2, b=10, ba=3)), duplicate("base")),
+          identical(msg(round(pi, di=2, dig=1)), duplicate("digits")),
+          identical(msg(signif(pi, di=2, dig=1)), duplicate("digits")))
+"#).expect("duplicate prefix matching");
+}
+
+#[test]
+fn eager_matching_emits_partial_warnings_once_and_preserves_argument_order() {
+    Session::new()
+        .eval_script(
+            r#"
+options(warnPartialMatchArgs=TRUE)
+events <- character()
+note <- function(x) { events <<- c(events, x); 2L }
+v <- withCallingHandlers(rep(1:2, e=note("each"), tim=note("times")), warning=function(w) {
+    events <<- c(events, conditionMessage(w))
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(events, c("each", "times", "partial argument match of 'tim' to 'times'",
+                             "partial argument match of 'e' to 'each'")),
+          identical(v, c(1L, 1L, 2L, 2L, 1L, 1L, 2L, 2L)))
+"#,
+        )
+        .expect("evaluate once in call order, then warn in formal order");
+}
+
+#[test]
+fn blanks_keep_their_source_and_eager_builtins_force_in_call_order() {
+    Session::new()
+        .eval_script(
+            r#"
+msg <- function(x) tryCatch(x, error=conditionMessage)
+f <- function(...) list(1, ...)
+stopifnot(identical(msg(f(,2)), "argument is missing, with no default"),
+          identical(msg(list(1,,2)), "argument 2 is empty"),
+          identical(msg(attr(1,,TRUE)), "argument 2 is empty"),
+          identical(msg(attr(1, c("x","y"))), "exactly one attribute 'which' must be given"),
+          identical(msg(attr(1, 3L)), "'which' must be of mode character"),
+          identical(attr(structure(1, note="value"), "no", exact=NA), "value"),
+          identical(msg(attr(1, wh="class", w=stop("forced"))), "forced"),
+          identical(msg(log(, 2)), 'argument "x" is missing, with no default'),
+          identical(log(x=, 2), log(2)),
+          identical(log(2, base=), log(2)))
+events <- c()
+trace <- function(x) { events <<- c(events, x); x }
+stopifnot(identical(log(base=trace(2), x=trace(8)), 3),
+          identical(events, c(2,8)))
+"#,
+        )
+        .expect("blank arguments and eager evaluation");
+}
+
+#[test]
+fn binary_log_preserves_nan_payloads_warns_once_and_dispatches_with_missing_base() {
+    Session::new()
+        .eval_script(
+            r#"
+events <- character()
+v <- withCallingHandlers(log(c(-1, -2, NA_real_, NaN), 2), warning=function(w) {
+    gc()
+    events <<- c(events, conditionMessage(w))
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(events, "NaNs produced"),
+          identical(v, c(NaN,NaN,NA_real_,NaN)),
+          identical(log(1000,10), 3),
+          identical(log(c(2,3),2), log2(c(2,3))),
+          is.nan(log(1+1i, NaN)), !is.nan(log(1+1i, NA_real_)))
+Math.logtest <- function(x, base=7) c(base, missing(base))
+stopifnot(identical(log(structure(4, class="logtest"), base=), c(7,1)))
+"#,
+        )
+        .expect("logarithm recycling and dispatch");
+}
