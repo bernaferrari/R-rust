@@ -8,6 +8,101 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 
+/// An installation error owns its diagnostics so a failed session can
+/// discard its heap before the host reports the failure.
+#[derive(Debug)]
+pub enum BootstrapError {
+    Setup(String),
+    Parse {
+        package: &'static str,
+        source: &'static str,
+        message: String,
+    },
+    Evaluation {
+        package: &'static str,
+        source: &'static str,
+        expression: usize,
+        message: String,
+    },
+}
+
+impl std::fmt::Display for BootstrapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Setup(message) => f.write_str(message),
+            Self::Parse {
+                package,
+                source,
+                message,
+            } => {
+                write!(f, "parsing {package} {source}: {message}")
+            }
+            Self::Evaluation {
+                package,
+                source,
+                expression,
+                message,
+            } => {
+                write!(
+                    f,
+                    "evaluating {package} {source}, expression {expression}: {message}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for BootstrapError {}
+
+fn install_source(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    package: &'static str,
+    source: &'static str,
+    text: &str,
+) -> Result<(), BootstrapError> {
+    let expressions =
+        r_core::parser::parse_native_expressions(text, heap, interner).map_err(|error| {
+            BootstrapError::Parse {
+                package,
+                source,
+                message: error.to_string(),
+            }
+        })?;
+    let roots = heap.eval.eval_roots.frame();
+    for &expr in &expressions {
+        roots.protect(expr);
+    }
+    for (index, expr) in expressions.into_iter().enumerate() {
+        r_core::eval::eval(heap, interner, expr, namespace).map_err(|signal| {
+            BootstrapError::Evaluation {
+                package,
+                source,
+                expression: index + 1,
+                message: super::render_eval_error(&signal),
+            }
+        })?;
+    }
+    Ok(())
+}
+
+fn define(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    package: &str,
+    name: &str,
+    value: ValueId,
+) -> Result<(), BootstrapError> {
+    env::define(heap, target, interner.intern_symbol(name), value).map_err(|error| {
+        BootstrapError::Setup(format!(
+            "defining {package}::{name}: {}",
+            error.message(name)
+        ))
+    })
+}
+
 // Trusted startup sources need the same stack for installation and for
 // independent namespace verification. Leave user evaluation limits intact.
 pub(super) fn with_bootstrap_stack<T>(run: impl FnOnce() -> T) -> T {
@@ -76,53 +171,68 @@ pub(super) fn startup_env_flag(name: &str) -> bool {
     }
 }
 
-/// GNU's environment structure: primitives live in a base environment
-/// exactly as package:base; user code evaluates in a globalenv whose
-/// enclosure chain reaches base — ls() sees only user bindings and
-/// definitions never pollute the base frame.
+/// Compatibility entry point for callers that require a valid installation.
+///
+/// # Panics
+/// Panics if setup fails. Use [`try_bootstrap_env`] to handle the error.
 pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
-    use crate::primitives::primitive_id_for_name;
+    try_bootstrap_env(heap, interner)
+        .unwrap_or_else(|error| unreachable!("session bootstrap failed: {error}"))
+}
+
+/// Initialize a fresh runtime. Discard the heap on failure because earlier
+/// expressions may already have installed bindings.
+pub fn try_bootstrap_env(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Result<ValueId, BootstrapError> {
+    // Direct callers may provide an empty runtime or their own dispatch hooks.
+    if heap.eval.primitive_dispatcher.is_none() {
+        r_core::eval::jit::install_base_dispatch(heap, crate::primitives::call_primitive);
+    }
+    heap.eval
+        .warning_dispatcher
+        .get_or_insert(crate::primitives::signal_warning_with_call);
+    heap.eval
+        .primitive_lookup
+        .get_or_insert(crate::primitives::primitive_id_for_name);
+    with_bootstrap_stack(|| initialize(heap, interner))
+}
+
+fn initialize(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<ValueId, BootstrapError> {
     provision_baked_package_files(heap);
     let base = env::new_environment(heap, ValueId::EMPTY_ENV);
-    for &name in crate::primitives::primitive_names() {
-        let sym = interner.intern_symbol(name);
-        let prim = primitive_id_for_name(name);
-        assert!(prim.is_some(), "unmapped primitive: {name}");
-        if let Some(prim) = prim {
-            let object = heap.alloc(RObject::Primitive(prim));
-            let res = env::define(heap, base, sym, object);
-            assert!(res.is_ok(), "define primitive failed: {name}");
-        }
-    }
-    // GNU's reserved typed-NA constants — bindings in base exactly as
-    // GNU's base namespace carries them.
     let define_base = |heap: &mut Heap, interner: &mut SymbolInterner, name: &str, val: ValueId| {
-        let sym = interner.intern_symbol(name);
-        let res = env::define(heap, base, sym, val);
-        assert!(res.is_ok(), "define base binding failed: {name}");
+        define(heap, interner, base, "base", name, val)
     };
+    for &name in crate::primitives::primitive_names() {
+        let primitive = crate::primitives::primitive_id_for_name(name)
+            .ok_or_else(|| BootstrapError::Setup(format!("unmapped primitive: {name}")))?;
+        let object = heap.alloc(RObject::Primitive(primitive));
+        define_base(heap, interner, name, object)?;
+    }
     let na_int = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
-    define_base(heap, interner, "NA_integer_", na_int);
+    define_base(heap, interner, "NA_integer_", na_int)?;
     let na_real = heap.alloc(RObject::Real(vec![f64::from_bits(
         r_core::object::NA_REAL_BITS,
     )]));
-    define_base(heap, interner, "NA_real_", na_real);
+    define_base(heap, interner, "NA_real_", na_real)?;
     let pi_val = heap.alloc(RObject::Real(vec![std::f64::consts::PI]));
-    define_base(heap, interner, "pi", pi_val);
+    define_base(heap, interner, "pi", pi_val)?;
     // letters and LETTERS — GNU's base constants exactly.
     let lower: Vec<_> = (b'a'..=b'z')
         .map(|c| interner.intern_string(&(c as char).to_string()))
         .collect();
     let letters_val = heap.alloc(RObject::String(lower));
-    define_base(heap, interner, "letters", letters_val);
+    define_base(heap, interner, "letters", letters_val)?;
     let upper: Vec<_> = (b'A'..=b'Z')
         .map(|c| interner.intern_string(&(c as char).to_string()))
         .collect();
     let upper_val = heap.alloc(RObject::String(upper));
-    define_base(heap, interner, "LETTERS", upper_val);
+    define_base(heap, interner, "LETTERS", upper_val)?;
     let lib_str = interner.intern_string(crate::assets::BAKED_LIBRARY_ROOT);
     let lib_val = heap.alloc(RObject::String(vec![lib_str]));
-    define_base(heap, interner, ".Library", lib_val);
+    define_base(heap, interner, ".Library", lib_val)?;
     // GNU's startup options exactly as R's initialization seeds them —
     // the scalar defaults every session carries before the first
     // options() call, with .Options bound in base as their object form.
@@ -191,29 +301,29 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // references exactly as GNU's globalenv/baseenv items.
     heap.packages.global_env_id = Some(user);
     heap.packages.base_env_id = Some(base);
-    sync_dot_options(heap, interner);
-    define_base(heap, interner, ".GlobalEnv", user);
+    try_sync_dot_options(heap, interner)?;
+    define_base(heap, interner, ".GlobalEnv", user)?;
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
     {
-        let info = crate::primitives::version_info(heap, interner);
-        assert!(info.is_ok(), "named version list");
-        if let Ok(info) = info {
-            let class = heap.alloc(RObject::String(vec![interner.intern_string("simple.list")]));
-            let version_list = r_core::prim::copy_with_attrib(heap, interner, info, "class", class);
-            assert!(version_list.is_ok(), "classed version list");
-            if let Ok(version_list) = version_list {
-                define_base(heap, interner, "version", version_list);
-                define_base(heap, interner, "R.version", version_list);
-            }
-        }
+        let info = crate::primitives::version_info(heap, interner).map_err(|error| {
+            BootstrapError::Setup(format!(
+                "building R.version: {}",
+                super::render_eval_error(&error)
+            ))
+        })?;
+        let class = heap.alloc(RObject::String(vec![interner.intern_string("simple.list")]));
+        let version_list = r_core::prim::copy_with_attrib(heap, interner, info, "class", class)
+            .map_err(|error| BootstrapError::Setup(format!("classing R.version: {error}")))?;
+        define_base(heap, interner, "version", version_list)?;
+        define_base(heap, interner, "R.version", version_list)?;
         let version_string = heap.alloc(RObject::String(vec![
             interner.intern_string(r_core::compatibility_target::VERSION_STRING),
         ]));
-        define_base(heap, interner, "R.version.string", version_string);
+        define_base(heap, interner, "R.version.string", version_string)?;
     }
     let na_str = heap.alloc(RObject::String(vec![interner.intern_string("\0NA")]));
-    define_base(heap, interner, "NA_character_", na_str);
+    define_base(heap, interner, "NA_character_", na_str)?;
 
     // GNU keeps two distinct base environments: package:base/baseenv() is
     // the terminal search-path exports environment, while the base namespace
@@ -223,45 +333,36 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // base R fragments then install primarily here and are copied into
     // baseenv after bootstrap's wrappers complete.
     let base_namespace = env::new_environment(heap, user);
-    for sym in env::frame_symbols(heap, base) {
-        if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
-            let _ = env::define(heap, base_namespace, sym, binding.value);
-        }
-    }
+    copy_bindings(heap, interner, base, base_namespace)?;
     heap.packages.base_namespace_id = Some(base_namespace);
 
-    register_baked_packages(heap, interner, base);
-    attach_default_packages(heap, interner, base, user);
-    populate_rlevel_namespaces(heap, interner);
-    install_internal_wrappers(heap, interner);
+    register_baked_packages(heap, interner, base)?;
+    attach_default_packages(heap, interner, base, user)?;
+    populate_rlevel_namespaces(heap, interner, base, base_namespace)?;
+    install_internal_wrappers(heap, interner, base_namespace)?;
     // The public ls and objects aliases share a compiled GNU closure.
     // Decode directly because file.path and readRDS themselves depend on
     // bootstrap wrappers. The namespace must exist before decoding its env.
-    let decoded_ls = r_core::gnuser::decode_rds(
+    let (ls, _) = r_core::gnuser::decode_rds(
         heap,
         interner,
         include_bytes!("../assets/packages/base/ls.rds"),
         base_namespace,
         &crate::primitives::primitive_id_for_name,
-    );
-    assert!(decoded_ls.is_some(), "pinned base ls closure must decode");
-    if let Some((ls, _)) = decoded_ls {
-        for name in ["ls", "objects"] {
-            let res = env::define(heap, base_namespace, interner.intern_symbol(name), ls);
-            assert!(
-                res.is_ok(),
-                "base namespace must admit the pinned ls closure"
-            );
-        }
+    )
+    .ok_or_else(|| BootstrapError::Setup("decoding base/ls.rds failed".into()))?;
+    for name in ["ls", "objects"] {
+        define(heap, interner, base_namespace, "base", name, ls)?;
     }
-    // zzz.R's compatibility source spells the boot-time placeholder as
-    // baseenv(); after the genuine namespace exists, both visible bindings
-    // name the namespace object exactly as GNU's .BaseNamespaceEnv does.
-    if let Some(base_namespace) = heap.packages.base_namespace_id {
-        let sym = interner.intern_symbol(".BaseNamespaceEnv");
-        let _ = env::define(heap, base_namespace, sym, base_namespace);
-    }
-    sync_base_namespace_to_baseenv(heap);
+    define(
+        heap,
+        interner,
+        base_namespace,
+        "base",
+        ".BaseNamespaceEnv",
+        base_namespace,
+    )?;
+    copy_bindings(heap, interner, base_namespace, base)?;
     crate::packages::refresh_package_imports(heap, interner);
     crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
@@ -317,25 +418,26 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
         }
     }
     r_graphics::sync_device_bindings(heap, interner);
-    user
+    Ok(user)
 }
 
-/// Copy the base namespace's binding values into package:base. GNU keeps
-/// independent binding cells in the two environments while the values are
-/// the same implementation objects; copying values, not environments,
-/// preserves exactly that observable identity behavior.
-fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
-    let Some(base_namespace) = heap.packages.base_namespace_id else {
-        return;
-    };
-    let Some(base) = heap.packages.base_env_id else {
-        return;
-    };
-    for sym in env::frame_symbols(heap, base_namespace) {
-        if let Some(binding) = env::lookup_in_frame(heap, base_namespace, sym) {
-            let _ = env::define(heap, base, sym, binding.value);
-        }
+/// The base namespace and package:base keep independent binding cells
+/// pointing to the same values. Bootstrap copies them in both directions.
+fn copy_bindings(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    source: ValueId,
+    target: ValueId,
+) -> Result<(), BootstrapError> {
+    for sym in env::frame_symbols(heap, source) {
+        let name = interner.symbol_name(sym);
+        let binding = env::lookup_in_frame(heap, source, sym)
+            .ok_or_else(|| BootstrapError::Setup(format!("missing base binding {name}")))?;
+        env::define(heap, target, sym, binding.value).map_err(|error| {
+            BootstrapError::Setup(format!("copying base::{name}: {}", error.message(name)))
+        })?;
     }
+    Ok(())
 }
 
 /// GNU's .Internal-wrapped base functions are genuine closures in the base
@@ -346,9 +448,11 @@ fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
 /// primitive through .Internal's direct table resolution, so the wrapper
 /// costs exactly one frame — matching GNU, where calling the closure is
 /// the frame discipline too.
-fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
-    use r_core::eval::eval;
-    use r_core::parser::parse_native_expressions;
+fn install_internal_wrappers(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) -> Result<(), BootstrapError> {
     const WRAPPERS: &str = concat!("rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
 identical <- function(x, y, num.eq = TRUE, single.NA = TRUE, attrib.as.set = TRUE, ignore.bytecode = TRUE, ignore.environment = FALSE, ignore.srcref = TRUE, extptr.as.ref = FALSE)
@@ -441,29 +545,25 @@ as.data.frame <- function(x, row.names = NULL, optional = FALSE, ...) {
     UseMethod(\"as.data.frame\")
 }
 ");
-    let Some(base) = heap
-        .packages
-        .base_namespace_id
-        .or(heap.packages.base_env_id)
-    else {
-        return;
-    };
-    let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else {
-        return;
-    };
-    for expr in &expressions {
-        let _ = eval(heap, interner, *expr, base);
-    }
-    if let Some(utils) = find_namespace_frame(heap, interner, "utils")
-        && let Ok(expressions) = parse_native_expressions(
-            "packageVersion <- function(pkg, lib.loc = NULL) package_version(.Internal(rportPackageVersion(pkg, lib.loc)))",
+    install_source(heap, interner, base, "base", "wrappers", WRAPPERS)?;
+    install_package_wrappers(heap, interner)
+}
+
+/// Optional namespaces may be absent, but each registered package must
+/// receive its complete wrapper set.
+fn install_package_wrappers(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Result<(), BootstrapError> {
+    if let Some(&utils) = heap.packages.package_registry.get("utils") {
+        install_source(
             heap,
             interner,
-        )
-    {
-        for expression in expressions {
-            let _ = eval(heap, interner, expression, utils);
-        }
+            utils,
+            "utils",
+            "wrappers",
+            "packageVersion <- function(pkg, lib.loc = NULL) package_version(.Internal(rportPackageVersion(pkg, lib.loc)))",
+        )?;
     }
     // GNU's pbeta is a stats-namespace closure exactly as the package
     // export arranges — the wrapper activation carrying the user's call
@@ -478,12 +578,8 @@ as.data.frame <- function(x, row.names = NULL, optional = FALSE, ...) {
 }
 pbinom <- function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbinom, q, size, prob, lower.tail, log.p)
 ";
-    if let Some(stats) = find_namespace_frame(heap, interner, "stats")
-        && let Ok(exprs) = parse_native_expressions(STATS_WRAPPERS, heap, interner)
-    {
-        for expr in &exprs {
-            let _ = eval(heap, interner, *expr, stats);
-        }
+    if let Some(&stats) = heap.packages.package_registry.get("stats") {
+        install_source(heap, interner, stats, "stats", "wrappers", STATS_WRAPPERS)?;
         if let Some(attached) = heap
             .packages
             .namespace_runtime
@@ -492,63 +588,33 @@ pbinom <- function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbin
         {
             for name in ["pbeta", "pbinom"] {
                 let sym = interner.intern_symbol(name);
-                if let Some(binding) = env::lookup_in_frame(heap, stats, sym) {
-                    let _ = env::define(heap, attached, sym, binding.value);
-                }
+                let binding = env::lookup_in_frame(heap, stats, sym).ok_or_else(|| {
+                    BootstrapError::Setup(format!("missing stats wrapper {name}"))
+                })?;
+                define(heap, interner, attached, "stats", name, binding.value)?;
             }
         }
     }
+    Ok(())
 }
 
-/// Resolve a registered package's namespace frame exactly as the
-/// namespace registry arranges — absent packages answer nothing.
-fn find_namespace_frame(
+/// Every bundled fragment must install successfully. A package without
+/// an export manifest (e.g. compiler) gets a fresh namespace.
+fn populate_rlevel_namespaces(
     heap: &mut Heap,
-    _interner: &mut SymbolInterner,
-    name: &str,
-) -> Option<ValueId> {
-    heap.packages.package_registry.get(name).copied()
-}
-
-/// GNU populates package namespaces with R-level closures defined in the
-/// package's own sources — modifyList, most of stats modeling, the print
-/// methods. The pure world evaluates the pinned per-package R sources into
-/// their namespace environments exactly as GNU's lazy-load installation
-/// does: each definition binds in the namespace and closures capture it as
-/// their enclosure, so namespace-internal references resolve namespace-first
-/// exactly as GNU. Evaluation is best-effort at bootstrap — a definition
-/// whose primitives are unimplemented stays absent, mirroring the
-/// unimplemented-export surface exactly as the primitive remainder does.
-fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
-    use r_core::eval::eval;
-    use r_core::parser::parse_native_expressions;
-    // Base functions install into the base environment itself exactly as
-    // GNU's base R sources do; package functions install into their
-    // namespace environments.
+    interner: &mut SymbolInterner,
+    base: ValueId,
+    base_namespace: ValueId,
+) -> Result<(), BootstrapError> {
     for (package, source) in crate::assets::namespace_sources() {
-        let target = if package == "base" {
-            heap.packages
-                .base_namespace_id
-                .or(heap.packages.base_env_id)
+        let namespace = if package == "base" {
+            base_namespace
+        } else if let Some(&namespace) = heap.packages.package_registry.get(package) {
+            namespace
         } else {
-            // Packages outside the baked-export set — compiler carries no
-            // baked manifest — still install their namespace exactly as
-            // GNU's load registration does: fresh frame enclosing base,
-            // registered under the package name so :: resolution finds it.
-            match heap.packages.package_registry.get(package).copied() {
-                some @ Some(_) => some,
-                None => {
-                    let Some(base) = heap.packages.base_env_id else {
-                        continue;
-                    };
-                    let namespace = r_core::env::new_environment(heap, base);
-                    heap.register_loaded_namespace(package, namespace);
-                    Some(namespace)
-                }
-            }
-        };
-        let Some(namespace) = target else {
-            continue;
+            let namespace = env::new_environment(heap, base);
+            heap.register_loaded_namespace(package, namespace);
+            namespace
         };
         if package == "stats" {
             let roots = heap.eval.eval_roots.frame();
@@ -557,19 +623,20 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
             let pkg_str =
                 roots.protect(heap.alloc(RObject::String(vec![interner.intern_string("stats")])));
             for &(name, _, _) in crate::assets::STATS_LAZY_BINDINGS {
-                let sym = interner.intern_symbol(name);
                 let promise = crate::packages::make_lazy_variable_promise_shared(
                     heap, interner, loader, pkg_str, name, namespace,
                 );
-                let _ = env::define(heap, namespace, sym, promise);
+                define(heap, interner, namespace, package, name, promise)?;
             }
         }
-        let Ok(expressions) = parse_native_expressions(source.as_ref(), heap, interner) else {
-            continue;
-        };
-        for expr in &expressions {
-            let _ = eval(heap, interner, *expr, namespace);
-        }
+        install_source(
+            heap,
+            interner,
+            namespace,
+            package,
+            "namespace",
+            source.as_ref(),
+        )?;
         if package == "compiler" {
             // src/library/compiler/NAMESPACE. Private opcode tables and
             // compiler state stay in the closure environment, never on
@@ -589,16 +656,20 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
                 let sym = interner.intern_symbol(name);
                 if env::lookup_in_frame(heap, namespace, sym).is_some() {
                     let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
-                    let res = env::define(heap, exports, sym, target);
-                    assert!(res.is_ok(), "fresh compiler export");
+                    define(heap, interner, exports, package, name, target)?;
                 }
             }
-            let s3_sym = interner.intern_symbol(".__S3MethodsTable__.");
             let s3_table = env::new_environment(heap, ValueId::EMPTY_ENV);
-            let _ = env::define(heap, namespace, s3_sym, s3_table);
-            let pkg_sym = interner.intern_symbol(".packageName");
+            define(
+                heap,
+                interner,
+                namespace,
+                package,
+                ".__S3MethodsTable__.",
+                s3_table,
+            )?;
             let pkg_val = heap.alloc(RObject::String(vec![interner.intern_string("compiler")]));
-            let _ = env::define(heap, namespace, pkg_sym, pkg_val);
+            define(heap, interner, namespace, package, ".packageName", pkg_val)?;
             let runtime = heap
                 .packages
                 .namespace_runtime
@@ -609,6 +680,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
             runtime.s3methods_env = Some(s3_table);
         }
     }
+    Ok(())
 }
 
 /// The pinned baked-package export manifests, decoded and resolved at
@@ -620,7 +692,11 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
 /// binding belong to the unimplemented remainder and stay absent until
 /// the primitive lands, exactly mirroring GNU's undefined-export error
 /// surface at use time rather than at attach time.
-fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
+fn register_baked_packages(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) -> Result<(), BootstrapError> {
     // Baked packages with conversion lazy databases install their real
     // namespace object graph here. The lazy promises are deliberately in
     // place before the legacy R-level fragment pass below: those fragments
@@ -640,36 +716,39 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     let info = env::new_environment(heap, ValueId::EMPTY_ENV);
     let name = heap.alloc(RObject::String(vec![interner.intern_string("datasets")]));
     let path = crate::packages::builtin_package_path(heap, interner, "datasets");
-    let _ = env::define(heap, info, interner.intern_symbol("spec"), name);
-    let _ = env::define(heap, info, interner.intern_symbol("path"), path);
-    let _ = env::define(
+    define(heap, interner, info, "datasets", "spec", name)?;
+    define(heap, interner, info, "datasets", "path", path)?;
+    define(
         heap,
+        interner,
         datasets,
-        interner.intern_symbol(".__NAMESPACE__."),
+        "datasets",
+        ".__NAMESPACE__.",
         info,
-    );
+    )?;
     crate::packages::name_package_attachment(heap, interner, attached, datasets, "datasets");
     // GNU's lazydata arrangement exactly — every pinned dataset lives in
     // the namespace's lazydata metadata environment (accessible via :: and
     // via package:datasets attachment), NOT directly in the datasets
     // namespace frame (so datasets:::swiss errors as GNU requires).
     let lazydata = env::new_environment(heap, ValueId::EMPTY_ENV);
-    let _ = env::define(heap, info, interner.intern_symbol("lazydata"), lazydata);
+    define(heap, interner, info, "datasets", "lazydata", lazydata)?;
     let s3_table = env::new_environment(heap, ValueId::EMPTY_ENV);
-    let _ = env::define(
+    define(
         heap,
+        interner,
         datasets,
-        interner.intern_symbol(".__S3MethodsTable__."),
+        "datasets",
+        ".__S3MethodsTable__.",
         s3_table,
-    );
-    let _ = env::define(heap, datasets, interner.intern_symbol(".packageName"), name);
+    )?;
+    define(heap, interner, datasets, "datasets", ".packageName", name)?;
     for (object, _, _) in crate::datasets::OBJECTS {
         let promise = crate::packages::make_lazy_variable_promise(
             heap, interner, "datasets", object, datasets,
         );
-        let sym = interner.intern_symbol(object);
-        let _ = env::define(heap, lazydata, sym, promise);
-        let _ = env::define(heap, attached, sym, promise);
+        define(heap, interner, lazydata, "datasets", object, promise)?;
+        define(heap, interner, attached, "datasets", object, promise)?;
     }
     heap.register_loaded_namespace("datasets", datasets);
     let runtime = heap
@@ -680,6 +759,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     runtime.namespace_env = Some(datasets);
     runtime.attached_env = Some(attached);
     runtime.lazydata_env = Some(lazydata);
+    Ok(())
 }
 
 /// Attach the printed name exactly as GNU's environment naming — the
@@ -713,7 +793,7 @@ fn attach_default_packages(
     interner: &mut SymbolInterner,
     base: ValueId,
     user: ValueId,
-) {
+) -> Result<(), BootstrapError> {
     let order = [
         "stats",
         "graphics",
@@ -726,8 +806,7 @@ fn attach_default_packages(
     name_environment(heap, interner, autoloads, "Autoloads");
     // GNU binds `.AutoloadEnv` in base to the exact "Autoloads" environment
     // attached ahead of base on the search path.
-    let autoload_sym = interner.intern_symbol(".AutoloadEnv");
-    let _ = env::define(heap, base, autoload_sym, autoloads);
+    define(heap, interner, base, "base", ".AutoloadEnv", autoloads)?;
     // Link base-ward: each package's enclosure is the next environment
     // down the chain exactly as GNU's attach ordering arranges.
     let mut chain_envs: Vec<ValueId> = Vec::new();
@@ -746,24 +825,30 @@ fn attach_default_packages(
     chain_envs.push(base);
     // user -> stats -> graphics -> ... -> methods -> Autoloads -> base
     let mut head = user;
-    for window in chain_envs.windows(2) {
-        let (env, next) = (window[0], window[1]);
-        if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(env) {
-            *enclos = next;
-        }
-        let _ = head;
-        head = env;
+    for next in chain_envs {
+        let Some(RObject::Environment { enclos, .. }) = heap.object_mut(head) else {
+            return Err(BootstrapError::Setup(
+                "invalid default package environment".into(),
+            ));
+        };
+        *enclos = next;
+        head = next;
     }
-    if let Some(first) = chain_envs.first()
-        && let Some(RObject::Environment { enclos, .. }) = heap.object_mut(user)
-    {
-        *enclos = *first;
-    }
+    Ok(())
 }
 
 /// `.Options` — GNU's object form of the live options store, rebound in
 /// baseenv after every mutation exactly as do_options arranges.
 pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
+    // After startup, options() may already be unwinding a failed mutation.
+    // Refresh the mirror without replacing the original evaluation error.
+    let _ = try_sync_dot_options(heap, interner);
+}
+
+fn try_sync_dot_options(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Result<(), BootstrapError> {
     let items: Vec<ValueId> = heap.eval.options.iter().map(|(_, v)| *v).collect();
     let names: Vec<r_core::intern::InternedStr> = heap
         .eval
@@ -774,13 +859,119 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
     let result = heap.alloc(RObject::List(items));
     let names_vec = heap.alloc(RObject::String(names));
     let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec)
-        .unwrap_or(result);
-    if let Some(base) = heap.packages.base_env_id {
-        let sym = interner.intern_symbol(".Options");
-        let _ = env::define_unlocked_internal(heap, base, sym, named);
+        .map_err(|error| BootstrapError::Setup(format!("naming .Options: {error}")))?;
+    let sym = interner.intern_symbol(".Options");
+    for target in [heap.packages.base_env_id, heap.packages.base_namespace_id]
+        .into_iter()
+        .flatten()
+    {
+        env::define_unlocked_internal(heap, target, sym, named).map_err(|error| {
+            BootstrapError::Setup(format!("defining .Options: {}", error.message(".Options")))
+        })?;
     }
-    if let Some(base_namespace) = heap.packages.base_namespace_id {
-        let sym = interner.intern_symbol(".Options");
-        let _ = env::define_unlocked_internal(heap, base_namespace, sym, named);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_reports_invalid_wrapper_source() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let namespace = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let error = install_source(
+            &mut heap,
+            &mut interner,
+            namespace,
+            "stats",
+            "wrappers",
+            "broken <- function(",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &error,
+            BootstrapError::Parse {
+                package: "stats",
+                source: "wrappers",
+                message,
+            } if !message.is_empty()
+        ));
+        assert!(error.to_string().contains("parsing stats wrappers"));
+    }
+
+    #[test]
+    fn bootstrap_stops_at_the_first_failing_wrapper() {
+        let mut session = crate::session::Session::try_new().unwrap();
+        let depth = session.heap.eval.eval_roots.frame_depth();
+        let error = install_source(
+            &mut session.heap,
+            &mut session.interner,
+            session.global_env,
+            "base",
+            "wrappers",
+            "installed <- TRUE; stop('injected failure'); skipped <- TRUE",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "evaluating base wrappers, expression 2: injected failure"
+        );
+        assert_eq!(session.heap.eval.eval_roots.frame_depth(), depth);
+        let bound = |name| {
+            env::lookup_in_frame(
+                &session.heap,
+                session.global_env,
+                session.interner.find_symbol(name).unwrap(),
+            )
+            .is_some()
+        };
+        assert!(bound("installed"));
+        assert!(!bound("skipped"));
+    }
+
+    #[test]
+    fn bootstrap_skips_only_absent_optional_namespaces() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        install_package_wrappers(&mut heap, &mut interner).unwrap();
+
+        // An empty frame has no assignment primitive. A present but broken
+        // namespace must report its wrapper failure.
+        let stats = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        heap.register_loaded_namespace("stats", stats);
+        let error = install_package_wrappers(&mut heap, &mut interner).unwrap_err();
+        assert!(matches!(
+            error,
+            BootstrapError::Evaluation {
+                package: "stats",
+                source: "wrappers",
+                expression: 1,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn bootstrap_propagates_dispatch_failure_to_the_caller() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        heap.eval.primitive_dispatcher = Some(|_, _, _, _, _| {
+            Err(r_core::eval::EvalError::TypeError("injected dispatcher failure").into())
+        });
+        let error = try_bootstrap_env(&mut heap, &mut interner).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                BootstrapError::Evaluation {
+                    package: "base",
+                    source: "namespace",
+                    message,
+                    ..
+                } if message == "injected dispatcher failure"
+            ),
+            "{error}"
+        );
     }
 }

@@ -201,7 +201,8 @@ impl WasmRSession {
         // on every target before applying the browser's resource budget.
         // Temporary files belong to the bounded virtual file store, whose
         // keys are relative paths on every browser-facade target.
-        let mut inner = r_runtime::embed::PureSession::new_with_path_policy(Vec::new(), "tmp");
+        let mut inner = r_runtime::embed::PureSession::try_new_with_path_policy(Vec::new(), "tmp")
+            .map_err(|error| JsError::new(&error.to_string()))?;
         inner.enable_browser_files();
         inner.set_output_limit(Some(WASM_OUTPUT_LIMIT_BYTES));
         inner.set_result_limit(Some(WASM_OUTPUT_LIMIT_BYTES));

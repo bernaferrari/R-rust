@@ -13,8 +13,8 @@ struct CliSession {
     session: r_runtime::embed::PureSession,
 }
 impl CliSession {
-    fn new() -> std::result::Result<CliSession, String> {
-        let mut session = r_runtime::embed::PureSession::new();
+    fn new() -> Result<Self, r_runtime::embed::RSessionError> {
+        let mut session = r_runtime::embed::PureSession::try_new()?;
         session.enable_host_process_capabilities();
         Ok(CliSession { session })
     }
@@ -577,7 +577,7 @@ fn main() -> Result<()> {
 
     let interrupts = Interrupts::install(interactive)?;
 
-    let mut session = CliSession::new().map_err(|e| anyhow::anyhow!(e))?;
+    let mut session = CliSession::new()?;
 
     session.session.set_interactive(interactive);
     session.session.set_command_args(argv);

@@ -324,7 +324,8 @@ pub(crate) fn default_init() -> WorkerInit {
     Box::new(|| {
         // App-private roots are granted later by ConfigurePaths. Until
         // then no absolute path or relative working directory is shared.
-        let mut session = r_runtime::embed::PureSession::new_with_path_policy(Vec::new(), "");
+        let mut session = r_runtime::embed::PureSession::try_new_with_path_policy(Vec::new(), "")
+            .map_err(|error| error.to_string())?;
         // Android cannot measure pthread bounds. Publishing the budget of
         // our own worker lets deparse use the same limit as evaluation.
         session.set_eval_stack_budget(Some(DEFAULT_EVAL_STACK_BUDGET));

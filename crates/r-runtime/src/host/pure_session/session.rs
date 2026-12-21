@@ -41,7 +41,16 @@ fn limit_result_output(mut output: String, limit: Option<usize>) -> String {
 }
 
 impl PureSession {
+    /// # Panics
+    /// Panics if session initialization fails. Use [`Self::try_new`] when
+    /// the host can report initialization failures to its caller.
     pub fn new() -> Self {
+        Self::try_new().unwrap_or_else(|error| unreachable!("{error}"))
+    }
+
+    /// Construct the session only after installing all required R sources.
+    pub fn try_new() -> Result<Self, super::facade::RSessionError> {
+        use super::facade::RSessionError::InitFailed;
         // std::env::temp_dir panics on wasm32-unknown-unknown; browser
         // sessions sandbox every path through the virtual store anyway.
         #[cfg(target_arch = "wasm32")]
@@ -50,18 +59,18 @@ impl PureSession {
         let host_temp = std::env::temp_dir().to_string_lossy().into_owned();
         let runtime_paths =
             super::facade::RuntimePaths::new(host_temp.clone(), host_temp, None::<String>);
-        let mut session = Session::new();
+        let mut session = Session::try_new().map_err(|error| InitFailed(error.to_string()))?;
         session.heap.packages.lib_paths = runtime_paths.library_paths();
-        let session_id = next_host_id();
-        assert!(session_id.is_some(), "session identifier space exhausted");
-        PureSession {
+        let session_id = next_host_id()
+            .ok_or_else(|| InitFailed("session identifier space exhausted".into()))?;
+        Ok(PureSession {
             session,
             max_execution_time_ms: 0,
             result_limit: None,
-            session_id: session_id.unwrap_or(0),
+            session_id,
             retained: Default::default(),
             runtime_paths,
-        }
+        })
     }
 
     /// Enable the browser file store exactly as the facade's contract —
@@ -81,16 +90,27 @@ impl PureSession {
     /// through the policy gate before any filesystem access. The
     /// permissive constructor is `new` exactly as the native default.
     pub fn new_with_path_policy(allowed_roots: Vec<String>, virtual_root: &str) -> Self {
-        let mut session = Self::new();
+        Self::new().with_path_policy(allowed_roots, virtual_root)
+    }
+
+    /// Initialize the interpreter and apply the filesystem policy before
+    /// the host receives a session.
+    pub fn try_new_with_path_policy(
+        allowed_roots: Vec<String>,
+        virtual_root: &str,
+    ) -> Result<Self, super::facade::RSessionError> {
+        Ok(Self::try_new()?.with_path_policy(allowed_roots, virtual_root))
+    }
+
+    fn with_path_policy(mut self, allowed_roots: Vec<String>, virtual_root: &str) -> Self {
         let policy = crate::value::path_policy::PathPolicy::new(allowed_roots, virtual_root);
-        session
-            .session
+        self.session
             .heap
             .packages
             .lib_paths
             .retain(|path| policy.resolve(path).is_ok());
-        session.session.heap.io.path_policy = Some(policy);
-        session
+        self.session.heap.io.path_policy = Some(policy);
+        self
     }
 
     /// Parse and evaluate R source into the facade's result contract:

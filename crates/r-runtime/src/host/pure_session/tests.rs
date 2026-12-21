@@ -3,6 +3,14 @@
 use super::*;
 
 #[test]
+fn bootstrap_returns_a_session_with_installed_wrappers() {
+    let mut session = PureSession::try_new().unwrap();
+    let result = session.eval("identical(rep_len(1:2, 3), c(1L, 2L, 1L)) && pbeta(.5, 1, 1) == .5");
+    assert_eq!(result.stdout, "[1] TRUE\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
 fn arithmetic_eval_matches_script_semantics() {
     let mut session = PureSession::new();
     let result = session.eval("1 + 2");

@@ -12,19 +12,18 @@ mod diagnostics;
 mod eval;
 mod maintenance;
 
-pub use self::bootstrap::{bootstrap_env, sync_dot_options};
+pub use self::bootstrap::{BootstrapError, bootstrap_env, sync_dot_options, try_bootstrap_env};
 pub use self::diagnostics::{SessionError, render_eval_error};
 pub use self::maintenance::FullEval;
 
 pub(crate) use self::diagnostics::{format_warning_block, save_last_warning};
 
-use self::bootstrap::with_bootstrap_stack;
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 
 #[cfg(test)]
-use self::bootstrap::startup_env_flag;
+use self::bootstrap::{startup_env_flag, with_bootstrap_stack};
 #[cfg(test)]
 use self::diagnostics::{FinalizerErrors, ProjectedError, project_signal};
 #[cfg(test)]
@@ -52,15 +51,20 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Construct a session from the bundled installation. Embedders that
+    /// need to report installation failures should use [`Self::try_new`].
+    ///
+    /// # Panics
+    /// Panics if required bundled code or data cannot be installed.
     pub fn new() -> Self {
+        Self::try_new().unwrap_or_else(|error| unreachable!("session bootstrap failed: {error}"))
+    }
+
+    /// A failed installation never exposes a partially initialized session.
+    pub fn try_new() -> Result<Self, BootstrapError> {
         let mut heap = Heap::new();
-        // The dispatch inversion exactly as the DAG requires: eval in
-        // r-core applies primitives without a static reference upward.
-        r_core::eval::jit::install_base_dispatch(&mut heap, crate::primitives::call_primitive);
-        heap.eval.warning_dispatcher = Some(crate::primitives::signal_warning_with_call);
-        heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
-        let global_env = with_bootstrap_stack(|| bootstrap_env(&mut heap, &mut interner));
+        let global_env = try_bootstrap_env(&mut heap, &mut interner)?;
         let mut session = Self {
             heap,
             interner,
@@ -71,9 +75,12 @@ impl Session {
         // statement boundary. Reclaim their temporary allocations before
         // the first user request inherits the configured arena limits.
         session.heap.arena.gc_requested = true;
-        let res = session.boundary_maintenance(ValueId::NIL, &[]);
-        assert!(res.is_ok(), "bootstrap runs without resource limits");
         session
+            .boundary_maintenance(ValueId::NIL, &[])
+            .map_err(|message| {
+                BootstrapError::Setup(format!("initial garbage collection: {message}"))
+            })?;
+        Ok(session)
     }
 
     /// Grant process access to this trusted native script session.
