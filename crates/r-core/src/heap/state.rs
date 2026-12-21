@@ -625,6 +625,10 @@ pub struct PackageState {
     /// Session-owned .Devices pairlist. Updating it never mutates a
     /// replacement supplied by user code through an unlocked base binding.
     pub device_list: Option<crate::id::ValueId>,
+    /// Parsed stats wrapper expressions belong to this heap. Their argument
+    /// bindings and evaluation environments are fresh on every invocation.
+    pub rate_reciprocal: Option<ValueId>,
+    pub rate_scale_deviation: Option<ValueId>,
     /// Parameters of the active nnet model, retained only until unset.
     pub nnet_layout: Option<[crate::id::ValueId; 8]>,
     /// Row count, training matrix and case weights used by VR_dfunc.

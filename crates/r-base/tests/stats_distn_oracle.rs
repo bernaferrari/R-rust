@@ -228,3 +228,36 @@ stopifnot(identical(dexp(1, getRate(), log={gc(); FALSE}), expected),
         )
         .expect("rate conversion and dispatch");
 }
+
+#[test]
+fn rate_expressions_survive_collection_without_caching_argument_values() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"
+        invisible(dexp(1, c(x=2)))
+        invisible(suppressWarnings(dgamma(1, 2, rate=2, scale=.5)))
+    "#,
+        )
+        .expect("initialize rate expressions");
+    let reciprocal = session.heap.packages.rate_reciprocal.expect("reciprocal");
+    let check = session
+        .heap
+        .packages
+        .rate_scale_deviation
+        .expect("scale check");
+    session
+        .eval_script(
+            r#"
+        gc()
+        stopifnot(identical(dexp(1, c(y=4, z=5)), c(y=dexp(1, 4), z=dexp(1, 5))),
+                  identical(tryCatch(dgamma(1, 2, rate=2, scale=1), error=conditionMessage),
+                            "specify 'rate' or 'scale' but not both"))
+    "#,
+        )
+        .expect("fresh arguments after collection");
+    assert_eq!(session.heap.packages.rate_reciprocal, Some(reciprocal));
+    assert_eq!(session.heap.packages.rate_scale_deviation, Some(check));
+    assert!(session.heap.get(reciprocal).is_some());
+    assert!(session.heap.get(check).is_some());
+}

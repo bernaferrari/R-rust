@@ -236,19 +236,30 @@ fn rate_arithmetic(
             .map_err(|_| EvalError::TypeError("cannot bind distribution parameter"))
     };
     bind("rate", rate)?;
-    let expression = if let Some(scale) = scale {
+    let (cached, source) = if let Some(scale) = scale {
         bind("scale", scale)?;
-        "abs(rate * scale - 1)"
+        (heap.packages.rate_scale_deviation, "abs(rate * scale - 1)")
     } else {
-        "1 / rate"
+        (heap.packages.rate_reciprocal, "1 / rate")
     };
-    let expr = r_core::parser::parse_native_expressions(expression, heap, interner)
-        .ok()
-        .and_then(|exprs| exprs.first().copied())
-        .ok_or(EvalError::TypeError(
-            "invalid distribution wrapper expression",
-        ))?;
-    eval(heap, interner, roots.protect(expr), env)
+    let expr = if let Some(expr) = cached {
+        expr
+    } else {
+        let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
+            .map_err(|err| {
+                EvalError::Condition(format!("cannot parse stats wrapper {source}: {err:?}"))
+            })?;
+        let [expr] = expressions.as_slice() else {
+            return Err(EvalError::TypeError("expected one stats wrapper expression").into());
+        };
+        if scale.is_some() {
+            heap.packages.rate_scale_deviation = Some(*expr);
+        } else {
+            heap.packages.rate_reciprocal = Some(*expr);
+        }
+        *expr
+    };
+    eval(heap, interner, expr, env)
 }
 
 fn rate_operand(

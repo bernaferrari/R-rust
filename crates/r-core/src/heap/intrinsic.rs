@@ -113,6 +113,8 @@ impl PackageState {
             out.push(id);
         }
         out.extend(self.device_list);
+        out.extend(self.rate_reciprocal);
+        out.extend(self.rate_scale_deviation);
         out.extend(self.nnet_layout.into_iter().flatten());
         out.extend(self.nnet_training.into_iter().flatten());
         out.extend(self.package_registry.values().copied());
