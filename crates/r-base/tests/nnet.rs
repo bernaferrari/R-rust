@@ -4,8 +4,8 @@ use r_base::session::Session;
 
 // Minimal namespace for exercising the registered interface directly.
 // The everyday analysis workflow separately runs the original CRAN archive.
-fn session(version: &str, library: &str) -> Session {
-    let mut s = Session::try_new().expect("initialize session");
+fn session(version: &str, library: &str) -> Result<Session, r_base::session::BootstrapError> {
+    let mut s = Session::try_new()?;
     r_core::vfile::enable_browser_files(&mut s.heap);
     for (name, text) in [
         (
@@ -30,7 +30,7 @@ fn session(version: &str, library: &str) -> Session {
     }
     let res = s.eval_script(".libPaths('/library')");
     assert!(res.is_ok(), "set libPaths failed: {res:?}");
-    s
+    Ok(s)
 }
 
 const LOAD: &str = r#"
@@ -44,8 +44,8 @@ predict_one <- function() .C(predictor,3L,c(1,2,3),result=double(3),c(-2,3))$res
 
 #[test]
 fn model_survives_gc_and_failed_requests_but_does_not_cross_sessions() {
-    let mut a = session("7.3-21", "nnet");
-    let mut b = session("7.3-21", "nnet");
+    let mut a = session("7.3-21", "nnet").expect("initialize session");
+    let mut b = session("7.3-21", "nnet").expect("initialize session");
     a.eval_script(LOAD).unwrap();
     b.eval_script(LOAD).unwrap();
     a.eval_script(
@@ -76,7 +76,7 @@ fn model_survives_gc_and_failed_requests_but_does_not_cross_sessions() {
 #[test]
 fn only_the_supported_package_and_library_can_register() {
     for (version, library) in [("7.3-20", "nnet"), ("7.3-21", "other")] {
-        let mut s = session(version, library);
+        let mut s = session(version, library).expect("initialize session");
         s.eval_script(
             r#"
             stopifnot(inherits(try(library(nnet), silent=TRUE),"try-error"),
@@ -89,7 +89,7 @@ fn only_the_supported_package_and_library_can_register() {
 
 #[test]
 fn package_local_routines_share_a_single_dll() {
-    let mut s = session("7.3-21", "nnet");
+    let mut s = session("7.3-21", "nnet").expect("initialize session");
     s.eval_script(
         r#"
 library(nnet)

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 use r_base::session::Session;
 
-fn fixture(collate: &str) -> Session {
-    let mut session = Session::try_new().expect("initialize session");
+fn fixture(collate: &str) -> Result<Session, r_base::session::BootstrapError> {
+    let mut session = Session::try_new()?;
     r_core::vfile::enable_browser_files(&mut session.heap);
     let description = format!("Package: collated\nVersion: 1.0\n{collate}\n");
     for (name, text) in [
@@ -20,7 +20,7 @@ fn fixture(collate: &str) -> Session {
     }
     let res = session.eval_script(".libPaths('/library')");
     assert!(res.is_ok(), "set libPaths failed: {res:?}");
-    session
+    Ok(session)
 }
 
 #[test]
@@ -31,6 +31,7 @@ fn source_package_honors_quoted_continuation_and_platform_collation() {
         format!("Collate: a.R z.R\nCollate.{platform}: z.R a.R"),
     ] {
         fixture(&fields)
+            .expect("initialize session")
             .eval_script("library(collated); stopifnot(identical(value,42L))")
             .unwrap();
     }
@@ -47,6 +48,7 @@ fn invalid_collation_is_rejected_before_namespace_registration() {
         ("z.R", "missing from 'Collate' field"),
     ] {
         fixture(&format!("Collate: {spec}"))
+            .expect("initialize session")
             .eval_script(&format!(
                 r#"
 err <- tryCatch(loadNamespace("collated"), error=conditionMessage)

@@ -1,13 +1,11 @@
 use r_runtime::embed::PureSession;
 
-fn pdf(code: &str) -> String {
-    let mut session = PureSession::try_new().expect("initialize session");
+fn pdf(code: &str) -> Result<String, String> {
+    let mut session = PureSession::try_new().map_err(|err| err.to_string())?;
     session.enable_browser_files();
-    let res = session.eval_output(code);
-    assert!(res.is_ok(), "pdf eval failed: {res:?}");
-    let bytes = session.export_file("fonts.pdf");
-    assert!(bytes.is_ok(), "export fonts.pdf failed: {bytes:?}");
-    String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+    session.eval_output(code)?;
+    let bytes = session.export_file("fonts.pdf")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[test]
@@ -21,7 +19,8 @@ text(.5,.4,"A",family="Helvetica")
 text(.5,.3,"A",family="Times")
 text(.5,.2,"A",family="Courier")
 invisible(dev.off())
-"#);
+"#)
+    .expect("run graphics probe");
     for name in [
         "KozMinPro-Regular-Acro",
         "Helvetica",
@@ -62,7 +61,8 @@ plot.new()
 text(.5,.5,"AV")
 invisible(dev.off())
 "#
-        ));
+        ))
+        .expect("run graphics probe");
         assert!(file.contains(expected), "expected {expected}");
     }
 }

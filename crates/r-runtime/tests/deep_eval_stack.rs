@@ -117,12 +117,12 @@ fn child_spec() -> Option<(usize, String, usize, usize)> {
 
 /// Child entry: evaluate the scenario on one thread of exactly the
 /// requested size and print the outcome on one marker line.
-fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) {
+fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) -> Result<(), String> {
     let source = scenario_source(scenario, depth);
     let handle = std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            let mut session = PureSession::try_new().expect("initialize session");
+            let mut session = PureSession::try_new().map_err(|e| e.to_string())?;
             if budget != 0 {
                 session.set_eval_stack_budget(Some(budget));
             }
@@ -131,11 +131,12 @@ fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) {
                 Ok(output) => println!("CHILD-OK:{}", output.trim()),
                 Err(message) => println!("CHILD-ERR:{message}"),
             }
-        });
-    assert!(handle.is_ok(), "spawn child thread");
-    if let Ok(handle) = handle {
-        let _ = handle.join();
-    }
+            Ok(())
+        })
+        .map_err(|err| format!("spawn child thread: {err}"))?;
+    handle
+        .join()
+        .map_err(|_| "child thread panicked".to_string())?
 }
 
 /// Run one scenario in a subprocess; return the marker line. A crash of
@@ -186,7 +187,7 @@ fn run_scenario_subprocess_budget(
 #[test]
 fn deep_recursion_never_crashes_embedder_threads() {
     if let Some((stack, scenario, depth, budget)) = child_spec() {
-        run_child(stack, &scenario, depth, budget);
+        run_child(stack, &scenario, depth, budget).expect("run child");
         return;
     }
     // Depth far beyond every capacity: the expressions ceiling or the

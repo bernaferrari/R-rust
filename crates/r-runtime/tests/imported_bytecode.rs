@@ -24,10 +24,10 @@ fn install(session: &mut Session, name: &str, payload: &[u8]) {
     assert!(res.is_ok(), "install failed: {res:?}");
 }
 
-fn compiled_promise(bytes: &[u8], index: i32) -> Session {
-    let mut session = Session::try_new().expect("initialize session");
+fn compiled_promise(bytes: &[u8], index: i32) -> Result<Session, r_base::session::BootstrapError> {
+    let mut session = Session::try_new()?;
     install(&mut session, "f", &edited(bytes, index).0);
-    session
+    Ok(session)
 }
 
 #[test]
@@ -35,7 +35,8 @@ fn compiled_literal_promises_and_retained_source_survive_roundtrip() {
     let mut session = compiled_promise(
         include_bytes!("fixtures/gnu-bytecode-calls/identity-promise.rds"),
         0,
-    );
+    )
+    .expect("initialize session");
     session
         .eval_script(
             r#"
@@ -63,7 +64,8 @@ fn mixed_imported_promises_keep_lookup_order_and_gc_roots() {
     let mut session = compiled_promise(
         include_bytes!("fixtures/gnu-bytecode-calls/pair-promise.rds"),
         1,
-    );
+    )
+    .expect("initialize session");
     session
         .eval_script(
             r#"
@@ -95,7 +97,8 @@ fn malformed_literal_indexes_cannot_execute_the_retained_expression() {
         let mut session = compiled_promise(
             include_bytes!("fixtures/gnu-bytecode-calls/identity-promise.rds"),
             index,
-        );
+        )
+        .expect("initialize session");
         session
             .eval_script(
                 r#"
@@ -110,7 +113,7 @@ fn malformed_literal_indexes_cannot_execute_the_retained_expression() {
 #[test]
 fn resolved_builtins_force_bytecode_and_specials_keep_the_original_call() {
     let bytes = include_bytes!("fixtures/gnu-bytecode-calls/identity-promise.rds");
-    let mut session = compiled_promise(bytes, 0);
+    let mut session = compiled_promise(bytes, 0).expect("initialize session");
     let (mut bytes, offset) = edited(bytes, 1);
     // Replace the nested constant pool's shared-call reference with
     // a serialized NULL, keeping the retained source and shape intact.

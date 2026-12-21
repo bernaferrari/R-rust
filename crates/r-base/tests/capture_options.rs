@@ -3,12 +3,14 @@
 use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
-fn check(script: &str, expected: &str) {
-    let mut session = Session::try_new().expect("initialize session");
+fn check(script: &str, expected: &str) -> Result<(), String> {
+    let mut session = Session::try_new().map_err(|err| err.to_string())?;
     session.heap.io.native_encoding = NativeEncoding::Utf8;
-    let out = session.eval_script(script);
-    assert!(out.is_ok(), "eval failed: {out:?}");
-    assert_eq!(out.unwrap_or_default(), expected);
+    let out = session
+        .eval_script(script)
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(out, expected);
+    Ok(())
 }
 
 #[test]
@@ -87,7 +89,8 @@ as.raw(c(0x66, 0x6f, 0x6f, 0x0a))
 TRUE
 "msg"
 "#,
-    );
+    )
+    .expect("run capture probe");
 }
 
 #[test]
@@ -140,7 +143,8 @@ FALSE
 2L
 0L
 "#,
-    );
+    )
+    .expect("run capture probe");
 }
 
 #[test]
@@ -178,7 +182,8 @@ TRUE
 "next"
 c("first", "\"first\"")
 "#,
-    );
+    )
+    .expect("run capture probe");
 }
 
 #[test]
@@ -200,7 +205,8 @@ list(value = NULL, visible = FALSE)
 list(value = "Hi", visible = TRUE)
 "list(value = NULL, visible = FALSE)"
 "#,
-    );
+    )
+    .expect("run capture probe");
 }
 
 #[test]
@@ -227,5 +233,6 @@ as.raw(c(0x31, 0x0a))
 c("1", "2", "3")
 c("1", "2", "3")
 "#,
-    );
+    )
+    .expect("run capture probe");
 }

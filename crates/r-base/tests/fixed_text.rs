@@ -2,16 +2,17 @@
 use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
-fn session() -> Session {
-    let mut session = Session::try_new().expect("initialize session");
+fn session() -> Result<Session, r_base::session::BootstrapError> {
+    let mut session = Session::try_new()?;
     session.heap.io.native_encoding = NativeEncoding::Utf8;
     r_core::vfile::enable_browser_files(&mut session.heap);
-    session
+    Ok(session)
 }
 
 #[test]
 fn fixed_width_records_and_visibility() {
     session()
+        .expect("initialize session")
         .eval_script(
             r#"
 err <- function(expr) tryCatch(expr,error=conditionMessage)
@@ -46,7 +47,7 @@ invisible(unlink(p))
 
 #[test]
 fn multibyte_padding_and_byte_count_follow_gnu_pr19112() {
-    session().eval_script(r#"
+    session().expect("initialize session").eval_script(r#"
 s <- strrep("é",100L)
 d <- strrep("😀",100L)
 stopifnot(nchar(s)==100L,nchar(d)==100L,nchar(d,"bytes")==400L)
@@ -70,7 +71,7 @@ stopifnot(identical(tryCatch(readChar(as.raw(195),1),error=conditionMessage),"in
 
 #[test]
 fn fixed_width_padding_obeys_memory_limits_before_allocation() {
-    let mut session = session();
+    let mut session = session().expect("initialize session");
     session.heap.limits.memory_cap_bytes = Some(session.heap.payload_bytes() + 120000);
     let err = session
         .eval_script("writeChar('x', raw(), 1000000L)")
@@ -82,7 +83,7 @@ fn fixed_width_padding_obeys_memory_limits_before_allocation() {
 
 #[test]
 fn readchar_text_warning_precedes_input_and_survives_reentry() {
-    let output = session().eval_script(r#"
+    let output = session().expect("initialize session").eval_script(r#"
 p <- tempfile()
 cat("Hello World",file=p)
 con <- file(p, "r")

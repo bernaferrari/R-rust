@@ -1,7 +1,17 @@
 use r_core::env;
 use r_core::id::ValueId;
 
-const ORACLE_RSCRIPT: &str = "/Users/bernardoferrari/.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript";
+fn oracle_rscript() -> Option<std::path::PathBuf> {
+    let prefix = std::env::var_os("RPORT_R_ORACLE_PREFIX")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::home_dir().map(|home| {
+                home.join(".cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5")
+            })
+        })?;
+    let path = prefix.join("bin/Rscript");
+    path.is_file().then_some(path)
+}
 
 fn unique_root(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
@@ -20,8 +30,10 @@ fn global_binding(session: &mut r_base::session::Session, name: &str) -> ValueId
     found.map_or(ValueId::NIL, |b| b.value)
 }
 
-fn writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
-    let mut session = r_base::session::Session::try_new().expect("initialize session");
+type WriterFixture = (r_base::session::Session, Vec<(String, ValueId)>);
+
+fn writer_fixture() -> Result<WriterFixture, r_base::session::BootstrapError> {
+    let mut session = r_base::session::Session::try_new()?;
     let res = session.eval_script(
         r#"
 shared_env <- new.env(parent=globalenv())
@@ -53,7 +65,7 @@ parsed <- parse(text="a <- 1\na", keep.source=TRUE)
         let value = global_binding(&mut session, name);
         variables.push((name.to_string(), value));
     }
-    (session, variables)
+    Ok((session, variables))
 }
 
 fn r_string(path: &std::path::Path) -> String {
@@ -64,11 +76,11 @@ fn r_string(path: &std::path::Path) -> String {
 
 #[test]
 fn gnu_r_loads_and_forces_rports_lazyload_database() {
-    if !std::path::Path::new(ORACLE_RSCRIPT).exists() {
+    let Some(oracle) = oracle_rscript() else {
         eprintln!("pinned GNU oracle is unavailable; skipping cross-implementation validation");
         return;
-    }
-    let (mut session, variables) = writer_fixture();
+    };
+    let (mut session, variables) = writer_fixture().expect("initialize session");
     let root = unique_root("gnu-lazyload-writer-oracle");
     std::fs::create_dir_all(&root).expect("oracle temporary directory");
     for compressed in 0..=3 {
@@ -107,7 +119,7 @@ cat("gnu-r-writer-oracle-ok")
 "#,
         r_string(&filebase)
     );
-    let output = std::process::Command::new(ORACLE_RSCRIPT)
+    let output = std::process::Command::new(oracle)
         .arg("--vanilla")
         .arg("-e")
         .arg(script)
@@ -125,10 +137,10 @@ cat("gnu-r-writer-oracle-ok")
 
 #[test]
 fn gnu_r_loads_rports_lazyload_database_with_bytecode_closure() {
-    if !std::path::Path::new(ORACLE_RSCRIPT).exists() {
+    let Some(oracle) = oracle_rscript() else {
         eprintln!("pinned GNU oracle is unavailable; skipping bytecode writer validation");
         return;
-    }
+    };
     let mut heap = r_core::heap::Heap::new();
     let mut interner = r_core::intern::SymbolInterner::new();
     let (compiled, consumed) = r_core::gnuser::decode_rds(
@@ -181,7 +193,7 @@ cat("gnu-r-writer-bytecode-ok")
 "#,
         r_string(&filebase)
     );
-    let output = std::process::Command::new(ORACLE_RSCRIPT)
+    let output = std::process::Command::new(oracle)
         .arg("--vanilla")
         .arg("-e")
         .arg(script)
@@ -197,8 +209,8 @@ cat("gnu-r-writer-bytecode-ok")
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn namespace_writer_fixture() -> (r_base::session::Session, Vec<(String, ValueId)>) {
-    let mut session = r_base::session::Session::try_new().expect("initialize session");
+fn namespace_writer_fixture() -> Result<WriterFixture, r_base::session::BootstrapError> {
+    let mut session = r_base::session::Session::try_new()?;
     let res = session.eval_script(
         r#"
 tinyns <- new.env(parent=globalenv())
@@ -220,15 +232,15 @@ answer <- 42L
         let value = global_binding(&mut session, name);
         variables.push((name.to_string(), value));
     }
-    (session, variables)
+    Ok((session, variables))
 }
 
 #[test]
 fn gnu_r_package_loader_resolves_rports_namespace_references() {
-    if !std::path::Path::new(ORACLE_RSCRIPT).exists() {
+    let Some(oracle) = oracle_rscript() else {
         eprintln!("pinned GNU oracle is unavailable; skipping package-loader validation");
         return;
-    }
+    };
     let root = unique_root("gnu-lazyload-writer-package");
     let source = root.join("source").join("tinywrite");
     let library = root.join("library");
@@ -256,7 +268,7 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
     )
     .expect("source R code");
 
-    let oracle_r = std::path::Path::new(ORACLE_RSCRIPT).with_file_name("R");
+    let oracle_r = oracle.with_file_name("R");
     let install = std::process::Command::new(&oracle_r)
         .arg("CMD")
         .arg("INSTALL")
@@ -271,7 +283,7 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
         String::from_utf8_lossy(&install.stderr)
     );
 
-    let (mut session, variables) = namespace_writer_fixture();
+    let (mut session, variables) = namespace_writer_fixture().expect("initialize session");
     let archive =
         r_base::lazyload::write_database(&mut session.heap, &mut session.interner, &variables, 1)
             .expect("write namespace lazy database");
@@ -291,7 +303,7 @@ cat("gnu-r-writer-package-ok")
 "#,
         r_string(&library)
     );
-    let output = std::process::Command::new(ORACLE_RSCRIPT)
+    let output = std::process::Command::new(oracle)
         .arg("--vanilla")
         .arg("-e")
         .arg(script)

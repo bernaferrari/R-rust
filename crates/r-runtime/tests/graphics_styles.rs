@@ -1,22 +1,18 @@
 use r_graphics_engine::{Color, DrawOperation, Path};
 use r_runtime::embed::PureSession;
 
-fn paths(script: &str) -> Vec<Path> {
-    let mut session = PureSession::try_new().expect("initialize session");
+fn paths(script: &str) -> Result<Vec<Path>, String> {
+    let mut session = PureSession::try_new().map_err(|err| err.to_string())?;
     let code = format!("par(mar=rep(0,4));plot.new();plot.window(c(0,8),c(0,8));{script}");
-    let scene = session.record_scene(&code, 480, 360);
-    assert!(scene.is_ok(), "record_scene failed: {scene:?}");
-    let Ok(scene) = scene else {
-        return Vec::new();
-    };
-    scene
+    let scene = session.record_scene(&code, 480, 360)?;
+    Ok(scene
         .operations()
         .iter()
         .filter_map(|op| match op {
             DrawOperation::Path(p) => Some(p.clone()),
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 #[test]
@@ -27,7 +23,7 @@ fn independent_style_periods_match_gnu_segments_and_rectangles() {
         "abline(h=1:3,v=1:3,col='red',lwd=c(1,2,3),lty=c(1,2))",
         "arrows(0:5,0,0:5,6,code=0,col='red',lwd=c(1,2,3),lty=c(1,2))",
     ] {
-        let paths = paths(script);
+        let paths = paths(script).expect("run graphics probe");
         assert_eq!(paths.len(), 6, "{script}");
         for (i, p) in paths.iter().enumerate() {
             let width = [1., 2., 3.][i % 3];
@@ -47,7 +43,8 @@ fn independent_style_periods_match_gnu_segments_and_rectangles() {
 fn skipped_segments_keep_their_style_index() {
     let marks = paths(
         "segments(c(1,NA,3,4,5,6),1,y1=6,col=c('red','blue'),lwd=c(NA,2,3,-1,0,4),lty=c(7,2))",
-    );
+    )
+    .expect("run graphics probe");
     assert_eq!(marks.len(), 3);
     assert_eq!(marks[0].stroke.color, Color::RED);
     assert_eq!(marks[0].stroke.width, 3.);
@@ -55,10 +52,11 @@ fn skipped_segments_keep_their_style_index() {
     assert!(marks[1].stroke.width > 0.);
     assert_eq!(marks[2].stroke.width, 4.);
     assert_eq!(marks[2].stroke.color, Color::BLUE);
-    let marks = paths("segments(1:3,1,y1=6,lty=c(0,1,1),col=c('red',NA,'blue'))");
+    let marks = paths("segments(1:3,1,y1=6,lty=c(0,1,1),col=c('red',NA,'blue'))")
+        .expect("run graphics probe");
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0].stroke.color, Color::BLUE);
-    let marks = paths("segments(1,1,2,2,lty='a2',lwd=2)");
+    let marks = paths("segments(1,1,2,2,lty='a2',lwd=2)").expect("run graphics probe");
     assert_eq!(
         marks[0].stroke.dash_pattern.as_ref().unwrap().intervals,
         vec![20., 4.]
@@ -71,7 +69,7 @@ fn polygon_recycles_by_completed_run_with_one_inline_width() {
     // The uncompressed PDF oracle uses 0.75pt for all three borders.
     let marks = paths(
         "polygon(c(0,1,0,NA,NA,2,3,2,NA,4,5,4),c(0,0,1,NA,NA,0,0,1,NA,0,0,1),border=c('red','blue'),col=c('blue','red'),lwd=c(1,2),lty=c(1,2))",
-    );
+    ).expect("run graphics probe");
     assert_eq!(marks.len(), 3);
     for (i, p) in marks.iter().enumerate() {
         assert_eq!(p.stroke.width, 1.);
@@ -85,7 +83,7 @@ fn polygon_recycles_by_completed_run_with_one_inline_width() {
 fn legend_draws_independent_line_keys() {
     let marks = paths(
         "legend('topright',c('Raw','Smooth','Twice'),pch=c(1,-1,-1),lwd=c(1,4,2),lty=c(0,2,3),col=c('black','red','blue'))",
-    );
+    ).expect("run graphics probe");
     for (color, width, dashes) in [(Color::RED, 4., [16., 16.]), (Color::BLUE, 2., [2., 6.])] {
         assert!(marks.iter().any(|p| {
             p.stroke.color == color
@@ -178,8 +176,9 @@ fn abline_dispatches_regression_models_and_respects_intercept_terms() {
             "1,2",
         ),
     ] {
-        let actual = paths(&format!("{setup}; abline({model},col='red',lwd=3)"));
-        let expected = paths(&format!("{setup}; abline({reference})"));
+        let actual = paths(&format!("{setup}; abline({model},col='red',lwd=3)"))
+            .expect("run graphics probe");
+        let expected = paths(&format!("{setup}; abline({reference})")).expect("run graphics probe");
         assert_eq!(actual.len(), 1, "{setup}");
         assert_eq!(actual[0].commands, expected[0].commands, "{setup}: {model}");
         assert_eq!(actual[0].stroke.color, Color::RED);
@@ -209,7 +208,7 @@ fn embedded_pages_use_the_background_at_plot_start() {
 fn boxplots_recycle_fill_and_border_by_group_including_outliers() {
     let marks = paths(
         "par(fg='white',bg='black');boxplot(list(1:5,1:5,c(1:12,99,100)), col=c('red','blue'), border=c('blue','white'))",
-    );
+    ).expect("run graphics probe");
     assert_eq!(marks.len(), 20);
     for (group, expected_fill, expected_stroke) in [
         (0, Color::RED, Color::BLUE),
@@ -229,7 +228,8 @@ fn boxplots_recycle_fill_and_border_by_group_including_outliers() {
 
 #[test]
 fn boxplot_defaults_and_component_overrides_follow_the_device() {
-    let marks = paths("par(bg='black', fg='white');boxplot(c(1:5,100))");
+    let marks =
+        paths("par(bg='black', fg='white');boxplot(c(1:5,100))").expect("run graphics probe");
     assert_eq!(marks.len(), 7);
     assert_eq!(
         marks[0].fill,
@@ -244,7 +244,7 @@ fn boxplot_defaults_and_component_overrides_follow_the_device() {
 
     let marks = paths(
         "boxplot(c(1:5,100), border='red', col=NA, medcol='blue', whiskcol='white', staplecol='blue', outcol='white')",
-    );
+    ).expect("run graphics probe");
     assert_eq!(marks[0].fill.a, 0);
     assert_eq!(
         marks.iter().map(|p| p.stroke.color).collect::<Vec<_>>(),

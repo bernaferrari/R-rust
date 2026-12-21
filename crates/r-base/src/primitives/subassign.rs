@@ -53,7 +53,8 @@ pub(super) fn assignment_call(
     {
         return Some(current);
     }
-    let getter = interner.intern_symbol(&getter.to_owned());
+    let getter = getter.to_owned();
+    let getter = interner.intern_symbol(&getter);
     let mut lhs = Vec::with_capacity(args.len() + 1);
     lhs.push(helpers::symbol_object(heap, getter));
     lhs.extend(args.into_iter().map(|(arg, _)| arg));

@@ -2,8 +2,8 @@
 
 use r_base::session::Session;
 
-fn session() -> Session {
-    let mut s = Session::try_new().expect("initialize session");
+fn session() -> Result<Session, r_base::session::BootstrapError> {
+    let mut s = Session::try_new()?;
     r_core::vfile::enable_browser_files(&mut s.heap);
     for (file, text) in [
         (
@@ -31,12 +31,13 @@ fn session() -> Session {
     }
     let res = s.eval_script(".libPaths('/library')");
     assert!(res.is_ok(), "set libPaths failed: {res:?}");
-    s
+    Ok(s)
 }
 
 #[test]
 fn library_index_and_help_do_not_load_packages() {
     session()
+        .expect("initialize session")
         .eval_script(
             r#"
         x <- library(lib.loc = "/library")
@@ -57,7 +58,7 @@ fn library_index_and_help_do_not_load_packages() {
 
 #[test]
 fn selection_only_limits_the_search_path_copy() {
-    session().eval_script(r#"
+    session().expect("initialize session").eval_script(r#"
         error <- tryCatch(library(demoLib, include.only = "absent"), error = conditionMessage)
         stopifnot(grepl("not found in namespace", error), !("package:demoLib" %in% search()))
         pkg <- "demoLib"
@@ -73,6 +74,7 @@ fn selection_only_limits_the_search_path_copy() {
 #[test]
 fn include_only_defaults_to_skipping_dependencies() {
     session()
+        .expect("initialize session")
         .eval_script(
             r#"
         stopifnot(require(childLib, quietly = TRUE, include.only = "childName"),
@@ -85,6 +87,7 @@ fn include_only_defaults_to_skipping_dependencies() {
 #[test]
 fn conflict_policy_rolls_back_and_startup_messages_are_suppressible() {
     session()
+        .expect("initialize session")
         .eval_script(
             r#"
         publicName <- function() -1L
@@ -105,6 +108,7 @@ fn conflict_policy_rolls_back_and_startup_messages_are_suppressible() {
 #[test]
 fn library_paths_normalize_existing_directories_and_merge_site_and_system() {
     session()
+        .expect("initialize session")
         .eval_script(
             r#"
         result <- withVisible(.libPaths(c("missing", "/library", "/library/.",
@@ -131,7 +135,7 @@ fn library_paths_normalize_existing_directories_and_merge_site_and_system() {
 
 #[test]
 fn virtual_library_can_be_selected_before_its_first_package_upload() {
-    let mut s = session();
+    let mut s = session().expect("initialize session");
     s.eval_script(r#".libPaths("incoming"); stopifnot(identical(.libPaths(), .Library))"#)
         .unwrap();
     r_core::vfile::import_browser_file(

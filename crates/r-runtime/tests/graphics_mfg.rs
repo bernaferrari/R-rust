@@ -3,17 +3,14 @@ use r_runtime::embed::PureSession;
 // Captured from the pinned GNU Rscript --vanilla with
 // pdf(NULL, width=640/72, height=480/72). The split also exercises
 // the persistent graphics state across independent evaluations.
-fn check_transcript(script: &str, expected: &str) {
-    let mut session = PureSession::try_new().expect("initialize session");
+fn check_transcript(script: &str, expected: &str) -> Result<(), String> {
+    let mut session = PureSession::try_new().map_err(|err| err.to_string())?;
     let mut output = String::new();
     for part in script.split("# boundary") {
-        let out = session.eval_output(part);
-        assert!(out.is_ok(), "eval failed: {out:?}");
-        if let Ok(chunk) = out {
-            output.push_str(&chunk);
-        }
+        output.push_str(&session.eval_output(part)?);
     }
     assert_eq!(output, expected);
+    Ok(())
 }
 
 #[test]
@@ -76,7 +73,8 @@ window|2,1,2,3|TRUE|FALSE
 drawn|2,1,2,3|FALSE|FALSE
 after-draw|2,2,2,3|FALSE|FALSE
 "#,
-    );
+    )
+    .expect("run graphics probe");
     check_transcript(
         &script.replace("GRID", "mfcol"),
         r#"start|2,3,2,3|FALSE|TRUE
@@ -108,7 +106,8 @@ window|2,1,2,3|TRUE|FALSE
 drawn|2,1,2,3|FALSE|FALSE
 after-draw|1,2,2,3|FALSE|FALSE
 "#,
-    );
+    )
+    .expect("run graphics probe");
 }
 
 #[test]
@@ -222,5 +221,6 @@ segments(0, 0, numeric(), 1)|cannot mix zero-length and non-zero-length coordina
 arrows(numeric(), 0, 1, 1)|cannot mix zero-length and non-zero-length coordinates|TRUE
 points(0, 0)|ok|FALSE
 "#,
-    );
+    )
+    .expect("run graphics probe");
 }

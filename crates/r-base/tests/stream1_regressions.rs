@@ -3,8 +3,8 @@
 use r_base::session::Session;
 use r_core::locale::NativeEncoding;
 
-fn special_name_warning(native: NativeEncoding) -> String {
-    let mut session = Session::try_new().expect("initialize session");
+fn special_name_warning(native: NativeEncoding) -> Result<String, String> {
+    let mut session = Session::try_new().map_err(|err| err.to_string())?;
     session.heap.io.native_encoding = native;
     let res = session.eval_script(
         r#"getVaW <- function(expr) {
@@ -19,17 +19,16 @@ w1 <- getVaW(structure(1:4, .Dim = c(2L, 2L), .Dimnames = list(c('A','B'), c('1'
 cat(conditionMessage(attr(w1,'warning')), '\n')
 "#,
     );
-    assert!(res.is_ok(), "special-name warning probe: {res:?}");
-    res.unwrap_or_default()
+    res.map_err(|err| format!("{err:?}"))
 }
 
 #[test]
 fn special_name_warning_quotes_follow_native_encoding() {
-    let ascii = special_name_warning(NativeEncoding::Ascii);
+    let ascii = special_name_warning(NativeEncoding::Ascii).expect("special-name warning probe");
     assert!(ascii.contains("special names '.Dim', '.Dimnames'"));
     assert!(!ascii.contains('‘'));
 
-    let utf8 = special_name_warning(NativeEncoding::Utf8);
+    let utf8 = special_name_warning(NativeEncoding::Utf8).expect("special-name warning probe");
     assert!(utf8.contains("special names ‘.Dim’, ‘.Dimnames’"));
 }
 

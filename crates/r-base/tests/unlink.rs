@@ -15,12 +15,12 @@ impl Sandbox {
         path.unwrap_or_else(|_| std::path::Path::new(""))
     }
 
-    fn session(&self) -> Session {
-        let mut session = Session::try_new().expect("initialize session");
+    fn session(&self) -> Result<Session, r_base::session::BootstrapError> {
+        let mut session = Session::try_new()?;
         let root = self.path().to_string_lossy().into_owned();
         session.heap.io.temp_dir = Some(root.clone());
         session.heap.io.path_policy = Some(PathPolicy::new(vec![root.clone()], root));
-        session
+        Ok(session)
     }
 }
 #[test]
@@ -55,7 +55,11 @@ within_tmp()
 
 "#;
     let sandbox = Sandbox::default();
-    sandbox.session().eval_script(probe).unwrap();
+    sandbox
+        .session()
+        .expect("initialize session")
+        .eval_script(probe)
+        .unwrap();
     assert_eq!(fs::read_dir(sandbox.path()).unwrap().count(), 0);
     let mut browser = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut browser.heap);
@@ -65,7 +69,7 @@ within_tmp()
 #[test]
 fn wildcards_cannot_remove_protected_entries() {
     let sandbox = Sandbox::default();
-    let mut session = sandbox.session();
+    let mut session = sandbox.session().expect("initialize session");
     let protected = sandbox.path().join("protected");
     fs::create_dir(&protected).unwrap();
     let sentinel = protected.join("keep");
@@ -92,7 +96,7 @@ fn never_follow_directory_links() {
     fs::write(&sentinel, b"keep").unwrap();
     let link = work.join("link");
     symlink(&target, &link).unwrap();
-    let mut session = sandbox.session();
+    let mut session = sandbox.session().expect("initialize session");
     let work_root = work.to_str().unwrap().to_owned();
     session.heap.io.path_policy = Some(PathPolicy::new(vec![work_root.clone()], work_root));
     session
@@ -132,13 +136,13 @@ fn recursive_listing_skips_cycles_and_preserves_independent_aliases() {
     fs::write(target.join("book"), b"").unwrap();
     symlink(&target, sandbox.path().join("alias")).unwrap();
     symlink(sandbox.path(), target.join("cycle")).unwrap();
-    let mut session = sandbox.session();
+    let mut session = sandbox.session().expect("initialize session");
     session.heap.io.path_policy = None;
     session.eval_script(r#"
         stopifnot(identical(list.files(tempdir(),recursive=TRUE),c("alias/book","real/book")),
                   identical(list.dirs(tempdir(),full.names=FALSE),c("","alias","alias/cycle","real","real/cycle")))
     "#).unwrap();
-    let mut restricted = sandbox.session();
+    let mut restricted = sandbox.session().expect("initialize session");
     restricted.eval_script(r#"
         stopifnot(identical(list.files(tempdir(),recursive=TRUE),c("alias","real/book","real/cycle")),
                   identical(list.dirs(tempdir(),full.names=FALSE),c("","real")),
@@ -155,7 +159,7 @@ fn recursive_listing_rejects_excessive_depth_instead_of_returning_partial_result
         path.push("d");
         fs::create_dir(&path).unwrap();
     }
-    let mut session = sandbox.session();
+    let mut session = sandbox.session().expect("initialize session");
     for code in [
         "list.dirs(tempdir())",
         "list.files(tempdir(),recursive=TRUE)",
@@ -174,7 +178,7 @@ fn recursive_listing_rejects_excessive_depth_instead_of_returning_partial_result
 #[test]
 fn unlink_validates_all_controls_before_deleting_any_path() {
     let sandbox = Sandbox::default();
-    let mut native = sandbox.session();
+    let mut native = sandbox.session().expect("initialize session");
     let mut browser = Session::try_new().expect("initialize session");
     r_core::vfile::enable_browser_files(&mut browser.heap);
     for session in [&mut native, &mut browser] {

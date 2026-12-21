@@ -2,13 +2,14 @@
 
 use r_base::session::Session;
 
-fn check(code: &str) {
+fn check(code: &str) -> Result<(), r_base::session::BootstrapError> {
     for portable in [false, true] {
-        let mut s = Session::try_new().expect("initialize session");
+        let mut s = Session::try_new()?;
         s.heap.io.browser_files_enabled = portable;
         let res = s.eval_script(code);
         assert!(res.is_ok(), "portable={portable}: {res:?}");
     }
+    Ok(())
 }
 
 #[test]
@@ -33,7 +34,8 @@ fn copy_df_attr_preserves_source_and_replaces_target_attributes_and_s4_flag() {
         z <- .Internal(copyDFattr(list(),y))
         stopifnot(!isS4(z), !is.object(z),is.null(attributes(z)),is.null(attributes(y)))
     "#,
-    );
+    )
+    .expect("initialize session");
 }
 
 #[test]
@@ -67,7 +69,8 @@ fn stock_data_frame_method_handles_indices_dropping_conditions_and_dispatch() {
         `[.custom` <- function(x,...) NextMethod()
         stopifnot(identical(class(df[2,]),class(df)),identical(df[1][[1]],1:3))
     "#,
-    );
+    )
+    .expect("initialize session");
 }
 
 #[test]
