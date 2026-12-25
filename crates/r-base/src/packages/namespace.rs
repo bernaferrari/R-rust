@@ -5,7 +5,7 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 
 use super::container::{
-    PACKAGE_ASSETS, PackageAsset, decode_export_names, decode_index_inventory, logical_true,
+    PACKAGE_ASSETS, PackageAsset, decode_index_inventory, decode_metadata_asset, logical_true,
     named_list_parts, string_elements,
 };
 use super::lazy::{
@@ -13,6 +13,7 @@ use super::lazy::{
     name_package_attachment,
 };
 use super::s3::populate_s3_methods;
+use crate::session::{BootstrapError, define_startup_binding};
 
 /// Populate one namespace's exports environment with GNU's character
 /// indirection bindings. Conversion stores the resolved export target vector
@@ -22,9 +23,9 @@ use super::s3::populate_s3_methods;
 fn populate_exports_environment(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    package: &str,
     asset: &PackageAsset,
-) {
+) -> Result<(), BootstrapError> {
+    let package = asset.name;
     let Some((exports_env, namespace)) =
         heap.packages
             .namespace_runtime
@@ -35,13 +36,25 @@ fn populate_exports_environment(
                     .zip(heap.packages.package_registry.get(package).copied())
             })
     else {
-        return;
+        return Err(asset.invalid("namespace exports environment"));
     };
-    for target in decode_export_names(heap, interner, asset.exports, namespace) {
-        let sym = interner.intern_symbol(&target);
-        let indirection = heap.alloc(RObject::String(vec![interner.intern_string(&target)]));
-        let _ = env::define(heap, exports_env, sym, indirection);
+    let exports = decode_metadata_asset(heap, interner, asset.exports, namespace)
+        .ok_or_else(|| asset.invalid("exports.rds"))?;
+    let Some(RObject::String(names)) = heap.object(exports) else {
+        return Err(asset.invalid("exports.rds"));
+    };
+    if r_core::attrib::get_attrib(heap, interner, exports, "dim").is_some() {
+        return Err(asset.invalid("exports.rds"));
     }
+    for name in names.clone() {
+        let target = interner.string_text(name).to_owned();
+        if target.is_empty() || target == "\0NA" {
+            return Err(asset.invalid("exports.rds"));
+        }
+        let indirection = heap.alloc(RObject::String(vec![name]));
+        define_startup_binding(heap, interner, exports_env, package, &target, indirection)?;
+    }
+    Ok(())
 }
 
 /// Resolve one provider object through the export indirection exactly as
@@ -346,6 +359,72 @@ pub fn remove_rehomed_primitive_base_bindings(
     }
 }
 
+/// Install the namespace's eager metadata and lazy variable bindings in
+/// the registered frames. All reference placeholders must already exist.
+fn install_namespace_bindings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    loader: ValueId,
+    asset: &PackageAsset,
+) -> Result<(), BootstrapError> {
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .get(asset.name)
+        .ok_or_else(|| asset.invalid("namespace"))?;
+    let namespace = runtime
+        .namespace_env
+        .ok_or_else(|| asset.invalid("namespace"))?;
+    let variable_names: Vec<_> = runtime.variables.keys().cloned().collect();
+    // The metadata environment key is package-specific — stats uses
+    // env::1 while methods uses another persistent reference — so decode
+    // the .__NAMESPACE__. variable itself rather than guessing a key.
+    let metadata = load_package_variable(heap, interner, asset.name, ".__NAMESPACE__.")
+        .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
+        .ok_or_else(|| asset.invalid(".__NAMESPACE__."))?;
+    let package = heap.alloc(RObject::String(vec![interner.intern_string(asset.name)]));
+    for name in variable_names {
+        let value = if name == ".__NAMESPACE__." {
+            metadata
+        } else {
+            lazy_variable_promise(heap, interner, loader, package, &name, namespace)
+        };
+        define_startup_binding(heap, interner, namespace, asset.name, &name, value)?;
+    }
+    let path = builtin_package_path(heap, interner, asset.name);
+    define_startup_binding(heap, interner, metadata, asset.name, "path", path)?;
+    // These frames are persistent references. A fresh substitute would
+    // disconnect namespace metadata from the bindings installed below.
+    let mut metadata_frame = |name: &str| {
+        env::lookup_in_frame(heap, metadata, interner.intern_symbol(name))
+            .map(|binding| binding.value)
+            .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
+            .ok_or_else(|| asset.invalid(name))
+    };
+    let exports = metadata_frame("exports")?;
+    let lazydata = metadata_frame("lazydata")?;
+    let table = load_package_variable(heap, interner, asset.name, ".__S3MethodsTable__.")
+        .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
+        .ok_or_else(|| asset.invalid(".__S3MethodsTable__."))?;
+    define_startup_binding(
+        heap,
+        interner,
+        namespace,
+        asset.name,
+        ".__S3MethodsTable__.",
+        table,
+    )?;
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .get_mut(asset.name)
+        .ok_or_else(|| asset.invalid("namespace"))?;
+    runtime.exports_env = Some(exports);
+    runtime.lazydata_env = Some(lazydata);
+    runtime.s3methods_env = Some(table);
+    Ok(())
+}
+
 /// Initialize every baked package namespace from its lazy database. This
 /// preserves the existing registry surface while replacing hollow export
 /// shells with GNU's namespace object chain: namespace → imports → base,
@@ -356,20 +435,27 @@ pub fn initialize_baked_package_namespaces(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     base: ValueId,
-) {
+) -> Result<(), BootstrapError> {
+    initialize_namespaces(heap, interner, base, PACKAGE_ASSETS)
+}
+
+fn initialize_namespaces(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+    assets: &[PackageAsset],
+) -> Result<(), BootstrapError> {
     // Pass 1: create namespace and imports frames and decode inventories.
     // Registration precedes decoding so T_NAMESPACE references resolve even
     // when one package's graph mentions another package.
-    for asset in PACKAGE_ASSETS {
+    for asset in assets {
         let imports = env::new_environment(heap, base);
         name_environment(heap, interner, imports, &format!("imports:{}", asset.name));
         let namespace = env::new_environment(heap, imports);
         heap.register_loaded_namespace(asset.name, namespace);
-        let Some((variables, references, _compressed)) =
+        let (variables, references, _compressed) =
             decode_index_inventory(heap, interner, asset.index, namespace)
-        else {
-            continue;
-        };
+                .ok_or_else(|| asset.invalid("index.rds"))?;
         heap.packages.namespace_runtime.insert(
             asset.name.to_string(),
             r_core::heap::NamespaceRuntime {
@@ -385,7 +471,7 @@ pub fn initialize_baked_package_namespaces(
     // Pass 2: preallocate every persistent environment placeholder. Decode
     // resolvers can therefore be pure lookups across arbitrary reference
     // cycles, exactly the non-reentrant heap discipline documented in RBG1.
-    let reference_keys: Vec<(String, Vec<String>)> = PACKAGE_ASSETS
+    let reference_keys: Vec<(String, Vec<String>)> = assets
         .iter()
         .filter_map(|asset| {
             heap.packages
@@ -414,63 +500,8 @@ pub fn initialize_baked_package_namespaces(
     let promise_roots = heap.eval.eval_roots.frame();
     let loader = promise_roots
         .protect(heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE)));
-    for asset in PACKAGE_ASSETS {
-        let Some(namespace) = heap.packages.package_registry.get(asset.name).copied() else {
-            continue;
-        };
-        let variable_names: Vec<String> = heap
-            .packages
-            .namespace_runtime
-            .get(asset.name)
-            .map(|runtime| runtime.variables.keys().cloned().collect())
-            .unwrap_or_default();
-        // The metadata environment key is package-specific — stats uses
-        // env::1 while methods uses another persistent reference — so decode
-        // the .__NAMESPACE__. variable itself rather than guessing a key.
-        let metadata_env = load_package_variable(heap, interner, asset.name, ".__NAMESPACE__.")
-            .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })));
-        let package = heap.alloc(RObject::String(vec![interner.intern_string(asset.name)]));
-        for name in variable_names {
-            let sym = interner.intern_symbol(&name);
-            if name == ".__NAMESPACE__."
-                && let Some(metadata) = metadata_env
-            {
-                let _ = env::define(heap, namespace, sym, metadata);
-                continue;
-            }
-            let promise = lazy_variable_promise(heap, interner, loader, package, &name, namespace);
-            let _ = env::define(heap, namespace, sym, promise);
-        }
-        if let Some(metadata) = metadata_env {
-            let path = builtin_package_path(heap, interner, asset.name);
-            let _ = env::define(heap, metadata, interner.intern_symbol("path"), path);
-            let exports_sym = interner.intern_symbol("exports");
-            let lazydata_sym = interner.intern_symbol("lazydata");
-            let exports = env::lookup_in_frame(heap, metadata, exports_sym)
-                .map(|binding| binding.value)
-                .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
-                .unwrap_or_else(|| env::new_environment(heap, base));
-            let lazydata = env::lookup_in_frame(heap, metadata, lazydata_sym)
-                .map(|binding| binding.value)
-                .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
-                .unwrap_or_else(|| env::new_environment(heap, base));
-            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(asset.name) {
-                runtime.exports_env = Some(exports);
-                runtime.lazydata_env = Some(lazydata);
-            }
-        }
-        // The methods-table variable is a tiny persistent-reference record;
-        // loading it now identifies the table without forcing package code.
-        if let Some(table) =
-            load_package_variable(heap, interner, asset.name, ".__S3MethodsTable__.")
-            && matches!(heap.object(table), Some(RObject::Environment { .. }))
-        {
-            let sym = interner.intern_symbol(".__S3MethodsTable__.");
-            let _ = env::define(heap, namespace, sym, table);
-            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(asset.name) {
-                runtime.s3methods_env = Some(table);
-            }
-        }
+    for asset in assets {
+        install_namespace_bindings(heap, interner, loader, asset)?;
     }
 
     // Pass 4: metadata environments and registration side environments.
@@ -481,14 +512,51 @@ pub fn initialize_baked_package_namespaces(
     // namespaces; with the baked dependency-closure already registered,
     // the two-pass arrangement preserves that dependency order without
     // forcing lazy bindings.
-    for asset in PACKAGE_ASSETS {
-        populate_exports_environment(heap, interner, asset.name, asset);
+    for asset in assets {
+        populate_exports_environment(heap, interner, asset)?;
     }
-    for asset in PACKAGE_ASSETS {
+    for asset in assets {
         populate_imports_environment(heap, interner, asset.name);
     }
-    for asset in PACKAGE_ASSETS {
-        populate_s3_methods(heap, interner, asset.name, asset, base);
-        let _ = build_attached_package_environment(heap, interner, asset.name, base);
+    for asset in assets {
+        populate_s3_methods(heap, interner, asset, base)?;
+        build_attached_package_environment(heap, interner, asset.name, base)
+            .ok_or_else(|| asset.invalid("attachment"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_package_metadata_stops_installation_and_identifies_the_asset() {
+        let original = crate::packages::asset_for_package("graphics").unwrap();
+        for (resource, bytes) in [
+            ("index.rds", b"damaged".as_slice()),
+            ("exports.rds", b"damaged"),
+            ("exports.rds", original.index),
+            ("exports.rds", original.s3methods),
+            ("S3methods.rds", b"damaged"),
+            ("S3methods.rds", original.exports),
+        ] {
+            let mut asset = PackageAsset { ..*original };
+            match resource {
+                "index.rds" => asset.index = bytes,
+                "exports.rds" => asset.exports = bytes,
+                "S3methods.rds" => asset.s3methods = bytes,
+                _ => unreachable!(),
+            }
+            let mut heap = Heap::new();
+            let mut interner = SymbolInterner::new();
+            let base = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+            let error =
+                initialize_namespaces(&mut heap, &mut interner, base, &[asset]).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("graphics/{resource}")),
+                "{error}"
+            );
+        }
     }
 }

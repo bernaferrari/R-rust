@@ -235,6 +235,11 @@ pub fn options_primitive(
                         return Err(EvalError::Condition("invalid value for 'matprod'".into()));
                     }
                     let value = checked_option_value(heap, &name, value)?;
+                    // No callbacks run between the first write and synchronization.
+                    // Check both targets once before any mutation or side effect.
+                    if !changed {
+                        crate::session::dot_options_targets(heap)?;
+                    }
                     if name == "nwarnings" {
                         heap.conditions.pending_warnings.clear();
                     }

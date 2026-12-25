@@ -4,7 +4,8 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 
-use super::container::{PACKAGE_ASSETS, PackageAsset, decode_metadata_asset, string_elements};
+use super::container::{PACKAGE_ASSETS, PackageAsset, decode_metadata_asset};
+use crate::session::{BootstrapError, define_startup_binding};
 
 /// The known-generic table from base/R/zzz.R. Registration uses it before
 /// walking the imports chain, exactly as GNU's namespace loader does.
@@ -94,29 +95,33 @@ fn character_matrix_rows(
     heap: &Heap,
     interner: &SymbolInterner,
     matrix: ValueId,
-) -> Vec<Vec<String>> {
-    let values = string_elements(heap, interner, matrix);
-    let dims = r_core::attrib::get_attrib(heap, interner, matrix, "dim").and_then(|id| match heap
-        .object(id)
-    {
-        Some(RObject::Integer(items)) if items.len() >= 2 => {
-            Some((items[0] as usize, items[1] as usize))
-        }
-        _ => None,
-    });
-    let Some((rows, cols)) = dims else {
-        return Vec::new();
+) -> Option<Vec<Vec<String>>> {
+    let dims = r_core::attrib::get_attrib(heap, interner, matrix, "dim")?;
+    let RObject::Integer(shape) = heap.object(dims)? else {
+        return None;
     };
-    if rows == 0 || cols == 0 || values.len() < rows * cols {
-        return Vec::new();
+    let &[rows, cols] = shape.as_slice() else {
+        return None;
+    };
+    let rows = usize::try_from(rows).ok()?;
+    let cols = usize::try_from(cols).ok()?;
+    // Empty registration matrices (methods, stats4) are valid. Each row
+    // otherwise needs a generic, a class and a method, in column-major order.
+    let RObject::String(values) = heap.object(matrix)? else {
+        return None;
+    };
+    if cols < 3 || rows.checked_mul(cols)? != values.len() {
+        return None;
     }
-    (0..rows)
-        .map(|row| {
-            (0..cols)
-                .map(|col| values[col * rows + row].clone())
-                .collect()
-        })
-        .collect()
+    Some(
+        (0..rows)
+            .map(|row| {
+                (0..cols)
+                    .map(|col| interner.string_text(values[col * rows + row]).to_owned())
+                    .collect()
+            })
+            .collect(),
+    )
 }
 
 fn namespace_s3_table(
@@ -154,31 +159,24 @@ fn namespace_s3_table(
 pub(super) fn populate_s3_methods(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    package: &str,
     asset: &PackageAsset,
     base: ValueId,
-) {
-    let Some(namespace) = heap.packages.package_registry.get(package).copied() else {
-        return;
-    };
-    let Some(matrix) = decode_metadata_asset(heap, interner, asset.s3methods, namespace) else {
-        return;
-    };
-    if let Some(info) =
-        env::lookup_in_frame(heap, namespace, interner.intern_symbol(".__NAMESPACE__."))
-    {
-        let _ = env::define(
-            heap,
-            info.value,
-            interner.intern_symbol("S3methods"),
-            matrix,
-        );
-    }
-    let rows = character_matrix_rows(heap, interner, matrix);
+) -> Result<(), BootstrapError> {
+    let package = asset.name;
+    let namespace = heap
+        .packages
+        .package_registry
+        .get(package)
+        .copied()
+        .ok_or_else(|| asset.invalid("namespace"))?;
+    let matrix = decode_metadata_asset(heap, interner, asset.s3methods, namespace)
+        .ok_or_else(|| asset.invalid("S3methods.rds"))?;
+    let rows = character_matrix_rows(heap, interner, matrix)
+        .ok_or_else(|| asset.invalid("S3methods.rds"))?;
+    let info = env::lookup_in_frame(heap, namespace, interner.intern_symbol(".__NAMESPACE__."))
+        .ok_or_else(|| asset.invalid(".__NAMESPACE__."))?;
+    define_startup_binding(heap, interner, info.value, package, "S3methods", matrix)?;
     for row in rows {
-        if row.len() < 3 {
-            continue;
-        }
         let generic = row[0].clone();
         let class = row[1].clone();
         let mut method = row[2].clone();
@@ -224,9 +222,10 @@ pub(super) fn populate_s3_methods(
         let Some((_, method_binding)) = env::lookup(heap, namespace, method_sym) else {
             continue;
         };
-        let table_sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        let _ = env::define(heap, table, table_sym, method_binding.value);
+        let key = format!("{generic}.{class}");
+        define_startup_binding(heap, interner, table, package, &key, method_binding.value)?;
     }
+    Ok(())
 }
 
 /// Register the base namespace's R-level S3 methods exactly as
@@ -400,9 +399,14 @@ fn populate_base_s3_methods_matrix(
 /// lazy bindings because package code is not yet overlaid; this second pass
 /// preserves exactly the same table ownership while making rehomed fragment
 /// methods the objects dispatch actually reaches.
-pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
+pub fn refresh_s3_method_tables(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) -> Result<(), BootstrapError> {
     for asset in PACKAGE_ASSETS {
-        populate_s3_methods(heap, interner, asset.name, asset, base);
+        populate_s3_methods(heap, interner, asset, base)?;
     }
     populate_base_rlevel_s3_methods(heap, interner, base);
+    Ok(())
 }

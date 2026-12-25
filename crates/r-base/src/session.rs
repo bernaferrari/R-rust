@@ -13,6 +13,7 @@ mod eval;
 mod maintenance;
 
 pub use self::bootstrap::{BootstrapError, sync_dot_options, try_bootstrap_env};
+pub(crate) use self::bootstrap::{define as define_startup_binding, dot_options_targets};
 pub use self::diagnostics::{SessionError, render_eval_error};
 pub use self::maintenance::FullEval;
 

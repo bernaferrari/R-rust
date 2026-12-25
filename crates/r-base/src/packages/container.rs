@@ -15,6 +15,15 @@ pub struct PackageAsset {
     pub s3methods: &'static [u8],
 }
 
+impl PackageAsset {
+    pub(super) fn invalid(&self, resource: &str) -> crate::session::BootstrapError {
+        crate::session::BootstrapError::Setup(format!(
+            "invalid baked package resource {}/{resource}",
+            self.name
+        ))
+    }
+}
+
 // Keep the original index on every target. Compact builds replace only
 // the record storage, including the optional browser tools overlay.
 macro_rules! database {
@@ -236,17 +245,6 @@ pub(super) fn decode_metadata_asset(
 ) -> Option<ValueId> {
     let frame = inflate_outer_gzip(bytes)?;
     r_core::rbg1::decode_rds(heap, interner, &frame, default_env)
-}
-
-pub(super) fn decode_export_names(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    bytes: &[u8],
-    default_env: ValueId,
-) -> Vec<String> {
-    decode_metadata_asset(heap, interner, bytes, default_env)
-        .map(|value| string_elements(heap, interner, value))
-        .unwrap_or_default()
 }
 
 pub(super) fn named_list_parts(

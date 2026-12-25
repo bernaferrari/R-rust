@@ -3,6 +3,7 @@
 //! `.Options` synchronization.
 
 use r_core::env;
+use r_core::eval::EvalError;
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
@@ -87,7 +88,7 @@ fn install_source(
     Ok(())
 }
 
-fn define(
+pub(crate) fn define(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     target: ValueId,
@@ -355,7 +356,7 @@ fn initialize(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<ValueId,
     )?;
     copy_bindings(heap, interner, base_namespace, base)?;
     crate::packages::refresh_package_imports(heap, interner);
-    crate::packages::refresh_s3_method_tables(heap, interner, base);
+    crate::packages::refresh_s3_method_tables(heap, interner, base)?;
     crate::packages::refresh_attached_package_environments(heap, interner, base);
     crate::packages::remove_rehomed_primitive_base_bindings(heap, interner, base);
     crate::packages::install_registered_native_symbols(heap, interner);
@@ -695,7 +696,7 @@ fn register_baked_packages(
     // still overwrite the same names exactly as the current flat bootstrap
     // arrangement requires, while every otherwise missing GNU binding now
     // has its database-backed definition.
-    crate::packages::initialize_baked_package_namespaces(heap, interner, lexical_base);
+    crate::packages::initialize_baked_package_namespaces(heap, interner, lexical_base)?;
     crate::packages::link_primitive_namespace_bindings(heap, interner, base);
     // The registry names the base namespace, not package:base. GNU's
     // asNamespace("base") is deliberately distinct from baseenv(); the two
@@ -828,13 +829,32 @@ fn attach_default_packages(
     Ok(())
 }
 
-/// `.Options` — GNU's object form of the live options store, rebound in
-/// baseenv after every mutation exactly as do_options arranges.
-pub fn sync_dot_options(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-) -> Result<(), r_core::eval::EvalError> {
-    use r_core::eval::EvalError;
+fn option_binding_error(error: env::EnvError) -> EvalError {
+    EvalError::Condition(format!("defining .Options: {}", error.message(".Options")))
+}
+
+/// Internal writes bypass binding locks but require two live environments.
+/// Validate both before changing the store or publishing either binding.
+pub(crate) fn dot_options_targets(heap: &Heap) -> Result<[ValueId; 2], EvalError> {
+    let base = heap.packages.base_env_id.ok_or(EvalError::TypeError(
+        "missing base environment for .Options",
+    ))?;
+    let namespace = heap
+        .packages
+        .base_namespace_id
+        .ok_or(EvalError::TypeError("missing base namespace for .Options"))?;
+    let targets = [base, namespace];
+    for target in targets {
+        if !matches!(heap.object(target), Some(RObject::Environment { .. })) {
+            return Err(option_binding_error(env::EnvError::NotAnEnvironment));
+        }
+    }
+    Ok(targets)
+}
+
+/// Rebind the live options store's object form in base and its namespace.
+pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) -> Result<(), EvalError> {
+    let targets = dot_options_targets(heap)?;
     let items: Vec<ValueId> = heap.eval.options.iter().map(|(_, v)| *v).collect();
     let names: Vec<r_core::intern::InternedStr> = heap
         .eval
@@ -847,17 +867,8 @@ pub fn sync_dot_options(
     let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec)
         .map_err(|error| EvalError::Condition(format!("naming .Options: {error}")))?;
     let sym = interner.intern_symbol(".Options");
-    let base = heap.packages.base_env_id.ok_or(EvalError::TypeError(
-        "missing base environment for .Options",
-    ))?;
-    let namespace = heap
-        .packages
-        .base_namespace_id
-        .ok_or(EvalError::TypeError("missing base namespace for .Options"))?;
-    for target in [base, namespace] {
-        env::define_unlocked_internal(heap, target, sym, named).map_err(|error| {
-            EvalError::Condition(format!("defining .Options: {}", error.message(".Options")))
-        })?;
+    for target in targets {
+        env::define_unlocked_internal(heap, target, sym, named).map_err(option_binding_error)?;
     }
     Ok(())
 }
@@ -959,20 +970,59 @@ mod tests {
     }
 
     #[test]
-    fn options_reports_mirror_failures_and_keeps_successful_prefix_updates() {
+    fn options_keeps_successful_prefix_in_both_bindings_after_validation_failure() {
         let mut session = crate::session::Session::try_new().expect("initialize session");
-        let outcome = session.eval_full("options(width=125L, digits=0L)");
-        assert!(outcome.error.is_some());
-        session
-            .eval_script("stopifnot(.Options$width == 125L, getOption('width') == 125L)")
-            .unwrap();
-
-        session.heap.packages.base_namespace_id = None;
-        let outcome = session.eval_full("options(width=130L)");
+        let outcome = session.eval_full("options(width=125L, digits=0L, width=150L)");
         assert_eq!(
             outcome.error.as_deref(),
-            Some("missing base namespace for .Options")
+            Some("invalid 'digits' parameter, allowed 1...22")
         );
+        let values = session
+            .eval_script(
+                "cat(getOption('width'), .Options$width, .BaseNamespaceEnv$.Options$width, getOption('digits'))",
+            )
+            .unwrap();
+        assert_eq!(values, "125 125 125 7");
+    }
+
+    #[test]
+    fn options_rejects_broken_targets_before_changing_the_store_or_either_binding() {
+        let mut session = crate::session::Session::try_new().expect("initialize session");
+        let [base, namespace] = dot_options_targets(&session.heap).unwrap();
+        let sym = session.interner.intern_symbol(".Options");
+        let original = env::lookup_in_frame(&session.heap, base, sym)
+            .unwrap()
+            .value;
+        let options = session.heap.eval.options.clone();
+        let invalid = "defining .Options: invalid assignment environment";
+        for (base_id, namespace_id, expected) in [
+            (
+                None,
+                Some(namespace),
+                "missing base environment for .Options",
+            ),
+            (Some(base), None, "missing base namespace for .Options"),
+            (Some(ValueId::NIL), Some(namespace), invalid),
+            (Some(base), Some(ValueId::NIL), invalid),
+        ] {
+            session.heap.packages.base_env_id = base_id;
+            session.heap.packages.base_namespace_id = namespace_id;
+            let outcome = session.eval_full("options(width=130L)");
+            assert_eq!(outcome.error.as_deref(), Some(expected));
+            assert_eq!(session.heap.eval.options, options);
+            // Direct callers also must not replace the first binding before
+            // discovering that the second target is invalid.
+            assert!(sync_dot_options(&mut session.heap, &mut session.interner).is_err());
+            for target in [base, namespace] {
+                let binding = env::lookup_in_frame(&session.heap, target, sym).unwrap();
+                assert_eq!(binding.value, original);
+            }
+        }
+        session.heap.packages.base_env_id = Some(base);
+        session.heap.packages.base_namespace_id = Some(namespace);
+        session
+            .eval_script("options(width=130L); stopifnot(.Options$width == 130L, getOption('width') == 130L)")
+            .unwrap();
     }
 
     #[test]
