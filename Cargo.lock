@@ -1771,6 +1771,7 @@ dependencies = [
  "r-device-android-headless",
  "r-graphics-engine",
  "r-math",
+ "serde_json",
  "web-time",
 ]
 

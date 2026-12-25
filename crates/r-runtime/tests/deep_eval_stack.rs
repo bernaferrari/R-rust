@@ -139,8 +139,7 @@ fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) -> Resul
         .map_err(|_| "child thread panicked".to_string())?
 }
 
-/// Run one scenario in a subprocess; return the marker line. A crash of
-/// the child process surfaces as a missing marker with the exit status.
+/// A result marker is valid only if the child also exited successfully.
 fn run_scenario_subprocess(
     test_name: &str,
     stack: usize,
@@ -166,6 +165,13 @@ fn run_scenario_subprocess_budget(
         )
         .output()
         .map_err(|e| format!("spawn probe child: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "child failed: {} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The marker rides mid-line behind libtest's `test name ... ` prefix,
     // so extraction searches the line contents rather than its start.
@@ -174,14 +180,21 @@ fn run_scenario_subprocess_budget(
             .map(|pos| &line[pos..])
             .or_else(|| line.find("CHILD-OK:").map(|pos| &line[pos..]))
     });
-    match marker {
-        Some(line) => Ok(line.to_string()),
-        None => Err(format!(
-            "child crashed or silent: status={:?} stderr={}",
-            output.status,
-            &String::from_utf8_lossy(&output.stderr)[..200.min(output.stderr.len())]
-        )),
+    marker
+        .map(str::to_owned)
+        .ok_or_else(|| format!("child produced no result marker: {stdout}"))
+}
+
+#[test]
+fn child_failure_after_marker_is_reported() -> Result<(), &'static str> {
+    if child_spec().is_some() {
+        println!("CHILD-OK:42");
+        return Err("failure during teardown");
     }
+    let err = run_scenario_subprocess("child_failure_after_marker_is_reported", 0, "probe", 0)
+        .expect_err("a marker must not hide a failed subprocess");
+    assert!(err.contains("failure during teardown"), "{err}");
+    Ok(())
 }
 
 #[test]

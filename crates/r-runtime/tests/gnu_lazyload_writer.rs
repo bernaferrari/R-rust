@@ -1,33 +1,113 @@
-use r_core::env;
-use r_core::id::ValueId;
+#![cfg(not(target_arch = "wasm32"))]
 
-fn oracle_rscript() -> Option<std::path::PathBuf> {
-    let prefix = std::env::var_os("RPORT_R_ORACLE_PREFIX")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::home_dir().map(|home| {
-                home.join(".cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5")
-            })
-        })?;
-    let path = prefix.join("bin/Rscript");
-    path.is_file().then_some(path)
+use r_core::env;
+use r_core::heap::IoState;
+use r_core::id::ValueId;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn oracle_path(
+    prefix: Option<PathBuf>,
+    default: Option<PathBuf>,
+    required: bool,
+) -> Result<Option<PathBuf>, String> {
+    // Match install_r_oracle.sh: an empty prefix selects the default cache.
+    let prefix = prefix.filter(|p| !p.as_os_str().is_empty());
+    let optional = !required && prefix.is_none();
+    let Some(prefix) = prefix.or(default) else {
+        return if optional {
+            Ok(None)
+        } else {
+            Err("no home directory or RPORT_R_ORACLE_PREFIX for required GNU R".into())
+        };
+    };
+    // Only a missing optional installation is skippable. A partial install,
+    // a broken symlink or an inaccessible directory must fail the probe.
+    if optional
+        && matches!(prefix.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let path = prefix
+        .join("bin")
+        .join(format!("Rscript{}", std::env::consts::EXE_SUFFIX));
+    let metadata = path
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    Ok(Some(path))
 }
 
-fn unique_root(label: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "rport-{label}-{}-{}",
-        std::process::id(),
-        web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ))
+fn locate_oracle() -> Result<Option<PathBuf>, String> {
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../oracle/r-oracle.json"))
+            .map_err(|e| format!("invalid oracle/r-oracle.json: {e}"))?;
+    let commit = manifest["source"]["commit"]
+        .as_str()
+        .ok_or("missing source commit in oracle/r-oracle.json")?;
+    let Some(path) = oracle_path(
+        std::env::var_os("RPORT_R_ORACLE_PREFIX").map(PathBuf::from),
+        std::env::home_dir().map(|home| home.join(".cache/rport/r-oracle").join(commit)),
+        std::env::var_os("RPORT_REQUIRE_PINNED_ORACLE").is_some_and(|v| v == "1"),
+    )?
+    else {
+        return Ok(None);
+    };
+    let validation = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/validate_r_oracle.py"
+        ))
+        .arg("--runtime")
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("run GNU oracle validator: {e}"))?;
+    if !validation.status.success() {
+        return Err(format!(
+            "GNU oracle validation failed: {}",
+            String::from_utf8_lossy(&validation.stderr)
+        ));
+    }
+    Ok(Some(path))
+}
+
+fn oracle_rscript() -> Option<&'static Path> {
+    static ORACLE: std::sync::OnceLock<Result<Option<PathBuf>, String>> =
+        std::sync::OnceLock::new();
+    ORACLE
+        .get_or_init(locate_oracle)
+        .as_ref()
+        .expect("locate pinned GNU Rscript")
+        .as_deref()
+}
+
+#[test]
+fn only_a_missing_optional_oracle_can_be_skipped() {
+    let temp = IoState::default();
+    let root = temp.session_temp_path().expect("temporary oracle cache");
+    let missing = root.join("missing");
+    assert_eq!(oracle_path(None, Some(missing.clone()), false), Ok(None));
+    assert!(oracle_path(None, Some(missing.clone()), true).is_err());
+    assert!(oracle_path(Some(missing), None, false).is_err());
+    assert!(oracle_path(None, Some(root.to_owned()), false).is_err());
+
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).expect("create oracle bin directory");
+    let path = bin.join(format!("Rscript{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&path, []).expect("write placeholder for path discovery");
+    assert_eq!(
+        oracle_path(Some(PathBuf::new()), Some(root.to_owned()), false),
+        Ok(Some(path))
+    );
 }
 
 fn global_binding(session: &mut r_base::session::Session, name: &str) -> ValueId {
     let sym = session.interner.intern_symbol(name);
-    let found = env::lookup_in_frame(&session.heap, session.global_env, sym);
-    assert!(found.is_some(), "missing global binding '{name}'");
-    found.map_or(ValueId::NIL, |b| b.value)
+    env::lookup_in_frame(&session.heap, session.global_env, sym)
+        .unwrap_or_else(|| panic!("missing global binding '{name}'"))
+        .value
 }
 
 type WriterFixture = (r_base::session::Session, Vec<(String, ValueId)>);
@@ -68,10 +148,19 @@ parsed <- parse(text="a <- 1\na", keep.source=TRUE)
     Ok((session, variables))
 }
 
-fn r_string(path: &std::path::Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+fn run_oracle(oracle: &Path, script: &str, path: &Path, marker: &str) -> std::io::Result<()> {
+    let output = Command::new(oracle)
+        .args(["--vanilla", "-e", script])
+        .arg(path)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.ends_with(marker),
+        "GNU oracle status {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    Ok(())
 }
 
 #[test]
@@ -81,8 +170,10 @@ fn gnu_r_loads_and_forces_rports_lazyload_database() {
         return;
     };
     let (mut session, variables) = writer_fixture().expect("initialize session");
-    let root = unique_root("gnu-lazyload-writer-oracle");
-    std::fs::create_dir_all(&root).expect("oracle temporary directory");
+    let temp = IoState::default();
+    let root = temp
+        .session_temp_path()
+        .expect("oracle temporary directory");
     for compressed in 0..=3 {
         let archive = r_base::lazyload::write_database(
             &mut session.heap,
@@ -97,10 +188,9 @@ fn gnu_r_loads_and_forces_rports_lazyload_database() {
     }
     let filebase = root.join("probe");
 
-    let script = format!(
-        r#"
-for (kind in 0:3) {{
-filebase <- paste0("{}", kind)
+    let script = r#"
+for (kind in 0:3) {
+filebase <- paste0(commandArgs(trailingOnly=TRUE)[[1L]], kind)
 e <- new.env(parent=emptyenv())
 lazyLoad(filebase, e)
 stopifnot(identical(e$answer, 42L))
@@ -114,33 +204,15 @@ sf <- attr(e$parsed, "srcfile")
 stopifnot(is.environment(sf))
 stopifnot(identical(class(sf), c("srcfilecopy", "srcfile")))
 stopifnot(identical(sf$lines, c("a <- 1", "a")))
-}}
+}
 cat("gnu-r-writer-oracle-ok")
-"#,
-        r_string(&filebase)
-    );
-    let output = std::process::Command::new(oracle)
-        .arg("--vanilla")
-        .arg("-e")
-        .arg(script)
-        .output()
+"#;
+    run_oracle(oracle, script, &filebase, "gnu-r-writer-oracle-ok")
         .expect("spawn pinned GNU Rscript");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success() && stdout.ends_with("gnu-r-writer-oracle-ok"),
-        "GNU oracle status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
-    );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn gnu_r_loads_rports_lazyload_database_with_bytecode_closure() {
-    let Some(oracle) = oracle_rscript() else {
-        eprintln!("pinned GNU oracle is unavailable; skipping bytecode writer validation");
-        return;
-    };
     let mut heap = r_core::heap::Heap::new();
     let mut interner = r_core::intern::SymbolInterner::new();
     let (compiled, consumed) = r_core::gnuser::decode_rds(
@@ -179,34 +251,25 @@ fn gnu_r_loads_rports_lazyload_database_with_bytecode_closure() {
         "written record must carry BCODESXP rather than degrading to source"
     );
 
-    let root = unique_root("gnu-lazyload-writer-bytecode");
-    std::fs::create_dir_all(&root).expect("bytecode temporary directory");
+    let Some(oracle) = oracle_rscript() else {
+        eprintln!("pinned GNU oracle is unavailable; skipping bytecode writer validation");
+        return;
+    };
+    let temp = IoState::default();
+    let root = temp
+        .session_temp_path()
+        .expect("oracle temporary directory");
     let filebase = root.join("probe");
     std::fs::write(filebase.with_extension("rdb"), &archive.rdb).expect("write rdb");
     std::fs::write(filebase.with_extension("rdx"), &archive.rdx).expect("write rdx");
-    let script = format!(
-        r#"
+    let script = r#"
 e <- new.env(parent=emptyenv())
-lazyLoad("{}", e)
+lazyLoad(commandArgs(trailingOnly=TRUE)[[1L]], e)
 stopifnot(identical(e$compiled(2L), 2L))
 cat("gnu-r-writer-bytecode-ok")
-"#,
-        r_string(&filebase)
-    );
-    let output = std::process::Command::new(oracle)
-        .arg("--vanilla")
-        .arg("-e")
-        .arg(script)
-        .output()
+"#;
+    run_oracle(oracle, script, &filebase, "gnu-r-writer-bytecode-ok")
         .expect("spawn pinned GNU Rscript");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success() && stdout.ends_with("gnu-r-writer-bytecode-ok"),
-        "GNU bytecode oracle status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
-    );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn namespace_writer_fixture() -> Result<WriterFixture, r_base::session::BootstrapError> {
@@ -241,7 +304,10 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
         eprintln!("pinned GNU oracle is unavailable; skipping package-loader validation");
         return;
     };
-    let root = unique_root("gnu-lazyload-writer-package");
+    let temp = IoState::default();
+    let root = temp
+        .session_temp_path()
+        .expect("oracle temporary directory");
     let source = root.join("source").join("tinywrite");
     let library = root.join("library");
     std::fs::create_dir_all(source.join("R")).expect("source R directory");
@@ -268,8 +334,8 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
     )
     .expect("source R code");
 
-    let oracle_r = oracle.with_file_name("R");
-    let install = std::process::Command::new(&oracle_r)
+    let oracle_r = oracle.with_file_name(format!("R{}", std::env::consts::EXE_SUFFIX));
+    let install = Command::new(&oracle_r)
         .arg("CMD")
         .arg("INSTALL")
         .arg(format!("--library={}", library.display()))
@@ -291,30 +357,15 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
     std::fs::write(installed_r.join("tinywrite.rdb"), &archive.rdb).expect("replace rdb");
     std::fs::write(installed_r.join("tinywrite.rdx"), &archive.rdx).expect("replace rdx");
 
-    let script = format!(
-        r#"
-.libPaths("{}")
+    let script = r#"
+.libPaths(commandArgs(trailingOnly=TRUE)[[1L]])
 library(tinywrite)
 stopifnot(identical(make_pair(2), 42))
 stopifnot(identical(environment(make_pair), asNamespace("tinywrite")))
 stopifnot(identical(get("mul", asNamespace("tinywrite")), 21L))
 stopifnot(identical(get("answer", asNamespace("tinywrite")), 42L))
 cat("gnu-r-writer-package-ok")
-"#,
-        r_string(&library)
-    );
-    let output = std::process::Command::new(oracle)
-        .arg("--vanilla")
-        .arg("-e")
-        .arg(script)
-        .output()
+"#;
+    run_oracle(oracle, script, &library, "gnu-r-writer-package-ok")
         .expect("spawn pinned GNU Rscript");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success() && stdout.ends_with("gnu-r-writer-package-ok"),
-        "GNU package oracle status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
-    );
-    let _ = std::fs::remove_dir_all(&root);
 }
