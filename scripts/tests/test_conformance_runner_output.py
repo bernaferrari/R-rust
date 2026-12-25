@@ -31,26 +31,26 @@ pub mod value {
         }
         pub struct Session { trusted: bool, shutdown: Vec<u8> }
         impl Session {
-            pub fn new() -> Self { Self { trusted: false, shutdown: vec![] } }
+            pub fn try_new() -> Result<Self, &'static str> {
+                if std::env::var_os("STUB_FAIL_BOOTSTRAP").is_some() {
+                    return Err("fixture bootstrap failed");
+                }
+                Ok(Self { trusted: false, shutdown: vec![] })
+            }
             pub fn enable_host_process_capabilities(&mut self) { self.trusted = true; }
             pub fn eval_full_bytes(&mut self, code: &[u8]) -> Full {
-                self.eval_full(&String::from_utf8_lossy(code))
-            }
-            pub fn eval_full(&mut self, code: &str) -> Full {
                 assert!(self.trusted, "conformance scripts need explicit host opt-in");
-                let (error, transcript) = match code.strip_prefix("ERROR:") {
+                let (error, transcript) = match code.strip_prefix(b"ERROR:") {
                     Some(bytes) => (Some(()), bytes),
                     None => (None, code),
                 };
-                let transcript = match transcript.split_once("|EXIT|") {
-                    Some((body, shutdown)) => {
-                        self.shutdown = shutdown.as_bytes().to_vec();
-                        self.shutdown.push(254);
-                        body
-                    }
-                    None => transcript,
-                };
-                let mut output_bytes = transcript.as_bytes().to_vec();
+                let mut output_bytes = transcript.to_vec();
+                let marker = b"|EXIT|";
+                if let Some(i) = transcript.windows(marker.len()).position(|part| part == marker) {
+                    self.shutdown = transcript[i + marker.len()..].to_vec();
+                    self.shutdown.push(254);
+                    output_bytes.truncate(i);
+                }
                 if error.is_some() { output_bytes.insert(0, 255); }
                 Full { error, output_bytes, quit_status: None }
             }
@@ -63,7 +63,7 @@ pub mod value {
 ''', encoding="utf-8")
         subprocess.run(
             ["rustc", "--edition=2024", "--crate-type=rlib", "--crate-name=r_runtime",
-             str(stub), "--out-dir", str(directory)], check=True, capture_output=True,
+             str(stub), "--out-dir", str(directory)], check=True,
         )
         cls.binary = directory / "runner"
         source = Path(os.environ.get(
@@ -72,13 +72,23 @@ pub mod value {
         subprocess.run(
             ["rustc", "--edition=2024", str(source), "--extern",
              f"r_runtime={directory / 'libr_runtime.rlib'}", "-o", str(cls.binary)],
-            check=True, capture_output=True,
+            check=True,
         )
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, fail_bootstrap=False):
         case = Path(self.directory.name) / "case.R"
         case.write_bytes(payload)
-        return subprocess.run([str(self.binary), str(case)], capture_output=True, check=False)
+        env = os.environ.copy()
+        env.pop("STUB_FAIL_BOOTSTRAP", None)
+        if fail_bootstrap:
+            env["STUB_FAIL_BOOTSTRAP"] = "1"
+        return subprocess.run([str(self.binary), str(case)], capture_output=True, env=env)
+
+    def test_bootstrap_failure_is_a_runner_error_before_evaluation(self):
+        result = self.invoke(b"never emitted", fail_bootstrap=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"failed to initialize R session: fixture bootstrap failed\n")
 
     def test_stdout_has_no_added_newline_or_trimming(self):
         result = self.invoke(b"output  ")
@@ -87,7 +97,7 @@ pub mod value {
         self.assertEqual(result.stderr, b"")
 
     def test_error_preserves_ordered_native_bytes_and_failure_status(self):
-        transcript = b"before\nError: failed  \nwhile evaluating\n"
+        transcript = b"before\x80\nError: failed  \nwhile evaluating\n"
         result = self.invoke(b"ERROR:" + transcript)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"\xff" + transcript)
