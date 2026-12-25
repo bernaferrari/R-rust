@@ -312,7 +312,9 @@ pub fn finish_closure_activation(
                 let mut handler_return_visible: Option<bool> = None;
                 for handler in handlers {
                     let _pending = heap.hold_pending_error(&mut outcome);
-                    if let Err(signal) = eval(heap, interner, handler, frame) {
+                    // on.exit stores source expressions. The caller's compiled
+                    // context has already been restored when the body returns.
+                    if let Err(signal) = eval_dynamic(heap, interner, handler, frame) {
                         // Any signal a handler raises supersedes the in-flight
                         // outcome exactly as GNU's retargeting jumps: a later
                         // return masks a body error, a later error masks an
@@ -509,7 +511,7 @@ fn supplied_promise(heap: &mut Heap, expr: ValueId, caller_env: ValueId) -> Valu
         expr
     } else {
         let promise = new_promise(heap, expr, caller_env);
-        if heap.eval.jit.active
+        if heap.eval.jit.compiled_operands()
             && let Some(slot) = heap.get_mut(promise)
         {
             slot.flags.set_compiled_promise();

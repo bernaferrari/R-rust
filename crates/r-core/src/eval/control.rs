@@ -124,15 +124,14 @@ pub(super) fn condition_truth(
     }
 }
 
-fn eval_condition(
+fn eval_loop_input(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     expr: ValueId,
     caller_env: ValueId,
-) -> Result<bool, RSignal> {
-    let value = eval(heap, interner, expr, caller_env)?;
-    let test = force_if_promise(heap, interner, value)?;
-    condition_truth(heap, Some(interner), test)
+) -> EvalResult {
+    let value = node::eval_loop_part(heap, interner, expr, caller_env, None)?;
+    force_if_promise(heap, interner, value)
 }
 
 /// Evaluate only the chosen branch. A false test without an alternative
@@ -147,7 +146,9 @@ pub fn if_form(
     if parts.len() < 2 || parts.len() > 3 {
         return Err(EvalError::UnsupportedForm("if arity").into());
     }
-    if eval_condition(heap, interner, parts[0], caller_env)? {
+    let value = eval(heap, interner, parts[0], caller_env)?;
+    let test = force_if_promise(heap, interner, value)?;
+    if condition_truth(heap, Some(interner), test)? {
         eval(heap, interner, parts[1], caller_env)
     } else if parts.len() == 3 {
         eval(heap, interner, parts[2], caller_env)
@@ -182,7 +183,10 @@ pub fn while_form(
         caller_env,
         parts[1],
         code.as_deref(),
-        |heap, interner| eval_condition(heap, interner, parts[0], caller_env),
+        |heap, interner| {
+            let test = eval_loop_input(heap, interner, parts[0], caller_env)?;
+            condition_truth(heap, Some(interner), test)
+        },
     )
 }
 
@@ -201,7 +205,7 @@ pub(super) fn run_while(
         // loop is active in the same environment.
         heap.eval.loop_frames.push(caller_env);
         let outcome = match condition(heap, interner) {
-            Ok(true) => Some(eval_checked(heap, interner, body, caller_env, code)),
+            Ok(true) => Some(node::eval_loop_part(heap, interner, body, caller_env, code)),
             Ok(false) => None,
             Err(signal) => Some(Err(signal)),
         };
@@ -234,7 +238,7 @@ pub fn repeat_form(
     let code = jit::program(heap, interner, parts[0], parts[0], jit::Trigger::Loop);
     loop {
         heap.eval.loop_frames.push(caller_env);
-        let outcome = eval_checked(heap, interner, parts[0], caller_env, code.as_deref());
+        let outcome = node::eval_loop_part(heap, interner, parts[0], caller_env, code.as_deref());
         heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
@@ -295,8 +299,7 @@ pub fn for_form(
         Some(RObject::Symbol { name, .. }) => *name,
         _ => return Err(EvalError::TypeError("for variable must be a symbol").into()),
     };
-    let seq = eval(heap, interner, parts[1], caller_env)?;
-    let seq = force_if_promise(heap, interner, seq)?;
+    let seq = eval_loop_input(heap, interner, parts[1], caller_env)?;
     run_for(
         heap,
         interner,
@@ -417,7 +420,7 @@ pub(super) fn run_for(
         heap.eval.loop_frames.push(caller_env);
         let outcome = match progress.interrupt.take() {
             Some(interrupt) => Err(interrupt),
-            None => eval_checked(heap, interner, body, caller_env, code),
+            None => node::eval_loop_part(heap, interner, body, caller_env, code),
         };
         heap.eval.loop_frames.pop();
         maybe_collect_at_iteration_boundary(heap, &outcome);

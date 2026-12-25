@@ -263,12 +263,28 @@ pub(crate) fn call(
                         if id == p::INTERNAL {
                             heap.eval.special_internal_env = special.then_some(caller_env);
                         }
-                        match heap.eval.primitive_dispatcher {
-                            Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
-                            None => Err(RSignal::error(EvalError::TypeError(
+                        let Some(dispatch) = heap.eval.primitive_dispatcher else {
+                            return Err(RSignal::error(EvalError::TypeError(
                                 "primitive dispatcher not installed",
-                            ))),
+                            )));
+                        };
+                        // Explicit calls use CALLSPECIAL, including aliases.
+                        // In source assignments the compiler evaluates the
+                        // indices before invoking the synthetic setter.
+                        if matches!(id, p::SUBSET_ASSIGN | p::SUBSET2_ASSIGN)
+                            && heap.eval.jit.compiled_operands()
+                            && heap
+                                .eval
+                                .replacement_call
+                                .is_none_or(|(setter, _)| setter != call_expr)
+                        {
+                            heap.eval.jit.execution = jit::Execution::CompiledSetter;
+                            return heap.with_cleanup(
+                                |heap| heap.eval.jit.execution = jit::Execution::Compiled,
+                                |heap| dispatch(heap, interner, id, args, caller_env),
+                            );
                         }
+                        dispatch(heap, interner, id, args, caller_env)
                     });
                     drop(opaque);
                     if id == p::DOT_CALL
@@ -419,11 +435,9 @@ pub fn eval_replacement_setter(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect_all(&[setter, assign_call, env_id]);
     with_evaluation(heap, |heap| {
-        let outer = heap.eval.replacement_call.replace((setter, assign_call));
-        let result = heap.with_cleanup(
-            |heap| heap.eval.replacement_call = outer,
-            |heap| eval_node(heap, interner, setter, env_id),
-        );
+        let result = heap.with_replacement_call(setter, assign_call, |heap| {
+            eval_node(heap, interner, setter, env_id)
+        });
         if matches!(result, Err(RSignal::Error(_)))
             && setter_is_primitive
             && heap.conditions.error_call == setter

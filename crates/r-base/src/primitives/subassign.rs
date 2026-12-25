@@ -26,9 +26,7 @@ pub(super) fn assignment_call(
     use r_core::RObject;
 
     let current = heap.eval.primitive_call;
-    if let Some((setter, assignment)) = heap.eval.replacement_call
-        && setter == current
-    {
+    if let Some(assignment) = heap.replacement_warning_call() {
         return Some(assignment);
     }
     if !heap.eval.jit.is_active() {
@@ -37,13 +35,15 @@ pub(super) fn assignment_call(
     let RObject::Language { car, cdr, .. } = *heap.object(current)? else {
         return None;
     };
-    let RObject::Symbol { name, .. } = *heap.object(car)? else {
-        return None;
+    let getter = match heap.object(car) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).strip_suffix("<-"),
+        _ => None,
     };
-    let getter = interner.symbol_name(name).strip_suffix("<-")?;
-    if getter.is_empty() {
-        return None;
-    }
+    let Some(getter) = getter.filter(|name| !name.is_empty()) else {
+        // An alias or computed head still identifies a compiled setter.
+        // Coercion warnings from unrelated primitives keep their context.
+        return heap.eval.jit.is_compiled_setter().then_some(current);
+    };
     let mut args = helpers::pairlist_cells(heap, cdr);
     let Some((rhs, tag)) = args.pop() else {
         return Some(current);

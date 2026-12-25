@@ -4,6 +4,26 @@
 use super::{CallingHandlerEntry, ContextFrame, Heap};
 use crate::id::ValueId;
 
+/// An interpreted subscript inherits the source assignment until a closure,
+/// handler or restart supplies a nearer call. Compiled indices execute before
+/// the setter and keep their own attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReplacementContext {
+    frames: usize,
+    handlers: usize,
+    restart: Option<ValueId>,
+}
+
+impl ReplacementContext {
+    fn current(heap: &Heap) -> Self {
+        Self {
+            frames: heap.eval.contexts.len(),
+            handlers: heap.conditions.calling_handlers.len(),
+            restart: heap.conditions.restart_context.map(|context| context.call),
+        }
+    }
+}
+
 struct Scope<'a, F: FnMut(&mut Heap)> {
     heap: &'a mut Heap,
     restore: F,
@@ -53,6 +73,33 @@ impl Heap {
             },
             body,
         )
+    }
+
+    pub(crate) fn with_replacement_call<T>(
+        &mut self,
+        setter: ValueId,
+        assignment: ValueId,
+        body: impl FnOnce(&mut Heap) -> T,
+    ) -> T {
+        let previous_call = self.eval.replacement_call.replace((setter, assignment));
+        let previous_context = self.eval.replacement_context;
+        self.eval.replacement_context =
+            (!self.eval.jit.is_active()).then(|| ReplacementContext::current(self));
+        self.with_cleanup(
+            |heap| {
+                heap.eval.replacement_call = previous_call;
+                heap.eval.replacement_context = previous_context;
+            },
+            body,
+        )
+    }
+
+    pub fn replacement_warning_call(&self) -> Option<ValueId> {
+        let (setter, assignment) = self.eval.replacement_call?;
+        let direct = setter == self.eval.primitive_call;
+        let in_index = !self.eval.jit.is_active()
+            && self.eval.replacement_context == Some(ReplacementContext::current(self));
+        (direct || in_index).then_some(assignment)
     }
 
     /// A frame's call site stays rooted in the context stack while the
@@ -186,6 +233,8 @@ mod tests {
             assert_eq!(heap.eval.current_srcref, ValueId::NIL);
             assert_eq!(heap.eval.contexts.len(), 3);
             assert!(heap.eval.replacement_call.is_some());
+            assert!(heap.eval.replacement_context.is_some());
+            assert_eq!(heap.replacement_warning_call(), None);
             assert_eq!(heap.conditions.calling_handlers.len(), 1);
             assert_eq!(heap.conditions.restart_stack.len(), 1);
             assert!(heap.conditions.restart_context.is_some());
@@ -203,6 +252,7 @@ mod tests {
         assert_eq!(heap.eval.primitive_call, ValueId::NIL);
         assert_eq!(heap.eval.special_internal_env, None);
         assert_eq!(heap.eval.replacement_call, None);
+        assert_eq!(heap.eval.replacement_context, None);
         assert!(!heap.opaque_primitive_active());
         assert!(heap.eval.contexts.is_empty());
         assert!(heap.conditions.calling_handlers.is_empty());

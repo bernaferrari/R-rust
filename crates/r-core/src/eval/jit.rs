@@ -24,9 +24,18 @@ pub(crate) use scalar::NumericCallback;
 const CACHE_SLOTS: usize = 512;
 const MAX_BLOCK: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Execution {
+    Interpreted,
+    Compiled,
+    // GNU CALLSPECIAL retains the setter call for diagnostics but passes
+    // its unevaluated operands to the interpreter.
+    CompiledSetter,
+}
+
 #[derive(Debug)]
 pub struct Jit {
-    pub(super) active: bool,
+    pub(super) execution: Execution,
     level: i32,
     compile_packages: i32,
     // Weak generational keys: all instruction operands are descendants of
@@ -48,7 +57,19 @@ impl Jit {
     /// Whether the current expression originated in compiled code. A promise
     /// carries its own origin across the call that eventually forces it.
     pub fn is_active(&self) -> bool {
-        self.active
+        self.execution != Execution::Interpreted
+    }
+
+    pub fn is_compiled_setter(&self) -> bool {
+        self.execution == Execution::CompiledSetter
+    }
+
+    pub(super) fn compiled_operands(&self) -> bool {
+        self.execution == Execution::Compiled
+    }
+
+    pub(super) fn compiles_loops(&self) -> bool {
+        !self.disable_bytecode && self.level >= 3
     }
 
     fn uses_base_dispatch(&self, heap: &Heap) -> bool {
@@ -127,7 +148,7 @@ impl Jit {
         Self {
             level,
             compile_packages,
-            active: false,
+            execution: Execution::Interpreted,
             base_dispatch: None,
             cache: Vec::new(),
             explicit: HashMap::new(),
@@ -459,7 +480,7 @@ pub(super) fn program(
     }
     let eager = match trigger {
         Trigger::Loop => {
-            if jit.level < 3 {
+            if !jit.compiles_loops() {
                 return None;
             }
             true

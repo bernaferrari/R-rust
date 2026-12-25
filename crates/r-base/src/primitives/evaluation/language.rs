@@ -367,10 +367,10 @@ pub(in crate::primitives) fn do_call_builtin(
         cdr: arg_node,
         tag: ValueId::NIL,
     });
-    // eval roots both handles before entering user code. Any opaque
-    // activation outside do.call retains its own guard.
+    // The newly constructed call is interpreted even in a compiled wrapper.
+    // eval_dynamic roots both handles before entering user code.
     drop(construction);
-    eval(heap, interner, call_obj, envir_v)
+    r_core::eval::eval_dynamic(heap, interner, call_obj, envir_v)
 }
 
 pub(in crate::primitives) fn quote_builtin(

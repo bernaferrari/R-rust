@@ -17,12 +17,12 @@ pub fn eval(
         expr,
         env_id,
         Origin::Source {
-            compiled: heap.eval.jit.active,
+            compiled: heap.eval.jit.compiled_operands(),
         },
     )
 }
 
-/// An expression supplied to R's eval() starts a new interpreter extent.
+/// Evaluate dynamically supplied source, independent of the calling code.
 pub fn eval_dynamic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -40,10 +40,10 @@ enum Origin<'a> {
 }
 
 impl Origin<'_> {
-    fn compiled(&self) -> bool {
+    fn execution(&self) -> jit::Execution {
         match self {
-            Self::Source { compiled } => *compiled,
-            Self::Instruction(_) => true,
+            Self::Source { compiled: false } => jit::Execution::Interpreted,
+            Self::Source { compiled: true } | Self::Instruction(_) => jit::Execution::Compiled,
         }
     }
 }
@@ -58,6 +58,20 @@ pub(super) fn eval_checked(
     instruction: Option<&jit::Instruction>,
 ) -> EvalResult {
     let origin = instruction.map_or(Origin::Source { compiled: false }, Origin::Instruction);
+    eval_expression(heap, interner, expr, env_id, origin)
+}
+
+/// GNU compiles the whole loop. A sequence or test may have no separate
+/// instruction, as may the body of a loop inside a compiled closure.
+pub(super) fn eval_loop_part(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env_id: ValueId,
+    instruction: Option<&jit::Instruction>,
+) -> EvalResult {
+    let compiled = heap.eval.jit.compiled_operands() || heap.eval.jit.compiles_loops();
+    let origin = instruction.map_or(Origin::Source { compiled }, Origin::Instruction);
     eval_expression(heap, interner, expr, env_id, origin)
 }
 
@@ -78,7 +92,7 @@ fn eval_expression(
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
     with_evaluation(heap, |heap| {
-        heap.eval.jit.active = origin.compiled();
+        heap.eval.jit.execution = origin.execution();
         let result = match origin {
             Origin::Instruction(code) => jit::execute(code, heap, interner, env_id),
             Origin::Source { .. } => eval_node(heap, interner, expr, env_id),
