@@ -73,14 +73,14 @@ fn locate_oracle() -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
-fn oracle_rscript() -> Option<&'static Path> {
+fn oracle_rscript() -> Result<Option<&'static Path>, &'static str> {
     static ORACLE: std::sync::OnceLock<Result<Option<PathBuf>, String>> =
         std::sync::OnceLock::new();
     ORACLE
         .get_or_init(locate_oracle)
         .as_ref()
-        .expect("locate pinned GNU Rscript")
-        .as_deref()
+        .map(|path| path.as_deref())
+        .map_err(String::as_str)
 }
 
 #[test]
@@ -103,47 +103,23 @@ fn only_a_missing_optional_oracle_can_be_skipped() {
     );
 }
 
-fn global_binding(session: &mut r_base::session::Session, name: &str) -> ValueId {
+fn global_binding(session: &mut r_base::session::Session, name: &str) -> Result<ValueId, String> {
     let sym = session.interner.intern_symbol(name);
     env::lookup_in_frame(&session.heap, session.global_env, sym)
-        .unwrap_or_else(|| panic!("missing global binding '{name}'"))
-        .value
+        .map(|binding| binding.value)
+        .ok_or_else(|| format!("missing global binding '{name}'"))
 }
 
 type WriterFixture = (r_base::session::Session, Vec<(String, ValueId)>);
 
-fn writer_fixture() -> Result<WriterFixture, r_base::session::BootstrapError> {
-    let mut session = r_base::session::Session::try_new()?;
-    let res = session.eval_script(
-        r#"
-shared_env <- new.env(parent=globalenv())
-shared_env$mul <- 21L
-make_pair <- function(x) x * mul
-environment(make_pair) <- shared_env
-cycle_a <- new.env(parent=emptyenv())
-cycle_b <- new.env(parent=emptyenv())
-cycle_a$peer <- cycle_b
-cycle_b$peer <- cycle_a
-attr_carrier <- structure(1, meta=shared_env)
-answer <- 42L
-delayedAssign("later", 40 + 2)
-parsed <- parse(text="a <- 1\na", keep.source=TRUE)
-"#,
-    );
-    assert!(res.is_ok(), "writer fixture evaluates: {res:?}");
-    let names = [
-        "answer",
-        "make_pair",
-        "shared_env",
-        "cycle_a",
-        "attr_carrier",
-        "later",
-        "parsed",
-    ];
-    let mut variables = Vec::new();
-    for name in names {
-        let value = global_binding(&mut session, name);
-        variables.push((name.to_string(), value));
+fn writer_fixture(source: &str, names: &[&str]) -> Result<WriterFixture, String> {
+    let mut session = r_base::session::Session::try_new().map_err(|error| error.to_string())?;
+    session
+        .eval_script(source)
+        .map_err(|error| error.to_string())?;
+    let mut variables = Vec::with_capacity(names.len());
+    for &name in names {
+        variables.push((name.to_owned(), global_binding(&mut session, name)?));
     }
     Ok((session, variables))
 }
@@ -165,11 +141,36 @@ fn run_oracle(oracle: &Path, script: &str, path: &Path, marker: &str) -> std::io
 
 #[test]
 fn gnu_r_loads_and_forces_rports_lazyload_database() {
-    let Some(oracle) = oracle_rscript() else {
+    let Some(oracle) = oracle_rscript().expect("locate pinned GNU Rscript") else {
         eprintln!("pinned GNU oracle is unavailable; skipping cross-implementation validation");
         return;
     };
-    let (mut session, variables) = writer_fixture().expect("initialize session");
+    let (mut session, variables) = writer_fixture(
+        r#"
+shared_env <- new.env(parent=globalenv())
+shared_env$mul <- 21L
+make_pair <- function(x) x * mul
+environment(make_pair) <- shared_env
+cycle_a <- new.env(parent=emptyenv())
+cycle_b <- new.env(parent=emptyenv())
+cycle_a$peer <- cycle_b
+cycle_b$peer <- cycle_a
+attr_carrier <- structure(1, meta=shared_env)
+answer <- 42L
+delayedAssign("later", 40 + 2)
+parsed <- parse(text="a <- 1\na", keep.source=TRUE)
+"#,
+        &[
+            "answer",
+            "make_pair",
+            "shared_env",
+            "cycle_a",
+            "attr_carrier",
+            "later",
+            "parsed",
+        ],
+    )
+    .expect("prepare writer fixture");
     let temp = IoState::default();
     let root = temp
         .session_temp_path()
@@ -251,7 +252,7 @@ fn gnu_r_loads_rports_lazyload_database_with_bytecode_closure() {
         "written record must carry BCODESXP rather than degrading to source"
     );
 
-    let Some(oracle) = oracle_rscript() else {
+    let Some(oracle) = oracle_rscript().expect("locate pinned GNU Rscript") else {
         eprintln!("pinned GNU oracle is unavailable; skipping bytecode writer validation");
         return;
     };
@@ -272,35 +273,9 @@ cat("gnu-r-writer-bytecode-ok")
         .expect("spawn pinned GNU Rscript");
 }
 
-fn namespace_writer_fixture() -> Result<WriterFixture, r_base::session::BootstrapError> {
-    let mut session = r_base::session::Session::try_new()?;
-    let res = session.eval_script(
-        r#"
-tinyns <- new.env(parent=globalenv())
-make_pair <- function(x) x * mul
-environment(make_pair) <- tinyns
-mul <- 21L
-answer <- 42L
-"#,
-    );
-    assert!(res.is_ok(), "namespace fixture evaluates: {res:?}");
-    let namespace = global_binding(&mut session, "tinyns");
-    session
-        .heap
-        .packages
-        .package_registry
-        .insert("tinywrite".to_string(), namespace);
-    let mut variables = Vec::new();
-    for name in ["answer", "make_pair", "mul"] {
-        let value = global_binding(&mut session, name);
-        variables.push((name.to_string(), value));
-    }
-    Ok((session, variables))
-}
-
 #[test]
 fn gnu_r_package_loader_resolves_rports_namespace_references() {
-    let Some(oracle) = oracle_rscript() else {
+    let Some(oracle) = oracle_rscript().expect("locate pinned GNU Rscript") else {
         eprintln!("pinned GNU oracle is unavailable; skipping package-loader validation");
         return;
     };
@@ -349,7 +324,23 @@ fn gnu_r_package_loader_resolves_rports_namespace_references() {
         String::from_utf8_lossy(&install.stderr)
     );
 
-    let (mut session, variables) = namespace_writer_fixture().expect("initialize session");
+    let (mut session, variables) = writer_fixture(
+        r#"
+tinyns <- new.env(parent=globalenv())
+make_pair <- function(x) x * mul
+environment(make_pair) <- tinyns
+mul <- 21L
+answer <- 42L
+"#,
+        &["answer", "make_pair", "mul"],
+    )
+    .expect("prepare namespace writer fixture");
+    let namespace = global_binding(&mut session, "tinyns").expect("fixture namespace");
+    session
+        .heap
+        .packages
+        .package_registry
+        .insert("tinywrite".to_string(), namespace);
     let archive =
         r_base::lazyload::write_database(&mut session.heap, &mut session.interner, &variables, 1)
             .expect("write namespace lazy database");
