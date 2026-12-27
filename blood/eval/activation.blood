@@ -1,0 +1,105 @@
+namespace rblood
+
+// The environment in which code runs and the frame holding its cleanup
+// list coincide for closures. eval() can use an existing environment.
+priv enum ActivationBody {
+    Closure { id: u64, body: u64 }
+    Expression(Value)
+    Syntax(u64)
+    Cleanup(u64)
+}
+
+priv enum Completion {
+    Unchanged
+    Returned(Value)
+    Raised(Error)
+    Transfer(Jump)
+}
+
+priv fn request_return(s: Runtime, env: u64, move value: Value) -> Value fails { Error, Jump } {
+    if stack_position(s,env,s.stack.len()) == 0 {
+        fail Error { message: "no function to return from, jumping to top level" }
+    }
+    fail Jump.Return { target: env,value: move value }
+}
+
+priv fn request_loop_jump(s: Runtime, env: u64, stop: bool) fails { Error, Jump } {
+    if !s.loop_scopes.contains(env) {
+        fail Error { message: "no loop for break/next, jumping to top level" }
+    }
+    if stop { fail Jump.Break(env) }
+    fail Jump.Next(env)
+}
+
+priv fn activation_body(mut s: Runtime, env: u64, body: ActivationBody) -> Completion fails { Error, Jump } {
+    let value = match body {
+        .Closure { id,body: node } => execute_body(mut s,env,id,node)?
+        .Expression(x) => eval_expression_value(mut s,env,x)?
+        .Syntax(node) => eval(mut s,env,node)?
+        .Cleanup(node) => {
+            let _ = eval(mut s,env,node)?
+            return .Unchanged
+        }
+    }
+    .Returned(move value)
+}
+
+// Catch transfers from cleanup at the same boundary as the body. An exit
+// can replace the result, recover from an error or target an outer context.
+priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Completion {
+    activation_body(mut s,env,body) catch {
+        Error { message,call } => .Raised(Error { message,call })
+        Jump.Return { target,value } if target == env => .Returned(move value)
+        Jump.Return { target,value } => .Transfer(.Return { target,value })
+        Jump.Reported(e) => .Transfer(.Reported(e))
+        Jump.Resume { id,args,names } => .Transfer(.Resume { id,args,names })
+        Jump.Break(target) => .Transfer(.Break(target))
+        Jump.Next(target) => .Transfer(.Next(target))
+        Jump.Muffle => .Transfer(.Muffle)
+    }
+}
+
+priv fn run_activation(mut s: Runtime, frame: u64, env: u64, body: ActivationBody) -> Value fails { Error, Jump } {
+    s.stack.push(frame)
+    defer {
+        unwind_internal(mut s,frame)
+        let _ = s.stack.pop() ?? 0
+        s.frames[frame].caller = 0
+        s.frames[frame].return_value = .None
+        s.frames[frame].exits.clear()
+        s.frames[frame].suspended_exits.clear()
+        s.frames[frame].exit_cursor = 0
+    }
+    let outcome = activation_outcome(mut s,env,body)
+    let visible = s.visible
+    unwind_internal(mut s,frame)
+    while s.frames[frame].exit_cursor < s.frames[frame].exits.len() {
+        let next = s.frames[frame].exit_cursor
+        let node = s.frames[frame].exits[next]
+        s.frames[frame].exit_cursor += 1
+        if s.frames[frame].return_value.is_none() {
+            let result = if outcome is .Returned(x) { x.clone() } else { Value { kind: .Missing } }
+            s.frames[frame].return_value = .Some(move result)
+        }
+        let action = activation_outcome(mut s,env,.Cleanup(node))
+        if action is .Unchanged {
+            if !s.frames[frame].suspended_exits.is_empty() {
+                let pending = std.mem.take(mut s.frames[frame].suspended_exits)
+                s.frames[frame].exits = move pending
+            }
+            continue
+        }
+        s.frames[frame].suspended_exits.clear()
+        unwind_internal(mut s,frame)
+        outcome = move action
+        visible = s.visible
+        s.frames[frame].return_value = .None
+    }
+    s.visible = visible
+    match outcome {
+        .Unchanged => fail stale_sexp()
+        .Returned(value) => value
+        .Raised(error) => fail error
+        .Transfer(jump) => fail jump
+    }
+}

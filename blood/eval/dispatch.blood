@@ -6,6 +6,9 @@ priv fn data_mask(mut s: Runtime, env: u64, data: Value) -> u64 fails { Error } 
     if !(data.kind is .List) { fail Error { message: "invalid 'envir' argument" } }
     let frame = Frame { parent: .Some(env) }
     for i in 0..std.num.min(data.names.len(), data.items.len()) {
+        // The first named element shadows later duplicates. An unnamed
+        // element has no corresponding binding in the evaluation frame.
+        if data.names[i].is_empty() || frame.locals.contains(data.names[i]) { continue }
         frame.locals.insert(data.names[i].clone(), stored_binding(mut s.heap,data.items[i].clone())?)
     }
     let scope = s.frames.len()

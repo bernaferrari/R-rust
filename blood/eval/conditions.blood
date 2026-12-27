@@ -149,32 +149,33 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 // Match arguments without evaluating the expression being registered. An
 // on.exit evaluated by a promise attaches to its own closure activation.
 priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
-    let tags: Vec<Actual> = []
-    for i in 0..call.names.len() { tags.push(Actual { name: call.names[i].clone(),promise: i }) }
-    let slots = match_positions(["expr","add","after"],tags)?
-    for i in 0..tags.len() {
-        if !slots.contains(.Some(i)) { report_unused([argument_text(tags[i].name,syntax_text(s,call.args[i+1],0))])? }
-    }
+    let slots = syntax_slots(s,call,["expr","add","after"])?
     let add = if slots[1] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
-        condition_true(eval(mut s,env,call.args[i+1])?)?
+        lookup_flag(eval(mut s,env,call.args[i+1])?,"add",false)?
     } else { false }
     let after = if slots[2] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
-        condition_true(eval(mut s,env,call.args[i+1])?)?
+        lookup_flag(eval(mut s,env,call.args[i+1])?,"lifo",false)?
     } else { true }
     s.visible = false
     let pos = stack_position(s,env,s.stack.len())
     if pos == 0 { return Value {} }
     let frame = s.stack[pos-1]
-    if !add { s.frames[frame].exits.clear() }
+    let cursor = s.frames[frame].exit_cursor
+    // A running handler can change the list seen by sys.on.exit(). Keep
+    // the original traversal until a transfer actually interrupts it.
+    if cursor > 0 && s.frames[frame].suspended_exits.is_empty() {
+        s.frames[frame].suspended_exits = s.frames[frame].exits.clone()
+    }
+    if !add { s.frames[frame].exits.truncate(cursor) }
     let .Some(i) = slots[0] else { return Value {} }
     let expr = call.args[i+1]
     let node = s.code[expr]
     if node.kind == .Missing || (!add && node.kind == .Symbol && node.text == "NULL") { return Value {} }
     if after { s.frames[frame].exits.push(expr) }
     else {
-        let queue: Vec<u64> = [expr]
-        for id in s.frames[frame].exits { queue.push(id) }
-        s.frames[frame].exits = move queue
+        s.frames[frame].exits.insert(cursor,expr) catch {
+            std.NotFound { .. } => fail stale_sexp()
+        }
     }
     Value {}
 }
@@ -182,49 +183,13 @@ priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Val
 priv fn current_exits(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
     let pos = stack_position(s,env,s.stack.len())
     if pos == 0 { return Value {} }
-    let exits = s.frames[s.stack[pos-1]].exits.clone()
+    let frame = s.frames[s.stack[pos-1]]
+    let exits = frame.exits.slice(frame.exit_cursor,frame.exits.len())
     if exits.is_empty() { return Value {} }
     if exits.len() == 1 { return quoted(mut s,env,exits[0],"quote",0)? }
     let items = [symbol("{")]
     for id in exits { items.push(quoted(mut s,env,id,"quote",0)?) }
     as_call(move items,[])?
-}
-
-// A transfer raised by one cleanup supersedes the original transfer, but
-// does not prevent the remaining registered actions from running.
-priv enum ExitFailure {
-    Raised(Error)
-    Transfer(Jump)
-}
-
-priv fn run_exit(mut s: Runtime, frame: u64) fails { Error, Jump } {
-    unwind_internal(mut s,frame)
-    if s.frames[frame].exits.is_empty() { return }
-    defer unwind_internal(mut s,frame)
-    let exits = std.mem.take(mut s.frames[frame].exits)
-    let env = if s.frames[frame].function_id.is_none() { s.frames[frame].parent ?? 0 } else { frame }
-    // A failed inner call must mask any returnValue of an outer cleanup.
-    if s.frames[frame].return_value.is_none() { s.frames[frame].return_value = .Some(Value { kind: .Missing }) }
-    defer { s.frames[frame].return_value = .None }
-    let visibility = s.visible
-    defer { s.visible = visibility }
-    let pending: Option<ExitFailure> = .None
-    for id in exits {
-        let _ = eval(mut s,env,id) catch {
-            Error { message,call } => { pending = .Some(.Raised(Error { message,call })); continue }
-            Jump.Reported(e) => { pending = .Some(.Transfer(.Reported(e))); continue }
-            Jump.Resume { id: target,args,names } => {
-                pending = .Some(.Transfer(.Resume { id: target,args,names }))
-                continue
-            }
-            Jump.Return { target,value } => { pending = .Some(.Transfer(.Return { target,value })); continue }
-            Jump.Break(target) => { pending = .Some(.Transfer(.Break(target))); continue }
-            Jump.Next(target) => { pending = .Some(.Transfer(.Next(target))); continue }
-            Jump.Muffle => { pending = .Some(.Transfer(.Muffle)); continue }
-        }
-    }
-    if pending is .Some(.Raised(e)) { fail e }
-    if pending is .Some(.Transfer(jump)) { fail jump }
 }
 
 priv fn exit_result(s: Runtime, args: Vec<Value>) -> Value {

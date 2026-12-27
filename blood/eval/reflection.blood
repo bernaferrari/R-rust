@@ -132,12 +132,13 @@ priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
     let head = s.code[id].args[0]
     let items: Vec<Value> = [quoted(mut s,env,head,"quote",0)?]
     let labels: Vec<str> = [""]
-    let slots = match_formals(s,formals,actuals)?
+    let matches = checked_arguments(s,formals,actuals)?
+    let slots = matches.slots
     for j in 0..formals.len() {
         if formals[j] == "..." {
             let extra = Value { kind: .List, pairlist: true }
             for i in 0..actuals.len() {
-                if slots.contains(.Some(i)) { continue }
+                if matches.consumed[i] { continue }
                 let expr = promise_expression(mut s,actuals[i].promise)?
                 if expand {
                     items.push(move expr)

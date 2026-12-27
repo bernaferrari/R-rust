@@ -70,7 +70,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
         "mapply" | ".mapply" | "Vectorize" | "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Find" | "Position" | "Negate" | "Map" => .Some(.Apply)
-        "identity" | "force" | "I" => .Some(.Identity)
+        "(" | "identity" | "force" | "I" => .Some(.Identity)
         "...length" | "...names" | "...elt" => .Some(.Dots)
         "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" | "restartFormals" | "print.restart" | "invokeRestartInteractively" => .Some(.Restarts)
         _ => {
@@ -101,6 +101,11 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name == "(" {
+        if args.len() != 1 { fail Error { message: "${args.len()} arguments passed to '(' which requires 1" } }
+        if args[0].kind == .Missing { fail Error { message: "argument 1 is empty" } }
+        return args[0].clone()
+    }
     if altrep_builtin(name,args,names)? is .Some(x) { return x.clone() }
     if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }
     if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {

@@ -224,8 +224,8 @@ priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
 priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { Error, Jump } {
     if argument(call.names,"finally",std.u64.MAX) is .Some(i) {
         let visible = s.visible
-        defer { s.visible = visible }
         let _ = eval(mut s,env,call.args[i+1])?
+        s.visible = visible
     }
 }
 

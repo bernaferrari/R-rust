@@ -81,7 +81,11 @@ and export flags. The interpreter decodes this data itself. The file contains
   `substitute()` and may also hold compiled code. Forwarded dots share
   promises, including their cached results. Calling handlers run at the
   signal site. Exiting handlers and restarts identify their destination
-  with a session-local token. Cleanup runs as the activation unwinds.
+  with a session-local token. Closures and scoped evaluations share an
+  activation boundary. Each pending `on.exit()` action can inspect the
+  current result with `returnValue()` and replace it with `return()`.
+  Interpreted and compiled loops register their environments so a lazy
+  argument can transfer control back to the loop that supplied it.
 * `compiler/` emits version 12 GNU R bytecode. Local compilation, JIT,
   `.Internal(mkCode)` and deserialization use the same decoder. It checks
   constant indices, instruction boundaries, switch tables and stack state

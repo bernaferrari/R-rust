@@ -21,6 +21,7 @@ priv struct Runtime {
     ]
     search: Vec<u64> = [0,2]
     stack: Vec<u64> = []
+    loop_scopes: Vec<u64> = []
     closures: Vec<Closure> = []
     plans: Vec<CompiledBody> = []
     vm_roots: Vec<Sexp> = []
@@ -81,6 +82,8 @@ priv struct Frame {
     function_id: Option<u64> = .None
     has_dots: bool = false
     exits: Vec<u64> = []
+    exit_cursor: u64 = 0
+    suspended_exits: Vec<u64> = []
     actuals: Vec<Actual> = []
     first: str = ""
     invocation: Option<u64> = .None
@@ -231,7 +234,7 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
     let env = s.promises[id].env
     if s.promises[id].lazy_record.is_none() {
         if node >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
-        if s.code[node].kind == .Missing { fail missing_argument(s,caller,name) }
+        if s.code[node].kind == .Missing { return lookup_failure(mut s,caller,name,.Missing)? }
     }
     // Guard the warning handler too. It may recursively force the same
     // promise or transfer control before evaluation has even restarted.
@@ -259,22 +262,26 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     let scope = env
     while locate_binding(s, scope, name) is .Some(frame) {
         let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
+        if callable && binding_missing(s,binding) {
+            return lookup_failure(mut s,env,name,.GetMissing)?
+        }
         let value = match binding {
             .Active(fun) => invoke_values(mut s,env,fun,[],[])?
             .Stored(handle) => heap_value(s.heap,handle)?
             .Lazy(p) => force_promise(mut s, p, name, env)?
         }
-        if value.kind is .Missing { fail missing_argument(s, env, name) }
+        if value.kind is .Missing { return lookup_failure(mut s,env,name,.Missing)? }
         if !callable || value.kind is .Closure | .Builtin { return value }
         let .Some(parent) = s.frames[frame].parent else { break }
         scope = parent
     }
     if !reaches_frame(s,env,2) {
-        if callable { fail Error { message: "could not find function \"$name\"" } }
-        fail Error { message: "object '$name' not found" }
+        if callable { return lookup_failure(mut s,env,name,.Function)? }
+        return lookup_failure(mut s,env,name,.Variable)?
     }
+    if name == "callCC" { return install_call_cc(mut s)? }
     if is_builtin(name) || is_special(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
-    if callable { fail Error { message: "could not find function \"$name\"" } }
+    if callable { return lookup_failure(mut s,env,name,.Function)? }
     match name {
         "pi" => number(std.f64.PI)
         "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
@@ -291,7 +298,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         }
         _ => {
             if dataset(mut s,name)? is .Some(x) { return x.clone() }
-            fail Error { message: "object '$name' not found" }
+            return lookup_failure(mut s,env,name,.Variable)?
         }
     }
 }

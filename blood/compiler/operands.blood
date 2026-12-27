@@ -84,6 +84,11 @@ priv fn vm_load(mut s: Runtime, mut vm: GnuVm, op: u64, key: str) fails { Error,
             return
         }
     }
+    if !miss_ok && !dots && key != "..." && dots_number(key).is_none() &&
+        locate_binding(s,vm.env,key) is .Some(scope) && s.frames[scope].locals.get_view(key) is .Some(binding) &&
+        binding_missing(s,binding) {
+        let _ = lookup_failure(mut s,vm.env,key,.BytecodeMissing)?
+    }
     let x = eval_variable(mut s,vm.env,key,miss_ok,dots)?
     vm.stack.push(move x)
 }

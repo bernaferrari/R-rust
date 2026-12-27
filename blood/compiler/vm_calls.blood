@@ -42,7 +42,7 @@ priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value
     if op == 28 { return take_operand(s.heap,mut vm.stack)? }
     let name = vm_call_symbol(s,vm,index)?
     if op == 27 { require_internal(name)? }
-    if op == 26 && name != "(" && (!is_builtin(name) || vm_syntax_call(name)) {
+    if op == 26 && (!is_builtin(name) || vm_syntax_call(name)) {
         fail Error { message: "not a BUILTIN function" }
     }
     if op == 26 || op == 27 {
@@ -56,6 +56,14 @@ priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value
     }
     if name == "function" && locate_binding(s,env,name).is_none() && reaches_frame(s,env,2) {
         return Value { kind: .Builtin,strings: [name] }
+    }
+    let saved = s.current_call
+    defer { s.current_call = saved }
+    if !base_symbol(name) && locate_binding(s,env,name).is_none() &&
+        s.gnu_code[vm.code].plan is .Some(plan) && plan < s.plans.len() &&
+        s.plans[plan].call_sites.lookup(vm.pc) is .Some(site) && site < s.gnu_code[vm.code].constants.len() {
+        let node = vm_node(mut s,vm,site)?
+        s.current_call = .Some(node)
     }
     lookup_symbol(mut s,env,name,true)?
 }
@@ -269,10 +277,6 @@ priv fn vm_finish_call(mut s: Runtime, vm: GnuVm, move frame: VmCall,
         }
     }
     if frame.policy == .Internal { return internal_values(mut s,vm.env,name,frame.eager,frame.names)? }
-    if name == "(" {
-        if frame.eager.len() != 1 { fail bc_invalid() }
-        return frame.eager[0].clone()
-    }
     builtin(mut s,vm.env,name,frame.eager,frame.names)?
 }
 

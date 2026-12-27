@@ -92,6 +92,7 @@ priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
     if frame.function_id is .Some(id) { trace_edge(mut t,.Closure(id)) }
     if frame.invocation is .Some(node) { trace_edge(mut t,.Node(node)) }
     for node in frame.exits { trace_edge(mut t,.Node(node)) }
+    for node in frame.suspended_exits { trace_edge(mut t,.Node(node)) }
     trace_actuals(mut t,frame.actuals)
     trace_actuals(mut t,frame.dots)
     if frame.method is .Some(state) {

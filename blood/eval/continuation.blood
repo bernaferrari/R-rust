@@ -1,0 +1,21 @@
+namespace rblood
+
+// Build the base closure once from language objects. The escape closure
+// writes its argument into this invocation, then forces a promise whose
+// return target is the original callCC frame. Normal unwinding runs all
+// intervening cleanup, and invoking an escape after that frame left fails.
+priv fn install_call_cc(mut s: Runtime) -> Value fails { Error, Jump } {
+    let params = Value { kind: .List,pairlist: true,names: ["fun"],items: [Value { kind: .Missing }] }
+    let arg = Value { kind: .List,pairlist: true,names: ["v"],items: [Value { kind: .Missing }] }
+    let initialize = as_call([symbol("<-"),symbol("value"),Value {}],[])?
+    let transfer = as_call([symbol("return"),symbol("value")],[])?
+    let delay = as_call([symbol("delayedAssign"),string("throw"),move transfer],[])?
+    let store = as_call([symbol("<<-"),symbol("value"),symbol("v")],[])?
+    let escape_body = as_call([symbol("{"),move store,symbol("throw")],[])?
+    let escape = as_call([symbol("function"),move arg,move escape_body],[])?
+    let invoke = as_call([symbol("fun"),move escape],[])?
+    let body = as_call([symbol("{"),move initialize,move delay,move invoke],[])?
+    let fun = build_function(mut s,2,params,body)?
+    store_local(mut s,2,"callCC",fun.clone())?
+    fun
+}

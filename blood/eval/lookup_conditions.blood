@@ -1,0 +1,52 @@
+namespace rblood
+
+// Signal before unwinding, while a calling handler can still inspect the
+// failing expression. Keep the actual symbol and call as language objects.
+priv enum LookupFailure {
+    Variable
+    Function
+    Get(str)
+    Missing
+    GetMissing
+    BytecodeMissing
+}
+
+priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) -> Value fails { Error, Jump } {
+    let site = if kind is .Variable | .Missing | .BytecodeMissing { s.frames[env].invocation } else { s.current_call }
+    let mode = match kind {
+        .Get(requested) => requested.clone()
+        .Function => "function"
+        _ => "any"
+    }
+    let message = match kind {
+        .Missing | .GetMissing | .BytecodeMissing => if key.is_empty() { "argument is missing, with no default" }
+            else { "argument \"$key\" is missing, with no default" }
+        .Function => "could not find function \"$key\""
+        _ => if mode == "any" { "object '$key' not found" }
+            else { "object '$key' of mode '$mode' was not found" }
+    }
+    let call = if site is .Some(id) && id < s.code.len() { syntax_text(s,id,0) } else { "" }
+    let error = Error { message: message.clone(),call }
+    if (s.handlers.is_empty() && s.global_handlers.is_empty()) || s.depth >= 160 || s.steps >= 5_000_000 {
+        fail error
+    }
+    let location = condition_origin(mut s,env,site)?
+    let classes = match kind {
+        .BytecodeMissing => ["getvarError","missingArgError","error","condition"]
+        .Missing => ["evalError","missingArgError","error","condition"]
+        .GetMissing => ["getMissingError","missingArgError","error","condition"]
+        .Function => ["functionNotFoundError","objectNotFoundError","error","condition"]
+        _ => ["objectNotFoundError","error","condition"]
+    }
+    let name = if key.is_empty() { Value {} } else { symbol(key) }
+    let cond = Value { kind: .List,classes,names: ["message","call","name"],
+        items: [string(message),location.clone(),move name] }
+    if !(kind is .Missing | .GetMissing | .BytecodeMissing) {
+        cond.names.push("mode")
+        cond.items.push(string(mode))
+    }
+    s.last_error = move message
+    let _ = dispatch_condition_at(mut s,cond,location,false)?
+    // A non-matching simpleError handler must not get a second chance.
+    fail Jump.Reported(move error)
+}

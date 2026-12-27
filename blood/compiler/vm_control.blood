@@ -32,21 +32,22 @@ priv fn vm_loop_op(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Err
     match inst.op {
         7 => {
             if inst.a == 1 && vm.iterators.is_empty() { fail bc_invalid() }
+            s.loop_scopes.push(vm.env)
             vm.loops.push(VmLoop { start: inst.next,end: inst.b,values: vm.stack.len(),
                 calls: vm.calls.len(),iterators: vm.iterators.len(),mark: checkpoint(s) })
         }
         8 => {
+            if (s.loop_scopes.pop() ?? std.u64.MAX) != vm.env { fail bc_invalid() }
             let .Ok(context) = try vm.loops.pop() else { fail bc_invalid() }
             if context.values != vm.stack.len() || context.calls != vm.calls.len() ||
                 context.iterators != vm.iterators.len() { fail bc_invalid() }
         }
-        9 => fail Jump.Next(vm.env)
-        10 => fail Jump.Break(vm.env)
+        9 | 10 => request_loop_jump(s,vm.env,inst.op == 10)?
         11 => {
             let sequence = take_operand(s.heap,mut vm.stack)?
-            check_loop_sequence(sequence)?
             let name = vm_pool(s,vm,inst.b)?.text(0)
             bind_value(mut s,vm.env,name,Value {})?
+            check_loop_sequence(sequence)?
             vm.iterators.push(VmIterator { name,sequence })
             vm.pc = inst.c
         }

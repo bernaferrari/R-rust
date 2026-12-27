@@ -37,7 +37,7 @@ priv fn bc_switch_edges(mut todo: Vec<BcEdge>, offsets: Value, state: BcState) f
     for i in 0..offsets.len() { todo.push(BcEdge { pc: offsets.numeric_at(i).to_u64(),state }) }
 }
 
-priv fn bc_stack_shape(code: GnuCode, plan: CompiledBody) fails { Error } {
+priv fn bc_stack_shape(code: GnuCode, mut plan: CompiledBody) fails { Error } {
     let states = Vec.filled<Option<BcState>>(plan.code.len(),.None)
     let todo: Vec<BcEdge> = [BcEdge { pc: 1,state: BcState {} }]
     while (try todo.pop()) is .Ok(edge) {
@@ -140,6 +140,12 @@ priv fn bc_stack_shape(code: GnuCode, plan: CompiledBody) fails { Error } {
                     if op == 66 || op == 72 { bc_pop(mut state,1)? }
                 } else {
                     if open.op < 23 || open.op > 28 { fail bc_invalid() }
+                    if open.op <= 25 {
+                        // Multiple branches may close one call frame. Never
+                        // attribute a failure to an arbitrary branch.
+                        let previous = plan.call_sites.lookup(open.next) ?? inst.a
+                        plan.call_sites.insert(open.next,if previous == inst.a { inst.a } else { std.u64.MAX })
+                    }
                     if op == 98 || op == 99 {
                         if base < 2 { fail bc_invalid() }
                         if op == 98 { bc_pop(mut state,2)? }

@@ -4,7 +4,7 @@ namespace rblood
 // lexical lookup traverses. Attach copies bindings, without aliasing the
 // source environment. Closures can retain a detached frame.
 priv fn base_symbol(key: str) -> bool {
-    is_builtin(key) || is_special(key) || key is "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "p.adjust.methods"
+    is_builtin(key) || is_special(key) || key is "callCC" | "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "p.adjust.methods"
 }
 
 priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {
@@ -46,7 +46,7 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         for i in 0..s.search.len() {
             let id = s.search[i]
             let hit = if id == 2 {
-                base_symbol(key) && (mode == "any" || ((is_builtin(key) || is_special(key)) && mode == "function"))
+                base_symbol(key) && (mode == "any" || ((key == "callCC" || is_builtin(key) || is_special(key)) && mode == "function"))
             } else if s.frames[id].locals.contains(key) {
                 if plain_binding(s,id,key) is .Some(x) { mode == "any" || storage_name(x.kind) == mode || class_names(x).contains(mode) }
                 else { mode == "any" }

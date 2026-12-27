@@ -133,7 +133,10 @@ priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Valu
             vm.stack.slots.push(move below)
         }
         102 => vm_switch(mut s,mut vm,inst)?
-        103 => fail Jump.Return { target: vm.env,value: take_operand(s.heap,mut vm.stack)? }
+        103 => {
+            let value = take_operand(s.heap,mut vm.stack)?
+            return .Some(request_return(s,vm.env,move value)?)
+        }
         123 => vm_guard(mut s,mut vm,inst)?
         // Link instructions maintain GNU R's reference counts. Operands
         // here are owned buffers and immutable handles. The verifier tracks
@@ -166,6 +169,8 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
     defer release_call(mut s,mark)
     s.depth += 1
     defer { s.depth -= 1 }
+    let loop_base = s.loop_scopes.len()
+    defer { s.loop_scopes.truncate(loop_base) }
     let root_base = s.vm_roots.len()
     defer { s.vm_roots.truncate(root_base) }
     let vm = GnuVm { env,code: s.plans[id].bytecode }

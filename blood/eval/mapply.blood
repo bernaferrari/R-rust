@@ -94,7 +94,8 @@ priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual
     if name == "apply" { return apply_array(mut s,env,actuals)? }
     if functional_name(name) { return functional_apply(mut s,env,name,actuals)? }
     let fields = mapping_formals(name)?
-    let slots = match_formals(s,fields,actuals)?
+    let matches = checked_arguments(s,fields,actuals)?
+    let slots = matches.slots
     let single = name is "sapply" | "lapply" | "vapply"
     let f: u64 = if single { 1 } else { 0 }
     let .Some(index) = slots[f] else { fail Error { message: "argument \"${fields[f]}\" is missing, with no default" } }
@@ -103,7 +104,7 @@ priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual
         character_names: name != "lapply",use_names: name != ".mapply" }
     let selection: Option<Value> = .None
     for i in 0..actuals.len() {
-        if slots.contains(.Some(i)) { continue }
+        if matches.consumed[i] { continue }
         let arg = actuals[i]
         if single { plan.extras.push(arg.clone()) }
         else {

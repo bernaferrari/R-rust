@@ -1,0 +1,95 @@
+namespace rblood
+
+// Keep the original node for quoted expressions, including calls to
+// return() and on.exit(). Only the environment selectors run in the caller.
+priv fn eval_quoted(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let fields = if name == "local" { ["expr","envir"] } else { ["expr","envir","enclos"] }
+    let slots = syntax_slots(s,call,fields)?
+    let .Some(i) = slots[0] else { return lookup_failure(mut s,env,"expr",.Missing)? }
+    let node = call.args[i+1]
+    if s.code[node].kind == .Missing { return lookup_failure(mut s,env,"expr",.Missing)? }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let target = if slots[1] is .Some(k) { eval(mut s,env,call.args[k+1])? } else { Value { kind: .Missing } }
+    let enclosure = if slots.len() > 2 && slots[2] is .Some(k) { eval(mut s,env,call.args[k+1])? }
+        else { Value { kind: .Missing } }
+    let scope = if name == "local" && target.kind == .Missing {
+        let id = s.frames.len()
+        s.frames.push(Frame { parent: .Some(env) })
+        id
+    } else { evaluation_scope(mut s,env,target,enclosure)? }
+    eval_context(mut s,env,scope,.Syntax(node))?
+}
+
+// Retain the order and attributes of surviving columns. A NULL binding
+// remains an element in a list but removes a column from a data frame.
+priv fn within_result(data: Value, values: Value, frame: bool) -> Value fails { Error } {
+    let result = data.clone()
+    result.items.clear()
+    result.names.clear()
+    result.name_bytes.clear()
+    result.name_na.clear()
+    let rows = if frame { frame_rows(data) } else { 0u64 }
+    let used = Vec.filled(values.len(),false)
+    for i in 0..data.items.len() {
+        let key = data.names.get_cloned(i) ?? ""
+        let k = name_index(values.names,key,false)
+        if k >= values.len() { continue }
+        used[k] = true
+        let value = values.items[k]
+        if frame && value.kind == .Null { continue }
+        result.names.push(move key)
+        result.items.push(if frame { recycle_column(value,rows)? } else { value.clone() })
+    }
+    for i in 0..values.len() {
+        let value = values.items[i]
+        if used[i] || (frame && value.kind == .Null) { continue }
+        result.names.push(values.names[i].clone())
+        result.items.push(if frame { recycle_column(value,rows)? } else { value.clone() })
+    }
+    result
+}
+
+priv fn scoped_data(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = collect_actuals(mut s,env,call)?
+    let slots = match_formals(s,["data","expr","..."],actuals)?
+    let data = lookup_argument(mut s,env,actuals,slots[0],"data",Value { kind: .Missing })?
+    if name is "with" | "within" {
+        let classes = s3_classes(s,data)
+        if s3_select(mut s,env,name,"",classes,0,true)? is .Some(method) {
+            let state = Dispatch { generic: name.clone(),classes,actuals,call_env: env,invocation: s.current_call }
+            return s3_invoke(mut s,move state,method)?
+        }
+    }
+    scoped_default(mut s,env,name,actuals,data,slots[1])?
+}
+
+priv fn scoped_default(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>, data: Value,
+        expr: Option<u64>) -> Value fails { Error, Jump } {
+    let within = name is "within" | "within.list" | "within.data.frame"
+    let frame = name == "within.data.frame" || (name == "within" && data.classes.contains("data.frame"))
+    if within && data.kind != .List {
+        let label = class_names(data).get_cloned(0) ?? "unknown"
+        fail Error { message: "no applicable method for 'within' applied to an object of class \"$label\"" }
+    }
+    let .Some(i) = expr else { return lookup_failure(mut s,env,"expr",.Missing)? }
+    let p = s.promises[actuals[i].promise]
+    if p.absent { return lookup_failure(mut s,env,"expr",.Missing)? }
+    let body: ActivationBody = if direct_promise_value(p) is .Some(handle) { .Expression(heap_value(s.heap,handle)?) }
+        else { .Syntax(p.node) }
+    let scope = evaluation_scope(mut s,env,data,Value { kind: .Environment,id: env })?
+    let result = eval_context(mut s,env,scope,move body)?
+    if !within { return result }
+    let keep = true
+    if !frame {
+        let fields = match_formals(s,["data","expr","keepAttrs","..."],actuals)?
+        keep = condition_true(lookup_argument(mut s,env,actuals,fields[2],"keepAttrs",logical(true))?)?
+    }
+    let target = Value { kind: .Environment,id: scope }
+    let values = environment_list(mut s,env,target,logical(true),logical(false))?
+    s.visible = true
+    if !keep { return values }
+    within_result(data,values,frame)?
+}

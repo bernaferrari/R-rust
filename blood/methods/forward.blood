@@ -7,7 +7,8 @@ priv fn forward_method_arguments(mut s: Runtime, env: u64, actuals: Vec<Actual>)
     let result = actuals.clone()
     let .Some(id) = s.frames[env].function_id else { return result }
     let formals = s.code[s.closures[id].node].names.clone()
-    let slots = match_positions(formals,actuals)?
+    let matches = match_promises(s,formals,actuals)?
+    let slots = matches.slots
     for j in 0..slots.len() {
         let .Some(index) = slots[j] else { continue }
         let name = formals[j]
@@ -30,7 +31,8 @@ priv fn forward_method_arguments(mut s: Runtime, env: u64, actuals: Vec<Actual>)
 priv fn override_method_arguments(s: Runtime, env: u64, mut actuals: Vec<Actual>, changes: Vec<Actual>) fails { Error } {
     let .Some(id) = s.frames[env].function_id else { fail Error { message: "missing calling method" } }
     let formals = s.code[s.closures[id].node].names
-    let slots = match_positions(formals,actuals)?
+    let matches = match_promises(s,formals,actuals)?
+    let slots = matches.slots
     let seen: Set<str> = Set.new()
     for item in changes {
         if item.name.is_empty() { actuals.push(item.clone()); continue }
@@ -56,15 +58,20 @@ priv fn next_s3_method(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     defer release_call(mut s,mark)
     let actuals = forward_method_arguments(mut s,env,state.actuals)?
     let extra = collect_actuals(mut s,env,call)?
-    let slots = match_positions(["generic","object","..."],extra)?
+    let matches = match_promises(s,["generic","object","..."],extra)?
     let changes: Vec<Actual> = []
     for i in 0..extra.len() {
-        if !slots.contains(.Some(i)) { changes.push(extra[i].clone()) }
+        if !matches.consumed[i] { changes.push(extra[i].clone()) }
     }
     override_method_arguments(s,env,mut actuals,changes)?
     state.actuals = move actuals
     let selected = s3_select(mut s,state.call_env,state.generic,state.group,state.classes,state.next,true)?
     if selected is .Some(hit) { return s3_invoke(mut s,move state,hit)? }
+    if state.generic is "with" | "within" {
+        let slots = match_formals(s,["data","expr","..."],state.actuals)?
+        let data = lookup_argument(mut s,env,state.actuals,slots[0],"data",Value { kind: .Missing })?
+        return scoped_default(mut s,state.call_env,state.generic,state.actuals,data,slots[1])?
+    }
     if state.primitive || is_builtin(state.generic) {
         let (values,labels) = force_method_values(mut s,env,state.actuals)?
         return default_primitive(mut s,state.call_env,state.generic,values,labels)?

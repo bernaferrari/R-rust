@@ -1,0 +1,167 @@
+namespace rblood
+
+test "each exit observes the most recent return including earlier exits" {
+    let s = Session.new()
+    let result = s.run("a <- b <- x <- 0; f <- function() { on.exit(return(4)); on.exit({a <<- returnValue(); return(5)}, add=TRUE); on.exit({b <<- returnValue(); x <<- 2}, add=TRUE); 3 }; c(f(),a,b,x)")?
+    assert result.nums == [5.0,4.0,5.0,2.0]
+    assert s.run("compiler::cmpfun(f)()")?.nums == [5.0]
+    assert s.runtime.stack.is_empty()
+}
+
+test "exit inspection sees pending actions and cleanup preserves visibility" {
+    let s = Session.new()
+    let result = s.run("a <- b <- FALSE; f <- function() { on.exit(a <<- !is.null(sys.on.exit())); on.exit(b <<- is.null(sys.on.exit()), add=TRUE); invisible(42) }; list(withVisible(f()), a, b)")?
+    assert result.items[0].items[0].nums == [42.0]
+    assert result.items[0].items[1].nums == [0.0]
+    assert result.items[1].nums == [1.0] && result.items[2].nums == [1.0]
+}
+
+test "nonlocal returns leave the intermediate frame without a result" {
+    let s = Session.new()
+    let x = s.run("a <- b <- 0; inner <- function(p) { on.exit(a <<- returnValue(28)); p }; outer <- function() { on.exit(b <<- returnValue(29)); inner(return(3)); 4 }; c(outer(),a,b)")?
+    assert x.nums == [3.0,28.0,3.0]
+}
+
+test "callCC escapes through cleanup and refuses an expired continuation" {
+    let s = Session.new()
+    let x = s.run("a <- 0; f <- function(escape) { on.exit(a <<- returnValue(30)); escape(3); 4 }; c(callCC(f),a,callCC(function(k) 7))")?
+    assert x.nums == [3.0,30.0,7.0]
+    let y = s.run("saved <- callCC(function(k) k); tryCatch(saved(9),error=conditionMessage)")?
+    assert y.text(0) == "no function to return from, jumping to top level"
+    assert s.runtime.stack.is_empty()
+}
+
+test "invalid transfers are catchable at the expression that attempted them" {
+    let s = Session.new()
+    let x = s.run("c(tryCatch(break,error=function(e) 1),tryCatch(next,error=function(e) 2),tryCatch(return(9),error=function(e) 3))")?
+    assert x.nums == [1.0,2.0,3.0]
+    let y = s.run("f <- function() { for(i in 1:2) { g <- function() tryCatch(break,error=function(e) i); x <- g() }; x }; c(f(),compiler::cmpfun(f)())")?
+    assert y.nums == [2.0,2.0]
+    assert s.runtime.loop_scopes.is_empty()
+}
+
+test "lazy transfers can reach an enclosing VM or interpreted loop" {
+    let s = Session.new()
+    let x = s.run("consume <- function(x) x; f <- function() { total <- 0; for(i in 1:6) { if(i==2) consume(next); if(i==5) consume(break); total <- total+i }; total }; c(f(),compiler::cmpfun(f)())")?
+    assert x.nums == [8.0,8.0]
+    assert s.runtime.loop_scopes.is_empty()
+}
+
+test "direct omissions and forwarded symbol defaults differ without forcing" {
+    let s = Session.new()
+    let x = s.run("probe <- function(z) missing(z); f <- function(x=42,y,z=y) c(missing(x),probe(x),probe(y),probe(z),missing(z)); f()")?
+    assert x.nums == [1.0,0.0,1.0,1.0,1.0]
+    let y = s.run("h <- function(x=y,y=x) probe(x); h()")?
+    assert y.nums == [1.0]
+}
+
+test "a positional argument fills a tagged hole without duplicating dots" {
+    let s = Session.new()
+    let x = s.run("f <- function(alpha=0,beta=0,...) c(alpha,beta,...length()); c(f(alpha=,2,3),f(al=,4,5,stop('unused')))")?
+    assert x.nums == [2.0,3.0,0.0,4.0,5.0,1.0]
+    let y = s.run("h <- function(alpha,...) match.call(); h(alpha=,2,other=9)")?
+    assert y.names == ["","alpha","other"]
+}
+
+test "partial matches warn with the original symbols and keep arguments lazy" {
+    let s = Session.new()
+    let x = s.run("options(warnPartialMatchArgs=TRUE); f <- function(alpha,...,beta=3) beta; info <- NULL; answer <- withCallingHandlers(f(al=stop('unused'),be=stop('dots')), partialMatchWarning=function(w) { info <<- list(w$$argument,w$$formal,conditionCall(w)); invokeRestart('muffleWarning') }); list(answer,info)")?
+    assert x.items[0].nums == [3.0]
+    let fields = x.items[1].items
+    assert same_value(fields[0],symbol("al")) && same_value(fields[1],symbol("alpha"))
+    assert fields[2].items[0].text(0) == "f"
+    assert s.diagnostics().is_empty()
+}
+
+test "lookup conditions distinguish function lookup from get and missing formals" {
+    let s = Session.new()
+    let x = s.run("tryCatch(no_such_function(stop('unused')), functionNotFoundError=function(e) e)")?
+    assert x.classes == ["functionNotFoundError","objectNotFoundError","error","condition"]
+    assert same_value(x.items[2],symbol("no_such_function"))
+    assert x.items[3].text(0) == "function"
+    let y = s.run("tryCatch(get('absent_here',mode='character'), objectNotFoundError=function(e) e)")?
+    assert same_value(y.items[2],symbol("absent_here"))
+    assert y.items[3].text(0) == "character"
+    let z = s.run("f <- function(arg) arg; tryCatch(f(),missingArgError=function(e) e)")?
+    assert z.classes[0] == "evalError"
+    assert same_value(z.items[2],symbol("arg"))
+    assert z.items[1].items[0].text(0) == "f"
+}
+
+test "an unmatched simpleError handler cannot recapture a typed lookup failure" {
+    let s = Session.new()
+    let x = s.run("n <- 0; tryCatch(withCallingHandlers(absent_name,objectNotFoundError=function(e) n <<- n+1),simpleError=function(e) -1,objectNotFoundError=function(e) n)")?
+    assert x.nums == [1.0]
+}
+
+test "local and evalq target their own returns and run cleanup in the selected environment" {
+    let s = Session.new()
+    let x = s.run("e <- new.env(); f <- function() { a <- local(envir=e,expr={x <- 4; on.exit(y <- returnValue()); return(x+1)}); a+1 }; c(f(),e$$x,e$$y)")?
+    assert x.nums == [6.0,4.0,5.0]
+    let y = s.run("evalq(envir=e,expr={on.exit(return(8)); 7})")?
+    assert y.nums == [8.0]
+}
+
+test "delayed assignment matches reordered environments and memoizes once" {
+    let s = Session.new()
+    let x = s.run("e <- new.env(); d <- new.env(); e$$n <- 2; delayedAssign(assign.env=d,value={n <- n+1; n},x='a',eval.env=e); c(e$$n,d$$a,d$$a,e$$n)")?
+    assert x.nums == [2.0,3.0,3.0,3.0]
+}
+
+test "with dispatch preserves syntax and evaluates only the selected data expression" {
+    let s = Session.new()
+    let x = s.run("with.example <- function(data,expr,...) substitute(expr); with(structure(list(x=1),class='example'),stop('never'))")?
+    assert x.kind == .Language && x.items[0].text(0) == "stop"
+    let y = s.run("x <- 100; with(expr=return(x+1),data=list(x=3,x=4),unused=stop('never'))")?
+    assert y.nums == [4.0]
+}
+
+test "within preserves list NULL and attributes but removes NULL frame columns" {
+    let s = Session.new()
+    let x = s.run("src <- structure(list(a=1,b=2),label='ok'); within(src,{a <- NULL; rm(b); z <- 3})")?
+    assert x.names == ["a","z"] && x.items[0].kind == .Null
+    assert attribute(x,"label").text(0) == "ok"
+    let y = s.run("within(data.frame(a=1:3,b=4:6),{a <- NULL; z <- 7})")?
+    assert y.names == ["b","z"] && y.items[1].nums == [7.0,7.0,7.0]
+    assert frame_rows(y) == 3
+}
+
+test "parentheses expand dots before arity checks and reset visibility" {
+    let s = Session.new()
+    let x = s.run("f <- function(...) (...); g <- compiler::cmpfun(f); c(f(invisible(4)),g(5),tryCatch(g(1,2),error=function(e) 6))")?
+    assert x.nums == [4.0,5.0,6.0]
+    assert s.run("withVisible(f(invisible(4)))")?.items[1].nums == [1.0]
+}
+
+test "switch and missing check argument tags before evaluating selectors" {
+    let s = Session.new()
+    let x = s.run("n <- 0; f <- function(x) tryCatch(missing(y=x),error=function(e) 2); g <- function() tryCatch(switch(wrong={n <<- n+1;1},9),error=function(e) 3); c(f(),g(),compiler::cmpfun(g)(),n)")?
+    assert x.nums == [2.0,3.0,3.0,0.0]
+}
+
+test "logical NA and uncoercible conditions have distinct errors" {
+    let s = Session.new()
+    let x = s.run("f <- function(x) tryCatch(if(x) 1,error=conditionMessage); c(f(NA),f(NA_integer_),f(NaN))")?
+    assert x.strings == ["missing value where TRUE/FALSE needed","argument is not interpretable as logical","argument is not interpretable as logical"]
+}
+
+test "compiled lookup retains the original call and getter subclass" {
+    let s = Session.new()
+    let f = s.run("f <- compiler::cmpfun(function() unknown_fun(42)); tryCatch(f(),functionNotFoundError=conditionCall)")?
+    assert f.kind == .Language && f.items[0].text(0) == "unknown_fun"
+    assert f.items[1].nums == [42.0]
+    let x = s.run("g <- compiler::cmpfun(function(x) x); h <- function(x) get('x'); c(tryCatch(g(),getvarError=function(e) 1),tryCatch(h(),getMissingError=function(e) 2))")?
+    assert x.nums == [1.0,2.0]
+}
+
+test "clearing the visible exit list does not cancel a running traversal" {
+    let s = Session.new()
+    let x = s.run("a <- FALSE; b <- 0; f <- function() { on.exit({on.exit(); a <<- is.null(sys.on.exit())}); on.exit(b <<- 2,add=TRUE); 1 }; c(f(),a,b)")?
+    assert x.nums == [1.0,1.0,2.0]
+}
+
+test "a with method can delegate the original expression to the default" {
+    let s = Session.new()
+    let result = s.run("with.example <- function(data,expr,...) NextMethod(); with(structure(list(x=4),class='example'), x+1)")?
+    assert result.nums == [5.0]
+}

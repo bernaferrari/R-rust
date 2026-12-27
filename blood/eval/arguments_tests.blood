@@ -3,7 +3,7 @@ namespace rblood
 test "missing follows forwarded symbols without forcing a default or a dots promise" {
     let s = Session.new()
     let answer = s.run("probe <- function(x) missing(x); relay <- compiler::cmpfun(function(x=stop('default'),...) c(missing(x),probe(x),missing(..1),missing(..2),probe(..1))); relay(, , stop('unused'))")?
-    assert answer.nums == [1.0,1.0,1.0,0.0,1.0]
+    assert answer.nums == [1.0,0.0,1.0,0.0,1.0]
 }
 
 test "a nested closure reads the nearest dots and forces each promise once" {

@@ -58,6 +58,7 @@ priv fn bc_loop(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth
 }
 
 priv fn bc_switch_static(expr: Value) -> bool {
+    if !"EXPR".starts_with(expr.names.get_cloned(1) ?? "") { return false }
     let defaults: u64 = 0
     let named = false
     for i in 2..expr.items.len() {
@@ -141,7 +142,9 @@ priv fn bc_emit_control(mut s: Runtime, mut out: GnuCode, expr: Value, index: u6
     let n = expr.items.len()-1
     let supported = match name {
         "{" => true
-        "(" | "repeat" => n == 1
+        "(" => n == 1 && expr.items[1].kind != .Missing &&
+            !(expr.items[1].kind == .Symbol && expr.items[1].text(0) == "...")
+        "repeat" => n == 1
         "if" => n == 2 || n == 3
         "while" | "&&" | "||" => n == 2
         "for" => n == 3 && expr.items[1].kind == .Symbol

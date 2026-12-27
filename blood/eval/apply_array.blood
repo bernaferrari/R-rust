@@ -153,7 +153,8 @@ priv fn apply_result(move values: Value, slice: ApplyAxes, margins: ApplyAxes, s
 }
 
 priv fn apply_array(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
-    let slots = match_formals(s,["X","MARGIN","FUN","...","simplify"],actuals)?
+    let matches = checked_arguments(s,["X","MARGIN","FUN","...","simplify"],actuals)?
+    let slots = matches.slots
     let .Some(f) = slots[2] else { fail Error { message: "argument \"FUN\" is missing, with no default" } }
     let .Some(a) = slots[0] else { fail Error { message: "argument \"X\" is missing, with no default" } }
     let .Some(b) = slots[1] else { fail Error { message: "argument \"MARGIN\" is missing, with no default" } }
@@ -174,7 +175,7 @@ priv fn apply_array(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fai
     let slice = apply_axes(x,inside,strides)?
     let margins = apply_axes(x,retained,strides)?
     let plan = Mapping { fun: move fun,tags: [""] }
-    for j in 0..actuals.len() { if !slots.contains(.Some(j)) { plan.extras.push(actuals[j].clone()) } }
+    for j in 0..actuals.len() { if !matches.consumed[j] { plan.extras.push(actuals[j].clone()) } }
     let saved = begin_mapping(mut s)
     defer end_mapping(mut s,saved)
     if plan.fun.kind == .Closure {

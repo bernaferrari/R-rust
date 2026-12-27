@@ -17,6 +17,9 @@ priv struct CompiledBody {
     bytecode: u64 = 0
     code: Vec<Instruction> = []
     positions: Vec<u64> = []
+    // GETFUN has only a symbol operand. Map its continuation PC to the
+    // original CALL constant so lookup failures can report the full call.
+    call_sites: Map<u64,u64> = Map.new()
 }
 
 priv fn bc_target(plan: CompiledBody, pc: u64) -> u64 fails { Error } {
@@ -131,6 +134,6 @@ priv fn decode_body(code: GnuCode, id: u64) -> CompiledBody fails { Error } {
         }
         bc_check_operand(code,plan,inst)?
     }
-    bc_stack_shape(code,plan)?
+    bc_stack_shape(code,mut plan)?
     plan
 }

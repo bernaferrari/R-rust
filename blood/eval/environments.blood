@@ -96,12 +96,14 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
 }
 
 priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
-    if call.args.len() < 3 { fail Error { message: "missing value for delayed assignment" } }
-    let key = eval(mut s,env,call.args[1])?
+    let slots = syntax_slots(s,call,["x","value","eval.env","assign.env"])?
+    let .Some(x) = slots[0] else { return lookup_failure(mut s,env,"x",.Missing)? }
+    let .Some(value) = slots[1] else { return lookup_failure(mut s,env,"value",.Missing)? }
+    let key = eval(mut s,env,call.args[x+1])?
     if key.kind != .Character || key.len() != 1 || key.is_na(0) { fail Error { message: "invalid first argument" } }
     let scopes: Vec<u64> = []
     for tag in ["eval.env","assign.env"] {
-        if argument(call.names,tag,scopes.len()+2) is .Some(i) {
+        if slots[scopes.len()+2] is .Some(i) && s.code[call.args[i+1]].kind != .Missing {
             let scope = eval(mut s,env,call.args[i+1])?
             if scope.kind != .Environment { fail Error { message: "invalid '$tag' argument" } }
             scopes.push(scope.id)
@@ -110,7 +112,7 @@ priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     check_binding(s,scopes[1],key.text(0))?
     s.captures += 1
     let promise = s.promises.len()
-    s.promises.push(Promise { node: call.args[2], env: scopes[0] })
+    s.promises.push(Promise { node: call.args[value+1], env: scopes[0] })
     s.frames[scopes[1]].locals.insert(key.text(0),.Lazy(promise))
     s.visible = false
     Value {}

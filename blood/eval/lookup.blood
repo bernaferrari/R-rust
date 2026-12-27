@@ -108,12 +108,13 @@ priv fn lookup_object(mut s: Runtime, caller: u64, start: u64, key: str,
         left -= 1
         if s.frames[scope].locals.lookup(key) is .Some(binding) {
             if present { return .Some(Value {}) }
+            if binding_missing(s,binding) { return .Some(lookup_failure(mut s,caller,key,.GetMissing)?) }
             let value = match binding {
                 .Stored(handle) => heap_value(s.heap,handle)?
                 .Active(fun) => invoke_values(mut s,caller,fun,[],[])?
                 .Lazy(id) => force_promise(mut s,id,key,scope)?
             }
-            if value.kind == .Missing { fail missing_argument(s,scope,key) }
+            if value.kind == .Missing { return .Some(lookup_failure(mut s,caller,key,.GetMissing)?) }
             if lookup_accepts(mode,value) { return .Some(move value) }
         } else if key == "..." && s.frames[scope].has_dots {
             if present || (presence_only && mode == "...") { return .Some(Value {}) }
@@ -147,10 +148,8 @@ priv fn lookup_one(mut s: Runtime, caller: u64, name: str, x: Value, scope: u64,
     if name == "exists" { return logical(object.is_some()) }
     if object is .Some(value) { return value.clone() }
     if name == "get0" { return fallback.clone() }
-    if mode != "any" {
-        fail Error { message: "object '$key' of mode '${requested.text(0)}' was not found" }
-    }
-    fail Error { message: "object '$key' not found" }
+    let label = if mode == "any" { "any" } else { requested.text(0) }
+    lookup_failure(mut s,caller,key,.Get(move label))?
 }
 
 priv fn lookup_many(mut s: Runtime, caller: u64, x: Value, scope: u64, modes: Value,
@@ -285,7 +284,7 @@ priv fn environment_keys(s: Runtime, id: u64, all: bool) -> Vec<str> {
         // Base primitives are virtual bindings. Include registered exports,
         // constants and interned primitives alongside ordinary binding cells.
         let candidates = package_standard_keys("base")
-        for key in ["letters","LETTERS","T","F",".GlobalEnv",".Machine","p.adjust.methods"] {
+        for key in ["callCC","letters","LETTERS","T","F",".GlobalEnv",".Machine","p.adjust.methods"] {
             candidates.push(key.clone())
         }
         for key in s.heap.symbols.keys_view() {
@@ -420,7 +419,8 @@ priv fn dynamic_get(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fai
 }
 
 priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
-    let slots = match_formals(s,["env","FUN","...","all.names","USE.NAMES"],actuals)?
+    let matches = checked_arguments(s,["env","FUN","...","all.names","USE.NAMES"],actuals)?
+    let slots = matches.slots
     let target = lookup_argument(mut s,env,actuals,slots[1],"FUN",Value { kind: .Missing })?
     let fun = if target.kind == .Symbol { lookup_symbol(mut s,env,target.text(0),true)? }
         else { function_value(mut s,env,target)? }
@@ -429,7 +429,7 @@ priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Val
     let labels = lookup_argument(mut s,env,actuals,slots[4],"USE.NAMES",logical(true))?
     let extra: Vec<Actual> = []
     for i in 0..actuals.len() {
-        if !slots.contains(.Some(i)) { extra.push(actuals[i].clone()) }
+        if !matches.consumed[i] { extra.push(actuals[i].clone()) }
     }
     environment_map(mut s,env,source,move fun,all,labels,move extra)?
 }

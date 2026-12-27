@@ -29,20 +29,34 @@ priv fn promise_missing(s: Runtime, id: u64, supplied: bool) -> bool fails { Err
         if i >= s.promises.len() { fail stale_sexp() }
         if !seen.insert(i) { return supplied }
         let p = s.promises[i]
-        if supplied && (p.absent || p.state == .Forcing) { return true }
+        // A default counts as omitted only in its own frame. When another
+        // argument refers to it, follow its expression like any other promise.
+        if supplied && i == id && p.absent { return true }
         if p.result.is_some() || p.lazy_record.is_some() { return false }
         if p.node >= s.code.len() || p.env >= s.frames.len() { fail stale_sexp() }
         let node = s.code[p.node]
         if node.kind == .Missing { return true }
         if !(node.kind is .Symbol | .Quoted) { return false }
+        if p.state == .Forcing { return supplied }
         if dots_number(node.text) is .Some(k) && s.frames[p.env].has_dots {
             let dots = s.frames[p.env].dots
             if k == 0 || k > dots.len() { return true }
             i = dots[k-1].promise
-        } else if s.frames[p.env].locals.get_view(node.text) is .Some(.Lazy(next)) {
-            i = next
-        } else { return false }
+        } else {
+            let .Some(binding) = s.frames[p.env].locals.get_view(node.text) else { return false }
+            if binding is .Lazy(next) { i = next; continue }
+            return binding_missing(s,binding)
+        }
     }
+}
+
+priv fn binding_missing(s: Runtime, binding: Binding) -> bool {
+    if binding is .Stored(handle) { return !handle.is_nil() && handle == s.heap.missing_arg }
+    if binding is .Lazy(id) && id < s.promises.len() {
+        let p = s.promises[id]
+        return p.result.is_none() && p.lazy_record.is_none() && p.node < s.code.len() && s.code[p.node].kind == .Missing
+    }
+    false
 }
 
 priv fn is_missing_argument(s: Runtime, env: u64, key: str) -> bool fails { Error } {
@@ -58,7 +72,7 @@ priv fn is_missing_argument(s: Runtime, env: u64, key: str) -> bool fails { Erro
         fail Error { message: "'missing' can only be used for arguments" }
     }
     if binding is .Lazy(p) { return promise_missing(s,p,true)? }
-    false
+    binding_missing(s,binding)
 }
 
 priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_only: bool) -> Value fails { Error, Jump } {
@@ -76,8 +90,10 @@ priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_on
         fail Error { message: "$key used in an incorrect context, no ... to look in" }
     } else if dots_only { fail bc_invalid() }
     if miss_ok && locate_binding(s,env,key) is .Some(frame) &&
-        s.frames[frame].locals.get_view(key) is .Some(.Lazy(p)) && promise_missing(s,p,false)? {
-        return Value { kind: .Missing }
+        s.frames[frame].locals.get_view(key) is .Some(binding) {
+        if binding_missing(s,binding) || (binding is .Lazy(p) && promise_missing(s,p,false)?) {
+            return Value { kind: .Missing }
+        }
     }
     lookup_symbol(mut s,env,key,false)?
 }
