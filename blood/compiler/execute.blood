@@ -6,7 +6,10 @@ priv fn execute_body(mut s: Runtime, env: u64, id: u64, body: u64) -> Value fail
         s.closures[id].calls += 1
         let large = s.code[body].args.len() > 3
         if large || s.jit_level >= 3 || (s.jit_level == 2 && s.closures[id].calls >= 2) {
+            let source = quoted(mut s,env,body,"quote",0)?
+            let encoded = emit_gnu_code(mut s,source)?
             let plan = compile_roots(mut s,[body])?
+            s.closures[id].bytecode = .Some(encoded)
             s.closures[id].plan = .Some(plan)
             return execute_plan(mut s,env,plan)?
         }
@@ -59,6 +62,24 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
                 s.visible = true
             }
             .Discard => { let _ = take_operand(mut stack)? }
+            .ReturnTop => return take_operand(mut stack)?
+            .Duplicate => {
+                if inst.operand > stack.len() { fail bc_invalid() }
+                let copy = stack[stack.len()-inst.operand].clone()
+                stack.push(move copy)
+            }
+            .Swap => {
+                let last = take_operand(mut stack)?
+                let previous = take_operand(mut stack)?
+                stack.push(move last)
+                stack.push(move previous)
+            }
+            .Bind => {
+                let rhs = take_operand(mut stack)?
+                assign(mut s,env,inst.node,inst.operand != 0,rhs)?
+                stack.push(move rhs)
+            }
+            .Invisible => { s.visible = false }
             .Visible => { s.visible = true }
             .InvisibleNull => {
                 stack.push(Value {})

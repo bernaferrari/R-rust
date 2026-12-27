@@ -9,6 +9,7 @@ priv struct Random {
     normal: u64 = 4
     rounding: bool = false
     spare: f64 = 0.0
+    btpe_buggy: bool = false
 }
 
 priv fn seed_random(mut rng: Random, seed: i64) {

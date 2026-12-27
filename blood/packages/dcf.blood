@@ -1,0 +1,142 @@
+namespace rblood
+
+// A record stores the occurrences of each field in order. read.dcf(all=TRUE)
+// retains repeated fields as list columns and the normal matrix interface
+// selects their final occurrence.
+priv fn dcf_records(source: str, preserve: Vec<str>, mut labels: Vec<str>) -> Vec<Map<str,Vec<str>>> fails { Error } {
+    let records: Vec<Map<str,Vec<str>>> = []
+    let row: Map<str,Vec<str>> = Map.new()
+    let key = ""
+    for line in source.lines() {
+        if line.trim().is_empty() {
+            if row.len() > 0 { records.push(move row); row = Map.new() }
+            key = ""
+            continue
+        }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if key.is_empty() { fail Error { message: "Found continuation line starting '$line' at begin of record." } }
+            let fields = row.remove(key) ?? []
+            let previous = fields.pop() ?? ""
+            let part = if preserve.contains(key) { line.clone() } else if line.trim() == "." { "" } else { line.trim() }
+            fields.push("$previous\n$part")
+            row.insert(key.clone(),move fields)
+            continue
+        }
+        let split = line.find(":") ?? line.len()
+        if split == line.len() || split == 0 { fail Error { message: "Line starting '$line' is malformed!" } }
+        key = line[0..split].trim()
+        if key.is_empty() || key.contains(" ") || key.contains("\t") { fail Error { message: "invalid DCF field '$key'" } }
+        if !labels.contains(key) { labels.push(key.clone()) }
+        let fields = row.remove(key) ?? []
+        fields.push(line[split+1..].trim())
+        row.insert(key.clone(),move fields)
+    }
+    if row.len() > 0 { records.push(move row) }
+    records
+}
+
+priv fn read_package_dcf(source: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let preserve = if argument(names,"keep.white",3) is .Some(i) { args[i].strings.clone() } else { [] }
+    let labels: Vec<str> = []
+    let records = dcf_records(source,preserve,mut labels)?
+    if argument(names,"fields",1) is .Some(i) && args[i].kind == .Character { labels = args[i].strings.clone() }
+    let all = io_flag(args,names,"all",2,false)
+    if records.len() > 0 && labels.len() > MAX_LENGTH/records.len() { fail Error { message: "too many DCF fields" } }
+    let out = Value { kind: if all { .List } else { .Character } }
+    for key in labels {
+        let repeated = false
+        if all {
+            for row in records {
+                if row.get_view(key) is .Some(entries) && entries.len() > 1 { repeated = true; break }
+            }
+        }
+        let col = Value { kind: if repeated { .List } else { .Character } }
+        for row in records {
+            if row.lookup(key) is .Some(entries) && entries.len() > 0 {
+                if repeated { col.items.push(Value { kind: .Character,strings: entries.clone() }) }
+                else { col.strings.push(entries[entries.len()-1].clone()) }
+            } else if repeated { col.items.push(missing(.Character)) }
+            else { append_na(mut col) }
+        }
+        if all { out.items.push(move col) }
+        else { for i in 0..col.len() { append_element(mut out,col,i) } }
+    }
+    if all {
+        out.classes = ["data.frame"]
+        out.names = move labels
+        out.attrs.insert("row.names",row_numbers(records.len()))
+    } else {
+        out.dim = [records.len(),labels.len()]
+        out.attrs.insert("dimnames",Value { kind: .List,items: [Value {},Value { kind: .Character,strings: labels }] })
+    }
+    out
+}
+
+priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width: u64, preserve: bool) fails { Error } {
+    if key.is_empty() || key.contains(":") || key.contains("\n") { fail Error { message: "invalid DCF field name" } }
+    text.push("$key: ")
+    let length = key.len()+2
+    let parts = value.split("\n")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if i > 0 {
+            text.push("\n")
+            if !preserve || !(part.starts_with(" ") || part.starts_with("\t")) { text.push(indent) }
+            length = indent.len()
+        }
+        if part.is_empty() && i > 0 { text.push("."); continue }
+        if preserve { text.push(part); continue }
+        let first = true
+        for word in part.split(" ") {
+            if word.is_empty() { continue }
+            if !first {
+                if length+1+word.len() > width { text.push("\n$indent"); length = indent.len() }
+                else { text.push(" "); length += 1 }
+            }
+            text.push(word)
+            length += word.len()
+            first = false
+        }
+    }
+    text.push("\n")
+    if text.len() > MAX_LENGTH { fail Error { message: "DCF output is too large" } }
+}
+
+priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "read.dcf" {
+        let source = table_text(mut s.files,args,names)?
+        return read_package_dcf(source,args,names)?
+    }
+    let .Some(k) = argument(names,"x",0) else { fail Error { message: "missing DCF data" } }
+    let x = args[k]
+    let frame = x.kind == .List
+    if !frame && x.dim.len() != 2 && x.names.len() != x.len() { fail Error { message: "invalid DCF data" } }
+    let labels = if x.dim.len() == 2 { axis_labels(x,1) } else { x.names.clone() }
+    let rows: u64 = if frame { frame_rows(x) } else if x.dim.len() == 2 { x.dim[0] } else { 1 }
+    let cols = if x.dim.len() == 2 { x.dim[1] } else { x.len() }
+    if labels.len() != cols || (frame && x.items.len() < cols) { fail Error { message: "missing DCF field names" } }
+    let n = io_number(args,names,"indent",3,4.0)
+    let width = io_number(args,names,"width",4,72.0)
+    if !(n >= 1.0 && n <= 4096.0 && width >= 1.0 && width <= MAX_LENGTH.to_f64()) { fail Error { message: "invalid DCF width or indent" } }
+    let indent = std.text.join(Vec.filled(n.to_u64()," "),"")
+    let preserve = if argument(names,"keep.white",5) is .Some(i) { args[i].strings.clone() } else { [] }
+    let text = ""
+    for i in 0..rows {
+        if i > 0 { text.push("\n") }
+        for j in 0..cols {
+            if frame && i >= x.items[j].len() { continue }
+            if !frame && i+j*rows >= x.len() { continue }
+            let cell = if frame { x.items[j].at(i) } else { x.at(i+j*rows) }
+            for q in 0..cell.len() {
+                if cell.is_na(q) { continue }
+                write_dcf_field(mut text,labels[j],cell.text(q),indent,width.to_u64(),preserve.contains(labels[j]))?
+            }
+        }
+    }
+    if argument(names,"file",1) is .Some(i) {
+        if args[i].kind == .Character && io_flag(args,names,"append",2,false) { file_cat(mut s.files,args[i].text(0),text,true)? }
+        else { write_data(mut s.files,args[i],std.bytes.of_str(text))? }
+    } else { emit_output(mut s,text)? }
+    s.visible = false
+    Value {}
+}

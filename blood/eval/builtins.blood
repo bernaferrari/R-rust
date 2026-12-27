@@ -44,8 +44,9 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
     match name {
         "options" | "getOption" => .Some(.Options)
         "all.equal" | "all.equal.numeric" => .Some(.Equality)
-        "infoRDS" | "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "load" => .Some(.Serialization)
-        "cmpfun" | "compile" | "disassemble" | "enableJIT" | "isByteCode" => .Some(.Compiler)
+        "infoRDS" | "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "save.image" | "load" => .Some(.Serialization)
+        "cmpfun" | "compile" | "disassemble" | "enableJIT" | "isByteCode" | "cmpfile" | "loadcmp" |
+        "compilePKGS" | "getCompilerOption" | "setCompilerOptions" => .Some(.Compiler)
         "textConnection" | "textConnectionValue" | "sink" | "sink.number" => .Some(.Streams)
         "baseenv" | "attach" | "detach" | "find" | "search" | "searchpaths" => .Some(.Search)
         "gc" | "gcinfo" | "gctorture" | "gctorture2" => .Some(.Memory)
@@ -54,7 +55,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "is.loaded" => .Some(.Loader)
         "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
         "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
-        "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" => .Some(.Random)
+        "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
         "model.matrix" | "model.matrix.lm" | "model.matrix.default" | "formula" | "as.formula" | "terms" | "terms.formula" |
         "model.frame" | "model.frame.default" | "model.response" | "model.extract" | "model.weights" | "model.offset" |
         ".getXlevels" | "delete.response" | "drop.terms" | "drop.scope" | "add.scope" | "factor.scope" |
@@ -121,6 +122,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "as.list" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
         return function_list(mut s,args[0])?
     }
+    if name == "identical" { return session_identical(s,args,names) }
     let consumes_random = name is "kmeans" | "jitter"
     if consumes_random { import_random(mut s)? }
     defer { if consumes_random { export_random(mut s) } }
@@ -183,8 +185,18 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             if !is_builtin(key) && !is_special(key) { fail Error { message: "no such primitive function" } }
             return Value { kind: .Builtin, strings: [key] }
         }
-        .Search => return search_builtin(mut s,name,args,names)?
-        .Compiler => return compiler_builtin(mut s,name,args)?
+        .Search => {
+            if name == "detach" { return package_detach(mut s,args,names)? }
+            return search_builtin(mut s,name,args,names)?
+        }
+        .Compiler => {
+            if name == "cmpfile" { return compile_file(mut s,args,names)? }
+            if name == "loadcmp" { return load_compiled_file(mut s,args,names)? }
+            if name is "compilePKGS" | "getCompilerOption" | "setCompilerOptions" {
+                return compiler_settings(mut s,name,args,names)?
+            }
+            return compiler_builtin(mut s,name,args)?
+        }
         .Packages => return package_builtin(mut s,env,name,args,names)?
         .Binding => return binding_builtin(mut s,name,args)?
         .Stack => return stack_builtin(mut s,env,name,args)?
@@ -195,7 +207,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Formula => return formula_builtin(mut s, env, name, args, names)?
         .Reflection => return reflection_builtin(mut s,env,name,args,names)?
         .Language => return language_builtin(mut s, env, name, args, names)?
-        .Random => return random_builtin(mut s, name, args, names)?
+        .Random => return random_with_conditions(mut s, name, args, names)?
         .Numeric => {
             if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
                 args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
@@ -209,6 +221,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 s.visible = true
                 return missing(.Double)
             }
+            if name is "ks.test" | "fisher.test" { return statistical_test(mut s,env,name,args,names)? }
             numeric(name, args, names)?
         }
         .Vector => vectors(name, args, names)?

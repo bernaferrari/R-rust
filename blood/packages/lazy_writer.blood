@@ -1,0 +1,127 @@
+namespace rblood
+
+// One env::N index spans the full database. Allocate a name before
+// inspecting the frame, so parent, binding and attribute back-edges all
+// address the same node. The wire reference counter belongs to one stream.
+priv fn lazy_stream_environment(mut w: RWriter, value: Value) fails { Error } {
+    let id = value.id
+    let slot = if w.persistent_ids.lookup(id) is .Some(index) {
+        // A closure's enclosure contains only its frame ID. A subsequent
+        // first-class handle can supply the frame's class and attributes.
+        if value.s4 || !value.classes.is_empty() || value.attrs.len() > 0 {
+            w.persistent_queue[index] = value.clone()
+        }
+        index
+    } else {
+        let index = w.persistent_queue.len()
+        if index >= MAX_LENGTH { fail Error { message: "too many lazy-load environment references" } }
+        w.persistent_ids.insert(id,index)
+        w.persistent_queue.push(value.clone())
+        index
+    }
+    if w.environments.lookup(id) is .Some(index) { stream_reference(mut w,index); return }
+    w.references += 1
+    w.environments.insert(id,w.references)
+    stream_key(mut w,247,["env::${slot+1}"])
+}
+
+// Each member is a complete R serialization stream. Share the persistent
+// queue but never share a symbol or a REFSXP number between members.
+priv fn lazy_write_record(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64,
+    value: Value, promise: Option<u64>) -> Value fails { Error, Jump } {
+    w.references = 0
+    w.symbols = Map.new()
+    w.environments = Map.new()
+    stream_header(mut w,3,false)?
+    if promise is .Some(id) { stream_promise(mut s,mut w,id,0)? }
+    else { stream_object(mut s,mut w,value,0)? }
+    let bytes = std.mem.take(mut w.bytes)
+    let record = lazy_pack(move bytes,mode)?
+    lazy_append(mut data,record)?
+}
+
+priv fn lazy_write_frame(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64,
+    environment: Value) -> Value fails { Error, Jump } {
+    if environment.id >= s.frames.len() { fail Error { message: "invalid lazy-load environment" } }
+    let frame = s.frames[environment.id].clone()
+    let names: Vec<str> = []
+    for key in frame.locals.keys_view() { names.push(key.clone()) }
+    names.sort()
+    let bindings = Value { kind: .List }
+    let lazy_keys = Value { kind: .List }
+    let active = Value { kind: .Character }
+    let locked = Value { kind: .Character }
+    let absent = Value { kind: .Character }
+    for key in names {
+        let .Some(binding) = frame.locals.get_view(key) else { fail stream_error() }
+        if frame.locked_bindings.contains(key) { locked.strings.push(key.clone()) }
+        if binding is .Lazy(id) {
+            // A promise is encoded as a standalone PROMSXP. Saving it
+            // must not evaluate the expression in its original environment.
+            if id >= s.promises.len() { fail stream_error() }
+            if s.promises[id].absent { absent.strings.push(key.clone()) }
+            let extent = lazy_write_record(mut s,mut w,mut data,mode,Value {},.Some(id))?
+            lazy_keys.names.push(key.clone())
+            lazy_keys.items.push(move extent)
+            continue
+        }
+        let item = match binding {
+            .Active(fun) => { active.strings.push(key.clone()); fun.clone() }
+            .Bound(x) => x.clone()
+            .Lazy(_) => fail stream_error()
+        }
+        if environment.classes.contains("srcfile") && key is "lines" | "parseData" {
+            let extent = lazy_write_record(mut s,mut w,mut data,mode,item,.None)?
+            lazy_keys.names.push(key.clone())
+            lazy_keys.items.push(move extent)
+        } else {
+            bindings.names.push(key.clone())
+            bindings.items.push(move item)
+        }
+    }
+    let parent = Value { kind: .Environment,id: frame.parent ?? 1 }
+    let record = Value { kind: .List,
+        names: ["bindings","enclos","attributes","isS4","locked"],
+        items: [bindings,parent,attributes(environment),logical(environment.s4),logical(frame.locked)] }
+    // GNU's environment list carries no per-binding control flags. Keep
+    // optional metadata separate from the ordinary bindings so readers
+    // following the standard envhook can ignore it.
+    if !active.strings.is_empty() { record.names.push(".rblood.active"); record.items.push(move active) }
+    if !locked.strings.is_empty() { record.names.push(".rblood.locked"); record.items.push(move locked) }
+    if !absent.strings.is_empty() { record.names.push(".rblood.absent"); record.items.push(move absent) }
+    if frame.has_dots {
+        let dots = Value { kind: .List }
+        for arg in frame.dots {
+            let extent = lazy_write_record(mut s,mut w,mut data,mode,Value {},.Some(arg.promise))?
+            dots.names.push(arg.name.clone())
+            dots.items.push(move extent)
+        }
+        record.names.push(".rblood.dots")
+        record.items.push(move dots)
+    }
+    let eager = lazy_write_record(mut s,mut w,mut data,mode,record,.None)?
+    if lazy_keys.items.is_empty() { return eager }
+    Value { kind: .List,names: ["eagerKey","lazyKeys"],items: [eager,lazy_keys] }
+}
+
+priv fn lazy_write_references(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode: u64) -> Value fails { Error, Jump } {
+    let records: Map<str,Value> = Map.new()
+    let references = Value { kind: .List }
+    let i: u64 = 0
+    // Writing an enclosure may discover more environments through nested
+    // promises, bytecode constants, source references or other closures.
+    while i < w.persistent_queue.len() {
+        let environment = w.persistent_queue[i].clone()
+        let spec = lazy_write_frame(mut s,mut w,mut data,mode,environment)?
+        let key = "env::${i+1}"
+        references.names.push(key.clone())
+        records.insert(move key,move spec)
+        i += 1
+    }
+    references.names.sort()
+    for key in references.names {
+        let .Some(spec) = records.remove(key) else { fail stream_error() }
+        references.items.push(move spec)
+    }
+    references
+}

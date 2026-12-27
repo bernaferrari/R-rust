@@ -26,6 +26,7 @@ priv fn exact_count_p(law: Law, x: f64, side: Side) -> f64 {
 }
 
 priv fn exact_count_test(x: Value, poisson: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if poisson && x.len() == 2 { return two_rate_test(x,args,names)? }
     if (x.len() != 1 && x.len() != 2) || (poisson && x.len() != 1) {
         fail Error { message: "expected a single count or a pair of binomial counts" }
     }
@@ -261,5 +262,37 @@ priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails 
     let method = "Mantel-Haenszel chi-squared test $suffix continuity correction"
     let fit = chi_test(method,"Mantel-Haenszel X-squared",(observed.abs()-correction).pow(2.0)/variance,1.0)
     model_add(mut fit,"estimate",named_stat("common odds ratio",numerator/denominator))
+    fit
+}
+
+// Conditional on the sum of two Poisson counts, the first count is
+// binomial. Transform its interval back to a ratio of event rates.
+priv fn two_rate_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let times = if argument(names,"T",1) is .Some(i) { args[i].clone() } else { number(1.0) }
+    if !finite_design(times) || times.len() == 0 || times.len() > 2 { fail Error { message: "invalid time base" } }
+    let t1 = times.nums[0]
+    let t2 = times.nums[times.len()-1]
+    let ratio = math_arg(args,names,"r",2,1.0)?
+    let k = x.nums[0]
+    let n = k+x.nums[1]
+    if k != k.floor() || n != n.floor() || n <= 0.0 || n > 1e14 || ratio < 0.0 || !ratio.is_finite() ||
+        t1 <= 0.0 || t2 <= 0.0 { fail Error { message: "invalid counts, rate ratio, or time base" } }
+    let options = test_options(args,names,3,4)?
+    let alpha = tail_alpha(options)
+    let factor = t2/t1
+    let prob = ratio/(ratio+factor)
+    let law = Law { family: .Binomial, a: n, b: prob }
+    let p = exact_count_p(law,k,options.side)
+    if options.side == .Both && string_arg(args,names,"two.sided.method",5,"minlike") == "central" {
+        p = (2.0*tail_area(law,k,true).min(tail_area(law,k-1.0,false))).min(1.0)
+    }
+    let lo = if k == 0.0 || options.side == .Less { 0.0 }
+        else { critical_value(Law { family: .Beta, a: k, b: n-k+1.0 },alpha,true) }
+    let hi = if k == n || options.side == .Greater { 1.0 }
+        else { critical_value(Law { family: .Beta, a: k+1.0, b: n-k },alpha,false) }
+    let fit = hypothesis("Comparison of Poisson rates",named_stat("count1",k),named_stat("expected count1",n*prob),p)
+    model_add(mut fit,"estimate",named_stat("rate ratio",(k/t1)/(x.nums[1]/t2)))
+    add_interval(mut fit,options,factor*lo/(1.0-lo),factor*hi/(1.0-hi))
+    add_alternative(mut fit,options.side,named_stat("rate ratio",ratio))
     fit
 }

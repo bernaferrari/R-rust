@@ -74,7 +74,7 @@ priv fn make_sequence(start: f64, delta: f64, n: u64, kind: Type, last: Option<f
     let nums = Vec.with_capacity<f64>(n)
     for i in 0..n { nums.push(start + i.to_f64() * delta) }
     if last is .Some(x) && n > 0 { nums[n - 1] = x }
-    Value { kind, nums }
+    Value { kind, nums,compact: n > 1 && delta.abs() == 1.0 && last.is_none() && kind == .Integer }
 }
 
 priv fn sequence_runs(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

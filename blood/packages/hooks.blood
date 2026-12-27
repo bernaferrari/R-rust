@@ -1,0 +1,178 @@
+namespace rblood
+
+// Namespace information is an ordinary environment, owned by the
+// namespace. Its method table remains mutable after the namespace is sealed.
+priv fn package_metadata_frame(mut s: Runtime, mut ns: PackageNamespace) {
+    let metadata = package_frame(mut s,"",1)
+    let methods = package_frame(mut s,"",1)
+    ns.metadata = .Some(metadata)
+    ns.method_table = .Some(methods)
+    s.frames[ns.scope].locals.insert(".__NAMESPACE__.",.Bound(Value { kind: .Environment,id: metadata }))
+    s.frames[ns.scope].locals.insert(".__S3MethodsTable__.",.Bound(Value { kind: .Environment,id: methods }))
+}
+
+priv fn package_method_matrix(methods: Vec<PackageMethod>) -> Value {
+    let out = Value { kind: .Character,dim: [methods.len(),4] }
+    for method in methods { out.strings.push(method.generic.clone()) }
+    for method in methods { out.strings.push(method.class.clone()) }
+    for method in methods { out.strings.push(method.binding.clone()) }
+    for method in methods {
+        if method.provider.is_empty() { append_na(mut out) }
+        else { out.strings.push(method.provider.clone()) }
+    }
+    out
+}
+
+priv fn package_publish_metadata(mut s: Runtime, ns: PackageNamespace) fails { Error } {
+    if ns.metadata is .Some(id) {
+        for key in ["spec","path","imports","exports","S3methods","dynlibs","lazydata"] {
+            let value = package_info(s,ns,"getNamespaceInfo",[string(ns.name),string(key)],["",""])?
+            s.frames[id].locals.insert(key.clone(),.Bound(move value))
+        }
+        s.frames[id].locals.insert("nativeRoutines",.Bound(Value { kind: .List }))
+    }
+    if ns.method_table is .Some(id) {
+        for key in ns.methods.keys_view() {
+            if ns.methods.lookup(key) is .Some(fun) { s.frames[id].locals.insert(key.clone(),.Bound(fun.clone())) }
+        }
+    }
+}
+
+priv fn package_caller(s: Runtime, env: u64) -> Option<str> {
+    let scope = env
+    while scope > 2 && scope < s.frames.len() {
+        let label = s.frames[scope].label
+        if s.packages.loaded.get_view(label) is .Some(ns) && ns.scope == scope { return .Some(label.clone()) }
+        let .Some(parent) = s.frames[scope].parent else { break }
+        scope = parent
+    }
+    .None
+}
+
+priv fn package_register_method(mut s: Runtime, env: u64, generic: str, class: str, value: Value, target: u64) fails { Error, Jump } {
+    if generic.is_empty() || class.is_empty() { fail Error { message: "invalid S3 method name" } }
+    let key = "$generic.$class"
+    let fun = if value.kind == .Character { lookup_symbol(mut s,target,value.text(0),true)? } else { value.clone() }
+    if !(fun.kind is .Closure | .Builtin) { fail Error { message: "invalid S3 method '$key'" } }
+    let owner = package_caller(s,env) ?? (package_caller(s,target) ?? "")
+    if s.packages.loaded.lookup(owner) is .Some(ns) {
+        let updated = ns.clone()
+        updated.methods.insert(key.clone(),fun.clone())
+        if updated.method_table is .Some(table) { s.frames[table].locals.insert(key.clone(),.Bound(fun.clone())) }
+        s.packages.loaded.insert(owner.clone(),move updated)
+    } else {
+        s.packages.methods.insert(key.clone(),move fun)
+    }
+}
+
+priv fn package_register_methods(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let scope = env
+    if argument(names,if name == "registerS3method" { "envir" } else { "env" },if name == "registerS3method" { 3 } else { 2 }) is .Some(k) {
+        if args[k].kind != .Environment { fail Error { message: "invalid method registration environment" } }
+        scope = args[k].id
+    }
+    if name == "registerS3method" {
+        let .Some(i) = argument(names,"method",2) else { fail Error { message: "missing method" } }
+        let generic = io_string(args,names,"genname",0,"")
+        let class = io_string(args,names,"class",1,"")
+        package_register_method(mut s,env,generic,class,args[i],scope)?
+    } else {
+        let .Some(i) = argument(names,"info",0) else { fail Error { message: "missing method table" } }
+        let info = args[i]
+        if info.kind != .Character || info.dim.len() != 2 || info.dim[1] < 2 || info.dim[0] > info.len()/info.dim[1] {
+            fail Error { message: "invalid S3 method table" }
+        }
+        let rows = info.dim[0]
+        for j in 0..rows {
+            let generic = info.strings[j]
+            let class = info.strings[j+rows]
+            let binding = if info.dim[1] > 2 && !info.is_na(j+2*rows) { info.strings[j+2*rows].clone() } else { "$generic.$class" }
+            package_register_method(mut s,env,generic,class,string(binding),scope)?
+        }
+    }
+    s.visible = false
+    Value {}
+}
+
+priv fn package_hooks(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "registerS3method" | "registerS3methods" {
+        return package_register_methods(mut s,env,name,args,names)?
+    }
+    if name == "packageEvent" {
+        let package = io_string(args,names,"pkgname",0,"")
+        let event = io_string(args,names,"event",1,"onLoad")
+        if !(event is "onLoad" | "attach" | "detach" | "onUnload") { fail Error { message: "invalid package event" } }
+        return string("$package::$event")
+    }
+    let key = io_string(args,names,"hookName",0,"")
+    if key.is_empty() { fail Error { message: "invalid hook name" } }
+    let hooks = s.packages.callbacks.lookup(key) ?? []
+    if name == "getHook" { return Value { kind: .List, items: hooks } }
+    let .Some(k) = argument(names,"value",1) else { fail Error { message: "missing hook value" } }
+    let action = io_string(args,names,"action",2,"append")
+    if !(action is "append" | "prepend" | "replace") { fail Error { message: "invalid hook action" } }
+    let values: Vec<Value> = []
+    if args[k].kind == .List { values = args[k].items.clone() }
+    else if args[k].kind != .Null { values.push(args[k].clone()) }
+    for fun in values {
+        if !(fun.kind is .Closure | .Builtin | .Character) { fail Error { message: "invalid hook" } }
+    }
+    let updated: Vec<Value> = []
+    if action == "append" { for fun in hooks { updated.push(fun.clone()) } }
+    for fun in values { updated.push(fun.clone()) }
+    if action == "prepend" { for fun in hooks { updated.push(fun.clone()) } }
+    s.packages.callbacks.insert(key.clone(),move updated)
+    s.visible = false
+    Value {}
+}
+
+priv fn package_hook(mut s: Runtime, ns: PackageNamespace, hook: str) fails { Error, Jump } {
+    let event = match hook {
+        ".onLoad" => "onLoad"
+        ".onAttach" => "attach"
+        ".onDetach" => "detach"
+        _ => "onUnload"
+    }
+    if s.frames[ns.scope].locals.contains(hook) {
+        let fun = lookup_symbol(mut s,ns.scope,hook,true)?
+        if hook is ".onLoad" | ".onAttach" {
+            let lib = std.path.parent(ns.root) ?? "/"
+            let _ = invoke_values(mut s,ns.scope,fun,[string(lib),string(ns.name)],["",""])?
+        } else {
+            let _ = invoke_values(mut s,ns.scope,fun,[string(ns.root)],[""])?
+        }
+    }
+    let callbacks = s.packages.callbacks.lookup("${ns.name}::$event") ?? []
+    for item in callbacks {
+        let fun = if item.kind == .Character { lookup_symbol(mut s,0,item.text(0),true)? } else { item.clone() }
+        let _ = invoke_values(mut s,0,fun,[string(ns.name),string(ns.root)],["",""])?
+    }
+}
+
+priv fn package_detach(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let target = if argument(names,"name",0) is .Some(j) && args[j].kind != .Missing { args[j].clone() }
+        else if argument(names,"pos",1) is .Some(j) { args[j].clone() }
+        else { integer(2) }
+    let position = search_index(s,target)?
+    if position == 0 || position+1 >= s.search.len() { fail Error { message: "invalid 'name' argument" } }
+    let label = s.frames[s.search[position]].label.clone()
+    let pkg = if label.starts_with("package:") { label[8..].clone() } else { "" }
+    if s.packages.loaded.lookup(pkg) is .Some(ns) {
+        if s.packages.attaching.contains(pkg) { fail Error { message: "package '$pkg' is being attached" } }
+        if !io_flag(args,names,"force",3,false) {
+            let attached = package_attached(s)
+            for other in attached {
+                if s.packages.loaded.get_view(other) is .Some(provider) && provider.depends.contains(pkg) {
+                    fail Error { message: "package '$pkg' is required by '$other' so cannot be detached" }
+                }
+            }
+        }
+        let _ = s.packages.attaching.insert(pkg.clone())
+        defer { let _ = s.packages.attaching.remove(pkg) }
+        package_hook(mut s,ns,".onDetach")?
+    }
+    let value = search_builtin(mut s,"detach",[if pkg.is_empty() { target.clone() } else { string(label) }],[""])?
+    if !pkg.is_empty() && io_flag(args,names,"unload",2,false) { package_unload(mut s,pkg)? }
+    s.visible = false
+    value
+}

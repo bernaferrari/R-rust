@@ -29,8 +29,7 @@ priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> V
             let _ = package_attach(mut s,other,position)?
         }
     }
-    let source = Value { kind: .List, names: ns.symbols.clone() }
-    for key in ns.symbols { source.items.push(package_member(mut s,ns,key,false)?) }
+    let source = Value { kind: .List }
     let target = search_builtin(mut s,"attach",[source,integer(position.to_i64()+1),string(label)],["","pos","name"])?
     let done = false
     defer {
@@ -40,6 +39,18 @@ priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> V
             let next = s.search[i+1]
             s.frames[parent].parent = .Some(next)
             let _ = s.search.remove(i) ?? target.id
+        }
+    }
+    for key in ns.symbols {
+        let binding = package_binding(mut s,ns,key)?
+        s.frames[target.id].locals.insert(key.clone(),move binding)
+    }
+    if ns.lazy_data is .Some(data) {
+        let entries = s.frames[data].locals.clone()
+        for key in entries.keys_view() {
+            if !s.frames[target.id].locals.contains(key) && entries.lookup(key) is .Some(binding) {
+                s.frames[target.id].locals.insert(key.clone(),binding.clone())
+            }
         }
     }
     package_hook(mut s,ns,".onAttach")?
@@ -120,23 +131,25 @@ priv fn package_info(s: Runtime, ns: PackageNamespace, name: str, args: Vec<Valu
         "getNamespaceUsers" => return Value { kind: .Character, strings: package_users(s,ns.name) }
         _ => io_string(args,names,"which",1,"")
     }
+    if ns.metadata is .Some(frame) && s.frames[frame].locals.lookup(key) is .Some(.Bound(value)) {
+        return value.clone()
+    }
     match key {
         "spec" => spec
         "path" => string(ns.root)
         "exports" => Value { kind: .Environment,id: ns.exports }
         "imports" => {
-            let result = Value { kind: .List, names: ns.dependencies.clone() }
-            for _ in ns.dependencies { result.items.push(logical(true)) }
-            result
-        }
-        "S3methods" => {
-            let result = Value { kind: .List }
-            for key in ns.methods.keys_view() {
-                result.names.push(key.clone())
-                result.items.push(ns.methods.lookup(key) ?? Value {})
+            let result = Value { kind: .List, names: ["base"], items: [logical(true)] }
+            for pkg in ns.imported.keys_view() {
+                if pkg == "base" { continue }
+                result.names.push(pkg.clone())
+                result.items.push(ns.imported.lookup(pkg) ?? logical(true))
             }
             result
         }
+        "S3methods" => package_method_matrix(ns.directives)
+        "lazydata" => if ns.lazy_data is .Some(id) { Value { kind: .Environment,id } } else { Value {} }
+        "importsEnv" => Value { kind: .Environment,id: ns.imports }
         "dynlibs" | "DLLs" => Value { kind: .List }
         _ => Value {}
     }

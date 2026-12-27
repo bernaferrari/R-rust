@@ -5,7 +5,19 @@ priv struct RReader {
     pos: u64
     ascii: bool
     big: bool
-    symbols: Vec<str> = []
+    references: Vec<Value> = []
+    before_packages: Vec<Runtime> = []
+    incomplete: Set<u64> = Set.new()
+    aliases: Set<u64> = Set.new()
+    completed: Map<u64,Value> = Map.new()
+    package: str = ""
+    package_scope: Option<u64> = .None
+    database: Option<u64> = .None
+    root_promise: Option<u64> = .None
+    hook: Option<Value> = .None
+    caller: u64 = 0
+    workspace: bool = false
+    workspace_promises: Map<str,u64> = Map.new()
     session: bool = false
     version: i64 = 0
     writer_version: i64 = 0
@@ -59,6 +71,8 @@ priv fn read_real(mut r: RReader) -> (f64,bool) fails { Error } {
     }
     let t = read_token(mut r)?
     if t == "NA" { return (0.0,true) }
+    if t.starts_with("0x") || t.starts_with("0X") || t.starts_with("-0x") || t.starts_with("-0X") ||
+        t.starts_with("+0x") || t.starts_with("+0X") { return (read_hex_real(t)?,false) }
     let x = match t {
         "Inf" => std.f64.INFINITY
         "-Inf" => std.f64.NEG_INFINITY
@@ -124,16 +138,18 @@ priv fn read_stream_chars(mut r: RReader, n: i64, flags: i64) -> str fails { Err
 
 priv fn read_stream_symbol(mut r: RReader, flags: i64) -> str fails { Error } {
     if (flags & 255) == 255 {
-        let id = if flags == 255 { read_int(mut r)? } else { flags >> 8 }
-        if id <= 0 || id.to_u64() > r.symbols.len() { fail stream_error() }
-        return r.symbols[id.to_u64()-1].clone()
+        let ref = read_reference(mut r,flags)?
+        if ref.kind != .Symbol { fail stream_error() }
+        return ref.text(0)
     }
     if (flags & 255) != 1 { fail stream_error() }
     let code = read_int(mut r)?
     if (code & 255) != 9 || (code & 512) != 0 { fail stream_error() }
     let n = read_int(mut r)?
+    if n <= 0 || r.remaining == 0 { fail stream_error() }
+    r.remaining -= 1
     let text = read_stream_chars(mut r,n,code)?
-    r.symbols.push(text.clone())
+    r.references.push(symbol(text))
     text
 }
 
@@ -156,8 +172,16 @@ priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state
             named = true
             read_stream_symbol(mut r,key)?
         }
+        let item = read_int(mut r)?
+        if depth == 0 && r.workspace && (item & 255) == 5 {
+            if !r.session || name.is_empty() { fail stream_error() }
+            let promise = read_promise(mut s,mut r,item,false,depth+1)?
+            r.workspace_promises.insert(name.clone(),promise)
+            pairs.items.push(Value { kind: .Missing })
+        } else {
+            pairs.items.push(read_body(mut s,mut r,item,depth+1)?)
+        }
         pairs.names.push(move name)
-        pairs.items.push(read_object(mut s,mut r,depth+1)?)
         flags = read_int(mut r)?
         if (flags & 255) != 2 { break }
     }
@@ -168,8 +192,10 @@ priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state
         pairs.items.push(read_body(mut s,mut r,flags,depth+1)?)
     }
     if !named { pairs.names.clear() }
+    pairs.s4 = (first & 65536) != 0
     if call {
         let expression = as_call(move pairs.items,move pairs.names)?
+        expression.s4 = (first & 65536) != 0
         apply_stream_attrs(mut expression,attrs)?
         return expression
     }
@@ -182,7 +208,7 @@ priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> 
     if (flags & 1024) == 0 { fail Error { message: "missing closure environment" } }
     let attrs = if (flags & 512) != 0 { read_object(mut s,mut r,depth+1)? } else { Value {} }
     let env = read_object(mut s,mut r,depth+1)?
-    if env.kind != .Environment || env.id > 2 { fail Error { message: "invalid closure environment" } }
+    if env.kind != .Environment || env.id >= s.frames.len() { fail Error { message: "invalid closure environment" } }
     let formals = read_object(mut s,mut r,depth+1)?
     if formals.kind != .Null {
         if formals.kind != .List || !formals.pairlist || formals.names.len() != formals.items.len() {
@@ -194,14 +220,21 @@ priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> 
             let _ = used.insert(key.clone())
         }
     }
-    let body = read_object(mut s,mut r,depth+1)?
+    let stored = read_object(mut s,mut r,depth+1)?
+    let body = if stored.kind == .Expression && stored.bytecode.is_some() { restore_bytecode(mut s,stored)? } else { move stored }
+    let plan: Option<u64> = if body.kind == .Closure { .None } else { body.plan }
+    let bytecode: Option<u64> = if body.kind == .Closure { .None } else { body.bytecode }
+    if body.kind != .Closure {
+        body.plan = .None
+        body.bytecode = .None
+    }
     let declaration = as_call([symbol("function"),formals,body],[])?
     let node = install_language(mut s,declaration,0)?
     if node >= s.code.len() || s.code[node].kind != .Function { fail stream_error() }
     let id = s.closures.len()
-    s.closures.push(Closure { node,env: env.id })
+    s.closures.push(Closure { node,env: env.id,plan,bytecode })
     s.captures += 1
-    let fn_value = Value { kind: .Closure,id,strings: [syntax_text(s,node,0)] }
+    let fn_value = Value { kind: .Closure,id,plan,bytecode,s4: (flags & 65536) != 0,strings: [syntax_text(s,node,0)] }
     apply_stream_attrs(mut fn_value,attrs)?
     fn_value
 }
@@ -261,11 +294,19 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
     let key = info.items[0].text(0)
     let x = Value {}
     if key is "compact_intseq" | "compact_realseq" {
-        if state.nums.len() != 3 { fail stream_error() }
+        if !(state.kind is .Double | .Integer) || state.nums.len() != 3 || state.is_na(0) || state.is_na(1) ||
+            state.is_na(2) || !state.nums[0].is_finite() || state.nums[0].trunc() != state.nums[0] ||
+            !state.nums[1].is_finite() || state.nums[2].abs() != 1.0 { fail stream_error() }
         let n = checked_length(state.nums[0])?
         if n > r.remaining { fail stream_error() }
         r.remaining -= n
         x.kind = if key == "compact_intseq" { .Integer } else { .Double }
+        if x.kind == .Integer {
+            let first = state.nums[1]
+            let last = first+state.nums[2]*(n.to_f64()-1.0)
+            if first.trunc() != first || first.abs() > 2147483647.0 || last.abs() > 2147483647.0 { fail stream_error() }
+        }
+        x.compact = true
         x.nums = Vec.from_fn(n) { i => state.nums[1]+i.to_f64()*state.nums[2] }
     } else if key.starts_with("wrap_") && !state.items.is_empty() {
         x = state.items[0].clone()
@@ -304,13 +345,19 @@ priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Val
         241 => return Value { kind: .Environment, id: 2 }
         242 => return Value { kind: .Environment, id: 1 }
         253 => return Value { kind: .Environment }
-        1 | 255 => return symbol(read_stream_symbol(mut r,flags)?)
+        1 => return symbol(read_stream_symbol(mut r,flags)?)
+        255 => return read_reference(mut r,flags)?
+        247 | 248 | 249 | 250 => return read_named_reference(mut s,mut r,tag)?
         2 | 6 => return read_pairs(mut s,mut r,flags,depth,false)?
         3 => return read_closure(mut s,mut r,flags,depth)?
-        4 => fail Error { message: "cannot restore a private environment" }
-        5 => fail Error { message: "cannot return a promise (PROMSXP) object" }
+        4 => return read_environment(mut s,mut r,flags,depth)?
+        5 => return read_root_promise(mut s,mut r,flags,depth)?
         7 | 8 => return read_primitive(mut s,mut r,flags,depth)?
-        238 => return materialize_altrep(mut s,mut r,depth)?
+        238 => {
+            let dense = materialize_altrep(mut s,mut r,depth)?
+            dense.s4 = (flags & 65536) != 0
+            return dense
+        }
         10 => .Logical
         13 => .Integer
         14 => .Double
@@ -318,6 +365,27 @@ priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Val
         16 => .Character
         19 => .List
         20 => .Expression
+        21 => return read_gnu_bytecode(mut s,mut r,depth)?
+        25 => {
+            let instance = Value { kind: .List,s4: true }
+            if (flags & 512) != 0 {
+                let slots = read_object(mut s,mut r,depth+1)?
+                if slots.kind != .List || slots.names.len() != slots.items.len() { fail stream_error() }
+                for i in 0..slots.items.len() {
+                    let key = slots.names[i]
+                    let item = slots.items[i]
+                    if key == "class" {
+                        if item.kind != .Character || item.strings.contains("connection") { fail stream_error() }
+                        instance.classes = item.strings.clone()
+                    } else {
+                        // S4SXP has no vector data. A slot called names,
+                        // levels or dim is still a slot on that object.
+                        instance.attrs.insert(key.clone(),item.clone())
+                    }
+                }
+            }
+            return instance
+        }
         24 => .Raw
         _ => fail Error { message: "unsupported serialized R type ${flags & 255}" }
     }
@@ -367,6 +435,7 @@ priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Val
         }
     }
     if kind == .Expression { x = as_expression(move x.items,[]) }
+    x.s4 = (flags & 65536) != 0
     if (flags & 512) != 0 { apply_stream_attrs(mut x,read_object(mut s,mut r,depth+1)?)? }
     x
 }
@@ -380,7 +449,7 @@ priv fn read_snapshot_header(move bytes: Vec<u8>, workspace: bool, session: bool
     if bytes.len() < start+2 || bytes[start+1] != 10 { fail stream_error() }
     let format = bytes[start]
     if !(format is 65 | 66 | 88) { fail Error { message: "unknown input format" } }
-    let r = RReader { bytes, session, pos: start+2, ascii: format == 65, big: format == 88 }
+    let r = RReader { bytes, session,workspace, pos: start+2, ascii: format == 65, big: format == 88 }
     let version = read_int(mut r)?
     r.version = version
     r.writer_version = read_int(mut r)?
@@ -400,23 +469,32 @@ priv fn read_snapshot_header(move bytes: Vec<u8>, workspace: bool, session: bool
     r
 }
 
-// A failed stream must not leak partially installed function declarations.
-// Neither installation nor reference decoding invokes R code.
+// Lazy database records can be decoded independently of the R-level
+// persistence API. Give every record its own nested rollback boundary.
 priv fn decode_snapshot(mut s: Runtime, mut r: RReader) -> Value fails { Error } {
-    let code = s.code.len()
-    let closures = s.closures.len()
-    let literals = s.literals.len()
-    let captures = s.captures
+    let mark = graph_mark(s)
+    let refs = r.references.len()
+    let warnings = r.warnings.len()
+    let start = r.pos
+    let remaining = r.remaining
     let complete = false
     defer {
         if !complete {
-            s.code.truncate(code)
-            s.closures.truncate(closures)
-            s.literals.truncate(literals)
-            s.captures = captures
+            if (try r.before_packages.pop()) is .Ok(state) { s = state.clone() }
+            discard_graph(mut s,mark)
+            r.incomplete = Set.new()
+            r.aliases = Set.new()
+            r.completed.clear()
+            r.references.truncate(refs)
+            r.warnings.truncate(warnings)
+            r.root_promise = .None
+            r.workspace_promises.clear()
+            r.pos = start
+            r.remaining = remaining
         }
     }
     let value = read_object(mut s,mut r,0)?
+    if !r.completed.is_empty() { complete_graph_aliases(mut s,mut r,mark,mut value)? }
     complete = true
     value
 }

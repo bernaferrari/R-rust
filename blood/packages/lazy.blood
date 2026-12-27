@@ -1,0 +1,314 @@
+namespace rblood
+
+// Keys are file extents. A promise owns only a slot in this arena. Every
+// environment restored from one map shares the same reference cache, even
+// when its owning package has subsequently been detached.
+priv struct PackageExtent {
+    offset: u64
+    length: u64
+}
+
+priv struct PackageRecord {
+    database: u64
+    extent: PackageExtent
+    reference: Option<str> = .None
+}
+
+priv struct LazyDatabase {
+    path: str
+    mode: u64
+    package: str
+    scope: u64
+    variables: Value = Value {}
+    references: Map<str,Value> = Map.new()
+    restored: Map<str,Value> = Map.new()
+    building: Vec<str> = []
+    depth: u64 = 0
+    root_promise: Option<u64> = .None
+    hook: Option<Value> = .None
+}
+
+priv fn package_field(x: Value, key: str) -> Value {
+    if (try x.names.index_of(key)) is .Ok(i) && i < x.items.len() { return x.items[i].clone() }
+    Value {}
+}
+
+priv fn package_extent(key: Value) -> PackageExtent fails { Error } {
+    if key.kind != .Integer || key.len() != 2 || key.is_na(0) || key.is_na(1) ||
+        !(key.nums[0] >= 0.0 && key.nums[0] <= 2147483647.0 && key.nums[1] > 0.0 && key.nums[1] <= 2147483647.0) {
+        fail Error { message: "invalid lazy-load database key" }
+    }
+    PackageExtent { offset: key.nums[0].to_u64(), length: key.nums[1].to_u64() }
+}
+
+priv fn package_compression(value: Value) -> u64 fails { Error } {
+    if value.is_numeric() && value.len() == 1 && !value.is_na(0) {
+        for i in 0..4 { if value.nums[0] == i.to_f64() { return i } }
+    }
+    fail Error { message: "invalid lazy-load database compression" }
+}
+
+// GNU R_compress1 stores a big-endian size followed by RFC 1950. Later
+// versions add a codec tag and support a plain fallback for small records.
+priv fn package_unpack_record(move bytes: Vec<u8>, mode: u64) -> Vec<u8> fails { Error } {
+    if mode == 0 { return bytes }
+    if bytes.len() < 5 { fail Error { message: "truncated lazy-load database header" } }
+    let size = get_word(bytes,0,4,true)
+    if size == 0 || size > MAX_LENGTH { fail Error { message: "invalid lazy-load record size" } }
+    let tag: u8 = if mode == 1 { 49 } else { bytes[4] }
+    let start: u64 = if mode == 1 { 4 } else { 5 }
+    let data = match tag {
+        48 => bytes.slice(start,bytes.len())
+        49 => {
+            let options = std.compress.deflate.Options.default()
+            options.max_out = size
+            options.size_hint = size
+            std.compress.deflate.inflate_zlib(bytes[start..],options) catch {
+                _ => fail Error { message: "invalid zlib lazy-load stream" }
+            }
+        }
+        50 => decompress_bzip2(bytes.slice(start,bytes.len()),size)?
+        90 if mode == 3 => decompress_lzma(bytes.slice(start,bytes.len()),size)?
+        _ => fail Error { message: "unknown lazy-load compression tag $tag" }
+    }
+    if data.len() != size { fail Error { message: "incorrect lazy-load record length" } }
+    data
+}
+
+priv fn package_read_rds(mut s: Runtime, path: str) -> Value fails { Error } {
+    let .Some(file) = entry_id(s.files,path) else { fail Error { message: "cannot open file '$path'" } }
+    let bytes = s.files.entries[file].bytes.clone()
+    if bytes.len() >= 3 && bytes[0] == 66 && bytes[1] == 90 && bytes[2] == 104 {
+        bytes = decompress_bzip2(bytes,MAX_LENGTH)?
+    } else if (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
+        (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd) {
+        bytes = decompress_input(bytes)?
+    }
+    let reader = read_snapshot_header(move bytes,false,true)?
+    decode_snapshot(mut s,mut reader)?
+}
+
+priv fn package_check_keys(keys: Value) fails { Error } {
+    if keys.kind == .Null { return }
+    if keys.kind != .List || keys.names.len() != keys.items.len() { fail Error { message: "invalid lazy-load database index" } }
+    let used: Set<str> = Set.new()
+    for i in 0..keys.names.len() {
+        if keys.names[i].is_empty() || keys.name_na.get_cloned(i) == .Some(true) || !used.insert(keys.names[i].clone()) {
+            fail Error { message: "invalid name in lazy-load database index" }
+        }
+        let _ = package_extent(keys.items[i])?
+    }
+}
+
+priv fn package_open_database(mut s: Runtime, base: str, pkg: str, scope: u64) -> u64 fails { Error } {
+    let index = package_read_rds(mut s,"$base.rdx")?
+    let variables = package_field(index,"variables")
+    let references = package_field(index,"references")
+    let mode = package_compression(package_field(index,"compressed"))?
+    if !index.names.contains("variables") || !(references.kind is .Null | .List) ||
+        references.names.len() != references.items.len() {
+        fail Error { message: "invalid lazy-load database index '$base.rdx'" }
+    }
+    package_check_keys(variables)?
+    let db = LazyDatabase { path: "$base.rdb", mode, package: pkg.clone(), scope, variables: move variables }
+    for i in 0..references.items.len() {
+        let key = references.names[i]
+        let value = references.items[i]
+        if key.is_empty() || db.references.contains(key) { fail Error { message: "invalid lazy-load reference name" } }
+        if value.kind == .List {
+            let _ = package_extent(package_field(value,"eagerKey"))?
+            package_check_keys(package_field(value,"lazyKeys"))?
+        } else { let _ = package_extent(value)? }
+        db.references.insert(key.clone(),value.clone())
+    }
+    let id = s.packages.databases.len()
+    s.packages.databases.push(move db)
+    id
+}
+
+priv fn package_install_keys(mut s: Runtime, id: u64, scope: u64, keys: Value) fails { Error } {
+    if scope == 1 || scope >= s.frames.len() { fail Error { message: "invalid 'envir' argument" } }
+    for key in keys.names { check_binding(s,scope,key)? }
+    for i in 0..keys.items.len() {
+        let record = s.packages.records.len()
+        let extent = package_extent(keys.items[i])?
+        s.packages.records.push(PackageRecord { database: id, extent })
+        let promise = s.promises.len()
+        s.promises.push(Promise { env: scope, lazy_record: .Some(record) })
+        s.frames[scope].locals.insert(keys.names[i].clone(),.Lazy(promise))
+    }
+    if !keys.items.is_empty() { s.captures += 1 }
+}
+
+priv fn package_install_database(mut s: Runtime, base: str, pkg: str, scope: u64) fails { Error } {
+    let id = package_open_database(mut s,base,pkg,scope)?
+    let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+    package_install_keys(mut s,id,scope,keys)?
+}
+
+priv fn package_record_bytes(s: Runtime, id: u64, extent: PackageExtent) -> Vec<u8> fails { Error } {
+    let db = s.packages.databases[id]
+    let .Some(file) = entry_id(s.files,db.path) else { fail Error { message: "cannot open lazy-load database '${db.path}'" } }
+    let bytes = s.files.entries[file].bytes
+    let end = extent.offset + extent.length
+    if end > bytes.len() || extent.length > MAX_LENGTH {
+        fail Error { message: "invalid extent in lazy-load database '${db.path}' at offset ${extent.offset}" }
+    }
+    package_unpack_record(bytes.slice(extent.offset,end),db.mode)?
+}
+
+// A record can visit the same persistent reference recursively. Publish
+// placeholders before decoding edges, but commit them only when the entire
+// outermost record succeeds, in lockstep with decode_snapshot's rollback.
+priv fn package_decode_record(mut s: Runtime, id: u64, extent: PackageExtent) -> Value fails { Error } {
+    if id >= s.packages.databases.len() || s.packages.databases[id].depth >= 128 {
+        fail Error { message: "invalid or excessively nested lazy-load reference" }
+    }
+    let bytes = package_record_bytes(s,id,extent)?
+    let reader = read_snapshot_header(move bytes,false,true)?
+    reader.database = .Some(id)
+    reader.caller = s.packages.databases[id].scope
+    reader.package = s.packages.databases[id].package.clone()
+    if !reader.package.is_empty() { reader.package_scope = .Some(s.packages.databases[id].scope) }
+    let previous = s.packages.databases[id].building.len()
+    let records = s.packages.records.len()
+    s.packages.databases[id].depth += 1
+    let complete = false
+    defer {
+        s.packages.databases[id].depth -= 1
+        if !complete {
+            s.packages.records.truncate(records)
+            while s.packages.databases[id].building.len() > previous {
+                let k = s.packages.databases[id].building.pop() ?? ""
+                let _ = s.packages.databases[id].restored.remove(k)
+            }
+        }
+        if s.packages.databases[id].depth == 0 { s.packages.databases[id].building.clear() }
+    }
+    let value = decode_snapshot(mut s,mut reader)?
+    if s.packages.databases[id].depth == 1 { s.packages.databases[id].root_promise = reader.root_promise }
+    complete = true
+    value
+}
+
+priv fn force_package_record(mut s: Runtime, id: u64) -> Value fails { Error, Jump } {
+    let .Some(record) = s.packages.records.get_cloned(id) else { fail Error { message: "invalid lazy-load record" } }
+    if record.database >= s.packages.databases.len() { fail Error { message: "invalid lazy-load database" } }
+    if record.reference is .Some(key) {
+        let database = record.database
+        let previous = s.packages.databases[database].building.len()
+        let mark = graph_mark(s)
+        let complete = false
+        let records = s.packages.records.len()
+        // A lazyLoadDBexec callback may call envhook directly, without
+        // an enclosing object reader to roll back failed placeholders.
+        s.packages.databases[database].depth += 1
+        defer {
+            s.packages.databases[database].depth -= 1
+            if !complete {
+                discard_graph(mut s,mark)
+                s.packages.records.truncate(records)
+                while s.packages.databases[database].building.len() > previous {
+                    let label = s.packages.databases[database].building.pop() ?? ""
+                    let _ = s.packages.databases[database].restored.remove(label)
+                }
+            }
+            if s.packages.databases[database].depth == 0 { s.packages.databases[database].building.clear() }
+        }
+        let result = restore_package_reference(mut s,database,[key.clone()])?
+        complete = true
+        return result
+    }
+    let path = s.packages.databases[record.database].path.clone()
+    let value = package_decode_record(mut s,record.database,record.extent) catch {
+        Error { message,.. } => fail Error { message: "lazy-load database '$path' at offset ${record.extent.offset}: $message" }
+    }
+    if s.packages.databases[record.database].root_promise is .Some(promise) {
+        return force_promise(mut s,promise,"",0)?
+    }
+    value
+}
+
+priv fn restore_package_reference(mut s: Runtime, database: u64, key: Vec<str>) -> Value fails { Error } {
+    if database >= s.packages.databases.len() || key.is_empty() { fail Error { message: "invalid persistent reference" } }
+    if s.packages.databases[database].hook is .Some(hook) {
+        let caller = s.packages.databases[database].scope
+        let callback = hook.clone()
+        return invoke_values(mut s,caller,callback,[Value { kind: .Character, strings: key.clone() }],[""]) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer from lazy-load restore hook" }
+        }
+    }
+    if key.len() != 1 { fail Error { message: "invalid lazy-load reference key" } }
+    let name = key[0]
+    if s.packages.databases[database].restored.lookup(name) is .Some(value) { return value.clone() }
+    let .Some(spec) = s.packages.databases[database].references.lookup(name) else {
+        fail Error { message: "unknown persistent reference '$name'" }
+    }
+    let scope = package_frame(mut s,"",2)
+    let value = Value { kind: .Environment, id: scope }
+    s.packages.databases[database].building.push(name.clone())
+    s.packages.databases[database].restored.insert(name.clone(),value.clone())
+    let eager = if spec.kind == .List { package_field(spec,"eagerKey") } else { spec.clone() }
+    let data = package_decode_record(mut s,database,package_extent(eager)?)?
+    if data.kind != .List { fail Error { message: "invalid lazy-load environment record '$name'" } }
+    let parent = package_field(data,"enclos")
+    let parent_id: u64 = match parent.kind {
+        .Null => 1
+        .Environment => parent.id
+        _ => fail Error { message: "invalid lazy-load environment parent" }
+    }
+    if parent_id >= s.frames.len() || reaches_frame(s,parent_id,scope) { fail Error { message: "cyclic lazy-load environment parent" } }
+    s.frames[scope].parent = .Some(parent_id)
+    let bindings = package_field(data,"bindings")
+    if !(bindings.kind is .Null | .List) || bindings.names.len() != bindings.items.len() {
+        fail Error { message: "invalid lazy-load environment bindings" }
+    }
+    for i in 0..bindings.names.len() {
+        s.frames[scope].locals.insert(bindings.names[i].clone(),.Bound(bindings.items[i].clone()))
+    }
+    if spec.kind == .List { package_install_keys(mut s,database,scope,package_field(spec,"lazyKeys"))? }
+    lazy_restore_controls(mut s,database,scope,data)?
+    let attrs = package_field(data,"attributes")
+    apply_stream_attrs(mut value,attrs)?
+    if value.attrs.get_view("name") is .Some(label) && label.kind == .Character && label.len() == 1 {
+        s.frames[scope].label = label.text(0)
+    }
+    value.s4 = (package_field(data,"isS4").nums.get_cloned(0) ?? 0.0) == 1.0
+    s.frames[scope].locked = (package_field(data,"locked").nums.get_cloned(0) ?? 0.0) == 1.0
+    s.packages.databases[database].restored.insert(name.clone(),value.clone())
+    value
+}
+
+// Additional binding controls are present only for a frame that carried
+// them. A normal GNU environment record takes the empty path here.
+priv fn lazy_restore_controls(mut s: Runtime, database: u64, scope: u64, data: Value) fails { Error } {
+    let active = package_field(data,".rblood.active")
+    for name in active.strings {
+        let .Some(.Bound(fun)) = s.frames[scope].locals.lookup(name) else { fail stream_error() }
+        if !(fun.kind is .Builtin | .Closure) { fail stream_error() }
+        s.frames[scope].locals.insert(name.clone(),.Active(fun.clone()))
+    }
+    let locked = package_field(data,".rblood.locked")
+    for name in locked.strings {
+        if !s.frames[scope].locals.contains(name) { fail stream_error() }
+        let _ = s.frames[scope].locked_bindings.insert(name.clone())
+    }
+    let absent = package_field(data,".rblood.absent")
+    for name in absent.strings {
+        let .Some(.Lazy(id)) = s.frames[scope].locals.lookup(name) else { fail stream_error() }
+        s.promises[id].absent = true
+    }
+    let dots = package_field(data,".rblood.dots")
+    if dots.kind == .Null { return }
+    if dots.kind != .List || dots.items.len() != dots.names.len() { fail stream_error() }
+    s.frames[scope].has_dots = true
+    for i in 0..dots.len() {
+        let extent = package_extent(dots.items[i])?
+        let index = s.packages.records.len()
+        s.packages.records.push(PackageRecord { database,extent })
+        let promise = s.promises.len()
+        s.promises.push(Promise { env: scope,lazy_record: .Some(index) })
+        s.frames[scope].dots.push(Actual { name: dots.names[i].clone(),promise })
+    }
+}

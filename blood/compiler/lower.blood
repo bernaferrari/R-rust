@@ -7,6 +7,11 @@ priv enum Opcode {
     Literal
     Lookup
     Discard
+    ReturnTop
+    Duplicate
+    Swap
+    Invisible
+    Bind
     Visible
     InvisibleNull
     Store

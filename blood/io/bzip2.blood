@@ -1,0 +1,200 @@
+namespace rblood
+
+priv fn is_bzip2(bytes: Vec<u8>) -> bool {
+    bytes.len() >= 3 && bytes[0] == 'B' && bytes[1] == 'Z' && bytes[2] == 'h'
+}
+
+priv fn bz_error() -> Error { Error { message: "invalid bzip2 stream" } }
+
+priv fn bz_bits(bytes: Vec<u8>, mut pos: u64, count: u64) -> u64 fails { Error } {
+    if pos+count > 8*bytes.len() { fail bz_error() }
+    let value: u64 = 0
+    for _ in 0..count {
+        value = (value << 1) | ((bytes[pos/8].to_u64() >> (7-pos%8)) & 1)
+        pos += 1
+    }
+    value
+}
+
+// Bzip2 uses a non-reflected CRC-32 and a rotation before each new block.
+priv fn bz_crc(bytes: Vec<u8>, start: u64, end: u64) -> u64 {
+    let crc: u64 = 0xffffffff
+    for i in start..end {
+        crc ^= bytes[i].to_u64() << 24
+        for _ in 0..8 {
+            let high = (crc & 0x80000000) != 0
+            crc = (crc << 1) & 0xffffffff
+            if high { crc ^= 0x04c11db7 }
+        }
+    }
+    crc ^ 0xffffffff
+}
+
+priv fn bz_join(crc: u64, block: u64) -> u64 {
+    (((crc << 1) & 0xffffffff) | (crc >> 31)) ^ block
+}
+
+priv fn bz_front(mut symbols: Vec<u8>, index: u64) -> u8 {
+    let value = symbols[index]
+    let i = index
+    while i > 0 {
+        symbols[i] = symbols[i-1]
+        i -= 1
+    }
+    symbols[0] = value
+    value
+}
+
+// Canonical Huffman codes of length k occupy a contiguous interval,
+// and ties are resolved in the original alphabet order.
+priv struct BzTable {
+    first: Vec<u64> = []
+    offset: Vec<u64> = []
+    ordered: Vec<u64> = []
+}
+
+priv fn bz_table(bytes: Vec<u8>, mut pos: u64, n: u64) -> BzTable fails { Error } {
+    let lengths: Vec<u64> = []
+    let width = bz_bits(bytes,mut pos,5)?
+    for _ in 0..n {
+        loop {
+            if width == 0 || width > 20 { fail bz_error() }
+            if bz_bits(bytes,mut pos,1)? == 0 { break }
+            if bz_bits(bytes,mut pos,1)? == 0 { width += 1 } else { width -= 1 }
+        }
+        lengths.push(width)
+    }
+    let table = BzTable {}
+    let next: u64 = 0
+    for k in 1..21 {
+        next *= 2
+        table.first.push(next)
+        table.offset.push(table.ordered.len())
+        for j in 0..n {
+            if lengths[j] == k { table.ordered.push(j); next += 1 }
+        }
+        if next > (1u64 << k) { fail bz_error() }
+    }
+    table.offset.push(n)
+    table
+}
+
+priv fn bz_symbol(bytes: Vec<u8>, mut pos: u64, table: BzTable) -> u64 fails { Error } {
+    let code: u64 = 0
+    for k in 0..20 {
+        code = (code << 1) | bz_bits(bytes,mut pos,1)?
+        if code >= table.first[k] {
+            let i = table.offset[k]+code-table.first[k]
+            if i < table.offset[k+1] { return table.ordered[i] }
+        }
+    }
+    fail bz_error()
+}
+
+priv fn bz_block(bytes: Vec<u8>, mut pos: u64, bound: u64) -> Vec<u8> fails { Error } {
+    let alphabet: Vec<u8> = []
+    let groups = bz_bits(bytes,mut pos,16)?
+    for i in 0..16 {
+        if ((groups >> (15-i)) & 1) == 0 { continue }
+        for j in 0..16 {
+            if bz_bits(bytes,mut pos,1)? != 0 { alphabet.push((16*i+j).to_u8()) }
+        }
+    }
+    let n = alphabet.len()
+    let count = bz_bits(bytes,mut pos,3)?
+    let runs = bz_bits(bytes,mut pos,15)?
+    if n == 0 || count < 2 || count > 6 || runs == 0 || runs > 18002 { fail bz_error() }
+    let selectors: Vec<u64> = []
+    let order: Vec<u8> = []
+    for i in 0..count { order.push(i.to_u8()) }
+    for _ in 0..runs {
+        let i: u64 = 0
+        while bz_bits(bytes,mut pos,1)? != 0 {
+            i += 1
+            if i >= count { fail bz_error() }
+        }
+        selectors.push(bz_front(mut order,i).to_u64())
+    }
+    let tables: Vec<BzTable> = []
+    for _ in 0..count { tables.push(bz_table(bytes,mut pos,n+2)?) }
+    let last: Vec<u8> = []
+    let weight: u64 = 1
+    for i in 0..runs*50 {
+        let code = bz_symbol(bytes,mut pos,tables[selectors[i/50]])?
+        if code < 2 {
+            let extra = weight*(1+code)
+            if extra > bound-last.len() { fail bz_error() }
+            for _ in 0..extra { last.push(alphabet[0]) }
+            weight *= 2
+        } else if code == n+1 { return last }
+        else {
+            if last.len() >= bound { fail bz_error() }
+            last.push(bz_front(mut alphabet,code-1))
+            weight = 1
+        }
+    }
+    fail bz_error()
+}
+
+// Invert the Burrows-Wheeler transform by ranking occurrences of each
+// byte. Decode the initial run-length stage as we walk the permutation.
+priv fn bz_expand(last: Vec<u8>, origin: u64, mut out: Vec<u8>, limit: u64) fails { Error } {
+    if origin >= last.len() { fail bz_error() }
+    let offset = Vec.filled<u64>(257,0)
+    for b in last { offset[b.to_u64()+1] += 1 }
+    for j in 1..257 { offset[j] += offset[j-1] }
+    let next = Vec.filled<u64>(last.len(),0)
+    for i in 0..last.len() {
+        let b = last[i].to_u64()
+        next[offset[b]] = i
+        offset[b] += 1
+    }
+    let row = origin
+    let previous: u8 = 0
+    let count: u64 = 0
+    for _ in 0..last.len() {
+        row = next[row]
+        let b = last[row]
+        if count == 4 {
+            if b.to_u64() > limit-out.len() { fail bz_error() }
+            for _ in 0..b.to_u64() { out.push(previous) }
+            count = 0
+        } else {
+            if out.len() >= limit { fail bz_error() }
+            out.push(b)
+            count = if previous == b { count+1 } else { 1 }
+            previous = b
+        }
+    }
+    if count == 4 { fail bz_error() }
+}
+
+priv fn decompress_bzip2(bytes: Vec<u8>, limit: u64) -> Vec<u8> fails { Error } {
+    if !is_bzip2(bytes) { fail bz_error() }
+    let pos: u64 = 0
+    let out: Vec<u8> = []
+    while pos < 8*bytes.len() {
+        if bz_bits(bytes,mut pos,24)? != 0x425a68 { fail bz_error() }
+        let size = bz_bits(bytes,mut pos,8)?
+        if size < 49 || size > 57 { fail bz_error() }
+        let combined: u64 = 0
+        loop {
+            let magic = bz_bits(bytes,mut pos,48)?
+            let crc = bz_bits(bytes,mut pos,32)?
+            if magic == 0x177245385090 {
+                if crc != combined { fail Error { message: "bzip2 stream CRC mismatch" } }
+                pos = ((pos+7)/8)*8
+                break
+            }
+            if magic != 0x314159265359 { fail bz_error() }
+            if bz_bits(bytes,mut pos,1)? != 0 { fail Error { message: "randomized bzip2 blocks are unsupported" } }
+            let origin = bz_bits(bytes,mut pos,24)?
+            let last = bz_block(bytes,mut pos,(size-48)*100000)?
+            let start = out.len()
+            bz_expand(last,origin,mut out,std.num.min(limit,MAX_LENGTH))?
+            if crc != bz_crc(out,start,out.len()) { fail Error { message: "bzip2 block CRC mismatch" } }
+            combined = bz_join(combined,crc)
+        }
+    }
+    out
+}

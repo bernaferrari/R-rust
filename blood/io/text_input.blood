@@ -118,6 +118,7 @@ priv fn text_read_lines(bytes: Vec<u8>, mut input: LineInput, n: u64) -> Value f
 }
 
 priv fn decompress_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    if is_bzip2(bytes) { return decompress_bzip2(bytes,MAX_LENGTH)? }
     if bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd { return xz_unpack(bytes)? }
     std.compress.gzip.decompress(bytes,MAX_LENGTH) catch {
         err => fail Error { message: "invalid gzip input: $err" }
@@ -127,7 +128,7 @@ priv fn decompress_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
 priv fn input_compressed(fs: Files, cursor: ReadCursor) -> bool {
     if cursor.handle_id.is_some() { return false }
     let bytes = fs.entries[cursor.entry].bytes
-    (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
+    is_bzip2(bytes) || (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
         (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd)
 }
 

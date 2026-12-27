@@ -10,7 +10,7 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
     if name == "all.names" && call.args.len() != 5 {
         fail Error { message: "${call.args.len()-1} arguments passed to .Internal(all.names) which requires 4" }
     }
-    if !(name is "all.names" | "stop" | ".dfltStop" | "warning" | ".dfltWarn" | "gettext" | "ngettext" | "bindtextdomain" |
+    if !compiler_internal_name(name) && !is_lazy_builtin(name) && !(name is "all.names" | "stop" | ".dfltStop" | "warning" | ".dfltWarn" | "gettext" | "ngettext" | "bindtextdomain" |
         "geterrmessage" | "seterrmessage" | "printDeferredWarnings" | "interruptsSuspended" |
         "mean" | "eval" | "length" | "typeof" | "is.na" | "cbind" | "rbind" | "class" | "match" | "pmatch" |
         "charmatch" | "inherits" | "anyNA" | "is.vector" | "paste" | "paste0" | "identical" | "which") {
@@ -19,6 +19,7 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
     let args: Vec<Value> = []
     for i in 1..call.args.len() { args.push(eval(mut s,env,call.args[i])?) }
     s.visible = true
+    if compiler_internal_name(name) { return compiler_internal(mut s,env,name,args)? }
     match name {
         "stop" | ".dfltStop" => {
             let message = io_string(args,call.names,"message",if name == "stop" { 1 } else { 0 },"")

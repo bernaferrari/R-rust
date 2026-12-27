@@ -1,0 +1,79 @@
+namespace rblood
+
+// AS 181 with Royston's AS R94 corrections. The coefficient and
+// significance polynomials follow r-base/primitives/htest_native/swilk.rs.
+priv fn shapiro_weights(n: u64) -> Vec<f64> {
+    if n == 3 { return [0.70710678] }
+    let a: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 1..=(n/2) {
+        let z = normal_quantile((i.to_f64()-0.375)/(n.to_f64()+0.25))
+        a.push(z)
+        sum += z*z
+    }
+    sum *= 2.0
+    let norm = sum.sqrt()
+    let r = 1.0/n.to_f64().sqrt()
+    let first = r*(0.221157+r*(-0.147981+r*(-2.07119+r*(4.434685-2.706056*r))))-a[0]/norm
+    let raw = sum-2.0*a[0]*a[0]
+    let adjusted = 1.0-2.0*first*first
+    a[0] = first
+    let start: u64 = 1
+    if n > 5 {
+        let second = -a[1]/norm+r*(0.042981+r*(-0.293762+r*(-1.752461+r*(5.682633-3.582633*r))))
+        raw -= 2.0*a[1]*a[1]
+        adjusted -= 2.0*second*second
+        a[1] = second
+        start = 2
+    }
+    let divisor = -(raw/adjusted).sqrt()
+    for i in start..a.len() { a[i] /= divisor }
+    a
+}
+
+priv fn shapiro_significance(n: f64, w: f64, complement: f64) -> f64 {
+    if n == 3.0 { return (1.90985931710274*(w.sqrt().asin()-1.04719755119660)).max(0.0) }
+    let y = complement.ln()
+    let (mean,log_sd) = if n <= 11.0 {
+        let gamma = -2.273+0.459*n
+        if y >= gamma { return 1e-99 }
+        y = -(gamma-y).ln()
+        (0.544+n*(-0.39978+n*(0.025054-0.0006714*n)),1.3822+n*(-0.77857+n*(0.062767-0.0020322*n)))
+    } else {
+        let l = n.ln()
+        (-1.5861+l*(-0.31082+l*(-0.083751+0.0038915*l)),-0.4803+l*(-0.082676+0.0030302*l))
+    }
+    normal_log_tail((mean-y)/log_sd.exp()).exp()
+}
+
+priv fn shapiro_test(input: Value) -> Value fails { Error } {
+    let x = clean_sample(input)?
+    let n = x.len()
+    if n < 3 || n > 5000 { fail Error { message: "sample size must be between 3 and 5000" } }
+    sample_sort(mut x)
+    let base = x[0]
+    let range = x[n-1]-base
+    if range == 0.0 { fail Error { message: "all 'x' values are identical" } }
+    let a = shapiro_weights(n)
+    let sx: f64 = 0.0
+    for i in 0..n {
+        x[i] = (x[i]-base)/range
+        sx += x[i]
+    }
+    sx /= n.to_f64()
+    let xx: f64 = 0.0
+    let aa: f64 = 0.0
+    let ax: f64 = 0.0
+    for i in 0..n {
+        let j = n-1-i
+        let score = if i < j { -a[i] } else if i > j { a[j] } else { 0.0 }
+        let centered = x[i]-sx
+        xx += centered*centered
+        aa += score*score
+        ax += score*centered
+    }
+    let norm = (xx*aa).sqrt()
+    let complement = ((norm-ax)*(norm+ax)/(xx*aa)).max(0.0)
+    let w = 1.0-complement
+    hypothesis("Shapiro-Wilk normality test",named_stat("W",w),Value {},shapiro_significance(n.to_f64(),w,complement))
+}

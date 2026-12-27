@@ -2,5 +2,5 @@ Package {
     name: "rblood"
     toolchain: "0.0.25"
     entry: "rblood.main"
-    deps: [Dep { name: "csv", source: .Blood }, Dep { name: "regex", source: .Blood }]
+    deps: [Dep { name: "csv", source: .Blood }, Dep { name: "regex", source: .Blood }, Dep { name: "xz", source: .Blood }]
 }

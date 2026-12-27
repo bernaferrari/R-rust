@@ -1,0 +1,201 @@
+namespace rblood
+
+// The session retains the original integer vector and constant pool for
+// disassembly and interchange. Instructions never contain host addresses.
+priv struct GnuCode {
+    words: Value = Value { kind: .Integer,nums: [12.0] }
+    constants: Vec<Value> = []
+}
+
+priv fn bc_invalid() -> Error { Error { message: "malformed byte code" } }
+
+priv fn bc_word(code: GnuCode, pc: u64) -> u64 fails { Error } {
+    if pc >= code.words.len() || code.words.is_na(pc) || code.words.nums[pc] < 0.0 { fail bc_invalid() }
+    code.words.nums[pc].to_u64()
+}
+
+priv fn bc_index(code: GnuCode, pc: u64) -> u64 fails { Error } {
+    let k = bc_word(code,pc)?
+    if k >= code.constants.len() { fail bc_invalid() }
+    k
+}
+
+priv fn bc_compatible(code: GnuCode) -> bool {
+    let version = code.words.nums[0]
+    version >= 9.0 && version <= 12.0 && !(code.words.len() == 2 && code.words.nums[1] == 0.0)
+}
+
+priv fn bc_instructions(code: GnuCode) -> Vec<u64> fails { Error } {
+    let indices: Vec<u64> = []
+    let pc: u64 = 1
+    while pc < code.words.len() {
+        indices.push(pc)
+        let (_,width) = gnu_opcode(bc_word(code,pc)?)?
+        pc += 1+width
+    }
+    if pc != code.words.len() || indices.is_empty() { fail bc_invalid() }
+    indices
+}
+
+priv fn gnu_listing(s: Runtime, id: u64, depth: u64, symbolic: bool) -> Value fails { Error } {
+    if id >= s.gnu_code.len() || depth > 100 { fail bc_invalid() }
+    let code = s.gnu_code[id]
+    let decoded = Value { kind: .List,items: [integer(code.words.nums[0].to_i64())] }
+    if !symbolic { decoded = code.words.clone() }
+    else if bc_compatible(code) {
+        for pc in bc_instructions(code)? {
+            let (name,width) = gnu_opcode(bc_word(code,pc)?)?
+            decoded.items.push(symbol(name))
+            for j in 0..width {
+                decoded.items.push(integer(code.words.nums[pc+1+j].to_i64()))
+            }
+        }
+    } else { decoded.items.push(symbol("BCMISMATCH.OP")) }
+    let pool = Value { kind: .List }
+    for x in code.constants {
+        if x.kind == .Expression && x.bytecode is .Some(nested) {
+            pool.items.push(gnu_listing(s,nested,depth+1,symbolic)?)
+        } else { pool.items.push(x.clone()) }
+    }
+    Value { kind: .List,items: [symbol(".Code"),decoded,pool] }
+}
+
+// Choose the execution path for the entire body before evaluating any
+// argument. An unimplemented optimization must never replay side effects.
+priv fn bc_direct(code: GnuCode, indices: Vec<u64>, calls: Map<u64,u64>) -> bool fails { Error } {
+    let supported = true
+    for pc in indices {
+        if calls.contains(pc) { continue }
+        let op = bc_word(code,pc)?
+        match op {
+            1 | 2 | 4 | 5 | 15 | 17 | 18 | 19 | 94 | 100 | 101 | 124 | 125 | 126 | 127 | 128 => {}
+            3 | 16 | 20 | 22 | 40 | 95 | 123 => { let _ = bc_index(code,pc+1)? }
+            _ if (op >= 42 && op <= 59) || (op >= 116 && op <= 118) || (op >= 120 && op <= 122) => {
+                let call = code.constants[bc_index(code,pc+1)?]
+                if call.kind != .Language || call.items.is_empty() || call.items[0].kind != .Symbol ||
+                    !is_builtin(call.items[0].text(0)) { supported = false }
+            }
+            _ => { supported = false }
+        }
+    }
+    supported
+}
+
+priv fn bc_lower(mut s: Runtime, code: GnuCode, indices: Vec<u64>, calls: Map<u64,u64>) -> u64 fails { Error } {
+    let plan = CompiledBody {}
+    let labels: Map<u64,u64> = Map.new()
+    let patches: Vec<u64> = []
+    let nodes: Map<u64,u64> = Map.new()
+    for pc in indices {
+        labels.insert(pc,plan.code.len())
+        let op = bc_word(code,pc)?
+        let inst = Instruction { op: .Discard,node: 0 }
+        match op {
+            1 => { inst.op = .ReturnTop }
+            2 | 3 => {
+                inst.op = if op == 2 { .GoTo } else { .IfFalse }
+                inst.operand = bc_word(code,pc+op-1)?
+                patches.push(plan.code.len())
+            }
+            4 => {}
+            23 | 24 | 25 | 26 => {
+                let .Some(k) = calls.lookup(pc) else { fail bc_invalid() }
+                inst.op = .Interpret
+                inst.node = install_language(mut s,code.constants[k],0)?
+            }
+            5 | 101 => { inst.op = .Duplicate; inst.operand = if op == 5 { 1 } else { 2 } }
+            15 => { inst.op = .Invisible }
+            16 => {
+                let k = bc_index(code,pc+1)?
+                emit_constant(mut plan,0,code.constants[k].clone())
+                continue
+            }
+            17 | 18 | 19 => {
+                emit_constant(mut plan,0,if op == 17 { Value {} } else { logical(op == 18) })
+                continue
+            }
+            94 => { inst.op = .Visible }
+            100 => { inst.op = .Swap }
+            // GNU reference counting instructions have no effect on Blood values.
+            124 | 125 | 126 | 127 | 128 => continue
+            _ => {
+                let k = bc_index(code,pc+1)?
+                let x = code.constants[k]
+                if nodes.lookup(k) is .Some(id) { inst.node = id }
+                else {
+                    inst.node = install_language(mut s,x,0)?
+                    nodes.insert(k,inst.node)
+                }
+                if op is 20 | 22 | 95 {
+                    if x.kind != .Symbol { fail bc_invalid() }
+                    inst.op = if op == 20 { .Lookup } else { .Bind }
+                    inst.operand = if op == 95 { 1 } else { 0 }
+                } else if op == 123 {
+                    if x.kind != .Language || x.items.is_empty() || x.items[0].kind != .Symbol ||
+                        s.code[inst.node].kind != .Call { fail bc_invalid() }
+                    inst.op = .Guard
+                    inst.operand = bc_word(code,pc+2)?
+                    patches.push(plan.code.len())
+                } else if op == 40 {
+                    if x.kind != .Language { fail bc_invalid() }
+                    inst.op = .Interpret
+                } else {
+                    inst.op = .Invoke
+                    inst.operand = if op is 42 | 43 | 49 | 50 | 59 | 116 | 118 | 121 | 122 { 1 } else { 2 }
+                    if x.items.len() != inst.operand+1 || s.code[inst.node].kind != .Call { fail bc_invalid() }
+                }
+            }
+        }
+        plan.code.push(inst)
+    }
+    for i in patches {
+        let .Some(target) = labels.lookup(plan.code[i].operand) else { fail bc_invalid() }
+        if target >= plan.code.len() { fail bc_invalid() }
+        plan.code[i].operand = target
+    }
+    bc_stack_shape(plan)?
+    let id = s.plans.len()
+    s.plans.push(move plan)
+    id
+}
+
+priv fn register_gnu_code(mut s: Runtime, move code: GnuCode) -> Value fails { Error } {
+    let source = code.constants[0].clone()
+    let plan: u64 = 0
+    let direct = false
+    if bc_compatible(code) {
+        let calls: Map<u64,u64> = Map.new()
+        let indices = bc_collapse_calls(code,bc_instructions(code)?,mut calls)?
+        if bc_direct(code,indices,calls)? {
+            plan = bc_lower(mut s,code,indices,calls)?
+            direct = true
+        }
+    }
+    if !direct {
+        let root = install_language(mut s,source,0)?
+        plan = compile_roots(mut s,[root])?
+    }
+    let id = s.gnu_code.len()
+    s.gnu_code.push(move code)
+    Value { kind: .Expression,classes: ["bytecode"],bytecode: .Some(id),plan: .Some(plan),
+        strings: [deparse_value(source)],items: [source] }
+}
+
+priv fn restore_bytecode(mut s: Runtime, body: Value) -> Value fails { Error } {
+    let .Some(id) = body.bytecode else { return body.clone() }
+    if id >= s.gnu_code.len() { fail bc_invalid() }
+    let expr = s.gnu_code[id].constants[0].clone()
+    // A version mismatch discards compiled status on a closure. Its
+    // original body remains available for evaluation and a later JIT.
+    if bc_compatible(s.gnu_code[id]) {
+        expr.plan = body.plan
+        expr.bytecode = .Some(id)
+    }
+    expr
+}
+
+priv fn closure_bytecode(s: Runtime, closure: Closure, body: Value) -> Value fails { Error } {
+    let .Some(id) = closure.bytecode else { return body.clone() }
+    if id >= s.gnu_code.len() { fail bc_invalid() }
+    Value { kind: .Expression,bytecode: .Some(id),plan: closure.plan,classes: ["bytecode"] }
+}

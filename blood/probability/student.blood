@@ -1,0 +1,150 @@
+namespace rblood
+
+// T = (Z + delta) / U, Z standard normal, df * U^2 chi-square(df).
+// AS 243's odd and even series can nearly cancel for opposite signs.
+// Integrate the conditional normal tail or density itself to retain the
+// small probability. The log U change of variables handles fractional df
+// and the algebraic tails without imposing a finite cutoff on T.
+@derive(Copy)
+priv struct StudentIntegral {
+    df: f64
+    log_x: f64
+    delta: f64
+    lower: bool
+    density: bool
+}
+
+priv fn student_weight(df: f64, z: f64) -> f64 {
+    let t = 2.0*z
+    if t > 700.0 { return -std.f64.INFINITY }
+    if t.abs() >= 0.001 { return 0.5*df*(t-t.expm1()) }
+    let series = 0.5+t*(1.0/6.0+t*(1.0/24.0+t*(1.0/120.0+t*(1.0/720.0+t/5040.0))))
+    -0.5*df*t*t*series
+}
+
+priv fn student_log_integrand(spec: StudentIntegral, z: f64) -> f64 {
+    let weight = student_weight(spec.df,z)
+    if weight.is_infinite() { return weight }
+    let d = (spec.log_x+z).exp()-spec.delta
+    if spec.density { return weight+z-0.9189385332046727-0.5*d*d }
+    weight+normal_log_tail(if spec.lower { d } else { -d })
+}
+
+priv fn student_log_derivative(spec: StudentIntegral, z: f64) -> f64 {
+    let w = (spec.log_x+z).exp()
+    if 2.0*z > 700.0 { return -std.f64.INFINITY }
+    let score = -spec.df*(2.0*z).expm1()
+    if w.is_infinite() { return if spec.lower && !spec.density { score } else { -std.f64.INFINITY } }
+    let d = w-spec.delta
+    if spec.density { return score+1.0-w*d }
+    let q = if spec.lower { d } else { -d }
+    let mills = if q < -100.0 { -q-1.0/q+2.0/(q*q*q) }
+        else { (-0.5*q*q-0.9189385332046727-normal_log_tail(q)).exp() }
+    if spec.lower { score+w*mills } else { score-w*mills }
+}
+
+// The derivative divided by U is decreasing, so there is only one
+// maximum. This also bounds the contribution of either discarded tail.
+priv fn student_peak(spec: StudentIntegral) -> f64 {
+    let lo: f64 = -1.0
+    let hi: f64 = 1.0
+    while lo > -2048.0 && student_log_derivative(spec,lo) < 0.0 { lo *= 2.0 }
+    while hi < 512.0 && student_log_derivative(spec,hi) > 0.0 { hi *= 2.0 }
+    for _ in 0..62 {
+        let center = (lo+hi)/2.0
+        if center == lo || center == hi { break }
+        if student_log_derivative(spec,center) > 0.0 { lo = center } else { hi = center }
+    }
+    (lo+hi)/2.0
+}
+
+// Symmetric 16-point Gauss-Legendre quadrature on one log-scale panel.
+priv fn student_panel(spec: StudentIntegral, a: f64, b: f64, peak: f64) -> f64 {
+    let nodes: [f64;8] = [0.09501250983763744,0.2816035507792589,0.45801677765722737,
+        0.6178762444026438,0.755404408355003,0.8656312023878318,0.9445750230732326,0.9894009349916499]
+    let weights: [f64;8] = [0.1894506104550685,0.1826034150449236,0.16915651939500254,
+        0.14959598881657674,0.12462897125553388,0.09515851168249278,0.06225352393864789,0.027152459411754095]
+    let center = 0.5*(a+b)
+    let half = 0.5*(b-a).abs()
+    let sum: f64 = 0.0
+    for i in 0..8 {
+        let delta = half*nodes[i]
+        let left = student_log_integrand(spec,center-delta)-peak
+        let right = student_log_integrand(spec,center+delta)-peak
+        sum += weights[i]*(left.exp()+right.exp())
+    }
+    half*sum
+}
+
+priv fn student_integral(spec: StudentIntegral) -> f64 {
+    let mode = student_peak(spec)
+    let peak = student_log_integrand(spec,mode)
+    if !peak.is_finite() { return peak }
+    let w = (spec.log_x+mode).exp()
+    let scale = (spec.df*(2.0*mode).exp()).sqrt()
+    let width = 0.5/scale.hypot(w).max(1.0)
+    let total: f64 = 0.0
+    for direction in [-1.0,1.0] {
+        let step = width
+        let start = mode
+        for _ in 0..128 {
+            let end = start+direction*step
+            // When x*U is far below machine precision, the conditional
+            // probability is constant and the remaining integral is
+            // exponential. Its analytic value matters for very small df.
+            if direction < 0.0 && end < -750.0-spec.log_x.max(0.0) {
+                end = -750.0-spec.log_x.max(0.0)
+            }
+            total += student_panel(spec,start,end,peak)
+            let edge = student_log_integrand(spec,end)-peak
+            if direction < 0.0 && end <= -750.0-spec.log_x.max(0.0) {
+                total += edge.exp()/(spec.df+math_truth(spec.density))
+                break
+            }
+            if edge < -44.0 && edge.exp()*step < 1e-17*total { break }
+            step *= 1.8
+            start = end
+        }
+    }
+    let a = spec.df*0.5
+    0.6931471805599453+prob_gamma_scale(a,a)+peak+total.ln()
+}
+
+priv fn noncentral_student(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    let df = law.a
+    let delta = law.ncp
+    if df.is_infinite() {
+        let z = x-delta
+        if density { return -0.9189385332046727-0.5*z*z }
+        return normal_log_tail(if lower { z } else { -z })
+    }
+    if x == 0.0 {
+        if density { return -prob_log_beta(0.5,df/2.0)-0.5*df.ln()-0.5*delta*delta }
+        return normal_log_tail(if lower { -delta } else { delta })
+    }
+    // Reflect once to x > 0. Evaluate the smaller side directly to
+    // preserve log probabilities close to zero.
+    let shift = if x < 0.0 { -delta } else { delta }
+    let requested = if x < 0.0 { !lower } else { lower }
+    let spec = StudentIntegral { df, log_x: x.abs().ln(), delta: shift, lower: x.abs() < shift, density }
+    if density { return student_integral(spec) }
+    let value = student_integral(spec)
+    if value > -0.2876820724517809 {
+        spec.lower = !spec.lower
+        value = student_integral(spec)
+    }
+    log_tail(value,spec.lower == requested)
+}
+
+priv fn noncentral_student_quantile(law: Law, below: f64, above: f64) -> f64 {
+    if below.is_infinite() { return -std.f64.INFINITY }
+    if above.is_infinite() { return std.f64.INFINITY }
+    let lower = below <= above
+    let target = below.min(above)
+    if law.a.is_infinite() { return law.ncp+inverse_normal(target,lower) }
+    let at_zero = normal_log_tail(if lower { -law.ncp } else { law.ncp })
+    if target == at_zero { return 0.0 }
+    if (target > at_zero) == lower { return law.invert(target,lower) }
+    let reflected = Law { family: .Student, a: law.a, ncp: -law.ncp }
+    -reflected.invert(target,!lower)
+}

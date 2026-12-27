@@ -1,0 +1,196 @@
+namespace rblood
+
+// serialize.c uses a local repetition table for bytecode. Nested code
+// objects share it. Ordinary symbols and environments still use the outer
+// stream reference table. A back edge into an incomplete cons is invalid
+// syntax in the tree representation used by the evaluator.
+priv struct BcRepetitions {
+    size: i64
+    cells: Map<i64,Value> = Map.new()
+    reserved: Set<i64> = Set.new()
+}
+
+priv fn bc_copy(mut r: RReader, value: Value) -> Value fails { Error } {
+    let cost = value_cells(value)+1
+    if cost > r.remaining { fail stream_error() }
+    r.remaining -= cost
+    value.clone()
+}
+
+priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, first: i64, depth: u64) -> Value fails { Error } {
+    if depth > 100 { fail stream_error() }
+    let tag = first
+    let call = false
+    let attrs = Value {}
+    let result = Value { kind: .List,pairlist: true }
+    let named = false
+    let labels: Vec<i64> = []
+    let offsets: Vec<u64> = []
+    loop {
+        if tag == 243 {
+            let ref = read_int(mut r)?
+            let .Some(tail) = reps.cells.get_view(ref) else { fail stream_error() }
+            let copy = bc_copy(mut r,tail)?
+            if result.items.is_empty() { return copy }
+            if copy.kind != .List || !copy.pairlist || !copy.attrs.is_empty() { fail stream_error() }
+            if !copy.names.is_empty() { named = true }
+            for i in 0..copy.items.len() {
+                result.items.push(copy.items[i].clone())
+                result.names.push(copy.names.get_cloned(i) ?? "")
+            }
+            break
+        }
+        if tag == 0 {
+            let atom = read_object(mut s,mut r,depth+1)?
+            if result.items.is_empty() { return atom }
+            if atom.kind != .Null { fail stream_error() }
+            break
+        }
+        if r.remaining == 0 { fail stream_error() }
+        r.remaining -= 1
+        if tag == 244 {
+            let id = read_int(mut r)?
+            if id < 0 || id >= reps.size || reps.reserved.contains(id) { fail stream_error() }
+            let _ = reps.reserved.insert(id)
+            labels.push(id)
+            offsets.push(result.items.len())
+            tag = read_int(mut r)?
+        }
+        if !(tag is 6 | 2 | 239 | 240) { fail stream_error() }
+        if !result.items.is_empty() && tag != 2 { fail stream_error() }
+        if tag is 6 | 240 { call = true }
+        if tag is 239 | 240 { attrs = read_object(mut s,mut r,depth+1)? }
+        let key = read_object(mut s,mut r,depth+1)?
+        if key.kind == .Symbol {
+            result.names.push(key.text(0).clone())
+            named = true
+        } else if key.kind == .Null { result.names.push("") }
+        else { fail stream_error() }
+        let child = read_int(mut r)?
+        result.items.push(read_bc_pair(mut s,mut r,mut reps,child,depth+1)?)
+        tag = read_int(mut r)?
+    }
+    if !named { result.names.clear() }
+    if call { result = as_call(move result.items,move result.names)? }
+    apply_stream_attrs(mut result,attrs)?
+    for i in 0..labels.len() {
+        let start = offsets[i]
+        if start == 0 {
+            reps.cells.insert(labels[i],bc_copy(mut r,result)?)
+        } else {
+            let tail = Value { kind: .List,pairlist: true }
+            for j in start..result.items.len() {
+                tail.items.push(bc_copy(mut r,result.items[j])?)
+                if named { tail.names.push(result.names[j].clone()) }
+            }
+            reps.cells.insert(labels[i],move tail)
+        }
+    }
+    result
+}
+
+priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, depth: u64) -> Value fails { Error } {
+    if depth > 100 { fail stream_error() }
+    let words = read_object(mut s,mut r,depth+1)?
+    if words.kind != .Integer || words.len() == 0 || words.is_na(0) { fail stream_error() }
+    let count = read_int(mut r)?
+    if count < 1 || count.to_u64() > r.remaining || count.to_u64() > r.bytes.len()-r.pos { fail stream_error() }
+    r.remaining -= count.to_u64()
+    let constants: Vec<Value> = []
+    for _ in 0..count.to_u64() {
+        let tag = read_int(mut r)?
+        let x = match tag {
+            21 => read_bc_record(mut s,mut r,mut reps,depth+1)?
+            6 | 2 | 239 | 240 | 243 | 244 => read_bc_pair(mut s,mut r,mut reps,tag,depth+1)?
+            _ => read_object(mut s,mut r,depth+1)?
+        }
+        constants.push(move x)
+    }
+    register_gnu_code(mut s,GnuCode { words,constants })?
+}
+
+priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
+    if !r.session { fail Error { message: "bytecode requires its owning session" } }
+    let size = read_int(mut r)?
+    if size < 0 || size.to_u64() > MAX_LENGTH { fail stream_error() }
+    let reps = BcRepetitions { size }
+    let result = read_bc_record(mut s,mut r,mut reps,depth)?
+    if result.bytecode is .Some(id) && !bc_compatible(s.gnu_code[id]) { return result.items[0].clone() }
+    result
+}
+
+// Expanding shared syntax is valid for GNU R. Use one empty counter slot
+// in the stream and keep identity-bearing objects in the reference table.
+priv fn stream_bc_pair(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    if depth > 100 { fail stream_error() }
+    if x.kind != .Language && !(x.kind == .List && x.pairlist) {
+        stream_int(mut w,0)
+        stream_object(mut s,mut w,x,depth+1)?
+        return
+    }
+    let attrs = attributes(x)
+    let extra = Value { kind: .List,pairlist: true }
+    for i in 0..attrs.items.len() {
+        if attrs.names[i] == "names" { continue }
+        extra.names.push(attrs.names[i].clone())
+        extra.items.push(attrs.items[i].clone())
+    }
+    for i in 0..x.items.len() {
+        let call = i == 0 && x.kind == .Language
+        if i == 0 && !extra.items.is_empty() {
+            stream_int(mut w,if call { 240 } else { 239 })
+            stream_pairs(mut s,mut w,extra,false,depth+1)?
+        } else { stream_int(mut w,if call { 6 } else { 2 }) }
+        let key = x.names.get_cloned(i) ?? ""
+        if key.is_empty() { stream_int(mut w,254) } else { stream_symbol(mut w,key) }
+        stream_bc_pair(mut s,mut w,x.items[i],depth+1)?
+    }
+    stream_int(mut w,0)
+    stream_int(mut w,254)
+}
+
+priv fn bc_constant_tag(x: Value) -> i64 {
+    match x.kind {
+        .Null => 0
+        .Symbol | .Missing => 1
+        .Closure => 3
+        .Environment => 4
+        .Builtin => if is_special(x.text(0)) { 7 } else { 8 }
+        .Logical => 10
+        .Integer => 13
+        .Double => 14
+        .Complex => 15
+        .Character => 16
+        .List => if x.s4 && x.items.is_empty() { 25 } else { 19 }
+        .Expression => 20
+        .Raw => 24
+        .Language => 6
+    }
+}
+
+priv fn stream_bc_record(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fails { Error, Jump } {
+    if id >= s.gnu_code.len() || depth > 100 { fail stream_error() }
+    let words = s.gnu_code[id].words.clone()
+    stream_object(mut s,mut w,words,depth+1)?
+    let n = s.gnu_code[id].constants.len()
+    stream_int(mut w,n.to_i64())
+    for i in 0..n {
+        let item = s.gnu_code[id].constants[i].clone()
+        if item.kind == .Expression && item.bytecode is .Some(inner) {
+            stream_int(mut w,21)
+            stream_bc_record(mut s,mut w,inner,depth+1)?
+        } else if item.kind == .Language || (item.kind == .List && item.pairlist) {
+            stream_bc_pair(mut s,mut w,item,depth+1)?
+        } else {
+            stream_int(mut w,bc_constant_tag(item))
+            stream_object(mut s,mut w,item,depth+1)?
+        }
+    }
+}
+
+priv fn stream_gnu_bytecode(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    let .Some(id) = x.bytecode else { fail stream_error() }
+    stream_int(mut w,21)
+    stream_int(mut w,1)
+    stream_bc_record(mut s,mut w,id,depth)?
+}

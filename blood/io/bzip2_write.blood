@@ -1,0 +1,155 @@
+namespace rblood
+
+priv struct BzWriter {
+    bytes: Vec<u8> = [66,90,104,49]
+    used: u64 = 0
+}
+
+priv fn bz_put(mut w: BzWriter, value: u64, width: u64) {
+    for i in 0..width {
+        if w.used == 0 { w.bytes.push(0) }
+        let k = w.bytes.len()-1
+        let bit = (value >> (width-1-i)) & 1
+        w.bytes[k] |= (bit << (7-w.used)).to_u8()
+        w.used = (w.used+1)%8
+    }
+}
+
+priv fn bz_runs(bytes: Vec<u8>, start: u64, end: u64) -> Vec<u8> {
+    let data: Vec<u8> = []
+    let i = start
+    while i < end {
+        let b = bytes[i]
+        let j = i+1
+        while j < end && j-i < 255 && bytes[j] == b { j += 1 }
+        for _ in 0..std.num.min(j-i,4) { data.push(b) }
+        if j-i >= 4 { data.push((j-i-4).to_u8()) }
+        i = j
+    }
+    data
+}
+
+// Sort rotations by doubling the length of each ranked prefix. Shifting
+// the previous order by k gives a stable second key for counting sort.
+priv fn bz_rotations(data: Vec<u8>) -> Vec<u64> {
+    let n = data.len()
+    let rank = data.map { b => b.to_u64() }
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    let width: u64 = 0
+    let classes: u64 = 256
+    while width < n {
+        let counts = Vec.filled<u64>(classes+1,0)
+        for r in rank { counts[r+1] += 1 }
+        for i in 1..classes+1 { counts[i] += counts[i-1] }
+        let sorted = Vec.filled<u64>(n,0)
+        for k in order {
+            let i = (k+n-width)%n
+            let r = rank[i]
+            sorted[counts[r]] = i
+            counts[r] += 1
+        }
+        let next = Vec.filled<u64>(n,0)
+        classes = 1
+        for i in 1..n {
+            let a = sorted[i-1]
+            let b = sorted[i]
+            if rank[a] != rank[b] || rank[(a+width)%n] != rank[(b+width)%n] { classes += 1 }
+            next[b] = classes-1
+        }
+        order = move sorted
+        rank = move next
+        if classes == n { break }
+        width = if width == 0 { 1 } else { 2*width }
+    }
+    order
+}
+
+priv fn bz_zeroes(mut codes: Vec<u64>, length: u64) {
+    let n = length
+    while n > 0 {
+        n -= 1
+        codes.push(n%2)
+        n /= 2
+    }
+}
+
+priv fn bz_code_lengths(mut w: BzWriter, width: u64, short: u64, n: u64) {
+    bz_put(mut w,if short == 0 { width } else { width-1 },5)
+    for i in 0..n {
+        if i == short && short > 0 { bz_put(mut w,2,2) }
+        bz_put(mut w,0,1)
+    }
+}
+
+priv fn bz_encode_block(mut w: BzWriter, data: Vec<u8>, crc: u64) fails { Error } {
+    let present = Vec.filled(256,false)
+    let groups = Vec.filled(16,false)
+    for b in data {
+        present[b.to_u64()] = true
+        groups[b.to_u64()/16] = true
+    }
+    let alphabet: Vec<u8> = []
+    let order = bz_rotations(data)
+    let .Ok(origin) = try order.index_of(0) else { fail bz_error() }
+    bz_put(mut w,0x314159265359,48)
+    bz_put(mut w,crc,32)
+    bz_put(mut w,0,1)
+    bz_put(mut w,origin,24)
+    for used in groups { bz_put(mut w,if used { 1 } else { 0 },1) }
+    for group in 0..16 {
+        if !groups[group] { continue }
+        for j in 0..16 {
+            let key = 16*group+j
+            bz_put(mut w,if present[key] { 1 } else { 0 },1)
+            if present[key] { alphabet.push(key.to_u8()) }
+        }
+    }
+    let codes: Vec<u64> = []
+    let pending: u64 = 0
+    for row in order {
+        let b = data[(row+data.len()-1)%data.len()]
+        if b == alphabet[0] { pending += 1; continue }
+        bz_zeroes(mut codes,pending)
+        pending = 0
+        let .Ok(index) = try alphabet.index_of(b) else { fail bz_error() }
+        let _ = bz_front(mut alphabet,index)
+        codes.push(index+1)
+    }
+    bz_zeroes(mut codes,pending)
+    codes.push(alphabet.len()+1)
+
+    // Use two identical complete trees with adjacent code widths.
+    // Zero selectors always select the first table without moving it.
+    let n = alphabet.len()+2
+    let width: u64 = 1
+    while (1u64 << width) < n { width += 1 }
+    let short = (1u64 << width)-n
+    let selectors = (codes.len()+49)/50
+    bz_put(mut w,2,3)
+    bz_put(mut w,selectors,15)
+    for _ in 0..selectors { bz_put(mut w,0,1) }
+    for _ in 0..2 { bz_code_lengths(mut w,width,short,n) }
+    for code in codes {
+        if code < short { bz_put(mut w,code,width-1) }
+        else { bz_put(mut w,code+short,width) }
+    }
+}
+
+priv fn bzip2_store(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    let w = BzWriter {}
+    let combined: u64 = 0
+    let start: u64 = 0
+    while start < bytes.len() {
+        // The initial RLE expands by at most 5/4, keeping the transformed
+        // block below the 100 kB limit in the BZh1 header.
+        let end = std.num.min(bytes.len(),start+76000)
+        let crc = bz_crc(bytes,start,end)
+        bz_encode_block(mut w,bz_runs(bytes,start,end),crc)?
+        combined = bz_join(combined,crc)
+        start = end
+    }
+    bz_put(mut w,0x177245385090,48)
+    bz_put(mut w,combined,32)
+    w.bytes
+}

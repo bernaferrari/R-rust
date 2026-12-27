@@ -1,0 +1,52 @@
+namespace rblood
+
+priv fn compiler_internal_name(name: str) -> bool {
+    name is "bodyCode" | "mkCode" | "bcVersion" | "bcClose" | "disassemble" | "enableJIT" | "compilePKGS"
+}
+
+priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let expected: u64 = match name {
+        "bcVersion" => 0
+        "mkCode" => 2
+        "bcClose" => 3
+        _ => 1
+    }
+    if args.len() != expected { fail Error { message: "invalid argument count for .Internal($name)" } }
+    if name == "bcVersion" { return integer(12) }
+    if name == "compilePKGS" { return compiler_settings(mut s,name,args,[""])? }
+    if name == "enableJIT" { return compiler_builtin(mut s,name,args)? }
+    let first = args[0]
+    if name == "mkCode" {
+        if first.kind != .Integer || first.nums.is_empty() || first.is_na(0) ||
+            args[1].kind != .List || args[1].items.is_empty() { fail bc_invalid() }
+        return register_gnu_code(mut s,GnuCode { words: first.clone(),constants: args[1].items.clone() })?
+    }
+    if name == "disassemble" {
+        if first.kind != .Expression { fail Error { message: "argument is not a byte code object" } }
+        let .Some(id) = first.bytecode else { fail Error { message: "argument is not a byte code object" } }
+        return gnu_listing(s,id,0,false)?
+    }
+    if name == "bodyCode" {
+        if first.kind != .Closure { return Value {} }
+        let fun = s.closures[first.id]
+        let body = s.code[fun.node].args[s.code[fun.node].names.len()]
+        let source = quoted(mut s,env,body,"quote",0)?
+        if fun.bytecode.is_none() { return source }
+        return Value { kind: .Expression,plan: fun.plan,bytecode: fun.bytecode,
+            classes: ["bytecode"],strings: [deparse_value(source)],items: [source] }
+    }
+    if args[1].kind != .Expression || args[1].bytecode.is_none() { fail Error { message: "invalid body" } }
+    if args[2].kind != .Environment { fail Error { message: "invalid environment" } }
+    if first.kind != .Null && !(first.kind == .List && first.pairlist) { fail Error { message: "invalid formal arguments" } }
+    let source = restore_bytecode(mut s,args[1])?
+    let plan = source.plan
+    let bytecode = source.bytecode
+    source.plan = .None
+    source.bytecode = .None
+    let declaration = as_call([symbol("function"),first.clone(),source],[])?
+    let node = install_language(mut s,declaration,0)?
+    let id = s.closures.len()
+    s.closures.push(Closure { node,env: args[2].id,plan,bytecode })
+    s.captures += 1
+    Value { kind: .Closure,id,plan,bytecode,strings: [syntax_text(s,node,0)] }
+}

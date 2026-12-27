@@ -119,13 +119,18 @@ priv fn test_second(args: Vec<Value>, names: Vec<str>, key: str) -> Value {
 priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     if name == "Box.test" { return serial_test(x,args,names)? }
+    if name == "shapiro.test" { return shapiro_test(x)? }
+    if name == "ks.test" { return smirnov_test(args,names)? }
+    if name == "fisher.test" { return fisher_test(args,names)? }
+    if name is "power.t.test" | "power.prop.test" { return power_calculation(name,args,names)? }
     let y = test_second(args,names,"y")
     let paired = name == "t.test" && math_arg(args,names,"paired",4,0.0)? != 0.0
     let (a,b) = test_samples(x,y,paired || name=="cor.test",paired)?
     let m = sample_moments(a)
     let n = sample_moments(b)
     if name == "cor.test" {
-        if string_arg(args,names,"method",3,"pearson") != "pearson" { fail Error { message: "only Pearson correlation is available" } }
+        let method = string_arg(args,names,"method",3,"pearson")
+        if method != "pearson" && method != "p" { return rank_correlation_test(a,b,method,args,names)? }
         if m.count < 3.0 { fail Error { message: "not enough finite observations" } }
         let options = test_options(args,names,2,5)?
         let xy: f64 = 0.0

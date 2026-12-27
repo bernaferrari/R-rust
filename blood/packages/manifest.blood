@@ -3,6 +3,7 @@ namespace rblood
 priv struct PackageImport {
     provider: str
     only: Vec<str> = []
+    aliases: Map<str,str> = Map.new()
     except: Vec<str> = []
 }
 
@@ -10,10 +11,16 @@ priv struct PackageMethod {
     generic: str
     class: str
     binding: str
+    provider: str = ""
 }
 
 priv struct PackageManifest {
     exports: Vec<str> = []
+    classes: Vec<str> = []
+    class_patterns: Vec<str> = []
+    export_methods: Vec<str> = []
+    dynlibs: Vec<str> = []
+    native_symbols: Map<str,str> = Map.new()
     patterns: Vec<str> = []
     imports: Vec<PackageImport> = []
     methods: Vec<PackageMethod> = []
@@ -38,10 +45,37 @@ priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax
         for j in 1..node.args.len() { manifest_directive(mut manifest,program,node.args[j])? }
         return
     }
-    if op == "useDynLib" { fail Error { message: "native shared libraries are unavailable in a pure Blood session" } }
-    if op is "exportClasses" | "exportClass" | "exportClassPattern" { return }
+    if op == "if" && node.args.len() >= 3 {
+        if manifest_condition(program,node.args[1])? { manifest_directive(mut manifest,program,node.args[2])? }
+        else if node.args.len() > 3 { manifest_directive(mut manifest,program,node.args[3])? }
+        return
+    }
+    if op == "useDynLib" {
+        if node.args.len() < 2 { fail Error { message: "missing library name" } }
+        manifest.dynlibs.push(manifest_atom(program,node.args[1])?)
+        let prefix = ""
+        let suffix = ""
+        for i in 2..node.args.len() {
+            if node.names[i-1] == ".fixes" {
+                let fixes = program.nodes[node.args[i]]
+                if fixes.kind == .Call && fixes.args.len() == 3 {
+                    prefix = manifest_atom(program,fixes.args[1])?
+                    suffix = manifest_atom(program,fixes.args[2])?
+                } else { prefix = manifest_atom(program,node.args[i])? }
+            }
+        }
+        for i in 2..node.args.len() {
+            let tag = node.names[i-1]
+            if tag is ".fixes" | ".registration" { continue }
+            let key = manifest_atom(program,node.args[i])?
+            let label = if tag.is_empty() { key.clone() } else { tag.clone() }
+            manifest.native_symbols.insert("$prefix$label$suffix",move key)
+        }
+        return
+    }
     let values: Vec<str> = []
     let except: Vec<str> = []
+    let aliases: Map<str,str> = Map.new()
     for i in 1..node.args.len() {
         let arg = node.args[i]
         if node.names[i-1] == "except" {
@@ -49,10 +83,17 @@ priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax
             if expr.kind == .Call && !expr.args.is_empty() && program.nodes[expr.args[0]].text == "c" {
                 for k in 1..expr.args.len() { except.push(manifest_atom(program,expr.args[k])?) }
             } else { except.push(manifest_atom(program,arg)?) }
-        } else { values.push(manifest_atom(program,arg)?) }
+        } else {
+            let value = manifest_atom(program,arg)?
+            if i > 1 && !node.names[i-1].is_empty() { aliases.insert(value.clone(),node.names[i-1].clone()) }
+            values.push(move value)
+        }
     }
     match op {
-        "export" | "exportMethods" => {
+        "exportClasses" | "exportClass" => { for key in values { manifest.classes.push(key.clone()) } }
+        "exportClassPattern" => { for key in values { manifest.class_patterns.push(key.clone()) } }
+        "exportMethods" => { for key in values { manifest.export_methods.push(key.clone()) } }
+        "export" => {
             for key in values { if !manifest.exports.contains(key) { manifest.exports.push(key.clone()) } }
         }
         "exportPattern" => { for pattern in values { manifest.patterns.push(pattern.clone()) } }
@@ -61,13 +102,18 @@ priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax
         }
         "importFrom" | "importMethodsFrom" | "importClassesFrom" => {
             if values.len() < 2 { fail Error { message: "invalid '$op' directive" } }
-            let selection = if op == "importClassesFrom" { [] } else { values.slice(1,values.len()) }
-            manifest.imports.push(PackageImport { provider: values[0].clone(), only: selection })
+            let selection = values.slice(1,values.len())
+            if op == "importClassesFrom" {
+                for class in mut selection { class = ".__C__$class" }
+            }
+            manifest.imports.push(PackageImport { provider: values[0].clone(), only: selection, aliases })
         }
         "S3method" => {
             if values.len() < 2 || values.len() > 3 { fail Error { message: "invalid S3method directive" } }
             let binding = values.get_cloned(2) ?? "${values[0]}.${values[1]}"
-            manifest.methods.push(PackageMethod { generic: values[0].clone(), class: values[1].clone(), binding })
+            let first = program.nodes[node.args[1]]
+            let provider = if first.kind == .Call && first.args.len() == 3 { manifest_atom(program,first.args[1])? } else { "" }
+            manifest.methods.push(PackageMethod { generic: values[0].clone(), class: values[1].clone(), binding,provider })
         }
         _ => fail Error { message: "unsupported NAMESPACE directive '$op'" }
     }
@@ -87,6 +133,21 @@ priv fn package_manifest(fs: Files, root: str) -> PackageManifest fails { Error 
 
 priv fn package_exports(s: Runtime, scope: u64, manifest: PackageManifest) -> Vec<str> fails { Error } {
     let names = manifest.exports.clone()
+    for method in manifest.export_methods {
+        if s.frames[scope].locals.contains(method) && !names.contains(method) { names.push(method.clone()) }
+    }
+    for class in manifest.classes {
+        let key = ".__C__$class"
+        if s.frames[scope].locals.contains(key) && !names.contains(key) { names.push(move key) }
+    }
+    for pattern in manifest.class_patterns {
+        let regex = compile_pattern(pattern,false,false,false,false)?
+        for key in s.frames[scope].locals.keys_view() {
+            if key.starts_with(".__C__") && search_pattern(regex,key[6..],0).is_some() && !names.contains(key) {
+                names.push(key.clone())
+            }
+        }
+    }
     for pattern in manifest.patterns {
         let regex = compile_pattern(pattern,false,false,false,false)?
         for key in s.frames[scope].locals.keys_view() {
@@ -95,4 +156,23 @@ priv fn package_exports(s: Runtime, scope: u64, manifest: PackageManifest) -> Ve
     }
     names.sort()
     names
+}
+
+// Evaluate only declarative predicates needed for version-gated directives.
+priv fn manifest_condition(program: rblood.syntax.Program, id: u64) -> bool fails { Error } {
+    let node = program.nodes[id]
+    if node.kind == .Symbol && node.text is "TRUE" | "FALSE" { return node.text == "TRUE" }
+    if node.kind != .Call || node.args.is_empty() { fail Error { message: "invalid NAMESPACE condition" } }
+    let op = program.nodes[node.args[0]].text
+    if node.args.len() == 2 && op == "!" { return !manifest_condition(program,node.args[1])? }
+    if node.args.len() == 2 && op == "(" { return manifest_condition(program,node.args[1])? }
+    if node.args.len() == 3 {
+        if op == "&&" { return manifest_condition(program,node.args[1])? && manifest_condition(program,node.args[2])? }
+        if op == "||" { return manifest_condition(program,node.args[1])? || manifest_condition(program,node.args[2])? }
+        let left = program.nodes[node.args[1]]
+        if left.kind == .Call && left.args.len() == 1 && program.nodes[left.args[0]].text == "getRversion" {
+            return package_version_satisfies(PACKAGE_COMPAT_VERSION,op,manifest_atom(program,node.args[2])?)?
+        }
+    }
+    fail Error { message: "unsupported NAMESPACE condition at byte ${node.offset}" }
 }

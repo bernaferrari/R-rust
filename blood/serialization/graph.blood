@@ -1,0 +1,178 @@
+namespace rblood
+
+// GNU R uses the same one-based reference sequence for symbols, regular
+// environments, namespaces and persistent references. The four distinguished
+// environments are tokens and consume no slots. Environments enter the
+// table *before* any of their edges, including their lexical parent.
+priv fn stream_reference(mut w: RWriter, index: u64) {
+    if index > 8388607 {
+        stream_int(mut w,255)
+        stream_int(mut w,index.to_i64())
+    } else { stream_int(mut w,((index << 8) | 255).to_i64()) }
+}
+
+priv fn read_reference(mut r: RReader, flags: i64) -> Value fails { Error } {
+    let index = if flags == 255 { read_int(mut r)? } else { flags >> 8 }
+    if index <= 0 || index.to_u64() > r.references.len() {
+        fail Error { message: "invalid serialized reference index" }
+    }
+    let value = r.references[index.to_u64()-1]
+    if value.kind == .Environment && r.incomplete.contains(value.id) { let _ = r.aliases.insert(value.id) }
+    let cells = if value.kind == .Symbol { 1 } else { value_cells(value) }
+    if cells > r.remaining { fail stream_error() }
+    r.remaining -= cells
+    value.clone()
+}
+
+priv fn stream_key(mut w: RWriter, marker: i64, keys: Vec<str>) {
+    stream_int(mut w,marker)
+    stream_int(mut w,0)
+    stream_int(mut w,keys.len().to_i64())
+    for key in keys { stream_char(mut w,key,false,false) }
+}
+
+priv fn read_key(mut r: RReader) -> Vec<str> fails { Error } {
+    if read_int(mut r)? != 0 { fail stream_error() }
+    let n = read_int(mut r)?
+    if n < 1 || n.to_u64() > r.remaining || n.to_u64() > r.bytes.len()-r.pos { fail stream_error() }
+    r.remaining -= n.to_u64()
+    let keys: Vec<str> = []
+    for _ in 0..n.to_u64() {
+        let flags = read_int(mut r)?
+        if (flags & 255) != 9 || (flags & 512) != 0 { fail stream_error() }
+        let size = read_int(mut r)?
+        keys.push(read_stream_chars(mut r,size,flags)?)
+    }
+    keys
+}
+
+priv fn namespace_of_frame(s: Runtime, env: u64) -> Option<str> {
+    for name in s.packages.order {
+        if s.packages.loaded.get_view(name) is .Some(ns) && ns.scope == env { return .Some(name.clone()) }
+    }
+    .None
+}
+
+// A namespace under construction has an identity before registration.
+// Other references use the same guest library and package lifecycle as
+// loadNamespace(). Only a PACKAGESXP requests search-path attachment.
+priv fn read_namespace(mut s: Runtime, mut r: RReader, name: str, attach: bool) -> u64 fails { Error } {
+    if !package_identifier(name) { fail Error { message: "invalid serialized package name" } }
+    if attach {
+        let label = "package:$name"
+        for id in s.search { if s.frames[id].label == label { return id } }
+    } else {
+        if r.package == name && r.package_scope is .Some(id) {
+            if id >= s.frames.len() { fail stream_error() }
+            return id
+        }
+        if s.packages.loaded.get_view(name) is .Some(ns) { return ns.scope }
+    }
+    // Package hooks can write existing bindings, change the search path or
+    // allocate databases. Capture the session only on the first such edge.
+    if r.before_packages.is_empty() { r.before_packages.push(s.clone()) }
+    package_library_setup(mut s)?
+    let paths = s.lib_paths.clone()
+    if r.database is .Some(db) && db < s.packages.databases.len() {
+        let file = s.packages.databases[db].path
+        let dir = std.path.parent(file) ?? ""
+        let root = std.path.parent(dir) ?? ""
+        let lib = std.path.parent(root) ?? ""
+        if !lib.is_empty() && !paths.contains(lib) { paths.push(move lib) }
+    }
+    let ns = package_load(mut s,name,paths) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "failed to resolve namespace '$name'" }
+    }
+    if !attach { return ns.scope }
+    let attached = package_attach(mut s,ns,1) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "failed to attach package '$name'" }
+    }
+    attached.id
+}
+
+priv fn restore_persistent(mut s: Runtime, r: RReader, keys: Vec<str>) -> Value fails { Error } {
+    if r.database is .Some(database) { return restore_package_reference(mut s,database,keys)? }
+    let .Some(hook) = r.hook else { fail Error { message: "no restore method available" } }
+    let key = Value { kind: .Character,strings: keys.clone() }
+    invoke_values(mut s,r.caller,hook,[key],[""]) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer from restore hook" }
+    }
+}
+
+priv fn read_named_reference(mut s: Runtime, mut r: RReader, tag: i64) -> Value fails { Error } {
+    if !r.session { fail Error { message: "reference requires a session" } }
+    if tag == 250 { return Value { kind: .Environment,id: read_namespace(mut s,mut r,"base",false)? } }
+    let keys = read_key(mut r)?
+    let name = keys[0]
+    let value = match tag {
+        247 => restore_persistent(mut s,r,keys)?
+        249 => Value { kind: .Environment,id: read_namespace(mut s,mut r,name,false)? }
+        248 => {
+            let pkg = if name.starts_with("package:") { name[8..].clone() } else { name.clone() }
+            Value { kind: .Environment,id: read_namespace(mut s,mut r,pkg,true)? }
+        }
+        _ => fail stream_error()
+    }
+    r.references.push(value.clone())
+    value
+}
+
+// Restore hooks are opt-in and can mutate state outside the arenas. Their
+// caller supplies the hook; ordinary deserialization never invokes a closure.
+priv fn stream_persistent(mut s: Runtime, mut w: RWriter, env: Value) -> bool fails { Error, Jump } {
+    let .Some(hook) = w.hook else { return false }
+    let caller = w.caller
+    let key = invoke_values(mut s,caller,hook,[env.clone()],[""])?
+    if key.kind == .Null { return false }
+    if key.kind != .Character || key.len() == 0 { fail Error { message: "invalid persistent reference hook result" } }
+    for i in 0..key.len() {
+        if key.is_na(i) { fail Error { message: "invalid persistent reference key" } }
+    }
+    // Persistent hooks run for every encounter. A later ordinary reference
+    // to this object addresses its most recent wire occurrence.
+    w.references += 1
+    w.environments.insert(env.id,w.references)
+    stream_key(mut w,247,key.strings)
+    true
+}
+
+// The arenas are append-only while restoring ordinary values. Retaining
+// their high-water marks keeps the common path independent of session size.
+@derive(Copy)
+priv struct GraphMark {
+    namespaces: u64
+    code: u64
+    closures: u64
+    literals: u64
+    frames: u64
+    promises: u64
+    plans: u64
+    bytecode: u64
+    captures: u64
+}
+
+priv fn graph_mark(s: Runtime) -> GraphMark {
+    GraphMark {
+        namespaces: s.packages.order.len(),code: s.code.len(),closures: s.closures.len(),
+        literals: s.literals.len(),frames: s.frames.len(),promises: s.promises.len(),
+        plans: s.plans.len(),bytecode: s.gnu_code.len(),captures: s.captures
+    }
+}
+
+priv fn discard_graph(mut s: Runtime, mark: GraphMark) {
+    while s.packages.order.len() > mark.namespaces {
+        let name = s.packages.order.pop() ?? ""
+        let _ = s.packages.loaded.remove(name)
+    }
+    s.code.truncate(mark.code)
+    s.closures.truncate(mark.closures)
+    s.literals.truncate(mark.literals)
+    s.frames.truncate(mark.frames)
+    s.promises.truncate(mark.promises)
+    s.plans.truncate(mark.plans)
+    s.gnu_code.truncate(mark.bytecode)
+    s.captures = mark.captures
+}

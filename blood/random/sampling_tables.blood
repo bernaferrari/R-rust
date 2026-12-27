@@ -1,0 +1,154 @@
+namespace rblood
+
+// AS 159, following crates/r-stats/src/contingency.rs. Draw each cell
+// conditionally on the remaining row and column totals. Fisher and
+// Smirnov simulation reuse the workspace across replicates.
+priv struct FixedMargins {
+    rows: Vec<u64>
+    columns: Vec<u64>
+    total: u64
+    factorials: Vec<f64>
+    work: Vec<u64>
+    cells: Vec<u64>
+}
+
+priv fn fixed_margins(move rows: Vec<u64>, move columns: Vec<u64>) -> FixedMargins fails { Error } {
+    if rows.is_empty() || columns.is_empty() { fail Error { message: "empty margins" } }
+    let total: u64 = 0
+    let second: u64 = 0
+    for v in rows { total += v }
+    for v in columns { second += v }
+    if total != second { fail Error { message: "arguments 'r' and 'c' must have the same sums" } }
+    if total >= MAX_LENGTH { fail Error { message: "allocation is too large" } }
+    let count = matrix_count([rows.len(),columns.len()])?
+    let factorials = Vec.filled<f64>(total+1,0.0)
+    if total >= 2 {
+        for i in 2..=total { factorials[i] = factorials[i-1]+i.to_f64().ln() }
+    }
+    let work = columns.clone()
+    FixedMargins { rows, columns, total, factorials, work, cells: Vec.filled(count,0) }
+}
+
+// Invert around the rounded conditional mean. The upward and downward
+// searches are interleaved, which determines the seeded stream.
+priv fn patefield_cell(mut rng: Random, row: u64, col: u64, total: u64, fact: Vec<f64>) -> u64 {
+    if total == 0 { return 0 }
+    let rest = total-row
+    let center = (row.to_f64()*(col.to_f64()/total.to_f64())+0.5).to_u64()
+    let low = if col > rest { col-rest } else { 0u64 }
+    let high = std.num.min(row,col)
+    let initial = (fact[row]+fact[rest]+fact[total-col]+fact[col]-fact[total]-
+        fact[center]-fact[col-center]-fact[row-center]-fact[rest+center-col]).exp()
+    let u = uniform(mut rng)
+    loop {
+        if u <= initial { return center }
+        let sum = initial
+        let up = center
+        let down = center
+        let positive = initial
+        let negative = initial
+        while up < high || down > low {
+            if up < high {
+                let numerator = (col-up).to_f64()*(row-up).to_f64()
+                up += 1
+                positive *= numerator/(up.to_f64()*(rest+up-col).to_f64())
+                sum += positive
+                if sum >= u { return up }
+            }
+            if down > low {
+                let numerator = down.to_f64()*(rest+down-col).to_f64()
+                down -= 1
+                negative *= numerator/((col-down).to_f64()*(row-down).to_f64())
+                sum += negative
+                if sum >= u { return down }
+            }
+        }
+        u = sum*uniform(mut rng)
+    }
+}
+
+priv fn draw_fixed_table(mut rng: Random, mut table: FixedMargins) {
+    let nr = table.rows.len()
+    let nc = table.columns.len()
+    for j in 0..nc { table.work[j] = table.columns[j] }
+    let remaining = table.total
+    for i in 0..(nr-1) {
+        let row = table.rows[i]
+        let pool = remaining
+        remaining -= row
+        for j in 0..(nc-1) {
+            let col = table.work[j]
+            let cell = patefield_cell(mut rng,row,col,pool,table.factorials)
+            table.cells[i+j*nr] = cell
+            table.work[j] -= cell
+            row -= cell
+            pool -= col
+        }
+        table.cells[i+(nc-1)*nr] = row
+        table.work[nc-1] -= row
+    }
+    for j in 0..nc { table.cells[nr-1+j*nr] = table.work[j] }
+}
+
+priv fn random_table_margin(x: Value) -> Vec<u64> fails { Error } {
+    if !finite_design(x) || x.len() < 2 { fail Error { message: "invalid margin" } }
+    let values: Vec<u64> = []
+    for v in x.nums {
+        if v < 0.0 { fail Error { message: "invalid margin" } }
+        values.push(checked_count(v)?)
+    }
+    values
+}
+
+priv fn random_tables(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["n","r","c"],args,names)?
+    let .Some(r) = slots[1] else { fail Error { message: "invalid argument 'r'" } }
+    let .Some(c) = slots[2] else { fail Error { message: "invalid argument 'c'" } }
+    let count = checked_count(math_arg(args,names,"n",0,-1.0)?)?
+    let table = fixed_margins(random_table_margin(args[r])?,random_table_margin(args[c])?)?
+    let _ = matrix_count([table.cells.len(),count])?
+    let out = Value { kind: .List, items: Vec.with_capacity(count) }
+    for _ in 0..count {
+        draw_fixed_table(mut rng,mut table)
+        let cells = Value { kind: .Integer, dim: [table.rows.len(),table.columns.len()],
+            nums: Vec.from_fn<f64>(table.cells.len()) { i => table.cells[i].to_f64() } }
+        out.items.push(move cells)
+    }
+    out
+}
+
+priv fn smirnov_draws(mut rng: Random, draws: u64, move blocks: Vec<u64>, n: u64, m: u64, side: Side) -> Value fails { Error } {
+    if n == 0 || m == 0 { fail Error { message: "empty sample" } }
+    let groups: Vec<u64> = if side == .Less { [m,n] } else { [n,m] }
+    let table = fixed_margins(move blocks,move groups)?
+    let out = Value { kind: .Double, nums: Vec.with_capacity(draws) }
+    let nr = table.rows.len()
+    for _ in 0..draws {
+        draw_fixed_table(mut rng,mut table)
+        let first: u64 = 0
+        let second: u64 = 0
+        let d: f64 = 0.0
+        for j in 0..nr {
+            first += table.cells[j]
+            second += table.cells[nr+j]
+            let delta = first.to_f64()/table.columns[0].to_f64()-second.to_f64()/table.columns[1].to_f64()
+            d = d.max(if side == .Both { delta.abs() } else { delta })
+        }
+        out.nums.push(d)
+    }
+    out
+}
+
+priv fn random_smirnov(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let count = checked_count(math_arg(args,names,"n",0,-1.0)?)?
+    let .Some(index) = argument(names,"sizes",1) else { fail Error { message: "missing sample sizes" } }
+    let sizes = random_table_margin(args[index])?
+    if sizes.len() != 2 || sizes[0]+sizes[1] >= MAX_LENGTH { fail Error { message: "invalid sample sizes" } }
+    let side = test_options(args,names,3,std.u64.MAX)?.side
+    let blocks: Vec<u64> = []
+    if argument(names,"z",2) is .Some(i) && args[i].kind != .Null {
+        let counts = frequency_table([args[i].clone()],[""])?
+        for value in counts.nums { blocks.push(checked_count(value)?) }
+    } else { blocks = Vec.filled(sizes[0]+sizes[1],1) }
+    smirnov_draws(mut rng,count,move blocks,sizes[0],sizes[1],side)?
+}

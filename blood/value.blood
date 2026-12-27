@@ -37,10 +37,12 @@ pub struct Value {
     pub levels: Vec<str> = []
     pub s4: bool = false
     pub pairlist: bool = false
+    pub compact: bool = false
     pub missing_level: Option<u64> = .None
     pub attrs: Map<str, Value> = Map.new()
     pub id: u64 = 0
     pub plan: Option<u64> = .None
+    pub bytecode: Option<u64> = .None
 }
 
 @derive(Show)

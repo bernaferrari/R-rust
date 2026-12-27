@@ -73,7 +73,8 @@ priv fn package_description(fs: Files, root: str) -> Map<str,str> fails { Error 
             fields.insert(current.clone(),"$previous ${line.trim()}")
             continue
         }
-        let .Some(split) = line.find(":") else { fail Error { message: "invalid line in DESCRIPTION: $line" } }
+        let split = line.find(":") ?? line.len()
+        if split == line.len() { fail Error { message: "invalid line in DESCRIPTION: $line" } }
         current = line[0..split].trim()
         if current.is_empty() || fields.contains(current) { fail Error { message: "invalid field '$current' in DESCRIPTION" } }
         fields.insert(current.clone(),line[split+1..].trim())

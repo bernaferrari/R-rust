@@ -6,6 +6,7 @@ priv struct IdentityOptions {
     one_na: bool = true
     unordered_attributes: bool = true
     ignore_environment: bool = false
+    ignore_bytecode: bool = true
 }
 
 priv fn same_number(a: f64, b: f64, options: IdentityOptions) -> bool {
@@ -17,13 +18,30 @@ priv fn same_number(a: f64, b: f64, options: IdentityOptions) -> bool {
 
 priv fn same_value(a: Value, b: Value) -> bool { identical_value(a,b,IdentityOptions {}) }
 
+priv fn identity_options(args: Vec<Value>, names: Vec<str>) -> IdentityOptions {
+    IdentityOptions {
+        numeric_equal: io_flag(args,names,"num.eq",2,true),
+        one_na: io_flag(args,names,"single.NA",3,true),
+        unordered_attributes: io_flag(args,names,"attrib.as.set",4,true),
+        ignore_bytecode: io_flag(args,names,"ignore.bytecode",5,true),
+        ignore_environment: io_flag(args,names,"ignore.environment",6,false)
+    }
+}
+
 priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
+    identical_with(a,b,options) { x,y =>
+        if options.ignore_environment { x.strings == y.strings } else { x.id == y.id }
+    }
+}
+
+priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_function: (Value,Value) -> bool) -> bool {
     if a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || a.names != b.names || a.dim != b.dim || a.levels != b.levels ||
         a.missing_level != b.missing_level || a.attrs.len() != b.attrs.len() { return false }
-    if a.kind==.Closure && options.ignore_environment {
-        if a.strings!=b.strings { return false }
-    } else if a.id!=b.id { return false }
+    if a.kind == .Closure {
+        if !same_function(a,b) { return false }
+    } else if a.id != b.id { return false }
+    if a.kind == .Expression && a.bytecode.is_some() != b.bytecode.is_some() { return false }
     for i in 0..a.names.len() {
         if (a.name_na.get_cloned(i) ?? false)!=(b.name_na.get_cloned(i) ?? false) ||
             (a.name_bytes.get_cloned(i) ?? false)!=(b.name_bytes.get_cloned(i) ?? false) { return false }
@@ -38,13 +56,13 @@ priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
     for key in a.attrs.keys_view() {
         let .Some(x) = a.attrs.get_view(key) else { return false }
         let .Some(y) = b.attrs.get_view(key) else { return false }
-        if !identical_value(x,y,options) { return false }
+        if !identical_with(x,y,options,same_function) { return false }
     }
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) { return false }
         if a.is_na(i) { continue }
         if recursive_value(a) {
-            if !identical_value(a.items[i],b.items[i],options) { return false }
+            if !identical_with(a.items[i],b.items[i],options,same_function) { return false }
         } else if a.kind is .Symbol | .Builtin {
             if a.strings!=b.strings { return false }
         } else if a.kind==.Character {
@@ -106,12 +124,7 @@ priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
             }
             found
         }
-        "identical" => args.len()>1 && identical_value(x,args[1],IdentityOptions {
-            numeric_equal:io_flag(args,names,"num.eq",2,true),
-            one_na:io_flag(args,names,"single.NA",3,true),
-            unordered_attributes:io_flag(args,names,"attrib.as.set",4,true),
-            ignore_environment:io_flag(args,names,"ignore.environment",6,false)
-        })
+        "identical" => args.len()>1 && identical_value(x,args[1],identity_options(args,names))
         _ => false
     }
     logical(yes)

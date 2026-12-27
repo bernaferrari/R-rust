@@ -1,0 +1,190 @@
+namespace rblood
+
+// Common logarithmic kernels for densities and both probability tails.
+// A complement is taken only after computing the smaller tail directly.
+priv fn prob_log_add(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    if x == -std.f64.INFINITY { return y }
+    if y == -std.f64.INFINITY { return x }
+    let hi = x.max(y)
+    hi+(x.min(y)-hi).exp().log1p()
+}
+
+priv fn prob_softplus(x: f64) -> f64 {
+    if x <= 0.0 { x.exp().log1p() } else { x+(-x).exp().log1p() }
+}
+
+// R's bd0 expansion. Work in v = (x-m)/(x+m) near the mode, where the
+// leading terms of x log(x/m) + m - x nearly cancel.
+priv fn prob_deviance(x: f64, mean: f64) -> f64 {
+    if x == mean { return 0.0 }
+    if x == 0.0 { return mean }
+    if mean == 0.0 || mean.is_infinite() { return std.f64.INFINITY }
+    let difference = x-mean
+    if difference.abs() < 0.1*x+0.1*mean {
+        let v = (0.5*difference)/(0.5*x+0.5*mean)
+        let sum = difference*v
+        let term = (x*v)*2.0
+        for j in 1..=24 {
+            term *= v*v
+            let previous = sum
+            sum += term/(2*j+1).to_f64()
+            if sum == previous { break }
+        }
+        return sum
+    }
+    let ratio = x/mean
+    let lr = if ratio.is_finite() && ratio > 0.0 { ratio.ln() } else { x.ln()-mean.ln() }
+    x*lr-difference
+}
+
+priv fn prob_stirling(x: f64) -> f64 {
+    if x < 8.0 { return log_gamma(x)-(x-0.5)*x.ln()+x-0.9189385332046727 }
+    let z = 1.0/(x*x)
+    let series = -3617.0/122400.0
+    series = 1.0/156.0+z*series
+    series = -691.0/360360.0+z*series
+    series = 1.0/1188.0+z*series
+    series = -1.0/1680.0+z*series
+    series = 1.0/1260.0+z*series
+    series = -1.0/360.0+z*series
+    (1.0/12.0+z*series)/x
+}
+
+priv fn prob_log_poisson(x: f64, mean: f64) -> f64 {
+    if x == 0.0 { return -mean }
+    if x < 0.0 || mean == 0.0 || mean.is_infinite() { return -std.f64.INFINITY }
+    if x < 8.0 { return x*mean.ln()-mean-log_gamma(x+1.0) }
+    -0.9189385332046727-0.5*x.ln()-prob_stirling(x)-prob_deviance(x,mean)
+}
+
+// log(x^a exp(-x)/Gamma(a)). Use the same scaling in gamma tails,
+// chi-square mixtures and the change of variables for noncentral t.
+priv fn prob_gamma_scale(x: f64, a: f64) -> f64 {
+    if x.is_infinite() { return -std.f64.INFINITY }
+    if a < 8.0 { return a*x.ln()-x-log_gamma(a) }
+    0.5*a.ln()-0.9189385332046727-prob_stirling(a)-prob_deviance(a,x)
+}
+
+priv fn prob_log_beta(a: f64, b: f64) -> f64 {
+    if a < 0.0 || b < 0.0 || a.is_nan() || b.is_nan() { return std.f64.NAN }
+    if a == 0.0 || b == 0.0 { return std.f64.INFINITY }
+    if a.is_infinite() || b.is_infinite() { return -std.f64.INFINITY }
+    let lo = a.min(b)
+    let hi = a.max(b)
+    if hi < 8.0 { return log_gamma(lo)+log_gamma(hi)-log_gamma(a+b) }
+    let log_ratio = (lo/hi).log1p()
+    let correction = prob_stirling(hi)-prob_stirling(a+b)
+    if lo < 8.0 {
+        return log_gamma(lo)+correction+lo-lo*hi.ln()-(hi-0.5)*log_ratio-lo*log_ratio
+    }
+    let log_fraction = (lo/hi).ln()-log_ratio
+    0.9189385332046727-0.5*hi.ln()+correction+prob_stirling(lo)+(lo-0.5)*log_fraction-hi*log_ratio
+}
+
+// log(x^a (1-x)^b/B(a,b)). lx and ly need not be recovered from one
+// another, which matters for F ratios with one coordinate near 1.
+priv fn prob_beta_scale(lx: f64, ly: f64, a: f64, b: f64) -> f64 {
+    let total = a+b
+    if a >= 8.0 && b >= 8.0 && total.is_finite() && lx > -700.0 && ly > -700.0 {
+        let adjustment = prob_stirling(total)-prob_stirling(a)-prob_stirling(b)
+        let center = 0.5*(a.ln()+b.ln()-total.ln())-0.9189385332046727
+        return center+adjustment-prob_deviance(a,total*lx.exp())-prob_deviance(b,total*ly.exp())
+    }
+    a*lx+b*ly-prob_log_beta(a,b)
+}
+
+priv fn prob_log_binomial(x: f64, n: f64, p: f64) -> f64 {
+    if x == 0.0 { return log_product(n,(-p).log1p()) }
+    if x == n { return n*p.ln() }
+    if p == 0.0 || p == 1.0 { return -std.f64.INFINITY }
+    let y = n-x
+    let correction = prob_stirling(n)-prob_stirling(x)-prob_stirling(y)
+    let center = 0.5*(n.ln()-x.ln()-y.ln())-0.9189385332046727
+    center+correction-prob_deviance(x,n*p)-prob_deviance(y,n*(1.0-p))
+}
+
+// Temme's leading uniform correction around x = a. The power series
+// removes the common pole of 1/(x/a-1) and 1/eta near the center.
+priv fn prob_gamma_large(x: f64, a: f64, lower: bool) -> f64 {
+    let d = (x-a)/a
+    let z = (2.0*prob_deviance(a,x)).sqrt().copysign(d)
+    let c0 = if d.abs() < 0.001 {
+        -1.0/3.0+d*(1.0/12.0+d*(-23.0/540.0+d*(353.0/12960.0-d*589.0/30240.0)))
+    } else { 1.0/d-a.sqrt()/z }
+    let direct = z < 0.0
+    let normal = normal_log_tail(-z.abs())
+    let ratio = (-0.5*z*z-0.9189385332046727-normal).exp()/a.sqrt()
+    let adjustment = if direct { -c0*ratio } else { c0*ratio }
+    log_tail(normal+adjustment.log1p(),direct == lower)
+}
+
+priv fn prob_gamma_log_x(lx: f64, a: f64, lower: bool) -> f64 {
+    if lx < -700.0 && a > 0.0 { return log_tail(a*lx-log_gamma(a+1.0),lower) }
+    gamma_probability(lx.exp(),a,lower)
+}
+
+priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
+    if lx == -std.f64.INFINITY { return log_boundary(!lower) }
+    if ly == -std.f64.INFINITY { return log_boundary(lower) }
+    if b == 1.0 && lx < 0.0 { return log_tail(a*lx,lower) }
+    if a == 1.0 && ly < 0.0 { return log_tail(b*ly,!lower) }
+    if a.is_infinite() || b.is_infinite() {
+        if a == b { return log_boundary((lx >= ly) == lower) }
+        return log_boundary(b.is_infinite() == lower)
+    }
+    if a == b && lx == ly { return -0.6931471805599453 }
+    let reflect = lx+(b+1.0).ln() > ly+(a+1.0).ln()
+    let left = if reflect { b } else { a }
+    let right = if reflect { a } else { b }
+    let z = if reflect { ly.exp() } else { lx.exp() }
+    let scale = prob_beta_scale(lx,ly,a,b)-left.ln()
+    if z == 0.0 { return log_tail(scale,lower != reflect) }
+    if left > 1e10 && right > 1e10 {
+        let mean = 1.0/(1.0+right/left)
+        let sd = (mean*(1.0-mean)/(left+right+1.0)).sqrt()
+        let t = (z-mean)/sd
+        if t.abs() < 12.0 {
+            let skew = 2.0*(1.0-2.0*mean)/((left+right+2.0)*sd)
+            let corrected = t+skew*(1.0-t*t)/6.0
+            return normal_log_tail(if lower != reflect { corrected } else { -corrected })
+        }
+    }
+    let c: f64 = 1.0
+    let d = 1.0/nonzero_fraction(1.0-(left*z+right*z)/(left+1.0))
+    let fraction = d
+    for i in 1..=40000 {
+        let k = i.to_f64()
+        let n = left+2.0*k
+        let even = (k/(n-1.0))*((right-k)*z/n)
+        let odd = -((left+k)/n)*((left*z+right*z+k*z)/(n+1.0))
+        c = nonzero_fraction(1.0+even/c)
+        d = 1.0/nonzero_fraction(1.0+even*d)
+        fraction *= c*d
+        c = nonzero_fraction(1.0+odd/c)
+        d = 1.0/nonzero_fraction(1.0+odd*d)
+        let correction = c*d
+        fraction *= correction
+        if (correction-1.0).abs() < 1e-15 { return log_tail(scale+fraction.ln(),lower != reflect) }
+    }
+    std.f64.NAN
+}
+
+// The ordinary positive series divides by a. Near zero, factor that
+// term out and use log Gamma(1+a) directly to retain the small upper tail.
+priv fn prob_gamma_small(x: f64, a: f64, lower: bool) -> f64 {
+    let c: [f64;9] = [-0.5772156649015329,0.8224670334241132,-0.40068563438653143,
+        0.27058080842778455,-0.20738555102867398,0.1695571769974082,
+        -0.1440498967688461,0.12550966952474304,-0.11133426586956469]
+    let gamma: f64 = 0.0
+    for i in 0..9 { gamma = (gamma+c[8-i])*a }
+    let term: f64 = 1.0
+    let sum: f64 = 0.0
+    for k in 1..=48 {
+        term *= -x/k.to_f64()
+        let delta = term/(a+k.to_f64())
+        sum += delta
+        if delta.abs() <= 1e-16*sum.abs() { break }
+    }
+    log_tail(a*x.ln()-gamma+(a*sum).log1p(),lower)
+}

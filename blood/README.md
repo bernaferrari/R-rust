@@ -3,8 +3,8 @@
 This is an independent, partial R implementation. The parser, evaluator,
 bytecode compiler, numerical routines, package loader, virtual filesystem
 and SVG renderer are written in Blood. The CLI does not invoke Rust R,
-GNU R, an external math library or a subprocess to evaluate R code. The package pins Blood 0.0.25 and the Blood
-project's CSV and regex packages. The toolchain is pre-alpha.
+GNU R, an external math library or a subprocess to evaluate R code. The
+package pins Blood 0.0.25 and the Blood project's CSV, regex and XZ packages. The toolchain is pre-alpha.
 
 **Implementation in progress.** The latest changes have not been built or
 tested. The validation commands below are for the later comparison phase.
@@ -31,9 +31,10 @@ explicit output go to stdout. Diagnostics go to stderr. The process exits
 with status 1 for a script error and 2 for incorrect usage.
 
 R file paths belong to the session. To move data across the host boundary,
-give the CLI a pair of paths for each file. Imports happen before evaluation
-and exports happen only after successful evaluation. An export can overwrite
-its host destination.
+give the CLI a pair of paths for each file or use `--import-dir HOST GUEST`
+to copy a directory tree. Directory imports skip symbolic links and special
+files. Imports happen before evaluation and exports happen only after
+successful evaluation. An export can overwrite its host destination.
 
 ```sh
 printf 'x,y\n1,3\n2,4\n3,8\n4,9\n5,11\n' > observations.csv
@@ -66,21 +67,30 @@ and export flags. The interpreter decodes this data itself. The file contains
   Quoted calls retain argument tags and formals. Evaluation and compilation
   rebuild syntax directly from language objects. A literal pool retains
   values with no source representation, including environment handles.
-* `compiler/` lowers selected R expressions to a stack machine. Both execution
-  paths share environment lookup, primitive dispatch and condition handling.
-  A call guard checks for shadowed primitives before evaluating arguments.
-  Other forms use their original syntax and the interpreter's lazy call path.
-  `compiler::cmpfun` returns a new closure. `compiler::compile` creates a
-  session-local plan for `eval`. `disassemble` reports instructions, operands,
-  source offsets and the constant pool. The default JIT level is zero.
-* `packages/` loads source packages from guest library directories. Each
-  namespace has its own imports, exports, methods and hooks. `methods/` owns
-  S4 class definitions, inheritance, coercions and generic method selection.
+* `compiler/` lowers R expressions to session-local stack instructions.
+  The GNU R bridge retains a separate integer instruction vector and
+  constant pool for persistence. The reader handles nested code, repeated
+  language objects and argument tags. The decoder maps common operations,
+  branches and calls into local plans and checks branch destinations and
+  stack heights. For other instructions it compiles the saved expression
+  before execution. Incompatible versions revert to the saved expression.
+  `cmpfun`, `compile` and JIT compilation emit version 12 code. The default
+  JIT level is zero. The compiler package reads and writes compiled scripts
+  through `loadcmp` and `cmpfile`. `compiler::disassemble` exposes the GNU instruction
+  names and constants. `.Internal(disassemble(code))` returns numeric words.
+* `packages/` reads source trees, installed package metadata and lazy-load
+  databases from guest library directories. Each namespace has its own
+  imports, exports, methods and hooks. Bindings imported or attached from
+  the same database share promises. Persistent references carry shared
+  enclosures across database entries. `methods/` owns S4 class definitions,
+  inheritance, coercions and generic method selection.
 * `value.blood` defines the common values, typed missingness, attributes and
   identity handles. `vectors/` handles coercion, indexing, replacement,
   recycling and grouping. `print.blood` formats values independently of the CLI.
-* `numeric/`, `distributions.blood` and `tukey.blood` implement numerical
-  operations on those values. Formula expansion, data masking and matrix
+* `numeric/`, `probability/`, `distributions.blood` and `tukey.blood` implement
+  numerical operations on those values. Noncentral chi-square, beta and
+  F calculations use Poisson mixtures. Noncentral t calculations integrate
+  over the conditional normal distribution. Formula expansion and matrix
   construction live in `eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
 * `descriptive/` handles density estimation, Fourier transforms, smoothers
@@ -94,13 +104,14 @@ and export flags. The interpreter decodes this data itself. The file contains
 * `calendar/` implements civil dates, time zones and duration arithmetic.
   Embedders can use `set_time(seconds)` with a Unix timestamp. The CLI samples
   the clock at the start of a run. Pure sessions start at the Unix epoch.
-* `serialization/` reads and writes R version 2 and 3 streams, including
-  ASCII, XDR, native little-endian binary and gzip-compressed RDS files.
-  The reader handles common compact and deferred vector representations,
-  pairlists, formula attributes, primitives and closures enclosed by the
-  global, base or empty environment. The loader installs closure syntax
-  without running the body. `infoRDS` exposes stream version and encoding.
-  Use `set_datasets(bytes)` to supply a named list from a shared RDS archive.
+* `serialization/` reads and writes R version 2 and 3 streams in ASCII,
+  hexadecimal ASCII, XDR and native little-endian binary. It registers each
+  environment before reading its bindings so closures, parents and cycles
+  can refer to the same frame. It handles promises, active and locked
+  bindings, S4 slots, pairlists and common compact vectors. The file layer
+  supports gzip, bzip2 and XZ. Raw LZMA2 records share the XZ decoder.
+  `infoRDS` exposes stream version and encoding. Use `set_datasets(bytes)`
+  to supply a named list from a shared RDS archive.
 * `io/`, `tables/` and `graphics/` share session-owned byte storage.
   The evaluator manages text connection bindings, output sinks and captures.
   `main.blood` performs host I/O. The separate `rblood.verify` executable
@@ -128,11 +139,22 @@ compiler::disassemble(compiled)
 compiled(1:5)
 ```
 
-To load a local source package, place its `DESCRIPTION`, `NAMESPACE` and
-R sources under a guest path such as `/lib/example/`. Use one `--import`
-per file or call `Session.write_file`. Set `.libPaths("/lib")` and load
-the package with `library(example)`. The loader evaluates R code inside
-the same session. It never opens host libraries.
+## Import a package
+
+Copy a library containing source or installed packages into the guest
+filesystem. The guest path below is independent of the host library path.
+
+```sh
+./rblood --import-dir ./my-library /lib -e '.libPaths("/lib"); library(example)'
+```
+
+A source package can supply `DESCRIPTION`, `NAMESPACE` and `R/*.R` files.
+For an installed package include its `Meta/`, `R/` and `data/` directories.
+The loader reads `R/<package>.rdx` and `.rdb`, `R/sysdata` and `data/Rdata`
+when present. Database compression modes 0 through 3 cover stored, zlib,
+bzip2 and raw LZMA2 payloads. Import dependencies into the same library
+or add their guest directories to `.libPaths()`. Guest code cannot load
+a shared library from the host.
 
 ## Test and compare
 
@@ -165,21 +187,28 @@ fixture reads and comparison overhead.
 
 ## Known limits
 
-The port covers a subset of base R and statistics. The compiler uses a Blood
-instruction format. GNU R bytecode interchange, native extensions, installed
-lazy-load databases, complete S4 and namespace semantics, some statistical
-algorithms, encodings and device types remain outside current coverage.
-The XZ reader accepts uncompressed LZMA2 chunks. Compressed LZMA2 chunks and
-bzip2 streams are unsupported. Time zone support uses a limited set of civil
-rules and lacks a full historical time zone database. Serialization of
-closures that capture local variables, arbitrary environments, live
-connections and S4 objects is unsupported. Some functions support
-only common argument combinations.
+Compatibility and numerical accuracy remain unverified. The interpreter
+implements a subset of base R, its standard packages and S4 dispatch.
+Packages that depend on native extensions require corresponding Blood
+implementations. Namespace conditionals and package catalogs are partial.
+The lazy-load writer uses additional metadata for active bindings, locks
+and omitted arguments that other readers may ignore.
+
+GNU bytecode versions 9 through 12 share an instruction table. Some
+operations rely on the original R expression and its supported primitives.
+External pointers, weak references, live connections, custom ALTREP classes
+and arbitrary self-referential attributes are outside the supported stream
+format. The bzip2 reader excludes legacy randomized blocks. XZ decoding
+requires a single LZMA2 filter per block.
 
 The default unseeded stream starts from seed 1. Use explicit seeds for
-comparisons. Exact stream consumption for all parameter combinations is
-unverified. Legacy binomial sampling with the historical BTPE bug is
-unsupported. Optimization and smoothing algorithms may converge differently.
+comparisons. The current and legacy BTPE samplers are selectable, but
+exact stream consumption is unverified. Very large noncentral mixtures
+use a moment-matched approximation. Fisher's exact test bounds table
+enumeration. Optimization and smoothing algorithms can converge differently.
+Time zone support uses a limited set of civil rules and lacks a full
+historical database. Some functions accept only common argument combinations.
+
 File operations are in memory. Multiple graphics devices can retain separate
 plot state. SVG is the file output format and `pdf(NULL)` discards output.
 

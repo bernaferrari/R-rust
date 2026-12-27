@@ -26,9 +26,6 @@ priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
     // leave both the name and the original contents untouched.
     validate_connection_mode(mode)?
     if fs.connections[id].entry.is_some() { fail Error { message: "connection is already open" } }
-    if fs.connections[id].codec == "bzfile" {
-        fail Error { message: "compression format '${fs.connections[id].codec}' is not available" }
-    }
     let path = fs.connections[id].path.clone()
     let append = mode.starts_with("a")
     let target = if append || mode.starts_with("w") {
@@ -45,9 +42,15 @@ priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
         fs.connections[id].compressed = true
         fs.connections[id].codec = "xzfile"
     }
+    if mode.starts_with("r") && !mode.contains("b") && is_bzip2(fs.entries[target].bytes) {
+        fs.connections[id].compressed = true
+        fs.connections[id].codec = "bzfile"
+    }
     if fs.connections[id].compressed {
         let bytes: Vec<u8> = if fs.entries[target].bytes.is_empty() {
             []
+        } else if fs.connections[id].codec == "bzfile" {
+            decompress_bzip2(fs.entries[target].bytes,MAX_LENGTH)?
         } else if fs.connections[id].codec == "xzfile" {
             xz_unpack(fs.entries[target].bytes)?
         } else if fs.entries[target].bytes.len() < 2 || fs.entries[target].bytes[0] != 31 || fs.entries[target].bytes[1] != 139 {
@@ -93,7 +96,7 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
         if !mode.is_empty() { validate_connection_mode(mode)? }
         let filename = canonical(fs,path)
         let codec = if name == "url" { "file" } else { name.clone() }
-        fs.connections.push(Connection { path: filename, mode: "", compressed: (name is "gzfile" | "xzfile"), codec: codec.clone() })
+        fs.connections.push(Connection { path: filename, mode: "", compressed: (name is "gzfile" | "xzfile" | "bzfile"), codec: codec.clone() })
         if !mode.is_empty() {
             open_connection(mut fs,id,mode) catch {
                 Error { message,call } => {
@@ -123,6 +126,8 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
                 if connection_can_write(fs.connections[id].mode) {
                     let compressed = if fs.connections[id].codec == "xzfile" {
                         xz_store(fs.entries[plain].bytes)
+                    } else if fs.connections[id].codec == "bzfile" {
+                        bzip2_store(fs.entries[plain].bytes)?
                     } else { std.compress.gzip.compress(fs.entries[plain].bytes) }
                     fs.entries[backing].bytes = move compressed
                 }

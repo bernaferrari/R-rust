@@ -35,6 +35,8 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if name is "RNGkind" | "set.seed" { return configure_random(mut s,name == "set.seed",args,names)? }
     if args.is_empty() { fail Error { message: "argument \"n\" is missing, with no default" } }
     defer { export_random(mut s) }
+    if name == "r2dtable" { return random_tables(mut s.random,args,names)? }
+    if name == "rsmirnov" { return random_smirnov(mut s.random,args,names)? }
     if name is "sample" | "sample.int" { return sample_values(mut s.random,name,args,names)? }
     if name == "rmultinom" { return multinomial_sample(mut s.random,args,names)? }
     let .Some(family) = family_of("q${name[1..]}") else { fail Error { message: "unknown random generator '$name'" } }
@@ -82,6 +84,41 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         else {
             if discrete && !fits_integer(result) { out.kind = .Double }
             out.nums.push(result)
+        }
+    }
+    out
+}
+
+// Synchronize .Random.seed before calling handlers. A handler can
+// inspect, consume or replace the stream without a second writeback.
+priv fn random_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let out = random_builtin(mut s,name,args,names)?
+    if name is "set.seed" | "RNGkind" {
+        let seed = name == "set.seed"
+        let offset: u64 = if seed { 1 } else { 0 }
+        let slots = random_choices(seed,args,names)?
+        let warnings: Vec<str> = []
+        if slots[offset+1].is_some() && s.random.normal == 0 {
+            warnings.push("buggy version of Kinderman-Ramage generator used")
+        }
+        if slots[offset+2].is_some() && s.random.rounding { warnings.push("non-uniform 'Rounding' sampler used") }
+        if slots[offset+3].is_some() && s.random.btpe_buggy { warnings.push("Buggy BTPE algorithm used for rbinom()") }
+        if slots[offset].is_some() && s.random.kind == 1 {
+            warnings.push("RNGkind: Marsaglia-Multicarry has poor statistical properties")
+        }
+        if slots[offset+1].is_some() && s.random.kind == 1 {
+            if s.random.normal == 5 { warnings.push("RNGkind: severe deviations from normality for Kinderman-Ramage + Marsaglia-Multicarry") }
+            if s.random.normal == 1 { warnings.push("RNGkind: deviations from normality for Ahrens-Dieter + Marsaglia-Multicarry") }
+        }
+        let visible = s.visible
+        for warning in warnings { signal(mut s,"warning",warning)? }
+        s.visible = visible
+    } else if !(name is "sample" | "sample.int" | "rmultinom" | "r2dtable") {
+        for i in 0..out.len() {
+            if out.is_na(i) || out.is_nan(i) {
+                signal(mut s,"warning","NAs produced")?
+                break
+            }
         }
     }
     out

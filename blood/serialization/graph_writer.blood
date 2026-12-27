@@ -1,0 +1,131 @@
+namespace rblood
+
+// Binding flags live in LISTSXP's gp field, shifted left by twelve bits.
+// A missing actual and an omitted actual with a default are distinct.
+priv const STREAM_BINDING_LOCK: i64 = 67108864
+priv const STREAM_BINDING_ACTIVE: i64 = 134217728
+priv const STREAM_DEFAULT: i64 = 8192
+priv const STREAM_ABSENT: i64 = 4096
+
+priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fails { Error, Jump } {
+    if depth > 100 || id >= s.promises.len() { fail stream_error() }
+    // Inspect the promise directly. Calling lookup_symbol would force an
+    // argument or invoke an active binding while saving its environment.
+    // A database record indexes a private file extent. Materialize a
+    // portable cached value instead of writing a process-local record ID.
+    if s.promises[id].lazy_record.is_some() && s.promises[id].result.is_none() {
+        let caller = s.promises[id].env
+        let _ = force_promise(mut s,id,"",caller)?
+    }
+    let p = s.promises[id].clone()
+    let forced = p.result.is_some()
+    if !forced && (p.env >= s.frames.len() || p.node >= s.code.len()) { fail stream_error() }
+    let direct = forced && (p.lazy_record.is_some() || (p.node == 0 && p.env == 0))
+    let expression = if direct {
+        p.result.clone() ?? Value {}
+    } else {
+        if p.node >= s.code.len() { fail stream_error() }
+        quoted(mut s,p.env,p.node,"quote",0)?
+    }
+    stream_int(mut w,if forced { 5 } else { 1029 })
+    if !forced { stream_environment(mut s,mut w,Value { kind: .Environment,id: p.env },depth+1)? }
+    if p.result is .Some(value) { stream_object(mut s,mut w,value,depth+1)? }
+    else { stream_int(mut w,252) }
+    stream_object(mut s,mut w,expression,depth+1)?
+}
+
+priv fn omitted_argument(s: Runtime, id: u64) -> i64 fails { Error } {
+    if id >= s.promises.len() { fail stream_error() }
+    let p = s.promises[id]
+    if !p.absent { return 0 }
+    if p.result.is_none() && p.node < s.code.len() && s.code[p.node].kind == .Missing { return STREAM_ABSENT }
+    STREAM_DEFAULT
+}
+
+priv fn stream_dots(mut s: Runtime, mut w: RWriter, dots: Vec<Actual>, depth: u64) fails { Error,Jump } {
+    if depth > 100 { fail stream_error() }
+    if dots.is_empty() { stream_int(mut w,251); return }
+    for arg in dots {
+        let absent = omitted_argument(s,arg.promise)?
+        let flags: i64 = 17+absent
+        if !arg.name.is_empty() { flags += 1024 }
+        stream_int(mut w,flags)
+        if !arg.name.is_empty() { stream_symbol(mut w,arg.name) }
+        if absent == STREAM_ABSENT { stream_int(mut w,251) }
+        else { stream_promise(mut s,mut w,arg.promise,depth+1)? }
+    }
+    stream_int(mut w,254)
+}
+
+priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) fails { Error,Jump } {
+    if depth > 100 { fail stream_error() }
+    for key in frame.locals.keys_view() {
+        let .Some(binding) = frame.locals.get_view(key) else { fail stream_error() }
+        let flags: i64 = 1026
+        if frame.locked_bindings.contains(key) { flags += STREAM_BINDING_LOCK }
+        if binding is .Active(_) { flags += STREAM_BINDING_ACTIVE }
+        if binding is .Lazy(id) { flags += omitted_argument(s,id)? }
+        stream_int(mut w,flags)
+        stream_symbol(mut w,key)
+        match binding {
+            .Active(value) => stream_object(mut s,mut w,value,depth+1)?
+            .Bound(value) => stream_object(mut s,mut w,value,depth+1)?
+            .Lazy(id) => {
+                if (flags & STREAM_ABSENT) != 0 { stream_int(mut w,251) }
+                else { stream_promise(mut s,mut w,id,depth+1)? }
+            }
+        }
+    }
+    if frame.has_dots && !frame.locals.contains("...") {
+        stream_int(mut w,1026)
+        stream_symbol(mut w,"...")
+        stream_dots(mut s,mut w,frame.dots,depth+1)?
+    }
+    stream_int(mut w,254)
+}
+
+priv fn stream_environment(mut s: Runtime, mut w: RWriter, value: Value, depth: u64) fails { Error, Jump } {
+    if depth > 100 { fail Error { message: "environment graph is too deeply nested" } }
+    let id = value.id
+    if id >= s.frames.len() { fail Error { message: "invalid environment reference" } }
+    if id <= 2 {
+        if !value.classes.is_empty() || !value.attrs.is_empty() {
+            fail Error { message: "cannot serialize an attributed system environment" }
+        }
+        stream_int(mut w,if id == 0 { 253 } else if id == 1 { 242 } else { 241 })
+        return
+    }
+    let namespace = namespace_of_frame(s,id)
+    if namespace == .Some("base") { stream_int(mut w,250); return }
+    let label = s.frames[id].label.clone()
+    let attached = label.starts_with("package:") && s.search.contains(id)
+    if namespace.is_none() && !attached {
+        if w.lazy_database { lazy_stream_environment(mut w,value)?; return }
+        if stream_persistent(mut s,mut w,value)? { return }
+    }
+    if w.environments.lookup(id) is .Some(index) { stream_reference(mut w,index); return }
+    w.references += 1
+    w.environments.insert(id,w.references)
+    if namespace is .Some(name) {
+        stream_key(mut w,249,[name.clone()])
+        return
+    }
+    if attached {
+        signal(mut s,"warning","'$label' may not be available when loading")?
+        stream_key(mut w,248,[label])
+        return
+    }
+    // Snapshot one frame before recursively visiting its bindings. Hooks
+    // may allocate further frames without invalidating this traversal.
+    let frame = s.frames[id].clone()
+    let parent = frame.parent ?? 1
+    stream_int(mut w,if value.s4 { 65540 } else { 4 })
+    stream_int(mut w,if frame.locked { 1 } else { 0 })
+    stream_environment(mut s,mut w,Value { kind: .Environment,id: parent },depth+1)?
+    stream_frame(mut s,mut w,frame,depth+1)?
+    // A dense frame is valid for either source layout. The GNU reader
+    // also accepts a hash table in the next slot, which our reader handles.
+    stream_int(mut w,254)
+    let attrs = attributes(value)
+    stream_pairs(mut s,mut w,attrs,false,depth+1)?
+}

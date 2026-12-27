@@ -1,0 +1,102 @@
+namespace rblood
+
+priv fn compiler_defaults() -> Map<str,Value> {
+    let settings: Map<str,Value> = Map.new()
+    settings.insert("optimize",integer(2))
+    settings.insert("suppressAll",logical(true))
+    settings.insert("suppressNoSuperAssignVar",logical(false))
+    settings.insert("suppressUndefined",Value { kind: .Character,strings: [".Generic",".Method",".Random.seed",".self"] })
+    settings
+}
+
+priv fn compiler_settings(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "compilePKGS" {
+        let previous = s.compile_packages
+        if args.is_empty() { fail Error { message: "missing 'enable'" } }
+        s.compile_packages = condition_true(args[0])?
+        return logical(previous)
+    }
+    if name == "getCompilerOption" {
+        let key = io_string(args,names,"name",0,"")
+        if argument(names,"options",1) is .Some(i) && args[i].names.contains(key) { return package_field(args[i],key) }
+        let .Some(value) = s.compiler_options.lookup(key) else { fail Error { message: "object '$key' not found" } }
+        return value.clone()
+    }
+    let previous = Value { kind: .List }
+    let adjusted = s.compiler_options.clone()
+    for i in 0..args.len() {
+        let key = names[i]
+        let .Some(old) = s.compiler_options.lookup(key) else { fail Error { message: "'$key' is not a valid compiler option" } }
+        let x = args[i].clone()
+        if key == "optimize" {
+            x = coerce_vector(x,.Integer)
+            if x.len() != 1 || x.is_na(0) || x.nums[0] < 0.0 || x.nums[0] > 3.0 { continue }
+        } else if !(key == "suppressUndefined" && x.kind == .Character) &&
+            (x.kind != .Logical || x.len() != 1 || x.is_na(0)) { continue }
+        previous.items.push(old.clone())
+        previous.names.push(key.clone())
+        adjusted.insert(key.clone(),move x)
+    }
+    s.compiler_options = move adjusted
+    s.visible = false
+    previous
+}
+
+// .Rc files have a workspace magic line followed by an ordinary list of
+// code objects. No top-level expression runs until loadcmp is called.
+priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let src = io_string(args,names,"infile",0,"")
+    if src.is_empty() { fail Error { message: "missing 'infile'" } }
+    let stem = if src.len() > 2 && src.byte(src.len()-2) == '.' { src[0..src.len()-2].clone() } else { src.clone() }
+    let output = io_string(args,names,"outfile",1,"$stem.Rc")
+    if canonical(s.files,src) == canonical(s.files,output) { fail Error { message: "input and output file names are the same" } }
+    let env: u64 = 0
+    if argument(names,"env",3) is .Some(i) {
+        if args[i].kind != .Environment { fail Error { message: "'env' must be a top level environment" } }
+        env = args[i].id
+    }
+    let forms = parse_input(mut s,env,[string(src)],["file"])?
+    if forms.items.is_empty() {
+        signal(mut s,"warning","empty input file; no output written")?
+        s.visible = false
+        return Value {}
+    }
+    let verbose = io_flag(args,names,"verbose",4,false)
+    let compiled = Value { kind: .List }
+    for form in forms.items {
+        if verbose { emit_output(mut s,"compiling expression ${deparse_value(form)} ...\n")? }
+        compiled.items.push(compiler_builtin(mut s,"compile",[form.clone()])?)
+    }
+    let version = io_number(args,names,"version",6,3.0)
+    if version != 2.0 && version != 3.0 { fail Error { message: "invalid 'version' argument" } }
+    let writer = RWriter { ascii: io_flag(args,names,"ascii",2,false),big: true }
+    stream_header(mut writer,version.to_i64(),true)?
+    stream_object(mut s,mut writer,compiled,0)?
+    write_data(mut s.files,string(output),writer.bytes)?
+    emit_output(mut s,"saving to file \"$output\" ... done\n")?
+    s.visible = false
+    Value {}
+}
+
+priv fn load_compiled_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let file = io_string(args,names,"file",0,"")
+    let path = canonical(s.files,file)
+    if entry_id(s.files,path).is_none() { fail Error { message: "file '$file' does not exist" } }
+    let env: u64 = 0
+    if argument(names,"envir",1) is .Some(i) {
+        if args[i].kind != .Environment { fail Error { message: "invalid 'envir' argument" } }
+        env = args[i].id
+    }
+    let snapshot = read_snapshot(mut s,string(path),true,false)?
+    if snapshot.value.kind != .List { fail Error { message: "invalid compiled file" } }
+    let change = io_flag(args,names,"chdir",2,false)
+    let previous = s.files.cwd.clone()
+    defer { if change { s.files.cwd = previous.clone() } }
+    if change { s.files.cwd = std.path.parent(path) ?? previous.clone() }
+    for item in snapshot.value.items {
+        if item.kind == .Expression && item.plan is .Some(id) { let _ = execute_plan(mut s,env,id)? }
+        else { let _ = eval_language(mut s,env,item)? }
+    }
+    s.visible = false
+    Value {}
+}

@@ -1,0 +1,46 @@
+namespace rblood
+
+// Reading a serialized closure creates new syntax nodes. Compare formals,
+// tags and typed literals without evaluating defaults or forcing a binding.
+priv fn identity_leaf(s: Runtime, node: rblood.syntax.Node) -> Value {
+    if node.kind == .Constant { return s.literals[node.literal].clone() }
+    if named_constant(node) is .Some(x) { return x.clone() }
+    if node.kind is .Quoted | .Symbol { return symbol(node.text) }
+    literal_value(node) ?? Value { kind: .Missing }
+}
+
+priv fn same_syntax(s: Runtime, left: u64, right: u64, options: IdentityOptions, depth: u64) -> bool {
+    if left == right { return true }
+    if depth > 160 || left >= s.code.len() || right >= s.code.len() { return false }
+    let x = s.code[left]
+    let y = s.code[right]
+    if x.args.len() != y.args.len() || x.names != y.names { return false }
+    if x.args.is_empty() { return identical_value(identity_leaf(s,x),identity_leaf(s,y),options) }
+    if x.kind != y.kind { return false }
+    for i in 0..x.args.len() {
+        if !same_syntax(s,x.args[i],y.args[i],options,depth+1) { return false }
+    }
+    true
+}
+
+priv fn session_identical(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value {
+    if args.len() < 2 { return logical(false) }
+    let options = identity_options(args,names)
+    let same = identical_with(args[0],args[1],options) { a,b =>
+        if a.id == b.id { true }
+        else if a.id >= s.closures.len() || b.id >= s.closures.len() { false }
+        else {
+            let left = s.closures[a.id]
+            let right = s.closures[b.id]
+            let compiled = options.ignore_bytecode || left.bytecode == right.bytecode ||
+                (left.bytecode is .Some(i) && right.bytecode is .Some(j) &&
+                    i < s.gnu_code.len() && j < s.gnu_code.len() &&
+                    same_value(s.gnu_code[i].words,s.gnu_code[j].words) &&
+                    same_value(Value { kind: .List,items: s.gnu_code[i].constants.clone() },
+                        Value { kind: .List,items: s.gnu_code[j].constants.clone() }))
+            compiled && (options.ignore_environment || left.env == right.env) &&
+                same_syntax(s,left.node,right.node,options,0)
+        }
+    }
+    logical(same)
+}

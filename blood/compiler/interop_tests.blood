@@ -1,0 +1,44 @@
+namespace rblood
+
+// The same ASCII closure as conformance case 1240. Preserve the original
+// instruction words for the supported version and exercise the fallback
+// separately. The stream contains symbols shared with the formal list.
+test "GNU v12 closure loads and a future version falls back to source" {
+    for version in [12,43] {
+        let session = Session.new()
+        let text = "A\n2\n263936\n131840\n1027\n253\n1026\n1\n262153\n1\nx\n251\n254\n21\n1\n13\n8\n$version\n20\n1\n16\n2\n44\n0\n1\n4\n6\n254\n0\n1\n262153\n1\n+\n2\n254\n0\n511\n2\n254\n0\n14\n1\n1\n0\n254\n1\n511\n14\n14\n1\n1\n13\n781\n8\nNA\n1\n1\n2\n2\n0\n0\n0\n1026\n1\n262153\n5\nclass\n16\n1\n262153\n16\nexpressionsIndex\n254\n"
+        session.write_file("closure.rds",std.bytes.of_str(text))?
+        let result = session.run("f <- readRDS('closure.rds'); f(4)")?
+        assert same_value(result,number(5.0))
+        let body = session.run(".Internal(bodyCode(f))")?
+        assert body.bytecode.is_some() == (version == 12)
+        let copy = session.run("g <- unserialize(serialize(f,NULL)); identical(f,g) && g(12) == 13")?
+        assert same_value(copy,logical(true))
+    }
+}
+
+test "guarded branches and lazy call arguments survive compiled closure persistence" {
+    let session = Session.new()
+    let result = session.run("first <- function(x, y) x; f <- compiler::cmpfun(function(x) { y <- x + 1; if (x > 0) first(y, stop('forced')) else -y }); g <- unserialize(serialize(f, NULL)); c(g(5), g(-3))")?
+    assert result.nums == [6.0,2.0]
+    let raw = session.run(".Internal(disassemble(.Internal(bodyCode(g))))")?
+    assert raw.items[0].text(0) == ".Code"
+    assert raw.items[1].nums[0] == 12.0
+}
+
+test "a branch into an operand is rejected before execution" {
+    let s = Session.new()
+    let result = try s.run(".Internal(mkCode(c(12L, 2L, 2L, 1L), list(NULL)))")
+    assert result.is_err()
+}
+
+test "compiled script files defer top-level evaluation until loadcmp" {
+    let session = Session.new()
+    session.write_file("model.R",std.bytes.of_str("a <- 4L\nb <- a + 3L\n"))?
+    let before = session.run("compiler::cmpfile('model.R'); exists('a')")?
+    assert same_value(before,logical(false))
+    let target = Session.new()
+    target.write_file("model.Rc",session.read_file("model.Rc")?)?
+    let value = target.run("compiler::loadcmp('model.Rc'); b")?
+    assert same_value(value,integer(7))
+}

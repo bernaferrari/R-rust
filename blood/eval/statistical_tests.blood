@@ -1,0 +1,47 @@
+namespace rblood
+
+priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "fisher.test" {
+        if math_arg(args,names,"simulate.p.value",10,0.0)? != 0.0 {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            return fisher_run(mut s.random,args,names)?
+        }
+        return fisher_test(args,names)?
+    }
+    let slots = match_evaluated(["x","y","...","alternative","exact","simulate.p.value","B"],args,names)?
+    let .Some(xpos) = slots[0] else { fail Error { message: "missing 'x'" } }
+    let .Some(ypos) = slots[1] else { fail Error { message: "missing 'y'" } }
+    let other = args[ypos]
+    if other.is_numeric() {
+        if math_flag(args,names,"simulate.p.value",false)? {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            return smirnov_run(mut s.random,args,names,Value {})?
+        }
+        return smirnov_test(args,names)?
+    }
+    let fun = if other.kind == .Character && other.len() == 1 {
+        lookup_symbol(mut s,env,other.strings[0],true)?
+    } else { other.clone() }
+    let x = clean_sample(args[xpos])?
+    if x.is_empty() { fail Error { message: "not enough 'x' data" } }
+    sample_sort(mut x)
+    for i in 1..x.len() {
+        if x[i] == x[i-1] {
+            signal(mut s,"warning","ties should not be present for the one-sample Kolmogorov-Smirnov test")?
+            break
+        }
+    }
+    let inputs: Vec<Value> = [Value { kind: .Double, nums: move x }]
+    let labels: Vec<str> = [""]
+    for i in 0..args.len() {
+        if slots.contains(.Some(i)) { continue }
+        inputs.push(args[i].clone())
+        labels.push(names[i].clone())
+    }
+    let cdf = invoke_values(mut s,env,fun,inputs,labels)?
+    if !cdf.is_numeric() { fail Error { message: "invalid distribution values" } }
+    s.visible = true
+    smirnov_run(mut s.random,args,names,cdf)?
+}

@@ -143,6 +143,7 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
         if mode == "substitute" && env != 0 && s.frames[env].locals.lookup(node.text) is .Some(binding) {
             match binding {
                 .Lazy(p) => {
+                    if s.promises[p].lazy_record.is_some() { return s.promises[p].result.clone() ?? symbol(node.text) }
                     let source = s.promises[p].node
                     if s.promises[p].result is .Some(x) && s.promises[p].env == 0 && source == 0 { return x.clone() }
                     return quoted(mut s, env, source, "quote", depth + 1)?
@@ -202,6 +203,7 @@ priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, nam
         let actuals = collect_actuals(mut s,env,call)?
         let slots = match_formals(s,["expr","env"],actuals)?
         let .Some(i) = slots[0] else { fail Error { message: "argument \"expr\" is missing, with no default" } }
+        if s.promises[actuals[i].promise].lazy_record.is_some() { return promise_expression(mut s,actuals[i].promise)? }
         expr = s.promises[actuals[i].promise].node
         if slots[1] is .Some(j) {
             let data = force_promise(mut s,actuals[j].promise,"env",env)?
@@ -261,7 +263,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.symbol" | "is.name" => logical(x.kind is .Symbol)
         "is.call" => logical(x.kind is .Language)
         "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
-        "is.expression" => logical(x.kind is .Expression)
+        "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
         "deparse1" | "deparse" => string(deparse_value(x))
         "source" | "sys.source" | "dget" => {
             let path = canonical(s.files, x.text(0))

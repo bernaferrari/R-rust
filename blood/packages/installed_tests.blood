@@ -1,0 +1,14 @@
+namespace rblood
+
+test "installed package loads its database and does not execute a loader script" {
+    let builder = Session.new()
+    let _ = builder.run("makeLazyLoadDB(list(doubleIt=compiler::cmpfun(function(x) x * 2)), 'example', compress=3L)")?
+    let guest = Session.new()
+    guest.write_file("/lib/example/DESCRIPTION",std.bytes.of_str("Package: example\nVersion: 1.0\nTitle: Example\n"))?
+    guest.write_file("/lib/example/NAMESPACE",std.bytes.of_str("export(doubleIt)\n"))?
+    guest.write_file("/lib/example/R/example",std.bytes.of_str("stop('loader script was run')\n"))?
+    guest.write_file("/lib/example/R/example.rdx",builder.read_file("example.rdx")?)?
+    guest.write_file("/lib/example/R/example.rdb",builder.read_file("example.rdb")?)?
+    let result = guest.run(".libPaths('/lib'); library(example); c(example::doubleIt(5),doubleIt(7))")?
+    assert result.nums == [10.0,14.0]
+}

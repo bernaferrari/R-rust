@@ -51,7 +51,15 @@ priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
             for j in 0..args[i].len() { keys.push(args[i].text(j)) }
         }
     }
-    if pkg != "datasets" { fail Error { message: "no dataset archive for package '$pkg'" } }
+    if pkg != "datasets" { return package_external_data(mut s,pkg,target.id,keys,args,names)? }
+    if argument(names,"package",std.u64.MAX).is_none() && !keys.is_empty() {
+        for attached in package_attached(s) {
+            if s.packages.loaded.get_view(attached) is .Some(ns) && ns.lazy_data is .Some(data) &&
+                s.frames[data].locals.contains(keys[0]) {
+                return package_external_data(mut s,attached,target.id,keys,args,names)?
+            }
+        }
+    }
     let _ = dataset(mut s,"")?
     if keys.is_empty() {
         let n = s.datasets.names.len()

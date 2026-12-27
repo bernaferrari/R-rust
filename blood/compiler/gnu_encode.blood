@@ -1,0 +1,164 @@
+namespace rblood
+
+// Compile a portable companion to the local plan. Operand indices address
+// the pool, jump offsets are absolute word offsets including the version,
+// and constant zero is always the unevaluated expression.
+priv fn bc_add(mut out: GnuCode, x: Value) -> u64 {
+    let index = out.constants.len()
+    out.constants.push(x.clone())
+    index
+}
+
+priv fn bc_put(mut out: GnuCode, op: u64, operand: u64) {
+    out.words.nums.push(op.to_f64())
+    out.words.nums.push(operand.to_f64())
+}
+
+priv fn bc_operator(name: str, n: u64) -> u64 {
+    if n == 1 {
+        return match name {
+            "-" => 42
+            "+" => 43
+            "sqrt" => 49
+            "exp" => 50
+            "!" => 59
+            "log" => 116
+            "seq_along" => 121
+            "seq_len" => 122
+            _ => 0
+        }
+    }
+    if n != 2 { return 0 }
+    match name {
+        "+" => 44
+        "-" => 45
+        "*" => 46
+        "/" => 47
+        "^" => 48
+        "==" => 51
+        "!=" => 52
+        "<" => 53
+        "<=" => 54
+        ">=" => 55
+        ">" => 56
+        "&" => 57
+        "|" => 58
+        ":" => 120
+        _ => 0
+    }
+}
+
+priv fn bc_emit_expression(mut out: GnuCode, expr: Value, index: u64, depth: u64) fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    if expr.kind == .Null { out.words.nums.push(17.0); return }
+    if expr.kind == .Symbol {
+        let name = expr.text(0)
+        if name == "..." { out.words.nums.push(60.0); return }
+        let dots = name.len() > 2 && name.starts_with("..") &&
+            (for b in std.bytes.of_str(name[2..name.len()]) { if b < '0' || b > '9' { break false } } else { true })
+        bc_put(mut out,if dots { 21 } else { 20 },index)
+        return
+    }
+    if expr.kind != .Language { bc_put(mut out,16,index); return }
+    if expr.items.is_empty() { fail bc_invalid() }
+    let head = expr.items[0]
+    let name = if head.kind == .Symbol { head.text(0) } else { "" }
+    let n = expr.items.len()-1
+    let op = bc_operator(name,n)
+    for i in 1..expr.items.len() {
+        if expr.items[i].kind == .Missing || (expr.items[i].kind == .Symbol && expr.items[i].text(0) == "...") ||
+            !(expr.names.get_cloned(i) ?? "").is_empty() { op = 0 }
+    }
+    if op != 0 {
+        bc_put(mut out,123,index)
+        let patch = out.words.nums.len()
+        out.words.nums.push(0.0)
+        for i in 1..expr.items.len() {
+            let k = bc_add(mut out,expr.items[i])
+            bc_emit_expression(mut out,expr.items[i],k,depth+1)?
+        }
+        bc_put(mut out,op,index)
+        let after = out.words.nums.len()
+        out.words.nums[patch] = after.to_f64()
+        return
+    }
+    if name == "{" && n > 0 {
+        for i in 1..expr.items.len() {
+            if i > 1 { out.words.nums.push(4.0) }
+            let k = bc_add(mut out,expr.items[i])
+            bc_emit_expression(mut out,expr.items[i],k,depth+1)?
+        }
+        return
+    }
+    if name == "if" && (n == 2 || n == 3) {
+        let cond = bc_add(mut out,expr.items[1])
+        bc_emit_expression(mut out,expr.items[1],cond,depth+1)?
+        bc_put(mut out,3,index)
+        let otherwise = out.words.nums.len()
+        out.words.nums.push(0.0)
+        let yes = bc_add(mut out,expr.items[2])
+        bc_emit_expression(mut out,expr.items[2],yes,depth+1)?
+        bc_put(mut out,2,0)
+        let target = out.words.nums.len()
+        out.words.nums[otherwise] = target.to_f64()
+        if n == 3 {
+            let no = bc_add(mut out,expr.items[3])
+            bc_emit_expression(mut out,expr.items[3],no,depth+1)?
+        } else {
+            out.words.nums.push(17.0)
+            out.words.nums.push(15.0)
+        }
+        let end = out.words.nums.len()
+        out.words.nums[target-1] = end.to_f64()
+        return
+    }
+    if (name is "<-" | "=" | "<<-") && n == 2 && expr.items[1].kind == .Symbol {
+        let rhs = bc_add(mut out,expr.items[2])
+        bc_emit_expression(mut out,expr.items[2],rhs,depth+1)?
+        let lhs = bc_add(mut out,expr.items[1])
+        bc_put(mut out,if name == "<<-" { 95 } else { 22 },lhs)
+        out.words.nums.push(15.0)
+        return
+    }
+    // MAKEPROM accepts unevaluated language objects, including calls and
+    // symbols. The receiving GNU interpreter chooses when to force them.
+    let fn_index = bc_add(mut out,head)
+    if head.kind == .Symbol { bc_put(mut out,23,fn_index) }
+    else {
+        bc_emit_expression(mut out,head,fn_index,depth+1)?
+        out.words.nums.push(28.0)
+    }
+    bc_emit_arguments(mut out,expr,index)
+}
+
+priv fn bc_emit_arguments(mut out: GnuCode, expr: Value, index: u64) {
+    for i in 1..expr.items.len() {
+        let arg = expr.items[i]
+        if arg.kind == .Missing { out.words.nums.push(30.0) }
+        else if arg.kind == .Symbol && arg.text(0) == "..." { out.words.nums.push(32.0); continue }
+        else {
+            let k = bc_add(mut out,arg)
+            bc_put(mut out,29,k)
+        }
+        let key = expr.names.get_cloned(i) ?? ""
+        if !key.is_empty() {
+            let tag = bc_add(mut out,symbol(key))
+            bc_put(mut out,31,tag)
+        }
+    }
+    bc_put(mut out,38,index)
+}
+
+priv fn emit_gnu_code(mut s: Runtime, expr: Value) -> u64 fails { Error } {
+    let out = GnuCode { constants: [expr.clone()] }
+    let level = s.compiler_options.lookup("optimize") ?? integer(2)
+    if level.nums[0] == 0.0 && expr.kind == .Language && !expr.items.is_empty() && expr.items[0].kind == .Symbol {
+        let fun = bc_add(mut out,expr.items[0])
+        bc_put(mut out,23,fun)
+        bc_emit_arguments(mut out,expr,0)
+    } else { bc_emit_expression(mut out,expr,0,0)? }
+    out.words.nums.push(1.0)
+    let id = s.gnu_code.len()
+    s.gnu_code.push(move out)
+    id
+}

@@ -1,0 +1,223 @@
+namespace rblood
+
+priv fn is_lazy_builtin(name: str) -> bool {
+    name is "lazyLoad" | "lazyLoadDBexec" | "lazyLoadDBfetch" | "lazyLoadDBinsertValue" |
+        "lazyLoadDBinsertVariable" | "makeLazyLoadDB" | "lazyLoadDBflush"
+}
+
+priv fn lazy_codec(args: Vec<Value>, names: Vec<str>, pos: u64) -> u64 fails { Error } {
+    if argument(names,"compress",pos) is .Some(i) { return package_compression(args[i])? }
+    if argument(names,"compressed",pos) is .Some(i) { return package_compression(args[i])? }
+    1
+}
+
+priv fn lazy_encode(mut s: Runtime, env: u64, value: Value, mode: u64, ascii: bool, hook: Option<Value>) -> Vec<u8> fails { Error, Jump } {
+    let writer = RWriter { ascii, big: true, caller: env, hook: hook.clone() }
+    let plain = encode_with_writer(mut s,move writer,value,3,false)?
+    lazy_pack(move plain,mode)?
+}
+
+priv fn lazy_pack(move plain: Vec<u8>, mode: u64) -> Vec<u8> fails { Error } {
+    if plain.len() > MAX_LENGTH { fail Error { message: "lazy-load record is too large" } }
+    if mode == 0 { return plain }
+    let bytes: Vec<u8> = []
+    put_word(mut bytes,plain.len(),4,true)
+    let compressed = match mode {
+        1 => std.compress.deflate.deflate_zlib(plain.view_of())
+        2 => bzip2_store(plain)?
+        3 => compress_lzma(plain)?
+        _ => fail Error { message: "invalid lazy-load compression" }
+    }
+    if mode != 1 && compressed.len() > plain.len() {
+        bytes.push(48)
+        for b in plain { bytes.push(b) }
+    } else {
+        if mode != 1 { bytes.push(if mode == 2 { 50 } else { 90 }) }
+        for b in compressed { bytes.push(b) }
+    }
+    bytes
+}
+
+priv fn lazy_append(mut data: Vec<u8>, record: Vec<u8>) -> Value fails { Error } {
+    if record.len() > MAX_LENGTH || data.len() > 2147483647-record.len() {
+        fail Error { message: "lazy-load database is too large" }
+    }
+    let key = Value { kind: .Integer, nums: [data.len().to_f64(),record.len().to_f64()] }
+    for b in record { data.push(b) }
+    key
+}
+
+priv fn lazy_insert(mut s: Runtime, env: u64, variable: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let index: u64 = if variable { 2 } else { 1 }
+    if args.len() <= index { fail Error { message: "missing lazy-load value or file" } }
+    let x = if variable {
+        if args[1].kind != .Environment { fail Error { message: "not an environment" } }
+        lookup_symbol(mut s,args[1].id,args[0].text(0),false)?
+    } else { args[0].clone() }
+    let path = io_string(args,names,"file",index,"")
+    let mode = lazy_codec(args,names,index+2)?
+    let ascii = io_flag(args,names,"ascii",index+1,false)
+    let hook: Option<Value> = .None
+    if argument(names,"hook",index+3) is .Some(i) && args[i].kind != .Null { hook = .Some(args[i].clone()) }
+    let data = lazy_encode(mut s,env,x,mode,ascii,hook)?
+    let file = write_target(mut s.files,path,true)?
+    lazy_append(mut s.files.entries[file].bytes,data)?
+}
+
+priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let .Some(k) = argument(names,"from",0) else { fail Error { message: "missing lazy-load source" } }
+    let from = args[k]
+    if !(from.kind is .Environment | .List) || (from.kind == .List && from.names.len() != from.len()) {
+        fail Error { message: "'from' must be a named list or an environment" }
+    }
+    let base = io_string(args,names,"filebase",1,"")
+    if base.is_empty() { fail Error { message: "missing lazy-load file base" } }
+    let mode = lazy_codec(args,names,2)?
+    let ascii = io_flag(args,names,"ascii",3,false)
+    let selected: Vec<str> = []
+    if argument(names,"variables",4) is .Some(i) && args[i].kind == .Character { selected = args[i].strings.clone() }
+    else if from.kind == .Environment {
+        for key in s.frames[from.id].locals.keys_view() { selected.push(key.clone()) }
+        selected.sort()
+    } else { selected = from.names.clone() }
+    let positions: Map<str,u64> = Map.new()
+    if from.kind == .List {
+        for j in 0..from.names.len() {
+            let label = from.names[j]
+            if label.is_empty() || positions.contains(label) || (from.name_na.get_cloned(j) ?? false) {
+                fail Error { message: "invalid or repeated lazy-load source name" }
+            }
+            positions.insert(label.clone(),j)
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for key in selected {
+        if key.is_empty() || !seen.insert(key.clone()) { fail Error { message: "invalid or repeated lazy-load variable '$key'" } }
+    }
+    let variables = Value { kind: .List, names: selected.clone() }
+    let writer = RWriter { ascii,big: true,caller: env,lazy_database: true }
+    let data: Vec<u8> = []
+    for key in selected {
+        let promise: Option<u64> = .None
+        let value = if from.kind == .Environment {
+            let .Some(binding) = s.frames[from.id].locals.lookup(key) else { fail Error { message: "object '$key' not found" } }
+            match binding {
+                .Lazy(id) => { promise = .Some(id); Value {} }
+                .Bound(x) => x.clone()
+                .Active(_) => lookup_symbol(mut s,from.id,key,false)?
+            }
+        } else {
+            let .Some(position) = positions.lookup(key) else { fail Error { message: "object '$key' not found" } }
+            from.items[position].clone()
+        }
+        let extent = lazy_write_record(mut s,mut writer,mut data,mode,value,promise)?
+        variables.items.push(move extent)
+    }
+    package_check_keys(variables)?
+    let references = lazy_write_references(mut s,mut writer,mut data,mode)?
+    let compressed = if mode <= 1 { logical(mode == 1) } else { integer(mode.to_i64()) }
+    let index = Value { kind: .List, names: ["variables","references","compressed"],
+        items: [variables,references,compressed] }
+    let bytes = encode_snapshot(mut s,index,3,false,true,false)?
+    let encoded = std.compress.gzip.compress(bytes)
+    // Do not truncate an existing database before both paths are resolved.
+    let payload = write_target(mut s.files,"$base.rdb",true)?
+    let map = write_target(mut s.files,"$base.rdx",true)?
+    if payload == map { fail Error { message: "lazy-load database and index refer to the same file" } }
+    s.files.entries[payload].bytes = move data
+    s.files.entries[map].bytes = move encoded
+    s.visible = false
+    Value {}
+}
+
+priv fn lazy_fetch(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let .Some(i) = argument(names,"key",0) else { fail Error { message: "missing lazy-load database key" } }
+    let extent = package_extent(args[i])?
+    let path = canonical(s.files,io_string(args,names,"file",1,""))
+    let mode = lazy_codec(args,names,2)?
+    let hook: Option<Value> = .None
+    let existing: Option<u64> = .None
+    if argument(names,"hook",3) is .Some(k) && args[k].kind != .Null {
+        hook = .Some(args[k].clone())
+        if args[k].kind == .Closure { existing = s.packages.exec_hooks.lookup(args[k].id) }
+    }
+    let previous = s.packages.databases.len()
+    let database = if existing is .Some(id) && id < previous && s.packages.databases[id].path == path && s.packages.databases[id].mode == mode {
+        id
+    } else {
+        let id = s.packages.databases.len()
+        s.packages.databases.push(LazyDatabase { path,mode,package: "",scope: env,hook })
+        id
+    }
+    // One-off fetches need no persistent database entry. Nested hooks can
+    // create other live databases, so remove only an unshared tail slot.
+    defer {
+        if database == previous && s.packages.databases.len() == previous+1 {
+            s.packages.databases.truncate(previous)
+        }
+    }
+    let value = package_decode_record(mut s,database,extent)?
+    if s.packages.databases[database].root_promise is .Some(promise) { return force_promise(mut s,promise,"",env)? }
+    value
+}
+
+priv fn lazy_exec(mut s: Runtime, env: u64, id: u64, keys: Value, fun: Value) -> Value fails { Error, Jump } {
+    let scope = package_frame(mut s,"",2)
+    let path = s.packages.databases[id].path.clone()
+    let mode = s.packages.databases[id].mode
+    let refs = package_frame(mut s,"",1)
+    let labels: Vec<str> = []
+    for key in s.packages.databases[id].references.keys_view() { labels.push(key.clone()) }
+    for key in labels {
+        let record = s.packages.records.len()
+        let promise = s.promises.len()
+        s.packages.records.push(PackageRecord { database: id, extent: PackageExtent { offset: 0,length: 0 }, reference: .Some(key.clone()) })
+        s.promises.push(Promise { env: refs,lazy_record: .Some(record) })
+        s.frames[refs].locals.insert(key.clone(),.Lazy(promise))
+    }
+    s.frames[scope].locals.insert("envenv",.Bound(Value { kind: .Environment,id: refs }))
+    s.frames[scope].locals.insert("vars",.Bound(Value { kind: .Character,strings: keys.names.clone() }))
+    s.frames[scope].locals.insert("vals",.Bound(keys.clone()))
+    s.frames[scope].locals.insert("datafile",.Bound(string(path)))
+    s.frames[scope].locals.insert("compressed",.Bound(integer(mode.to_i64())))
+    let hook = eval_text(mut s,scope,"function(n) get(n, envir = envenv, inherits = FALSE)")?
+    s.packages.exec_hooks.insert(hook.id,id)
+    s.frames[scope].locals.insert("envhook",.Bound(move hook))
+    invoke_values(mut s,env,fun,[Value { kind: .Environment,id: scope }],[""])?
+}
+
+priv fn lazy_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    match name {
+        "lazyLoadDBinsertValue" | "lazyLoadDBinsertVariable" => return lazy_insert(mut s,env,name == "lazyLoadDBinsertVariable",args,names)?
+        "makeLazyLoadDB" => return lazy_make_database(mut s,env,args,names)?
+        "lazyLoadDBfetch" => return lazy_fetch(mut s,env,args,names)?
+        // The session reads each extent from the current virtual file and
+        // therefore keeps no open file handles or stale file buffer to evict.
+        "lazyLoadDBflush" => { s.visible = false; return Value {} }
+        _ => {}
+    }
+    let base = canonical(s.files,io_string(args,names,"filebase",0,""))
+    if base.is_empty() { fail Error { message: "missing lazy-load file base" } }
+    let target = env
+    if name == "lazyLoad" && argument(names,"envir",1) is .Some(k) {
+        if args[k].kind != .Environment { fail Error { message: "invalid 'envir' argument" } }
+        target = args[k].id
+    }
+    let pkg = package_caller(s,target) ?? ""
+    let id = package_open_database(mut s,base,pkg,target)?
+    let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+    if argument(names,"filter",2) is .Some(k) && args[k].kind != .Missing {
+        let vars = Value { kind: .Character,strings: keys.names.clone() }
+        let selection = invoke_values(mut s,env,args[k],[vars],[""])?
+        let indices = subscripts(selection,keys.len(),keys.names)?
+        keys = gather(keys,indices,true)
+        package_check_keys(keys)?
+    }
+    if name == "lazyLoadDBexec" {
+        let .Some(k) = argument(names,"fun",1) else { fail Error { message: "missing lazy-load callback" } }
+        return lazy_exec(mut s,env,id,keys,args[k])?
+    }
+    package_install_keys(mut s,id,target,keys)?
+    s.visible = false
+    Value {}
+}

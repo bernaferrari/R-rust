@@ -85,6 +85,7 @@ priv fn function_list(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
 
 priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump } {
     let promise = s.promises[p].clone()
+    if promise.lazy_record.is_some() { return promise.result ?? symbol("<lazy-load>") }
     if promise.result is .Some(x) && promise.node == 0 && promise.env == 0 { return x.clone() }
     quoted(mut s,promise.env,promise.node,"quote",0)?
 }

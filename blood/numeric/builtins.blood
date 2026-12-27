@@ -35,7 +35,8 @@ priv fn math_group(name: str) -> MathGroup {
         "summary" | "summary.default" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
         "weights" | "variable.names" | "case.names" | "nobs" => .Regression
         "p.adjust" | "fivenum" | "mad" | "boxplot.stats" | "ppoints" | "qqnorm" => .Descriptive
-        "t.test" | "var.test" | "cor.test" | "Box.test" => .Inference
+        "t.test" | "var.test" | "cor.test" | "Box.test" | "shapiro.test" | "ks.test" |
+        "power.t.test" | "power.prop.test" | "fisher.test" => .Inference
         "chisq.test" | "prop.test" | "prop.trend.test" | "binom.test" | "poisson.test" |
         "mcnemar.test" | "mantelhaen.test" => .Counts
         "wilcox.test" | "mood.test" | "ansari.test" => .Rank

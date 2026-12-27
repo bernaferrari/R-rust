@@ -9,13 +9,13 @@ priv fn log_gamma(x: f64) -> f64 {
         return std.f64.PI.ln() - (std.f64.PI * x).sin().abs().ln() - log_gamma(1.0 - x)
     }
     if x.is_infinite() { return x }
-    let coefficients: Vec<f64> = [
+    let coefficients: [f64; 8] = [
         676.5203681218851, -1259.1392167224028, 771.32342877765313,
         -176.61502916214059, 12.507343278686905, -0.13857109526572012,
         9.9843695780195716e-6, 1.5056327351493116e-7
     ]
     let sum: f64 = 0.99999999999980993
-    for i in 0..coefficients.len() { sum += coefficients[i] / (x + i.to_f64()) }
+    for i in 0..8 { sum += coefficients[i] / (x + i.to_f64()) }
     let t = x + 6.5
     0.9189385332046727 + (x - 0.5) * t.ln() - t + sum.ln()
 }
@@ -39,7 +39,7 @@ priv fn log_boundary(included: bool) -> f64 {
 }
 
 priv fn log_beta_function(a: f64, b: f64) -> f64 {
-    log_gamma(a) + log_gamma(b) - log_gamma(a + b)
+    prob_log_beta(a,b)
 }
 
 priv fn nonzero_fraction(x: f64) -> f64 {
@@ -51,11 +51,15 @@ priv fn nonzero_fraction(x: f64) -> f64 {
 priv fn gamma_probability(x: f64, a: f64, lower: bool) -> f64 {
     if x <= 0.0 { return log_boundary(!lower) }
     if x.is_infinite() || a == 0.0 { return log_boundary(lower) }
-    let base = a * x.ln() - x - log_gamma(a)
+    if a.is_infinite() { return log_boundary(!lower) }
+    if a == 1.0 { return log_tail(-x,!lower) }
+    if a < 0.01 && x < 1.1 { return prob_gamma_small(x,a,lower) }
+    if a >= 1e7 && (x-a).abs() <= 40.0*a.sqrt() { return prob_gamma_large(x,a,lower) }
+    let base = prob_gamma_scale(x,a)
     if x < a + 1.0 {
         let term = 1.0 / a
         let sum = term
-        for i in 1..=10000 {
+        for i in 1..=50000 {
             term *= x / (a + i.to_f64())
             sum += term
             if term <= sum * 2e-16 { return log_tail(base + sum.ln(), lower) }
@@ -88,33 +92,7 @@ priv fn beta_probability(x: f64, a: f64, b: f64, lower: bool) -> f64 {
     }
     if x <= 0.0 { return log_boundary(!lower) }
     if x >= 1.0 { return log_boundary(lower) }
-    if b == 1.0 { return log_tail(a * x.ln(), lower) }
-    if a == 1.0 { return log_tail(b * (-x).log1p(), !lower) }
-    let reflect = x > (a + 1.0) / (a + b + 2.0)
-    let left = if reflect { b } else { a }
-    let right = if reflect { a } else { b }
-    let z = if reflect { 1.0 - x } else { x }
-    let scale = a * x.ln() + b * (-x).log1p() - log_beta_function(a, b) - left.ln()
-    let c: f64 = 1.0
-    let d = 1.0 / nonzero_fraction(1.0 - (left + right) * z / (left + 1.0))
-    let fraction = d
-    for i in 1..=10000 {
-        let k = i.to_f64()
-        let n = left + 2.0 * k
-        let even = k * (right - k) * z / ((n - 1.0) * n)
-        let odd = -(left + k) * (left + right + k) * z / (n * (n + 1.0))
-        c = nonzero_fraction(1.0 + even / c)
-        d = 1.0 / nonzero_fraction(1.0 + even * d)
-        fraction *= c * d
-        c = nonzero_fraction(1.0 + odd / c)
-        d = 1.0 / nonzero_fraction(1.0 + odd * d)
-        let correction = c * d
-        fraction *= correction
-        if (correction - 1.0).abs() < 1e-15 {
-            return log_tail(scale + fraction.ln(), lower != reflect)
-        }
-    }
-    std.f64.NAN
+    prob_beta_logs(x.ln(),(-x).log1p(),a,b,lower)
 }
 
 priv fn normal_log_tail(z: f64) -> f64 {
@@ -164,12 +142,18 @@ priv struct Law {
     a: f64
     b: f64 = 1.0
     c: f64 = 0.0
+    ncp: f64 = 0.0
 }
 
 priv fn Law.valid(law: Law) -> bool {
     let a = law.a
     let b = law.b
-    if a.is_nan() || b.is_nan() || law.c.is_nan() { return false }
+    if a.is_nan() || b.is_nan() || law.c.is_nan() || !law.ncp.is_finite() { return false }
+    if law.ncp < 0.0 && law.family != .Student { return false }
+    if law.ncp != 0.0 {
+        if law.family == .Beta && (a <= 0.0 || b <= 0.0 || !a.is_finite() || !b.is_finite()) { return false }
+        if law.family == .ChiSquare && !a.is_finite() { return false }
+    }
     match law.family {
         .Normal | .LogNormal => b >= 0.0,
         .Cauchy | .Logistic => b > 0.0,
@@ -201,7 +185,8 @@ priv fn log_product(x: f64, log_y: f64) -> f64 {
 priv fn log_choose_count(n: f64, k: f64) -> f64 {
     if k < 0.0 || k > n { return -std.f64.INFINITY }
     if k == 0.0 || k == n { return 0.0 }
-    log_gamma(n + 1.0) - log_gamma(k + 1.0) - log_gamma(n - k + 1.0)
+    let small = k.min(n-k)
+    -small.ln()-prob_log_beta(small,n-small+1.0)
 }
 
 priv fn Law.density(law: Law, x: f64) -> f64 {
@@ -209,6 +194,7 @@ priv fn Law.density(law: Law, x: f64) -> f64 {
     let b = law.b
     if !x.is_finite() { return -std.f64.INFINITY }
     if law.discrete() && (x < 0.0 || x != x.floor()) { return -std.f64.INFINITY }
+    if law.ncp != 0.0 { return noncentral_value(law,x,true,true) }
     match law.family {
         .SignedRank | .Wilcoxon => rank_probability(law,x,true,true),
         .Tukey => std.f64.NAN,
@@ -223,7 +209,7 @@ priv fn Law.density(law: Law, x: f64) -> f64 {
         },
         .Cauchy => {
             let z = (x - a) / b
-            -(std.f64.PI * b).ln() - (z * z).log1p()
+            -std.f64.PI.ln()-b.ln()-prob_softplus(2.0*z.abs().ln())
         },
         .Uniform => {
             if a == b { return std.f64.NAN }
@@ -237,7 +223,8 @@ priv fn Law.density(law: Law, x: f64) -> f64 {
         .Gamma => {
             if x < 0.0 { return -std.f64.INFINITY }
             if a == 0.0 { return if x == 0.0 { std.f64.INFINITY } else { -std.f64.INFINITY } }
-            log_product(a - 1.0, (x / b).ln()) - x / b - log_gamma(a) - b.ln()
+            if x == 0.0 || x/b == 0.0 { return log_product(a-1.0,x.ln()-b.ln())-log_gamma(a)-b.ln() }
+            prob_gamma_scale(x/b,a)-x.ln()
         },
         .ChiSquare => {
             let gamma = Law { family: .Gamma, a: a / 2.0, b: 2.0 }
@@ -249,27 +236,30 @@ priv fn Law.density(law: Law, x: f64) -> f64 {
                 if (a == 0.0 && x == 0.0) || (b == 0.0 && x == 1.0) { return std.f64.INFINITY }
                 return -std.f64.INFINITY
             }
-            log_product(a - 1.0, x.ln()) + log_product(b - 1.0, (-x).log1p()) - log_beta_function(a,b)
+            if a.is_infinite() || b.is_infinite() {
+                let point = if a == b { 0.5 } else { math_truth(a.is_infinite()) }
+                return if x == point { std.f64.INFINITY } else { -std.f64.INFINITY }
+            }
+            if x == 0.0 || x == 1.0 {
+                return log_product(a-1.0,x.ln())+log_product(b-1.0,(-x).log1p())-log_beta_function(a,b)
+            }
+            let lx = x.ln()
+            let ly = (-x).log1p()
+            prob_beta_scale(lx,ly,a,b)-lx-ly
         },
         .Student => {
             if a.is_infinite() { return -0.9189385332046727 - x * x * 0.5 }
-            log_gamma((a + 1.0) / 2.0) - log_gamma(a / 2.0) - 0.5 * (a * std.f64.PI).ln()
-                - 0.5 * (a + 1.0) * (x * x / a).log1p()
+            -prob_log_beta(0.5,a/2.0)-0.5*a.ln()-0.5*(a+1.0)*prob_softplus(2.0*x.abs().ln()-a.ln())
         },
-        .Fisher => {
-            if x < 0.0 { return -std.f64.INFINITY }
-            let half = a / 2.0
-            half * (a / b).ln() + log_product(half - 1.0, x.ln())
-                - (a + b) * 0.5 * (a * x / b).log1p() - log_beta_function(half, b / 2.0)
-        },
+        .Fisher => fisher_value(law,x,true,true),
         .Weibull => {
             if x < 0.0 { return -std.f64.INFINITY }
             (a / b).ln() + log_product(a - 1.0, (x / b).ln()) - (x / b).pow(a)
         },
-        .Poisson => log_product(x, a.ln()) - a - log_gamma(x + 1.0),
+        .Poisson => prob_log_poisson(x,a),
         .Binomial => {
             if x > a { return -std.f64.INFINITY }
-            log_choose_count(a,x) + log_product(x, b.ln()) + log_product(a - x, (-b).log1p())
+            prob_log_binomial(x,a,b)
         },
         .NegativeBinomial => {
             if a == 0.0 { return log_boundary(x == 0.0) }
@@ -342,6 +332,7 @@ priv fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
     let x = if law.discrete() { q.floor() } else { q }
     if x.is_infinite() { return log_boundary(lower == (x > 0.0)) }
     if law.discrete() && x < 0.0 { return log_boundary(!lower) }
+    if law.ncp != 0.0 { return noncentral_value(law,x,false,lower) }
     match law.family {
         .Normal | .LogNormal => {
             if law.family == .LogNormal && x <= 0.0 { return log_boundary(!lower) }
@@ -370,17 +361,11 @@ priv fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
         .Beta => beta_probability(x, a, b, lower),
         .Student => {
             if a.is_infinite() { return normal_log_tail(if lower { x } else { -x }) }
-            let prob = beta_probability(a / (a + x * x), a / 2.0, 0.5, true) - 0.6931471805599453
-            log_tail(prob, (x <= 0.0) == lower)
+            let ratio = 2.0*x.abs().ln()-a.ln()
+            let prob = prob_beta_logs(-prob_softplus(ratio),-prob_softplus(-ratio),a/2.0,0.5,true)-0.6931471805599453
+            log_tail(prob,(x <= 0.0) == lower)
         },
-        .Fisher => {
-            if x <= 0.0 { return log_boundary(!lower) }
-            if a * x > b {
-                beta_probability(b / (b + a * x), b / 2.0, a / 2.0, !lower)
-            } else {
-                beta_probability(a * x / (b + a * x), a / 2.0, b / 2.0, lower)
-            }
-        },
+        .Fisher => fisher_value(law,x,false,lower),
         .Poisson => gamma_probability(a, x + 1.0, !lower),
         .Binomial => {
             if x >= a { return log_boundary(lower) }
@@ -462,13 +447,15 @@ priv fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
         .Exponential => -above / a,
         .Weibull => b * (-above).pow(1.0 / a),
         .Student => {
+            if law.ncp != 0.0 { return noncentral_student_quantile(law,below,above) }
             if below == above { return 0.0 }
             if a.is_infinite() { return inverse_normal(input, lower) }
             let q = law.invert(std.num.min(above, below), false)
             if below < above { -q } else { q }
         },
         .Poisson if a == 0.0 => 0.0,
-        .Gamma | .ChiSquare if a == 0.0 => if above.is_infinite() { std.f64.INFINITY } else { 0.0 },
+        .ChiSquare if a == 0.0 && law.ncp > 0.0 && below <= -0.5*law.ncp => 0.0,
+        .Gamma | .ChiSquare if a == 0.0 && law.ncp == 0.0 => if above.is_infinite() { std.f64.INFINITY } else { 0.0 },
         .Tukey => tukey_quantile(below.exp(), a, b, law.c),
         .Beta if a == 0.0 || b == 0.0 => {
             if below.is_infinite() { return 0.0 }
@@ -614,9 +601,6 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
                 if args[j].is_na(at) { break true }
                 values[k] = args[j].nums[at]
             }
-            if keys[k] == "ncp" && values[k] != 0.0 && !(family == .Student && density && values[k].abs() <= 5.0) {
-                fail Error { message: "noncentral distributions are not implemented" }
-            }
         } else { false }
         if missing_value {
             out.mark_na(i)
@@ -637,15 +621,18 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
         if (family == .Wilcoxon && a * b > 10000.0) || (family == .SignedRank && a > 200.0) {
             fail Error { message: "rank distribution exceeds the exact computation limit" }
         }
-        let law = Law { family, a, b, c: values[3] }
+        let ncp = match family {
+            .Student | .ChiSquare => values[2]
+            .Fisher | .Beta => values[3]
+            _ => 0.0
+        }
+        let law = Law { family, a, b, c: values[3], ncp }
         let answer = if !law.valid() || x.is_nan() {
             std.f64.NAN
         } else if quantile {
             law.quantile(x, lower, logged)
         } else {
-            let result = if density && family == .Student && b != 0.0 && x.is_finite() {
-                shifted_t_density(x, a, b)
-            } else if density { law.density(x) } else { law.probability(x, lower) }
+            let result = if density { law.density(x) } else { law.probability(x, lower) }
             if logged { result } else { result.exp() }
         }
         out.nums.push(answer)
@@ -703,29 +690,6 @@ priv fn rank_probability(law: Law, x: f64, density: bool, lower: bool) -> f64 {
     let total: f64 = 0.0
     for k in 0..count.to_u64() { total += probabilities[k] }
     log_tail(total.ln(), left == lower)
-}
-
-// Noncentral t density, integrating the normal density against a scaled
-// chi variate. Expanding the cross term gives two series (even and odd)
-// whose successive terms differ by ratios of elementary polynomials.
-priv fn shifted_t_density(x: f64, df: f64, delta: f64) -> f64 {
-    if df.is_infinite() { return -0.9189385332046727 - 0.5 * (x - delta) * (x - delta) }
-    let central = Law { family: .Student, a: df }
-    let shape = (df + 1.0) * 0.5
-    let z = delta * x * (2.0 / (df + x * x)).sqrt()
-    let even: f64 = 1.0
-    let odd = z * (log_gamma(shape + 0.5) - log_gamma(shape)).exp()
-    let sum = even + odd
-    for i in 1..=2048 {
-        let k = i.to_f64()
-        even *= z * z * (shape + k - 1.0) / (2.0 * k * (2.0 * k - 1.0))
-        odd *= z * z * (shape + k - 0.5) / (2.0 * k * (2.0 * k + 1.0))
-        sum += even + odd
-        if even + odd.abs() <= 2e-16 * sum.abs() {
-            return central.density(x) - 0.5 * delta * delta + sum.ln()
-        }
-    }
-    std.f64.NAN
 }
 
 // Scalar forms for confidence limits and tail areas in hypothesis tests.

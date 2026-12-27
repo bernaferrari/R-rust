@@ -1,0 +1,79 @@
+namespace rblood
+
+// ascii = NA writes binary64 numbers in R's hexadecimal ASCII format.
+// Each fraction nibble maps directly to four bits. Retain the sign on zero
+// and use the minimum normal exponent for denormalized fractions.
+priv fn stream_hex_real(x: f64) -> str {
+    let bits = x.to_bits()
+    let sign = if (bits >> 63) == 0 { "" } else { "-" }
+    let exponent = ((bits >> 52) & 2047).to_i64()
+    let fraction = bits & 0xfffffffffffff
+    if exponent == 0 && fraction == 0 { return "${sign}0x0p+0" }
+    let power = if exponent == 0 { -1022 } else { exponent-1023 }
+    let whole = if exponent == 0 { "0" } else { "1" }
+    let text = "${sign}0x$whole"
+    let digits = "0123456789abcdef"
+    let n = fraction
+    if n != 0 {
+        text.push(".")
+        for _ in 0..13 {
+            let i = (n >> 48) & 15
+            text.push(digits[i..i+1])
+            n = (n << 4) & 0xfffffffffffff
+            if n == 0 { break }
+        }
+    }
+    let plus = if power >= 0 { "+" } else { "" }
+    text.push("p$plus$power")
+    text
+}
+
+// Round once at the destination's precision. In particular a subnormal
+// cannot be rounded as a normal double first and subsequently rescaled.
+priv fn read_hex_real(text: str) -> f64 fails { Error } {
+    let sign: u64 = if text.starts_with("-") { 0x8000000000000000 } else { 0 }
+    let i: u64 = if sign != 0 || text.starts_with("+") { 3 } else { 2 }
+    let mantissa: u64 = 0
+    let scale: i64 = 0
+    let dot = false
+    let found = false
+    let sticky = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b is 'p' | 'P' { break }
+        if b == '.' && !dot { dot = true; i += 1; continue }
+        if !std.text.is_ascii_hexdigit(b) { fail stream_error() }
+        let digit = std.num.parse_u64_radix(text[i..i+1],16) ?? 16
+        if digit > 15 { fail stream_error() }
+        if dot { scale -= 4 }
+        if mantissa < (1u64 << 56) {
+            mantissa = (mantissa << 4) | digit
+        } else {
+            if digit != 0 { sticky = true }
+            scale += 4
+        }
+        found = true
+        i += 1
+    }
+    if !found || i >= text.len() { fail stream_error() }
+    i += 1
+    if i < text.len() && text.byte(i) == '+' { i += 1 }
+    let .Ok(exponent) = try std.num.parse_i64(text[i..]) else { fail stream_error() }
+    scale += std.num.clamp(exponent,-10000,10000)
+    if mantissa == 0 { return std.f64.from_bits(sign) }
+    let head = mantissa
+    let power = scale
+    while head > 1 { head >>= 1; power += 1 }
+    if power > 1023 { return std.f64.from_bits(sign | 0x7ff0000000000000) }
+    if power < -1075 { return std.f64.from_bits(sign) }
+    let unit = std.num.max(power-52,-1074)
+    let discard = unit-scale
+    if discard > 0 {
+        let half = 1u64 << (discard-1).to_u64()
+        let remainder = mantissa & (half*2-1)
+        mantissa >>= discard.to_u64()
+        if remainder > half || (remainder == half && (sticky || (mantissa & 1) != 0)) { mantissa += 1 }
+    } else { mantissa <<= (-discard).to_u64() }
+    let raw = ((unit+1074).to_u64() << 52)+mantissa
+    std.f64.from_bits(sign | raw)
+}

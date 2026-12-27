@@ -1,6 +1,28 @@
 namespace rblood
 
-priv const USAGE: str = "Usage: rblood [--datasets FILE] [--import HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
+priv const USAGE: str = "Usage: rblood [--datasets FILE] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
+
+// Copy a directory into the virtual filesystem before guest code runs.
+// A package's symlinks and special files do not grant extra host access.
+priv fn import_directory(mut session: Session, host: str, guest: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if depth > 100 { fail Error { message: "import directory nested too deeply" } }
+    initialize_files(mut session.runtime.files)
+    let root = canonical(session.runtime.files,guest)
+    if !directory_exists(session.runtime.files,root) && !create_dir(mut session.runtime.files,root,true,493) {
+        fail Error { message: "cannot create guest directory '$root'" }
+    }
+    for entry in std.sys.Fs.list(host)? {
+        let name = entry.name
+        if name.is_empty() || name == "." || name == ".." { continue }
+        let source = std.path.join(host,name)
+        let target = "$root/$name"
+        if entry.kind is std.sys.FileKind.Dir {
+            import_directory(mut session,source,target,depth+1)?
+        } else if entry.kind is std.sys.FileKind.File {
+            session.write_file(target,std.sys.Fs.read(source)?)?
+        }
+    }
+}
 
 /// Only this adapter receives file and terminal capabilities. The interpreter
 /// has its own file store. The shared datasets archive is optional.
@@ -26,9 +48,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
     }
-    while i < args.len() && args[i] is "--import" | "--export" {
+    while i < args.len() && args[i] is "--import" | "--import-dir" | "--export" {
         if args.len() - i < 3 { std.sys.Stdio.eprintln(USAGE); return 2 }
-        if args[i] == "--import" {
+        if args[i] == "--import-dir" {
+            import_directory(mut session,args[i+1],args[i+2],0) catch {
+                Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }
+                _ => ?
+            }
+        } else if args[i] == "--import" {
             let bytes = std.sys.Fs.read(args[i+1])?
             session.write_file(args[i+2], move bytes) catch {
                 Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }

@@ -12,10 +12,20 @@ priv struct PackageNamespace {
     depends: Vec<str> = []
     methods: Map<str,Value> = Map.new()
     standard: bool = false
+    imported: Map<str,Value> = Map.new()
+    directives: Vec<PackageMethod> = []
+    metadata: Option<u64> = .None
+    method_table: Option<u64> = .None
+    lazy_data: Option<u64> = .None
 }
 
 priv struct PackageRegistry {
     initialized: bool = false
+    databases: Vec<LazyDatabase> = []
+    records: Vec<PackageRecord> = []
+    callbacks: Map<str,Vec<Value>> = Map.new()
+    methods: Map<str,Value> = Map.new()
+    exec_hooks: Map<u64,u64> = Map.new()
     loaded: Map<str,PackageNamespace> = Map.new()
     loading: Set<str> = Set.new()
     attaching: Set<str> = Set.new()
@@ -25,11 +35,17 @@ priv struct PackageRegistry {
 // Lookup is independent of the search path. Unloading the most recently
 // registered implementation naturally exposes the earlier method again.
 priv fn package_method(s: Runtime, key: str) -> Option<Value> {
+    if s.packages.methods.lookup(key) is .Some(method) { return .Some(method.clone()) }
     let i = s.packages.order.len()
     while i > 0 {
         i -= 1
         if s.packages.loaded.get_view(s.packages.order[i]) is .Some(ns) && ns.methods.lookup(key) is .Some(fun) {
-            return .Some(fun.clone())
+            let available = true
+            for method in ns.directives {
+                if method.provider.is_empty() || method.provider == "base" || s.packages.loaded.contains(method.provider) { continue }
+                if "${method.generic}.${method.class}" == key { available = false; break }
+            }
+            if available { return .Some(fun.clone()) }
         }
     }
     .None
@@ -70,8 +86,8 @@ priv fn package_seal(mut s: Runtime, scope: u64) {
 priv fn package_standard_keys(name: str) -> Vec<str> {
     match name {
         "base" => ["c","list","length","sum","mean","min","max","abs","exp","log","sqrt","sin","cos","pi","print","cat","paste","stop","warning","lapply","sapply","seq","rep","data.frame","matrix","structure","class","names","as.character","as.numeric","library","require"]
-        "stats" => ["sd","median","var","cov","cor","quantile","IQR","mad","lm","glm","predict","coef","fitted","residuals","aggregate","model.matrix","formula","rnorm","runif","dnorm","pnorm","qnorm","t.test","optim","optimize","integrate","uniroot","nls","approx","spline"]
-        "compiler" => ["cmpfun","compile","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
+        "stats" => ["sd","median","var","cov","cor","quantile","IQR","mad","lm","glm","predict","coef","fitted","residuals","aggregate","model.matrix","formula","rnorm","runif","dnorm","pnorm","qnorm","t.test","cor.test","shapiro.test","ks.test","fisher.test","poisson.test","power.t.test","power.prop.test","r2dtable","rsmirnov","optim","optimize","integrate","uniroot","nls","approx","spline"]
+        "compiler" => ["cmpfun","cmpfile","loadcmp","compile","compilePKGS","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
         "graphics" => ["plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
         "grDevices" => ["svg","dev.cur","dev.size","dev.off","dev.list"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
@@ -105,6 +121,9 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
     if ns.standard && ns.name == "tools" && internal && key == "C_package_dependencies_scan" {
         return Value { kind: .Character, strings: [key.clone()], classes: ["NativeSymbolInfo"] }
     }
+    if ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
+        return lookup_symbol(mut s,data,key,false)?
+    }
     if ns.standard && ns.name != "datasets" && base_symbol(key) {
         return lookup_symbol(mut s,2,key,false)?
     }
@@ -116,29 +135,40 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
     fail Error { message: "'$key' is not an exported object from 'namespace:${ns.name}'" }
 }
 
-priv fn package_hook(mut s: Runtime, ns: PackageNamespace, hook: str) fails { Error, Jump } {
-    if !s.frames[ns.scope].locals.contains(hook) { return }
-    let fun = lookup_symbol(mut s,ns.scope,hook,true)?
-    let lib = std.path.parent(ns.root) ?? "/"
-    let values: Vec<Value> = [string(lib)]
-    let tags: Vec<str> = [""]
-    if hook is ".onLoad" | ".onAttach" { values.push(string(ns.name)); tags.push("") }
-    let _ = invoke_values(mut s,ns.scope,fun,values,tags)?
+// Share the promise slot across imports, re-exports and attachments. This
+// preserves active bindings and never forces unrelated database entries.
+priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Binding fails { Error, Jump } {
+    if ns.symbols.contains(key) {
+        if s.frames[ns.scope].locals.lookup(key) is .Some(binding) { return binding.clone() }
+        if s.frames[ns.imports].locals.lookup(key) is .Some(binding) { return binding.clone() }
+    }
+    if ns.lazy_data is .Some(data) && s.frames[data].locals.lookup(key) is .Some(binding) { return binding.clone() }
+    .Bound(package_member(mut s,ns,key,false)?)
 }
 
 priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageImport, paths: Vec<str>) fails { Error, Jump } {
     let provider = package_load(mut s,spec.provider,paths)?
     if !ns.dependencies.contains(provider.name) { ns.dependencies.push(provider.name.clone()) }
     let keys = if spec.only.is_empty() { provider.symbols.clone() } else { spec.only.clone() }
+    let all = spec.only.is_empty() && spec.except.is_empty()
+    let selected = ns.imported.lookup(provider.name) ?? Value { kind: .Character }
     for key in keys {
         if spec.except.contains(key) { continue }
-        let value = package_member(mut s,provider,key,false)?
-        s.frames[ns.imports].locals.insert(key.clone(),.Bound(move value))
+        if key.starts_with(".__C__") && s.classes.contains(key[6..]) && !provider.symbols.contains(key) { continue }
+        let target = spec.aliases.lookup(key) ?? key.clone()
+        let binding = package_binding(mut s,provider,key)?
+        s.frames[ns.imports].locals.insert(target.clone(),move binding)
+        if !all && selected.kind == .Character && !selected.names.contains(target) {
+            selected.names.push(move target)
+            selected.strings.push(key.clone())
+        }
     }
+    if all { selected = logical(true) }
+    ns.imported.insert(provider.name.clone(),move selected)
 }
 
 priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<str,str>, paths: Vec<str>) fails { Error, Jump } {
-    let manifest = package_manifest(s.files,ns.root)?
+    let manifest = package_namespace_manifest(mut s,ns.root)?
     for field in ["Depends","Imports"] {
         let dependencies = package_dependencies_field(fields.lookup(field) ?? "")?
         for dep in dependencies {
@@ -159,7 +189,27 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
     }
     for spec in manifest.imports { package_import(mut s,mut ns,spec,paths)? }
     package_seal(mut s,ns.imports)
-    let files = package_sources(s.files,ns.root,fields)?
+    // An explicit registration is a descriptor, never a pointer. Native
+    // calls are still restricted to the pure Blood routine registry.
+    for key in manifest.native_symbols.keys_view() {
+        let descriptor = Value { kind: .Character, strings: [manifest.native_symbols.lookup(key) ?? ""],classes: ["NativeSymbolInfo"] }
+        s.frames[ns.scope].locals.insert(key.clone(),.Bound(move descriptor))
+    }
+    let base = "${ns.root}/R/${ns.name}"
+    let installed = entry_id(s.files,"$base.rdx").is_some()
+    if installed { package_install_database(mut s,base,ns.name,ns.scope)? }
+    let sysdata = "${ns.root}/R/sysdata"
+    if entry_id(s.files,"$sysdata.rdx").is_some() { package_install_database(mut s,sysdata,ns.name,ns.scope)? }
+    let data = "${ns.root}/data/Rdata"
+    if entry_id(s.files,"$data.rdx").is_some() {
+        let scope = package_frame(mut s,"lazydata:${ns.name}",1)
+        let id = package_open_database(mut s,data,ns.name,ns.scope)?
+        let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+        package_install_keys(mut s,id,scope,keys)?
+        package_seal(mut s,scope)
+        ns.lazy_data = .Some(scope)
+    }
+    let files: Vec<str> = if installed { [] } else { package_sources(s.files,ns.root,fields)? }
     for name in files {
         let path = std.path.join(std.path.join(ns.root,"R"),name)
         let source = file_text(s.files,path)?
@@ -174,9 +224,10 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
             fail Error { message: "undefined exports: $key" }
         }
     }
+    ns.directives = manifest.methods.clone()
     for method in manifest.methods {
         let function = lookup_symbol(mut s,ns.scope,method.binding,true)?
-        if function.kind != .Closure { fail Error { message: "invalid S3 method '${method.binding}'" } }
+        if !(function.kind is .Closure | .Builtin) { fail Error { message: "invalid S3 method '${method.binding}'" } }
         ns.methods.insert("${method.generic}.${method.class}",move function)
     }
 }
@@ -195,9 +246,10 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     let ns = PackageNamespace { name: pkg.clone(), root: root.clone(), version,
         imports: package_frame(mut s,"imports:$pkg",2), scope: 0,
         exports: package_frame(mut s,"exports:$pkg",1),
-        standard: std.path.parent(root) == .Some(PACKAGE_LIBRARY) && standard_packages().contains(pkg) }
+        standard: (std.path.parent(root) ?? "") == PACKAGE_LIBRARY && standard_packages().contains(pkg) }
     ns.scope = package_frame(mut s,pkg,ns.imports)
     s.frames[ns.scope].locals.insert(".packageName",.Bound(string(pkg)))
+    package_metadata_frame(mut s,mut ns)
     if ns.standard { package_standard(mut s,mut ns)?; package_seal(mut s,ns.imports) }
     else {
         let locations = paths.clone()
@@ -206,6 +258,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     }
     for key in ns.symbols { s.frames[ns.exports].locals.insert(key.clone(),.Bound(string(key))) }
     package_seal(mut s,ns.exports)
+    package_publish_metadata(mut s,ns)?
     // The load hook can query its own namespace. Roll back publication
     // if the hook exits with an error or a non-local control transfer.
     s.packages.loaded.insert(pkg.clone(),ns.clone())
@@ -220,7 +273,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     package_hook(mut s,ns,".onLoad")?
     package_seal(mut s,ns.scope)
     committed = true
-    ns
+    s.packages.loaded.lookup(pkg) ?? ns
 }
 
 priv fn package_export(mut s: Runtime, env: u64, pkg: str, key: str, internal: bool) -> Value fails { Error, Jump } {

@@ -98,7 +98,7 @@ priv fn match_formals(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> Ve
     for i in 0..actuals.len() {
         if slots.contains(.Some(i)) { continue }
         let p = s.promises[actuals[i].promise]
-        let expr = if p.result is .Some(x) { deparse_value(x) } else { syntax_text(s,p.node,0) }
+        let expr = if p.result is .Some(x) { deparse_value(x) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
         unused.push(argument_text(actuals[i].name,expr))
     }
     report_unused(unused)?

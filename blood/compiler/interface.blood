@@ -16,7 +16,7 @@ priv fn disassemble_plan(s: Runtime, id: u64) -> Value fails { Error } {
     Value { kind: .List, names: ["opcode","operand","offset","constants"], items: [instructions, operands, offsets, constants] }
 }
 
-priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]
     if name == "isByteCode" { return logical(x.kind == .Expression && x.plan.is_some()) }
@@ -29,6 +29,13 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         return integer(previous.to_i64())
     }
     if name == "disassemble" {
+        let bytecode = if x.kind == .Closure { s.closures[x.id].bytecode } else { x.bytecode }
+        if bytecode is .Some(index) {
+            let listing = gnu_listing(s,index,0,true)?
+            emit_output(mut s,"${wrap_dump(dput_text(listing))}\n")?
+            s.visible = false
+            return listing
+        }
         let plan = if x.kind is .Closure { s.closures[x.id].plan } else { x.plan }
         let .Some(id) = plan else { fail Error { message: "function is not compiled" } }
         return disassemble_plan(s,id)?
@@ -39,11 +46,15 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         let fun = s.closures[x.id]
         if fun.plan.is_some() { return x.clone() }
         let body = s.code[fun.node].args[s.code[fun.node].names.len()]
+        let source = quoted(mut s,fun.env,body,"quote",0)?
+        let encoded = emit_gnu_code(mut s,source)?
         let plan = compile_roots(mut s,[body])?
         let result = x.clone()
         result.id = s.closures.len()
         result.plan = .Some(plan)
         fun.plan = .Some(plan)
+        result.bytecode = .Some(encoded)
+        fun.bytecode = .Some(encoded)
         s.closures.push(fun)
         s.captures += 1
         return result
@@ -54,7 +65,13 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         roots.push(install_language(mut s,expr,0)?)
     }
     let id = compile_roots(mut s,roots)?
-    Value { kind: .Expression, plan: .Some(id), items: expressions, classes: ["bytecode"], strings: [deparse_value(x)] }
+    let source = if expressions.len() == 1 { expressions[0].clone() } else {
+        let block = expressions.clone()
+        block.insert(0,symbol("{")) catch { std.NotFound { .. } => fail bc_invalid() }
+        as_call(move block,[])?
+    }
+    let encoded = emit_gnu_code(mut s,source)?
+    Value { kind: .Expression, plan: .Some(id), bytecode: .Some(encoded), items: expressions, classes: ["bytecode"], strings: [deparse_value(x)] }
 }
 
 // Expose a stable session-local identity without disclosing host addresses.

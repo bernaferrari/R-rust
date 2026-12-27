@@ -1,0 +1,21 @@
+namespace rblood
+
+test "noncentral Student probability at zero is a normal tail for every df" {
+    let session = Session.new()
+    let values = session.run("pt(0,df=c(1,5,100),ncp=1.75) - pnorm(-1.75)")?
+    assert values.len() == 3
+    for diff in values.nums { assert diff.abs() < 1e-10 }
+}
+
+test "noncentral F and beta agree after transforming the argument" {
+    let session = Session.new()
+    let values = session.run("x <- c(0.1,1,4,12); pf(x,4,7,ncp=5) - pbeta(4*x/(4*x+7),2,3.5,ncp=5)")?
+    assert values.len() == 4
+    for diff in values.nums { assert diff.abs() < 1e-10 }
+}
+
+test "a noncentral chi-square upper tail survives quantile inversion in log space" {
+    let session = Session.new()
+    let value = session.run("z <- qchisq(-20,df=4,ncp=7,lower.tail=FALSE,log.p=TRUE); pchisq(z,df=4,ncp=7,lower.tail=FALSE,log.p=TRUE)")?
+    assert (value.nums[0]+20.0).abs() < 1e-7
+}

@@ -1,0 +1,219 @@
+namespace rblood
+
+// Both the noncentral chi-square and beta families are Poisson mixtures
+// in the first gamma shape. The F transform passes *both* log coordinates
+// so that the numerator can round to one without losing the upper tail.
+@derive(Copy)
+priv struct NoncentralSeries {
+    shape: f64
+    second: f64
+    lambda: f64
+    lx: f64
+    ly: f64
+    beta: bool
+}
+
+@derive(Copy)
+priv struct MixtureTerm {
+    k: f64
+    weight: f64
+    value: f64
+    correction: f64
+}
+
+// correction(k) = P(a+k) - P(a+k+1) for lower-tail component P.
+// It is positive in either family and reverses sign for upper tails.
+priv fn mixture_term(series: NoncentralSeries, k: f64, density: bool, lower: bool) -> MixtureTerm {
+    let a = series.shape+k
+    let weight = prob_log_poisson(k,series.lambda)
+    if a == 0.0 {
+        // A zero-degree chi-square includes an atom at the origin.
+        return MixtureTerm { k, weight, value: log_boundary(lower && !density), correction: -series.lx.exp() }
+    }
+    let scale = if series.beta { prob_beta_scale(series.lx,series.ly,a,series.second) }
+        else if series.lx < -700.0 { a*series.lx-log_gamma(a) }
+        else { prob_gamma_scale(series.lx.exp(),a) }
+    let value = if density { scale-series.lx-series.ly }
+        else if series.beta { prob_beta_logs(series.lx,series.ly,a,series.second,lower) }
+        else { prob_gamma_log_x(series.lx,a,lower) }
+    MixtureTerm { k, weight, value, correction: scale-a.ln() }
+}
+
+// The density-mode ratio is monotone. A lower CDF weights smaller
+// indices more heavily than the Poisson mass, an upper CDF larger ones.
+priv fn mixture_center(series: NoncentralSeries, density: bool, lower: bool) -> f64 {
+    let a = series.shape
+    let y = series.lambda*series.lx.exp()
+    let linear = if series.beta { y-a+1.0 } else { 1.0-a }
+    let constant = if series.beta { y*(a+series.second-1.0) } else { y }
+    let mode = 0.0
+    if !series.beta || y*(a+series.second) > a {
+        let root = (linear*linear+4.0*constant).max(0.0).sqrt()
+        mode = if linear < 0.0 { 2.0*constant/(root-linear) } else { (linear+root)/2.0 }
+    }
+    mode = mode.floor().max(0.0)
+    if !density {
+        mode = if lower { mode.min(series.lambda.floor()) } else { mode.max(series.lambda.floor()) }
+    }
+    if a == 0.0 && (density || !lower) { mode = mode.max(1.0) }
+    mode
+}
+
+priv fn mixture_next(series: NoncentralSeries, term: MixtureTerm, up: bool, density: bool, lower: bool) -> MixtureTerm {
+    let k = if up { term.k+1.0 } else { term.k-1.0 }
+    let small = if up { term.k } else { k }
+    let a = series.shape+small
+    if a == 0.0 { return mixture_term(series,k,density,lower) }
+    let sign = if up { 1.0 } else { -1.0 }
+    let weight = term.weight+sign*(series.lambda/(small+1.0)).ln()
+    let base = if series.beta { series.lx+(a+series.second).ln() } else { series.lx }
+    let correction = term.correction+sign*(base-(a+1.0).ln())
+    let change = if up { term.correction } else { correction }
+    let value = if density { term.value+sign*(base-a.ln()) }
+        else if up != lower { prob_log_add(term.value,change) }
+        else {
+            // Re-anchor rather than subtract two nearly equal tails.
+            if change > term.value-1.0 { return mixture_term(series,k,density,lower) }
+            term.value+log_complement(change-term.value)
+        }
+    MixtureTerm { k, weight, value, correction }
+}
+
+// For exceptional parameters where an exact summation would require
+// millions of terms, match the mean and variance of the numerator gamma
+// mixture. The denominator, if any, remains an independent gamma.
+priv fn mixture_large(series: NoncentralSeries, density: bool, lower: bool) -> f64 {
+    let mean = series.shape+series.lambda
+    let scale = 1.0+series.lambda/mean
+    let shape = mean/scale
+    if !series.beta {
+        let lx = series.lx-scale.ln()
+        if density { return prob_gamma_scale(lx.exp(),shape)-series.lx }
+        return prob_gamma_log_x(lx,shape,lower)
+    }
+    let odds = series.lx-series.ly-scale.ln()
+    let lx = -prob_softplus(-odds)
+    let ly = -prob_softplus(odds)
+    if density { return prob_beta_scale(lx,ly,shape,series.second)-series.lx-series.ly }
+    prob_beta_logs(lx,ly,shape,series.second,lower)
+}
+
+// Start close to the largest summand, as in r-math/src/dist/nbeta.rs
+// and nchisq.rs. Sum on the log scale, including the Poisson weights.
+// Check truncation separately in both directions. Re-anchor the shape
+// recurrence periodically to keep subtraction errors from accumulating.
+priv fn mixture_sum(series: NoncentralSeries, density: bool, lower: bool) -> f64 {
+    if series.lambda == 0.0 { return mixture_term(series,0.0,density,lower).value }
+    let mode = mixture_center(series,density,lower)
+    if series.lambda > 1e8 || mode > 1e8 || !mode.is_finite() { return mixture_large(series,density,lower) }
+    let start = mixture_term(series,mode,density,lower)
+    let total = start.weight+start.value
+    for up in [false,true] {
+        let term = start
+        let last = total
+        for step in 1..=200000 {
+            if !up && term.k == 0.0 { break }
+            let refresh = if density || up != lower { 128u64 } else { 16u64 }
+            if step%refresh == 0 {
+                let k = if up { term.k+1.0 } else { term.k-1.0 }
+                term = mixture_term(series,k,density,lower)
+            } else { term = mixture_next(series,term,up,density,lower) }
+            let contribution = term.weight+term.value
+            if contribution.is_nan() { return std.f64.NAN }
+            total = prob_log_add(total,contribution)
+            if contribution < last && contribution-total < -38.0 {
+                let log_ratio = contribution-last
+                if contribution-total-log_complement(log_ratio) < -36.0 { break }
+            }
+            if contribution == -std.f64.INFINITY && step > 1 { break }
+            last = contribution
+        }
+    }
+    total
+}
+
+priv fn mixture_value(series: NoncentralSeries, density: bool, lower: bool) -> f64 {
+    if density { return mixture_sum(series,true,true) }
+    // Choose a direction near the central tendency. Correct the choice
+    // when a highly skewed distribution puts most mass on that side.
+    let below = if series.beta { series.lx-series.ly <= (series.shape+series.lambda).ln()-series.second.ln() }
+        else { series.lx <= (series.shape+series.lambda).ln() }
+    let value = mixture_sum(series,false,below)
+    if value > -0.2876820724517809 {
+        return log_tail(mixture_sum(series,false,!below),lower != below)
+    }
+    log_tail(value,lower == below)
+}
+
+priv fn noncentral_chisq(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    let a = law.a/2.0
+    let lambda = law.ncp/2.0
+    if x < 0.0 { return if density { -std.f64.INFINITY } else { log_boundary(!lower) } }
+    if x == 0.0 {
+        if !density { return if a == 0.0 { log_tail(-lambda,lower) } else { log_boundary(!lower) } }
+        if a < 1.0 { return std.f64.INFINITY }
+        return if a == 1.0 { -lambda-0.6931471805599453 } else { -std.f64.INFINITY }
+    }
+    let series = NoncentralSeries { shape: a, second: 0.0, lambda, lx: x.ln()-0.6931471805599453, ly: 0.0, beta: false }
+    let result = mixture_value(series,density,lower)
+    if density { result-0.6931471805599453 } else { result }
+}
+
+priv fn noncentral_beta(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    if x < 0.0 || x > 1.0 { return if density { -std.f64.INFINITY } else { log_boundary((x > 1.0) == lower) } }
+    let lambda = law.ncp/2.0
+    if x == 0.0 || x == 1.0 {
+        if !density { return log_boundary((x == 1.0) == lower) }
+        let shape = if x == 0.0 { law.a } else { law.b }
+        if shape < 1.0 { return std.f64.INFINITY }
+        if shape > 1.0 { return -std.f64.INFINITY }
+        return if x == 0.0 { law.b.ln()-lambda } else { (law.a+lambda).ln() }
+    }
+    let series = NoncentralSeries { shape: law.a, second: law.b, lambda, lx: x.ln(), ly: (-x).log1p(), beta: true }
+    mixture_value(series,density,lower)
+}
+
+priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    let a = law.a
+    let b = law.b
+    if x < 0.0 { return if density { -std.f64.INFINITY } else { log_boundary(!lower) } }
+    if a.is_infinite() && b.is_infinite() {
+        if density { return if x == 1.0 { std.f64.INFINITY } else { -std.f64.INFINITY } }
+        return log_boundary((x >= 1.0) == lower)
+    }
+    if x == 0.0 {
+        if !density { return log_boundary(!lower) }
+        if a < 2.0 { return std.f64.INFINITY }
+        return if a == 2.0 { -law.ncp/2.0 } else { -std.f64.INFINITY }
+    }
+    if b.is_infinite() {
+        let chi = Law { family: .ChiSquare, a, ncp: law.ncp }
+        if density { return a.ln()+chi.density(x*a) }
+        return chi.probability(x*a,lower)
+    }
+    if a.is_infinite() {
+        let chi = Law { family: .ChiSquare, a: b }
+        if density { return b.ln()-2.0*x.ln()+chi.density(b/x) }
+        return chi.probability(b/x,!lower)
+    }
+    let odds = a.ln()+x.ln()-b.ln()
+    let lx = -prob_softplus(-odds)
+    let ly = -prob_softplus(odds)
+    if law.ncp == 0.0 {
+        if density { return prob_beta_scale(lx,ly,a/2.0,b/2.0)-x.ln() }
+        return prob_beta_logs(lx,ly,a/2.0,b/2.0,lower)
+    }
+    let series = NoncentralSeries { shape: a/2.0, second: b/2.0, lambda: law.ncp/2.0, lx, ly, beta: true }
+    let result = mixture_value(series,density,lower)
+    if density { result+lx+ly-x.ln() } else { result }
+}
+
+priv fn noncentral_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    match law.family {
+        .ChiSquare => noncentral_chisq(law,x,density,lower)
+        .Beta => noncentral_beta(law,x,density,lower)
+        .Fisher => fisher_value(law,x,density,lower)
+        .Student => noncentral_student(law,x,density,lower)
+        _ => std.f64.NAN
+    }
+}

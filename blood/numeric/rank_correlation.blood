@@ -1,0 +1,147 @@
+namespace rblood
+
+// Count permutations by squared rank distance. For n <= 9 a pruned
+// traversal is small enough to give exact inclusive Spearman tails.
+priv fn rho_count(n: u64, i: u64, used: u64, limit: f64) -> f64 {
+    if limit < 0.0 { return 0.0 }
+    if i == n { return 1.0 }
+    let count: f64 = 0.0
+    for j in 0..n {
+        let bit = 1u64 << j
+        if (used & bit) != 0 { continue }
+        let delta = i.to_f64()-j.to_f64()
+        count += rho_count(n,i+1,used | bit,limit-delta*delta)
+    }
+    count
+}
+
+priv fn rho_tail(size: u64, q: f64, lower: bool, exact: bool, continuity: bool) -> f64 {
+    let n = size.to_f64()
+    let center = n*(n*n-1.0)/6.0
+    if !exact || size > 1290 {
+        if size < 3 { return std.f64.NAN }
+        let r = 1.0-q/(center+math_truth(continuity))
+        let statistic = r/((1.0-r*r)/(n-2.0)).sqrt()
+        return tail_area(Law { family: .Student, a: n-2.0 },statistic,!lower)
+    }
+    let threshold = q.round_ties_even()+2.0*math_truth(lower)
+    if threshold <= 0.0 { return math_truth(!lower) }
+    if threshold > 2.0*center { return math_truth(lower) }
+    if size <= 9 {
+        let total: f64 = 1.0
+        for i in 2..=size { total *= i.to_f64() }
+        let cutoff = if lower { threshold-2.0 } else { 2.0*center-threshold }
+        return rho_count(size,0,0,cutoff)/total
+    }
+    // Algorithm AS 89, as in r-base/src/primitives/htest_native.rs.
+    let b = 1.0/n
+    let z = (6.0*(threshold-1.0)*b/(n*n-1.0)-1.0)*(n-1.0).sqrt()
+    let y = z*z
+    let inner = 0.0879+0.0151*b-y*(0.0072-0.0831*b+y*b*(0.0131-0.00046*y))
+    let polynomial = 0.2274+b*(0.2531+0.1745*b)+y*(-0.0758+b*(0.1033+0.3932*b)-y*b*inner)
+    let correction = z*b*polynomial*(-0.5*y).exp()
+    let p = if lower { normal_log_tail(z).exp()-correction } else { normal_log_tail(-z).exp()+correction }
+    p.clamp(0.0,1.0)
+}
+
+// Inserting the next observation adds each inversion count from
+// zero to i-1 with equal probability. Only the requested tail is kept.
+priv fn tau_cdf(n: u64, threshold: f64) -> f64 fails { Error } {
+    if threshold < 0.0 { return 0.0 }
+    if threshold >= (n*(n-1)/2).to_f64() { return 1.0 }
+    if n > 500 { fail Error { message: "exact Kendall calculation too large" } }
+    let k = threshold.to_u64()
+    let probabilities = Vec.filled<f64>(k+1,0.0)
+    probabilities[0] = 1.0
+    for i in 2..=n {
+        let next = Vec.filled<f64>(k+1,0.0)
+        let window: f64 = 0.0
+        for j in 0..=std.num.min(k,i*(i-1)/2) {
+            window += probabilities[j]
+            if j >= i { window -= probabilities[j-i] }
+            next[j] = window/i.to_f64()
+        }
+        probabilities = move next
+    }
+    let p: f64 = 0.0
+    for prob in probabilities { p += prob }
+    p.clamp(0.0,1.0)
+}
+
+priv fn tau_ties(x: Vec<f64>) -> (f64,f64,f64) {
+    let order = sample_order(x)
+    let pairs: f64 = 0.0
+    let triples: f64 = 0.0
+    let correction: f64 = 0.0
+    let i: u64 = 0
+    while i < x.len() {
+        let j = i+1
+        while j < x.len() && x[order[j]] == x[order[i]] { j += 1 }
+        let t = (j-i).to_f64()
+        pairs += t*(t-1.0)
+        triples += t*(t-1.0)*(t-2.0)
+        correction += t*(t-1.0)*(2.0*t+5.0)
+        i = j
+    }
+    (pairs,triples,correction)
+}
+
+priv fn rank_correlation_test(x: Vec<f64>, y: Vec<f64>, method: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = x.len()
+    if n < 2 { fail Error { message: "not enough finite observations" } }
+    let spearman = method is "spearman" | "s"
+    if !spearman && !(method is "kendall" | "k") { fail Error { message: "invalid correlation method" } }
+    let options = test_options(args,names,2,5)?
+    let continuity = math_arg(args,names,"continuity",6,0.0)? != 0.0
+    let exact = if argument(names,"exact",4) is .Some(i) && args[i].kind != .Null { condition_true(args[i])? }
+        else { spearman || n < 50 }
+    let size = n.to_f64()
+    let estimate: f64 = 0.0
+    let statistic: f64 = 0.0
+    let p: f64 = 0.0
+    let key = if spearman { "S" } else { "T" }
+    if spearman {
+        let (a,ta) = midranks(x)
+        let (b,tb) = midranks(y)
+        let center = (size+1.0)/2.0
+        let xy: f64 = 0.0
+        for j in 0..n { xy += (a[j]-center)*(b[j]-center) }
+        let den = (size*size-1.0)*size
+        estimate = (12.0*xy/((den-ta)*(den-tb)).sqrt()).clamp(-1.0,1.0)
+        statistic = den*(1.0-estimate)/6.0
+        let lower = options.side == .Greater || (options.side == .Both && estimate >= 0.0)
+        p = rho_tail(n,statistic,lower,exact && ta == 0.0 && tb == 0.0,continuity)
+        if options.side == .Both { p = (2.0*p).min(1.0) }
+    } else {
+        let (tx,ux,vx) = tau_ties(x)
+        let (ty,uy,vy) = tau_ties(y)
+        let pairs = size*(size-1.0)
+        let score: f64 = 0.0
+        for i in 0..n {
+            for j in 0..i {
+                if x[i] == x[j] || y[i] == y[j] { continue }
+                score += if (x[i] > x[j]) == (y[i] > y[j]) { 1.0 } else { -1.0 }
+            }
+        }
+        estimate = 2.0*score/((pairs-tx)*(pairs-ty)).sqrt()
+        if exact && tx == 0.0 && ty == 0.0 {
+            statistic = (score+pairs/2.0)/2.0
+            let limit = if options.side == .Less { statistic } else if options.side == .Greater { pairs/2.0-statistic }
+                else { statistic.min(pairs/2.0-statistic) }
+            p = tau_cdf(n,limit)?
+            if options.side == .Both { p = (2.0*p).min(1.0) }
+        } else {
+            key = "z"
+            let variance = (pairs*(2.0*size+5.0)-vx-vy)/18.0+tx*ty/(2.0*pairs)+ux*uy/(9.0*pairs*(size-2.0))
+            if continuity && score != 0.0 { score -= 1.0f64.copysign(score) }
+            statistic = score/variance.sqrt()
+            p = test_p(Law { family: .Normal, a: 0.0 },statistic,options.side)
+        }
+    }
+    let label = if spearman { "rho" } else { "tau" }
+    let title = if spearman { "Spearman's rank correlation rho" } else { "Kendall's rank correlation tau" }
+    let out = hypothesis(title,named_stat(key,statistic),Value {},p)
+    model_add(mut out,"estimate",named_stat(label,estimate))
+    add_alternative(mut out,options.side,named_stat(label,0.0))
+    out
+}

@@ -1,0 +1,103 @@
+namespace rblood
+
+// stats::power.t.test and power.prop.test share a one-dimensional
+// solve. The first five positions are n, effect/sd (or p1/p2), alpha,
+// and power. A missing slot specifies the quantity to solve for.
+@derive(Copy)
+priv struct PowerSpec {
+    proportions: bool
+    groups: f64
+    sides: f64
+    strict: bool
+}
+
+priv fn power_value(spec: PowerSpec, params: [f64;5]) -> f64 {
+    let n = params[0]
+    let a = params[1]
+    let b = params[2]
+    let alpha = params[3]/spec.sides
+    if spec.proportions {
+        let z = -normal_quantile(alpha)
+        let d = n.sqrt()*(a-b).abs()
+        let cutoff = z*((a+b)*(1.0-(a+b)/2.0)).sqrt()
+        let scale = (a*(1.0-a)+b*(1.0-b)).sqrt()
+        let p = normal_log_tail((d-cutoff)/scale).exp()
+        if spec.strict { p += normal_log_tail(-(d+cutoff)/scale).exp() }
+        return p
+    }
+    let df = (n-1.0).max(1e-7)*spec.groups
+    let cutoff = critical_value(Law { family: .Student, a: df },alpha,false)
+    let law = Law { family: .Student, a: df, ncp: (n/spec.groups).sqrt()*a/b }
+    let power = tail_area(law,cutoff,false)
+    if spec.strict { power += tail_area(law,-cutoff,true) }
+    power
+}
+
+priv fn power_calculation(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let proportions = name == "power.prop.test"
+    let keys: Vec<str> = if proportions { ["n","p1","p2","sig.level","power","alternative","strict","tol"] }
+        else { ["n","delta","sd","sig.level","power","type","alternative","strict","tol"] }
+    let slots = match_evaluated(keys,args,names)?
+    let vals: [f64;5] = [0.0,0.0,1.0,0.05,0.0]
+    let unknown: u64 = 5
+    for k in 0..5 {
+        if slots[k] is .Some(i) {
+            let value = args[i]
+            if !(value.kind is .Null | .Missing) {
+                if !finite_design(value) || value.len() != 1 { fail Error { message: "expected finite scalar arguments" } }
+                vals[k] = value.nums[0]
+                if (k == 0 || (!proportions && k == 2)) && vals[k] <= 0.0 { fail Error { message: "sample size and sd must be positive" } }
+                if (k >= 3 || (proportions && k > 0)) && (vals[k] < 0.0 || vals[k] > 1.0) { fail Error { message: "probabilities must be in [0,1]" } }
+                continue
+            }
+        } else if k == 3 || (k == 2 && !proportions) { continue }
+        if unknown < 5 { fail Error { message: "exactly one parameter must be NULL" } }
+        unknown = k
+    }
+    if unknown == 5 { fail Error { message: "exactly one parameter must be NULL" } }
+    let kind = if !proportions && slots[5] is .Some(i) { args[i].text(0) } else { "two.sample" }
+    if !(kind is "one.sample" | "two.sample" | "paired") { fail Error { message: "invalid test type" } }
+    let pos: u64 = if proportions { 5 } else { 6 }
+    let alternative = if slots[pos] is .Some(i) { args[i].text(0) } else { "two.sided" }
+    if !(alternative is "one.sided" | "two.sided") { fail Error { message: "invalid alternative" } }
+    let two = alternative == "two.sided"
+    let strict = if slots[pos+1] is .Some(i) { condition_true(args[i])? } else { false }
+    let spec = PowerSpec { proportions, groups: if kind == "two.sample" { 2.0 } else { 1.0 },
+        sides: if two { 2.0 } else { 1.0 }, strict: strict && two }
+    if !proportions && two { vals[1] = vals[1].abs() }
+    if unknown == 4 { vals[4] = power_value(spec,vals) }
+    else {
+        let lo = if unknown == 0 { if proportions { 1.0 } else { 2.0 } }
+            else if proportions && unknown == 2 { vals[1] } else { 1e-12 }
+        let hi = if unknown == 3 { 1.0-1e-12 } else if unknown == 0 { 1e7 }
+            else if proportions { if unknown == 1 { vals[2] } else { 1.0 } }
+            else { (vals[1].abs()+vals[2]).max(1.0)*1e7 }
+        vals[unknown] = lo
+        let at_lo = power_value(spec,vals)-vals[4]
+        vals[unknown] = hi
+        let at_hi = power_value(spec,vals)-vals[4]
+        if at_hi*at_lo > 0.0 || !at_lo.is_finite() || !at_hi.is_finite() { fail Error { message: "unable to bracket desired power" } }
+        for _ in 0..100 {
+            let mid = lo+(hi-lo)/2.0
+            if mid == lo || mid == hi { break }
+            vals[unknown] = mid
+            let error = power_value(spec,vals)-vals[4]
+            if error.abs() <= 1e-13 { break }
+            if (at_lo < 0.0) == (error < 0.0) { lo = mid } else { hi = mid }
+        }
+    }
+    let fit = Value { kind: .List, classes: ["power.htest"] }
+    for j in 0..5 { model_add(mut fit,keys[j],number(vals[j])) }
+    model_add(mut fit,"alternative",string(alternative))
+    let note = match kind {
+        "two.sample" => string("n is number in *each* group")
+        "paired" => string("n is number of *pairs*, sd is std.dev. of *differences* within pairs")
+        _ => Value {}
+    }
+    model_add(mut fit,"note",move note)
+    let label = if proportions { "Two-sample comparison of proportions power calculation" }
+        else if kind == "paired" { "Paired t test power calculation" }
+        else if kind == "one.sample" { "One-sample t test power calculation" } else { "Two-sample t test power calculation" }
+    model_add(mut fit,"method",string(label))
+    fit
+}

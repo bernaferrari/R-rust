@@ -1,0 +1,182 @@
+namespace rblood
+
+priv fn smirnov_asymptotic(z: f64, two: bool) -> f64 {
+    if z <= 0.0 { return 1.0 }
+    if !two { return (-2.0*z*z).exp() }
+    let sum: f64 = 0.0
+    if z < 1.0 {
+        let factor = -std.f64.PI*std.f64.PI/(8.0*z*z)
+        for j in 0..100 {
+            let k = (2*j+1).to_f64()
+            let term = (k*k*factor).exp()
+            sum += term
+            if term < 1e-17 { break }
+        }
+        return 1.0-(2.0*std.f64.PI).sqrt()*sum/z
+    }
+    for j in 1..=100 {
+        let term = (-2.0*(j*j).to_f64()*z*z).exp()
+        if j%2 == 1 { sum += term } else { sum -= term }
+        if term < 1e-17 { break }
+    }
+    2.0*sum
+}
+
+// Durbin's matrix formula. Only the k-th column of H^n is needed.
+// Incorporating i/n in each multiplication keeps n!/n^n representable.
+priv fn smirnov_one_exact(d: f64, n: u64, two: bool) -> f64 fails { Error } {
+    let size = n.to_f64()
+    if d >= 1.0 { return 0.0 }
+    if d <= 0.0 { return 1.0 }
+    if !two || d >= 0.5 {
+        let log_sum = -std.f64.INFINITY
+        let last = ((1.0-d)*size).floor().to_u64()
+        for i in 0..=last {
+            let j = i.to_f64()
+            let v = d+j/size
+            if v > 1.0 { break }
+            let term = log_choose_count(size,j)+(j-1.0)*v.ln()+log_product(size-j,(-v).log1p())
+            log_sum = prob_log_add(log_sum,term)
+        }
+        return (if two { 2.0 } else { 1.0 })*d*log_sum.exp()
+    }
+    let k = (size*d).floor().to_u64()+1
+    let m = 2*k-1
+    if m > 1000 || n*m*m > 250000000 { fail Error { message: "exact Kolmogorov-Smirnov workspace is too large" } }
+    let h = k.to_f64()-size*d
+    let matrix = Vec.filled<f64>(m*m,0.0)
+    for i in 0..m {
+        for j in 0..std.num.min(i+2,m) { matrix[i*m+j] = 1.0 }
+        matrix[i*m] -= h.pow((i+1).to_f64())
+    }
+    for j in 0..m { matrix[(m-1)*m+j] -= h.pow((m-j).to_f64()) }
+    if h > 0.5 { matrix[(m-1)*m] += (2.0*h-1.0).pow(m.to_f64()) }
+    let reciprocal = Vec.filled<f64>(m+1,1.0)
+    for i in 1..=m { reciprocal[i] = reciprocal[i-1]/i.to_f64() }
+    for i in 0..m {
+        for j in 0..std.num.min(i+2,m) { matrix[i*m+j] *= reciprocal[i+1-j] }
+    }
+    let column = Vec.filled<f64>(m,0.0)
+    column[k-1] = 1.0
+    for step in 1..=n {
+        let next = Vec.filled<f64>(m,0.0)
+        for i in 0..m {
+            for j in 0..std.num.min(i+2,m) { next[i] += matrix[i*m+j]*column[j] }
+            next[i] *= step.to_f64()/size
+        }
+        column = move next
+    }
+    1.0-column[k-1]
+}
+
+priv fn smirnov_distance(z: f64, side: Side) -> f64 {
+    match side { .Both => z.abs(), .Greater => z, .Less => -z }
+}
+
+// Count random label paths that have already left the open band.
+// A tied block may change the empirical CDF difference only at its end.
+priv fn smirnov_two_exact(n: u64, m: u64, ends: Vec<bool>, limit: f64, side: Side) -> f64 fails { Error } {
+    if n*m > 50000000 { fail Error { message: "exact two-sample calculation is too large" } }
+    let row = Vec.filled<f64>(m+1,0.0)
+    for i in 0..=n {
+        for j in 0..=m {
+            if i+j == 0 { continue }
+            let delta = (i*m).to_f64()-(j*n).to_f64()
+            if ends[i+j] && smirnov_distance(delta,side) >= limit { row[j] = 1.0 }
+            else {
+                let left = if j > 0 { row[j-1]*j.to_f64() } else { 0.0 }
+                row[j] = (i.to_f64()*row[j]+left)/(i+j).to_f64()
+            }
+        }
+    }
+    row[m]
+}
+
+priv fn smirnov_test(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let rng = Random {}
+    smirnov_run(mut rng,args,names,Value {})?
+}
+
+priv fn smirnov_run(mut rng: Random, args: Vec<Value>, names: Vec<str>, provided: Value) -> Value fails { Error } {
+    let slots = match_evaluated(["x","y","...","alternative","exact","simulate.p.value","B"],args,names)?
+    let .Some(xpos) = slots[0] else { fail Error { message: "missing 'x'" } }
+    let .Some(ypos) = slots[1] else { fail Error { message: "missing 'y'" } }
+    let x = clean_sample(args[xpos])?
+    let other = args[ypos]
+    sample_sort(mut x)
+    let n = x.len()
+    if n == 0 { fail Error { message: "not enough 'x' data" } }
+    let side = test_options(args,names,std.u64.MAX,std.u64.MAX)?.side
+    let exact_pos = argument(names,"exact",std.u64.MAX)
+    let d: f64 = 0.0
+    let p: f64 = 0.0
+    let exact = false
+    let pair = other.is_numeric()
+    let simulate = pair && math_flag(args,names,"simulate.p.value",false)?
+    if pair {
+        let y = clean_sample(other)?
+        sample_sort(mut y)
+        let m = y.len()
+        if m == 0 { fail Error { message: "not enough 'y' data" } }
+        exact = if exact_pos is .Some(i) && args[i].kind != .Null { condition_true(args[i])? } else { n*m < 10000 }
+        let ends = Vec.filled<bool>(n+m+1,false)
+        let i: u64 = 0
+        let j: u64 = 0
+        while i < n || j < m {
+            let value = if j == m || (i < n && x[i] < y[j]) { x[i] } else { y[j] }
+            while i < n && x[i] == value { i += 1 }
+            while j < m && y[j] == value { j += 1 }
+            ends[i+j] = true
+            d = d.max(smirnov_distance((i*m).to_f64()-(j*n).to_f64(),side))
+        }
+        if exact && !simulate { p = smirnov_two_exact(n,m,ends,d,side)? }
+        d /= (n*m).to_f64()
+        if simulate {
+            exact = false
+            let count = checked_count(math_arg(args,names,"B",std.u64.MAX,2000.0)?)?
+            if count == 0 { fail Error { message: "invalid 'B'" } }
+            let blocks: Vec<u64> = []
+            let previous: u64 = 0
+            for k in 1..ends.len() {
+                if ends[k] { blocks.push(k-previous); previous = k }
+            }
+            let draws = smirnov_draws(mut rng,count,move blocks,n,m,side)?
+            let exceed: f64 = 1.0
+            for v in draws.nums { if v > d-std.f64.EPSILON.sqrt() { exceed += 1.0 } }
+            p = exceed/(count+1).to_f64()
+        } else if !exact { p = smirnov_asymptotic(d*((n*m).to_f64()/(n+m).to_f64()).sqrt(),side == .Both) }
+    } else {
+        let cdf = if provided.kind != .Null { provided.clone() } else {
+        if other.strings.is_empty() || !other.strings[0].starts_with("p") { fail Error { message: "expected a named distribution function" } }
+        let inputs: Vec<Value> = [Value { kind: .Double, nums: x.clone() }]
+        let labels: Vec<str> = [""]
+        for i in 0..args.len() {
+            if i == xpos || i == ypos || (names[i] is "exact" | "alternative" | "simulate.p.value" | "B") { continue }
+            inputs.push(args[i].clone())
+            labels.push(names[i].clone())
+        }
+        let .Some(cdf) = distribution(other.strings[0],inputs,labels)? else { fail Error { message: "unknown distribution function" } }
+        cdf
+        }
+        if cdf.len() != n || !finite_design(cdf) { fail Error { message: "invalid distribution values" } }
+        let ties = false
+        for i in 0..n {
+            if i > 0 && x[i] == x[i-1] { ties = true }
+            let delta = cdf.nums[i]-i.to_f64()/n.to_f64()
+            if side != .Greater { d = d.max(delta) }
+            if side != .Less { d = d.max(1.0/n.to_f64()-delta) }
+        }
+        exact = if exact_pos is .Some(i) && args[i].kind != .Null { condition_true(args[i])? } else { n < 100 && !ties }
+        p = if exact { smirnov_one_exact(d,n,side == .Both)? } else { smirnov_asymptotic(d*n.to_f64().sqrt(),side == .Both) }
+    }
+    let label = match side { .Both => "D", .Greater => "D^+", .Less => "D^-" }
+    let mode = if simulate { "Monte-Carlo" } else if exact { "Exact" } else { "Asymptotic" }
+    let which = if pair { "two" } else { "one" }
+    let out = hypothesis("$mode $which-sample Kolmogorov-Smirnov test",named_stat(label,d),Value {},p.clamp(0.0,1.0))
+    out.classes = ["ks.test","htest"]
+    let comparison = if pair { "y" } else { "the null hypothesis" }
+    let alt = match side { .Both => "two-sided", .Greater => "the CDF of x lies above $comparison", .Less => "the CDF of x lies below $comparison" }
+    model_add(mut out,"alternative",string(alt))
+    model_add(mut out,"exact",logical(exact))
+    out
+}

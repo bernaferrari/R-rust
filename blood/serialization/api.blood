@@ -16,9 +16,28 @@ priv fn snapshot_info(r: RReader) -> Value {
     info
 }
 
+priv struct RestoredSnapshot {
+    value: Value
+    promises: Map<str,u64> = Map.new()
+}
+
+priv fn snapshot_hook(args: Vec<Value>, names: Vec<str>, index: u64) -> Option<Value> fails { Error } {
+    let .Some(k) = argument(names,"refhook",index) else { return .None }
+    if args[k].kind == .Null { return .None }
+    if !(args[k].kind is .Closure | .Builtin) { fail Error { message: "invalid reference hook" } }
+    .Some(args[k].clone())
+}
+
+// Package data loaders receive the same workspace payload and deferred
+// bindings without providing an R-level persistent reference callback.
+priv fn read_snapshot(mut s: Runtime, x: Value, workspace: bool, header_only: bool) -> RestoredSnapshot fails { Error, Jump } {
+    let saved: Vec<Runtime> = []
+    read_snapshot_context(mut s,0,x,workspace,header_only,.None,mut saved)?
+}
+
 // A connection may contain several independent serialization streams.
 // Advance it by precisely the number of bytes consumed, including the header.
-priv fn read_snapshot(mut s: Runtime, x: Value, workspace: bool, header_only: bool) -> Value fails { Error, Jump } {
+priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: bool, header_only: bool, hook: Option<Value>, mut namespace_state: Vec<Runtime>) -> RestoredSnapshot fails { Error, Jump } {
     let bytes: Vec<u8> = []
     let handle_id: Option<u64> = .None
     let start: u64 = 0
@@ -33,18 +52,24 @@ priv fn read_snapshot(mut s: Runtime, x: Value, workspace: bool, header_only: bo
     }
     let compressed = (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
         (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd)
+    let bzip = bytes.len() >= 3 && bytes[0] == 66 && bytes[1] == 90 && bytes[2] == 104
     let encoded = bytes.len()
-    if compressed { bytes = decompress_input(bytes)? }
+    if bzip { bytes = decompress_bzip2(bytes,MAX_LENGTH)? }
+    else if compressed { bytes = decompress_input(bytes)? }
     let reader = read_snapshot_header(move bytes,workspace,true)?
+    reader.caller = env
+    reader.hook = hook.clone()
     let result = if header_only { snapshot_info(reader) } else { decode_snapshot(mut s,mut reader)? }
+    namespace_state = move reader.before_packages
     if handle_id is .Some(id) {
-        s.files.connections[id].position = start + if compressed { encoded } else { reader.pos }
+        s.files.connections[id].position = start + if compressed || bzip { encoded } else { reader.pos }
     }
     for warning in reader.warnings { signal(mut s,"warning",warning)? }
-    result
+    RestoredSnapshot { value: result,promises: reader.workspace_promises }
 }
 
-priv fn load_workspace(mut s: Runtime, env: u64, value: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn load_workspace(mut s: Runtime, env: u64, snapshot: RestoredSnapshot, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let value = snapshot.value
     let scope = env
     if argument(names,"envir",1) is .Some(k) {
         if args[k].kind != .Environment || args[k].id == 1 { fail Error { message: "invalid 'envir' argument" } }
@@ -56,18 +81,23 @@ priv fn load_workspace(mut s: Runtime, env: u64, value: Value, args: Vec<Value>,
         if key.is_empty() { fail Error { message: "not a valid named list" } }
         check_binding(s,scope,key)?
     }
-    let verbose = io_flag(args,names,"verbose",2,false)
-    if verbose { emit_output(mut s,"Loading objects:\n")? }
+    if io_flag(args,names,"verbose",2,false) {
+        let message = "Loading objects:\n"
+        for key in value.names { message.push("  $key\n") }
+        emit_output(mut s,message)?
+    }
     for i in 0..value.items.len() {
         let key = value.names[i]
-        if verbose { emit_output(mut s,"  $key\n")? }
-        bind_value(mut s,scope,key,value.items[i].clone())?
+        if snapshot.promises.lookup(key) is .Some(id) {
+            s.frames[scope].locals.insert(key.clone(),.Lazy(id))
+        } else { bind_value(mut s,scope,key,value.items[i].clone())? }
     }
     s.visible = false
     Value { kind: .Character,strings: value.names.clone() }
 }
 
-priv fn workspace_values(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+priv fn workspace_values(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, mut promises: Map<str,u64>) -> Value fails { Error,Jump } {
+    let force = io_flag(args,names,"eval.promises",std.u64.MAX,true)
     let value = Value { kind: .List, pairlist: true }
     let target = if argument(names,"envir",std.u64.MAX) is .Some(k) && args[k].kind == .Environment { args[k].id } else { env }
     for k in 0..args.len() {
@@ -75,7 +105,11 @@ priv fn workspace_values(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<
         for label in args[k].strings {
             if value.names.contains(label) { continue }
             value.names.push(label.clone())
-            value.items.push(lookup_symbol(mut s,target,label,false)?)
+            if !force && locate_binding(s,target,label) is .Some(scope) &&
+                s.frames[scope].locals.lookup(label) is .Some(.Lazy(promise)) {
+                promises.insert(label.clone(),promise)
+                value.items.push(Value { kind: .Missing })
+            } else { value.items.push(lookup_symbol(mut s,target,label,false)?) }
         }
     }
     value
@@ -88,6 +122,7 @@ priv fn snapshot_option(args: Vec<Value>, names: Vec<str>, defaults: Value, key:
 }
 
 priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "save.image" { return save_image(mut s,args,names)? }
     let workspace = name is "save" | "load"
     if name is "readRDS" | "unserialize" | "load" | "infoRDS" {
         let key = if name == "unserialize" { "connection" } else { "file" }
@@ -95,17 +130,44 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         if name == "unserialize" && args[i].kind != .Raw && !args[i].classes.contains("connection") {
             fail Error { message: "'connection' must be a connection" }
         }
-        let value = read_snapshot(mut s,args[i],workspace,name == "infoRDS")?
-        if workspace { return load_workspace(mut s,env,value,args,names)? }
-        s.visible = true
-        return value
+        let hook: Option<Value> = if workspace || name == "infoRDS" { .None } else { snapshot_hook(args,names,1)? }
+        // Restore hooks, condition handlers and active assignment functions
+        // may mutate existing bindings. Only those operations need a full
+        // transactional snapshot in addition to the arena high-water marks.
+        let mark = graph_mark(s)
+        let callbacks = hook.is_some() || !s.handlers.is_empty()
+        if workspace && !callbacks {
+            let scope = if argument(names,"envir",1) is .Some(j) && args[j].kind == .Environment { args[j].id } else { env }
+            if scope >= s.frames.len() { fail Error { message: "invalid 'envir' argument" } }
+            for key in s.frames[scope].locals.keys_view() {
+                if s.frames[scope].locals.get_view(key) is .Some(.Active(_)) { callbacks = true; break }
+            }
+        }
+        let prior: Option<Runtime> = if callbacks { .Some(s.clone()) } else { .None }
+        let namespace_state: Vec<Runtime> = []
+        let complete = false
+        defer {
+            if !complete {
+                if prior is .Some(state) { s = state.clone() }
+                else {
+                    if (try namespace_state.pop()) is .Ok(state) { s = state.clone() }
+                    discard_graph(mut s,mark)
+                }
+            }
+        }
+        let restored = read_snapshot_context(mut s,env,args[i],workspace,name == "infoRDS",hook,mut namespace_state)?
+        let out = if workspace { load_workspace(mut s,env,restored,args,names)? }
+            else { s.visible = true; move restored.value }
+        complete = true
+        return out
     }
     let raw = name == "serialize"
     let key = if raw { "connection" } else { "file" }
     let .Some(j) = argument(names,key,if workspace { std.u64.MAX } else { 1 }) else {
         fail Error { message: "argument \"$key\" is missing, with no default", call: "$name()" }
     }
-    let value = if workspace { workspace_values(mut s,env,args,names)? }
+    let promises: Map<str,u64> = Map.new()
+    let value = if workspace { workspace_values(mut s,env,args,names,mut promises)? }
         else {
             let .Some(i) = argument(names,"object",0) else { fail Error { message: "missing object" } }
             args[i].clone()
@@ -118,9 +180,12 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
     let text_connection = args[j].classes.contains("textConnection")
     let text_arg = snapshot_option(args,names,defaults,"ascii",if workspace { std.u64.MAX } else { 2 },logical(text_connection))
     if workspace && text_arg.is_na(0) { fail Error { message: "NA in coercion to boolean" } }
-    let ascii = text_connection || (text_arg.nums.get_cloned(0) ?? 0.0) != 0.0
+    let hexadecimal = text_arg.is_na(0)
+    let ascii = text_connection || hexadecimal || (text_arg.nums.get_cloned(0) ?? 0.0) != 0.0
     let big = !raw || io_flag(args,names,"xdr",3,true)
-    let encoded = encode_snapshot(mut s,value,version,ascii,big,workspace)?
+    let hook: Option<Value> = if workspace { .None } else { snapshot_hook(args,names,5)? }
+    let writer = RWriter { ascii,hexadecimal,big,caller: env,hook,workspace_promises: promises }
+    let encoded = encode_with_writer(mut s,move writer,value,version,workspace)?
     if raw && args[j].kind == .Null {
         s.visible = true
         return Value { kind: .Raw,nums: Vec.from_fn(encoded.len()) { i => encoded[i].to_f64() } }
@@ -131,10 +196,54 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
             else if (setting.nums.get_cloned(0) ?? 0.0) != 0.0 { "gzip" } else { "none" }
         if codec == "gzip" { encoded = std.compress.gzip.compress(encoded) }
         else if codec == "xz" { encoded = xz_store(encoded) }
+        else if codec == "bzip2" { encoded = bzip2_store(encoded)? }
         else if codec != "none" { fail Error { message: "unsupported compression format '$codec'" } }
     }
     write_data(mut s.files,args[j],encoded)?
     if text_connection { publish_text(mut s,args[j],false)? }
+    s.visible = false
+    Value {}
+}
+
+// save.image takes its bindings from .GlobalEnv, even inside a function.
+// In safe mode the old entry remains live until the complete temporary
+// stream is ready for a single rename in the session's file table.
+priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let file = if argument(names,"file",0) is .Some(i) { args[i].clone() } else { string(".RData") }
+    if file.kind != .Character || file.len() != 1 || file.is_na(0) || file.strings[0].is_empty() {
+        fail Error { message: "'file' must be a non-empty character string" }
+    }
+    let options = s.options.lookup("save.image.defaults") ?? Value {}
+    if options.kind == .Null { options = s.options.lookup("save.defaults") ?? Value {} }
+    let version = snapshot_option(args,names,options,"version",1,Value {})
+    let ascii = snapshot_option(args,names,options,"ascii",2,logical(false))
+    let compress = snapshot_option(args,names,options,"compress",3,logical(!condition_true(ascii)?))
+    let safe = condition_true(snapshot_option(args,names,options,"safe",4,logical(true)))?
+    let path = canonical(s.files,file.strings[0])
+    let target = path.clone()
+    if safe {
+        target = "${path}Tmp"
+        let n: u64 = 0
+        while entry_id(s.files,target).is_some() || s.files.links.contains(target) {
+            n += 1
+            target = "${path}Tmp$n"
+        }
+    }
+    let keys = Value { kind: .Character }
+    for key in s.frames[0].locals.keys_view() { keys.strings.push(key.clone()) }
+    keys.strings.sort()
+    let remove_temp = safe
+    defer { if remove_temp { let _ = remove_entry(mut s.files,target,false) } }
+    let values = [keys,string(target),version,ascii,compress,Value { kind: .Environment,id: 0 }]
+    let tags = ["list","file","version","ascii","compress","envir"]
+    let _ = persistence(mut s,0,"save",values,tags)?
+    if safe {
+        remove_temp = false
+        let result = transfer(mut s.files,"file.rename",[string(target),string(path)],["",""])?
+        if result.len() != 1 || result.nums[0] == 0.0 {
+            fail Error { message: "image could not be renamed and is left in $target" }
+        }
+    }
     s.visible = false
     Value {}
 }

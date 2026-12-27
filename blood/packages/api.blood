@@ -1,0 +1,184 @@
+namespace rblood
+
+priv fn is_package_extra(name: str) -> bool {
+    name is "parseNamespaceFile" | "setNamespaceInfo" | ".getNamespace" | ".getNamespaceInfo" |
+        "getNamespaceRegistry" | "getNamespaceMethods" | "isBaseNamespace" |
+        "namespaceImport" | "namespaceImportFrom" | "namespaceExport" | "importIntoEnv" |
+        "assignInNamespace" | "getPackageName" | "packageHasNamespace" |
+        "read.dcf" | "write.dcf" | "compareVersion" | "packageDate" | "packageTitle"
+}
+
+priv fn package_export_spec(manifest: PackageManifest) -> Value {
+    let imports = Value { kind: .List }
+    let except = Value { kind: .List }
+    for spec in manifest.imports {
+        if spec.only.is_empty() {
+            imports.items.push(string(spec.provider))
+        } else {
+            let selection = Value { kind: .Character, strings: spec.only.clone() }
+            if spec.aliases.len() > 0 {
+                for key in spec.only { selection.names.push(spec.aliases.lookup(key) ?? "") }
+            }
+            imports.items.push(Value { kind: .List,items: [string(spec.provider),selection] })
+        }
+        if !spec.except.is_empty() {
+            except.names.push(spec.provider.clone())
+            except.items.push(Value { kind: .Character, strings: spec.except.clone() })
+        }
+    }
+    Value {
+        kind: .List,
+        names: ["imports","exports","exportPatterns","importClasses","importMethods","exportClasses",
+            "exportMethods","exportClassPatterns","dynlibs","nativeRoutines","S3methods","exportExcept","importExcept"],
+        items: [imports,Value { kind: .Character,strings: manifest.exports.clone() },
+            Value { kind: .Character,strings: manifest.patterns.clone() },
+            Value { kind: .List },Value { kind: .List },
+            Value { kind: .Character,strings: manifest.classes.clone() },
+            Value { kind: .Character,strings: manifest.export_methods.clone() },
+            Value { kind: .Character,strings: manifest.class_patterns.clone() },
+            Value { kind: .Character,strings: manifest.dynlibs.clone() },Value { kind: .List },
+            package_method_matrix(manifest.methods),Value { kind: .List },except]
+    }
+}
+
+priv fn package_import_env(mut s: Runtime, args: Vec<Value>) -> Value fails { Error, Jump } {
+    if args.len() < 4 || args[0].kind != .Environment || args[2].kind != .Environment ||
+        args[1].kind != .Character || args[3].kind != .Character || args[1].len() != args[3].len() {
+        fail Error { message: "invalid import arguments" }
+    }
+    let bindings: Vec<Binding> = []
+    for i in 0..args[3].len() {
+        let key = args[3].strings[i]
+        check_binding(s,args[0].id,args[1].strings[i])?
+        if locate_binding(s,args[2].id,key) is .Some(id) && s.frames[id].locals.lookup(key) is .Some(binding) {
+            bindings.push(binding.clone())
+        } else {
+            let value = lookup_symbol(mut s,args[2].id,key,false)?
+            bindings.push(.Bound(move value))
+        }
+    }
+    for i in 0..bindings.len() { s.frames[args[0].id].locals.insert(args[1].strings[i].clone(),bindings[i].clone()) }
+    s.visible = false
+    Value {}
+}
+
+priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "assignInNamespace" {
+        let key = io_string(args,names,"x",0,"")
+        let .Some(k) = argument(names,"value",1) else { fail Error { message: "missing value" } }
+        if !s.frames[ns.scope].locals.contains(key) { fail Error { message: "no binding for '$key'" } }
+        s.frames[ns.scope].locals.insert(key.clone(),.Bound(args[k].clone()))
+        if ns.methods.contains(key) {
+            let update = ns.clone()
+            update.methods.insert(key.clone(),args[k].clone())
+            if ns.method_table is .Some(table) { s.frames[table].locals.insert(key.clone(),.Bound(args[k].clone())) }
+            s.packages.loaded.insert(ns.name.clone(),move update)
+        }
+        s.visible = false
+        return Value {}
+    }
+    if name == "setNamespaceInfo" {
+        let .Some(id) = ns.metadata else { fail Error { message: "invalid namespace" } }
+        let key = io_string(args,names,"which",1,"")
+        let .Some(k) = argument(names,"val",2) else { fail Error { message: "missing namespace information" } }
+        bind_value(mut s,id,key,args[k].clone())?
+        s.visible = false
+        return Value {}
+    }
+    if s.frames[ns.scope].locked { fail Error { message: "cannot modify a sealed namespace" } }
+    let update = ns.clone()
+    if name == "namespaceExport" {
+        if args.len() < 2 { fail Error { message: "missing export names" } }
+        for key in args[1].strings {
+            if !s.frames[ns.scope].locals.contains(key) && !s.frames[ns.imports].locals.contains(key) {
+                fail Error { message: "undefined exports: $key" }
+            }
+            if !update.symbols.contains(key) { update.symbols.push(key.clone()) }
+            s.frames[ns.exports].locals.insert(key.clone(),.Bound(string(key)))
+        }
+        update.symbols.sort()
+    } else {
+        let paths = s.lib_paths.clone()
+        if name == "namespaceImportFrom" {
+            if args.len() < 3 || args[2].kind != .Character { fail Error { message: "invalid import names" } }
+            let spec = PackageImport { provider: package_name(s,args[1])?,only: args[2].strings.clone() }
+            for j in 0..args[2].names.len() {
+                if j < spec.only.len() && !args[2].names[j].is_empty() { spec.aliases.insert(spec.only[j].clone(),args[2].names[j].clone()) }
+            }
+            if !spec.only.is_empty() { package_import(mut s,mut update,spec,paths)? }
+        } else {
+            let except = if argument(names,"except",std.u64.MAX) is .Some(j) { args[j].strings.clone() } else { [] }
+            for j in 1..args.len() {
+                if names.get_cloned(j) == .Some("except") { continue }
+                let spec = PackageImport { provider: package_name(s,args[j])?,except: except.clone() }
+                package_import(mut s,mut update,spec,paths)?
+            }
+        }
+        if ns.metadata is .Some(frame) {
+            let _ = s.frames[frame].locals.remove("imports")
+            let imports = package_info(s,update,"getNamespaceImports",[],[])?
+            s.frames[frame].locals.insert("imports",.Bound(move imports))
+        }
+    }
+    s.packages.loaded.insert(ns.name.clone(),move update)
+    s.visible = false
+    Value {}
+}
+
+priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "read.dcf" | "write.dcf" { return package_dcf(mut s,name,args,names)? }
+    if name == "importIntoEnv" { return package_import_env(mut s,args)? }
+    if name == "getNamespaceRegistry" {
+        let registry = package_frame(mut s,"",1)
+        for key in s.packages.order {
+            if s.packages.loaded.get_view(key) is .Some(ns) {
+                s.frames[registry].locals.insert(key.clone(),.Bound(Value { kind: .Environment,id: ns.scope }))
+            }
+        }
+        package_seal(mut s,registry)
+        return Value { kind: .Environment,id: registry }
+    }
+    if name == "getPackageName" {
+        let scope = if !args.is_empty() && args[0].kind == .Environment { args[0].id } else { env }
+        if scope == 2 { return string("base") }
+        if package_caller(s,scope) is .Some(pkg) { return string(pkg) }
+        if s.frames[scope].locals.contains(".packageName") { return lookup_symbol(mut s,scope,".packageName",false)? }
+        return string(".GlobalEnv")
+    }
+    if name == "compareVersion" {
+        let left = io_string(args,names,"a",0,"")
+        let right = io_string(args,names,"b",1,"")
+        let a = package_version_parts(left)?
+        let b = package_version_parts(right)?
+        for i in 0..std.num.min(a.len(),b.len()) {
+            if a[i] != b[i] { return integer(if a[i] < b[i] { -1 } else { 1 }) }
+        }
+        if a.len() == b.len() { return integer(0) }
+        return integer(if a.len() < b.len() { -1 } else { 1 })
+    }
+    let index: u64 = if name == "assignInNamespace" { argument(names,"ns",2) ?? 2 } else { 0 }
+    if index >= args.len() { fail Error { message: "missing package name" } }
+    let pkg = package_name(s,args[index])?
+    if name == "isBaseNamespace" { return logical(pkg == "base" && args[0].kind == .Environment) }
+    if name == ".getNamespace" && pkg != "base" && !s.packages.loaded.contains(pkg) { return Value {} }
+    let paths = package_paths(s,args,names,1)
+    if name is "parseNamespaceFile" | "packageHasNamespace" | "packageTitle" | "packageDate" {
+        let root = if name == "parseNamespaceFile" && args.len() > 1 && args[1].kind == .Character {
+            std.path.join(canonical(s.files,args[1].text(0)),pkg)
+        } else { package_root(s,pkg,paths) ?? "" }
+        if name == "packageHasNamespace" { return logical(!root.is_empty() && entry_id(s.files,"$root/NAMESPACE").is_some()) }
+        if root.is_empty() { fail Error { message: "there is no package called '$pkg'" } }
+        if name == "parseNamespaceFile" { return package_export_spec(package_namespace_manifest(mut s,root)?) }
+        let fields = package_description(s.files,root)?
+        if name == "packageTitle" { return string(fields.lookup("Title") ?? "") }
+        let date = fields.lookup("Date") ?? (fields.lookup("Date/Publication") ?? "")
+        if date.is_empty() { return missing(.Character) }
+        return string(date)
+    }
+    let libs = s.lib_paths.clone()
+    let ns = package_load(mut s,pkg,libs)?
+    if name == ".getNamespace" { return Value { kind: .Environment,id: ns.scope } }
+    if name == ".getNamespaceInfo" { return package_info(s,ns,"getNamespaceInfo",args,names)? }
+    if name == "getNamespaceMethods" { return package_method_matrix(ns.directives) }
+    package_namespace_edit(mut s,ns,name,args,names)?
+}

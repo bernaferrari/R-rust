@@ -1,0 +1,99 @@
+namespace rblood
+
+// Direct calls with unevaluated arguments retain the complete call as
+// CALL's operand. Lower the whole sequence as one evaluator instruction,
+// keeping tags, dots, missing arguments and lexical promises intact.
+priv fn bc_call_end(code: GnuCode, indices: Vec<u64>, start: u64) -> Option<u64> fails { Error } {
+    let key = code.constants[bc_index(code,indices[start]+1)?]
+    if key.kind != .Symbol { fail bc_invalid() }
+    let count: u64 = 0
+    for j in start+1..indices.len() {
+        let pc = indices[j]
+        let op = bc_word(code,pc)?
+        match op {
+            29 | 34 => { let _ = bc_index(code,pc+1)?; count += 1 }
+            30 | 32 | 35 | 36 | 37 => { count += 1 }
+            31 => {
+                let tag = code.constants[bc_index(code,pc+1)?]
+                if tag.kind != .Symbol || count == 0 { fail bc_invalid() }
+            }
+            38 | 39 => {
+                let call = code.constants[bc_index(code,pc+1)?]
+                if call.kind != .Language || call.items.len() != count+1 ||
+                    call.items[0].kind != .Symbol || call.items[0].text(0) != key.text(0) { return .None }
+                return .Some(j)
+            }
+            _ => return .None
+        }
+    }
+    .None
+}
+
+priv fn bc_collapse_calls(code: GnuCode, indices: Vec<u64>, mut calls: Map<u64,u64>) -> Vec<u64> fails { Error } {
+    let result: Vec<u64> = []
+    let i: u64 = 0
+    while i < indices.len() {
+        let pc = indices[i]
+        result.push(pc)
+        let op = bc_word(code,pc)?
+        if (op is 23 | 24 | 25 | 26) && bc_call_end(code,indices,i)? is .Some(end) {
+            calls.insert(pc,bc_index(code,indices[end]+1)?)
+            i = end
+        }
+        i += 1
+    }
+    result
+}
+
+@derive(Copy)
+priv struct BcEdge {
+    pc: u64
+    height: u64
+}
+
+// Validate reachable stack heights and control-flow joins before the
+// first lookup. A guard skips its entire call with one result pushed.
+priv fn bc_stack_shape(plan: CompiledBody) fails { Error } {
+    let heights = Vec.filled<u64>(plan.code.len(),std.u64.MAX)
+    let todo: Vec<BcEdge> = [BcEdge { pc: 0,height: 0 }]
+    while (try todo.pop()) is .Ok(edge) {
+        let pc = edge.pc
+        if pc >= plan.code.len() { fail bc_invalid() }
+        let h = edge.height
+        if heights[pc] != std.u64.MAX {
+            if heights[pc] != h { fail bc_invalid() }
+            continue
+        }
+        heights[pc] = h
+        let inst = plan.code[pc]
+        match inst.op {
+            .Literal | .Lookup | .Interpret | .InvisibleNull => { h += 1 }
+            .ReturnTop => {
+                if h == 0 { fail bc_invalid() }
+                continue
+            }
+            .Duplicate => {
+                if h < inst.operand { fail bc_invalid() }
+                h += 1
+            }
+            .Swap => { if h < 2 { fail bc_invalid() } }
+            .Bind | .Store => { if h == 0 { fail bc_invalid() } }
+            .Invoke => {
+                if h < inst.operand { fail bc_invalid() }
+                h = h-inst.operand+1
+            }
+            .Discard | .IfFalse => {
+                if h == 0 { fail bc_invalid() }
+                h -= 1
+                if inst.op is .IfFalse { todo.push(BcEdge { pc: inst.operand,height: h }) }
+            }
+            .Guard => todo.push(BcEdge { pc: inst.operand,height: h+1 })
+            .GoTo => {
+                todo.push(BcEdge { pc: inst.operand,height: h })
+                continue
+            }
+            .Visible | .Invisible => {}
+        }
+        todo.push(BcEdge { pc: pc+1,height: h })
+    }
+}

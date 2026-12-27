@@ -335,6 +335,10 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
             .Null => out.push("NULL\n"),
             .Missing => out.push("\n"),
             .Symbol | .Language | .Expression => {
+                if v.kind == .Expression && v.bytecode is .Some(id) {
+                    out.push("<bytecode: 0x${plan_label(id)}>\n")
+                    return
+                }
                 out.push("${v.strings.get_cloned(0) ?? ""}\n")
                 return
             },

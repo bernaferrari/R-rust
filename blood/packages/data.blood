@@ -1,0 +1,83 @@
+namespace rblood
+
+priv fn package_data_catalog(s: Runtime, root: str, pkg: str, aliases: Value, lazy: Option<u64>) -> Value fails { Error } {
+    let keys = aliases.names.clone()
+    if keys.is_empty() && lazy is .Some(scope) {
+        for key in s.frames[scope].locals.keys_view() { keys.push(key.clone()) }
+    }
+    let prefix = "$root/data/"
+    for file in s.files.names.keys_view() {
+        if !file.starts_with(prefix) { continue }
+        let label = file[prefix.len()..]
+        if label.contains("/") { continue }
+        for suffix in [".rda",".rdata",".r",".csv",".tab",".txt"] {
+            if std.text.lower(label).ends_with(suffix) && label.len() > suffix.len() {
+                let key = label[0..label.len()-suffix.len()]
+                if !keys.contains(key) { keys.push(key.clone()) }
+            }
+        }
+    }
+    keys.sort()
+    let packages = Value { kind: .Character,strings: Vec.filled(keys.len(),pkg.clone()) }
+    let libraries = Value { kind: .Character,strings: Vec.filled(keys.len(),std.path.parent(root) ?? "") }
+    let titles = Value { kind: .Character,strings: Vec.filled(keys.len(),"") }
+    let items = Value { kind: .Character,strings: keys }
+    package_table([packages,libraries,items,titles],["Package","LibPath","Item","Title"],"packageIQR")?
+}
+
+priv fn package_load_data_file(mut s: Runtime, scope: u64, root: str, key: str) -> bool fails { Error, Jump } {
+    if key.is_empty() || key.contains("/") || key == ".." { return false }
+    for suffix in [".rda",".RData",".rdata",".R",".r",".csv",".tab",".txt"] {
+        let path = "$root/data/$key$suffix"
+        if entry_id(s.files,path).is_none() { continue }
+        if suffix is ".rda" | ".RData" | ".rdata" {
+            let value = read_snapshot(mut s,string(path),true,false)?
+            let _ = load_workspace(mut s,scope,value,[],[])?
+        } else if suffix is ".R" | ".r" {
+            let source = file_text(s.files,path)?
+            let _ = eval_text(mut s,scope,source)?
+        } else {
+            let name = if suffix == ".csv" { "read.csv" } else if suffix == ".tab" { "read.delim" } else { "read.table" }
+            let value = table_builtin(mut s.files,name,[string(path),logical(true)],["file","header"])?
+            bind_value(mut s,scope,key,move value)?
+        }
+        return true
+    }
+    false
+}
+
+priv fn package_external_data(mut s: Runtime, pkg: str, scope: u64, keys: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let paths = package_paths(s,args,names,std.u64.MAX)
+    let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
+    let base = "$root/data/Rdata"
+    let aliases = if entry_id(s.files,"$base.rds").is_some() { package_read_rds(mut s,"$base.rds")? } else { Value {} }
+    let lazy: Option<u64> = .None
+    if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.root == root { lazy = ns.lazy_data }
+    if lazy.is_none() && entry_id(s.files,"$base.rdx").is_some() {
+        let data = package_frame(mut s,"lazydata:$pkg",1)
+        package_install_database(mut s,base,"",data)?
+        lazy = .Some(data)
+    }
+    if keys.is_empty() { return package_data_catalog(s,root,pkg,aliases,lazy)? }
+    let overwrite = io_flag(args,names,"overwrite",std.u64.MAX,true)
+    for key in keys {
+        let alias = package_field(aliases,key)
+        let selected = if alias.kind == .Character { alias.strings.clone() } else { [key.clone()] }
+        let found = false
+        if lazy is .Some(data) {
+            for symbol in selected {
+                if !s.frames[data].locals.contains(symbol) { continue }
+                found = true
+                if !overwrite && s.frames[scope].locals.contains(symbol) {
+                    signal(mut s,"warning","an object named '$symbol' already exists and will not be overwritten")?
+                    continue
+                }
+                let value = lookup_symbol(mut s,data,symbol,false)?
+                bind_value(mut s,scope,symbol,move value)?
+            }
+        }
+        if !found && !package_load_data_file(mut s,scope,root,key)? { signal(mut s,"warning","data set '$key' not found")? }
+    }
+    s.visible = false
+    Value { kind: .Character, strings: keys.clone() }
+}

@@ -1,0 +1,239 @@
+namespace rblood
+
+// Conditional distribution of the upper-left cell for a fixed pair of
+// margins. Tilting the central log weights by k*log(odds) covers tests,
+// the conditional MLE and both confidence bounds.
+priv struct FisherSupport {
+    logs: Vec<f64>
+    observed: u64
+}
+
+@derive(Copy)
+priv struct FisherTails {
+    lower: f64
+    upper: f64
+    likelihood: f64
+    mean: f64
+}
+
+priv fn fisher_tails(support: FisherSupport, tilt: f64) -> FisherTails {
+    let k = support.observed
+    let n = support.logs.len()
+    if tilt.is_infinite() {
+        let atom = if tilt > 0.0 { n-1 } else { 0u64 }
+        return FisherTails { lower: math_truth(k >= atom), upper: math_truth(k <= atom),
+            likelihood: math_truth(k == atom), mean: atom.to_f64() }
+    }
+    let threshold = support.logs[k]+k.to_f64()*tilt+1e-7f64.log1p()
+    let peak = -std.f64.INFINITY
+    for i in 0..n { peak = peak.max(support.logs[i]+i.to_f64()*tilt) }
+    let total: f64 = 0.0
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    let mass: f64 = 0.0
+    let mean: f64 = 0.0
+    for i in 0..n {
+        let log_p = support.logs[i]+i.to_f64()*tilt
+        let p = (log_p-peak).exp()
+        if i <= k { lo += p }
+        if i >= k { hi += p }
+        if log_p <= threshold { mass += p }
+        mean += i.to_f64()*p
+        total += p
+    }
+    FisherTails { lower: lo/total, upper: hi/total, likelihood: mass/total, mean: mean/total }
+}
+
+priv fn fisher_root(support: FisherSupport, tail: Side, alpha: f64) -> f64 {
+    let lo: f64 = -745.0
+    let hi: f64 = 710.0
+    for _ in 0..68 {
+        let mid = 0.5*(lo+hi)
+        let result = fisher_tails(support,mid)
+        let increase = match tail {
+            .Both => result.mean < support.observed.to_f64()
+            .Less => result.lower > alpha
+            .Greater => result.upper < alpha
+        }
+        if increase { lo = mid } else { hi = mid }
+    }
+    (0.5*(lo+hi)).exp()
+}
+
+priv fn fisher_pair(x: Vec<u64>, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let options = test_options(args,names,7,10)?
+    let odds = math_arg(args,names,"or",6,1.0)?
+    if odds < 0.0 { fail Error { message: "'or' must be a single number between 0 and Inf" } }
+    let m = x[0]+x[1]
+    let n = x[2]+x[3]
+    let k = x[0]+x[2]
+    let low = if k > n { k-n } else { 0u64 }
+    let high = std.num.min(k,m)
+    if high-low >= MAX_LENGTH { fail Error { message: "conditional distribution is too large" } }
+    let logs: Vec<f64> = []
+    for i in low..=high {
+        logs.push(log_choose_count(m.to_f64(),i.to_f64())+log_choose_count(n.to_f64(),(k-i).to_f64()))
+    }
+    let support = FisherSupport { logs, observed: x[0]-low }
+    let tails = fisher_tails(support,odds.ln())
+    let central = string_arg(args,names,"two.sided.method",13,"minlike") == "central"
+    let p = match options.side {
+        .Less => tails.lower
+        .Greater => tails.upper
+        .Both => if central { (2.0*tails.lower.min(tails.upper)).min(1.0) } else { tails.likelihood }
+    }
+    let out = hypothesis("Fisher's Exact Test for Count Data",Value {},Value {},p)
+    add_alternative(mut out,options.side,named_stat("odds ratio",odds))
+    let only = math_arg(args,names,"pval.only",8,0.0)? != 0.0
+    let interval = math_arg(args,names,"conf.int",9,math_truth(!only))? != 0.0
+    if interval && only { fail Error { message: "'pval.only' and 'conf.int' may not both be true" } }
+    if !only {
+        let estimate = if x[0] == low { 0.0 } else if x[0] == high { std.f64.INFINITY } else { fisher_root(support,.Both,0.0) }
+        model_add(mut out,"estimate",named_stat("odds ratio",estimate))
+    }
+    if interval {
+        let alpha = tail_alpha(options)
+        let left = if options.side == .Less || x[0] == low { 0.0 } else { fisher_root(support,.Greater,alpha) }
+        let right = if options.side == .Greater || x[0] == high { std.f64.INFINITY } else { fisher_root(support,.Less,alpha) }
+        add_interval(mut out,options,left,right)
+    }
+    out
+}
+
+priv struct FisherTable {
+    columns: Vec<u64>
+    rows: Vec<u64>
+    factorials: Vec<f64>
+    threshold: f64
+    normalizer: f64
+    budget: u64
+    probability: f64 = 0.0
+    compensation: f64 = 0.0
+}
+
+priv fn fisher_add(mut table: FisherTable, log_p: f64) {
+    let increment = log_p.exp()-table.compensation
+    let updated = table.probability+increment
+    table.compensation = (updated-table.probability)-increment
+    table.probability = updated
+}
+
+// Allocate a column under the remaining row margins. At column
+// boundaries all completions can be summed in one step if the partial
+// factorial cost already reaches the observed likelihood threshold.
+priv fn fisher_walk(mut table: FisherTable, col: u64, row: u64, left: u64, total: u64, cost: f64) fails { Error } {
+    if table.budget == 0 { fail Error { message: "FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'" } }
+    table.budget -= 1
+    if row == 0 && cost >= table.threshold {
+        let log_p = table.normalizer-cost+table.factorials[total]
+        for count in table.rows { log_p -= table.factorials[count] }
+        for j in col..table.columns.len() { log_p -= table.factorials[table.columns[j]] }
+        fisher_add(mut table,log_p)
+        return
+    }
+    if col+1 == table.columns.len() {
+        let final_cost = cost
+        for count in table.rows { final_cost += table.factorials[count] }
+        if final_cost >= table.threshold {
+            let log_p = table.normalizer-final_cost
+            fisher_add(mut table,log_p)
+        }
+        return
+    }
+    let remaining: u64 = 0
+    for j in (row+1)..table.rows.len() { remaining += table.rows[j] }
+    let low = if left > remaining { left-remaining } else { 0u64 }
+    let high = std.num.min(left,table.rows[row])
+    if low > high { return }
+    for value in low..=high {
+        table.rows[row] -= value
+        let updated = cost+table.factorials[value]
+        if row+1 == table.rows.len() {
+            let next = table.columns[col+1]
+            let residual = total-table.columns[col]
+            fisher_walk(mut table,col+1,0,next,residual,updated)?
+        } else { fisher_walk(mut table,col,row+1,left-value,total,updated)? }
+        table.rows[row] += value
+    }
+}
+
+priv fn fisher_test(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let rng = Random {}
+    fisher_run(mut rng,args,names)?
+}
+
+priv fn fisher_simulate(mut rng: Random, move rows: Vec<u64>, move columns: Vec<u64>, entries: Vec<u64>, count: u64) -> Value fails { Error } {
+    rows = rows.filter { v => v > 0 }
+    columns = columns.filter { v => v > 0 }
+    if count == 0 || rows.len() < 2 || columns.len() < 2 { fail Error { message: "invalid margins or number of replicates" } }
+    let table = fixed_margins(move rows,move columns)?
+    let threshold: f64 = 0.0
+    for x in entries { threshold += table.factorials[x] }
+    threshold /= 1.0+64.0*std.f64.EPSILON
+    let exceed: f64 = 1.0
+    for _ in 0..count {
+        draw_fixed_table(mut rng,mut table)
+        let cost: f64 = 0.0
+        for x in table.cells { cost += table.factorials[x] }
+        if cost >= threshold { exceed += 1.0 }
+    }
+    hypothesis("Fisher's Exact Test for Count Data with simulated p-value\n\t (based on $count replicates)",Value {},Value {},exceed/(count+1).to_f64())
+}
+
+priv fn fisher_run(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing 'x'" } }
+    let input = args[0]
+    let x = if input.classes.contains("data.frame") { as_data_matrix(input)? }
+        else if input.dim.len() == 2 { input.clone() }
+        else { frequency_table([input.clone(),test_second(args,names,"y")],["",""])? }
+    let (nr,nc) = matrix_shape(x)?
+    if nr < 2 || nc < 2 || !finite_design(x) { fail Error { message: "'x' must have at least 2 rows and columns" } }
+    let rows = Vec.filled<u64>(std.num.min(nr,nc),0)
+    let columns = Vec.filled<u64>(std.num.max(nr,nc),0)
+    let total: u64 = 0
+    let entries: Vec<u64> = []
+    for j in 0..x.len() {
+        let v = x.nums[j]
+        if v < 0.0 || v > 2147483647.0 { fail Error { message: "all entries of 'x' must be nonnegative and finite" } }
+        let k = v.round_ties_even().to_u64()
+        entries.push(k)
+        rows[if nr <= nc { j%nr } else { j/nr }] += k
+        columns[if nr <= nc { j/nr } else { j%nr }] += k
+        total += k
+    }
+    if nr == 2 && nc == 2 { return fisher_pair(entries,args,names)? }
+    if math_arg(args,names,"simulate.p.value",10,0.0)? != 0.0 {
+        let count = checked_count(math_arg(args,names,"B",11,2000.0)?)?
+        if nr <= nc { return fisher_simulate(mut rng,move rows,move columns,entries,count)? }
+        return fisher_simulate(mut rng,move columns,move rows,entries,count)?
+    }
+    if total == 0 { fail Error { message: "FEXACT error 3.\nAll elements of TABLE are zero.\nPRT and PRE are set to missing values." } }
+    let workspace = checked_count(math_arg(args,names,"workspace",2,2e5)?)?
+    if total >= MAX_LENGTH || workspace < 2*total+1600 { fail Error { message: "FEXACT error 40.\nOut of workspace." } }
+    rows.sort()
+    columns.sort()
+    let key: u64 = 1
+    for i in 0..rows.len() {
+        if rows[i]+1 > 2147483647/key {
+            let code = if i+1 == rows.len() { "501" } else { "5" }
+            fail Error { message: "FEXACT error $code.\nThe hash table key cannot be computed because the largest key\nis larger than the largest representable int.\nThe algorithm cannot proceed.\nReduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm." }
+        }
+        key *= rows[i]+1
+    }
+    rows = rows.filter { v => v > 0 }
+    columns = columns.filter { v => v > 0 }
+    let title = "Fisher's Exact Test for Count Data"
+    if rows.len() < 2 || columns.len() < 2 { return hypothesis(title,Value {},Value {},1.0) }
+    if rows.len()*columns.len() > 500 { fail Error { message: "FEXACT error 40.\nOut of workspace." } }
+    let factorials = Vec.filled<f64>(total+1,0.0)
+    for j in 2..=total { factorials[j] = factorials[j-1]+j.to_f64().ln() }
+    let normalizer = -factorials[total]
+    for v in rows { normalizer += factorials[v] }
+    for v in columns { normalizer += factorials[v] }
+    let threshold: f64 = -3.45254e-7
+    for v in entries { threshold += factorials[v] }
+    let first = columns[0]
+    let table = FisherTable { columns,rows,factorials,threshold,normalizer,budget: workspace*100 }
+    fisher_walk(mut table,0,0,first,total,0.0)?
+    hypothesis(title,Value {},Value {},table.probability.clamp(0.0,1.0))
+}

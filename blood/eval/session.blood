@@ -18,7 +18,10 @@ priv struct Runtime {
     stack: Vec<u64> = []
     closures: Vec<Closure> = []
     plans: Vec<CompiledBody> = []
+    gnu_code: Vec<GnuCode> = []
     jit_level: u64 = 0
+    compile_packages: bool = false
+    compiler_options: Map<str,Value> = compiler_defaults()
     packages: PackageRegistry = PackageRegistry {}
     promises: Vec<Promise> = []
     output: str = ""
@@ -53,6 +56,7 @@ priv struct Runtime {
 
 @derive(Copy)
 priv struct Closure {
+    bytecode: Option<u64> = .None
     plan: Option<u64> = .None
     calls: u64 = 0
     node: u64
@@ -87,6 +91,7 @@ priv struct Actual {
 }
 
 priv struct Promise {
+    lazy_record: Option<u64> = .None
     node: u64 = 0
     env: u64 = 0
     absent: bool = false
@@ -173,6 +178,13 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
     if s.promises[id].result is .Some(value) { return value.clone() }
     if s.promises[id].forcing {
         fail Error { message: "promise already under evaluation: recursive default argument reference or earlier problems?" }
+    }
+    if s.promises[id].lazy_record is .Some(record) {
+        s.promises[id].forcing = true
+        defer { s.promises[id].forcing = false }
+        let result = force_package_record(mut s,record)?
+        s.promises[id].result = .Some(result.clone())
+        return result
     }
     let node = s.promises[id].node
     let env = s.promises[id].env

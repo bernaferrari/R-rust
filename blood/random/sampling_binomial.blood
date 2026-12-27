@@ -73,7 +73,7 @@ priv fn btpe_stirling(x: f64) -> f64 {
     (13860.0-(462.0-(132.0-(99.0-140.0/z)/z)/z)/z)/x
 }
 
-priv fn btpe_accept(env: BtpeEnvelope, candidate: f64, v: f64) -> bool {
+priv fn btpe_accept(env: BtpeEnvelope, candidate: f64, v: f64, legacy: bool) -> bool {
     let distance = (candidate-env.mode).abs()
     let p = env.p
     let q = 1.0-p
@@ -93,7 +93,8 @@ priv fn btpe_accept(env: BtpeEnvelope, candidate: f64, v: f64) -> bool {
         }
         return v <= ratio
     }
-    let bound = (distance/env.variance)*((distance*(distance/3.0+0.625)+0.16666666666666666)/env.variance+0.5)
+    let sixth = if legacy { 0.1666666666666 } else { 0.16666666666666666 }
+    let bound = (distance/env.variance)*((distance*(distance/3.0+0.625)+sixth)/env.variance+0.5)
     let normal = -(distance*distance)/(2.0*env.variance)
     let log_v = v.ln()
     if log_v < normal-bound { return true }
@@ -105,9 +106,18 @@ priv fn btpe_accept(env: BtpeEnvelope, candidate: f64, v: f64) -> bool {
     let z = env.n+1.0-env.mode
     let w = env.n-candidate+1.0
     let threshold = env.center*(f/x).ln()+(env.n-env.mode+0.5)*(z/w).ln()+
-        (candidate-env.mode)*(w*p/(x*q)).ln()+
-        (btpe_stirling(f)+btpe_stirling(z))/166320.0-
-        (btpe_stirling(x)+btpe_stirling(w))/166320.0
+        (candidate-env.mode)*(w*p/(x*q)).ln()
+    // "Buggy BTPE" is the historical replay setting. Keep the separate
+    // roundings of all four terms as well as the former signs.
+    if legacy {
+        threshold += btpe_stirling(f)/166320.0
+        threshold += btpe_stirling(z)/166320.0
+        threshold += btpe_stirling(x)/166320.0
+        threshold += btpe_stirling(w)/166320.0
+    } else {
+        threshold += (btpe_stirling(f)+btpe_stirling(z))/166320.0
+        threshold -= (btpe_stirling(x)+btpe_stirling(w))/166320.0
+    }
     log_v <= threshold
 }
 
@@ -131,6 +141,6 @@ priv fn draw_btpe(mut rng: Random, env: BtpeEnvelope) -> f64 {
             if candidate < 0.0 { continue }
             v = v*(u-env.middle)*env.slope_left
         }
-        if btpe_accept(env,candidate,v) { return candidate }
+        if btpe_accept(env,candidate,v,rng.btpe_buggy) { return candidate }
     }
 }

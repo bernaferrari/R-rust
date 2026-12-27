@@ -1,0 +1,23 @@
+namespace rblood
+
+test "bzip2 supports periodic input, long runs and multiple blocks" {
+    let data: Vec<u8> = []
+    for i in 0..85000 { data.push((i%256).to_u8()) }
+    for _ in 0..1024 { data.push(0) }
+    let encoded = bzip2_store(data)?
+    assert decompress_bzip2(encoded,data.len())? == data
+    assert (try decompress_bzip2(encoded,data.len()-1)).is_err()
+    encoded[10] ^= 1
+    assert (try decompress_bzip2(encoded,data.len())).is_err()
+    let empty: Vec<u8> = []
+    assert decompress_bzip2(bzip2_store(empty)?,0)?.is_empty()
+}
+
+test "XZ and raw LZMA2 lazy records enforce output length" {
+    let data: Vec<u8> = []
+    for i in 0..100000 { data.push((i%19).to_u8()) }
+    assert xz_unpack(xz_store(data))? == data
+    let encoded = compress_lzma(data)?
+    assert decompress_lzma(encoded,data.len())? == data
+    assert (try decompress_lzma(encoded,data.len()-1)).is_err()
+}

@@ -1,0 +1,54 @@
+namespace rblood
+
+// Installed trees may retain the parsed NAMESPACE as an RDS object. Use
+// the same declarative representation as the source parser so imports,
+// validation and S3 registration follow a single path.
+priv fn package_namespace_manifest(mut s: Runtime, root: str) -> PackageManifest fails { Error } {
+    let metadata = "$root/Meta/nsInfo.rds"
+    if entry_id(s.files,"$root/NAMESPACE").is_some() || entry_id(s.files,metadata).is_none() {
+        return package_manifest(s.files,root)?
+    }
+    let info = package_read_rds(mut s,metadata)?
+    if info.kind != .List || info.names.len() != info.items.len() { fail Error { message: "invalid namespace metadata in '$metadata'" } }
+    let manifest = PackageManifest {
+        exports: package_field(info,"exports").strings.clone(),
+        patterns: package_field(info,"exportPatterns").strings.clone(),
+        classes: package_field(info,"exportClasses").strings.clone(),
+        class_patterns: package_field(info,"exportClassPatterns").strings.clone(),
+        export_methods: package_field(info,"exportMethods").strings.clone(),
+        dynlibs: package_field(info,"dynlibs").strings.clone()
+    }
+    let imports = package_field(info,"imports")
+    let exclusions = package_field(info,"importExcept")
+    for item in imports.items {
+        if item.kind == .Character && item.len() == 1 {
+            let provider = item.text(0)
+            let except = package_field(exclusions,provider)
+            manifest.imports.push(PackageImport { provider,except: except.strings.clone() })
+            continue
+        }
+        if item.kind != .List || item.len() < 2 || item.items[0].kind != .Character || item.items[1].kind != .Character {
+            fail Error { message: "invalid namespace import in '$metadata'" }
+        }
+        let keys = item.items[1]
+        let spec = PackageImport { provider: item.items[0].text(0),only: keys.strings.clone() }
+        for i in 0..std.num.min(keys.len(),keys.names.len()) {
+            if !keys.names[i].is_empty() { spec.aliases.insert(keys.strings[i].clone(),keys.names[i].clone()) }
+        }
+        manifest.imports.push(move spec)
+    }
+    let methods = package_field(info,"S3methods")
+    if methods.len() == 0 { return manifest }
+    if methods.kind != .Character || methods.dim.len() != 2 || methods.dim[1] < 2 || methods.dim[0] > methods.len()/methods.dim[1] {
+        fail Error { message: "invalid S3 method declarations in '$metadata'" }
+    }
+    let n = methods.dim[0]
+    for i in 0..n {
+        let generic = methods.strings[i].clone()
+        let class = methods.strings[n+i].clone()
+        let binding = if methods.dim[1] > 2 && !methods.is_na(2*n+i) { methods.strings[2*n+i].clone() } else { "$generic.$class" }
+        let provider = if methods.dim[1] > 3 && !methods.is_na(3*n+i) { methods.strings[3*n+i].clone() } else { "" }
+        manifest.methods.push(PackageMethod { generic,class,binding,provider })
+    }
+    manifest
+}

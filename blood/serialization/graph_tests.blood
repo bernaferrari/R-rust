@@ -1,0 +1,28 @@
+namespace rblood
+
+test "an environment back edge and a shared lexical counter survive a fresh session" {
+    let src = Session.new()
+    let _ = src.run("make <- function() { n <- 0L; e <- environment(); list(e=e, inc=function() n <<- n+1L, get=function() n) }; saveRDS(make(), 'counter', compress='bzip2')")?
+    let dest = Session.new()
+    dest.write_file("counter",src.read_file("counter")?)?
+    let result = dest.run("x <- readRDS('counter'); x[['inc']](); identical(x[['e']], x[['e']][['e']]) && x[['get']]() == 1L")?
+    assert same_value(result,logical(true))
+}
+
+test "a delayed binding stays unevaluated while its frame is serialized" {
+    let s = Session.new()
+    let result = s.run("n <- 0L; e <- new.env(); delayedAssign('x',{ n <<- n + 1L; 10L },assign.env=e); a <- unserialize(serialize(e,NULL)); c(n,a[['x']],a[['x']],n)")?
+    assert result.nums == [0.0,10.0,10.0,1.0]
+}
+
+test "lazy-load records preserve the shared enclosure of different closures" {
+    for mode in [0,1,2,3] {
+        let session = Session.new()
+        let _ = session.run("make <- function() { n <- 0L; list(inc=function() n <<- n + 1L, get=function() n) }; makeLazyLoadDB(make(),'db',compress=$mode)")?
+        let dest = Session.new()
+        dest.write_file("db.rdb",session.read_file("db.rdb")?)?
+        dest.write_file("db.rdx",session.read_file("db.rdx")?)?
+        let result = dest.run("e <- new.env(); lazyLoad('db', e); e[['inc']](); e[['get']]()")?
+        assert same_value(result,integer(1))
+    }
+}
