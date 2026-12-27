@@ -1,0 +1,59 @@
+namespace rblood
+
+// Keep the repository's data as data. No code from a host installation of R
+// is needed. Decode the shared archive on first access in a given session.
+pub fn Session.set_datasets(mut s: Session, move bytes: Vec<u8>) {
+    s.runtime.dataset_bytes = move bytes
+    s.runtime.datasets = Value {}
+}
+
+priv fn dataset(mut s: Runtime, key: str) -> Option<Value> fails { Error } {
+    if !s.dataset_bytes.is_empty() {
+        let bytes = std.mem.take(mut s.dataset_bytes)
+        s.datasets = decode_r(move bytes,false)?
+        if s.datasets.kind != .List || s.datasets.items.len() != s.datasets.names.len() {
+            fail Error { message: "invalid datasets archive" }
+        }
+    }
+    let .Ok(i) = try s.datasets.names.index_of(key) else { return .None }
+    .Some(s.datasets.items[i].clone())
+}
+
+priv fn find_package(s: Runtime, pkg: str) -> Option<str> {
+    for dir in s.lib_paths {
+        let root = std.path.join(dir,pkg)
+        if entry_id(s.files,std.path.join(root,"DESCRIPTION")).is_some() { return .Some(root.clone()) }
+    }
+    .None
+}
+
+priv fn package_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == ".libPaths" {
+        if !args.is_empty() {
+            let paths: Vec<str> = []
+            for path in args[0].strings {
+                let dir = canonical(s.files,path)
+                if directory_exists(s.files,dir) && !paths.contains(dir) { paths.push(move dir) }
+            }
+            s.lib_paths = move paths
+            s.visible = false
+        }
+        return Value { kind: .Character, strings: s.lib_paths.clone() }
+    }
+    if name == "find.package" {
+        let pkg = io_string(args,names,"package",0,"")
+        let .Some(root) = find_package(s,pkg) else { fail Error { message: "there is no package called '$pkg'" } }
+        return string(root)
+    }
+    let pkg = io_string(args,names,"package",std.u64.MAX,"base")
+    let .Some(root) = find_package(s,pkg) else { return string("") }
+    let path = root.clone()
+    for i in 0..args.len() {
+        if names[i].is_empty() { path = std.path.join(path,args[i].text(0)) }
+    }
+    if entry_id(s.files,path).is_none() {
+        if io_flag(args,names,"mustWork",std.u64.MAX,false) { fail Error { message: "no file found" } }
+        return string("")
+    }
+    string(path)
+}

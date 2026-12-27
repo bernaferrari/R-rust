@@ -101,6 +101,10 @@ priv fn append_na(mut out: Value) {
     if out.kind is .Complex { out.imag.push(0.0) }
 }
 
+priv fn is_missing_level(v: Value, i: u64) -> bool {
+    v.missing_level is .Some(k) && i < v.nums.len() && v.nums[i] == (k + 1).to_f64()
+}
+
 priv fn factor_label(v: Value, i: u64) -> str {
     if v.classes.contains("factor") && i < v.nums.len() && !v.is_na(i) {
         let code = v.nums[i]
@@ -165,7 +169,8 @@ priv fn coerce_vector(v: Value, kind: Type) -> Value {
     let out = Value { kind }
     for i in 0..v.len() {
         if kind is .Character && v.classes.contains("factor") && !v.is_na(i) {
-            out.strings.push(factor_label(v, i))
+            if is_missing_level(v, i) { append_na(mut out) }
+            else { out.strings.push(factor_label(v, i)) }
         } else {
             append_element(mut out, v, i)
         }
@@ -221,6 +226,11 @@ priv fn named_list(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
 
 priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "c" { return concatenate(args, names)? }
+    if name == "single" {
+        let out = empty_vector(.Double, checked_length(numeric_arg(args, names, "length", 0, 0.0))?)
+        out.attrs.insert("Csingle", logical(true))
+        return out
+    }
     if name == "list" { return named_list(args, names)? }
     if name == "complex" { return complex_vector(args, names)? }
     let mode = if name == "vector" { string_arg(args, names, "mode", 0, "logical") } else { name.clone() }

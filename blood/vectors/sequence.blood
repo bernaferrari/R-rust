@@ -1,0 +1,82 @@
+namespace rblood
+
+priv fn run_lengths(name: str, x: Value) -> Value fails { Error } {
+    if name == "inverse.rle" {
+        let lengths = name_index(x.names, "lengths", false)
+        let values = name_index(x.names, "values", false)
+        if lengths >= x.items.len() || values >= x.items.len() || x.items[lengths].len() != x.items[values].len() {
+            fail Error { message: "invalid 'rle' structure" }
+        }
+        return repeat_vector("rep.int", [x.items[values].clone(), x.items[lengths].clone()], ["", "times"])?
+    }
+    if !x.dim.is_empty() || !x.classes.is_empty() || x.kind == .List || x.is_reference() {
+        fail Error { message: "'x' must be a vector of an atomic type" }
+    }
+    let values = Value { kind: x.kind }
+    let counts = Value { kind: .Integer }
+    let start: u64 = 0
+    for i in 0..x.len() {
+        if i + 1 < x.len() && !x.is_na(i) && !x.is_na(i+1) && !x.is_nan(i) && !x.is_nan(i+1) &&
+            vector_order(x, i, i+1) is .Equal { continue }
+        counts.nums.push((i+1-start).to_f64())
+        append_element(mut values, x, i)
+        start = i+1
+    }
+    Value { kind: .List, items: [counts, values], names: ["lengths", "values"], classes: ["rle"] }
+}
+
+priv fn count_bins(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !args[0].is_numeric() { fail Error { message: "'bin' must be numeric or a factor" } }
+    let x = coerce_vector(args[0], .Integer)
+    let largest = 1.0
+    for value in x.nums { largest = std.f64.max(largest, value) }
+    let n = checked_length(numeric_arg(args, names, "nbins", 1, largest))?
+    let counts = empty_vector(.Integer, n)
+    for value in x.nums {
+        if value >= 1.0 && value <= n.to_f64() { counts.nums[value.to_u64()-1] += 1.0 }
+    }
+    counts
+}
+
+// Upper bound by default, lower bound for left-open intervals. Clamping
+// applies separately to the two outside intervals even with only one cut.
+priv fn find_intervals(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "argument 'vec' is missing" } }
+    let x = coerce_vector(args[0], .Double)
+    let bins = coerce_vector(args[1], .Double)
+    let n = bins.len()
+    let closed = io_flag(args, names, "rightmost.closed", 2, false)
+    let inside = io_flag(args, names, "all.inside", 3, false)
+    let open = io_flag(args, names, "left.open", 4, false)
+    for i in 0..n {
+        if bins.is_na(i) || bins.is_nan(i) || (i > 0 && bins.nums[i] < bins.nums[i-1]) {
+            fail Error { message: "'vec' must be sorted non-decreasingly and not contain NAs" }
+        }
+    }
+    let result = Value { kind: .Integer }
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { append_na(mut result); continue }
+        let v = x.nums[i]
+        let left: u64 = 0
+        let right = n
+        while left < right {
+            let middle = left + (right - left) / 2
+            if v < bins.nums[middle] || (open && v == bins.nums[middle]) { right = middle }
+            else { left = middle+1 }
+        }
+        if n > 0 {
+            if left == n && (inside || (!open && closed && v == bins.nums[n-1])) { left -= 1 }
+            else if left == 0 && (inside || (open && closed && v == bins.nums[0])) { left = 1 }
+        }
+        result.nums.push(left.to_f64())
+    }
+    result
+}
+
+priv fn sequence_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    match name {
+        "tabulate" => count_bins(args, names)?
+        "findInterval" => find_intervals(args, names)?
+        _ => run_lengths(name, args[0])?
+    }
+}

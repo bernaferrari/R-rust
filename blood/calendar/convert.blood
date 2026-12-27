@@ -1,0 +1,204 @@
+namespace rblood
+
+priv fn cal_attr(v: Value, key: str, fallback: str) -> str {
+    if v.attrs.get_view(key) is .Some(x) && x.len() > 0 { return x.text(0) }
+    fallback.clone()
+}
+
+priv fn cal_date() -> Value { Value { kind: .Double, classes: ["Date"] } }
+
+priv fn cal_ct(tz: str) -> Value {
+    let out = Value { kind: .Double, classes: ["POSIXct","POSIXt"] }
+    if !tz.is_empty() { out.attrs.insert("tzone",string(tz)) }
+    out
+}
+
+priv fn cal_duration(units: str) -> Value {
+    let out = Value { kind: .Double, classes: ["difftime"] }
+    out.attrs.insert("units",string(units))
+    out
+}
+
+priv fn cal_template(x: Value) -> Value {
+    Value { kind: .Double, classes: x.classes.clone(), attrs: x.attrs.clone() }
+}
+
+priv fn cal_lt(tz: str) -> Value {
+    let out = Value {
+        kind: .List, classes: ["POSIXlt","POSIXt"],
+        names: ["sec","min","hour","mday","mon","year","wday","yday","isdst","zone","gmtoff"]
+    }
+    for key in out.names {
+        let kind: Type = if key == "sec" { .Double } else if key == "zone" { .Character } else { .Integer }
+        out.items.push(Value { kind })
+    }
+    out.attrs.insert("tzone",string(tz))
+    out
+}
+
+priv fn cal_append_lt(mut out: Value, tz: str, stamp: CalStamp, na: bool) {
+    let t = stamp.seconds
+    if na || !cal_finite(t) {
+        if na || t.is_finite() { append_na(mut out.items[0]) } else { out.items[0].nums.push(t) }
+        for k in 1..8 { append_na(mut out.items[k]) }
+        out.items[8].nums.push(-1.0)
+        out.items[9].strings.push("")
+        append_na(mut out.items[10])
+        return
+    }
+    let zone = cal_zone(tz,t)
+    let local = t.floor().to_i64() + zone.offset
+    let days = cal_div(local,86400)
+    let civil = civil_day(days)
+    let secs = cal_mod(local,86400)
+    out.items[0].nums.push((secs % 60).to_f64() + (t - t.floor()) + stamp.fraction)
+    out.items[1].nums.push((secs / 60 % 60).to_f64())
+    out.items[2].nums.push((secs / 3600).to_f64())
+    out.items[3].nums.push(civil.day.to_f64())
+    out.items[4].nums.push((civil.month - 1).to_f64())
+    out.items[5].nums.push((civil.year - 1900).to_f64())
+    out.items[6].nums.push(weekday_number(days).to_f64())
+    out.items[7].nums.push((days - days_from_ymd(civil.year,1,1)).to_f64())
+    out.items[8].nums.push(if zone.dst { 1.0 } else { 0.0 })
+    out.items[9].strings.push(zone.label.clone())
+    out.items[10].nums.push(zone.offset.to_f64())
+}
+
+priv fn cal_to_lt(x: Value, tz: str) -> Value {
+    let out = cal_lt(tz)
+    let scale = if x.classes.contains("Date") { 86400.0 } else { 1.0 }
+    for i in 0..x.nums.len() {
+        cal_append_lt(mut out,tz,CalStamp { seconds: x.nums[i] * scale },x.is_na(i))
+    }
+    out.items[5].names = x.names.clone()
+    out
+}
+
+// POSIXlt exposes mutable, independently recyclable component vectors.
+// Reading them back from the list keeps $year and $sec assignments visible.
+priv fn cal_lt_length(x: Value) -> u64 {
+    let n: u64 = 0
+    for col in x.items { n = std.num.max(n,col.len()) }
+    n
+}
+
+priv fn cal_component(col: Value, i: u64) -> f64 {
+    if col.nums.is_empty() || col.is_na(i % col.nums.len()) { return std.f64.NAN }
+    col.nums[i % col.nums.len()]
+}
+
+priv fn cal_from_lt(x: Value, tz: str) -> Value {
+    let out = cal_ct(tz)
+    if x.items.len() < 6 { return out }
+    out.names = x.items[5].names.clone()
+    for i in 0..cal_lt_length(x) {
+        let sec = cal_component(x.items[0],i)
+        let minute = cal_component(x.items[1],i)
+        let hour = cal_component(x.items[2],i)
+        let day = cal_component(x.items[3],i)
+        let mon = cal_component(x.items[4],i)
+        let year = cal_component(x.items[5],i)
+        if !sec.is_finite() && x.items[0].len() > 0 && !x.items[0].is_na(i % x.items[0].len()) {
+            out.nums.push(sec)
+            continue
+        }
+        if !sec.is_finite() || !minute.is_finite() || !hour.is_finite() || !day.is_finite() ||
+            !mon.is_finite() || !year.is_finite() || year.abs() > 1.0e9 || mon.abs() > 1.0e9 || day.abs() > 1.0e9 {
+            append_na(mut out)
+            continue
+        }
+        let days = days_from_ymd(year.to_i64()+1900+cal_div(mon.to_i64(),12),cal_mod(mon.to_i64(),12)+1,day.to_i64())
+        let local = days.to_f64()*86400.0 + hour*3600.0 + minute*60.0 + sec
+        out.nums.push(cal_local_to_utc(local,tz))
+    }
+    out
+}
+
+priv fn cal_atomic(x: Value) -> Value {
+    if x.classes.contains("POSIXlt") { return cal_from_lt(x,cal_attr(x,"tzone","UTC")) }
+    x.clone()
+}
+
+priv fn cal_coerce(x: Value, date: bool, lt: bool, tz: str, format: str, origin: f64, today: Civil) -> Value fails { Error } {
+    if x.classes.contains("POSIXlt") {
+        if lt {
+            let out = x.clone()
+            out.attrs.insert("tzone",string(tz))
+            return out
+        }
+        let ct = cal_from_lt(x,if date { "UTC" } else { tz.clone() })
+        if date { return cal_coerce(ct,true,false,"UTC","",0.0,today)? }
+        return ct
+    }
+    let out = if date { cal_date() } else if lt { cal_lt(tz) } else { cal_ct(tz) }
+    let source_date = x.classes.contains("Date")
+    let instant = x.classes.contains("POSIXct")
+    let first = true
+    let selected = format.clone()
+    let parse_zone = if date { "UTC" } else { tz.clone() }
+    for i in 0..x.len() {
+        let na = x.is_na(i)
+        let stamp = CalStamp { seconds: 0.0 }
+        if !na && (x.kind is .Character || x.classes.contains("factor")) {
+            let text = if x.classes.contains("factor") { factor_label(x,i) } else { x.text(i) }
+            let parsed = cal_read_time(text,mut selected,parse_zone,today,date,format.is_empty())
+            if parsed is .Some(value) { stamp = value }
+            else {
+                if first && format.is_empty() && !text.is_empty() {
+                    fail Error { message: "character string is not in a standard unambiguous format" }
+                }
+                na = true
+            }
+            if !text.is_empty() { first = false }
+        } else if !na {
+            let n = x.nums.get_cloned(i) ?? std.f64.NAN
+            if date {
+                let value = if instant && cal_finite(n) {
+                    ((n + cal_zone(tz,n).offset.to_f64()) / 86400.0).floor()
+                } else { n + origin }
+                out.nums.push(value)
+                continue
+            }
+            stamp.seconds = if source_date { n * 86400.0 } else { n + origin }
+        }
+        if lt { cal_append_lt(mut out,tz,stamp,na) }
+        else if na { append_na(mut out) }
+        else if date { out.nums.push((stamp.seconds / 86400.0).floor()) }
+        else { out.nums.push(stamp.seconds + stamp.fraction) }
+    }
+    if lt { out.items[5].names = x.names.clone() } else { out.names = x.names.clone() }
+    out
+}
+
+priv fn cal_iso(name: str, args: Vec<Value>, names: Vec<str>, zone: str) -> Value fails { Error } {
+    let keys: Vec<str> = ["year","month","day","hour","min","sec"]
+    let values: Vec<Value> = []
+    let n: u64 = 1
+    for k in 0..6 {
+        if argument(names,keys[k],k) is .Some(j) {
+            if args[j].len() == 0 { return cal_ct(zone) }
+            n = std.num.max(n,args[j].len())
+            values.push(coerce_vector(args[j],.Double))
+        } else if k < 3 || name == "ISOdatetime" {
+            fail Error { message: "argument \"${keys[k]}\" is missing, with no default" }
+        } else { values.push(number(if k == 3 { 12.0 } else { 0.0 })) }
+    }
+    let out = cal_ct(zone)
+    for i in 0..n {
+        let data: Vec<f64> = []
+        let ok = for v in values {
+            let x = cal_component(v,i)
+            if !x.is_finite() || x.abs() > 1.0e9 { break false }
+            data.push(x)
+        } else { true }
+        if !ok || !valid_day(data[0].to_i64(),data[1].to_i64(),data[2].to_i64()) ||
+            data[3] < 0.0 || data[3] > 23.0 || data[4] < 0.0 || data[4] > 59.0 || data[5] < 0.0 || data[5] >= 62.0 {
+            append_na(mut out)
+            continue
+        }
+        let days = days_from_ymd(data[0].to_i64(),data[1].to_i64(),data[2].to_i64())
+        let local = days.to_f64()*86400.0 + data[3]*3600.0 + data[4]*60.0 + data[5]
+        out.nums.push(cal_local_to_utc(local,zone))
+    }
+    out
+}

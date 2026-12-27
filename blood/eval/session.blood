@@ -9,6 +9,7 @@ pub struct Session {
 priv struct Runtime {
     code: Vec<rblood.syntax.Node> = []
     frames: Vec<Frame> = [Frame {}, Frame {}]
+    stack: Vec<u64> = []
     closures: Vec<Closure> = []
     promises: Vec<Promise> = []
     output: str = ""
@@ -17,9 +18,14 @@ priv struct Runtime {
     captures: u64 = 0
     depth: u64 = 0
     steps: u64 = 0
+    unix_time: f64 = 0.0
     current_call: Option<u64> = .None
     options: Map<str, Value> = option_defaults()
     files: Files = Files {}
+    classes: Map<str, ClassDef> = Map.new()
+    lib_paths: Vec<str> = []
+    dataset_bytes: Vec<u8> = []
+    datasets: Value = Value {}
     device: Device = Device {}
     random: Random = Random {}
     quiet_warnings: bool = false
@@ -38,6 +44,9 @@ priv struct Frame {
     parent: Option<u64> = .None
     locals: Map<str, Binding> = Map.new()
     dots: Vec<Actual> = []
+    locked: bool = false
+    locked_bindings: Set<str> = Set.new()
+    function_id: Option<u64> = .None
     has_dots: bool = false
     exits: Vec<u64> = []
     actuals: Vec<Actual> = []
@@ -47,6 +56,7 @@ priv struct Frame {
 }
 
 priv enum Binding {
+    Active(Value)
     Bound(Value)
     Lazy(u64)
 }
@@ -73,12 +83,18 @@ priv enum Jump {
 
 pub fn Session.new() -> Session { Session {} }
 
+/// Hosts can supply a clock sample. Pure sessions default to the Unix epoch.
+pub fn Session.set_time(mut s: Session, seconds: f64) {
+    s.runtime.unix_time = seconds
+}
+
 /// Evaluate script-style, collecting visible expressions and explicit output.
 /// The last value is returned even when its automatic printing was suppressed.
 pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     s.runtime.output = ""
     s.runtime.diagnostics = ""
     s.runtime.steps = 0
+    initialize_files(mut s.runtime.files)
     s.runtime.visible = false
     let roots = install_source(mut s.runtime, source)?
     let value = Value {}
@@ -107,7 +123,12 @@ priv fn locate_binding(s: Runtime, env: u64, name: str) -> Option<u64> {
     }
 }
 
-priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) {
+priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) fails { Error, Jump } {
+    check_binding(s,env,name)?
+    if s.frames[env].locals.lookup(name) is .Some(.Active(fun)) {
+        let _ = invoke_values(mut s,env,fun,[value],[""])?
+        return
+    }
     s.frames[env].locals.insert(name.clone(), .Bound(move value))
 }
 
@@ -133,6 +154,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     while locate_binding(s, scope, name) is .Some(frame) {
         let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
         let value = match binding {
+            .Active(fun) => invoke_values(mut s,env,fun,[],[])?
             .Bound(x) => x.clone()
             .Lazy(p) => force_promise(mut s, p, name, env)?
         }
@@ -145,6 +167,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     if callable { fail Error { message: "could not find function \"$name\"" } }
     match name {
         "pi" => number(std.f64.PI)
+        "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
         ".Machine" => Value { kind: .List, names: ["double.eps", "double.xmin", "double.xmax", "integer.max"],
             items: [number(std.f64.EPSILON), number(std.f64.MIN_POSITIVE), number(std.f64.MAX), integer(2147483647)] }
         "T" => logical(true)
@@ -156,7 +179,10 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
             for i in 0..26 { out.strings.push(letters[i..i+1].clone()) }
             out
         }
-        _ => fail Error { message: "object '$name' not found" }
+        _ => {
+            if dataset(mut s,name)? is .Some(x) { return x.clone() }
+            fail Error { message: "object '$name' not found" }
+        }
     }
 }
 

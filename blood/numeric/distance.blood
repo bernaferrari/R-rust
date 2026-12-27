@@ -1,0 +1,131 @@
+namespace rblood
+
+priv fn distance_labels(x: Value) -> Value {
+    if x.classes.contains("dist") {
+        if x.attrs.get_view("Labels") is .Some(labels) { return labels.to_owned() }
+        return Value {}
+    }
+    if !x.dim.is_empty() {
+        let result = Value { kind: .List }
+        for j in 0..x.dim.len() {
+            let labels = axis_labels(x,j)
+            if labels.is_empty() { labels = Vec.from_fn<str>(x.dim[j]) { i => "${i+1}" } }
+            result.items.push(Value { kind: .Character, strings: move labels })
+        }
+        return result
+    }
+    if !x.names.is_empty() { return Value { kind: .Character, strings: x.names.clone() } }
+    Value { kind: .Character, strings: Vec.from_fn<str>(x.len()) { i => "${i+1}" } }
+}
+
+priv fn expand_distance(x: Value) -> Value fails { Error } {
+    let .Some(size) = x.attrs.get_view("Size") else { fail Error { message: "distance object has no size" } }
+    if !x.is_numeric() || !finite_design(size) || size.len() != 1 { fail Error { message: "invalid distance object" } }
+    let n = checked_count(size.nums[0])?
+    let count = matrix_count([n,n])?
+    if x.len() != (count-n)/2 { fail Error { message: "distance length does not match the size" } }
+    let labels = distance_labels(x).strings
+    if labels.len() != n { labels = Vec.from_fn<str>(n) { i => "${i+1}" } }
+    let result = Value { kind: .Double, dim: [n,n], nums: Vec.filled(count,0.0) }
+    let k: u64 = 0
+    for j in 0..n {
+        for i in (j+1)..n {
+            result.nums[i+j*n] = x.nums[k]
+            result.nums[j+i*n] = x.nums[k]
+            if x.is_na(k) { result.mark_na(i+j*n); result.mark_na(j+i*n) }
+            k += 1
+        }
+    }
+    label_matrix(mut result,labels.clone(),move labels)
+    result
+}
+
+priv fn as_data_matrix(x: Value) -> Value fails { Error } {
+    if x.classes.contains("dist") { return expand_distance(x)? }
+    if x.dim.len() == 2 {
+        let _ = matrix_shape(x)?
+        return x.clone()
+    }
+    if x.classes.contains("data.frame") {
+        if x.items.len() != x.names.len() { fail Error { message: "invalid data frame" } }
+        let columns: Vec<Value> = []
+        for column in x.items {
+            if column.classes.contains("factor") { columns.push(coerce_vector(column,.Character)) }
+            else { columns.push(column.clone()) }
+        }
+        let result = bind_arrays(columns,x.names,false)?
+        if x.attrs.get_view("row.names") is .Some(labels) && result.dim.len() == 2 {
+            label_matrix(mut result,coerce_vector(labels,.Character).strings.clone(),x.names.clone())
+        }
+        return result
+    }
+    let result = if x.classes.contains("factor") { coerce_vector(x,.Character) } else { x.clone() }
+    result.dim = [result.len(),1]
+    result.names = []
+    label_matrix(mut result,x.names.clone(),[])
+    result
+}
+
+priv fn distances(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let convert = name == "as.dist"
+    if convert && args[0].classes.contains("dist") { return args[0].clone() }
+    let x = as_data_matrix(args[0])?
+    let (n,p) = matrix_shape(x)?
+    if !x.is_numeric() || (convert && n != p) { fail Error { message: "invalid matrix for distances" } }
+    let method = if convert { "given" } else { string_arg(args,names,"method",1,"euclidean") }
+    if !(method is "given" | "euclidean" | "maximum" | "manhattan" | "canberra" | "binary" | "minkowski") ||
+        (!convert && method == "given") { fail Error { message: "invalid distance method" } }
+    let power = math_arg(args,names,"p",4,2.0)?
+    if method == "minkowski" && (power <= 0.0 || !power.is_finite()) { fail Error { message: "invalid Minkowski exponent" } }
+    let count = if n < 2 { 0 } else { n*(n-1)/2 }
+    if count > MAX_LENGTH { fail Error { message: "distance vector too large" } }
+    let result = Value { kind: .Double, classes: ["dist"], nums: Vec.with_capacity(count) }
+    let labels = axis_labels(x,0)
+    if !labels.is_empty() { result.attrs.insert("Labels",Value { kind: .Character, strings: move labels }) }
+    let pos: u64 = if convert { 1 } else { 2 }
+    result.attrs.insert("Size",integer(n.to_i64()))
+    result.attrs.insert("Diag",logical(math_arg(args,names,"diag",pos,0.0)? != 0.0))
+    result.attrs.insert("Upper",logical(math_arg(args,names,"upper",pos+1,0.0)? != 0.0))
+    if !convert { result.attrs.insert("method",string(method)) }
+    for j in 0..n {
+        for i in (j+1)..n {
+            if convert { append_element(mut result,x,i+j*n); continue }
+            let sum: f64 = 0.0
+            let used: u64 = 0
+            let union: u64 = 0
+            for k in 0..p {
+                let a = i+k*n
+                let b = j+k*n
+                if x.is_na(a) || x.is_na(b) { continue }
+                let u = x.nums[a]
+                let v = x.nums[b]
+                let d = (u-v).abs()
+                if d.is_nan() { continue }
+                match method {
+                    "maximum" => { sum = sum.max(d) }
+                    "manhattan" => { sum += d }
+                    "canberra" => {
+                        let den = u.abs()+v.abs()
+                        if den == 0.0 { continue }
+                        sum += if d.is_infinite() { 1.0 } else { d/den }
+                    }
+                    "binary" => {
+                        if !d.is_finite() { continue }
+                        if u != 0.0 || v != 0.0 { union += 1 }
+                        if (u != 0.0) != (v != 0.0) { sum += 1.0 }
+                    }
+                    "minkowski" => { sum += d.pow(power) }
+                    _ => { sum += d*d }
+                }
+                used += 1
+            }
+            if used == 0 { append_na(mut result); continue }
+            if method == "binary" { sum /= std.num.max(1u64,union).to_f64() }
+            else if method != "maximum" { sum *= p.to_f64()/used.to_f64() }
+            if method == "euclidean" { sum = sum.sqrt() }
+            if method == "minkowski" { sum = sum.pow(1.0/power) }
+            result.nums.push(sum)
+        }
+    }
+    result
+}

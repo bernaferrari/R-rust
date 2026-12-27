@@ -1,0 +1,136 @@
+namespace rblood
+
+priv fn covariance_cor(x: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if !x.is_numeric() || n != p { fail Error { message: "a numeric square covariance matrix is required" } }
+    let out = numeric_like(x,.Double)
+    for j in 0..n {
+        for i in 0..n {
+            let a = i*(n+1)
+            let b = j*(n+1)
+            if i == j { out.nums.push(1.0); continue }
+            let r = x.nums[i+j*n]/x.nums[a].sqrt()/x.nums[b].sqrt()
+            math_push(mut out,r,x.is_na(a) || x.is_na(b) || x.is_na(i+j*n))
+        }
+    }
+    out
+}
+
+priv fn weighted_covariance(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = as_data_matrix(args[0])?
+    let (n,p) = matrix_shape(x)?
+    if !finite_design(x) || p == 0 || n == 0 { fail Error { message: "finite non-empty numeric matrix required" } }
+    let supplied = argument(names,"wt",1)
+    let wt = if supplied is .Some(k) { args[k].clone() } else { Value { kind: .Double, nums: Vec.filled(n,1.0) } }
+    if !finite_design(wt) || wt.len() != n { fail Error { message: "invalid weight vector" } }
+    let total: f64 = 0.0
+    for w in wt.nums {
+        if w < 0.0 { fail Error { message: "negative weight" } }
+        total += w
+    }
+    if total <= 0.0 || !total.is_finite() { fail Error { message: "invalid weight sum" } }
+    wt.kind = .Double
+    let sumsq: f64 = 0.0
+    for i in 0..n { wt.nums[i] /= total; sumsq += wt.nums[i]*wt.nums[i] }
+    let method = string_arg(args,names,"method",4,"unbiased")
+    if method != "unbiased" && method != "ML" { fail Error { message: "invalid covariance method" } }
+    let divisor = if method == "unbiased" { 1.0-sumsq } else { 1.0 }
+    let center = if argument(names,"center",3) is .Some(k) { args[k].clone() } else { logical(true) }
+    let labels = axis_labels(x,1)
+    let no_center = center.kind == .Logical && center.len() == 1 && center.nums[0] == 0.0
+    if !finite_design(center) { fail Error { message: "invalid center" } }
+    if center.kind == .Logical && center.len() == 1 {
+        center = Value { kind: .Double, nums: Vec.filled(p,0.0), names: labels.clone() }
+        if !no_center {
+            for j in 0..p {
+                let sum = Accumulator {}
+                for i in 0..n { accumulate_number(mut sum,wt.nums[i]*x.nums[i+j*n]) }
+                center.nums[j] = accumulated_number(sum)
+            }
+        }
+    }
+    if center.len() != p { fail Error { message: "center must match the number of columns" } }
+    let cov = Value { kind: .Double, dim: [p,p], nums: Vec.filled(matrix_count([p,p])?,0.0) }
+    for j in 0..p {
+        for k in 0..=j {
+            let sum = Accumulator {}
+            for i in 0..n {
+                let u = x.nums[i+j*n]-center.nums[j]
+                let v = x.nums[i+k*n]-center.nums[k]
+                accumulate_number(mut sum,wt.nums[i]*u*v)
+            }
+            let value = accumulated_number(sum)/divisor
+            cov.nums[j+k*p] = value
+            cov.nums[k+j*p] = value
+        }
+    }
+    label_matrix(mut cov,labels.clone(),move labels)
+    let fit = Value { kind: .List }
+    model_add(mut fit,"cov",cov.clone())
+    model_add(mut fit,"center",if no_center { logical(false) } else { move center })
+    model_add(mut fit,"n.obs",integer(n.to_i64()))
+    if supplied.is_some() { model_add(mut fit,"wt",move wt) }
+    if math_arg(args,names,"cor",2,0.0)? != 0.0 { model_add(mut fit,"cor",covariance_cor(cov)?) }
+    fit
+}
+
+priv fn mahalanobis_distance(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0].clone()
+    if x.dim.is_empty() { x.dim = [1,x.len()] }
+    let (n,p) = matrix_shape(x)?
+    let .Some(j) = argument(names,"cov",2) else { fail Error { message: "missing covariance matrix" } }
+    let cov = args[j]
+    let shape = matrix_shape(cov)?
+    if !x.is_numeric() || !finite_design(cov) || shape.0 != p || shape.1 != p { fail Error { message: "incompatible dimensions" } }
+    let center = test_second(args,names,"center")
+    let skip = center.kind == .Logical && center.len() == 1 && center.nums[0] == 0.0
+    if !finite_design(center) || (!skip && center.len() != p) { fail Error { message: "invalid center" } }
+    for j in 0..p {
+        if skip { break }
+        for i in 0..n { x.nums[i+j*n] -= center.nums[j] }
+    }
+    let inverse = if math_arg(args,names,"inverted",3,0.0)? != 0.0 { cov.clone() }
+        else { linear_algebra("solve",[cov.clone()],[""])? }
+    let product = matrix_product("%*%",x,inverse)?
+    let result = Value { kind: .Double, names: axis_labels(x,0) }
+    for i in 0..n {
+        let sum = Accumulator {}
+        let absent = false
+        for k in 0..p {
+            absent = absent || x.is_na(i+k*n)
+            accumulate_number(mut sum,product.nums[i+k*n]*x.nums[i+k*n])
+        }
+        math_push(mut result,accumulated_number(sum),absent)
+    }
+    result
+}
+
+priv fn multivariate(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    match name {
+        "dist" | "as.dist" => return distances(name,args,names)?
+        "as.matrix" | "as.matrix.dist" => return as_data_matrix(x)?
+        "labels" | "labels.dist" => return distance_labels(x)
+        "cov.wt" => return weighted_covariance(args,names)?
+        "cov2cor" => return covariance_cor(x)?
+        "mahalanobis" => return mahalanobis_distance(args,names)?
+        _ => {}
+    }
+    let (n,p) = matrix_shape(x)?
+    if n != p { return logical(false) }
+    if math_flag(args,names,"check.attributes",true)? && axis_labels(x,0) != axis_labels(x,1) { return logical(false) }
+    let tol = math_arg(args,names,"tol",1,100.0*std.f64.EPSILON)?
+    for i in 0..n {
+        for j in 0..=i {
+            let a = i+j*n
+            let b = j+i*n
+            if x.is_na(a) != x.is_na(b) || x.is_nan(a) != x.is_nan(b) { return logical(false) }
+            if x.is_na(a) || x.is_nan(a) { continue }
+            if x.is_numeric() || x.kind == .Complex {
+                if (x.nums[a]-x.nums[b]).abs() > tol*(1.0+x.nums[a].abs()) { return logical(false) }
+                if x.kind == .Complex && (x.imag[a]+x.imag[b]).abs() > tol*(1.0+x.imag[a].abs()) { return logical(false) }
+            } else if x.text(a) != x.text(b) { return logical(false) }
+        }
+    }
+    logical(true)
+}

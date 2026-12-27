@@ -1,0 +1,46 @@
+namespace rblood
+
+test "binary and text serialization preserve nested vectors, attributes and NA" {
+    let s = Session.new()
+    let value = s.run("x <- list(i=c(NA_integer_,-2L), z=c(1+2i, NA_complex_), m=matrix(1:4,2), words=c('red tea','café',NA_character_), y=c(NaN,Inf,-Inf,NA_real_), f=factor(c('b','a','b')))")?
+    for version in [2i64,3i64] {
+        for ascii in [true,false] {
+            for big in [true,false] {
+                let encoded = encode_r(value,version,ascii,big,false)?
+                let restored = decode_r(move encoded,false)?
+                assert same_value(value,restored)
+            }
+        }
+    }
+}
+
+test "reader rejects truncated payloads and unrecognized object codes" {
+    let bytes = encode_r(number(1.25),3,false,true,false)?
+    for n in 0..bytes.len() {
+        let short = bytes.slice(0,n)
+        assert (try decode_r(move short,false)).is_err()
+    }
+    for text in ["A\n3\n263936\n197888\n5\nUTF-8\n245\n","A\n2\n263936\n131840\n14\n2147483647\n"] {
+        assert (try decode_r(std.bytes.of_str(text),false)).is_err()
+    }
+}
+
+test "workspace and compressed RDS use the same reader" {
+    let s = Session.new()
+    let _ = s.run("x <- list(y=pi); saveRDS(x,'value.rds'); save(x,file='workspace'); rm(x); invisible(load('workspace')); identical(x, readRDS('value.rds'))")?
+    assert s.output() == "[1] TRUE\n"
+    let data = s.read_file("value.rds")?
+    assert data[0] == 31 && data[1] == 139
+}
+
+test "shared R dataset archive supports compact vectors, data frames and model persistence" {
+    provide { std.sys.Host } {
+        let s = Session.new()
+        s.set_datasets(std.sys.Fs.read("../crates/r-base/src/assets/datasets/values.rds")?)
+        let source = std.sys.Fs.read_text("../tests/conformance/cases/1209_everyday_model_persistence.R")?
+        let _ = s.run(source)?
+        assert s.output() == std.sys.Fs.read_text("../tests/conformance/golden/1209_everyday_model_persistence.out")?
+        assert s.runtime.datasets.len() == 108
+        assert s.run("nrow(iris)")?.text(0) == "150"
+    }
+}

@@ -67,6 +67,12 @@ priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
     if v.classes.contains("factor") {
         out.classes = v.classes.clone()
         out.levels = v.levels.clone()
+        out.missing_level = v.missing_level
+    } else if v.classes.contains("Date") || v.classes.contains("POSIXct") || v.classes.contains("difftime") {
+        out.classes = v.classes.clone()
+        for key in ["tzone", "units"] {
+            if v.attrs.lookup(key) is .Some(value) { out.attrs.insert(key.clone(), move value) }
+        }
     }
     for i in indices {
         append_element(mut out, v, i)
@@ -176,6 +182,10 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         }
         return current
     }
+    if coordinate_matrix(v, args[1]) { return gather(v, coordinate_indices(v, args[1])?, false) }
+    if v.classes.contains("factor") && io_flag(args, names, "drop", std.u64.MAX, false) {
+        return grouped_factor(gather(v, subscripts(args[1], v.len(), v.names)?, true), true)?
+    }
     if args[1].kind is .Missing { return v.clone() }
     gather(v, subscripts(args[1], v.len(), v.names)?, true)
 }
@@ -187,6 +197,7 @@ priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>) ->
         return matrix_indices(v, rows, cols)?
     }
     if args.len() != 3 { fail Error { message: "incorrect number of subscripts" } }
+    if coordinate_matrix(v, args[1]) { return coordinate_indices(v, args[1])? }
     if args[1].kind != .Character { return subscripts(args[1], v.len(), labels)? }
     let idx: Vec<u64> = []
     while labels.len() < v.len() { labels.push("") }
@@ -238,7 +249,7 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     let factor = v.classes.contains("factor")
     let codes = if factor { factor_replacement(v.levels, rhs) } else { Value {} }
     let kind = if factor { Type.Integer } else if boxed { Type.List } else { common_type(v.kind, rhs.kind) }
-    let out = Value { kind, names: move labels, classes: v.classes.clone(), levels: v.levels.clone(), attrs: v.attrs.clone() }
+    let out = Value { kind, names: move labels, classes: v.classes.clone(), levels: v.levels.clone(), missing_level: v.missing_level, attrs: v.attrs.clone() }
     if v.len() == n { out.dim = v.dim.clone() }
     if !out.names.is_empty() && out.names.len() < n {
         out.names.reserve(n - out.names.len())
@@ -251,5 +262,41 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
             else { append_element(mut out, rhs, j % rhs.len()) }
         } else { append_element(mut out, v, i) }
     }
+    out
+}
+
+// With one subscript matrix each row is an array coordinate. Zero
+// suppresses the row, while NA contributes one missing output element.
+priv fn coordinate_matrix(x: Value, sub: Value) -> bool {
+    !x.dim.is_empty() && sub.dim.len() == 2 && sub.dim[1] == x.dim.len() &&
+        (sub.kind is .Integer | .Double | .Character)
+}
+
+priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
+    let n = sub.dim[0]
+    let positions: Vec<u64> = Vec.filled(n, 0)
+    let omit = Vec.filled(n, false)
+    let stride: u64 = 1
+    for axis in 0..x.dim.len() {
+        let labels = axis_labels(x, axis)
+        for i in 0..n {
+            let k = axis*n+i
+            if k >= sub.len() { fail Error { message: "invalid subscript matrix" } }
+            if sub.is_na(k) || sub.is_nan(k) { positions[i] = NA_INDEX; continue }
+            let offset = if sub.kind == .Character { name_index(labels, sub.strings[k], false) }
+                else {
+                    let v = sub.nums[k].trunc()
+                    if v == 0.0 { omit[i] = true; continue }
+                    if v < 0.0 { fail Error { message: "negative values are not allowed in a matrix subscript" } }
+                    if v > x.dim[axis].to_f64() { fail Error { message: "subscript out of bounds" } }
+                    v.to_u64()-1
+                }
+            if offset >= x.dim[axis] { fail Error { message: "subscript out of bounds" } }
+            if positions[i] != NA_INDEX { positions[i] += offset*stride }
+        }
+        stride *= x.dim[axis]
+    }
+    let out: Vec<u64> = []
+    for i in 0..n { if !omit[i] { out.push(positions[i]) } }
     out
 }

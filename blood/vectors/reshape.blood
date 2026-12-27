@@ -1,0 +1,81 @@
+namespace rblood
+
+priv fn expand_grid(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let frame = Value { kind: .List, classes: ["data.frame"] }
+    let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, true)
+    let keep = io_flag(args, names, "KEEP.OUT.ATTRS", std.u64.MAX, true)
+    let columns: Vec<Value> = []
+    let labels: Vec<str> = []
+    for i in 0..args.len() {
+        if names[i] is "stringsAsFactors" | "KEEP.OUT.ATTRS" { continue }
+        columns.push(args[i].clone())
+        labels.push(names[i].clone())
+    }
+    if columns.len() == 1 && columns[0].kind == .List {
+        labels = columns[0].names.clone()
+        let items = columns[0].items.clone()
+        columns = move items
+    }
+    let total: u64 = if columns.is_empty() { 0 } else { 1 }
+    for col in columns {
+        if col.len() > 0 && total > MAX_LENGTH / col.len() { fail Error { message: "grid too large" } }
+        total *= col.len()
+    }
+    if total > 0 && columns.len() > MAX_LENGTH / total { fail Error { message: "grid too large" } }
+    let dims = Value { kind: .Integer }
+    let dimnames = Value { kind: .List }
+    let stride: u64 = 1
+    for j in 0..columns.len() {
+        let col = columns[j]
+        let label = labels.get_cloned(j) ?? ""
+        if label.is_empty() { label = "Var${j+1}" }
+        frame.names.push(label.clone())
+        let indices = Vec.from_fn(total) { i => i/stride % col.len() }
+        if factors && col.kind == .Character {
+            let levels = unique_vector("unique", col, false, Value {})
+            let factor = make_factor([col.clone(), levels], ["", "levels"], false)?
+            frame.items.push(gather(factor, indices, false))
+        } else { frame.items.push(gather(col, indices, false)) }
+        if keep {
+            dims.nums.push(col.len().to_f64())
+            let values = Vec.from_fn(col.len()) { i => "$label=${factor_label(col, i)}" }
+            dimnames.items.push(Value { kind: .Character, strings: move values })
+        }
+        if total > 0 { stride *= col.len() }
+    }
+    frame.attrs.insert("row.names", row_numbers(total))
+    if keep {
+        dims.names = frame.names.clone()
+        dimnames.names = frame.names.clone()
+        frame.attrs.insert("out.attrs", named_list([dims, dimnames], ["dim", "dimnames"])?)
+    }
+    frame
+}
+
+priv fn reshape_vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "expand.grid" { return expand_grid(args, names)? }
+    let x = args[0]
+    if x.kind != .List { fail Error { message: "expected a data frame or list" } }
+    if name == "stack" {
+        let values = concatenate(x.items, [])?
+        let group = Value { kind: .Integer, classes: ["factor"] }
+        for i in 0..x.items.len() {
+            group.levels.push(x.names.get_cloned(i) ?? "${i+1}")
+            for _ in 0..x.items[i].len() { group.nums.push((i+1).to_f64()) }
+        }
+        return data_frame([values, group], ["values", "ind"])?
+    }
+    if x.items.len() < 2 { fail Error { message: "missing value or grouping column" } }
+    let value_col: u64 = 0
+    let group_col: u64 = 1
+    if argument(names, "form", 1) is .Some(k) {
+        let terms = args[k].items
+        if terms.len() != 3 || terms[0].text(0) != "~" { fail Error { message: "invalid formula" } }
+        value_col = frame_column(x, terms[1].text(0))?
+        group_col = frame_column(x, terms[2].text(0))?
+    }
+    let parts = grouped_rows("split", [x.items[value_col].clone(), x.items[group_col].clone()], ["", ""])?
+    if parts.items.is_empty() { return parts }
+    for col in parts.items { if col.len() != parts.items[0].len() { return parts } }
+    data_frame(parts.items, parts.names)?
+}

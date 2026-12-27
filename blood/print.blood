@@ -294,6 +294,7 @@ priv fn list_tag(name: str, i: u64) -> str {
 }
 
 priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
+    if is_calendar(v) { print_calendar(mut out, v, options); return }
     if v.classes.contains("data.frame") { print_frame(mut out, v, options); return }
     if v.dim.len() >= 2 {
         let size = v.dim[0] * v.dim[1]
@@ -342,6 +343,10 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
             },
             _ => print_vector(mut out, v, v.names, options),
         }
+    }
+    if !v.levels.is_empty() && !v.classes.contains("factor") {
+        out.push("attr(,\"levels\")\n")
+        print_vector(mut out,attribute(v,"levels"),[],options)
     }
     if !v.classes.is_empty() && !v.classes.contains("factor") && !v.classes.contains("table") {
         out.push("attr(,\"class\")\n")

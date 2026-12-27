@@ -1,0 +1,286 @@
+namespace rblood
+
+priv struct RReader {
+    bytes: Vec<u8>
+    pos: u64
+    ascii: bool
+    big: bool
+    symbols: Vec<str> = []
+    remaining: u64 = MAX_LENGTH
+}
+
+priv fn stream_error() -> Error { Error { message: "error reading from connection" } }
+
+priv fn read_octet(mut r: RReader) -> u8 fails { Error } {
+    if r.pos >= r.bytes.len() { fail stream_error() }
+    r.pos += 1
+    r.bytes[r.pos-1]
+}
+
+priv fn read_token(mut r: RReader) -> str fails { Error } {
+    let start = r.pos
+    while r.pos < r.bytes.len() && r.bytes[r.pos] != 10 {
+        if r.pos-start > 128 { fail stream_error() }
+        r.pos += 1
+    }
+    let _ = read_octet(mut r)?
+    std.text.from_utf8(r.bytes.slice(start,r.pos-1)) catch { std.Malformed { .. } => fail stream_error() }
+}
+
+priv fn read_word(mut r: RReader, size: u64) -> u64 fails { Error } {
+    if r.bytes.len()-r.pos < size { fail stream_error() }
+    let word = get_word(r.bytes,r.pos,size,r.big)
+    r.pos += size
+    word
+}
+
+priv fn read_int(mut r: RReader) -> i64 fails { Error } {
+    if r.ascii {
+        let t = read_token(mut r)?
+        if t == "NA" { return -2147483648 }
+        let n = std.num.parse_i64(t) ?? 2147483648
+        if n < -2147483648 || n > 2147483647 { fail stream_error() }
+        return n
+    }
+    let word = read_word(mut r,4)?.to_i64()
+    if word >= 2147483648 { word - 4294967296 } else { word }
+}
+
+priv fn read_real(mut r: RReader) -> (f64,bool) fails { Error } {
+    if !r.ascii {
+        let word = read_word(mut r,8)?
+        return (std.f64.from_bits(word), word == 0x7ff00000000007a2)
+    }
+    let t = read_token(mut r)?
+    if t == "NA" { return (0.0,true) }
+    let x = match t {
+        "Inf" => std.f64.INFINITY
+        "-Inf" => std.f64.NEG_INFINITY
+        "NaN" => std.f64.NAN
+        _ => std.num.parse_f64(t) catch { std.Malformed { .. } => fail stream_error() }
+    }
+    (x,false)
+}
+
+priv fn read_escaped(mut r: RReader) -> u8 fails { Error } {
+    let b = read_octet(mut r)?
+    if b != 92 { return b }
+    let tag = read_octet(mut r)?
+    match tag {
+        110 => 10
+        114 => 13
+        116 => 9
+        98 => 8
+        102 => 12
+        118 => 11
+        97 => 7
+        _ => {
+            if tag < 48 || tag > 51 { return tag }
+            let a = read_octet(mut r)?
+            let c = read_octet(mut r)?
+            if a < 48 || a > 55 || c < 48 || c > 55 { fail stream_error() }
+            (tag-48)*64 + (a-48)*8 + (c-48)
+        }
+    }
+}
+
+priv fn read_stream_string(mut r: RReader, n: i64) -> str fails { Error } {
+    if n < 0 || n.to_u64() > r.bytes.len()-r.pos { fail stream_error() }
+    let data: Vec<u8> = []
+    if r.ascii {
+        for _ in 0..n.to_u64() { data.push(read_escaped(mut r)?) }
+        if read_octet(mut r)? != 10 { fail stream_error() }
+    } else {
+        data = r.bytes.slice(r.pos,r.pos+n.to_u64())
+        r.pos += n.to_u64()
+    }
+    std.text.from_utf8(data) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in serialized string" } }
+}
+
+priv fn read_stream_symbol(mut r: RReader, flags: i64) -> str fails { Error } {
+    if (flags & 255) == 255 {
+        let id = if flags == 255 { read_int(mut r)? } else { flags >> 8 }
+        if id <= 0 || id.to_u64() > r.symbols.len() { fail stream_error() }
+        return r.symbols[id.to_u64()-1].clone()
+    }
+    if (flags & 255) != 1 || (read_int(mut r)? & 255) != 9 { fail stream_error() }
+    let n = read_int(mut r)?
+    let text = read_stream_string(mut r,n)?
+    r.symbols.push(text.clone())
+    text
+}
+
+priv fn read_pairs(mut r: RReader, first: i64, depth: u64) -> Value fails { Error } {
+    let flags = first
+    let pairs = Value { kind: .List }
+    while (flags & 255) == 2 || (flags & 255) == 6 {
+        if r.remaining == 0 { fail stream_error() }
+        r.remaining -= 1
+        if (flags & 512) != 0 { let _ = read_object(mut r,depth+1)? }
+        let name = if (flags & 1024) == 0 { "" } else {
+            let key = read_int(mut r)?
+            read_stream_symbol(mut r,key)?
+        }
+        pairs.names.push(move name)
+        pairs.items.push(read_object(mut r,depth+1)?)
+        flags = read_int(mut r)?
+    }
+    // ALTREP state may have a non-pairlist tail.
+    if flags != 254 { pairs.items.push(read_body(mut r,flags,depth+1)?) }
+    if (first & 255) == 6 { return as_call(move pairs.items,move pairs.names)? }
+    pairs
+}
+
+priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
+    if attrs.kind == .Null { return }
+    if attrs.names.len() != attrs.items.len() { fail stream_error() }
+    // Attributes may arrive in any order. Shape constraints precede labels.
+    for i in 0..attrs.items.len() {
+        if attrs.names[i] == "dim" { set_attribute(mut x,"dim",attrs.items[i])? }
+    }
+    for i in 0..attrs.items.len() {
+        let key = attrs.names[i]
+        let a = attrs.items[i]
+        if key == "dim" { continue }
+        if key == "row.names" && a.kind == .Integer && a.len() == 2 && a.is_na(0) {
+            x.attrs.insert("row.names",row_numbers(checked_length(a.nums[1].abs())?))
+        } else if key == "levels" {
+            x.levels = a.strings.clone()
+            for j in 0..a.len() {
+                if a.is_na(j) { x.missing_level = .Some(j); x.levels[j] = "<NA>"; break }
+            }
+        } else if key is "class" | "names" | "dimnames" {
+            set_attribute(mut x,key,a)?
+        } else { x.attrs.insert(key.clone(),a.clone()) }
+    }
+}
+
+// ALTREP is a storage optimization. Materialize the supported base classes
+// into ordinary typed vectors, without executing a deserialization hook.
+priv fn materialize_altrep(mut r: RReader, depth: u64) -> Value fails { Error } {
+    let info = read_object(mut r,depth+1)?
+    let state = read_object(mut r,depth+1)?
+    let attrs = read_object(mut r,depth+1)?
+    if info.items.len() < 2 || info.items[1].text(0) != "base" { fail stream_error() }
+    let key = info.items[0].text(0)
+    let x = Value {}
+    if key is "compact_intseq" | "compact_realseq" {
+        if state.nums.len() != 3 { fail stream_error() }
+        let n = checked_length(state.nums[0])?
+        if n > r.remaining { fail stream_error() }
+        r.remaining -= n
+        x.kind = if key == "compact_intseq" { .Integer } else { .Double }
+        x.nums = Vec.from_fn(n) { i => state.nums[1]+i.to_f64()*state.nums[2] }
+    } else if key.starts_with("wrap_") && !state.items.is_empty() {
+        x = state.items[0].clone()
+    } else if key == "deferred_string" && state.items.len() >= 2 {
+        let input = state.items[0]
+        let options = state.items[1]
+        let mark = options.attrs.lookup("OutDec") ?? string(".")
+        let scipen = options.nums.get_cloned(0) ?? 0.0
+        x.kind = .Character
+        for i in 0..input.len() {
+            if input.is_na(i) { append_na(mut x); continue }
+            let text = input.text(i)
+            if scipen > 0.0 && text.contains("e") && i < input.nums.len() {
+                let fixed = trim_fraction(std.text.fmt_f64_fixed_ties_even(input.nums[i],15))
+                if fixed.len().to_f64() <= scipen + text.len().to_f64() { text = move fixed }
+            }
+            x.strings.push(text.replace(".",mark.text(0)))
+        }
+    } else { fail Error { message: "unsupported ALTREP class '$key'" } }
+    apply_stream_attrs(mut x,attrs)?
+    x
+}
+
+priv fn read_object(mut r: RReader, depth: u64) -> Value fails { Error } {
+    let flags = read_int(mut r)?
+    read_body(mut r,flags,depth)?
+}
+
+priv fn read_body(mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+    if depth > 100 { fail Error { message: "serialized object is too deeply nested" } }
+    let kind: Type = match flags & 255 {
+        254 | 0 => return Value {}
+        251 => return Value { kind: .Missing }
+        242 => return Value { kind: .Environment, id: 1 }
+        253 => return Value { kind: .Environment }
+        1 | 255 => return symbol(read_stream_symbol(mut r,flags)?)
+        2 | 6 => return read_pairs(mut r,flags,depth)?
+        238 => return materialize_altrep(mut r,depth)?
+        10 => .Logical
+        13 => .Integer
+        14 => .Double
+        15 => .Complex
+        16 => .Character
+        19 => .List
+        20 => .Expression
+        24 => .Raw
+        _ => fail Error { message: "unsupported serialized R type ${flags & 255}" }
+    }
+    let n = read_int(mut r)?
+    if n < 0 || n.to_u64() > r.remaining || n.to_u64() > r.bytes.len()-r.pos { fail stream_error() }
+    r.remaining -= n.to_u64()
+    let x = Value { kind }
+    for i in 0..n.to_u64() {
+        match kind {
+            .List | .Expression => x.items.push(read_object(mut r,depth+1)?)
+            .Integer | .Logical => {
+                let value = read_int(mut r)?
+                if value == -2147483648 { append_na(mut x) }
+                else { x.nums.push(value.to_f64()) }
+            }
+            .Double | .Complex => {
+                let (value,na) = read_real(mut r)?
+                if na { x.mark_na(i) }
+                x.nums.push(value)
+                if kind == .Complex {
+                    let (imaginary,missing_part) = read_real(mut r)?
+                    if missing_part { x.mark_na(i) }
+                    x.imag.push(imaginary)
+                }
+            }
+            .Raw => {
+                if r.ascii {
+                    let b = std.num.parse_u64_radix(read_token(mut r)?,16) ?? 256
+                    if b > 255 { fail stream_error() }
+                    x.nums.push(b.to_f64())
+                } else { x.nums.push(read_octet(mut r)?.to_f64()) }
+            }
+            .Character => {
+                let code = read_int(mut r)?
+                if (code & 255) != 9 { fail stream_error() }
+                let size = read_int(mut r)?
+                if size == -1 { append_na(mut x) }
+                else {
+                    x.strings.push(read_stream_string(mut r,size)?)
+                    if (code & 8192) != 0 { mark_bytes(mut x,i) }
+                }
+            }
+            _ => fail stream_error()
+        }
+    }
+    if kind == .Expression { x = as_expression(move x.items,[]) }
+    if (flags & 512) != 0 { apply_stream_attrs(mut x,read_object(mut r,depth+1)?)? }
+    x
+}
+
+priv fn decode_r(move bytes: Vec<u8>, workspace: bool) -> Value fails { Error } {
+    let start: u64 = if workspace { 5 } else { 0 }
+    if bytes.len() < start+2 || bytes[start+1] != 10 { fail stream_error() }
+    if workspace && (bytes[0] != 82 || bytes[1] != 68 || bytes[4] != 10) {
+        fail Error { message: "bad restore file magic number (file may be corrupted) -- no data loaded" }
+    }
+    let format = bytes[start]
+    if !(format is 65 | 66 | 88) { fail Error { message: "unknown input format" } }
+    let r = RReader { bytes, pos: start+2, ascii: format == 65, big: format == 88 }
+    let version = read_int(mut r)?
+    if version != 2 && version != 3 { fail Error { message: "unsupported serialization version $version" } }
+    let _ = read_int(mut r)?
+    let _ = read_int(mut r)?
+    if version == 3 {
+        let n = read_int(mut r)?
+        let _ = read_stream_string(mut r,n)?
+    }
+    read_object(mut r,0)?
+}

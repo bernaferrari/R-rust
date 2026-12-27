@@ -1,0 +1,169 @@
+namespace rblood
+
+// Use the linear-time Blood regex engine. A leading literal lookbehind
+// constrains each candidate start without consuming any of the match.
+priv struct SearchPattern {
+    literal: str = ""
+    matcher: Option<regex.Matcher> = .None
+    behind: str = ""
+    negative: bool = false
+    groups: Vec<str> = []
+}
+
+priv fn compile_pattern(pattern: str, fixed: bool, perl: bool, fold: bool, bytes: bool) -> SearchPattern fails { Error } {
+    if fixed { return SearchPattern { literal: pattern.clone() } }
+    let result = SearchPattern {}
+    let body = pattern.clone()
+    if perl && (pattern.starts_with("(?<=") || pattern.starts_with("(?<!")) {
+        let end = pattern.find(")") ?? NA_INDEX
+        if end == NA_INDEX { fail Error { message: "invalid lookbehind" } }
+        let prefix = pattern[4..end]
+        for c in prefix.chars() {
+            if ".^$$*+?()[]{}|\\".contains(std.text.from_scalar(c)) || fold {
+                fail Error { message: "expected a literal lookbehind" }
+            }
+        }
+        result.behind = prefix.clone()
+        result.negative = pattern.starts_with("(?<!")
+        body = pattern[end+1..pattern.len()].clone()
+    }
+    if fold { body = "(?i)$body" }
+    let options = regex.CompileOptions { unicode: !bytes, longest: !perl }
+    let matcher = regex.Matcher.compile(body, options) catch {
+        regex.Refused { why, .. } => fail Error { message: "invalid regular expression '$pattern': $why" }
+    }
+    for label in matcher.capture_names() { result.groups.push(label.clone()) }
+    result.matcher = .Some(move matcher)
+    result
+}
+
+priv fn search_pattern(p: SearchPattern, s: str, from: u64) -> Option<regex.Captures> {
+    if p.matcher is .Some(m) {
+        let cursor = from
+        while cursor <= s.len() {
+            let .Some(cap) = m.captures_at(s, cursor) else { return .None }
+            let .Some(span) = cap.get(0) else { return .None }
+            if p.behind.is_empty() && !p.negative { return .Some(move cap) }
+            if s.is_char_boundary(span.lo) && s[0..span.lo].ends_with(p.behind) != p.negative { return .Some(move cap) }
+            cursor = span.lo + 1
+        }
+        return .None
+    }
+    let lo = s.find_from(p.literal, from) ?? NA_INDEX
+    if lo == NA_INDEX { return .None }
+    .Some(regex.Captures.span(lo, lo + p.literal.len()))
+}
+
+priv fn next_search(s: str, span: regex.Span) -> u64 {
+    if span.hi > span.lo { return span.hi }
+    if span.hi == s.len() { return s.len() + 1 }
+    if !s.is_char_boundary(span.hi) { return span.hi + 1 }
+    span.hi + std.text.decode_char(s, span.hi).len
+}
+
+priv fn replacement_text(template: str, cap: regex.Captures, s: str) -> str {
+    let out = ""
+    let escaped = false
+    for c in template.chars() {
+        if escaped && c >= '1' && c <= '9' { out.push(cap.text(s, c.to_u64() - 48) ?? "") }
+        else if !escaped && c == '\\' { escaped = true; continue }
+        else { out.push(std.text.from_scalar(c)) }
+        escaped = false
+    }
+    out
+}
+
+priv fn replace_pattern(s: str, pat: SearchPattern, template: str, all: bool) -> Option<str> fails { Error } {
+    let out = ""
+    let cursor: u64 = 0
+    let last: u64 = 0
+    let found = false
+    while cursor <= s.len() {
+        let .Some(cap) = search_pattern(pat, s, cursor) else { break }
+        let .Some(span) = cap.get(0) else { break }
+        if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
+        cursor = next_search(s, span)
+        if found && span.hi == last { continue }
+        found = true
+        out.push(s[last..span.lo])
+        if pat.matcher.is_none() { out.push(template) }
+        else { out.push(replacement_text(template, cap, s)) }
+        if out.len() > MAX_LENGTH { fail Error { message: "replacement string too large" } }
+        last = span.hi
+        if !all { break }
+    }
+    if !found { return .None }
+    out.push(s[last..s.len()])
+    .Some(move out)
+}
+
+priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let sub = name == "sub" || name == "gsub"
+    let input: u64 = if sub { 2 } else { 1 }
+    if args.len() <= input || args[0].len() == 0 { fail Error { message: "missing text argument" } }
+    let x = args[input]
+    let fixed = io_flag(args, names, "fixed", 5, false)
+    let fold = io_flag(args, names, "ignore.case", input+1, false)
+    let perl = io_flag(args, names, "perl", 4, false)
+    let invert = io_flag(args, names, "invert", 7, false)
+    let values = io_flag(args, names, "value", 3, false)
+    let bytes = io_flag(args, names, "useBytes", 6, false)
+    let pat = compile_pattern(args[0].text(0), fixed, perl, fold, bytes)?
+    let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
+    if sub { out.names = x.names.clone() }
+    for i in 0..x.len() {
+        let s = factor_label(x, i)
+        if sub {
+            if x.is_na(i) || args[0].is_na(0) { append_na(mut out) }
+            else if replace_pattern(s, pat, args[1].text(0), name == "gsub")? is .Some(replaced) {
+                if args[1].is_na(0) { append_na(mut out) } else { out.strings.push(move replaced) }
+            } else { out.strings.push(move s) }
+            continue
+        }
+        let found = !x.is_na(i) && search_pattern(pat, s, 0).is_some()
+        if name == "grepl" { out.nums.push(if found { 1.0 } else { 0.0 }) }
+        else if found != invert {
+            if values {
+                append_element(mut out, x, i)
+                if !x.names.is_empty() { out.names.push(x.names.get_cloned(i) ?? "") }
+            } else { out.nums.push((i + 1).to_f64()) }
+        }
+    }
+    out
+}
+
+priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || args[0].kind != .Character || args[1].kind != .Character {
+        fail Error { message: "non-character argument" }
+    }
+    let fixed = io_flag(args, names, "fixed", 2, false)
+    let perl = io_flag(args, names, "perl", 3, false)
+    let separators: Vec<SearchPattern> = []
+    for sep in args[1].strings { separators.push(compile_pattern(sep, fixed, perl, false, false)?) }
+    let out = Value { kind: .List, names: args[0].names.clone() }
+    for i in 0..args[0].len() {
+        let s = args[0].text(i)
+        let j = i % std.num.max(1, args[1].len())
+        let sep = args[1].strings.get_cloned(j) ?? ""
+        let pieces = Value { kind: .Character }
+        if args[0].is_na(i) { append_na(mut pieces) }
+        else if args[1].is_na(j) { pieces.strings.push(move s) }
+        else if sep.is_empty() {
+            for c in s.chars() { pieces.strings.push(std.text.from_scalar(c)) }
+        } else {
+            let cursor: u64 = 0
+            while cursor < s.len() {
+                let .Some(cap) = search_pattern(separators[j], s, cursor) else { break }
+                let .Some(span) = cap.get(0) else { break }
+                if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
+                let next = next_search(s, span)
+                let end = if span.lo == span.hi { std.num.min(next, s.len()) } else { span.lo }
+                pieces.strings.push(s[cursor..end].clone())
+                cursor = next
+            }
+            if cursor < s.len() { pieces.strings.push(s[cursor..s.len()].clone()) }
+        }
+        out.items.push(move pieces)
+    }
+    out
+}

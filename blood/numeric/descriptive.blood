@@ -1,0 +1,192 @@
+namespace rblood
+
+// Stable ordering also defines the placement of duplicate observations
+// when matching theoretical quantiles to the original data.
+priv fn sample_order(x: Vec<f64>) -> Vec<u64> {
+    let order = Vec.from_fn<u64>(x.len()) { i => i }
+    order.sort_by { a,b =>
+        if x[a] < x[b] { .Less } else if x[a] > x[b] { .Greater }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    order
+}
+
+priv fn sample_sort(mut x: Vec<f64>) {
+    x.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+}
+
+// Return midranks and sum(t^3-t) for the tie correction in rank tests.
+priv fn midranks(x: Vec<f64>) -> (Vec<f64>, f64) {
+    let order = sample_order(x)
+    let ranks: Vec<f64> = Vec.filled(x.len(), 0.0)
+    let ties: f64 = 0.0
+    let i: u64 = 0
+    while i < x.len() {
+        let j = i + 1
+        while j < x.len() && x[order[j]] == x[order[i]] { j += 1 }
+        let t = (j - i).to_f64()
+        ties += t * (t * t - 1.0)
+        for k in i..j { ranks[order[k]] = (i + j + 1).to_f64() * 0.5 }
+        i = j
+    }
+    (move ranks, ties)
+}
+
+priv fn adjusted_p(x: Value, method: str, n: u64) -> Value fails { Error } {
+    if !x.is_numeric() { fail Error { message: "non-numeric p-values" } }
+    let out = Value { kind: .Double, names: x.names.clone(), nums: x.nums.clone(), na: x.na.clone() }
+    let values: Vec<f64> = []
+    let rows: Vec<u64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { continue }
+        values.push(x.nums[i])
+        rows.push(i)
+    }
+    let m = values.len()
+    if n < m { fail Error { message: "n must be at least the number of non-missing p-values" } }
+    if !(method is "holm" | "hochberg" | "hommel" | "bonferroni" | "BH" | "BY" | "fdr" | "none") {
+        fail Error { message: "unknown p-value adjustment method" }
+    }
+    if n <= 1 || m == 0 || method == "none" { return out }
+    let order = sample_order(values)
+    let scale = n.to_f64()
+    if method == "hommel" {
+        // Closed testing with Simes local tests. Pad unobserved tests
+        // with ones, leaving only the original rows in the final result.
+        if n > 10000 { fail Error { message: "too many comparisons for Hommel adjustment" } }
+        let p: Vec<f64> = Vec.filled(n, 1.0)
+        let best: f64 = 1.0
+        for i in 0..m {
+            p[i] = values[order[i]]
+            best = best.min(scale * p[i] / (i+1).to_f64())
+        }
+        let adjusted = Vec.filled(n, best)
+        let j = n - 1
+        while j >= 2 {
+            let last = n - j
+            let limit: f64 = 1.0
+            for k in 2..=j { limit = limit.min(j.to_f64() * p[last+k-1] / k.to_f64()) }
+            for i in 0..n {
+                adjusted[i] = adjusted[i].max((p[std.num.min(i,last)] * j.to_f64()).min(limit))
+            }
+            j -= 1
+        }
+        for i in 0..m { out.nums[rows[order[i]]] = adjusted[i].max(p[i]) }
+        return out
+    }
+    if method == "BY" {
+        let harmonic: f64 = 0.0
+        for k in 1..=n { harmonic += 1.0 / k.to_f64() }
+        scale *= harmonic
+    }
+    let bound = if method == "holm" { -std.f64.INFINITY } else { 1.0 }
+    for k in 0..m {
+        let i = if method == "holm" { k } else { m - 1 - k }
+        let p = values[order[i]]
+        bound = match method {
+            "bonferroni" => (p * scale).min(1.0)
+            "holm" => bound.max(p * (n-i).to_f64()).min(1.0)
+            "hochberg" => bound.min(p * (n-i).to_f64())
+            _ => bound.min(p * scale / (i+1).to_f64())
+        }
+        out.nums[rows[order[i]]] = bound
+    }
+    out
+}
+
+priv fn plotting_positions(x: Value, args: Vec<Value>, names: Vec<str>, qq: bool) -> Value fails { Error } {
+    if qq && math_arg(args,names,"plot.it",2,1.0)? != 0.0 {
+        fail Error { message: "qqnorm plotting is unavailable, use plot.it = FALSE" }
+    }
+    let rows: Vec<u64> = []
+    let values: Vec<f64> = []
+    if qq {
+        if !x.is_numeric() { fail Error { message: "numeric data required" } }
+        for i in 0..x.len() {
+            if x.is_na(i) || x.is_nan(i) { continue }
+            rows.push(i)
+            values.push(x.nums[i])
+        }
+    }
+    let n = if qq { rows.len() } else if x.len() == 1 { checked_count(math_arg(args,names,"n",0,0.0)?)? } else { x.len() }
+    let default_a: f64 = if n <= 10 { 0.375 } else { 0.5 }
+    let a = if qq { default_a } else { math_arg(args,names,"a",1,default_a)? }
+    let probs = Vec.from_fn<f64>(n) { i => ((i+1).to_f64()-a)/(n.to_f64()+1.0-2.0*a) }
+    if !qq { return Value { kind: .Double, nums: move probs } }
+    if n == 0 { fail Error { message: "y is empty or has only NAs" } }
+    let quantiles = Value { kind: .Double, nums: Vec.filled(x.len(),0.0) }
+    let order = sample_order(values)
+    for i in 0..n { quantiles.nums[rows[order[i]]] = normal_quantile(probs[i]) }
+    for i in 0..x.len() { if x.is_na(i) || x.is_nan(i) { quantiles.mark_na(i) } }
+    let swap = math_arg(args,names,"datax",1,0.0)? != 0.0
+    Value { kind: .List, names: ["x","y"], items: if swap { [x.clone(),move quantiles] } else { [move quantiles,x.clone()] } }
+}
+
+priv fn descriptive(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "ppoints" || name == "qqnorm" { return plotting_positions(x,args,names,name=="qqnorm")? }
+    if name == "p.adjust" {
+        let method = string_arg(args,names,"method",1,"holm")
+        let n = checked_count(math_arg(args,names,"n",2,x.len().to_f64())?)?
+        return adjusted_p(x,method,n)?
+    }
+    if !x.is_numeric() { fail Error { message: "numeric data required" } }
+    let remove = math_arg(args,names,"na.rm",if name == "mad" { 3 } else { 1 },math_truth(name!="mad"))? != 0.0
+    let sorted: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) {
+            if name == "mad" && !remove { return missing(.Double) }
+            if name == "fivenum" && !remove { return Value { kind: .Double, nums: Vec.filled(5,0.0), na: Vec.filled(5,true) } }
+        } else { sorted.push(x.nums[i]) }
+    }
+    sample_sort(mut sorted)
+    let n = sorted.len()
+    if name == "mad" {
+        if n == 0 { return missing(.Double) }
+        let center = math_arg(args,names,"center",1,type_seven(sorted,0.5))?
+        let constant = math_arg(args,names,"constant",2,1.4826)?
+        let low = math_arg(args,names,"low",4,0.0)? != 0.0
+        let high = math_arg(args,names,"high",5,0.0)? != 0.0
+        if low && high { fail Error { message: "'low' and 'high' cannot be both TRUE" } }
+        for i in 0..n { sorted[i] = (sorted[i]-center).abs() }
+        sample_sort(mut sorted)
+        let median = if low { sorted[(n-1)/2] } else if high { sorted[n/2] } else { type_seven(sorted,0.5) }
+        return number(constant * median)
+    }
+    let stats = Value { kind: .Double, nums: Vec.filled(5,0.0) }
+    if n == 0 { stats.na = Vec.filled(5,true) } else {
+        // Tukey hinges use the median in both halves for odd n.
+        let h = (n-1)/2
+        let twice: Vec<u64> = [0,h,n-1,2*(n-1)-h,2*(n-1)]
+        for i in 0..5 { stats.nums[i] = (sorted[twice[i]/2]+sorted[(twice[i]+1)/2])*0.5 }
+    }
+    if name == "fivenum" { return stats }
+    let coef = math_arg(args,names,"coef",1,1.5)?
+    if coef < 0.0 { fail Error { message: "'coef' must not be negative" } }
+    let conf = Value {}
+    let out = Value { kind: x.kind }
+    let iqr = stats.nums[3] - stats.nums[1]
+    if math_arg(args,names,"do.conf",2,1.0)? != 0.0 {
+        let half = 1.58 * iqr / n.to_f64().sqrt()
+        conf = Value { kind: .Double, nums: [stats.nums[2]-half,stats.nums[2]+half] }
+        if n == 0 { conf.na = [true,true] }
+    }
+    if coef > 0.0 && n > 0 {
+        let lo = stats.nums[1] - coef*iqr
+        let hi = stats.nums[3] + coef*iqr
+        let retain = math_arg(args,names,"do.out",3,1.0)? != 0.0
+        stats.nums[0] = std.f64.INFINITY
+        stats.nums[4] = -std.f64.INFINITY
+        for i in 0..x.len() {
+            if x.is_na(i) || x.is_nan(i) { continue }
+            let v = x.nums[i]
+            if v < lo || v > hi || (iqr.is_nan() && !v.is_finite()) {
+                if retain { out.nums.push(v) }
+            } else {
+                stats.nums[0] = stats.nums[0].min(v)
+                stats.nums[4] = stats.nums[4].max(v)
+            }
+        }
+    }
+    Value { kind: .List, names: ["stats","n","conf","out"], items: [move stats,integer(n.to_i64()),move conf,move out] }
+}

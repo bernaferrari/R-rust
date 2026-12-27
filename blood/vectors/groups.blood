@@ -2,12 +2,27 @@ namespace rblood
 
 priv fn grouped_factor(x: Value, drop: bool) -> Value fails { Error } {
     if x.classes.contains("factor") && !drop { return x.clone() }
+    if x.missing_level.is_some() {
+        return make_factor([x.clone(), Value {}], ["","exclude"], x.classes.contains("ordered"))?
+    }
     make_factor([x.clone()], [""], x.classes.contains("ordered"))?
 }
 
 priv fn factor_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "factor" || name == "ordered" { return make_factor(args, names, name == "ordered")? }
     if args.is_empty() { fail Error { message: "missing factor argument" } }
+    if name == "addNA" {
+        let f = grouped_factor(args[0], false)?
+        if io_flag(args, names, "ifany", 1, false) && !f.na.contains(true) { return f }
+        if f.missing_level.is_none() {
+            f.missing_level = .Some(f.levels.len())
+            f.levels.push("<NA>")
+        }
+        let code = (f.missing_level ?? 0) + 1
+        for i in 0..f.nums.len() { if f.is_na(i) { f.nums[i] = code.to_f64() } }
+        f.na.clear()
+        return f
+    }
     if name == "gl" { return generate_levels(args, names)? }
     if name == "interaction" { return interaction_factor(args, names)? }
     if name == "relevel" {

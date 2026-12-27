@@ -1,0 +1,103 @@
+namespace rblood
+
+priv fn margin_axes(x: Value, args: Vec<Value>, names: Vec<str>, all: bool) -> Vec<u64> fails { Error } {
+    let .Some(i) = argument(names, "margin", 1) else { return if all { positions(x.dim.len()) } else { [] } }
+    let axes: Vec<u64> = []
+    for j in 0..args[i].len() {
+        let value = args[i].nums.get_cloned(j) ?? 0.0
+        if !(value >= 1.0 && value <= x.dim.len().to_f64()) || axes.contains(value.to_u64()-1) { fail Error { message: "invalid margin" } }
+        axes.push(value.to_u64()-1)
+    }
+    axes
+}
+
+// Reindex each cell into the lower-dimensional retained axes in the
+// order the caller supplied, including transposed and disjoint margins.
+priv fn collapse_margins(x: Value, axes: Vec<u64>) -> Value fails { Error } {
+    let strides: Vec<u64> = Vec.filled(x.dim.len(), 0)
+    let dims: Vec<u64> = []
+    let labels = Value { kind: .List }
+    let dimnames = attribute(x, "dimnames")
+    let size: u64 = 1
+    for axis in axes {
+        strides[axis] = size
+        let width = x.dim[axis]
+        if width > 0 && size > MAX_LENGTH/width { fail Error { message: "result too large" } }
+        size *= width
+        dims.push(width)
+        labels.items.push(dimnames.items.get_cloned(axis) ?? Value {})
+        if !dimnames.names.is_empty() { labels.names.push(dimnames.names.get_cloned(axis) ?? "") }
+    }
+    let out = empty_vector(if x.kind == .Double { .Double } else { .Integer }, size)
+    for i in 0..x.len() {
+        let cell = i
+        let target: u64 = 0
+        for axis in 0..x.dim.len() {
+            if x.dim[axis] == 0 { fail Error { message: "invalid dimensions" } }
+            target += cell % x.dim[axis] * strides[axis]
+            cell /= x.dim[axis]
+        }
+        if x.is_na(i) { out.mark_na(target) } else { out.nums[target] += x.nums[i] }
+    }
+    out.dim = move dims
+    if !axes.is_empty() && dimnames.kind == .List { out.attrs.insert("dimnames", move labels) }
+    if !axes.is_empty() && x.classes.contains("table") { out.classes = ["table"] }
+    if out.kind == .Integer {
+        for value in out.nums { if value.abs() >= 2147483648.0 { out.kind = .Double; break } }
+    }
+    out
+}
+
+priv fn expand_margin(x: Value, axis: u64) -> Value fails { Error } {
+    let stride: u64 = 1
+    let blocks: u64 = 1
+    for j in 0..x.dim.len() {
+        if j == axis { continue }
+        let width = x.dim[j]
+        if width > 0 && std.num.max(stride, blocks) > MAX_LENGTH/width {
+            fail Error { message: "result too large" }
+        }
+        if j < axis { stride *= width } else { blocks *= width }
+    }
+    let width = x.dim[axis]
+    if stride*blocks > MAX_LENGTH/(width+1) { fail Error { message: "result too large" } }
+    let out = Value { kind: .Double, dim: x.dim.clone(), classes: x.classes.clone() }
+    out.dim[axis] += 1
+    for block in 0..blocks {
+        let sums = empty_vector(.Double, stride)
+        for j in 0..width {
+            for i in 0..stride {
+                let k = (block*width+j)*stride+i
+                if k >= x.len() { fail Error { message: "invalid dimensions" } }
+                append_element(mut out, x, k)
+                if x.is_na(k) { sums.mark_na(i) } else { sums.nums[i] += x.nums[k] }
+            }
+        }
+        for i in 0..stride { append_element(mut out, sums, i) }
+    }
+    let labels = x.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(x.dim.len(), Value {}) }
+    if labels.items.len() == x.dim.len() {
+        for j in 0..x.dim.len() {
+            if labels.items[j].len() == 0 { labels.items[j] = coerce_vector(row_numbers(x.dim[j]), .Character) }
+        }
+        labels.items[axis].strings.push("Sum")
+        out.attrs.insert("dimnames", move labels)
+    }
+    out
+}
+
+priv fn margins(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if !x.is_numeric() || x.dim.is_empty() { fail Error { message: "expected a numeric array" } }
+    let axes = margin_axes(x, args, names, name == "addmargins")?
+    if name != "addmargins" { return collapse_margins(x, axes)? }
+    if argument(names, "FUN", 2) is .Some(i) && (args[i].strings.get_cloned(0) ?? "") != "sum" {
+        fail Error { message: "only sum margins are supported" }
+    }
+    let result = x.clone()
+    for axis in axes {
+        let next = expand_margin(result, axis)?
+        result = move next
+    }
+    result
+}

@@ -1,0 +1,105 @@
+namespace rblood
+
+// Map a scalar summary back to the original observations. Empty cells in
+// the Cartesian product never invoke FUN or allocate an output bucket.
+priv fn group_averages(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if !x.is_numeric() { fail Error { message: "expected numeric input" } }
+    let groups: Vec<Value> = []
+    let fun = "mean"
+    for i in 1..args.len() {
+        if names[i] == "FUN" { fun = args[i].strings.get_cloned(0) ?? ""; continue }
+        if args[i].len() == 0 && x.len() != 0 { fail Error { message: "group length is 0 but data length > 0" } }
+        groups.push(gather(args[i], Vec.from_fn(x.len()) { j => j % args[i].len() }, false))
+    }
+    let codes: Vec<u64> = if groups.is_empty() { Vec.filled(x.len(), 0) } else { group_index(groups, [])?.offsets }
+    let buckets: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..x.len() {
+        if codes[i] != NA_INDEX { buckets.push_entry(codes[i], i) }
+    }
+    let kind = x.kind
+    let answers: Map<u64, Value> = Map.new()
+    for key in buckets.keys() {
+        let rows = buckets.remove(key) ?? []
+        let summary = grouped_summary(fun, gather(x, rows, false), false)?
+        kind = common_type(kind, summary.kind)
+        answers.insert(key, move summary)
+    }
+    let out = Value { kind, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone() }
+    for i in 0..x.len() {
+        if answers.get_view(codes[i]) is .Some(summary) { append_element(mut out, summary, 0) }
+        else { append_element(mut out, x, i) }
+    }
+    out
+}
+
+priv fn reorder_factor(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || args[0].len() != args[1].len() { fail Error { message: "arguments must have same length" } }
+    let f = grouped_factor(args[0], false)?
+    let buckets = group_positions(f, f.len())?
+    let fun = if argument(names, "FUN", 2) is .Some(i) { args[i].strings.get_cloned(0) ?? "" } else { "mean" }
+    let na_rm = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let scores = Value { kind: .Double, names: f.levels.clone() }
+    for rows in buckets {
+        if rows.is_empty() { append_na(mut scores); continue }
+        append_element(mut scores, grouped_summary(fun, gather(args[1], rows, false), na_rm)?, 0)
+    }
+    let decreasing = io_flag(args, names, "decreasing", std.u64.MAX, false)
+    let ordered = io_flag(args, names, "order", std.u64.MAX, f.classes.contains("ordered"))
+    let sorted = order_vector("sort", [scores.clone(), logical(decreasing)], ["", "decreasing"])?
+    let levels = Value { kind: .Character, strings: sorted.names.clone() }
+    let out = make_factor([f, levels], ["", "levels"], ordered)?
+    out.attrs.insert("scores", move scores)
+    out
+}
+
+priv fn grouped_row_sums(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || args[1].len() != row_count(args[0]) { fail Error { message: "incorrect length for 'group'" } }
+    let x = args[0]
+    let groups = args[1]
+    let reorder = io_flag(args, names, "reorder", 2, true)
+    let remove_na = io_flag(args, names, "na.rm", 3, false)
+    let keys = unique_vector("unique", groups, false, Value {})
+    let labels = if reorder { order_vector("sort", [keys, logical(true)], ["", "na.last"])? } else { keys.clone() }
+    let index = sets("match", [groups.clone(), labels.clone()], ["", ""])?
+    let n = labels.len()
+    let frame = x.classes.contains("data.frame")
+    let cols = if frame { x.len() } else { x.dim.get_cloned(1) ?? 1 }
+    let out = Value { kind: x.kind }
+    if n > 0 && cols > MAX_LENGTH/n { fail Error { message: "result is too large" } }
+    let row_labels = coerce_vector(labels, .Character)
+    for j in 0..cols {
+        let col = if frame { x.items[j].clone() } else { gather(x, Vec.from_fn(groups.len()) { i => i+j*groups.len() }, false) }
+        if !(col.kind is .Integer | .Double) || col.len() != groups.len() { fail Error { message: "'x' must be numeric" } }
+        let sums = empty_vector(col.kind, n)
+        for i in 0..groups.len() {
+            if index.is_na(i) { continue }
+            let k = index.nums[i].to_u64()-1
+            if remove_na && (col.is_na(i) || col.is_nan(i)) { continue }
+            if col.is_na(i) { sums.mark_na(k) }
+            else { sums.nums[k] += col.nums[i] }
+        }
+        if sums.kind == .Integer {
+            for i in 0..n { if sums.nums[i].abs() >= 2147483648.0 { sums.mark_na(i) } }
+        }
+        if frame { out.items.push(move sums) }
+        else { for i in 0..n { append_element(mut out, sums, i) } }
+    }
+    if frame {
+        out.classes = ["data.frame"]
+        out.names = x.names.clone()
+        out.attrs.insert("row.names", move row_labels)
+    } else {
+        out.dim = [n, cols]
+        out.attrs.insert("dimnames", Value { kind: .List, items: [row_labels, optional_strings(axis_labels(x, 1))] })
+    }
+    out
+}
+
+priv fn group_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    match name {
+        "ave" => group_averages(args, names)?
+        "reorder" => reorder_factor(args, names)?
+        _ => grouped_row_sums(args, names)?
+    }
+}

@@ -1,0 +1,57 @@
+namespace rblood
+
+priv fn syntactic_name(name: str, allow_underscore: bool) -> str {
+    let out = ""
+    if name.is_empty() { return "X" }
+    let first = std.text.decode_char(name, 0)
+    if !std.text.is_alphabetic(first.c) && !(first.c == '.' && (name.len() < 2 || !std.text.is_ascii_digit(name.byte(1)))) {
+        out.push("X")
+    }
+    let cursor: u64 = 0
+    while cursor < name.len() {
+        let ch = std.text.decode_char(name, cursor)
+        cursor += ch.len
+        if std.text.is_alphanumeric(ch.c) || ch.c == '.' || (allow_underscore && ch.c == '_') { out.push(std.text.from_scalar(ch.c)) }
+        else { out.push(".") }
+    }
+    if out is "if" | "else" | "repeat" | "while" | "function" | "for" | "in" | "next" | "break" |
+        "TRUE" | "FALSE" | "NULL" | "Inf" | "NaN" | "NA" | "NA_integer_" | "NA_real_" | "NA_complex_" | "NA_character_" {
+        out.push(".")
+    }
+    out
+}
+
+// Reserve input spellings before allocating suffixes. Already syntactic
+// names have priority over names repaired to the same spelling.
+priv fn column_names(input: Vec<str>, sanitize: bool, unique: bool, allow_underscore: bool, separator: str) -> Vec<str> {
+    let labels = if sanitize { input.map { s => syntactic_name(s, allow_underscore) } } else { input.clone() }
+    if !unique { return labels }
+    let taken: Set<str> = Set.new()
+    for label in labels { let _ = taken.insert(label.clone()) }
+    let next: Map<str, u64> = Map.new()
+    for pass in 0..2 {
+        for i in 0..input.len() {
+            if (input[i] == labels[i]) != (pass == 0) { continue }
+            let key = labels[i].clone()
+            let n = next.lookup(key) ?? 0
+            if n == 0 { next.insert(move key, 1); continue }
+            loop {
+                let candidate = "$key$separator$n"
+                n += 1
+                if taken.insert(candidate.clone()) { labels[i] = move candidate; break }
+            }
+            next.insert(move key, n)
+        }
+    }
+    labels
+}
+
+priv fn repair_names(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let sanitize = name == "make.names"
+    if !sanitize && args[0].kind != .Character { fail Error { message: "'names' must be a character vector" } }
+    let unique = !sanitize || io_flag(args, names, "unique", 1, false)
+    let allow = io_flag(args, names, "allow_", 2, true)
+    let sep = if sanitize { "." } else { string_arg(args, names, "sep", 1, ".") }
+    let labels = Vec.from_fn(args[0].len()) { i => factor_label(args[0], i) }
+    Value { kind: .Character, strings: column_names(labels, sanitize, unique, allow, sep) }
+}

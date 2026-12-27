@@ -26,6 +26,7 @@ priv struct Totals {
 }
 
 priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let catalog = std.sys.Fs.read("../crates/r-base/src/assets/datasets/values.rds")?
     let base = "../tests/conformance"
     let sub = if errors { "error_" } else { "" }
     let dir = "$base/${sub}cases"
@@ -43,6 +44,7 @@ priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs,
         let golden = if std.sys.Fs.exists(override)? { override.clone() } else { "$base/${sub}golden/$stem.out" }
         let expected = std.sys.Fs.read_text(golden)?
         let session = rblood.Session.new()
+        session.set_datasets(catalog.clone())
         let result = try session.run(source)
         let actual = session.output()
         actual.push(session.diagnostics())

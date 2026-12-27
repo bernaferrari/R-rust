@@ -1,0 +1,97 @@
+namespace rblood
+
+priv fn glob_regex(s: str, head: bool, tail: bool) -> str {
+    let trim = head && s.starts_with("*")
+    let out = if trim { "" } else { "^" }
+    let cursor: u64 = if trim { 1 } else { 0 }
+    let limit = if tail && s.ends_with("*") { s.len()-1 } else { s.len() }
+    while cursor < limit {
+        let c = std.text.decode_char(s, cursor)
+        cursor += c.len
+        let text = std.text.from_scalar(c.c)
+        if text == "*" { out.push(".*") }
+        else if text == "?" { out.push(".") }
+        else {
+            if ".^$$+([{|\\".contains(text) { out.push("\\") }
+            out.push(text)
+        }
+    }
+    if limit == s.len() { out.push("$$") }
+    out
+}
+
+priv fn file_part(s: str, extension: bool) -> str {
+    let dot = s.rfind(".") ?? NA_INDEX
+    if dot != NA_INDEX && dot+1 < s.len() {
+        let suffix = s[dot+1..s.len()]
+        let valid = for c in suffix.chars() {
+            if c > 127 || !(std.text.is_ascii_alpha(c.to_u8()) || std.text.is_ascii_digit(c.to_u8())) { break false }
+        } else { true }
+        if valid { return if extension { suffix.clone() } else { s[0..dot].clone() } }
+    }
+    if extension { "" } else { s.clone() }
+}
+
+priv fn encode_strings(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let quote = string_arg(args, names, "quote", 2, "")
+    if quote.char_count() > 1 { fail Error { message: "invalid 'quote' value" } }
+    let justify = string_arg(args, names, "justify", 3, "left")
+    let na_encode = io_flag(args, names, "na.encode", 4, true)
+    let w = numeric_arg(args, names, "width", 1, 0.0)
+    let width: u64 = if w.is_nan() { 0 } else { checked_length(w)? }
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) && !na_encode { append_na(mut out); continue }
+        let text = if x.is_na(i) { if quote.is_empty() { "<NA>" } else { "NA" } }
+            else if quote == "\"" { escaped_text(x.text(i), true) }
+            else {
+                let escaped = escaped_text(x.text(i), false)
+                if quote.is_empty() { escaped.clone() }
+                else { "$quote${escaped.replace(quote, "\\$quote")}$quote" }
+            }
+        if w.is_nan() { width = std.num.max(width, std.text.str_width(text)) }
+        out.strings.push(move text)
+    }
+    if justify != "none" && width > 0 {
+        if x.len() > MAX_LENGTH / width { fail Error { message: "formatted vector too large" } }
+        for text in mut out.strings {
+            let n = std.text.str_width(text)
+            if n >= width { continue }
+            let pad = width-n
+            let left = if justify == "right" { pad } else if justify == "centre" { pad/2 } else { 0 }
+            let padded = "${" ".repeat(left)}$text${" ".repeat(pad-left)}"
+            text = move padded
+        }
+    }
+    out
+}
+
+priv fn character_utility(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "make.names" | "make.unique" { return repair_names(name, args, names)? }
+    if name == "encodeString" { return encode_strings(args, names)? }
+    if name == "casefold" { return text_transform(if io_flag(args, names, "upper", 1, false) { "toupper" } else { "tolower" }, args)? }
+    if name == "ngettext" {
+        if args.len() < 3 || args[0].nums.len() != 1 || args[0].is_na(0) { fail Error { message: "invalid plural count" } }
+        let k: u64 = if args[0].nums[0] == 1.0 { 1 } else { 2 }
+        return args[k].clone()
+    }
+    if name == "gettext" {
+        let messages = Value { kind: .Character }
+        for j in 0..args.len() {
+            if names[j] == "domain" { continue }
+            for i in 0..args[j].len() { append_element(mut messages, args[j], i) }
+        }
+        return messages
+    }
+    let out = Value { kind: .Character }
+    let head = io_flag(args, names, "trim.head", 1, false)
+    let tail = io_flag(args, names, "trim.tail", 2, true)
+    for i in 0..args[0].len() {
+        if args[0].is_na(i) { append_na(mut out); continue }
+        let text = args[0].text(i)
+        if name == "glob2rx" { out.strings.push(glob_regex(text, head, tail)) }
+        else { out.strings.push(file_part(text, name == "file_ext")) }
+    }
+    out
+}

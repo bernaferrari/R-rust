@@ -1,10 +1,10 @@
 namespace rblood
 
-priv const USAGE: str = "Usage: rblood [--import HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
+priv const USAGE: str = "Usage: rblood [--datasets FILE] [--import HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
 
 /// Only this adapter receives file and terminal capabilities. The interpreter
-/// has its own file store. Host paths always come from the command line.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// has its own file store. The shared datasets archive is optional.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 1 && args[0] is "-h" | "--help" {
         std.sys.Stdio.write_out("$USAGE\nWith no script, read R source from stdin.\n")?
@@ -13,6 +13,19 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     let session = Session.new()
     let exports: Vec<u64> = []
     let i: u64 = 0
+    if !args.is_empty() && args[0] == "--datasets" {
+        if args.len() < 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
+        session.set_datasets(std.sys.Fs.read(args[1])?)
+        i = 2
+    } else {
+        let asset = "crates/r-base/src/assets/datasets/values.rds"
+        for path in ["../$asset",asset.clone()] {
+            if std.sys.Fs.exists(path)? {
+                session.set_datasets(std.sys.Fs.read(path)?)
+                break
+            }
+        }
+    }
     while i < args.len() && args[i] is "--import" | "--export" {
         if args.len() - i < 3 { std.sys.Stdio.eprintln(USAGE); return 2 }
         if args[i] == "--import" {
@@ -40,6 +53,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
+    session.set_time(std.time.wall_ns().to_f64() / 1e9)
     let result = try session.run(source)
     std.sys.Stdio.write_out(session.output())?
     let diagnostics = session.diagnostics()

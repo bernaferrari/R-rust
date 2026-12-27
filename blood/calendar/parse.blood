@@ -1,0 +1,214 @@
+namespace rblood
+
+priv fn cal_byte(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+priv fn cal_digits(s: str, mut pos: u64, n: u64) -> i64 {
+    let value: i64 = 0
+    let start = pos
+    while pos - start < n && std.text.is_ascii_digit(cal_byte(s,pos)) {
+        value = 10 * value + (s.byte(pos) - '0').to_i64()
+        pos += 1
+    }
+    if start == pos { -1 } else { value }
+}
+
+priv fn cal_skip(s: str, mut i: u64) {
+    while cal_byte(s,i) is ' ' | '\t' | '\r' | '\n' { i += 1 }
+}
+
+priv fn cal_word(s: str, mut pos: u64, name: str) -> bool {
+    if name.len() > s.len() - pos { return false }
+    for i in 0..name.len() {
+        let c = s.byte(pos+i)
+        let d = name.byte(i)
+        if (c | 32) != (d | 32) { return false }
+    }
+    pos += name.len()
+    true
+}
+
+priv fn cal_expanded(fmt: str) -> str {
+    if !fmt.contains("%") { return fmt.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < fmt.len() {
+        let c = std.text.decode_char(fmt,i)
+        i += c.len
+        if c.c != '%' || i == fmt.len() { out.push(std.text.from_scalar(c.c)); continue }
+        let code = std.text.decode_char(fmt,i)
+        i += code.len
+        let replacement = match code.c {
+            'F' => "%Y-%m-%d"
+            'T' | 'X' => "%H:%M:%S"
+            'R' => "%H:%M"
+            'D' | 'x' => "%m/%d/%y"
+            'c' => "%a %b %e %H:%M:%S %Y"
+            'r' => "%I:%M:%S %p"
+            _ => "%${std.text.from_scalar(code.c)}"
+        }
+        out.push(replacement)
+    }
+    out
+}
+
+// Keep fractional seconds separate in strptime: adding them to an epoch
+// timestamp first would round the fraction before it is stored in POSIXlt.
+@derive(Copy)
+priv struct CalStamp {
+    seconds: f64
+    fraction: f64 = 0.0
+}
+
+priv fn cal_parse(s: str, format: str, tz: str, today: Civil) -> Option<CalStamp> {
+    let fmt = cal_expanded(format)
+    let pos: u64 = 0
+    let k: u64 = 0
+    let y = today.year
+    let m = today.month
+    let d = today.day
+    let hour: i64 = 0
+    let minute: i64 = 0
+    let second: i64 = 0
+    let fraction = 0.0
+    let half: i64 = -1
+    let ordinal: i64 = -1
+    let week: i64 = -1
+    let wday: i64 = -1
+    let monday = false
+    let offset: Option<i64> = .None
+    let month_set = false
+    let day_set = false
+    while k < fmt.len() {
+        let c = fmt.byte(k)
+        k += 1
+        if c is ' ' | '\n' | '\t' | '\r' { cal_skip(s,mut pos); continue }
+        if c != '%' {
+            if pos == s.len() || s.byte(pos) != c { return .None }
+            pos += 1
+            continue
+        }
+        let alternate = cal_byte(fmt,k) == 'O'
+        if alternate || cal_byte(fmt,k) == 'E' { k += 1 }
+        let code = cal_byte(fmt,k)
+        k += 1
+        if code == '%' {
+            if cal_byte(s,pos) != '%' { return .None }
+            pos += 1
+            continue
+        }
+        cal_skip(s,mut pos)
+        if code is 'n' | 't' { continue }
+        if code is 'a' | 'A' | 'B' | 'b' | 'h' {
+            let weekday = code is 'a' | 'A'
+            let count: u64 = if weekday { 7 } else { 12 }
+            let ok = for j in 0..count {
+                let label = if weekday { cal_day_name(j.to_i64()) } else { cal_month_name(j.to_i64()+1) }
+                if cal_word(s,mut pos,label) || cal_word(s,mut pos,label[0..3]) {
+                    if weekday { wday = j.to_i64() }
+                    else { m = j.to_i64()+1; month_set = true }
+                    break true
+                }
+            } else { false }
+            if !ok { return .None }
+            continue
+        }
+        if code == 'p' {
+            if cal_word(s,mut pos,"AM") { half = 0 }
+            else if cal_word(s,mut pos,"PM") { half = 12 }
+            else { return .None }
+            continue
+        }
+        if code == 'z' {
+            let sign = cal_byte(s,pos)
+            if sign == 'Z' { pos += 1; offset = .Some(0); continue }
+            if !(sign is '-' | '+') { return .None }
+            pos += 1
+            let h = cal_digits(s,mut pos,2)
+            if cal_byte(s,pos) == ':' { pos += 1 }
+            let mm = cal_digits(s,mut pos,2)
+            if h < 0 || h > 14 || mm < 0 || mm > 59 { return .None }
+            offset = .Some((h*3600+mm*60) * (if sign == '-' { -1 } else { 1 }))
+            continue
+        }
+        if alternate && code == 'S' {
+            if std.text.is_ascii_digit(cal_byte(fmt,k)) { k += 1 }
+            if cal_word(s,mut pos,"Inf") { return .Some(CalStamp { seconds: std.f64.INFINITY }) }
+        }
+        let width: u64 = match code {
+            'Y' => 4
+            'j' => 3
+            'S' if alternate => 9
+            'w' | 'u' => 1
+            _ => 2
+        }
+        let value = cal_digits(s,mut pos,width)
+        if value < 0 { return .None }
+        match code {
+            'Y' => y = value
+            'y' => y = value + (if value < 69 { 2000 } else { 1900 })
+            'm' => { m = value; month_set = true }
+            'd' | 'e' => { d = value; day_set = true }
+            'H' | 'k' => hour = value
+            'I' | 'l' => {
+                if value < 1 || value > 12 { return .None }
+                hour = value
+            }
+            'M' => minute = value
+            'S' => {
+                second = value
+                if alternate && cal_byte(s,pos) == '.' {
+                    let start = pos
+                    pos += 1
+                    while std.text.is_ascii_digit(cal_byte(s,pos)) { pos += 1 }
+                    fraction = std.num.parse_f64("0${s[start..pos]}") ?? 0.0
+                }
+            }
+            'j' => ordinal = value
+            'w' if value <= 6 => wday = value
+            'u' if value >= 1 && value <= 7 => wday = value % 7
+            'U' | 'W' if value <= 53 => { week = value; monday = code == 'W' }
+            _ => return .None
+        }
+    }
+    if half >= 0 { hour = hour % 12 + half }
+    if minute > 59 || second > 61 || hour > 24 || (hour == 24 && (minute + second > 0 || fraction != 0.0)) { return .None }
+    let jan = days_from_ymd(y,1,1)
+    let days = if ordinal >= 0 {
+        if ordinal < 1 || ordinal > days_from_ymd(y+1,1,1)-jan { return .None }
+        jan + ordinal - 1
+    } else if week >= 0 && wday >= 0 {
+        let first: i64 = if monday { 1 } else { 0 }
+        jan + cal_mod(first - weekday_number(jan),7) + 7*(week-1) + wday - first
+    } else {
+        if (month_set && !day_set) || !valid_day(y,m,d) { return .None }
+        days_from_ymd(y,m,d)
+    }
+    let local = (days * 86400 + hour * 3600 + minute * 60 + second).to_f64()
+    let seconds = if offset is .Some(z) { local - z.to_f64() } else { cal_local_to_utc(local,tz) }
+    .Some(CalStamp { seconds, fraction })
+}
+
+// R chooses one default input format from the first non-missing value.
+// Subsequent strings are interpreted with that same format.
+priv fn cal_read_time(s: str, mut fmt: str, tz: str, today: Civil, date: bool, auto: bool) -> Option<CalStamp> {
+    if auto && s is "Inf" | "-Inf" | "NaN" {
+        let n = match s {
+            "Inf" => std.f64.INFINITY
+            "-Inf" => -std.f64.INFINITY
+            _ => std.f64.NAN
+        }
+        return .Some(CalStamp { seconds: n })
+    }
+    if !fmt.is_empty() { return cal_parse(s,fmt,tz,today) }
+    let day = if s.contains("/") { "%Y/%m/%d" } else { "%Y-%m-%d" }
+    if !date {
+        for suffix in [" %H:%M:%OS"," %H:%M"] {
+            let candidate = "$day$suffix"
+            let stamp = cal_parse(s,candidate,tz,today)
+            if stamp.is_some() { fmt = move candidate; return stamp }
+        }
+    }
+    let parsed = cal_parse(s,day,tz,today)
+    if parsed.is_some() { fmt = move day }
+    parsed
+}

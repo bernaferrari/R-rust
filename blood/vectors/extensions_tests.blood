@@ -1,0 +1,128 @@
+namespace rblood
+
+test "match attributes preserve participating empty groups and nonparticipating alternatives" {
+    let subjects = Value { kind: .Character, strings: ["b", "aa", "x", ""], na: [false, false, false, true] }
+    let positions = match_positions("regexpr", [string("(?<word>a+)|(b)"), subjects, logical(true)], ["", "", "perl"])?
+    let starts = attribute(positions, "capture.start")
+    let widths = attribute(positions, "capture.length")
+    assert starts.dim == [4, 2] && axis_labels(starts, 1) == ["word", ""]
+    assert starts.nums[0] == 0.0 && starts.nums[1] == 1.0 && widths.nums[1] == 2.0
+    assert starts.nums[2] == -1.0 && starts.is_na(3) && widths.is_na(7)
+    let zero = match_positions("regexec", [string("(ab)(c*)"), string("ab")], ["", ""])?
+    assert attribute(zero.items[0], "match.length").nums == [2.0, 2.0, 0.0]
+}
+
+test "byte coordinates keep capture names and do not split UTF-8 scalars" {
+    let x = string("éaβ")
+    let positions = match_positions("regexec", [string("(?<one>a)(?<two>β)"), x.clone(), logical(true), logical(true)], ["", "", "perl", "useBytes"])?
+    assert positions.items[0].nums == [3.0, 3.0, 4.0]
+    let parts = extract_matches([x, positions], ["", ""])?
+    assert parts.items[0].strings == ["aβ", "a", "β"] && parts.items[0].names == ["", "one", "two"]
+    assert byte_mark(parts.items[0], 0) && !byte_mark(parts.items[0], 1)
+}
+
+test "substitution expands captures and tests literal lookbehind for every occurrence" {
+    let x = find_text("gsub", [string("(?<=x)(a+)(b)"), string("\\2-\\1"), string("xaab ab xab"), logical(true)], ["", "", "", "perl"])?
+    assert x.strings == ["xb-aa ab xb-a"]
+    let no = try compile_pattern("[", false, false, false, false)
+    assert no.is_err()
+    let parts = split_text([string("a, b;c"), string("[,;] *")], ["", ""])?
+    assert parts.items[0].strings == ["a", "b", "c"]
+}
+
+test "edit distances and approximate substring matching share a scalar-aware kernel" {
+    let d = edit_matrix([string("café"), string("cafe")], ["", ""])?
+    assert d.dim == [1, 1] && d.nums == [1.0]
+    let words = Value { kind: .Character, strings: ["XXlazy", "lasso", "busy"] }
+    assert approximate("agrep", [string("lasy"), words], ["", ""])?.nums == [1.0, 2.0]
+    let hit = edit_match([97, 97], [97, 98], true)?
+    assert hit.cost == 1 && hit.start == 0 && hit.end == 2
+}
+
+test "bit expansion round trips missing values and signed zero without arithmetic conversion" {
+    let x = Value { kind: .Double, nums: [0.0, -0.0, 1.25, 0.0], na: [false, false, false, true] }
+    let bits = bit_vectors("numToBits", [x.clone()], [""])?
+    let back = pack_bits(bits, "double")?
+    assert bits.len() == 256 && back.nums[1].to_bits() == x.nums[1].to_bits() && back.is_na(3)
+    let mask = bitwise("bitwShiftR", [integer(-1), integer(1)])?
+    assert mask.nums == [2147483647.0]
+}
+
+test "repaired names reserve unmodified spellings and existing suffixes" {
+    let labels = column_names(["x y", "x.y", "x.y.1", "if", "é", "1", "X1"], true, true, true, ".")
+    assert labels == ["x.y.2", "x.y", "x.y.1", "if.", "é", "X1.1", "X1"]
+    let inner = data_frame([row_numbers(2)], ["x"])?
+    let frame = data_frame([inner.clone(), inner.clone(), inner], ["", "", "g"])?
+    assert frame.names == ["x", "x.1", "g.x"] && frame_rows(frame) == 2
+}
+
+test "NA level and missing factor code remain distinct after subsetting" {
+    let values = Value { kind: .Character, strings: ["a", "", "b"], na: [false, true] }
+    let f = factor_builtin("addNA", [values], [""])?
+    assert !f.is_na(1) && is_missing_level(f, 1)
+    assert attribute(f, "levels").is_na(2) && coerce_vector(f, .Character).is_na(1)
+    let kept = grouped_factor(gather(f, [2, 1], false), true)?
+    assert kept.levels == ["b", "<NA>"] && kept.missing_level == .Some(1)
+}
+
+test "coordinate subscripts use one axis per column and ignore rows containing zero" {
+    let m = row_numbers(6)
+    m.dim = [2, 3]
+    let sub = Value { kind: .Integer, dim: [4, 2], nums: [2.0, 0.0, 1.0, 2.0, 3.0, 1.0, 0.0, 1.0], na: [false, false, false, false, false, false, true] }
+    assert coordinate_indices(m, sub)? == [5, NA_INDEX, 1]
+}
+
+test "margins and grouped reductions operate in column-major order" {
+    let m = row_numbers(4)
+    m.dim = [2, 2]
+    assert margins("addmargins", [m.clone()], [""])?.nums == [1.0, 2.0, 3.0, 3.0, 4.0, 7.0, 4.0, 6.0, 10.0]
+    assert collapse_margins(m, [0])?.nums == [4.0, 6.0]
+    let g = Value { kind: .Character, strings: ["x", "y"] }
+    assert group_averages([row_numbers(4), g], ["", ""])?.nums == [2.0, 3.0, 2.0, 3.0]
+}
+
+test "run length encoding isolates missing values and restores original type" {
+    let x = Value { kind: .Character, strings: ["a", "a", "", "", "b"], na: [false, false, true, true] }
+    let runs = run_lengths("rle", x)?
+    assert runs.items[0].nums == [2.0, 1.0, 1.0, 1.0]
+    assert same_value(run_lengths("inverse.rle", runs)?, x)
+}
+
+test "stack and unstack restore columns and expand.grid preserves factor encounter order" {
+    let data = named_list([integer(3), integer(5)], ["a", "b"])?
+    let stacked = reshape_vectors("stack", [data], [""])?
+    let restored = reshape_vectors("unstack", [stacked], [""])?
+    assert restored.items[1].nums == [5.0] && restored.names == ["a", "b"]
+    let keys = Value { kind: .Character, strings: ["z", "a"] }
+    let frame = expand_grid([row_numbers(3), keys], ["x", "g"])?
+    assert frame_rows(frame) == 6 && frame.items[1].levels == ["z", "a"]
+}
+
+test "formatter, radix and transcode respect width and unavailable characters" {
+    let numbers = Value { kind: .Integer, nums: [10.0, 255.0] }
+    let hex = radix_vector("as.hexmode", [numbers], [""])?
+    assert radix_vector("format", [hex.clone()], [""])?.strings == ["0a", "ff"]
+    assert radix_vector("as.character", [hex], [""])?.strings == ["a", "ff"]
+    let x = Value { kind: .Character, strings: ["café", "abc"] }
+    let converted = transcode("iconv", [x, string("ASCII")], ["", "to"])?
+    assert converted.is_na(0) && converted.text(1) == "abc"
+    let over = try format_vector("format", [row_numbers(3), integer(10000000)], ["", "width"])
+    assert over.is_err()
+}
+
+test "findInterval honors endpoint conventions and validates monotonicity" {
+    let x = Value { kind: .Double, nums: [0.0, 1.0, 2.0, 3.0] }
+    let results = find_intervals([x.clone(), row_numbers(3), logical(true), logical(true)], ["", "", "left.open", "rightmost.closed"])?
+    assert results.nums == [0.0, 1.0, 1.0, 2.0]
+    let bad = try find_intervals([x, Value { kind: .Integer, nums: [2.0, 1.0] }], ["", ""])
+    assert bad.is_err()
+}
+
+test "date and timestamp subsetting keeps semantic attributes and drops unrelated attributes" {
+    let x = Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums: [100.0, 200.0] }
+    x.attrs.insert("tzone", string("UTC"))
+    x.attrs.insert("unrelated", number(1.0))
+    let subset = gather(x, [1], false)
+    assert subset.classes == x.classes && attribute(subset, "tzone").text(0) == "UTC"
+    assert !subset.attrs.contains("unrelated")
+}

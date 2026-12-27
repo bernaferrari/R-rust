@@ -43,3 +43,11 @@ test "xtabs sums response values with the first dimension varying fastest" {
     assert out.dim == [2, 2] && out.nums == [7.0, 3.0, 4.0, 0.0]
     assert axis_labels(out, 0) == ["x", "y"] && axis_labels(out, 1) == ["m", "n"]
 }
+
+test "fixed-width input counts characters, skips negative widths, and retains zero-width fields" {
+    let widths = Value { kind: .Integer, nums: [-1.0, 2.0, 0.0, 1.0] }
+    let frame = read_fixed_width("é12x\nβ34y\n", [widths], ["widths"])?
+    assert frame.names == ["V1", "V2", "V3"]
+    assert frame.items[0].nums == [12.0, 34.0] && frame.items[1].is_na(0)
+    assert frame.items[2].strings == ["x", "y"]
+}

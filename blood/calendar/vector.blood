@@ -1,0 +1,129 @@
+namespace rblood
+
+priv fn cal_restore(move result: Value, source: Value, lt: bool) -> Value {
+    result.classes = source.classes.clone()
+    result.attrs = source.attrs.clone()
+    if lt { return cal_to_lt(result,cal_attr(source,"tzone","UTC")) }
+    result
+}
+
+priv fn cal_combine(x: Value, args: Vec<Value>, names: Vec<str>, lt: bool, today: Civil) -> Value fails { Error } {
+    let values: Vec<Value> = []
+    let unit = cal_attr(x,"units","secs")
+    if x.classes.contains("difftime") {
+        for a in args {
+            if cal_attr(a,"units",unit) != unit { unit = "secs"; break }
+        }
+    }
+    for a in args {
+        if a.kind == .Null { values.push(Value {}); continue }
+        if x.classes.contains("difftime") { values.push(cal_duration_value(a,unit)?) }
+        else {
+            let date = x.classes.contains("Date")
+            values.push(cal_coerce(a,date,false,if date { "UTC" } else { cal_attr(x,"tzone","UTC") },"",0.0,today)?)
+        }
+    }
+    let combined = concatenate(values,names)?
+    if x.classes.contains("difftime") { return cal_restore(move combined,cal_duration(unit),false) }
+    cal_restore(move combined,x,lt)
+}
+
+priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Error } {
+    let n = cal_lt_length(v)
+    if v.items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
+    let indices = subscripts(index,n,v.items[5].names)?
+    if single && (indices.len() != 1 || indices[0] >= n) { fail Error { message: "subscript out of bounds" } }
+    let out = Value { kind: .List, names: v.names.clone(), classes: v.classes.clone(), attrs: v.attrs.clone() }
+    for col in v.items {
+        let selected: Vec<u64> = []
+        for i in indices {
+            selected.push(if i >= n || col.len() == 0 { NA_INDEX } else { i % col.len() })
+        }
+        out.items.push(gather(col,selected,!single))
+    }
+    out
+}
+
+priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> Value fails { Error } {
+    let lt = args[0].classes.contains("POSIXlt")
+    if lt && op == "length" { return integer(cal_lt_length(args[0]).to_i64()) }
+    if lt && op is "[" | "[[" && args.len() > 1 { return cal_lt_subset(args[0],args[1],op == "[[")? }
+    if lt && op is "[<-" | "[[<-" && args.len() == 3 { return cal_lt_replace(op,args)? }
+    let x = cal_atomic(args[0])
+    let duration = x.classes.contains("difftime")
+    match op {
+        "c" => return cal_combine(x,args,names,lt,today)?
+        "as.numeric" | "as.double" | "as.integer" | "xtfrm" => {
+            let value = if duration { cal_duration_value(x,string_arg(args,names,"units",1,"auto"))? } else { x.clone() }
+            if op == "xtfrm" && !is_calendar(x) { return x.clone() }
+            return coerce_vector(value,if op == "as.integer" { .Integer } else { .Double })
+        }
+        "is.numeric" => return logical(false)
+        "as.list" => {
+            let out = Value { kind: .List, names: x.names.clone() }
+            for i in 0..x.len() { out.items.push(cal_restore(x.at(i),x,lt)) }
+            return out
+        }
+        "diff" => {
+            let delta = differences(x,args,names)?
+            if duration { return cal_restore(move delta,x,false) }
+            if x.classes.contains("Date") { return cal_restore(move delta,cal_duration("days"),false) }
+            return cal_delta(delta,"auto")?
+        }
+        "names" => return optional_strings(x.names)
+        "is.na" | "is.finite" | "is.infinite" | "is.nan" => return missing_predicate(op,x)
+        _ => {}
+    }
+    let values = args.clone()
+    values[0] = x.clone()
+    if op is "mean" | "min" | "max" | "median" | "range" {
+        let result = math_summary(op,values,names)?
+        return cal_restore(move result,x,lt)
+    }
+    if op is "[<-" | "[[<-" && values.len() > 2 {
+        let k = values.len()-1
+        let replacement = cal_atomic(values[k])
+        values[k] = move replacement
+    }
+    let .Some(result) = vectors(op,values,names)? else { fail Error { message: "unsupported calendar method '$op'" } }
+    if op == "split" {
+        for i in 0..result.items.len() {
+            let item = result.items[i].clone()
+            result.items[i] = cal_restore(move item,x,lt)
+        }
+        return result
+    }
+    cal_restore(move result,x,lt)
+}
+
+// POSIXlt replacements across zones convert the integral second first.
+// Keeping the fraction separate avoids rounding late dates to the next day.
+// Past 2^53 a double cannot even distinguish consecutive integral seconds.
+priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
+    let zone = cal_attr(args[0],"tzone","UTC")
+    let rhs = args[2]
+    let source = if rhs.classes.contains("POSIXlt") {
+        let parts = cal_lt_subset(rhs,Value { kind: .Missing },false)?
+        let fractions: Vec<f64> = []
+        for i in 0..parts.items[0].nums.len() {
+            let f = parts.items[0].nums[i]
+            fractions.push(f-f.floor())
+            parts.items[0].nums[i] = f.floor()
+        }
+        let seconds = cal_atomic(parts)
+        let converted = cal_to_lt(seconds,zone)
+        for i in 0..std.num.min(fractions.len(),seconds.len()) {
+            if seconds.nums[i].abs() < 9007199254740992.0 {
+                converted.items[0].nums[i] += fractions[i]
+            }
+        }
+        converted
+    } else { cal_to_lt(rhs,zone) }
+    let out = cal_lt_subset(args[0],Value { kind: .Missing },false)?
+    if out.items.len() != source.items.len() { fail Error { message: "invalid POSIXlt structure" } }
+    for k in 0..out.items.len() {
+        let col = replace_subset(op,[out.items[k].clone(),args[1].clone(),source.items[k].clone()])?
+        out.items[k] = move col
+    }
+    out
+}

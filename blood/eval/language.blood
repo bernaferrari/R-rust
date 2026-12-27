@@ -51,6 +51,7 @@ priv fn call_text(head: str, fields: Vec<str>) -> str {
 }
 
 priv fn deparse_value(v: Value) -> str {
+    if v.s4 { return deparse_instance(v) }
     if v.kind is .Null { return "NULL" }
     if v.kind is .Missing { return "" }
     if v.kind is .Language | .Expression | .Symbol | .Closure { return v.strings.get_cloned(0) ?? "" }
@@ -86,6 +87,21 @@ priv fn deparse_value(v: Value) -> str {
         if sequence { return "${v.text(0)}:${v.text(v.len()-1)}" }
     }
     call_text("c", fields)
+}
+
+// dput preserves the metadata required to reconstruct a value. A language
+// object must be quoted to avoid evaluating it while reading it back.
+priv fn dput_text(x: Value) -> str {
+    if x.s4 { return deparse_instance(x) }
+    if x.kind is .Language | .Symbol { return "quote(${deparse_value(x)})" }
+    let attrs = attributes(x)
+    let parts: Vec<str> = [deparse_value(x)]
+    for i in 0..attrs.len() {
+        if attrs.names[i] == "names" { continue }
+        parts.push(argument_text(attrs.names[i],deparse_value(attrs.items[i])))
+    }
+    if parts.len() == 1 { return parts[0].clone() }
+    call_text("structure",parts)
 }
 
 priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { Error } {
@@ -124,6 +140,7 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
                     if s.promises[p].result is .Some(x) && s.promises[p].env == 0 && source == 0 { return x.clone() }
                     return quoted(mut s, env, source, "quote", depth + 1)?
                 }
+                .Active(_) => return symbol(node.text)
                 .Bound(value) => return value.clone()
             }
         }
@@ -190,9 +207,23 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if args.is_empty() { fail Error { message: "argument is missing, with no default" } }
     let x = args[0]
     match name {
+        "is.recursive" => logical(x.kind is .List | .Language | .Expression | .Environment | .Closure | .Builtin)
+        "body" | "formals" => {
+            if x.kind != .Closure { return Value {} }
+            let fun = s.code[s.closures[x.id].node].clone()
+            if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
+            let params = Value { kind: .List, names: fun.names.clone() }
+            for i in 0..fun.names.len() {
+                params.items.push(quoted(mut s,env,fun.args[i],"quote",0)?)
+            }
+            params
+        }
         "parse" => {
-            let .Some(j) = argument(names, "text", std.u64.MAX) else { fail Error { message: "parse requires text" } }
-            let source = std.text.join(args[j].strings, "\n")
+            let source = if argument(names, "text", std.u64.MAX) is .Some(j) {
+                std.text.join(args[j].strings, "\n")
+            } else if argument(names, "file", 0) is .Some(j) {
+                file_text(s.files, args[j].text(0))?
+            } else { fail Error { message: "parse requires text or a file" } }
             let roots = install_source(mut s, source)?
             let items: Vec<Value> = []
             for id in roots { items.push(quoted(mut s, env, id, "quote", 0)?) }
@@ -220,12 +251,12 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
         "is.expression" => logical(x.kind is .Expression)
         "deparse1" | "deparse" => string(deparse_value(x))
-        "source" | "dget" => {
+        "source" | "sys.source" | "dget" => {
             let path = canonical(s.files, x.text(0))
             let text = file_text(s.files, path)?
             if name == "dget" { return eval_text(mut s, env, text)? }
             let scope: u64 = 0
-            if argument(names, "local", 1) is .Some(j) {
+            if argument(names, if name == "sys.source" { "envir" } else { "local" }, 1) is .Some(j) {
                 if args[j].kind is .Environment { scope = args[j].id }
                 else if condition_true(args[j])? { scope = env }
             }
@@ -238,11 +269,12 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             let value = eval_text(mut s, scope, text)?
             let show = s.visible
             s.visible = false
+            if name == "sys.source" { return Value {} }
             Value { kind: .List, names: ["value", "visible"], items: [value, logical(show)] }
         }
         "dput" => {
             let path = io_string(args, names, "file", 1, "")
-            let text = "${deparse_value(x)}\n"
+            let text = "${dput_text(x)}\n"
             if path.is_empty() { s.output.push(text) }
             else { file_cat(mut s.files, path, text, false)? }
             s.visible = false

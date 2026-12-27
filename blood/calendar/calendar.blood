@@ -1,0 +1,182 @@
+namespace rblood
+
+priv fn is_calendar(v: Value) -> bool {
+    v.classes.contains("Date") || v.classes.contains("POSIXt") || v.classes.contains("difftime")
+}
+
+priv fn is_calendar_builtin(name: str) -> bool {
+    match name {
+        "Sys.time" | "Sys.Date" | "date" | "OlsonNames" | "Sys.getlocale" | "Sys.setlocale" |
+        "as.Date" | "as.POSIXlt" | "as.POSIXct" | ".Date" | ".POSIXct" | ".POSIXlt" | "ISOdate" | "ISOdatetime" |
+        "strptime" | "strftime" | "weekdays" | "months" | "quarters" | "julian" | "difftime" | "as.difftime" | "units" | "units<-" |
+        "as.Date.POSIXct" | "as.Date.POSIXlt" | "as.Date.character" | "as.Date.numeric" | "as.Date.factor" |
+        "as.POSIXct.Date" | "as.POSIXct.POSIXlt" | "as.POSIXct.numeric" | "as.POSIXlt.Date" | "as.POSIXlt.POSIXct" | "as.POSIXlt.character" |
+        "as.character.Date" | "as.character.POSIXt" | "as.character.POSIXct" | "as.character.POSIXlt" | "as.character.difftime" |
+        "format.Date" | "format.POSIXct" | "format.POSIXlt" | "format.difftime" | "weekdays.Date" | "months.Date" |
+        "quarters.Date" | "weekdays.POSIXt" | "months.POSIXt" | "quarters.POSIXt" | "julian.Date" | "julian.POSIXt" |
+        "seq.Date" | "seq.POSIXt" | "cut.Date" | "cut.POSIXt" | "trunc.Date" | "trunc.POSIXt" | "round.Date" | "round.POSIXt" |
+        "mean.Date" | "mean.POSIXct" | "mean.POSIXlt" | "mean.difftime" | "diff.Date" | "diff.POSIXt" | "xtfrm" | "xtfrm.Date" |
+        "xtfrm.POSIXct" | "xtfrm.POSIXlt" | "is.numeric.Date" | "is.numeric.POSIXt" | "as.list.Date" | "as.list.POSIXct" |
+        "c.Date" | "c.POSIXct" | "c.POSIXlt" | "c.difftime" | "rep.Date" | "rep.POSIXct" | "rep.POSIXlt" | "rep.difftime" |
+        "as.double.difftime" | "units.difftime" | "length.POSIXlt" => true
+        _ => false
+    }
+}
+
+priv fn cal_op(name: str) -> bool {
+    name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | ">" | "<" | ">=" | "<="
+}
+
+priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
+    if args.is_empty() { return false }
+    if cal_op(name) { return is_calendar(args[0]) || (args.len() > 1 && is_calendar(args[1])) }
+    if !is_calendar(args[0]) { return false }
+    match name {
+        "[" | "[[" | "[<-" | "[[<-" | "c" | "rep" | "sort" | "rev" | "split" | "unique" | "head" | "tail" |
+        "format" | "as.character" | "as.numeric" | "as.double" | "as.integer" | "as.list" | "is.numeric" |
+        "seq" | "cut" | "trunc" | "round" | "mean" | "min" | "max" | "median" | "range" | "diff" | "xtfrm" => true
+        "length" | "names" | "is.na" | "is.nan" | "is.infinite" | "is.finite" => args[0].classes.contains("POSIXlt")
+        _ => false
+    }
+}
+
+priv fn cal_generic(name: str) -> str {
+    for suffix in [".POSIXt",".POSIXlt",".POSIXct",".Date",".difftime"] {
+        if name.len() > suffix.len() && name.ends_with(suffix) {
+            return name[0..name.len()-suffix.len()].clone()
+        }
+    }
+    name.clone()
+}
+
+// The evaluator supplies session-local time and zone explicitly. No process
+// clock, locale or timezone state is accessed by calendar calculations.
+priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now: f64) -> Value fails { Error } {
+    let local_day = ((now + cal_zone(session,now).offset.to_f64()) / 86400.0).floor()
+    let today = civil_day(local_day.to_i64())
+    match name {
+        "Sys.time" => { let out = cal_ct(""); out.nums.push(now); return out }
+        "Sys.Date" => { let out = cal_date(); out.nums.push(local_day); return out }
+        "date" => return string(cal_format_one(now,session,"%a %b %e %H:%M:%S %Y",false))
+        "OlsonNames" => return Value { kind: .Character, strings: cal_zones() }
+        "Sys.getlocale" | "Sys.setlocale" => {
+            let key = string_arg(args,names,"category",0,"LC_ALL")
+            if !(key is "LC_ALL" | "LC_TIME" | "LC_COLLATE" | "LC_CTYPE" | "LC_NUMERIC" | "LC_MONETARY" |
+                "LC_MESSAGES" | "LC_PAPER" | "LC_MEASUREMENT") {
+                fail Error { message: "invalid 'category' argument" }
+            }
+            let locale = string_arg(args,names,"locale",1,"C")
+            return string(if locale is "C" | "" | "POSIX" { "C" } else { "" })
+        }
+        "ISOdate" | "ISOdatetime" => {
+            let zone = string_arg(args,names,"tz",6,if name == "ISOdate" { "GMT" } else { session.clone() })
+            return cal_iso(name,args,names,zone)?
+        }
+        _ => {}
+    }
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    for a in args {
+        if (a.classes.contains("Date") || a.classes.contains("POSIXct") || a.classes.contains("difftime")) && !a.is_numeric() {
+            fail Error { message: "invalid date-time vector" }
+        }
+        if a.classes.contains("POSIXlt") && (a.kind != .List || a.items.len() < 6) {
+            fail Error { message: "invalid POSIXlt structure" }
+        }
+    }
+    if cal_op(name) { return cal_operator(name,args,session,today)? }
+    let x = args[0]
+    let default_zone = cal_attr(x,"tzone",session)
+    if name == ".POSIXlt" {
+        let out = x.clone()
+        out.classes = ["POSIXlt","POSIXt"]
+        out.attrs.insert("tzone",string(string_arg(args,names,"tz",1,session)))
+        return out
+    }
+    if name is ".Date" | ".POSIXct" | "strptime" || name.starts_with("as.Date") || name.starts_with("as.POSIX") {
+        let date = name == ".Date" || name.starts_with("as.Date")
+        let lt = name == "strptime" || name.starts_with("as.POSIXlt")
+        let fallback = if date { "UTC" } else { default_zone.clone() }
+        let zone = string_arg(args,names,"tz",if name == "strptime" { 2 } else { 1 },fallback)
+        if zone.is_empty() { zone = session.clone() }
+        let pos: u64 = if date || name == "strptime" { 1 } else { 2 }
+        let fmt = if x.kind == .Character || x.classes.contains("factor") { string_arg(args,names,"format",pos,"") } else { "" }
+        let origin = 0.0
+        if x.is_numeric() && !is_calendar(x) && argument(names,"origin",pos) is .Some(k) {
+            let base = cal_coerce(args[k],date,false,zone,"",0.0,today)?
+            origin = cal_component(base,0)
+        }
+        if x.kind == .Character && argument(names,"format",pos) is .Some(k) && args[k].kind == .Character && args[k].len() > 1 {
+            let out = cal_lt(zone)
+            let formats = args[k]
+            if x.len() > 0 {
+                for i in 0..std.num.max(x.len(),formats.len()) {
+                    let j = i % x.len()
+                    let h = i % formats.len()
+                    let parsed = cal_parse(x.strings[j],formats.strings[h],zone,today)
+                    let na = x.is_na(j) || formats.is_na(h) || parsed.is_none()
+                    cal_append_lt(mut out,zone,parsed ?? CalStamp { seconds: 0.0 },na)
+                }
+            }
+            if lt { return out }
+            return cal_coerce(out,date,false,zone,"",0.0,today)?
+        }
+        return cal_coerce(x,date,lt,zone,fmt,origin,today)?
+    }
+    if name == "difftime" {
+        if args.len() < 2 { fail Error { message: "argument \"time2\" is missing, with no default" } }
+        return cal_difftime(x,args[1],string_arg(args,names,"tz",2,""),string_arg(args,names,"units",3,"auto"),today)?
+    }
+    if name == "as.difftime" {
+        let unit = string_arg(args,names,"units",2,"auto")
+        if x.classes.contains("difftime") { return cal_duration_value(x,unit)? }
+        let seconds = coerce_vector(x,.Double)
+        if x.kind == .Character {
+            let fmt = string_arg(args,names,"format",1,"%X")
+            let day = days_from_ymd(today.year,today.month,today.day).to_f64()*86400.0
+            seconds = Value { kind: .Double }
+            for i in 0..x.len() {
+                if !x.is_na(i) && cal_parse(x.text(i),fmt,"UTC",today) is .Some(t) {
+                    seconds.nums.push(t.seconds-day+t.fraction)
+                } else { append_na(mut seconds) }
+            }
+            return cal_delta(seconds,unit)?
+        }
+        if unit == "auto" { fail Error { message: "need explicit units for numeric conversion" } }
+        let _ = cal_unit_seconds(unit)?
+        seconds.classes = ["difftime"]
+        seconds.attrs.insert("units",string(unit))
+        return seconds
+    }
+    let op = cal_generic(name)
+    if op == "units" { return attribute(x,"units") }
+    if op == "units<-" && args.len() > 1 { return cal_duration_value(x,args[1].text(0))? }
+    if op == "julian" { return cal_julian(x,args,names,today)? }
+    if op is "format" | "as.character" | "strftime" {
+        if x.classes.contains("difftime") {
+            if op == "as.character" { return coerce_vector(x,.Character) }
+            let plain = coerce_vector(x,.Double)
+            let out = format_vector("format",[plain],[""])?
+            let units = cal_attr(x,"units","secs")
+            for i in 0..out.len() { out.strings[i].push(" $units") }
+            return out
+        }
+        let zone = string_arg(args,names,"tz",2,default_zone)
+        if zone.is_empty() { zone = session.clone() }
+        let fmt = string_arg(args,names,"format",1,"")
+        let use_tz = numeric_arg(args,names,"usetz",3,0.0) != 0.0
+        if argument(names,"format",1) is .Some(k) && args[k].kind == .Character && args[k].len() != 1 {
+            return cal_multi_format(x,args[k],zone,use_tz)
+        }
+        return cal_strings(x,fmt,zone,use_tz)
+    }
+    if op is "months" | "weekdays" | "quarters" {
+        return cal_labels(op,x,numeric_arg(args,names,"abbreviate",1,0.0) != 0.0,default_zone)
+    }
+    if op == "seq" { return cal_seq(x,args,names)? }
+    if op == "cut" { return cal_cut(cal_atomic(x),args,names)? }
+    if op is "round" | "trunc" {
+        let units = string_arg(args,names,"units",1,if x.classes.contains("Date") { "days" } else { "secs" })
+        return cal_truncate(cal_atomic(x),units,op == "round")?
+    }
+    cal_vector(op,args,names,today)?
+}

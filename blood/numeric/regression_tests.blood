@@ -113,3 +113,12 @@ test "weighted summary uses weighted residual sum of squares" {
     let sigma = regression_summary("sigma",[fit],[""])?
     assert round_decimal(sigma.nums[0],8.0) == 1.63299316
 }
+
+test "factor expression contrasts accept raw numeric newdata columns" {
+    let coef = Value { kind: .Double, names: ["(Intercept)","weight","factor(code)1"], nums: [5.0,2.0,3.0] }
+    let fit = Value { kind: .List, names: ["coefficients"], items: [move coef] }
+    let frame = Value { kind: .List, names: ["code","weight"],
+        items: [Value { kind: .Integer, nums: [0.0,1.0] },Value { kind: .Double, nums: [2.0,3.0] }] }
+    let result = predict_model(fit,[fit.clone(),frame],["","newdata"])?
+    assert result.nums[0] == 9.0 && result.nums[1] == 14.0
+}

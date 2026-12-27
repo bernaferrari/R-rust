@@ -1,0 +1,123 @@
+namespace rblood
+
+// Conditional permutation distribution of a rank statistic. Doubling
+// midranks keeps the support integral even with repeated observations.
+// Unsigned tests condition on the number of selected rows. Signed-rank
+// tests instead choose a sign independently for each nonzero observation.
+priv fn permutation_p(scores: Vec<f64>, selected: u64, signed: bool, observed: f64, side: Side) -> f64 fails { Error } {
+    if scores.len() > 100 { fail Error { message: "sample too large for exact rank inference" } }
+    let width = 2*scores.len()*scores.len()+1
+    let count = if signed { 0 } else { selected }
+    let sums = Vec.filled(matrix_count([width,count+1])?,0.0f64)
+    sums[0] = 1.0
+    let limit: u64 = 0
+    for i in 0..scores.len() {
+        let step = (scores[i]*2.0).round().to_u64()
+        limit += step
+        let row = std.num.min(i+1,count)
+        while true {
+            let prev = if signed { 0 } else { row-1 }
+            let j = limit
+            while j >= step {
+                sums[row*width+j] += sums[prev*width+j-step]
+                j -= 1
+            }
+            if row <= 1 { break }
+            row -= 1
+        }
+    }
+    let k = (observed*2.0).round().to_u64()
+    let total: f64 = 0.0
+    let lower: f64 = 0.0
+    let upper: f64 = 0.0
+    for j in 0..=limit {
+        let weight = sums[count*width+j]
+        total += weight
+        if j <= k { lower += weight }
+        if j >= k { upper += weight }
+    }
+    match side {
+        .Less => lower/total
+        .Greater => upper/total
+        .Both => (2.0*lower.min(upper)/total).min(1.0)
+    }
+}
+
+priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let wilcox = name == "wilcox.test"
+    let ansari = name == "ansari.test"
+    let y = test_second(args,names,"y")
+    let options = test_options(args,names,2,std.u64.MAX)?
+    let paired = wilcox && math_arg(args,names,"paired",4,0.0)? != 0.0
+    let (a,b) = test_samples(args[0],y,paired,paired)?
+    let signed = wilcox && (paired || y.kind == .Null)
+    if a.is_empty() || (!signed && b.is_empty()) { fail Error { message: "not enough observations" } }
+    if math_flag(args,names,"conf.int",false)? { fail Error { message: "rank confidence intervals are unavailable" } }
+    let mu = if wilcox { math_arg(args,names,"mu",3,0.0)? } else { 0.0 }
+    if !mu.is_finite() { fail Error { message: "invalid location shift" } }
+    let values: Vec<f64> = []
+    let positive: Vec<bool> = []
+    for x in a {
+        let delta = x-mu
+        if signed && delta == 0.0 { continue }
+        positive.push(delta > 0.0)
+        values.push(if signed { delta.abs() } else { delta })
+    }
+    let m = values.len()
+    for x in b { values.push(x) }
+    let total = values.len().to_f64()
+    if m == 0 || (!wilcox && total < 3.0) { fail Error { message: "not enough observations" } }
+    let (ranks,ties) = midranks(values)
+    let center = (total+1.0)/2.0
+    if ansari {
+        for i in 0..ranks.len() { ranks[i] = ranks[i].min(total+1.0-ranks[i]) }
+    } else if !wilcox {
+        // Tied observations receive the average squared rank score,
+        // which includes the within-tie variance (t^2 - 1)/12.
+        let order = sample_order(values)
+        let i: u64 = 0
+        while i < order.len() {
+            let j = i+1
+            while j < order.len() && values[order[i]] == values[order[j]] { j += 1 }
+            let score = (ranks[order[i]]-center).pow(2.0) + ((j-i).to_f64().pow(2.0)-1.0)/12.0
+            for k in i..j { ranks[order[k]] = score }
+            i = j
+        }
+    }
+    let observed: f64 = 0.0
+    for i in 0..m { if !signed || positive[i] { observed += ranks[i] } }
+    let side: Side = if !ansari { options.side } else { match options.side { .Greater => .Less, .Less => .Greater, .Both => .Both } }
+    let want_exact = if argument(names,"exact",if wilcox { 5 } else { 3 }) is .Some(k) && args[k].kind != .Null {
+        math_arg(args,names,"exact",if wilcox { 5 } else { 3 },0.0)? != 0.0
+    } else { m < 50 && b.len() < 50 }
+    let exact = want_exact && (wilcox || (ansari && ties == 0.0))
+    let corrected = wilcox && !exact && math_arg(args,names,"correct",6,1.0)? != 0.0
+    let stats = sample_moments(ranks)
+    let variance = if signed { 0.25*(stats.ss+total*stats.mean*stats.mean) }
+        else { stats.ss*m.to_f64()*b.len().to_f64()/(total*(total-1.0)) }
+    let delta = observed - if signed { total*stats.mean*0.5 } else { m.to_f64()*stats.mean }
+    if corrected {
+        delta -= match side { .Less => -0.5, .Greater => 0.5, .Both => if delta == 0.0 { 0.0 } else if delta < 0.0 { -0.5 } else { 0.5 } }
+    }
+    let z = delta/variance.sqrt()
+    let p = if exact { permutation_p(ranks,m,signed,observed,side)? }
+        else { test_p(Law { family: .Normal, a: 0.0 },z,side) }
+    if !wilcox && !ansari {
+        let fit = hypothesis("Mood two-sample test of scale",named_stat("Z",z),Value {},p)
+        model_add(mut fit,"alternative",string(match options.side { .Both => "two.sided", .Less => "less", .Greater => "greater" }))
+        return fit
+    }
+    if ansari {
+        let fit = hypothesis("Ansari-Bradley test",named_stat("AB",observed),Value {},p)
+        add_alternative(mut fit,options.side,named_stat("ratio of scales",1.0))
+        return fit
+    }
+    let description = if signed { "Wilcoxon signed rank" } else { "Wilcoxon rank sum" }
+    let method = if exact { "$description exact test" } else if corrected { "$description test with continuity correction" }
+        else { "$description test" }
+    let statistic = if signed { named_stat("V",observed) }
+        else { named_stat("W",observed-m.to_f64()*(m+1).to_f64()*0.5) }
+    let fit = hypothesis(method,move statistic,Value {},p)
+    add_alternative(mut fit,options.side,named_stat(if signed { "location" } else { "location shift" },mu))
+    fit
+}

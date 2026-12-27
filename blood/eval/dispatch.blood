@@ -58,3 +58,25 @@ priv fn data_mask(mut s: Runtime, env: u64, data: Value) -> u64 fails { Error } 
     s.frames.push(move frame)
     scope
 }
+
+// Built-in generics share the same method chain as user-defined generics.
+// At this boundary the values have already been evaluated exactly once.
+priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
+    if args.is_empty() || args[0].classes.is_empty() { return .None }
+    if !(name is "format" | "print" | "summary" | "as.character" | "as.numeric" |
+        "mean" | "median" | "plot" | "predict" | "months" | "weekdays" | "quarters" |
+        "as.Date" | "as.POSIXct" | "as.POSIXlt" | "seq" | "rep" | "sort" | "unique" |
+        "length" | "names" | "[" | "[[" | "$") { return .None }
+    let classes = args[0].classes.clone()
+    classes.push("default")
+    for cls in classes {
+        if locate_binding(s,env,"$name.$cls").is_none() { continue }
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let actuals: Vec<Actual> = []
+        for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
+        let state = Dispatch { generic: name.clone(), classes: classes.clone(), actuals }
+        return .Some(dispatch(mut s,env,move state)?)
+    }
+    .None
+}

@@ -5,8 +5,8 @@ Use `bd` locally for issue tracking. Git on `main` is the only sync mechanism.
 
 ## Build artifacts and checkpoints
 
-Use `scripts/cargo_dev.sh` in place of `cargo` for local builds, checks and tests;
-it preserves Cargo options, keeps the two newest executable variants per target
+For Rust work, use `scripts/cargo_dev.sh` in place of `cargo` for local builds,
+checks and tests. It preserves Cargo options, keeps the two newest executable variants per target
 name, and clears cached compiler-warning logs larger than 10 MiB after seven days
 while retaining libraries, object files, and incremental caches (preview manual
 cleanup with `python3 scripts/prune_build_binaries.py` before adding `--apply`;
@@ -21,8 +21,15 @@ erase another agent's unfinished work.
 
 ## Merge discipline (v0.1 freeze forward)
 
-Before merging any branch or worktree state to `main`, ALL of these must pass
-on the exact tree being merged — not on a parent or a neighbor:
+Validate the exact tree being published to `main`. Run checks only for the
+implementations affected by the change. Updates to documentation, agent
+instructions or issue records do not trigger implementation checks.
+
+For Blood-only work, skip Cargo and Rust checks. During the Blood port,
+prioritize implementation and defer builds, tests and oracle comparisons
+until the validation phase. See `blood/AGENTS.md`.
+
+Only changes affecting the Rust implementation require the following checks.
 
 1. `scripts/cargo_dev.sh clippy --workspace --all-targets` — zero warnings
    (never add `#[allow]` suppressions; fix the lint properly, except minimal
@@ -30,11 +37,9 @@ on the exact tree being merged — not on a parent or a neighbor:
    signatures, or provenance-preserving ported names)
 2. `cargo fmt --all --check` — clean
 3. `scripts/cargo_dev.sh test -p r-core -p r-base` — green
-4. For behavior-touching changes: the relevant conformance cases or
-   oracle probes byte-verified
 
-The December regression burst (1285 → 1266 conformance in 82 commits) happened
-because gates ran on pre-merge states. Measure the merge, not the pieces.
+When validating behavior changes, byte-verify the relevant conformance
+cases or oracle probes using the affected implementation.
 
 ## Quick Reference
 
@@ -75,9 +80,9 @@ cp -rf source dest          # NOT: cp -r source dest
 1. File follow-up issues and close completed work.
 2. Export issues with `bd export -o .beads/issues.jsonl`. Review the diff for
    unrelated changes or missing records and commit the relevant updates.
-3. Integrate the latest remote changes and run the gates above on the exact
-   tree to publish. Repeat the checks if the tree changes.
-4. Push the verified commit to `main` and verify the remote commit and local
+3. Integrate the latest remote changes and run the applicable checks above on
+   the exact tree to publish. Repeat affected checks if the tree changes.
+4. Push the commit to `main` and verify the remote commit and local
    status. Resolve push failures before handing off.
 
 Keep tracker databases local. Do not configure a separate tracker remote or

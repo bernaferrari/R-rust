@@ -35,13 +35,13 @@ priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fa
     let variable = s.code[ids[1]].text.clone()
     if name == "for" {
         seq = eval(mut s, env, ids[2])?
-        bind_value(mut s, env, variable, Value {})
+        bind_value(mut s, env, variable, Value {})?
     }
     let i: u64 = 0
     loop {
         if name == "for" {
             if i >= seq.len() { break }
-            bind_value(mut s, env, variable, seq.at(i))
+            bind_value(mut s, env, variable, seq.at(i))?
             i += 1
         }
         if name == "while" && !condition_true(eval(mut s, env, ids[1])?)? { break }
@@ -72,7 +72,7 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         target = locate_binding(s, parent, name) ?? 0
     }
     if path.is_empty() {
-        bind_value(mut s, target, name, rhs.clone())
+        bind_value(mut s, target, name, rhs.clone())?
         return
     }
     let value = lookup_symbol(mut s, target, name, false)?
@@ -84,7 +84,7 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         let op = s.code[node.args[0]].text.clone()
         let args: Vec<Value> = [value.clone()]
         for k in 2..node.args.len() {
-            if op == "$" { args.push(string(s.code[node.args[k]].text)) }
+            if op is "$" | "@" { args.push(string(s.code[node.args[k]].text)) }
             else { args.push(eval(mut s, env, node.args[k])?) }
         }
         if j > 0 { value = builtin(mut s, env, op, args, node.names)? }
@@ -100,7 +100,7 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         names.push("value")
         value = builtin(mut s, env, "${op}<-", args, names)?
     }
-    bind_value(mut s, target, name, move value)
+    bind_value(mut s, target, name, move value)?
 }
 
 priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
@@ -173,7 +173,12 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
             eval(mut s, scope, ids[1])?
         }
         "::" => {
-            if !(s.code[ids[1]].text is "base" | "stats" | "utils") {
+            if s.code[ids[1]].text == "datasets" {
+                let key = s.code[ids[2]].text.clone()
+                if dataset(mut s,key)? is .Some(x) { return x.clone() }
+                fail Error { message: "'$key' is not an exported object from 'namespace:datasets'" }
+            }
+            if !(s.code[ids[1]].text is "base" | "stats" | "utils" | "tools" | "methods" | "graphics" | "grDevices") {
                 fail Error { message: "there is no package called '${s.code[ids[1]].text}'" }
             }
             let key = s.code[ids[2]].text.clone()

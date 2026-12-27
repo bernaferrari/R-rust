@@ -1,0 +1,100 @@
+namespace rblood
+
+@derive(Copy)
+priv struct EditMatch {
+    cost: u64
+    start: u64
+    end: u64
+}
+
+priv fn better_edit(best: EditMatch, next: EditMatch) -> EditMatch {
+    if next.cost != best.cost { return if next.cost < best.cost { next } else { best } }
+    if next.start != best.start { return if next.start < best.start { next } else { best } }
+    if next.end > best.end { next } else { best }
+}
+
+priv fn edit_scalars(s: str, bytes: bool, fold: bool) -> Vec<u32> {
+    let text = if fold { std.text.lower(s) } else { s.clone() }
+    if bytes { return Vec.from_fn(text.len()) { i => text.byte(i).to_u32() } }
+    let chars: Vec<u32> = []
+    for c in text.chars() { chars.push(c.to_u64().to_u32()) }
+    chars
+}
+
+// A single dynamic-programming row suffices because every cell depends
+// only on the cell above it, its predecessor and their shared diagonal.
+// Zero-cost skipped prefixes implement partial (substring) matching.
+priv fn edit_match(pattern: Vec<u32>, target: Vec<u32>, partial: bool) -> EditMatch fails { Error } {
+    let n = pattern.len()
+    if n > MAX_LENGTH || (n > 0 && target.len() > 100000000/n) { fail Error { message: "edit distance input too large" } }
+    let row = Vec.from_fn(n+1) { j => EditMatch { cost: j, start: 0, end: 0 } }
+    let best = row[n]
+    for i in 0..target.len() {
+        let diagonal = row[0]
+        row[0] = if partial { EditMatch { cost: 0, start: i+1, end: i+1 } } else { EditMatch { cost: i+1, start: 0, end: i+1 } }
+        for j in 1..=n {
+            let above = row[j]
+            let sub = EditMatch { cost: diagonal.cost + (if target[i] == pattern[j-1] { 0 } else { 1 }), start: diagonal.start, end: i+1 }
+            let del = EditMatch { cost: row[j-1].cost+1, start: row[j-1].start, end: i+1 }
+            let ins = EditMatch { cost: above.cost+1, start: above.start, end: i+1 }
+            row[j] = better_edit(sub, better_edit(del, ins))
+            diagonal = above
+        }
+        if partial { best = better_edit(best, row[n]) }
+    }
+    if partial { best } else { row[n] }
+}
+
+priv fn edit_matrix(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let k = argument(names, "y", 1) ?? 0
+    let y = args[k]
+    let partial = io_flag(args, names, "partial", 5, false)
+    let bytes = io_flag(args, names, "useBytes", 7, false)
+    let fold = io_flag(args, names, "ignore.case", 6, false)
+    if argument(names, "costs", 2).is_some() || io_flag(args, names, "counts", 3, false) {
+        fail Error { message: "custom edit costs and operation counts are unsupported" }
+    }
+    if x.len() != 0 && y.len() > MAX_LENGTH/x.len() { fail Error { message: "distance matrix too large" } }
+    let out = Value { kind: .Double, dim: [x.len(), y.len()] }
+    let patterns = Vec.from_fn(x.len()) { i => edit_scalars(x.text(i), bytes, fold) }
+    for j in 0..y.len() {
+        let text = edit_scalars(y.text(j), bytes, fold)
+        for i in 0..x.len() {
+            if x.is_na(i) || y.is_na(j) { append_na(mut out); continue }
+            let best = edit_match(patterns[i], text, partial)?
+            out.nums.push(best.cost.to_f64())
+        }
+    }
+    if !x.names.is_empty() || !y.names.is_empty() {
+        out.attrs.insert("dimnames", Value { kind: .List, items: [optional_strings(x.names), optional_strings(y.names)] })
+    }
+    out
+}
+
+priv fn approximate(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "adist" { return edit_matrix(args, names)? }
+    if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid pattern" } }
+    let x = args[1]
+    let exec = name == "aregexec"
+    let values = name == "agrep" && io_flag(args, names, "value", 3, false)
+    let fold = io_flag(args, names, "ignore.case", 2, false)
+    let bytes = io_flag(args, names, "useBytes", std.u64.MAX, false)
+    let pattern = edit_scalars(args[0].text(0), bytes, fold)
+    let limit = numeric_arg(args, names, "max.distance", if name == "agrep" { 5 } else { 4 }, 0.1)
+    if !(limit >= 0.0 && limit.is_finite()) { fail Error { message: "invalid 'max.distance'" } }
+    let bound = if limit < 1.0 { (limit * pattern.len().to_f64()).ceil() } else { limit }
+    let out = Value { kind: if exec { .List } else if values { .Character } else if name == "agrepl" { .Logical } else { .Integer } }
+    for i in 0..x.len() {
+        let best = edit_match(pattern, edit_scalars(x.text(i), bytes, fold), true)?
+        let matched = !x.is_na(i) && best.cost.to_f64() <= bound
+        if exec {
+            let pos = integer(if matched { (best.start+1).to_i64() } else { -1 })
+            pos.attrs.insert("match.length", integer(if matched { (best.end-best.start).to_i64() } else { -1 }))
+            out.items.push(move pos)
+        } else if name == "agrepl" { out.nums.push(if matched { 1.0 } else { 0.0 }) }
+        else if matched && values { append_element(mut out, x, i) }
+        else if matched { out.nums.push((i+1).to_f64()) }
+    }
+    out
+}

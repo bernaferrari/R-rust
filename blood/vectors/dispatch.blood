@@ -5,6 +5,16 @@ namespace rblood
 @derive(Copy)
 priv enum VectorOp {
     Construct
+    Transcode
+    Margins
+    FormatC
+    Radix
+    Reshape
+    GroupSummary
+    Approximate
+    Bits
+    Strings
+    Sequence
     Subset
     Replace
     Metadata
@@ -29,11 +39,22 @@ priv enum VectorOp {
 
 priv fn vector_op(name: str) -> Option<VectorOp> {
     match name {
-        "c" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
+        "rle" | "inverse.rle" | "findInterval" | "tabulate" => .Some(.Sequence)
+        "casefold" | "gettext" | "ngettext" | "make.names" | "make.unique" | "glob2rx" | "encodeString" |
+        "file_ext" | "file_path_sans_ext" => .Some(.Strings)
+        "bitwNot" | "bitwAnd" | "bitwOr" | "bitwXor" | "bitwShiftL" | "bitwShiftR" | "rawToBits" | "intToBits" | "numToInts" | "numToBits" | "rawShift" | "packBits" => .Some(.Bits)
+        "agrep" | "agrepl" | "aregexec" | "adist" => .Some(.Approximate)
+        "ave" | "rowsum" | "reorder" => .Some(.GroupSummary)
+        "expand.grid" | "stack" | "unstack" => .Some(.Reshape)
+        "as.hexmode" | "as.octmode" | "format.hexmode" | "format.octmode" | "as.character.hexmode" | "as.character.octmode" => .Some(.Radix)
+        "formatC" | "prettyNum" => .Some(.FormatC)
+        "addmargins" | "margin.table" | "marginSums" => .Some(.Margins)
+        "iconv" | "iconvlist" => .Some(.Transcode)
+        "single" | "c" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
         "[" | "[[" | "$" | ".subset" | ".subset2" => .Some(.Subset)
         "[<-" | "[[<-" | "$<-" => .Some(.Replace)
         "names" | "names<-" | "dim" | "dim<-" | "dimnames" | "dimnames<-" | "class" | "class<-" |
-        "levels" | "levels<-" | "nlevels" | "length" | "length<-" | "lengths" | "setNames" | "unname" |
+        "is.na<-" | "levels" | "levels<-" | "nlevels" | "length" | "length<-" | "lengths" | "setNames" | "unname" |
         "nrow" | "ncol" | "NROW" | "NCOL" | "rownames" | "rownames<-" | "colnames" | "colnames<-" |
         "row.names" | "row.names<-" | "typeof" | "mode" | "mode<-" | "storage.mode" | "storage.mode<-" |
         "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" |
@@ -50,7 +71,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "anyDuplicated" | "rev" => .Some(.Sets)
         "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
         "rep" | "rep.int" | "rep_len" => .Some(.Repeat)
-        "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
+        "addNA" | "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
         "cut" | "cut.default" => .Some(.Cut)
         "split" | "unsplit" => .Some(.Split)
         "prop.table" | "proportions" => .Some(.Proportions)
@@ -61,7 +82,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "paste" | "paste0" | "file.path" => .Some(.Paste)
         "format" | "format.default" | "format.info" | "format.data.frame" |
         "sprintf" |
-        "regexpr" | "gregexpr" | "regmatches" | "strwrap" |
+        "regexpr" | "gregexpr" | "regexec" | "regmatches" | "strwrap" |
         "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
         "toString" | "nchar" | "nzchar" | "Encoding" | "Encoding<-" | "startsWith" | "endsWith" | "strrep" | "strtrim" |
         "substr" | "substring" | "substr<-" | "substring<-" | "toupper" | "tolower" | "chartr" | "trimws" |
@@ -76,11 +97,24 @@ pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
     let .Some(op) = vector_op(name) else { return .None }
     if args.is_empty() {
         match op {
-            .Construct | .Factor | .Frame | .Paste => {}
+            .Construct | .Factor | .Frame | .Paste | .Transcode => {}
             _ => fail Error { message: "argument \"x\" is missing, with no default" }
         }
     }
+    if (name == "format" || name == "as.character") && (args[0].classes.contains("hexmode") || args[0].classes.contains("octmode")) {
+        return .Some(radix_vector(name, args, names)?)
+    }
     let result = match op {
+        .Sequence => sequence_builtin(name, args, names)?
+        .Strings => character_utility(name, args, names)?
+        .Bits => bit_vectors(name, args, names)?
+        .Approximate => approximate(name, args, names)?
+        .GroupSummary => group_summary(name, args, names)?
+        .Reshape => reshape_vectors(name, args, names)?
+        .Radix => radix_vector(name, args, names)?
+        .FormatC => format_c(name, args, names)?
+        .Margins => margins(name, args, names)?
+        .Transcode => transcode(name, args, names)?
         .Construct => make_vector(name, args, names)?
         .Subset => subset(if name == ".subset" { "[" } else if name == ".subset2" { "[[" } else { name.clone() }, args, names)?
         .Replace => replace_subset(name, args)?

@@ -33,6 +33,8 @@ pub struct Value {
     pub dim: Vec<u64> = []
     pub classes: Vec<str> = []
     pub levels: Vec<str> = []
+    pub s4: bool = false
+    pub missing_level: Option<u64> = .None
     pub attrs: Map<str, Value> = Map.new()
     pub id: u64 = 0
 }

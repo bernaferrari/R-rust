@@ -104,3 +104,26 @@ test "replicate has a fresh scope for each deferred expression" {
     let _ = s.run("i <- 0; fs <- replicate(3, { i <<- i + 1; x <- i; function() x }, simplify=FALSE); fs[[1]](); fs[[3]](); exists('x')")?
     assert s.output() == "[1] 1\n[1] 3\n[1] FALSE\n"
 }
+
+test "unclass retains factor levels as a visible attribute" {
+    let s = Session.new()
+    let _ = s.run("unclass(factor(c('b', 'a', 'b')))")?
+    assert s.output() == "[1] 2 1 2\nattr(,\"levels\")\n[1] \"a\" \"b\"\n"
+}
+
+test "active binding writes respect locks and failed calls unwind the dynamic stack" {
+    let s = Session.new()
+    let _ = s.run("e <- new.env(); x <- 1; makeActiveBinding('a',function(v) if (missing(v)) x else x <<- v, e); e$$a <- 2; lockBinding('a',e)")?
+    assert (try s.run("e$$a <- 3")).is_err()
+    assert (try s.run("f <- function() stop('err'); f()")).is_err()
+    assert s.runtime.stack.is_empty()
+    assert s.run("e$$a")?.text(0) == "2"
+}
+
+test "calendar methods and S4 classes are scoped to a single session" {
+    let s = Session.new()
+    let _ = s.run("months.audit <- function(x) 'custom'; months(structure(1, class='audit')); setClass('Pair', slots=c(n='integer')); p <- new('Pair', n=2L); p@n")?
+    assert s.output() == "[1] \"custom\"\n[1] 2\n"
+    let other = Session.new()
+    assert (try other.run("new('Pair')")).is_err()
+}

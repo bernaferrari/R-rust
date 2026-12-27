@@ -1,0 +1,97 @@
+namespace rblood
+
+test "calendar Gregorian eras round-trip pre-epoch days and leap centuries" {
+    assert days_from_ymd(1970,1,1) == 0
+    assert days_from_ymd(2000,1,1) == 10957
+    assert days_from_ymd(1858,11,17) == -40587
+    assert !valid_day(1900,2,29) && valid_day(2000,2,29)
+    assert !valid_day(2024,4,31) && !valid_day(2024,0,1)
+    for i in 0..146097 {
+        let t = i.to_i64()-219145
+        let date = civil_day(t)
+        assert days_from_ymd(date.year,date.month,date.day) == t
+        assert civil_day(t+146097).year == date.year+400
+    }
+}
+
+test "calendar parse rejects impossible dates and handles NA before the epoch" {
+    let s = Session.new()
+    let x = s.run("as.Date(c('1900-02-29','2000-02-29',NA,'1969-12-31'),format='%Y-%m-%d')")?
+    assert x.classes == ["Date"]
+    assert x.is_na(0) && !x.is_na(1) && x.is_na(2)
+    assert x.nums[1] == 11016.0 && x.nums[3] == -1.0
+    assert s.run("as.numeric(as.Date(as.POSIXct('1969-12-31 23:59:59',tz='UTC')))")?.nums == [-1.0]
+    assert s.run("format(as.Date('29/02/2024',format='%d/%m/%Y'),'%Y-%j')")?.text(0) == "2024-060"
+}
+
+test "calendar day labels and ISO week year cross civil year boundaries" {
+    let s = Session.new()
+    let _ = s.run("d <- as.Date(c('2019-12-30','2021-01-01',NA))")?
+    let w = s.run("format(d,'%G-W%V-%u')")?
+    assert w.text(0) == "2020-W01-1" && w.text(1) == "2020-W53-5"
+    assert w.is_na(2)
+    assert s.run("months(d,abbreviate=TRUE)")?.text(0) == "Dec"
+    assert s.run("weekdays(d)")?.text(1) == "Friday"
+    assert s.run("quarters(d)")?.text(2) == "QNA"
+}
+
+test "calendar DST transitions change the local hour and preserve elapsed time" {
+    let s = Session.new()
+    let _ = s.run("x <- as.POSIXct(c('2024-03-10 06:30:00','2024-03-10 07:30:00','2024-11-03 05:30:00','2024-11-03 06:30:00'), tz='UTC')")?
+    let times = s.run("format(x,'%H:%M %z',tz='America/New_York')")?
+    assert times.strings == ["01:30 -0500","03:30 -0400","01:30 -0400","01:30 -0500"]
+    assert s.run("format(x,'%H:%M %z',tz='US/Eastern')")?.strings == times.strings
+    assert s.run("as.numeric(difftime(x[2],x[1],units='mins'))")?.nums == [60.0]
+    let _ = s.run("t <- as.POSIXct('2024-03-10 04:30:00',tz='UTC')")?
+    assert s.run("as.character(as.Date(t,tz='America/New_York'))")?.text(0) == "2024-03-09"
+}
+
+test "calendar strptime preserves fractions and reconciles week and weekday" {
+    let s = Session.new()
+    let x = s.run("strptime('2020-02-01 05:00:56.789 +0800','%Y-%m-%d %H:%M:%OS %z',tz='UTC')")?
+    assert x.items[0].nums[0] == 56.789
+    assert x.items[2].nums[0] == 21.0
+    assert x.items[3].nums[0] == 31.0
+    assert x.items[7].nums[0] == 30.0
+    assert s.run("strptime('2020 10 0', '%Y %W %w')$$yday")?.nums == [67.0]
+    assert s.run("strptime('2020 10 1', '%Y %W %w')$$yday")?.nums == [68.0]
+}
+
+test "calendar sequence anchors month steps and keeps durations distinct" {
+    let s = Session.new()
+    let labels = s.run("as.character(seq(as.Date('2020-01-31'),by='month',length.out=4))")?
+    assert labels.strings == ["2020-01-31","2020-03-02","2020-03-31","2020-05-01"]
+    let _ = s.run("d <- as.Date('2020-02-03'); dt <- as.difftime(1,units='hours')")?
+    assert s.run("as.character(d+12*dt)")?.text(0) == "2020-02-03"
+    assert s.run("as.numeric(dt+as.difftime(30,units='mins'),units='mins')")?.nums == [90.0]
+    assert (try s.run("d+d")).is_err()
+    assert (try s.run("seq(d,by=0,to=d+2)")).is_err()
+    assert (try s.run("dt/dt")).is_err()
+}
+
+test "calendar POSIXlt replacement retains fractions smaller than an epoch timestamp can store" {
+    let s = Session.new()
+    let _ = s.run("x <- as.POSIXlt('9999-12-31 23:59:59',tz='UTC'); x$$sec <- 60 - 4^-(1:25); y <- as.POSIXlt(.POSIXct(numeric(25),tz='GMT')); y[1:25] <- x")?
+    assert s.run("identical(y$$sec[1:23],x$$sec[1:23])")?.nums[0] == 1.0
+    assert s.run("y$$sec[24:25]")?.nums == [0.0,0.0]
+    assert s.run("all(y-x==0)")?.nums == [1.0]
+}
+
+test "calendar recycles formats and distinguishes escaped percent directives" {
+    let s = Session.new()
+    let dates = s.run("as.Date(c('2020-02-03','2020-02-04'), format=c('%Y-%m-%d','%Y-%d-%m'))")?
+    assert cal_strings(dates,"","UTC",false).strings == ["2020-02-03","2020-04-02"]
+    let labels = s.run("format(as.Date('2024-01-01'),c('%F','%%F','%A'))")?
+    assert labels.strings == ["2024-01-01","%F","Monday"]
+    let days = s.run("as.numeric(seq(as.Date('1970-01-01'),length.out=3))")?
+    assert days.nums == [0.0,1.0,2.0]
+    assert (try s.run("seq(as.Date('2020-01-01'),by='hour',length.out=5)")).is_err()
+}
+
+test "calendar clock uses session zone with no process global mutation" {
+    let east = cal_call("Sys.Date",[],[],"Pacific/Kiritimati",43200.0)?
+    let west = cal_call("Sys.Date",[],[],"Etc/GMT+12",43200.0)?
+    assert east.nums == [1.0] && west.nums == [0.0]
+    assert cal_call("date",[],[],"UTC",0.0)?.text(0) == "Thu Jan  1 00:00:00 1970"
+    assert cal_call("Sys.time",[],[],"US/Pacific",43200.0)?.nums == [43200.0]
+}

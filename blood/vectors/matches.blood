@@ -1,23 +1,36 @@
 namespace rblood
 
-// regexpr() returns one position per string, gregexpr() a vector per string.
-// Keep the unit in the attributes: an ordinary ASCII match can use byte search
-// internally and still return character coordinates.
+// Search results use one-based scalar positions except when useBytes is
+// explicit. Captures are optional per subject, including unmatched groups.
+priv fn match_coordinates(s: str, capture: Option<regex.Span>, bytes: bool) -> (f64, f64) fails { Error } {
+    let .Some(span) = capture else { return (0.0, 0.0) }
+    if bytes { return ((span.lo + 1).to_f64(), (span.hi - span.lo).to_f64()) }
+    if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
+    ((s[0..span.lo].char_count()+1).to_f64(), s[span.lo..span.hi].char_count().to_f64())
+}
+
 priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid 'pattern' argument" } }
     let all = name == "gregexpr"
+    let exec = name == "regexec"
     let pattern = args[0].text(0)
-    let bytes = numeric_arg(args, names, "useBytes", 5, 0.0) != 0.0
-    let fixed = numeric_arg(args, names, "fixed", 4, 0.0) != 0.0
-    let fold = !fixed && numeric_arg(args, names, "ignore.case", 2, 0.0) != 0.0
-    literal_pattern(pattern, fixed)?
-    let needle = if fold { std.text.lower(pattern) } else { pattern.clone() }
+    let bytes = io_flag(args, names, "useBytes", if exec { 4 } else { 5 }, false)
+    let fixed = io_flag(args, names, "fixed", if exec { 3 } else { 4 }, false)
+    let perl = io_flag(args, names, "perl", if exec { 5 } else { 3 }, false)
+    let fold = io_flag(args, names, "ignore.case", 2, false)
+    let pat = compile_pattern(pattern, fixed, perl, fold, bytes)?
     let ascii = pattern.len() == pattern.char_count()
     let x = args[1]
     for i in 0..x.len() {
         let s = x.text(i)
         if s.len() != s.char_count() { ascii = false; break }
     }
+    let groups = pat.groups.len()
+    let capture_matrix = !exec && !all && perl && groups > 0
+    if capture_matrix && x.len() > MAX_LENGTH / groups { fail Error { message: "capture matrix too large" } }
+    let extent = if capture_matrix { x.len() * groups } else { 0 }
+    let starts = empty_vector(.Integer, extent)
+    let lengths = empty_vector(.Integer, extent)
     let items = Value { kind: .List }
     let found = Value { kind: .Integer }
     let widths = Value { kind: .Integer }
@@ -25,38 +38,70 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         if x.is_na(i) {
             append_na(mut found)
             append_na(mut widths)
+            if capture_matrix {
+                for j in 0..groups { starts.mark_na(i + j*x.len()); lengths.mark_na(i + j*x.len()) }
+            }
         } else {
             let text = x.text(i)
-            let source = if fold { std.text.lower(text) } else { text.clone() }
             let offset: u64 = 0
             let position: u64 = 0
-            let length = if bytes { needle.len() } else { needle.char_count() }
             let first = found.len()
-            loop {
-                let at = source.find_from(needle, offset) ?? NA_INDEX
-                if at == NA_INDEX { break }
-                position += if bytes { at - offset } else { source[offset..at].char_count() }
+            while offset <= text.len() {
+                let .Some(cap) = search_pattern(pat, text, offset) else { break }
+                let .Some(span) = cap.get(0) else { break }
+                if !bytes && (!text.is_char_boundary(span.lo) || !text.is_char_boundary(span.hi)) {
+                    fail Error { message: "invalid match boundary" }
+                }
+                position += if bytes { span.lo - offset } else { text[offset..span.lo].char_count() }
+                let length = if bytes { span.hi - span.lo } else { text[span.lo..span.hi].char_count() }
                 found.nums.push((position + 1).to_f64())
                 widths.nums.push(length.to_f64())
-                if !all || at == source.len() { break }
-                offset = at + (if needle.is_empty() { std.text.decode_char(source, at).len } else { needle.len() })
+                if exec || capture_matrix {
+                    for j in 0..groups {
+                        let (at, size) = match_coordinates(text, cap.get(j+1), bytes)?
+                        if exec { found.nums.push(at); widths.nums.push(size) }
+                        else { starts.nums[i+j*x.len()] = at; lengths.nums[i+j*x.len()] = size }
+                    }
+                    if exec {
+                        for label in pat.groups {
+                            if !label.is_empty() { found.names = [""]; found.names.append_cloned(pat.groups); break }
+                        }
+                    }
+                }
+                if !all { break }
+                offset = next_search(text, span)
                 position += std.num.max(length, 1)
-                if offset == source.len() { break }
+                if offset >= text.len() { break }
             }
             if first == found.len() {
                 found.nums.push(-1.0)
                 widths.nums.push(-1.0)
+                if capture_matrix {
+                    for j in 0..groups { starts.nums[i+j*x.len()] = -1.0; lengths.nums[i+j*x.len()] = -1.0 }
+                }
             }
         }
-        if all {
+        if all || exec {
+            if exec && perl && (bytes || ascii) { found.attrs.insert("match.length", widths.clone()); found.attrs.insert("useBytes", logical(true)) }
             match_attributes(mut found, widths, bytes, (bytes || ascii) && !x.is_na(i))
             items.items.push(move found)
             found = Value { kind: .Integer }
             widths = Value { kind: .Integer }
         }
     }
-    if all { return items }
+    if all || exec { return items }
     match_attributes(mut found, widths, bytes, bytes || ascii)
+    if capture_matrix {
+        let labels = Value { kind: .Character, strings: pat.groups.clone() }
+        starts.dim = [x.len(), groups]
+        lengths.dim = starts.dim.clone()
+        let dimnames = Value { kind: .List, items: [Value {}, labels.clone()] }
+        starts.attrs.insert("dimnames", dimnames.clone())
+        lengths.attrs.insert("dimnames", move dimnames)
+        found.attrs.insert("capture.start", move starts)
+        found.attrs.insert("capture.length", move lengths)
+        found.attrs.insert("capture.names", move labels)
+    }
     found
 }
 
@@ -84,7 +129,7 @@ priv fn match_pieces(s: str, m: Value, begin: u64, end: u64, invert: f64) -> Val
         let to = from + widths.nums[j].to_u64()
         let a = if bytes { from } else { scalar_offset(s, from) }
         let b = if bytes { to } else { scalar_offset(s, to) }
-        if a < last || b > s.len() || !s.is_char_boundary(a) || !s.is_char_boundary(b) {
+        if (a < last && invert != 0.0) || b > s.len() || !s.is_char_boundary(a) || !s.is_char_boundary(b) {
             fail Error { message: "invalid match boundary" }
         }
         if invert != 0.0 { pieces.strings.push(s[last..a].clone()) }
@@ -92,6 +137,7 @@ priv fn match_pieces(s: str, m: Value, begin: u64, end: u64, invert: f64) -> Val
         last = b
     }
     if invert != 0.0 { pieces.strings.push(s[last..s.len()].clone()) }
+    if m.names.len() == pieces.len() { pieces.names = m.names.clone() }
     if bytes {
         let n = pieces.len()
         for i in 0..n { mark_bytes(mut pieces, i) }

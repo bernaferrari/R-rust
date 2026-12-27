@@ -131,6 +131,7 @@ priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     if name == "format.data.frame" && x.len() == 0 { return x.clone() }
     let opts = vector_format_options(args, names)?
     let info = name == "format.info"
+    if !info && opts.width > 0 && x.len() > MAX_LENGTH / opts.width { fail Error { message: "formatted vector too large" } }
     let real = format_part(x, opts, false, info)
     if x.kind != .Complex { return real }
     let imag = format_part(x, opts, true, info)

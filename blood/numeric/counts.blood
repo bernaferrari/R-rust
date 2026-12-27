@@ -1,0 +1,265 @@
+namespace rblood
+
+// Inclusive tails for exact discrete tests. For a unimodal distribution
+// all masses greater than the observed mass form a contiguous interval.
+// Bracket that interval in log space, then sum its two tails using CDFs.
+priv fn exact_count_p(law: Law, x: f64, side: Side) -> f64 {
+    if side == .Greater { return tail_area(law,x-1.0,false) }
+    if side == .Less { return tail_area(law,x,true) }
+    let threshold = log_mass(law,x) + 1e-7f64.log1p()
+    let mode = if law.family == .Poisson { law.a.floor() } else { ((law.a+1.0)*law.b).floor().min(law.a) }
+    if log_mass(law,mode) <= threshold { return 1.0 }
+    let left: f64 = -1.0
+    let right = mode
+    while right-left > 1.0 {
+        let mid = ((left+right)/2.0).floor()
+        if log_mass(law,mid) > threshold { right = mid } else { left = mid }
+    }
+    let lower = tail_area(law,left,true)
+    left = mode
+    right = if law.family == .Poisson { (2.0*mode+1.0).max(x+1.0) } else { law.a+1.0 }
+    while right-left > 1.0 {
+        let mid = ((left+right)/2.0).floor()
+        if log_mass(law,mid) > threshold { left = mid } else { right = mid }
+    }
+    (lower + tail_area(law,left,false)).min(1.0)
+}
+
+priv fn exact_count_test(x: Value, poisson: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if (x.len() != 1 && x.len() != 2) || (poisson && x.len() != 1) {
+        fail Error { message: "expected a single count or a pair of binomial counts" }
+    }
+    let options = test_options(args,names,3,4)?
+    let alpha = tail_alpha(options)
+    let k = x.nums[0]
+    if k != k.floor() || k > 1e14 { fail Error { message: "invalid count" } }
+    if poisson {
+        let time = math_arg(args,names,"T",1,1.0)?
+        let rate = math_arg(args,names,"r",2,1.0)?
+        let lambda = time*rate
+        if time <= 0.0 || rate < 0.0 || !lambda.is_finite() || lambda > 1e14 {
+            fail Error { message: "invalid time or rate" }
+        }
+        let p = exact_count_p(Law { family: .Poisson, a: lambda },k,options.side)
+        let fit = hypothesis("Exact Poisson test",named_stat("number of events",k),named_stat("time base",time),p)
+        let lo = if k == 0.0 || options.side == .Less { 0.0 }
+            else { critical_value(Law { family: .Gamma, a: k },alpha,true)/time }
+        let hi = if options.side == .Greater { std.f64.INFINITY }
+            else { critical_value(Law { family: .Gamma, a: k+1.0 },alpha,false)/time }
+        model_add(mut fit,"estimate",named_stat("event rate",k/time))
+        add_interval(mut fit,options,lo,hi)
+        add_alternative(mut fit,options.side,named_stat("event rate",rate))
+        return fit
+    }
+    let n = if x.len() == 2 { k+x.nums[1] } else { math_arg(args,names,"n",1,0.0)? }
+    let prob = math_arg(args,names,"p",2,0.5)?
+    if n <= 0.0 || n != n.floor() || n > 1e14 || k > n || prob < 0.0 || prob > 1.0 {
+        fail Error { message: "invalid binomial size or probability" }
+    }
+    let p = exact_count_p(Law { family: .Binomial, a: n, b: prob },k,options.side)
+    let fit = hypothesis("Exact binomial test",named_stat("number of successes",k),named_stat("number of trials",n),p)
+    let lo = if k == 0.0 || options.side == .Less { 0.0 }
+        else { critical_value(Law { family: .Beta, a: k, b: n-k+1.0 },alpha,true) }
+    let hi = if k == n || options.side == .Greater { 1.0 }
+        else { critical_value(Law { family: .Beta, a: k+1.0, b: n-k },alpha,false) }
+    model_add(mut fit,"estimate",named_stat("probability of success",k/n))
+    add_interval(mut fit,options,lo,hi)
+    add_alternative(mut fit,options.side,named_stat("probability of success",prob))
+    fit
+}
+
+priv fn proportion_score(k: f64, n: f64, prob: f64, correction: f64) -> f64 {
+    let error = (k-n*prob).abs()-correction
+    error*error/(n*prob*(1.0-prob))
+}
+
+priv fn score_limit(k: f64, n: f64, z: f64) -> f64 {
+    let p = k/n
+    (p + z*z/(2.0*n) + z*(p*(1.0-p)/n+z*z/(4.0*n*n)).sqrt())/(1.0+z*z/n)
+}
+
+priv fn proportions_test(x: Value, n: Value, trend: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let groups = x.len()
+    if !finite_design(n) || groups != n.len() || groups == 0 { fail Error { message: "invalid sample sizes" } }
+    let total: f64 = 0.0
+    let successes: f64 = 0.0
+    let estimate = Value { kind: .Double }
+    for i in 0..groups {
+        if n.nums[i] <= 0.0 || n.nums[i] < x.nums[i] { fail Error { message: "invalid counts or sample sizes" } }
+        total += n.nums[i]
+        successes += x.nums[i]
+        estimate.nums.push(x.nums[i]/n.nums[i])
+        estimate.names.push(if groups == 1 { "p" } else { "prop ${i+1}" })
+    }
+    let pooled = successes/total
+    if trend {
+        let scores = if argument(names,"score",2) is .Some(k) { args[k].clone() }
+            else { Value { kind: .Double, nums: Vec.from_fn<f64>(groups) { j => (j+1).to_f64() } } }
+        if !finite_design(scores) || scores.len() != groups || groups < 2 { fail Error { message: "invalid trend scores" } }
+        let avg: f64 = 0.0
+        for i in 0..groups { avg += scores.nums[i]*n.nums[i]/total }
+        let cross: f64 = 0.0
+        let ss: f64 = 0.0
+        for i in 0..groups {
+            let delta = scores.nums[i]-avg
+            cross += delta*(x.nums[i]-n.nums[i]*pooled)
+            ss += delta*delta*n.nums[i]
+        }
+        return chi_test("Chi-squared Test for Trend in Proportions","X-squared",cross*cross/(ss*pooled*(1.0-pooled)),1.0)
+    }
+    let options = test_options(args,names,3,4)?
+    let probs = if argument(names,"p",2) is .Some(k) && args[k].kind != .Null { args[k].clone() }
+        else if groups == 1 { number(0.5) } else { Value {} }
+    let given = probs.kind != .Null
+    if given && (!finite_design(probs) || probs.len() != groups) { fail Error { message: "invalid probabilities" } }
+    let single = groups == 1
+    let pair = groups == 2 && !given
+    let difference = if single { estimate.nums[0]-probs.nums[0] } else { estimate.nums[0]-estimate.nums[1] }
+    let reciprocal = 1.0/n.nums[0] + if pair { 1.0/n.nums[1] } else { 0.0 }
+    let correction = if (single || pair) && math_arg(args,names,"correct",5,1.0)? != 0.0 {
+        (difference.abs()/reciprocal).min(0.5)
+    } else { 0.0 }
+    let statistic: f64 = 0.0
+    for i in 0..groups {
+        let p = if given { probs.nums[i] } else { pooled }
+        if given && (p <= 0.0 || p >= 1.0) { fail Error { message: "probabilities must lie inside (0,1)" } }
+        statistic += proportion_score(x.nums[i],n.nums[i],p,correction)
+    }
+    let df = groups.to_f64()-math_truth(!given)
+    let side: Side = if single || pair { options.side } else { .Both }
+    let z = if difference < 0.0 { -statistic.sqrt() } else { statistic.sqrt() }
+    let p = if side == .Both { gamma_probability(statistic*0.5,df*0.5,false).exp() }
+        else { test_p(Law { family: .Normal, a: 0.0 },z,side) }
+    let desc = if given { "proportions" } else { "test for equality of proportions" }
+    let suffix = if correction > 0.0 { "with" } else { "without" }
+    let method = if given { "$groups-sample $desc test $suffix continuity correction" } else { "$groups-sample $desc $suffix continuity correction" }
+    let fit = hypothesis(method,named_stat("X-squared",statistic),named_stat("df",df),p)
+    let quantile = -normal_quantile(tail_alpha(options))
+    if single {
+        let k = x.nums[0]
+        let size = n.nums[0]
+        let lo = if side == .Less || k == 0.0 { 0.0 } else { score_limit(k-correction,size,-quantile).max(0.0) }
+        let hi = if side == .Greater || k == size { 1.0 } else { score_limit(k+correction,size,quantile).min(1.0) }
+        add_interval(mut fit,options,lo,hi)
+    } else if pair {
+        let a = estimate.nums[0]
+        let b = estimate.nums[1]
+        let half = correction*reciprocal+quantile*(a*(1.0-a)/n.nums[0]+b*(1.0-b)/n.nums[1]).sqrt()
+        add_interval(mut fit,options,if side == .Less { -1.0 } else { (difference-half).max(-1.0) },
+            if side == .Greater { 1.0 } else { (difference+half).min(1.0) })
+    }
+    if given { probs.names = estimate.names.clone() }
+    model_add(mut fit,"estimate",move estimate)
+    add_alternative(mut fit,side,move probs)
+    fit
+}
+
+priv fn contingency_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if math_flag(args,names,"simulate.p.value",false)? { fail Error { message: "simulated chi-squared tests are unavailable" } }
+    let (rows,cols) = if x.dim.is_empty() { (x.len(),1u64) } else { matrix_shape(x)? }
+    let matrix = rows > 1 && cols > 1
+    let total: f64 = 0.0
+    for a in x.nums { total += a }
+    if x.len() < 2 || total <= 0.0 { fail Error { message: "expected at least two cells with positive total" } }
+    let expected = numeric_like(x,.Double)
+    let variances: Vec<f64> = []
+    let correction: f64 = 0.0
+    if matrix {
+        if rows == 2 && cols == 2 && math_arg(args,names,"correct",2,1.0)? != 0.0 { correction = 0.5 }
+        let r: Vec<f64> = Vec.filled(rows,0.0)
+        let c: Vec<f64> = Vec.filled(cols,0.0)
+        for k in 0..x.len() { r[k%rows] += x.nums[k]; c[k/rows] += x.nums[k] }
+        for k in 0..x.len() {
+            let mean = r[k%rows]*c[k/rows]/total
+            expected.nums.push(mean)
+            variances.push(mean*(1.0-r[k%rows]/total)*(1.0-c[k/rows]/total))
+            correction = correction.min((x.nums[k]-mean).abs())
+        }
+    } else {
+        if argument(names,"y",1) is .Some(k) && args[k].kind != .Null { fail Error { message: "supply paired counts as a table" } }
+        let probs = if argument(names,"p",3) is .Some(i) { args[i].clone() }
+            else { Value { kind: .Double, nums: Vec.filled(x.len(),1.0/x.len().to_f64()) } }
+        if !finite_design(probs) || probs.len() != x.len() { fail Error { message: "invalid probabilities" } }
+        let sum: f64 = 0.0
+        for p in probs.nums { if p < 0.0 { fail Error { message: "negative probability" } }; sum += p }
+        if sum == 0.0 || ((sum-1.0).abs() > 1e-8 && !math_flag(args,names,"rescale.p",false)?) {
+            fail Error { message: "probabilities must sum to 1" }
+        }
+        for p in probs.nums {
+            expected.nums.push(total*p/sum)
+            variances.push(total*p/sum*(1.0-p/sum))
+        }
+    }
+    let residuals = numeric_like(x,.Double)
+    let standard = numeric_like(x,.Double)
+    let statistic: f64 = 0.0
+    for i in 0..x.len() {
+        let d = x.nums[i]-expected.nums[i]
+        statistic += (d.abs()-correction).pow(2.0)/expected.nums[i]
+        residuals.nums.push(d/expected.nums[i].sqrt())
+        standard.nums.push(d/variances[i].sqrt())
+    }
+    let df = if matrix { (rows-1)*(cols-1) } else { x.len()-1 }
+    let method = if !matrix { "Chi-squared test for given probabilities" }
+        else if correction > 0.0 { "Pearson's Chi-squared test with Yates' continuity correction" }
+        else { "Pearson's Chi-squared test" }
+    let fit = chi_test(method,"X-squared",statistic,df.to_f64())
+    model_add(mut fit,"observed",x.clone())
+    model_add(mut fit,"expected",move expected)
+    model_add(mut fit,"residuals",move residuals)
+    model_add(mut fit,"stdres",move standard)
+    fit
+}
+
+priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if !finite_design(x) { fail Error { message: "finite numeric counts required" } }
+    for k in x.nums { if k < 0.0 { fail Error { message: "negative count" } } }
+    match name {
+        "chisq.test" => return contingency_test(x,args,names)?
+        "binom.test" | "poisson.test" => return exact_count_test(x,name=="poisson.test",args,names)?
+        "prop.test" | "prop.trend.test" => return proportions_test(x,test_second(args,names,"n"),name=="prop.trend.test",args,names)?
+        _ => {}
+    }
+    if name == "mcnemar.test" {
+        let (n,m) = matrix_shape(x)?
+        if n < 2 || n != m { fail Error { message: "a square matrix is required" } }
+        let corrected = n == 2 && math_arg(args,names,"correct",2,1.0)? != 0.0 && x.nums[1] != x.nums[2]
+        let value: f64 = 0.0
+        for j in 0..n {
+            for i in 0..j {
+                let a = x.nums[i+n*j]
+                let b = x.nums[j+n*i]
+                value += ((a-b).abs()-math_truth(corrected)).pow(2.0)/(a+b)
+            }
+        }
+        let method = if corrected { "McNemar's Chi-squared test with continuity correction" } else { "McNemar's Chi-squared test" }
+        return chi_test(method,"McNemar's chi-squared",value,(n*(n-1)).to_f64()/2.0)
+    }
+    if x.dim.len() != 3 || x.dim[0] != 2 || x.dim[1] != 2 || x.dim[2] == 0 || matrix_count(x.dim)? != x.len() {
+        fail Error { message: "a 2 by 2 by K table is required" }
+    }
+    if math_flag(args,names,"exact",false)? { fail Error { message: "exact conditional inference is unavailable" } }
+    let observed: f64 = 0.0
+    let variance: f64 = 0.0
+    let numerator: f64 = 0.0
+    let denominator: f64 = 0.0
+    for k in 0..x.dim[2] {
+        let a = x.nums[4*k]
+        let b = x.nums[4*k+1]
+        let c = x.nums[4*k+2]
+        let d = x.nums[4*k+3]
+        let n = a+b+c+d
+        if n <= 1.0 { fail Error { message: "each stratum needs at least two observations" } }
+        numerator += a*d/n
+        denominator += b*c/n
+        observed += a-(a+b)*(a+c)/n
+        variance += (a+b)*(a+c)*(b+d)*(c+d)/(n*n*(n-1.0))
+    }
+    let correction = if math_flag(args,names,"correct",true)? && observed.abs() >= 0.5 { 0.5 } else { 0.0 }
+    let suffix = if correction > 0.0 { "with" } else { "without" }
+    let method = "Mantel-Haenszel chi-squared test $suffix continuity correction"
+    let fit = chi_test(method,"Mantel-Haenszel X-squared",(observed.abs()-correction).pow(2.0)/variance,1.0)
+    model_add(mut fit,"estimate",named_stat("common odds ratio",numerator/denominator))
+    fit
+}

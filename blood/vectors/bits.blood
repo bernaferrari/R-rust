@@ -1,0 +1,97 @@
+namespace rblood
+
+// R reserves INT_MIN and a particular NaN payload for missing values.
+// Keep those conversions confined to the binary interfaces.
+priv fn append_int_word(mut x: Value, bits: u64) {
+    let word = bits & 0xffffffff
+    if word == 0x80000000 { append_na(mut x) }
+    else { x.nums.push(word.to_u32().to_i32().to_f64()) }
+}
+
+priv fn bitwise(name: str, args: Vec<Value>) -> Value fails { Error } {
+    if args.len() < 2 && name != "bitwNot" { fail Error { message: "missing second operand" } }
+    let a = coerce_vector(args[0], .Integer)
+    let b = if name == "bitwNot" { integer(-1) } else { coerce_vector(args[1], .Integer) }
+    let out = Value { kind: .Integer }
+    if a.len() == 0 || b.len() == 0 { return out }
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let j = i % a.len()
+        let k = i % b.len()
+        if a.is_na(j) || b.is_na(k) { append_na(mut out); continue }
+        let left = a.nums[j].to_i64().to_u64() & 0xffffffff
+        let right = b.nums[k].to_i64().to_u64() & 0xffffffff
+        if right >= 32 && (name == "bitwShiftL" || name == "bitwShiftR") { append_na(mut out); continue }
+        let value = match name {
+            "bitwAnd" => left & right
+            "bitwOr" => left | right
+            "bitwShiftL" => left << right
+            "bitwShiftR" => left >> right
+            _ => left ^ right
+        }
+        append_int_word(mut out, value)
+    }
+    out
+}
+
+priv fn pack_bits(x: Value, mode: str) -> Value fails { Error } {
+    let width: u64 = match mode {
+        "raw" => 8
+        "integer" => 32
+        "double" => 64
+        _ => fail Error { message: "invalid 'type' argument" }
+    }
+    if !(x.kind is .Raw | .Integer | .Logical) { fail Error { message: "argument 'x' must be raw, integer or logical" } }
+    if x.len() % width != 0 { fail Error { message: "argument 'x' must be a multiple of $width long" } }
+    let out = Value { kind: vector_type(mode)? }
+    for i in 0..(x.len()/width) {
+        let word: u64 = 0
+        for j in 0..width {
+            let k = i*width+j
+            if x.is_na(k) { fail Error { message: "argument 'x' must not contain NAs" } }
+            word |= (x.nums[k].to_i64().to_u64() & 1) << j
+        }
+        if width == 8 { out.nums.push(word.to_f64()) }
+        else if width == 32 { append_int_word(mut out, word) }
+        else if word == 0x7ff00000000007a2 { append_na(mut out) }
+        else { out.nums.push(std.f64.from_bits(word)) }
+    }
+    out
+}
+
+priv fn bit_vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name.starts_with("bitw") { return bitwise(name, args)? }
+    if name == "packBits" { return pack_bits(args[0], string_arg(args, names, "type", 1, "raw"))? }
+    if (name == "rawShift" || name == "rawToBits") && args[0].kind != .Raw {
+        fail Error { message: "argument 'x' must be a raw vector" }
+    }
+    if name == "rawShift" {
+        let shift = numeric_arg(args, names, "n", 1, std.f64.NAN)
+        if !(shift.abs() <= 8.0) { fail Error { message: "argument 'n' must be a small integer" } }
+        let n = shift.abs().to_u64()
+        let result = args[0].clone()
+        for byte in mut result.nums {
+            let value = byte.to_u64()
+            byte = if shift < 0.0 { (value >> n).to_f64() } else { ((value << n) & 255).to_f64() }
+        }
+        return result
+    }
+    let width: u64 = if name == "rawToBits" { 8 } else if name == "intToBits" { 32 } else { 64 }
+    let words = name == "numToInts"
+    let count: u64 = if words { 2 } else { width }
+    if args[0].len() > MAX_LENGTH/count { fail Error { message: "bit vector too large" } }
+    let x = coerce_vector(args[0], if width == 64 { .Double } else { .Integer })
+    let out = Value { kind: if words { .Integer } else { .Raw } }
+    out.nums.reserve(x.len()*count)
+    for i in 0..x.len() {
+        let word: u64 = if width == 64 {
+            if x.is_na(i) { 0x7ff00000000007a2 } else { x.nums[i].to_bits() }
+        } else if x.is_na(i) { 0x80000000 } else { x.nums[i].to_i64().to_u64() }
+        if words {
+            append_int_word(mut out, word)
+            append_int_word(mut out, word >> 32)
+        } else {
+            for j in 0..width { out.nums.push(((word >> j) & 1).to_f64()) }
+        }
+    }
+    out
+}

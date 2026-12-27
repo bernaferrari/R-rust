@@ -1,0 +1,71 @@
+namespace rblood
+
+test "Welch test uses fractional df and a one-sided upper confidence bound" {
+    let x = Value { kind: .Double, nums: [1.0,3.0,4.0,7.0] }
+    let y = Value { kind: .Double, nums: [4.0,5.0,6.0] }
+    let fit = inference("t.test",[x,y,string("less")],["","","alternative"])?
+    assert (model_field(fit,"parameter")?.nums[0]-4.13429855217174).abs() < 1e-12
+    assert (model_field(fit,"p.value")?.nums[0]-0.206875318696727).abs() < 1e-12
+    let bounds = model_field(fit,"conf.int")?
+    assert bounds.nums[0] == -std.f64.INFINITY
+    assert (bounds.nums[1]-1.65814090477325).abs() < 1e-10
+}
+
+test "paired differences omit incomplete pairs before estimating variance" {
+    let a = Value { kind: .Double, nums: [2.0,0.0,6.0,9.0], na: [false,true] }
+    let b = Value { kind: .Double, nums: [1.0,1.0,0.0,2.0], na: [false,false,true] }
+    let fit = inference("t.test",[a,b,logical(true)],["","","paired"])?
+    assert model_field(fit,"estimate")?.nums[0] == 4.0
+    assert model_field(fit,"stderr")?.nums[0] == 3.0
+    assert (model_field(fit,"p.value")?.nums[0]-0.409665529398267).abs() < 1e-12
+}
+
+test "exact binomial mass ordering and boundary confidence limits" {
+    let fit = count_test("binom.test",[number(0.0),number(7.0),number(0.2)],["","",""])?
+    assert (model_field(fit,"p.value")?.nums[0]-0.3577472).abs() < 1e-13
+    let limits = model_field(fit,"conf.int")?
+    assert limits.nums[0] == 0.0
+    assert (limits.nums[1]-0.409616397225003).abs() < 1e-12
+    let other = count_test("binom.test",[number(4.0),number(7.0),number(0.2)],["","",""])?
+    assert (model_field(other,"p.value")?.nums[0]-0.033344).abs() < 1e-13
+}
+
+test "rank inference conditions on tied midranks and preserves observed order" {
+    let x = Value { kind: .Double, nums: [1.0,3.0,3.0] }
+    let y = Value { kind: .Double, nums: [3.0,4.0,7.0] }
+    let fit = rank_test("wilcox.test",[x,y],["",""])?
+    assert model_field(fit,"statistic")?.nums[0] == 1.0
+    assert (model_field(fit,"p.value")?.nums[0]-0.3).abs() < 1e-14
+    let a = Value { kind: .Integer, nums: [1.0,2.0,2.0,5.0,5.0,6.0] }
+    let g = Value { kind: .Integer, nums: [1.0,1.0,1.0,2.0,2.0,2.0] }
+    let kw = group_tests("kruskal.test",[a,g],["",""])?
+    assert (model_field(kw,"p.value")?.nums[0]-0.0431144467830754).abs() < 1e-12
+}
+
+test "Hommel and BY adjustments restore input positions and preserve names" {
+    let p = Value { kind: .Double, nums: [0.05,0.03,0.001,0.2,0.3], names: ["a","b","c","d","e"] }
+    let hommel = adjusted_p(p,"hommel",5)?
+    let expected: Vec<f64> = [0.15,0.1,0.005,0.3,0.3]
+    for i in 0..5 { assert (hommel.nums[i]-expected[i]).abs() < 1e-12 }
+    let by = adjusted_p(p,"BY",5)?
+    assert by.names == p.names
+    assert (by.nums[0]-0.190277777777778).abs() < 1e-12
+}
+
+test "invalid count, rank and sample dimensions fail through the error channel" {
+    let bad_n = try count_test("binom.test",[integer(9),integer(8)],["",""])
+    assert bad_n.is_err()
+    let bad_prop = try count_test("prop.test",[integer(3)],[""])
+    assert bad_prop.is_err()
+    let bad_rank = try rank_test("mood.test",[integer(1),integer(2)],["",""])
+    assert bad_rank.is_err()
+    let bad_pair = try inference("t.test",[integer(1),logical(true)],["","paired"])
+    assert bad_pair.is_err()
+}
+
+test "Tukey hinges include the central observation and keep original outlier order" {
+    let x = Value { kind: .Double, nums: [100.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,-90.0] }
+    let fit = descriptive("boxplot.stats",[x],[""])?
+    assert model_field(fit,"stats")?.nums == [1.0,2.0,4.0,6.0,7.0]
+    assert model_field(fit,"out")?.nums == [100.0,-90.0]
+}

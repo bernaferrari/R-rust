@@ -19,24 +19,36 @@ priv enum PrimitiveGroup {
     Loader
     Graphics
     Table
+    Calendar
+    Serialization
+    Packages
+    Classes
+    Binding
+    Stack
 }
 
 priv fn family(name: str) -> Option<PrimitiveGroup> {
     match name {
         "options" | "getOption" => .Some(.Options)
         "all.equal" | "all.equal.numeric" => .Some(.Equality)
+        "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "load" => .Some(.Serialization)
+        ".libPaths" | "find.package" | "system.file" => .Some(.Packages)
+        "setClass" | "isS4" | "new" | "is" | "slot" | "slot<-" | "slotNames" | "@" | "@<-" | "validObject" => .Some(.Classes)
         "is.loaded" => .Some(.Loader)
         "RNGkind" | "set.seed" | "runif" | "rnorm" | "sample" | "sample.int" => .Some(.Random)
         "model.matrix" | "model.matrix.lm" | "formula" | "lm" | "glm" | "getCall" | "model.offset" => .Some(.Formula)
-        "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
-        "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
+        "body" | "formals" | "is.recursive" | "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
+        "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
         "cat" | "print" | "print.default" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
-        "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
+        "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "makeActiveBinding" => .Some(.Binding)
+        "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
+        "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
-        "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Map" => .Some(.Apply)
+        "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Map" => .Some(.Apply)
         "identity" | "force" | "I" => .Some(.Identity)
         "invokeRestart" | "conditionMessage" | "conditionCall" => .Some(.Condition)
         _ => {
+            if is_calendar_builtin(name) { return .Some(.Calendar) }
             if is_table_builtin(name) { return .Some(.Table) }
             if is_graphics_builtin(name) { return .Some(.Graphics) }
             if is_file_builtin(name) { return .Some(.File) }
@@ -61,14 +73,23 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if name is "$<-" | "[[<-" {
             if args.len() != 3 { fail Error { message: "wrong arguments for subsetting an environment" } }
             if scope == 1 { fail Error { message: "cannot assign values in the empty environment" } }
-            bind_value(mut s, scope, key, args[2].clone())
+            bind_value(mut s, scope, key, args[2].clone())?
             return args[0].clone()
         }
         if !s.frames[scope].locals.contains(key) { return Value {} }
         return lookup_symbol(mut s, scope, key, false)?
     }
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
-    let result = match op {
+    if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if name == "c" && !args.is_empty() && args[0].s4 { return named_list(args,names)? }
+    let group = if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    let result = match group {
+        .Calendar => {
+            let zone = s.files.variables.lookup("TZ") ?? "UTC"
+            if zone.is_empty() { zone = "UTC" }
+            if !cal_finite(s.unix_time) { fail Error { message: "clock out of range" } }
+            return cal_call(name,args,names,zone,s.unix_time)?
+        }
         .Table => {
             let result = table_builtin(mut s.files, name, args, names)?
             if name.starts_with("write.") {
@@ -92,6 +113,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             return x
         }
+        .Serialization => return persistence(mut s, env, name, args, names)?
+        .Packages => return package_builtin(mut s,name,args,names)?
+        .Binding => return binding_builtin(mut s,name,args)?
+        .Stack => return stack_builtin(mut s,env,name,args)?
+        .Classes => return class_builtin(mut s,env,name,args,names)?
         .Options => return option_builtin(mut s, name, args, names)?
         .Equality => return equal_values(args, names)?
         .Loader => return logical(false)
@@ -133,7 +159,14 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
 
 priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let target = env
-    if argument(names, "envir", std.u64.MAX) is .Some(i) {
+    if name is "parent.env<-" | "as.environment" | "pos.to.env" { return as_environment(mut s,name,args)? }
+    let pos: u64 = match name {
+        "exists" | "get" => 1
+        "assign" => 2
+        "ls" | "objects" => 0
+        _ => std.u64.MAX
+    }
+    if argument(names, "envir", pos) is .Some(i) {
         if !(args[i].kind is .Environment) { fail Error { message: "invalid 'envir' argument" } }
         target = args[i].id
     }
@@ -178,9 +211,13 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             return result
         }
         "rm" | "remove" => {
+            if s.frames[target].locked { fail Error { message: "cannot remove bindings from a locked environment" } }
             for i in 0..args.len() {
                 if names[i] is "envir" | "inherits" { continue }
-                for key in args[i].strings { let _ = s.frames[target].locals.remove(key) }
+                for key in args[i].strings {
+                    let _ = s.frames[target].locals.remove(key)
+                    let _ = s.frames[target].locked_bindings.remove(key)
+                }
             }
             s.visible = false
             return Value {}
@@ -194,7 +231,7 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         if args.len() < 2 { fail Error { message: "argument \"value\" is missing, with no default" } }
         if inherits { target = locate_binding(s, target, key) ?? 0 }
         if target == 1 { fail Error { message: "cannot assign values in the empty environment" } }
-        bind_value(mut s, target, key, args[1].clone())
+        bind_value(mut s, target, key, args[1].clone())?
         s.visible = false
         return args[1].clone()
     }

@@ -218,6 +218,7 @@ priv fn repeat_text(name: str, args: Vec<Value>) -> Value fails { Error } {
     if x.len() == 0 || counts.len() == 0 { return out }
     let n = std.num.max(x.len(), counts.len())
     if x.len() == n { out.names = x.names.clone() }
+    let remaining = MAX_LENGTH
     if trim {
         out.dim = x.dim.clone()
         out.attrs = x.attrs.clone()
@@ -232,7 +233,10 @@ priv fn repeat_text(name: str, args: Vec<Value>) -> Value fails { Error } {
         if x.is_na(i) || counts.is_na(j) { append_na(mut out); continue }
         let s = factor_label(x, i)
         let count = counts.nums[j].to_u64()
-        if !trim && count > 0 && s.len() > MAX_LENGTH / count { fail Error { message: "invalid 'times' value" } }
+        if !trim {
+            if count > 0 && s.len() > remaining / count { fail Error { message: "invalid 'times' value" } }
+            remaining -= s.len() * count
+        }
         if trim && byte_mark(x, i) { fail reject_bytes() }
         out.strings.push(if trim { clip_text(s, count) } else { s.repeat(count) })
         if byte_mark(x, i) { mark_bytes(mut out, k) }
@@ -282,7 +286,7 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "format" | "format.default" | "format.info" | "format.data.frame" => format_vector(name, args, names)?
         "Encoding<-" => set_encoding(args)?
         "sprintf" => sprintf(args)?
-        "regexpr" | "gregexpr" => match_positions(name, args, names)?
+        "regexpr" | "gregexpr" | "regexec" => match_positions(name, args, names)?
         "regmatches" => extract_matches(args, names)?
         "strwrap" => wrap_words(args, names)?
         "grep" | "grepl" | "sub" | "gsub" => find_text(name, args, names)?
@@ -299,81 +303,4 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         }
         _ => text_transform(name, args)?
     }
-}
-
-// Literal patterns also cover regular expressions without metacharacters.
-// Reject unsupported expressions rather than silently treating them as text.
-priv fn literal_pattern(pattern: str, fixed: bool) fails { Error } {
-    if fixed { return }
-    for c in pattern.chars() {
-        if ".^$$*+?()[]{}|\\".contains(std.text.from_scalar(c)) {
-            fail Error { message: "regular expressions are not implemented, use fixed = TRUE for literal matching" }
-        }
-    }
-}
-
-priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let sub = name == "sub" || name == "gsub"
-    let input: u64 = if sub { 2 } else { 1 }
-    if args.len() <= input { fail Error { message: "missing text argument" } }
-    let x = args[input]
-    let pattern = args[0].text(0)
-    let fixed = numeric_arg(args, names, "fixed", std.u64.MAX, 0.0) != 0.0
-    let fold = !fixed && numeric_arg(args, names, "ignore.case", std.u64.MAX, 0.0) != 0.0
-    let invert = numeric_arg(args, names, "invert", std.u64.MAX, 0.0) != 0.0
-    let values = numeric_arg(args, names, "value", std.u64.MAX, 0.0) != 0.0
-    literal_pattern(pattern, fixed)?
-    if sub && (pattern.is_empty() || fold) { fail Error { message: "unsupported substitution pattern" } }
-    let needle = if fold { std.text.lower(pattern) } else { pattern.clone() }
-    let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
-    if sub { out.names = x.names.clone() }
-    for i in 0..x.len() {
-        let s = factor_label(x, i)
-        let source = if fold { std.text.lower(s) } else { s.clone() }
-        let found = !x.is_na(i) && source.contains(needle)
-        if sub {
-            let replacement = args[1].text(0)
-            if x.is_na(i) || (found && args[1].is_na(0)) { append_na(mut out) }
-            else if !found { out.strings.push(move s) }
-            else if name == "gsub" { out.strings.push(s.replace(needle, replacement)) }
-            else {
-                let start = s.find(needle) ?? 0
-                let end = start + needle.len()
-                out.strings.push("${s[0..start]}$replacement${s[end..s.len()]}")
-            }
-        } else if name == "grepl" {
-            out.nums.push(if found { 1.0 } else { 0.0 })
-        } else if found != invert {
-            if values {
-                append_element(mut out, x, i)
-                if !x.names.is_empty() { out.names.push(x.names.get_cloned(i) ?? "") }
-            } else { out.nums.push((i + 1).to_f64()) }
-        }
-    }
-    out
-}
-
-priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 || args[0].kind != .Character || args[1].kind != .Character {
-        fail Error { message: "non-character argument" }
-    }
-    let fixed = numeric_arg(args, names, "fixed", 2, 0.0) != 0.0
-    let out = Value { kind: .List, names: args[0].names.clone() }
-    for i in 0..args[0].len() {
-        let s = args[0].text(i)
-        let j = i % std.num.max(1, args[1].len())
-        let sep = args[1].strings.get_cloned(j) ?? ""
-        literal_pattern(sep, fixed)?
-        let pieces = Value { kind: .Character }
-        if args[0].is_na(i) { append_na(mut pieces) }
-        else if args[1].is_na(j) { pieces.strings.push(move s) }
-        else if sep.is_empty() {
-            for c in s.chars() { pieces.strings.push(std.text.from_scalar(c)) }
-        } else if !s.is_empty() {
-            pieces.strings = s.split(sep)
-            if s.ends_with(sep) { let _ = pieces.strings.pop() ?? "" }
-        }
-        out.items.push(move pieces)
-    }
-    out
 }

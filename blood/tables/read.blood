@@ -142,6 +142,10 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         if args[i].strings.len() != labels.len() { fail Error { message: "invalid column names" } }
         labels = args[i].strings.clone()
     }
+    if io_flag(args, names, "check.names", std.u64.MAX, true) {
+        let repaired = column_names(labels, true, true, true, ".")
+        labels = move repaired
+    }
     let out = Value { kind: .List, classes: ["data.frame"] }
     out.attrs.insert("row.names", row_numbers(n))
     for j in 0..columns.len() {
@@ -155,4 +159,48 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         out.items.push(decode_column(columns[j], requested, decimal_mark, factors)?)
     }
     out
+}
+
+// Fixed widths are measured in Unicode scalars. A negative width skips
+// input, whereas a zero width creates an all-missing output column.
+priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names, "widths", 1) else { fail Error { message: "missing 'widths'" } }
+    let widths = coerce_vector(args[k], .Integer)
+    if widths.len() == 0 || !widths.na.is_empty() { fail Error { message: "invalid widths" } }
+    let columns: Vec<Value> = []
+    for width in widths.nums { if width >= 0.0 { columns.push(Value { kind: .Character }) } }
+    if columns.is_empty() { fail Error { message: "no columns to read" } }
+    let skip = checked_length(io_number(args, names, "skip", std.u64.MAX, 0.0))?
+    let limit = io_number(args, names, "n", std.u64.MAX, -1.0)
+    let lines = source.split("\n")
+    let rows: u64 = 0
+    for i in skip..lines.len() {
+        if limit >= 0.0 && rows.to_f64() >= limit { break }
+        let line = lines[i]
+        if i + 1 == lines.len() && line.is_empty() { break }
+        if rows >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
+        let cursor: u64 = 0
+        let col: u64 = 0
+        for width in widths.nums {
+            let start = cursor
+            for _ in 0..width.abs().to_u64() {
+                if cursor >= line.len() || line.byte(cursor) == 13 { break }
+                cursor += std.text.decode_char(line, cursor).len
+            }
+            if width < 0.0 { continue }
+            let field = line[start..cursor]
+            if field.is_empty() || field == "NA" { append_na(mut columns[col]) }
+            else { columns[col].strings.push(field.clone()) }
+            col += 1
+        }
+        rows += 1
+    }
+    let labels = if argument(names, "col.names", std.u64.MAX) is .Some(j) { args[j].strings.clone() }
+        else { Vec.from_fn(columns.len()) { j => "V${j+1}" } }
+    if labels.len() != columns.len() { fail Error { message: "invalid column names" } }
+    let frame = Value { kind: .List, classes: ["data.frame"], names: move labels }
+    let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
+    for column in columns { frame.items.push(decode_column(column, "NA", ".", factors)?) }
+    frame.attrs.insert("row.names", row_numbers(rows))
+    frame
 }

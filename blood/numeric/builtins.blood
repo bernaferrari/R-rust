@@ -3,7 +3,7 @@ namespace rblood
 // Name lookup and execution share one registry. The evaluator handles the
 // short-circuit operators before eagerly evaluating ordinary primitives.
 @derive(Copy, Eq)
-priv enum MathGroup { Operator, Math, Sequence, Summary, Matrix, Regression, Glm, Unknown }
+priv enum MathGroup { Operator, Math, Sequence, Summary, Matrix, Regression, Glm, Descriptive, Inference, Counts, Rank, Groups, Multivariate, Spectral, Unknown }
 
 priv fn math_group(name: str) -> MathGroup {
     match name {
@@ -34,6 +34,16 @@ priv fn math_group(name: str) -> MathGroup {
         "cooks.distance" | "lm.influence" | "influence" | "qr.influence" |
         "summary" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
         "weights" | "variable.names" | "case.names" | "nobs" => .Regression
+        "p.adjust" | "fivenum" | "mad" | "boxplot.stats" | "ppoints" | "qqnorm" => .Descriptive
+        "t.test" | "var.test" | "cor.test" | "Box.test" => .Inference
+        "chisq.test" | "prop.test" | "prop.trend.test" | "binom.test" | "poisson.test" |
+        "mcnemar.test" | "mantelhaen.test" => .Counts
+        "wilcox.test" | "mood.test" | "ansari.test" => .Rank
+        "kruskal.test" | "bartlett.test" | "fligner.test" | "friedman.test" | "quade.test" |
+        "pairwise.t.test" | "pairwise.wilcox.test" | "pairwise.prop.test" => .Groups
+        "dist" | "as.dist" | "as.matrix" | "as.matrix.dist" | "labels" | "labels.dist" |
+        "isSymmetric" | "mahalanobis" | "cov.wt" | "cov2cor" => .Multivariate
+        "svd" | "norm" | "kappa" | "rcond" | "prcomp" | "prcomp.default" => .Spectral
         _ => .Unknown
     }
 }
@@ -55,6 +65,13 @@ pub fn numeric(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
         .Matrix => .Some(math_matrix(name, args, names)?)
         .Glm => .Some(glm_builtin(name,args,names)?)
         .Regression => .Some(regression_builtin(name, args, names)?)
+        .Descriptive => .Some(descriptive(name, args, names)?)
+        .Inference => .Some(inference(name, args, names)?)
+        .Counts => .Some(count_test(name, args, names)?)
+        .Rank => .Some(rank_test(name, args, names)?)
+        .Groups => .Some(group_tests(name, args, names)?)
+        .Multivariate => .Some(multivariate(name, args, names)?)
+        .Spectral => .Some(spectral(name, args, names)?)
         .Unknown => .None
     }
 }

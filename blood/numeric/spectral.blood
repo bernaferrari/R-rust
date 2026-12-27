@@ -1,0 +1,217 @@
+namespace rblood
+
+priv struct SingularSystem {
+    d: Vec<f64>
+    u: Value
+    v: Value
+}
+
+priv fn rotate_columns(mut data: Vec<f64>, n: u64, a: u64, b: u64, c: f64, s: f64) {
+    for i in 0..n {
+        let x = data[i+n*a]
+        let y = data[i+n*b]
+        data[i+n*a] = c*x - s*y
+        data[i+n*b] = s*x + c*y
+    }
+}
+
+// Cyclic one-sided Jacobi SVD. Each rotation orthogonalizes a pair of
+// columns while applying the same rotation to V. Avoid forming X'X, whose
+// condition number would square the sensitivity of the original problem.
+priv fn singular_system(x: Value) -> SingularSystem fails { Error } {
+    let (rows,cols) = matrix_shape(x)?
+    if !finite_design(x) || rows == 0 || cols == 0 { fail Error { message: "a finite, nonempty numeric matrix is required" } }
+    let wide = rows < cols
+    let n = std.num.max(rows,cols)
+    let p = std.num.min(rows,cols)
+    let a = if wide { transpose_matrix(x)?.nums.clone() } else { x.nums.clone() }
+    let v = Vec.filled<f64>(matrix_count([p,p])?,0.0)
+    for i in 0..p { v[i*(p+1)] = 1.0 }
+    let scale: f64 = 0.0
+    for z in a { scale = scale.max(z.abs()) }
+    if scale > 0.0 {
+        for i in 0..a.len() { a[i] /= scale }
+    }
+    for _ in 0..80 {
+        let changed = false
+        for j in 0..p {
+            for k in 0..j {
+                let u: f64 = 0.0
+                let w: f64 = 0.0
+                let dot: f64 = 0.0
+                for i in 0..n {
+                    let left = a[i+k*n]
+                    let right = a[i+j*n]
+                    u += left*left
+                    w += right*right
+                    dot += left*right
+                }
+                if u == 0.0 || w == 0.0 || dot.abs() <= 8.0*std.f64.EPSILON*u.sqrt()*w.sqrt() { continue }
+                let tau = (w-u)/(2.0*dot)
+                let tangent = (if tau < 0.0 { -1.0 } else { 1.0 })/(tau.abs()+tau.hypot(1.0))
+                if tangent == 0.0 { continue }
+                let c = 1.0/tangent.hypot(1.0)
+                rotate_columns(mut a,n,k,j,c,tangent*c)
+                rotate_columns(mut v,p,k,j,c,tangent*c)
+                changed = true
+            }
+        }
+        if !changed { break }
+    } else { fail Error { message: "Jacobi SVD did not converge" } }
+    let norms = Vec.from_fn<f64>(p) { j => qr_norm(a,j*n,(j+1)*n) }
+    let order = sample_order(norms)
+    let d: Vec<f64> = []
+    let left = Value { kind: .Double, dim: [n,p], nums: Vec.filled(n*p,0.0) }
+    let right = Value { kind: .Double, dim: [p,p], nums: Vec.filled(p*p,0.0) }
+    for j in 0..p {
+        let k = order[p-j-1]
+        d.push(norms[k]*scale)
+        for i in 0..p { right.nums[i+j*p] = v[i+k*p] }
+        if norms[k] > 0.0 {
+            for i in 0..n { left.nums[i+j*n] = a[i+k*n]/norms[k] }
+        } else {
+            // Complete a basis for a zero singular value by projecting
+            // coordinate vectors twice onto the orthogonal complement.
+            for axis in 0..n {
+                for i in 0..n { left.nums[i+j*n] = math_truth(i == axis) }
+                for _ in 0..2 {
+                    for b in 0..j {
+                        let dot: f64 = 0.0
+                        for i in 0..n { dot += left.nums[i+j*n]*left.nums[i+b*n] }
+                        for i in 0..n { left.nums[i+j*n] -= dot*left.nums[i+b*n] }
+                    }
+                }
+                let length = qr_norm(left.nums,j*n,(j+1)*n)
+                if length > 1e-8 {
+                    for i in 0..n { left.nums[i+j*n] /= length }
+                    break
+                }
+            }
+        }
+    }
+    if wide { SingularSystem { d, u: move right, v: move left } }
+    else { SingularSystem { d, u: move left, v: move right } }
+}
+
+priv fn leading_columns(x: Value, n: u64) -> Value fails { Error } {
+    let (rows,cols) = matrix_shape(x)?
+    if n > cols { fail Error { message: "only economy singular vectors are available" } }
+    Value { kind: .Double, dim: [rows,n], nums: Vec.from_fn<f64>(rows*n) { i => x.nums[i] } }
+}
+
+priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if x.len() == 0 { return 0.0 }
+    if kind == "2" { return singular_system(x)?.d[0] }
+    if kind is "F" | "f" | "E" | "e" { return qr_norm(x.nums,0,x.len()) }
+    let rows = kind is "I" | "i"
+    let maximum = kind is "M" | "m"
+    if !rows && !maximum && !(kind is "1" | "O" | "o") { fail Error { message: "invalid matrix norm" } }
+    let bound: f64 = 0.0
+    let outer = if rows { n } else { p }
+    let inner = if rows { p } else { n }
+    for j in 0..outer {
+        let total: f64 = 0.0
+        for i in 0..inner {
+            let z = x.nums[if rows { j+i*n } else { i+j*n }].abs()
+            if maximum { bound = bound.max(z) } else { total += z }
+        }
+        bound = bound.max(total)
+    }
+    bound
+}
+
+priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = as_data_matrix(args[0])?
+    let (n,p) = matrix_shape(x)?
+    if !x.is_numeric() { fail Error { message: "numeric matrix required" } }
+    if name == "norm" {
+        for i in 0..x.len() {
+            if x.is_na(i) { return missing(.Double) }
+            if x.is_nan(i) { return number(std.f64.NAN) }
+            if x.nums[i].is_infinite() { return number(std.f64.INFINITY) }
+        }
+        return number(matrix_norm(x,string_arg(args,names,"type",1,"O"))?)
+    }
+    if n == 0 || p == 0 || !finite_design(x) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
+    if name == "kappa" || name == "rcond" {
+        let exact = name == "kappa" && math_arg(args,names,"exact",1,0.0)? != 0.0
+        let norm = string_arg(args,names,"norm",if name == "kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
+        if norm == "2" {
+            let s = singular_system(x)?
+            let smallest = s.d[s.d.len()-1]
+            return number(if name == "kappa" { s.d[0]/smallest } else { smallest/s.d[0] })
+        }
+        if n != p { fail Error { message: "non-square matrices require the spectral norm" } }
+        let inverse = if argument(names,"inv_z",std.u64.MAX) is .Some(i) { args[i].clone() }
+            else { linear_algebra("solve",[x.clone()],[""]) ?? Value {} }
+        if inverse.kind == .Null { return number(if name == "kappa" { std.f64.INFINITY } else { 0.0 }) }
+        if !finite_design(inverse) || inverse.dim != x.dim { fail Error { message: "invalid inverse matrix" } }
+        let cond = matrix_norm(x,norm)? * matrix_norm(inverse,norm)?
+        return number(if name == "kappa" { cond } else { 1.0/cond })
+    }
+    if name == "svd" {
+        let system = singular_system(x)?
+        let m = system.d.len().to_f64()
+        let nu = checked_count(math_arg(args,names,"nu",1,m)?)?
+        let nv = checked_count(math_arg(args,names,"nv",2,m)?)?
+        let result = Value { kind: .List }
+        model_add(mut result,"d",Value { kind: .Double, nums: system.d.clone() })
+        if nu > 0 { model_add(mut result,"u",leading_columns(system.u,nu)?) }
+        if nv > 0 { model_add(mut result,"v",leading_columns(system.v,nv)?) }
+        return result
+    }
+    if n < 2 { fail Error { message: "principal components require at least two observations" } }
+    let labels = axis_labels(x,1)
+    let center = if argument(names,"center",2) is .Some(k) { args[k].clone() } else { logical(true) }
+    let scale = if argument(names,"scale.",3) is .Some(k) { args[k].clone() } else { logical(false) }
+    if !finite_design(center) || !finite_design(scale) { fail Error { message: "invalid centering or scaling vector" } }
+    let center_flag = center.kind == .Logical && center.len() == 1
+    let scale_flag = scale.kind == .Logical && scale.len() == 1
+    if (!center_flag && center.len() != p) || (!scale_flag && scale.len() != p) {
+        fail Error { message: "invalid centering or scaling length" }
+    }
+    let subtract = !center_flag || center.nums[0] != 0.0
+    let divide = !scale_flag || scale.nums[0] != 0.0
+    if center_flag && subtract { center = Value { kind: .Double, names: labels.clone() } }
+    if scale_flag && divide { scale = Value { kind: .Double, names: labels.clone() } }
+    x.kind = .Double
+    let divisor = (n-1).to_f64().sqrt()
+    for j in 0..p {
+        if subtract {
+            if center_flag {
+                let sum = Accumulator {}
+                for i in 0..n { accumulate_number(mut sum,x.nums[i+j*n]) }
+                center.nums.push(accumulated_number(sum)/n.to_f64())
+            }
+            for i in 0..n { x.nums[i+j*n] -= center.nums[j] }
+        }
+        if divide {
+            if scale_flag { scale.nums.push(qr_norm(x.nums,j*n,(j+1)*n)/divisor) }
+            if scale.nums[j] == 0.0 { fail Error { message: "cannot rescale a constant column to unit variance" } }
+            for i in 0..n { x.nums[i+j*n] /= scale.nums[j] }
+        }
+    }
+    let s = singular_system(x)?
+    let requested = checked_count(math_arg(args,names,"rank.",5,s.d.len().to_f64())?)?
+    if requested == 0 { fail Error { message: "invalid principal component rank" } }
+    let count = std.num.min(requested,s.d.len())
+    if argument(names,"tol",4) is .Some(k) && args[k].kind != .Null {
+        let threshold = math_arg(args,names,"tol",4,0.0)?*s.d[0]
+        while count > 0 && s.d[count-1] <= threshold { count -= 1 }
+    }
+    let rotation = leading_columns(s.v,count)?
+    let axes = Vec.from_fn<str>(count) { i => "PC${i+1}" }
+    label_matrix(mut rotation,move labels,axes.clone())
+    let result = Value { kind: .List, classes: ["prcomp"] }
+    model_add(mut result,"sdev",Value { kind: .Double, nums: Vec.from_fn<f64>(s.d.len()) { i => s.d[i]/divisor } })
+    model_add(mut result,"rotation",rotation.clone())
+    model_add(mut result,"center",move center)
+    model_add(mut result,"scale",move scale)
+    if math_arg(args,names,"retx",1,1.0)? != 0.0 {
+        let scores = matrix_product("%*%",x,rotation)?
+        label_matrix(mut scores,axis_labels(x,0),move axes)
+        model_add(mut result,"x",move scores)
+    }
+    result
+}

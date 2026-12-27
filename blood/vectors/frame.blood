@@ -17,11 +17,29 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         let name = names.get_cloned(i) ?? ""
         if name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
            name == "check.rows" || name == "fix.empty.names" || args[i].kind == .Null { continue }
+        if args[i].classes.contains("data.frame") {
+            n = std.num.max(n, frame_rows(args[i]))
+            for j in 0..args[i].items.len() {
+                let inner = args[i].names.get_cloned(j) ?? "X${j+1}"
+                frame.names.push(if name.is_empty() { inner.clone() } else { "$name.$inner" })
+                frame.items.push(args[i].items[j].clone())
+            }
+            continue
+        }
         n = std.num.max(n, args[i].len())
         frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
         frame.items.push(args[i].clone())
     }
+    if io_flag(args, names, "check.names", std.u64.MAX, true) {
+        let repaired = column_names(frame.names, true, true, true, ".")
+        frame.names = move repaired
+    }
+    let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     for col in mut frame.items {
+        if factors && col.kind == .Character {
+            let factor = grouped_factor(col, false)?
+            col = move factor
+        }
         if col.len() != n {
             if col.len() == 0 || n % col.len() != 0 {
                 fail Error { message: "arguments imply differing number of rows: ${col.len()}, $n" }
@@ -58,28 +76,51 @@ priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fail
 
 priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value fails { Error } {
     let out = Value { kind: .Integer, classes: ["factor"] }
-    if ordered || numeric_arg(args, names, "ordered", 5, 0.0) != 0.0 { out.classes = ["ordered", "factor"] }
+    if ordered || numeric_arg(args, names, "ordered", 4, 0.0) != 0.0 { out.classes = ["ordered", "factor"] }
     let data = args.get_cloned(0) ?? Value {}
     out.names = data.names.clone()
+    let skip = if argument(names, "exclude", 3) is .Some(i) { coerce_vector(args[i], .Character) } else { missing(.Character) }
+    let excluded: Set<str> = Set.new()
+    for j in 0..skip.len() { if !skip.is_na(j) { let _ = excluded.insert(skip.strings[j].clone()) } }
+    let keep_missing = !skip.na.contains(true)
     if argument(names, "levels", 1) is .Some(i) {
-        out.levels = coerce_vector(args[i], .Character).strings
+        let levels = coerce_vector(args[i], .Character)
+        for j in 0..levels.len() {
+            if levels.is_na(j) {
+                if keep_missing {
+                    out.missing_level = .Some(out.levels.len())
+                    out.levels.push("<NA>")
+                }
+            } else if !excluded.contains(levels.strings[j]) { out.levels.push(levels.strings[j].clone()) }
+        }
     } else {
         let seen: Set<str> = Set.new()
         let indices: Vec<u64> = []
+        let absent = false
         for i in 0..data.len() {
-            if !data.is_na(i) && seen.insert(factor_label(data, i)) { indices.push(i) }
+            if data.is_na(i) || is_missing_level(data, i) { absent = true; continue }
+            let label = factor_label(data, i)
+            if !excluded.contains(label) && seen.insert(move label) { indices.push(i) }
         }
         indices.sort_by { a, b => vector_order(data, a, b) }
         for i in indices { out.levels.push(factor_label(data, i)) }
+        if absent && keep_missing {
+            out.missing_level = .Some(out.levels.len())
+            out.levels.push("<NA>")
+        }
     }
     let codes: Map<str, u64> = Map.new()
     for i in 0..out.levels.len() {
+        if out.missing_level == .Some(i) { continue }
         if codes.contains(out.levels[i]) { fail Error { message: "factor level [${i + 1}] is duplicated" } }
         codes.insert(out.levels[i].clone(), i + 1)
     }
     for i in 0..data.len() {
         let code = codes.lookup(factor_label(data, i)) ?? 0
-        if data.is_na(i) || code == 0 { append_na(mut out) } else { out.nums.push(code.to_f64()) }
+        if data.is_na(i) || is_missing_level(data, i) {
+            if out.missing_level is .Some(k) { out.nums.push((k+1).to_f64()) }
+            else { append_na(mut out) }
+        } else if code == 0 { append_na(mut out) } else { out.nums.push(code.to_f64()) }
     }
     if argument(names, "labels", 2) is .Some(i) {
         let tags = coerce_vector(args[i], .Character)
@@ -171,7 +212,11 @@ priv fn cross_counts(cols: Vec<Value>, labels: Vec<str>, weights: Value, remove_
 
 priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
     if !v.classes.contains("factor") {
-        v.levels = coerce_vector(labels, .Character).strings
+        let levels = coerce_vector(labels, .Character)
+        v.levels = levels.strings.clone()
+        let missing_at = levels.na.index_of(true) ?? NA_INDEX
+        v.missing_level = if missing_at == NA_INDEX { .None } else { .Some(missing_at) }
+        if v.missing_level is .Some(k) && k < v.levels.len() { v.levels[k] = "<NA>" }
         return
     }
     let mapped = Value { kind: .Character }
@@ -204,6 +249,7 @@ priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
         v.nums[i] = code.to_f64()
     }
     v.levels = move distinct
+    v.missing_level = .None
 }
 
 priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {

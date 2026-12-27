@@ -107,7 +107,10 @@ priv fn enter_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>, move method
             s.promises.push(Promise { node: fun.args[j], env, absent: true })
         }
     }
+    frame.function_id = .Some(id)
     s.frames.push(move frame)
+    s.stack.push(env)
+    defer { let _ = s.stack.pop() ?? 0 }
     defer run_exit(mut s, env)?
     let body = fun.args[fun.names.len()]
     eval(mut s, env, body) catch {
@@ -160,14 +163,15 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
             continue
         }
         let label = call.names[i - 1].clone()
-        if name == "data.frame" && label.is_empty() && child.kind is .Symbol { label = child.text.clone() }
         if name is "lm" | "glm" && label is "weights" | "offset" | "subset" | "na.action" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)
-        } else if (name == "$" && i == 2) || (name == "rm" && child.kind is .Symbol && label.is_empty()) {
+        } else if (name is "$" | "@" && i == 2) || (name is "rm" | "save" && child.kind is .Symbol && label.is_empty()) {
             args.push(string(child.text))
         } else {
             args.push(eval(mut s, env, expr)?)
         }
+        if name == "data.frame" && label.is_empty() && child.kind is .Symbol &&
+            !args[args.len()-1].classes.contains("data.frame") { label = child.text.clone() }
         names.push(move label)
     }
     builtin(mut s, env, name, args, names)?

@@ -17,7 +17,14 @@ priv fn attribute(v: Value, key: str) -> Value {
     match key {
         "dim" => dimensions(v)
         "names" => if v.dim.len() == 1 { optional_strings(axis_labels(v, 0)) } else { optional_strings(v.names) }
-        "levels" => optional_strings(v.levels)
+        "levels" => {
+            let out = optional_strings(v.levels)
+            if v.missing_level is .Some(k) && k < out.len() {
+                out.strings[k] = ""
+                out.mark_na(k)
+            }
+            out
+        }
         "class" | "oldClass" => optional_strings(v.classes)
         "row.names" | "rownames" | "colnames" => {
             if v.classes.contains("data.frame") {
@@ -174,6 +181,9 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
 
 priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if name == "is.na<-" && args.len() >= 2 {
+        return replace_subset("[<-", [x.clone(), args[1].clone(), missing(.Logical)])?
+    }
     if name.ends_with("<-") || name == "setNames" {
         let expected: u64 = if name == "attr<-" { 3 } else { 2 }
         if args.len() < expected { fail Error { message: "missing replacement value" } }

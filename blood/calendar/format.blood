@@ -1,0 +1,173 @@
+namespace rblood
+
+priv fn cal_format_one(seconds: f64, tz: str, fmt: str, use_tz: bool) -> str {
+    if !cal_finite(seconds) { return decimal(seconds,7) }
+    let zone = cal_zone(tz,seconds)
+    let local = seconds.floor().to_i64() + zone.offset
+    let days = cal_div(local,86400)
+    let date = civil_day(days)
+    let year = date.year
+    let ordinal = days - days_from_ymd(year,1,1)
+    let weekday = weekday_number(days)
+    let iso_day = cal_mod(weekday-1,7)+1
+    let thursday = days + 4 - iso_day
+    let iso_year = civil_day(thursday).year
+    let time = cal_mod(local,86400)
+    let hour = time / 3600
+    let out = ""
+    let i: u64 = 0
+    while i < fmt.len() {
+        let c = std.text.decode_char(fmt,i)
+        i += c.len
+        if c.c != '%' { out.push(std.text.from_scalar(c.c)); continue }
+        let alt = cal_byte(fmt,i) == 'O'
+        if alt || cal_byte(fmt,i) == 'E' { i += 1 }
+        if i < fmt.len() && fmt.byte(i) >= 128 {
+            let spec = std.text.decode_char(fmt,i)
+            out.push("%${std.text.from_scalar(spec.c)}")
+            i += spec.len
+            continue
+        }
+        let code = cal_byte(fmt,i)
+        i += 1
+        let text = match code {
+            '%' => "%"
+            'Y' => cal_pad(year,4)
+            'y' => cal_pad(cal_mod(year,100),2)
+            'C' => cal_pad(cal_div(year,100),2)
+            'm' => cal_pad(date.month,2)
+            'd' => cal_pad(date.day,2)
+            'e' => if date.day < 10 { " ${date.day}" } else { "${date.day}" }
+            'j' => cal_pad(ordinal+1,3)
+            'B' => cal_month_name(date.month)
+            'b' | 'h' => cal_month_name(date.month)[0..3].clone()
+            'a' => cal_day_name(weekday)[0..3].clone()
+            'A' => cal_day_name(weekday)
+            'u' => std.text.show(iso_day)
+            'w' => std.text.show(weekday)
+            'U' => cal_pad((ordinal+7-weekday)/7,2)
+            'W' => cal_pad((ordinal+8-iso_day)/7,2)
+            'V' => cal_pad((thursday-days_from_ymd(iso_year,1,1))/7+1,2)
+            'G' => cal_pad(iso_year,4)
+            'g' => cal_pad(cal_mod(iso_year,100),2)
+            'H' => cal_pad(hour,2)
+            'I' => cal_pad(cal_mod(hour-1,12)+1,2)
+            'M' => cal_pad((time / 60) % 60,2)
+            'S' => {
+                let sec = cal_pad(time % 60,2)
+                if alt && std.text.is_ascii_digit(cal_byte(fmt,i)) {
+                    let digits = std.num.min((fmt.byte(i)-'0').to_u64(),6)
+                    i += 1
+                    if digits > 0 {
+                        let ten: f64 = 10.0
+                        let scale = ten.pow(digits.to_f64())
+                        let fraction = ((seconds-seconds.floor()) * scale).floor().to_i64()
+                        sec.push(".${cal_pad(fraction,digits)}")
+                    }
+                }
+                sec
+            }
+            'p' => if hour < 12 { "AM" } else { "PM" }
+            'Z' => { out.push(zone.label); continue }
+            'z' => {
+                let sign = if zone.offset < 0 { "-" } else { "+" }
+                let size = if zone.offset < 0 { -zone.offset } else { zone.offset }
+                "$sign${cal_pad(size/3600,2)}${cal_pad(size/60%60,2)}"
+            }
+            't' => "\t"
+            'n' => "\n"
+            's' => std.text.show(seconds.floor().to_i64())
+            0 => "%"
+            _ => "%${std.text.from_scalar(code.to_u32())}"
+        }
+        out.push(text)
+    }
+    if use_tz { out.push(" ${zone.label}") }
+    out
+}
+
+priv fn cal_strings(v: Value, format: str, zone: str, use_tz: bool) -> Value {
+    let x = cal_atomic(v)
+    let out = Value { kind: .Character, names: x.names.clone() }
+    let date = x.classes.contains("Date")
+    let tz = if date { "UTC" } else { zone.clone() }
+    let fmt = cal_expanded(format)
+    if fmt.is_empty() {
+        fmt = "%Y-%m-%d"
+        if !date {
+            for i in 0..x.nums.len() {
+                let t = x.nums[i]
+                if x.is_na(i) || !cal_finite(t) { continue }
+                if cal_mod(t.floor().to_i64() + cal_zone(zone,t).offset,86400) != 0 || t != t.floor() {
+                    fmt.push(" %H:%M:%S")
+                    break
+                }
+            }
+        }
+    }
+    for i in 0..x.nums.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        let t = if date { x.nums[i].floor()*86400.0 } else { x.nums[i] }
+        out.strings.push(cal_format_one(t,tz,fmt,use_tz && !date))
+    }
+    out
+}
+
+priv fn cal_labels(op: str, v: Value, abbrev: bool, zone: str) -> Value {
+    let fmt = match op {
+        "months" => if abbrev { "%b" } else { "%B" }
+        "weekdays" => if abbrev { "%a" } else { "%A" }
+        _ => "%m"
+    }
+    let out = cal_strings(v,fmt,zone,false)
+    if op == "quarters" {
+        for i in 0..out.len() {
+            let month = std.num.parse_i64(out.strings[i]) ?? 0
+            out.strings[i] = if month < 1 { "QNA" } else { "Q${1+(month-1)/3}" }
+        }
+        out.na = []
+    }
+    out
+}
+
+priv fn print_calendar(mut out: str, v: Value, options: PrintOptions) {
+    if v.classes.contains("difftime") {
+        if v.nums.is_empty() { out.push("difftime of length 0\n"); return }
+        let units = cal_attr(v,"units","secs")
+        if v.nums.len() == 1 && v.names.is_empty() {
+            let text = if v.is_na(0) { "NA" } else { decimal(v.nums[0],options.digits) }
+            out.push("Time difference of $text $units\n")
+        } else {
+            out.push("Time differences in $units\n")
+            let plain = Value { kind: .Double, nums: v.nums.clone(), na: v.na.clone() }
+            print_vector(mut out,plain,v.names,options)
+        }
+        return
+    }
+    let values = cal_strings(v,"",cal_attr(v,"tzone","UTC"),true)
+    if values.len() == 0 { out.push("${v.classes[0]} of length 0\n"); return }
+    print_vector(mut out,values,values.names,options)
+}
+
+
+// A vector of formats is recycled against the input in both directions.
+priv fn cal_multi_format(v: Value, formats: Value, zone: str, use_tz: bool) -> Value {
+    let x = cal_atomic(v)
+    let date = x.classes.contains("Date")
+    let out = Value { kind: .Character }
+    if formats.len() == 0 || x.nums.is_empty() { return out }
+    let patterns: Vec<str> = []
+    for f in formats.strings { patterns.push(cal_expanded(f)) }
+    if patterns.is_empty() { return out }
+    let tz = if date { "UTC" } else { zone.clone() }
+    let n = std.num.max(x.nums.len(),patterns.len())
+    if n == x.nums.len() { out.names = x.names.clone() }
+    for i in 0..n {
+        let j = i % x.nums.len()
+        let k = i % patterns.len()
+        if x.is_na(j) || formats.is_na(k) { append_na(mut out); continue }
+        let t = if date { x.nums[j].floor()*86400.0 } else { x.nums[j] }
+        out.strings.push(cal_format_one(t,tz,patterns[k],use_tz && !date))
+    }
+    out
+}

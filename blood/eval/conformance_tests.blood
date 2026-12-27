@@ -14,7 +14,26 @@ test "shared R scripts retain exact console output" {
             "1210_everyday_categorical_analysis", "1212_everyday_missing_data_cleaning",
             "1213_everyday_binomial_model", "1214_everyday_matrix_analysis",
             "1216_everyday_seeded_resampling", "1217_everyday_compressed_table",
-            "1218_everyday_multifile_project"] {
+            "1218_everyday_multifile_project",
+            "1109_valid_object", "1110_vapply_missing_formals",
+            "1114_vapply_function_x", "1211_everyday_calendar_analysis",
+            "277_source_eval_file", "278_parse_file",
+            "279_eval_expression_vector", "280_parse_multiline_source",
+            "281_call_context_builtins", "282_environment_binding_locks",
+            "286_active_bindings", "287_rm_envir_argument",
+            "310_s4_class_new_slot_basic", "311_s4_inherited_slots_basic",
+            "312_s4_slot_order", "320_s4_deparse_and_c_preserve",
+            "451_save_load_symbol_basic", "452_save_load_call_basic",
+            "453_save_load_arbitrary_attrs", "455_vapply_formals_missing_default",
+            "505_serialize_unserialize_raw", "506_serialize_version_arg",
+            "507_serialize_ascii_header", "508_serialize_ascii_payload",
+            "509_serialize_xdr_header_roundtrip", "510_serialize_ascii_raw_hex_bytes",
+            "511_serialize_ascii_string_escapes", "594_mad",
+            "607_dist", "622_box_test",
+            "716_weekdays_Date", "745_boxplot_stats",
+            "748_binom_test", "749_chisq_test",
+            "750_prop_test", "758_mcnemar_test",
+            "767_mantelhaen_test"] {
             let source = std.sys.Fs.read_text("../tests/conformance/cases/$stem.R")?
             let expected = std.sys.Fs.read_text("../tests/conformance/golden/$stem.out")?
             let session = Session.new()

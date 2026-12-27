@@ -1,0 +1,166 @@
+namespace rblood
+
+// March-based years place leap day at the end. Each 400-year era has
+// 146097 days, so the same calculation works on both sides of the epoch.
+@derive(Copy)
+priv struct Civil {
+    year: i64
+    month: i64
+    day: i64
+}
+
+priv fn cal_div(x: i64, n: i64) -> i64 {
+    if x < 0 { (x + 1) / n - 1 } else { x / n }
+}
+
+priv fn cal_mod(x: i64, n: i64) -> i64 { (x % n + n) % n }
+
+priv fn days_from_ymd(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    let era = cal_div(y,400)
+    let part = y - era * 400
+    era * 146097 + part * 365 + part / 4 - part / 100 + (153 * m + 2) / 5 + day - 719469
+}
+
+priv fn civil_day(days: i64) -> Civil {
+    let d = days + 719468
+    let era = cal_div(d,146097)
+    let part = d - era * 146097
+    let y = (part - part / 1460 + part / 36524 - part / 146096) / 365
+    let ordinal = part - (365 * y + y / 4 - y / 100)
+    let m = (5 * ordinal + 2) / 153
+    let day = ordinal - (153 * m + 2) / 5 + 1
+    Civil { year: y + era * 400 + (if m >= 10 { 1 } else { 0 }), month: if m >= 10 { m - 9 } else { m + 3 }, day }
+}
+
+priv fn valid_day(y: i64, m: i64, d: i64) -> bool {
+    if m < 1 || m > 12 || d < 1 || d > 31 { return false }
+    civil_day(days_from_ymd(y,m,d)).month == m
+}
+
+priv fn weekday_number(days: i64) -> i64 { cal_mod(days + 4,7) }
+
+priv fn cal_day_name(i: i64) -> str {
+    match i {
+        0 => "Sunday"
+        1 => "Monday"
+        2 => "Tuesday"
+        3 => "Wednesday"
+        4 => "Thursday"
+        5 => "Friday"
+        _ => "Saturday"
+    }
+}
+
+priv fn cal_month_name(i: i64) -> str {
+    match i {
+        1 => "January"
+        2 => "February"
+        3 => "March"
+        4 => "April"
+        5 => "May"
+        6 => "June"
+        7 => "July"
+        8 => "August"
+        9 => "September"
+        10 => "October"
+        11 => "November"
+        _ => "December"
+    }
+}
+
+priv fn cal_zones() -> Vec<str> {
+    ["Africa/Abidjan","Africa/Accra","Africa/Addis_Ababa","America/Chicago","America/Denver","America/Los_Angeles","America/New_York","America/Phoenix","America/Sao_Paulo","America/Toronto","Asia/Kolkata","Asia/Shanghai","Asia/Tokyo","Australia/Sydney",
+        "Etc/GMT","Etc/GMT+0","Etc/GMT+1","Etc/GMT+10","Etc/GMT+11","Etc/GMT+12","Etc/GMT+2","Etc/GMT+3",
+        "Etc/GMT+4","Etc/GMT+5","Etc/GMT+6","Etc/GMT+7","Etc/GMT+8","Etc/GMT+9",
+        "Etc/GMT-0","Etc/GMT-1","Etc/GMT-10","Etc/GMT-11","Etc/GMT-12","Etc/GMT-13","Etc/GMT-14",
+        "Etc/GMT-2","Etc/GMT-3","Etc/GMT-4","Etc/GMT-5","Etc/GMT-6","Etc/GMT-7","Etc/GMT-8","Etc/GMT-9",
+        "Etc/UTC","Europe/Berlin","Europe/London","Europe/Paris","GMT","Pacific/Kiritimati","US/Central","US/Eastern","US/Mountain","US/Pacific","UTC"]
+}
+
+priv struct CalZone {
+    offset: i64
+    label: str
+    dst: bool = false
+}
+
+// Transition instants use UTC, independent of process locale and session TZ.
+// US and European zones use modern rules, not historical tzdata.
+priv fn cal_zone(tz: str, seconds: f64) -> CalZone {
+    let y = civil_day((seconds / 86400.0).floor().to_i64()).year
+    let base: i64 = 0
+    let label = tz.clone()
+    let summer = ""
+    let european = false
+    match tz {
+        "US/Eastern" | "America/New_York" | "America/Toronto" => { base = -5; label = "EST"; summer = "EDT" }
+        "US/Central" | "America/Chicago" => { base = -6; label = "CST"; summer = "CDT" }
+        "US/Mountain" | "America/Denver" => { base = -7; label = "MST"; summer = "MDT" }
+        "US/Pacific" | "America/Los_Angeles" => { base = -8; label = "PST"; summer = "PDT" }
+        "Europe/Paris" | "Europe/Berlin" => { base = 1; label = "CET"; summer = "CEST"; european = true }
+        "Europe/London" => { label = "GMT"; summer = "BST"; european = true }
+        "Africa/Addis_Ababa" => { base = 3; label = "EAT" }
+        "Pacific/Kiritimati" => { base = 14; label = "+14" }
+        "America/Phoenix" => { base = -7; label = "MST" }
+        "America/Sao_Paulo" => { base = -3; label = "-03" }
+        "Asia/Tokyo" => { base = 9; label = "JST" }
+        "Asia/Shanghai" => { base = 8; label = "CST" }
+        "Asia/Kolkata" => return CalZone { offset: 19800, label: "IST" }
+        "Australia/Sydney" => {
+            let oct = days_from_ymd(y,10,1)
+            let apr = days_from_ymd(y,4,1)
+            let start = (oct + cal_mod(-weekday_number(oct),7)) * 86400 - 28800
+            let end = (apr + cal_mod(-weekday_number(apr),7)) * 86400 - 28800
+            if seconds >= start.to_f64() || seconds < end.to_f64() {
+                return CalZone { offset: 39600, label: "AEDT", dst: true }
+            }
+            base = 10
+            label = "AEST"
+        }
+        "" | "Etc/UTC" => label = "UTC"
+        "Etc/GMT" | "Africa/Abidjan" | "Africa/Accra" => label = "GMT"
+        _ => {
+            if tz.starts_with("Etc/GMT") {
+                let hours = std.num.parse_i64(tz[7..]) ?? 0
+                if hours >= -14 && hours <= 14 {
+                    base = -hours
+                    label = if base < 0 { "-${cal_pad(-base,2)}" } else { "+${cal_pad(base,2)}" }
+                }
+            }
+        }
+    }
+    if !summer.is_empty() {
+        let start: i64 = 0
+        let end: i64 = 0
+        if european {
+            let march = days_from_ymd(y,3,31)
+            let october = days_from_ymd(y,10,31)
+            start = (march - weekday_number(march)) * 86400 + 3600
+            end = (october - weekday_number(october)) * 86400 + 3600
+        } else {
+            let spring = if y >= 2007 { days_from_ymd(y,3,8) } else { days_from_ymd(y,4,1) }
+            let fall = if y >= 2007 { days_from_ymd(y,11,1) } else { days_from_ymd(y,10,25) }
+            start = (spring + cal_mod(-weekday_number(spring),7)) * 86400 + (2 - base) * 3600
+            end = (fall + cal_mod(-weekday_number(fall),7)) * 86400 + (1 - base) * 3600
+        }
+        if seconds >= start.to_f64() && seconds < end.to_f64() {
+            return CalZone { offset: (base + 1) * 3600, label: summer, dst: true }
+        }
+    }
+    CalZone { offset: base * 3600, label }
+}
+
+priv fn cal_local_to_utc(local: f64, tz: str) -> f64 {
+    if !cal_finite(local) { return local }
+    let estimate = local - cal_zone(tz,local).offset.to_f64()
+    local - cal_zone(tz,estimate).offset.to_f64()
+}
+
+priv fn cal_finite(x: f64) -> bool { x.abs() < 6.0e16 }
+
+priv fn cal_pad(value: i64, width: u64) -> str {
+    let s = std.text.show(value)
+    if s.len() >= width { return s }
+    "${"0".repeat(width - s.len())}$s"
+}

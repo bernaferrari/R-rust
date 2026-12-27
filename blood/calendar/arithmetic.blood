@@ -1,0 +1,139 @@
+namespace rblood
+
+priv fn cal_unit_seconds(unit: str) -> f64 fails { Error } {
+    match unit {
+        "sec" | "second" | "seconds" | "secs" => 1.0
+        "min" | "mins" | "minute" | "minutes" => 60.0
+        "hour" | "hours" => 3600.0
+        "day" | "days" | "DSTday" | "DSTdays" => 86400.0
+        "week" | "weeks" => 604800.0
+        _ => fail Error { message: "invalid time units '$unit'" }
+    }
+}
+
+priv fn cal_duration_value(x: Value, unit: str) -> Value fails { Error } {
+    let old = cal_attr(x,"units","secs")
+    if unit == old || unit == "auto" { return x.clone() }
+    let ratio = cal_unit_seconds(old)? / cal_unit_seconds(unit)?
+    let out = cal_duration(unit)
+    out.names = x.names.clone()
+    out.na = x.na.clone()
+    for n in x.nums { out.nums.push(n*ratio) }
+    out
+}
+
+priv fn cal_delta(seconds: Value, units: str) -> Value fails { Error } {
+    let target = units.clone()
+    if units == "auto" {
+        let smallest = std.f64.INFINITY
+        for i in 0..seconds.nums.len() {
+            if !seconds.is_na(i) && !seconds.is_nan(i) {
+                smallest = std.num.min(smallest,seconds.nums[i].abs())
+            }
+        }
+        target = if !smallest.is_finite() || smallest < 60.0 { "secs" }
+            else if smallest < 3600.0 { "mins" }
+            else if smallest < 86400.0 { "hours" }
+            else { "days" }
+    }
+    let divisor = cal_unit_seconds(target)?
+    let result = cal_duration(target)
+    for x in seconds.nums { result.nums.push(x/divisor) }
+    result.names = seconds.names.clone()
+    result.na = seconds.na.clone()
+    result
+}
+
+priv fn cal_elapsed(x: Value, zone: str, today: Civil) -> Value fails { Error } {
+    if x.classes.contains("POSIXlt") && !zone.is_empty() { return cal_from_lt(x,zone) }
+    if x.classes.contains("POSIXt") { return cal_atomic(x) }
+    cal_coerce(x,false,false,if zone.is_empty() { "UTC" } else { zone.clone() },"",0.0,today)?
+}
+
+priv fn cal_difftime(x: Value, y: Value, zone: str, unit: str, today: Civil) -> Value fails { Error } {
+    let a = cal_elapsed(x,zone,today)?
+    let b = cal_elapsed(y,zone,today)?
+    let seconds = math_operator("-",[move a,move b])?
+    cal_delta(seconds,unit)?
+}
+
+priv fn cal_operator(op: str, args: Vec<Value>, zone: str, today: Civil) -> Value fails { Error } {
+    if args.is_empty() || args.len() > 2 { fail Error { message: "invalid number of arguments to '$op'" } }
+    let a = cal_atomic(args[0])
+    let b = if args.len() == 2 { cal_atomic(args[1]) } else { Value {} }
+    let date = a.classes.contains("Date") || b.classes.contains("Date")
+    let duration = !date && !a.classes.contains("POSIXt") && !b.classes.contains("POSIXt")
+    let class = if date { "Date" } else if duration { "difftime" } else { "POSIXt" }
+    let comparison = op is "==" | "!=" | "<" | "<=" | ">" | ">="
+    if args.len() == 1 {
+        if duration && op is "-" | "+" {
+            if op == "-" {
+                for i in 0..a.nums.len() { a.nums[i] = -a.nums[i] }
+            }
+            return a
+        }
+        if op == "+" { return a }
+        fail Error { message: "unary $op is not defined for \"$class\" objects" }
+    }
+    if duration {
+        let ua = cal_attr(a,"units","")
+        let ub = cal_attr(b,"units","")
+        if op == "/" && !ub.is_empty() { fail Error { message: "second argument of / cannot be a \"difftime\" object" } }
+        if op == "*" && !ua.is_empty() && !ub.is_empty() { fail Error { message: "both arguments of * cannot be \"difftime\" objects" } }
+        let unit = if ua.is_empty() { ub.clone() } else if ub.is_empty() || ua == ub { ua.clone() } else { "secs" }
+        if !ua.is_empty() { a = cal_duration_value(a,unit)? }
+        if !ub.is_empty() { b = cal_duration_value(b,unit)? }
+        let result = math_operator(op,[move a,move b])?
+        result.attrs = Map.new()
+        if !comparison {
+            result.classes = ["difftime"]
+            result.attrs.insert("units",string(unit))
+        }
+        return result
+    }
+    if comparison {
+        if a.kind == .Character { a = cal_coerce(a,date,false,zone,"",0.0,today)? }
+        if b.kind == .Character { b = cal_coerce(b,date,false,zone,"",0.0,today)? }
+        let result = math_operator(op,[move a,move b])?
+        result.attrs = Map.new()
+        return result
+    }
+    let label = if date { op.clone() } else { "'$op'" }
+    if !(op is "+" | "-") { fail Error { message: "$label not defined for \"$class\" objects" } }
+    let first = a.classes.contains(class)
+    let second = b.classes.contains(class)
+    if first && second {
+        if op == "+" { fail Error { message: "binary $label is not defined for \"$class\" objects" } }
+        return cal_difftime(a,b,"",if date { "days" } else { "auto" },today)?
+    }
+    if op == "-" && !first { fail Error { message: "can only subtract from \"$class\" objects" } }
+    let target = if first { a.clone() } else { b.clone() }
+    let delta = if first { b.clone() } else { a.clone() }
+    if delta.classes.contains("difftime") {
+        delta = cal_duration_value(delta,if date { "days" } else { "secs" })?
+        if date {
+            for i in 0..delta.nums.len() { delta.nums[i] = delta.nums[i].round_ties_even() }
+        }
+    } else if !delta.classes.is_empty() || !delta.is_numeric() {
+        fail Error { message: "can only subtract numbers from \"$class\" objects" }
+    }
+    let result = math_operator(op,[target.clone(),move delta])?
+    result.classes = target.classes.clone()
+    result.attrs = target.attrs.clone()
+    result
+}
+
+priv fn cal_julian(x: Value, args: Vec<Value>, names: Vec<str>, today: Civil) -> Value fails { Error } {
+    let date = x.classes.contains("Date")
+    let origin = if argument(names,"origin",1) is .Some(index) {
+        args[index].clone()
+    } else {
+        let start = if date { cal_date() } else { cal_ct("GMT") }
+        start.nums = [0.0]
+        start
+    }
+    let out = cal_difftime(x,origin,"","days",today)?
+    if date { out.classes = []; out.attrs = Map.new() }
+    out.attrs.insert("origin",move origin)
+    out
+}

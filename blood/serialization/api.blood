@@ -1,0 +1,78 @@
+namespace rblood
+
+priv fn read_snapshot(mut files: Files, x: Value, workspace: bool) -> Value fails { Error } {
+    let bytes: Vec<u8> = []
+    if x.kind == .Raw {
+        bytes = Vec.from_fn(x.len()) { i => x.nums[i].to_u8() }
+    } else {
+        let cursor = read_cursor(mut files,x)?
+        let end = files.entries[cursor.entry].bytes.len()
+        bytes = files.entries[cursor.entry].bytes.slice(cursor.offset,end)
+        if cursor.handle_id is .Some(id) { files.connections[id].position = end }
+    }
+    if bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139 {
+        let inflated = std.compress.gzip.decompress(bytes,MAX_LENGTH) catch {
+            e => fail Error { message: "invalid gzip input: $e" }
+        }
+        bytes = move inflated
+    }
+    decode_r(move bytes,workspace)?
+}
+
+priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let workspace = name is "save" | "load"
+    if name is "readRDS" | "unserialize" | "load" {
+        if args.is_empty() { fail Error { message: "missing input" } }
+        if name == "unserialize" && args[0].kind != .Raw && !args[0].classes.contains("connection") {
+            fail Error { message: "'connection' must be a connection" }
+        }
+        let value = read_snapshot(mut s.files,args[0],workspace)?
+        if !workspace { return value }
+        let scope = env
+        if argument(names,"envir",1) is .Some(k) {
+            if args[k].kind != .Environment || args[k].id == 1 { fail Error { message: "invalid 'envir' argument" } }
+            scope = args[k].id
+        }
+        if value.names.len() != value.items.len() { fail stream_error() }
+        for i in 0..value.items.len() { bind_value(mut s,scope,value.names[i],value.items[i].clone())? }
+        s.visible = false
+        return Value { kind: .Character, strings: value.names.clone() }
+    }
+    let raw = name == "serialize"
+    let key = if raw { "connection" } else { "file" }
+    let .Some(j) = argument(names,key,if workspace { std.u64.MAX } else { 1 }) else {
+        fail Error { message: "argument \"$key\" is missing, with no default", call: "$name()" }
+    }
+    let value = Value { kind: .List }
+    if workspace {
+        let target = if argument(names,"envir",std.u64.MAX) is .Some(k) && args[k].kind == .Environment { args[k].id } else { env }
+        for k in 0..args.len() {
+            if !names[k].is_empty() && names[k] != "list" { continue }
+            for label in args[k].strings {
+                if value.names.contains(label) { continue }
+                value.names.push(label.clone())
+                value.items.push(lookup_symbol(mut s,target,label,false)?)
+            }
+        }
+    } else {
+        let .Some(i) = argument(names,"object",0) else { fail Error { message: "missing object" } }
+        value = args[i].clone()
+    }
+    let version = io_number(args,names,"version",if raw { 4 } else if workspace { std.u64.MAX } else { 3 },3.0).to_i64()
+    let ascii = io_flag(args,names,"ascii",if workspace { std.u64.MAX } else { 2 },false)
+    let big = !raw || io_flag(args,names,"xdr",3,true)
+    let encoded = encode_r(value,version,ascii,big,workspace)?
+    if raw && args[j].kind == .Null {
+        return Value { kind: .Raw, nums: Vec.from_fn(encoded.len()) { i => encoded[i].to_f64() } }
+    }
+    let compress = !raw && args[j].kind == .Character && io_flag(args,names,"compress",if workspace { std.u64.MAX } else { 4 },!ascii || !workspace)
+    if compress {
+        if argument(names,"compress",std.u64.MAX) is .Some(k) && args[k].kind == .Character && args[k].text(0) != "gzip" {
+            fail Error { message: "unsupported compression format" }
+        }
+        let data = std.compress.gzip.compress(encoded)
+        write_data(mut s.files,args[j],data)?
+    } else { write_data(mut s.files,args[j],encoded)? }
+    s.visible = false
+    Value {}
+}

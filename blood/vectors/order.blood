@@ -5,13 +5,17 @@ priv fn vector_order(x: Value, i: u64, j: u64) -> Ordering {
     if i >= x.nums.len() || j >= x.nums.len() { return .Equal }
     if x.nums[i] < x.nums[j] { return .Less }
     if x.nums[i] > x.nums[j] { return .Greater }
+    if x.kind == .Complex && i < x.imag.len() && j < x.imag.len() {
+        if x.imag[i] < x.imag[j] { return .Less }
+        if x.imag[i] > x.imag[j] { return .Greater }
+    }
     .Equal
 }
 
 priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     if name == "rank" { return rank_vector(args, names)? }
-    if x.kind is .List | .Expression | .Raw && x.len() > 1 {
+    if name != "is.unsorted" && (x.kind is .List | .Expression | .Raw) && x.len() > 1 {
         let operation = if args.len() > 1 && names.get_cloned(1) == .Some("") { "listgreater" } else { "orderVector1" }
         fail Error { message: "unimplemented type '${storage_name(x.kind)}' in '$operation'\n" }
     }
@@ -107,6 +111,10 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     for j in 0..y.len() {
         let key = match_key(y, j, kind)
         if !table.contains(key) { table.insert(move key, j) }
+    }
+    if name == "match" && argument(names, "incomparables", 3) is .Some(k) {
+        let excluded = coerce_vector(args[k], kind)
+        for j in 0..excluded.len() { let _ = table.remove(match_key(excluded, j, kind)) }
     }
     if name == "match" || name == "%in%" {
         let nomatch = numeric_arg(args, names, "nomatch", 2, std.f64.NAN)

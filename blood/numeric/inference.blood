@@ -1,0 +1,224 @@
+namespace rblood
+
+// All tests use the same tail convention. Keeping the alternative and
+// confidence level together prevents one-sided limits from using alpha/2.
+@derive(Copy, Eq)
+priv enum Side { Less, Greater, Both }
+
+@derive(Copy)
+priv struct TestOptions {
+    side: Side
+    level: f64
+}
+
+priv fn test_options(args: Vec<Value>, names: Vec<str>, alt_pos: u64, level_pos: u64) -> TestOptions fails { Error } {
+    let alt = string_arg(args,names,"alternative",alt_pos,"two.sided")
+    let side: Side = match alt {
+        "two.sided" | "two" | "t" => .Both
+        "greater" | "g" => .Greater
+        "less" | "l" => .Less
+        _ => fail Error { message: "invalid alternative hypothesis" }
+    }
+    let level = math_arg(args,names,"conf.level",level_pos,0.95)?
+    if !(level > 0.0 && level < 1.0) { fail Error { message: "invalid confidence level" } }
+    TestOptions { side, level }
+}
+
+priv fn tail_alpha(options: TestOptions) -> f64 {
+    (1.0 - options.level) / if options.side == .Both { 2.0 } else { 1.0 }
+}
+
+priv fn test_p(law: Law, statistic: f64, side: Side) -> f64 {
+    if statistic.is_nan() { return statistic }
+    if side != .Both { return tail_area(law,statistic,side == .Less) }
+    (2.0 * tail_area(law,statistic,true).min(tail_area(law,statistic,false))).min(1.0)
+}
+
+priv fn named_stat(label: str, x: f64) -> Value {
+    Value { kind: .Double, nums: [x], names: [label.clone()] }
+}
+
+priv fn hypothesis(method: str, move statistic: Value, move parameter: Value, p: f64) -> Value {
+    let out = Value { kind: .List, classes: ["htest"] }
+    if statistic.kind != .Null { model_add(mut out,"statistic",move statistic) }
+    if parameter.kind != .Null { model_add(mut out,"parameter",move parameter) }
+    model_add(mut out,"p.value",number(p))
+    model_add(mut out,"method",string(method))
+    out
+}
+
+priv fn add_alternative(mut out: Value, side: Side, move null_value: Value) {
+    model_add(mut out,"null.value",move null_value)
+    let alternative = match side { .Both => "two.sided", .Less => "less", .Greater => "greater" }
+    model_add(mut out,"alternative",string(alternative))
+}
+
+priv fn add_interval(mut out: Value, options: TestOptions, lo: f64, hi: f64) {
+    let interval = Value { kind: .Double, nums: [lo,hi] }
+    interval.attrs.insert("conf.level",number(options.level))
+    model_add(mut out,"conf.int",move interval)
+}
+
+priv fn chi_test(method: str, statistic: str, value: f64, df: f64) -> Value {
+    let p = if value.is_nan() { value } else { gamma_probability(value/2.0,df/2.0,false).exp() }
+    hypothesis(method,named_stat(statistic,value),named_stat("df",df),p)
+}
+
+@derive(Copy)
+priv struct SampleMoments {
+    count: f64 = 0.0
+    mean: f64 = 0.0
+    ss: f64 = 0.0
+}
+
+priv fn sample_moments(x: Vec<f64>) -> SampleMoments {
+    let m = SampleMoments {}
+    for a in x {
+        m.count += 1.0
+        let delta = a - m.mean
+        m.mean += delta/m.count
+        m.ss += delta*(a-m.mean)
+    }
+    m
+}
+
+priv fn clean_sample(x: Value) -> Vec<f64> fails { Error } {
+    if !x.is_numeric() { fail Error { message: "numeric sample required" } }
+    let values: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { continue }
+        if !x.nums[i].is_finite() { fail Error { message: "non-finite observation" } }
+        values.push(x.nums[i])
+    }
+    values
+}
+
+priv fn test_samples(x: Value, y: Value, paired: bool, subtract: bool) -> (Vec<f64>, Vec<f64>) fails { Error } {
+    if !paired {
+        let second: Vec<f64> = if y.kind == .Null { [] } else { clean_sample(y)? }
+        return (clean_sample(x)?, move second)
+    }
+    if x.len() != y.len() || !x.is_numeric() || !y.is_numeric() { fail Error { message: "incompatible paired samples" } }
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) || y.is_na(i) || y.is_nan(i) { continue }
+        if !x.nums[i].is_finite() || !y.nums[i].is_finite() { fail Error { message: "non-finite observation" } }
+        if subtract { a.push(x.nums[i]-y.nums[i]) } else {
+            a.push(x.nums[i])
+            b.push(y.nums[i])
+        }
+    }
+    (move a, move b)
+}
+
+priv fn test_second(args: Vec<Value>, names: Vec<str>, key: str) -> Value {
+    if argument(names,key,1) is .Some(i) { args[i].clone() } else { Value {} }
+}
+
+priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "Box.test" { return serial_test(x,args,names)? }
+    let y = test_second(args,names,"y")
+    let paired = name == "t.test" && math_arg(args,names,"paired",4,0.0)? != 0.0
+    let (a,b) = test_samples(x,y,paired || name=="cor.test",paired)?
+    let m = sample_moments(a)
+    let n = sample_moments(b)
+    if name == "cor.test" {
+        if string_arg(args,names,"method",3,"pearson") != "pearson" { fail Error { message: "only Pearson correlation is available" } }
+        if m.count < 3.0 { fail Error { message: "not enough finite observations" } }
+        let options = test_options(args,names,2,5)?
+        let xy: f64 = 0.0
+        for i in 0..a.len() { xy += (a[i]-m.mean)*(b[i]-n.mean) }
+        let r = (xy / (m.ss*n.ss).sqrt()).clamp(-1.0,1.0)
+        let df = m.count-2.0
+        let t = r * (df/((1.0-r)*(1.0+r))).sqrt()
+        let p = test_p(Law { family: .Student, a: df },t,options.side)
+        let fit = hypothesis("Pearson's product-moment correlation",named_stat("t",t),named_stat("df",df),p)
+        model_add(mut fit,"estimate",named_stat("cor",r))
+        add_alternative(mut fit,options.side,named_stat("correlation",0.0))
+        if m.count > 3.0 {
+            let half = -normal_quantile(tail_alpha(options)) / (m.count-3.0).sqrt()
+            let lo = if options.side == .Less { -1.0 } else { (0.5*(r.log1p()-(-r).log1p())-half).tanh() }
+            let hi = if options.side == .Greater { 1.0 } else { (0.5*(r.log1p()-(-r).log1p())+half).tanh() }
+            add_interval(mut fit,options,lo,hi)
+        }
+        return fit
+    }
+    if name == "var.test" {
+        if m.count < 2.0 || n.count < 2.0 { fail Error { message: "not enough observations" } }
+        let ratio = math_arg(args,names,"ratio",2,1.0)?
+        if !ratio.is_finite() || ratio <= 0.0 { fail Error { message: "invalid variance ratio" } }
+        let options = test_options(args,names,3,4)?
+        let law = Law { family: .Fisher, a: m.count-1.0, b: n.count-1.0 }
+        let estimate = (m.ss/law.a)/(n.ss/law.b)
+        let f = estimate/ratio
+        let df = Value { kind: .Double, nums: [law.a,law.b], names: ["num df","denom df"] }
+        let fit = hypothesis("F test to compare two variances",named_stat("F",f),move df,test_p(law,f,options.side))
+        let alpha = tail_alpha(options)
+        let lo = if options.side == .Less { 0.0 } else { estimate/critical_value(law,alpha,false) }
+        let hi = if options.side == .Greater { std.f64.INFINITY } else { estimate/critical_value(law,alpha,true) }
+        model_add(mut fit,"estimate",named_stat("ratio of variances",estimate))
+        add_alternative(mut fit,options.side,named_stat("ratio of variances",ratio))
+        add_interval(mut fit,options,lo,hi)
+        return fit
+    }
+    let options = test_options(args,names,2,6)?
+    let equal = math_arg(args,names,"var.equal",5,0.0)? != 0.0
+    let mu = math_arg(args,names,"mu",3,0.0)?
+    let two = y.kind != .Null && !paired
+    let pooled = two && equal
+    let minimum: f64 = if pooled { 1.0 } else { 2.0 }
+    if m.count < minimum || (two && n.count < minimum) || (pooled && m.count+n.count <= 2.0) {
+        fail Error { message: "not enough observations" }
+    }
+    let df = m.count-1.0
+    let variance = m.ss/df/m.count
+    if pooled {
+        df = m.count+n.count-2.0
+        variance = (m.ss+n.ss)/df*(1.0/m.count+1.0/n.count)
+    } else if two {
+        let v = n.ss/(n.count-1.0)/n.count
+        df = (variance+v).pow(2.0)/(variance*variance/df+v*v/(n.count-1.0))
+        variance += v
+    }
+    let se = variance.sqrt()
+    if se < 10.0 * std.f64.EPSILON * m.mean.abs().max(n.mean.abs()) {
+        fail Error { message: "data are essentially constant" }
+    }
+    let diff = m.mean-n.mean
+    let t = (diff-mu)/se
+    let law = Law { family: .Student, a: df }
+    let method = if paired { "Paired t-test" } else if pooled { "Two Sample t-test" }
+        else if two { "Welch Two Sample t-test" } else { "One Sample t-test" }
+    let fit = hypothesis(method,named_stat("t",t),named_stat("df",df),test_p(law,t,options.side))
+    let estimate = if two { Value { kind: .Double, nums: [m.mean,n.mean], names: ["mean of x","mean of y"] } }
+        else { named_stat(if paired { "mean difference" } else { "mean of x" },m.mean) }
+    model_add(mut fit,"estimate",move estimate)
+    model_add(mut fit,"stderr",number(se))
+    let label = if paired { "mean difference" } else if two { "difference in means" } else { "mean" }
+    add_alternative(mut fit,options.side,named_stat(label,mu))
+    let half = critical_value(law,tail_alpha(options),false)*se
+    add_interval(mut fit,options,if options.side == .Less { -std.f64.INFINITY } else { diff-half },
+        if options.side == .Greater { std.f64.INFINITY } else { diff+half })
+    fit
+}
+
+priv fn serial_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !finite_design(x) { fail Error { message: "finite series required" } }
+    let lag = checked_count(math_arg(args,names,"lag",1,1.0)?)?
+    let fitdf = checked_count(math_arg(args,names,"fitdf",3,0.0)?)?
+    if lag <= fitdf || lag >= x.len() { fail Error { message: "invalid lag or fitted degrees of freedom" } }
+    let method = string_arg(args,names,"type",2,"Box-Pierce")
+    let ljung = method == "Ljung-Box" || method == "L"
+    if !ljung && method != "Box-Pierce" && method != "B" { fail Error { message: "invalid test type" } }
+    let m = sample_moments(x.nums)
+    let statistic: f64 = 0.0
+    for k in 1..=lag {
+        let ss: f64 = 0.0
+        for i in k..x.len() { ss += (x.nums[i]-m.mean)*(x.nums[i-k]-m.mean) }
+        let r = ss/m.ss
+        statistic += r*r * if ljung { (m.count+2.0)/(m.count-k.to_f64()) } else { 1.0 }
+    }
+    chi_test(if ljung { "Box-Ljung test" } else { "Box-Pierce test" },"X-squared",statistic*m.count,(lag-fitdf).to_f64())
+}

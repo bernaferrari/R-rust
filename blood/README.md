@@ -4,7 +4,7 @@ This is an independent, partial R implementation. Its parser, interpreter,
 numerical routines, table operations, virtual files and SVG device are written
 in Blood. The CLI does not invoke Rust R, GNU R, an external math library or a
 subprocess to evaluate R code. The package pins Blood 0.0.25 and the Blood
-project's CSV package. The toolchain is pre-alpha.
+project's CSV and regex packages. The toolchain is pre-alpha.
 
 ## Run a script
 
@@ -45,6 +45,13 @@ printf 'x,y\n1,3\n2,4\n3,8\n4,9\n5,11\n' > observations.csv
 '
 ```
 
+The CLI looks for the repository's shared `crates/r-base/src/assets/datasets/values.rds`
+when launched from the repository root or `blood/`. Run
+`./rblood -e 'summary(lm(mpg ~ wt, datasets::mtcars))'` to exercise the
+archive. For a standalone deployment, pass `--datasets FILE` before import
+and export flags. The interpreter decodes this data itself. The file contains
+108 datasets from R 4.7.0 and is optional for scripts that do not use them.
+
 ## Interpreter boundaries
 
 * `syntax/` turns UTF-8 source into an arena of nodes with byte offsets.
@@ -59,6 +66,13 @@ printf 'x,y\n1,3\n2,4\n3,8\n4,9\n5,11\n' > observations.csv
 * `numeric/`, `distributions.blood` and `tukey.blood` implement numerical
   operations on those values. Model evaluation resolves formulas and data in
   the evaluator before passing matrices to the fitting routines.
+* `calendar/` implements civil dates, time zones and duration arithmetic.
+  Embedders can use `set_time(seconds)` with a Unix timestamp. The CLI samples
+  the clock at the start of a run. Pure sessions start at the Unix epoch.
+* `serialization/` reads and writes R version 2 and 3 streams, including
+  ASCII, XDR, native little-endian binary and gzip-compressed RDS files.
+  The reader handles common compact and deferred vector representations.
+  Use `set_datasets(bytes)` to supply a named list from a shared RDS archive.
 * `io/`, `tables/` and `graphics/` share session-owned byte storage.
   `main.blood` performs host I/O. The separate `rblood.verify` executable
   reads the repository's conformance fixtures.
@@ -102,8 +116,11 @@ fixture reads and comparison overhead.
 ## Known limits
 
 The port covers a subset of base R and statistics. Package loading, namespace
-semantics, S4, bytecode, many statistical algorithms, encodings and devices
-remain incomplete. Some functions support only common argument combinations.
+semantics, S4 dispatch, bytecode, many statistical algorithms, encodings and
+devices remain incomplete. Time zone support uses a limited set of civil
+rules and lacks a full historical time zone database. Serialization of
+closures, environments and S4 objects is incomplete. Some functions support
+only common argument combinations.
 The default unseeded random stream starts from seed 1. Use `set.seed()` for
 reproducible comparisons. File operations are in memory and the graphics
 backend supports one active SVG device.

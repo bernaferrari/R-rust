@@ -1,0 +1,60 @@
+namespace rblood
+
+test "Jacobi SVD reconstructs tall, wide, and rank-deficient designs" {
+    let tall = Value { kind: .Double, nums: [1.0,3.0,4.0,7.0,2.0,1.0], dim: [3,2] }
+    let wide = transpose_matrix(tall)?
+    let deficient = Value { kind: .Double, nums: [1.0,2.0,3.0,2.0,4.0,6.0], dim: [3,2] }
+    let inputs: Vec<Value> = [tall,wide,deficient]
+    for x in inputs {
+        let system = singular_system(x)?
+        assert system.d[0] >= system.d[1]
+        let orthogonal = matrix_product("crossprod",system.u,system.u)?
+        assert (orthogonal.nums[0]-1.0).abs() < 1e-12
+        assert (orthogonal.nums[3]-1.0).abs() < 1e-12
+        assert orthogonal.nums[1].abs() < 1e-12
+        let scaled = system.u.clone()
+        for i in 0..scaled.len() { scaled.nums[i] *= system.d[i/scaled.dim[0]] }
+        let recovered = matrix_product("tcrossprod",scaled,system.v)?
+        assert recovered.dim == x.dim
+        for i in 0..x.len() { assert (recovered.nums[i]-x.nums[i]).abs() < 1e-12 }
+    }
+}
+
+test "weighted covariance scales weights and uses an effective sample divisor" {
+    let x = Value { kind: .Double, nums: [1.0,2.0,3.0,2.0,3.0,5.0], dim: [3,2] }
+    let w = Value { kind: .Double, nums: [1.0,2.0,1.0] }
+    let fit = weighted_covariance([x,w,logical(true)],["","wt","cor"])?
+    assert model_field(fit,"center")?.nums == [2.0,3.25]
+    assert model_field(fit,"wt")?.nums == [0.25,0.5,0.25]
+    assert model_field(fit,"cov")?.nums == [0.8,1.2,1.2,1.9]
+    assert model_field(fit,"cor")?.nums[0] == 1.0
+}
+
+test "distance vectors use the lower triangle and rescale incomplete observations" {
+    let x = Value { kind: .Double, nums: [1.0,3.0,4.0,4.0,0.0,8.0], dim: [3,2] }
+    x.mark_na(4)
+    let d = distances("dist",[x],[""])?
+    assert (d.nums[0]-8.0f64.sqrt()).abs() < 1e-12 && d.nums[1] == 5.0
+    let matrix = expand_distance(d)?
+    assert matrix.nums[0] == 0.0 && matrix.nums[3] == matrix.nums[1]
+    assert matrix.nums[6] == 5.0 && matrix.nums[8] == 0.0
+}
+
+test "PCA standardization rejects constant columns and reports rank-reduced rotations" {
+    let x = Value { kind: .Double, nums: [1.0,2.0,3.0,5.0,5.0,5.0], dim: [3,2] }
+    let bad = try spectral("prcomp",[x.clone(),logical(true)],["","scale."])
+    assert bad.is_err()
+    let pca = spectral("prcomp",[x,number(1e-8)],["","tol"])?
+    assert model_field(pca,"rotation")?.dim == [2,1]
+    assert (model_field(pca,"sdev")?.nums[0]-1.0).abs() < 1e-12
+    assert model_field(pca,"x")?.dim == [3,1]
+}
+
+test "invalid distance objects and overspecified SVD fail without indexing past a vector" {
+    let d = Value { kind: .Double, nums: [1.0], classes: ["dist"] }
+    d.attrs.insert("Size",integer(4))
+    let malformed = try expand_distance(d)
+    assert malformed.is_err()
+    let invalid = try spectral("svd",[number(5.0),integer(2)],["","nu"])
+    assert invalid.is_err()
+}

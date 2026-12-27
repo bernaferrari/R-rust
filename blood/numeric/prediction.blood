@@ -20,10 +20,20 @@ priv fn prediction_design(fit: Value, coef: Value, args: Vec<Value>, names: Vec<
         }
         let source = frame.len()
         let categorical = false
+        let prefix = ""
         for j in 0..std.num.min(frame.names.len(),frame.items.len()) {
             if key == frame.names[j] { source = j; categorical = false; break }
             let x = frame.items[j]
-            if key.starts_with(frame.names[j]) && (x.kind is .Logical | .Character || x.classes.contains("factor")) {
+            // A factor() formula term uses the transformed expression as
+            // its contrast prefix even when newdata holds numeric codes.
+            let factor_prefix = "factor(${frame.names[j]})"
+            if key.starts_with(factor_prefix) {
+                prefix = factor_prefix
+                source = j
+                categorical = true
+            } else if key.starts_with(frame.names[j]) && frame.names[j].len() > prefix.len() &&
+                (x.kind is .Logical | .Character || x.classes.contains("factor")) {
+                prefix = frame.names[j].clone()
                 source = j
                 categorical = true
             }
@@ -32,7 +42,7 @@ priv fn prediction_design(fit: Value, coef: Value, args: Vec<Value>, names: Vec<
         let x = frame.items[source]
         if !categorical && !x.is_numeric() { fail Error { message: "variable '$key' is not numeric" } }
         for i in 0..n {
-            let v = if categorical { math_truth("${frame.names[source]}${factor_label(x,i)}" == key) } else { x.nums[i] }
+            let v = if categorical { math_truth("$prefix${factor_label(x,i)}" == key) } else { x.nums[i] }
             math_push(mut design,v,x.is_na(i))
         }
     }

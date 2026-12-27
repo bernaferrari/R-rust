@@ -727,3 +727,17 @@ priv fn shifted_t_density(x: f64, df: f64, delta: f64) -> f64 {
     }
     std.f64.NAN
 }
+
+// Scalar forms for confidence limits and tail areas in hypothesis tests.
+// The distribution engine keeps both tails on the log scale internally.
+priv fn tail_area(law: Law, x: f64, lower: bool) -> f64 {
+    law.probability(x, lower).exp()
+}
+
+priv fn critical_value(law: Law, p: f64, lower: bool) -> f64 {
+    law.quantile(p, lower, false)
+}
+
+priv fn log_mass(law: Law, x: f64) -> f64 {
+    law.density(x)
+}

@@ -1,0 +1,127 @@
+namespace rblood
+
+// The class registry belongs to the session. Instances carry their own
+// slot values. A class with a list data part retains ordinary list storage.
+priv struct ClassDef {
+    slots: Vec<str> = []
+    types: Vec<str> = []
+    parents: Vec<str> = []
+    validity: Value = Value {}
+}
+
+priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = args[0].text(0)
+    let def = ClassDef {}
+    if argument(names,"slots",std.u64.MAX) is .Some(k) {
+        if args[k].names.len() != args[k].strings.len() { fail Error { message: "slots must be named" } }
+        def.slots = args[k].names.clone()
+        def.types = args[k].strings.clone()
+    }
+    if argument(names,"validity",std.u64.MAX) is .Some(k) { def.validity = args[k].clone() }
+    if argument(names,"contains",std.u64.MAX) is .Some(k) {
+        for parent in args[k].strings {
+            def.parents.push(parent.clone())
+            if parent == "list" { continue }
+            let .Some(base) = s.classes.lookup(parent) else { fail Error { message: "undefined superclass '$parent'" } }
+            for ancestor in base.parents { if !def.parents.contains(ancestor) { def.parents.push(ancestor.clone()) } }
+            for i in 0..base.slots.len() {
+                if !def.slots.contains(base.slots[i]) {
+                    def.slots.push(base.slots[i].clone())
+                    def.types.push(base.types[i].clone())
+                }
+            }
+        }
+    }
+    s.classes.insert(key.clone(),move def)
+    let creator = eval_text(mut s,env,"function(...) new(${quote_string(key)}, ...)")?
+    s.visible = false
+    creator
+}
+
+priv fn validate_class(mut s: Runtime, env: u64, obj: Value, def: ClassDef) fails { Error, Jump } {
+    for i in 0..def.slots.len() {
+        let key = def.slots[i]
+        let .Some(x) = obj.attrs.lookup(key) else { fail Error { message: "missing slot '$key'" } }
+        let expected = def.types[i]
+        if expected == "ANY" || (expected == "numeric" && x.kind is .Integer | .Double) { continue }
+        if !class_names(x).contains(expected) { fail Error { message: "invalid class for slot '$key': expected '$expected'" } }
+    }
+    if def.validity.kind is .Closure | .Builtin {
+        let value = invoke_values(mut s,env,def.validity,[obj.clone()],[""])?
+        if value.kind == .Character { fail Error { message: value.text(0) } }
+        if !condition_true(value)? { fail Error { message: "invalid class instance" } }
+    }
+}
+
+priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error { message: "missing class or object" } }
+    let x = args[0]
+    if name == "setClass" { return register_class(mut s,env,args,names)? }
+    if name == "isS4" { return logical(x.s4) }
+    let key = if name == "new" || (name == "slotNames" && x.kind == .Character) { x.text(0) }
+        else { class_names(x).get_cloned(0) ?? "" }
+    let definition = s.classes.lookup(key)
+    if name == "is" {
+        if args.len() < 2 { return optional_strings(class_names(x)) }
+        let wanted = args[1].text(0)
+        if class_names(x).contains(wanted) { return logical(true) }
+        if definition is .Some(def) { return logical(def.parents.contains(wanted)) }
+        return logical(false)
+    }
+    if name == "@" && !x.s4 {
+        fail Error { message: "no applicable method for `@` applied to an object of class \"$key\"" }
+    }
+    let .Some(def) = definition else { fail Error { message: "\"$key\" is not a defined class" } }
+    if name == "slotNames" { return Value { kind: .Character, strings: def.slots.clone() } }
+    if name == "validObject" {
+        validate_class(mut s,env,x,def)?
+        s.visible = true
+        return logical(true)
+    }
+    if name == "new" {
+        let obj = Value { kind: .List, s4: true, classes: [key.clone()] }
+        for i in 0..def.slots.len() {
+            let kind = vector_type(def.types[i]) ?? .Null
+            obj.attrs.insert(def.slots[i].clone(),Value { kind })
+        }
+        for i in 1..args.len() {
+            let label = names[i]
+            if (label.is_empty() || label == ".Data") && def.parents.contains("list") && args[i].kind == .List {
+                obj.items = args[i].items.clone()
+                obj.names = args[i].names.clone()
+            } else {
+                if !def.slots.contains(label) { fail Error { message: "invalid slot '$label' for class '$key'" } }
+                obj.attrs.insert(label.clone(),args[i].clone())
+            }
+        }
+        validate_class(mut s,env,obj,def)?
+        s.visible = true
+        return obj
+    }
+    if args.len() < 2 { fail Error { message: "missing slot name" } }
+    let slot = args[1].text(0)
+    if slot == ".Data" && def.parents.contains("list") && args.len() == 2 {
+        return Value { kind: .List, names: x.names.clone(), items: x.items.clone() }
+    }
+    if !def.slots.contains(slot) { fail Error { message: "no slot of name \"$slot\" for this object of class \"$key\"" } }
+    if name is "@<-" | "slot<-" {
+        if args.len() != 3 { fail Error { message: "missing slot value" } }
+        let obj = x.clone()
+        obj.attrs.insert(slot.clone(),args[2].clone())
+        validate_class(mut s,env,obj,def)?
+        return obj
+    }
+    x.attrs.lookup(slot) ?? Value {}
+}
+
+priv fn deparse_instance(x: Value) -> str {
+    let fields: Vec<str> = [quote_string(x.classes.get_cloned(0) ?? "")]
+    if !x.items.is_empty() {
+        let data = Value { kind: .List, names: x.names.clone(), items: x.items.clone() }
+        fields.push(argument_text(".Data",deparse_value(data)))
+    }
+    for key in x.attrs.keys_view() {
+        if x.attrs.get_view(key) is .Some(slot) { fields.push(argument_text(key,deparse_value(slot))) }
+    }
+    call_text("new",fields)
+}

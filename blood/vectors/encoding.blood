@@ -23,7 +23,7 @@ priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
     for i in 0..result.len() {
         let encoding = args[1].text(i % args[1].len())
         if encoding == "bytes" { mark_bytes(mut result, i) }
-        else if encoding == "latin1" { fail Error { message: "latin1 string storage is unsupported" } }
+        else if encoding == "latin1" && result.strings[i].len() != result.strings[i].char_count() { fail Error { message: "latin1 string storage is unsupported" } }
     }
     result
 }
@@ -42,4 +42,42 @@ priv fn byte_slice(s: str, start: u64, last: u64, replacing: bool, replacement: 
     }
     if !replacing { return s[start..stop].clone() }
     "${s[0..start]}${replacement[0..count]}${s[stop..s.len()]}"
+}
+
+// Blood strings are Unicode scalars stored in UTF-8. ASCII decoding and
+// encoding can therefore be checked without a platform locale or iconv.
+priv fn encoding_name(label: str) -> str fails { Error } {
+    match std.text.upper(label) {
+        "" | "UTF8" | "UTF-8" => "UTF-8"
+        "ASCII" | "US-ASCII" => "ASCII"
+        _ => fail Error { message: "unsupported encoding '$label'" }
+    }
+}
+
+priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "iconvlist" { return Value { kind: .Character, strings: ["ASCII", "US-ASCII", "UTF-8", "UTF8"] } }
+    if args.is_empty() { fail Error { message: "missing character vector" } }
+    let x = args[0]
+    let from = encoding_name(string_arg(args, names, "from", 1, ""))?
+    let to = encoding_name(string_arg(args, names, "to", 2, ""))?
+    let substitution = argument(names, "sub", 3)
+    let raw = io_flag(args, names, "toRaw", 5, false)
+    let result = Value { kind: if raw { .List } else { .Character }, names: x.names.clone(), dim: x.dim.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut result); continue }
+        let text = x.text(i)
+        let out = ""
+        let invalid = false
+        if from == "ASCII" || to == "ASCII" {
+            for c in text.chars() {
+                if c < 128 { out.push(std.text.from_scalar(c)); continue }
+                if substitution is .Some(k) && !args[k].is_na(0) { out.push(args[k].text(0)) }
+                else { invalid = true; break }
+            }
+        } else { out = move text }
+        if invalid { append_na(mut result) }
+        else if raw { result.items.push(Value { kind: .Raw, nums: Vec.from_fn(out.len()) { j => out.byte(j).to_f64() } }) }
+        else { result.strings.push(move out) }
+    }
+    result
 }

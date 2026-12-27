@@ -50,7 +50,11 @@ priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
 }
 
 priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if name == "tapply" { return tapply(mut s, env, args, names)? }
+    if name is "tapply" | "by" {
+        let answer = tapply(mut s, env, args, names)?
+        if name == "by" { answer.classes = ["by"] }
+        return answer
+    }
     let matrix = name == "apply"
     let minimum: u64 = if matrix || name == "vapply" { 3 } else { 2 }
     if args.len() < minimum { fail Error { message: "too few arguments to '$name'" } }
@@ -64,7 +68,16 @@ priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         return invoke_values(mut s, env, fun, args[1].items, tags)?
     }
     let x_index: u64 = if first { 1 } else { 0 }
-    let x = args[x_index]
+    let x = args[x_index].clone()
+    if x.kind == .Closure && name is "sapply" | "lapply" | "vapply" {
+        let params = language_builtin(mut s,env,"formals",[x.clone()],[""])?
+        let body = language_builtin(mut s,env,"body",[x.clone()],[""])?
+        params.items.push(move body)
+        params.names.push("")
+        x = move params
+    } else if x.kind == .Builtin && name is "sapply" | "lapply" | "vapply" {
+        x = Value { kind: .List, items: [Value {}] }
+    }
     if name == "Reduce" {
         let init = argument(names, "init", 2)
         if x.len() == 0 && init.is_none() { return Value {} }
@@ -111,7 +124,10 @@ priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
                     slice.push(x.at(pos))
                 }
                 params.push(concatenate(slice, [])?)
-            } else { params.push(x.at(i)) }
+            } else {
+                let item = x.at(i)
+                params.push(if item.kind is .Missing { symbol("") } else { item.clone() })
+            }
             tags.push("")
             for k in minimum..args.len() {
                 if name == "sapply" && names[k] == "simplify" { simplify = condition_true(args[k])?; continue }
@@ -131,6 +147,11 @@ priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     }
     s.visible = true
     if name == "Filter" { return builtin(mut s, env, "[", [x.clone(), keep], ["", ""])? }
+    if name == "vapply" && count == 0 {
+        let empty = Value { kind: args[2].kind }
+        if args[2].len() > 1 { empty.dim = [args[2].len(),0] }
+        return empty
+    }
     if simplify { return simplify_list(result)? }
     result
 }

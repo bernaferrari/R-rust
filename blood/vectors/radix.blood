@@ -1,0 +1,79 @@
+namespace rblood
+
+priv fn parse_radix(s: str, base: u64) -> f64 fails { Error } {
+    let digits = "0123456789abcdef"
+    let text = std.text.lower(s.trim())
+    let start: u64 = if base == 16 && text.starts_with("0x") { 2 } else { 0 }
+    if start >= text.len() { fail Error { message: "invalid digit string" } }
+    let value: u64 = 0
+    for c in text[start..text.len()].chars() {
+        let digit = digits.find(std.text.from_scalar(c)) ?? NA_INDEX
+        if digit >= base || value > (0xffffffff-digit)/base { fail Error { message: "invalid digit string" } }
+        value = value*base+digit
+    }
+    value.to_u32().to_i32().to_f64()
+}
+
+priv fn radix_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let hex = name.ends_with("hexmode") || x.classes.contains("hexmode")
+    let base: u64 = if hex { 16 } else { 8 }
+    if name == "as.hexmode" || name == "as.octmode" {
+        let out = Value { kind: .Integer, classes: [if hex { "hexmode" } else { "octmode" }], names: x.names.clone(), dim: x.dim.clone() }
+        for i in 0..x.len() {
+            if x.is_na(i) { append_na(mut out); continue }
+            let n = if x.kind == .Character { parse_radix(x.text(i), base)? } else { x.nums.get_cloned(i) ?? std.f64.NAN }
+            if !(n == n.trunc() && n > -2147483648.0 && n < 2147483648.0) { fail Error { message: "invalid integer value" } }
+            out.nums.push(n)
+        }
+        return out
+    }
+    let width = checked_length(numeric_arg(args, names, "width", 1, 0.0))?
+    let upper = io_flag(args, names, "upper.case", 2, false)
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        if i >= x.nums.len() { fail Error { message: "expected integer input" } }
+        let digits = radix_digits(x.nums[i].to_i64().to_u64() & 0xffffffff, base, upper)
+        if name.starts_with("format") { width = std.num.max(width, digits.len()) }
+        out.strings.push(move digits)
+    }
+    if width > 0 && out.len() > MAX_LENGTH / width { fail Error { message: "formatted vector too large" } }
+    for i in 0..out.len() {
+        if out.is_na(i) || out.strings[i].len() >= width { continue }
+        let pad = "0".repeat(width-out.strings[i].len())
+        out.strings[i] = "$pad${out.strings[i]}"
+    }
+    out
+}
+
+priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let result = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    if name == "prettyNum" {
+        let options = vector_format_options(args, names)?
+        for i in 0..x.len() {
+            if x.is_na(i) { result.strings.push("NA") }
+            else { result.strings.push(format_part(x.at(i), options, false, false).text(0)) }
+        }
+        return result
+    }
+    let mode = string_arg(args, names, "format", 4, if x.kind == .Integer { "d" } else if x.kind == .Character { "s" } else { "g" })
+    if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "d" | "i") { fail Error { message: "invalid format" } }
+    let digits = checked_length(numeric_arg(args, names, "digits", 2, if mode == "d" { 0.0 } else { 4.0 }))?
+    let flags = string_arg(args, names, "flag", 5, "")
+    let w = numeric_arg(args, names, "width", 1, (digits+1).to_f64())
+    let width = checked_length(w.abs())?
+    if width > 8192 || digits > 18 { fail Error { message: "invalid field width or precision" } }
+    let spec = Conversion {
+        code: mode.byte(0), width
+        precision: if mode == "s" || mode == "d" { .None } else { .Some(digits) }
+        left: w < 0.0 || flags.contains("-")
+        zero: flags.contains("0")
+        plus: flags.contains("+")
+        space: flags.contains(" ")
+        alternate: flags.contains("#")
+    }
+    for i in 0..x.len() { result.strings.push(format_conversion(spec, x, i)?) }
+    result
+}
