@@ -35,7 +35,7 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     }
     if !x.is_numeric() && x.kind != .Complex { fail Error { message: "non-numeric argument to mathematical function" } }
     let kind: Type = if (name == "abs" && x.kind is .Integer | .Logical) { .Integer }
-        else if x.kind == .Complex && name is "Conj" | "round" | "signif" | "log" | "log2" | "log10" | "exp" | "sqrt" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" { .Complex }
+        else if x.kind == .Complex && name is "Conj" | "round" | "signif" | "log" | "log2" | "log10" | "exp" | "sqrt" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "atan" | "asin" | "acos" | "asinh" | "atanh" | "acosh" | "log1p" | "expm1" { .Complex }
         else { .Double }
     if x.kind == .Complex && kind != .Complex && name != "Re" && name != "Im" && name != "Mod" && name != "Arg" && name != "abs" {
         fail Error { message: "unimplemented complex function '$name'" }
@@ -198,6 +198,25 @@ priv fn round_significant(x: f64, digits: f64) -> f64 {
 
 priv fn complex_function(name: str, x: f64, y: f64, param: f64) -> (f64,f64) {
     match name {
+        "log1p" => ((1.0+x).hypot(y).ln(),y.atan2(1.0+x))
+        "expm1" => (math_scalar("expm1",x,0.0)*y.cos()-2.0*(0.5*y).sin()*(0.5*y).sin(),x.exp()*y.sin())
+        "asin" | "acos" | "acosh" => {
+            let a = (x+1.0).hypot(y)*0.5+(x-1.0).hypot(y)*0.5
+            let b = (x/a).min(1.0).max(-1.0)
+            let h = math_scalar("acosh",a.max(1.0),0.0)
+            if name == "asin" { return (b.asin(),h.copysign(y)) }
+            if name == "acos" { return (b.acos(),-h.copysign(y)) }
+            (h,b.acos().copysign(y))
+        }
+        "asinh" => {
+            let (a,b) = complex_function("asin",-y,x,0.0)
+            (b,-a)
+        }
+        "atanh" => (0.5*((1.0+x).hypot(y).ln()-(1.0-x).hypot(y).ln()),0.5*(y.atan2(1.0+x)+y.atan2(1.0-x)))
+        "atan" => {
+            let (a,b) = complex_function("atanh",-y,x,0.0)
+            (b,-a)
+        }
         "Conj" => (x,-y)
         "round" => (round_decimal(x,param),round_decimal(y,param))
         "signif" => {

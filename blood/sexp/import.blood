@@ -48,7 +48,7 @@ priv fn validate_import_payload(x: Value, n: u64) fails { Error } {
     if factor && x.kind != .Integer { fail Error { message: "invalid class \"factor\" for non-integer object" } }
     if x.sequence is .Some(seq) {
         check_compact_vector(x.sexptype(),seq)?
-        if !x.nums.is_empty() || x.na.contains(true) { fail Error { message: "compact range has conflicting dense data" } }
+        if !x.strings.is_empty() || !x.nums.is_empty() || x.na.contains(true) { fail Error { message: "compact range has conflicting dense data" } }
         // A valid range is monotone with unit stride. Only its endpoints
         // can determine whether a factor code falls outside the levels.
         if factor && n > 0 {

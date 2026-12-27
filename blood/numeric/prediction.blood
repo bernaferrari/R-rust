@@ -85,7 +85,8 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
     if q.p != p { fail Error { message: "invalid model QR" } }
     let inv = inverse_triangle(q)?
     let df = (q.n-q.rank).to_f64()
-    let variance = rss_of(model_field(fit,"residuals")?) / df
+    let variance = if fit.classes.contains("glm") { glm_dispersion(fit,args,names)? }
+        else { let (rss,_,_) = model_rss(fit)?; rss/df }
     let se = Value { kind: .Double, names: fitted.names.clone(), nums: Vec.with_capacity(n) }
     for i in 0..n {
         let h: f64 = 0.0

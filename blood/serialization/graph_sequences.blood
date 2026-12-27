@@ -34,3 +34,19 @@ priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fa
     // GNU always writes an attribute item for ALTREP, including nil.
     stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
 }
+
+// The deferred_string state is a dotted pair (source . scipen), unlike
+// the proper pairlist used for the ALTREP class descriptor.
+priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    let flags: i64 = 238
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    let info = Value { kind: .List,pairlist: true,items: [symbol("deferred_string"),symbol("base"),integer(16)] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    stream_int(mut w,2)
+    let source = Value { kind: .Integer,compact: true,sequence: x.sequence }
+    stream_object(mut s,mut w,source,depth+2)?
+    stream_object(mut s,mut w,integer(0),depth+2)?
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}

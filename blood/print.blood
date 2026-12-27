@@ -116,7 +116,7 @@ priv fn print_fields(v: Value, start: u64, end: u64, frame: bool, options: Print
             } else { "<NA>" }
         } else {
             match v.kind {
-                .Character => escaped_text(v.strings[i], quote),
+                .Character => escaped_text(v.text(i), quote),
                 .Double => real.format(v.numeric_at(i)),
                 .Complex => {
                     let cell = real.format(v.numeric_at(i))

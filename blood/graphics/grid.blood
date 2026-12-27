@@ -1,0 +1,172 @@
+namespace rblood
+
+priv fn grid_operation(name: str) -> bool {
+    name is "grid.newpage" | "grid.rect" | "grid.text" | "grid.lines" | "grid.points" | "grid.circle" |
+        "grid.raster" | "rasterImage" | "unit" | "gpar" | "viewport" | "pushViewport" | "popViewport" | "current.viewport"
+}
+
+priv fn raster_value(x: Value, maximum: f64) -> Value fails { Error } {
+    if x.classes.contains("raster") { return x.clone() }
+    if x.kind == .List { return raster_value(as_data_matrix(x)?,maximum)? }
+    let shape = if x.dim.is_empty() { [x.len(),1u64] } else { x.dim.clone() }
+    if shape.len() < 2 || shape.len() > 3 || matrix_count(shape)? != x.len() { fail Error { message: "invalid raster dimensions" } }
+    let layers = shape.get_cloned(2) ?? 1
+    if !(layers is 1 | 3 | 4) { fail Error { message: "invalid raster channels" } }
+    let n = shape[0]*shape[1]
+    let out = Value { kind: .Character,dim: [shape[0],shape[1]],classes: ["raster"] }
+    for i in 0..n {
+        if x.is_na(i) { out.strings.push("transparent"); continue }
+        if x.kind == .Character { out.strings.push(x.text(i)); continue }
+        if !x.is_numeric() { fail Error { message: "invalid raster data" } }
+        if x.kind == .Logical { out.strings.push(if x.numeric_at(i) == 0.0 { "white" } else { "black" }); continue }
+        let r = x.numeric_at(i)/maximum
+        let g = if layers >= 3 { x.numeric_at(i+n)/maximum } else { r }
+        let b = if layers >= 3 { x.numeric_at(i+2*n)/maximum } else { r }
+        let a = if layers == 4 { x.numeric_at(i+3*n)/maximum } else { 1.0 }
+        out.strings.push(color_hex(r,g,b,a,layers == 4)?)
+    }
+    out
+}
+
+// Each run becomes one painted cell strip. Row zero is the upper edge,
+// with the R matrix indexed column-first even for reversed plot axes.
+priv fn raster_draw(mut d: PlotSurface, v: Viewport, image: Value, left: f64, bottom: f64, right: f64, top: f64) fails { Error } {
+    let x = raster_value(image,1.0)?
+    let (nr,nc) = matrix_shape(x)?
+    if x.kind != .Character || nr == 0 || nc == 0 { fail Error { message: "invalid raster" } }
+    let dx = (right-left)/nc.to_f64()
+    let dy = (top-bottom)/nr.to_f64()
+    let marks = "<g shape-rendering=\"crispEdges\">\n"
+    for i in 0..nr {
+        let j: u64 = 0
+        while j < nc {
+            let start = j
+            let color = x.text(i+j*nr)
+            j += 1
+            while j < nc && x.text(i+j*nr) == color { j += 1 }
+            let paint = svg_color(color)?
+            if paint == "none" { continue }
+            plot_rect(mut marks,v,left+dx*start.to_f64(),top-dy*i.to_f64(),left+dx*j.to_f64(),top-dy*(i+1).to_f64(),paint,"none")
+            if marks.len() > 64000000 { fail Error { message: "raster display list too large" } }
+        }
+    }
+    d.body.push(marks)
+    d.body.push("</g>\n")
+}
+
+priv fn grid_coordinate(x: Value, span: f64, i: u64) -> f64 fails { Error } {
+    if !x.is_numeric() || x.len() == 0 { fail Error { message: "invalid unit" } }
+    let value = x.numeric_at(i%x.len())
+    let unit = x.attrs.lookup("unit") ?? string("npc")
+    match unit.text(0) {
+        "npc" | "native" => value
+        "inches" | "inch" => value*72.0/span
+        "cm" => value*72.0/(span*2.54)
+        "mm" => value*72.0/(span*25.4)
+        "points" | "pt" => value/span
+        _ => fail Error { message: "unsupported grid unit" }
+    }
+}
+
+priv fn grid_view(d: PlotSurface) -> Viewport {
+    if !d.views.is_empty() { return d.views[d.views.len()-1] }
+    Viewport { left: 0.0,top: 0.0,right: d.width,bottom: d.height }
+}
+
+priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "unit" {
+        if args.len() < 2 || !args[0].is_numeric() { fail Error { message: "invalid unit" } }
+        let out = args[0].clone()
+        out.classes = ["simpleUnit","unit","unit_v2"]
+        out.attrs.insert("unit",args[1].clone())
+        return out
+    }
+    if name is "gpar" | "viewport" {
+        let out = named_list(args,names)?
+        out.classes = [name.clone()]
+        if name == "viewport" {
+            let fields = ["x","y","width","height","just","gp","clip","mask","xscale","yscale","angle","layout","layout.pos.row","layout.pos.col","name"]
+            if out.names.is_empty() { out.names = Vec.filled(args.len(),"") }
+            for i in 0..std.num.min(fields.len(),out.names.len()) { if out.names[i].is_empty() { out.names[i] = fields[i].clone() } }
+        }
+        return out
+    }
+    device.active = true
+    let unit = AxisRange { low: 0.0,high: 1.0 }
+    if name == "grid.newpage" || device.current.page == 0 {
+        begin_page(mut device.current,mut files,unit,unit)?
+        device.current.views.clear()
+        device.current.view_specs.clear()
+        if name == "grid.newpage" { return Value {} }
+    }
+    if name == "current.viewport" {
+        let count = device.current.view_specs.len()
+        if count == 0 { return Value { kind: .List,classes: ["viewport"],names: ["name"],items: [string("ROOT")] } }
+        return device.current.view_specs[count-1].clone()
+    }
+    if name == "popViewport" {
+        let n = checked_count(numeric_arg(args,names,"n",0,1.0))?
+        let count = device.current.views.len()
+        if n > count { fail Error { message: "cannot pop the top-level viewport" } }
+        let keep = if n == 0 { 0u64 } else { count-n }
+        device.current.views.truncate(keep)
+        device.current.view_specs.truncate(keep)
+        return Value {}
+    }
+    if name == "rasterImage" {
+        if args.len() < 5 { fail Error { message: "invalid raster bounds" } }
+        let v = device.current.viewport
+        raster_draw(mut device.current,v,args[0],io_number(args,names,"xleft",1,0.0),io_number(args,names,"ybottom",2,0.0),
+            io_number(args,names,"xright",3,1.0),io_number(args,names,"ytop",4,1.0))?
+        return Value {}
+    }
+    let v = grid_view(device.current)
+    let w = v.right-v.left
+    let h = v.bottom-v.top
+    if name == "pushViewport" {
+        if args.is_empty() || !args[0].classes.contains("viewport") { fail Error { message: "expected a viewport" } }
+        let spec = args[0]
+        let x = grid_coordinate(model_field(spec,"x") ?? number(0.5),w,0)?
+        let y = grid_coordinate(model_field(spec,"y") ?? number(0.5),h,0)?
+        let width = grid_coordinate(model_field(spec,"width") ?? number(1.0),w,0)?
+        let height = grid_coordinate(model_field(spec,"height") ?? number(1.0),h,0)?
+        if !(width > 0.0 && height > 0.0) { fail Error { message: "invalid viewport size" } }
+        device.current.views.push(Viewport { left: plot_x(v,x-width/2.0),right: plot_x(v,x+width/2.0),
+            bottom: plot_y(v,y-height/2.0),top: plot_y(v,y+height/2.0) })
+        device.current.view_specs.push(spec.clone())
+        return Value {}
+    }
+    let offset: u64 = if name is "grid.text" | "grid.raster" { 1 } else { 0 }
+    if args.len() < offset { fail Error { message: "missing grid object" } }
+    let xs = color_component(args,names,"x",offset,0.5)
+    let ys = color_component(args,names,"y",offset+1,0.5)
+    let widths = color_component(args,names,"width",offset+2,1.0)
+    let heights = color_component(args,names,"height",offset+3,1.0)
+    let gp = if argument(names,"gp",std.u64.MAX) is .Some(k) { args[k].clone() } else { Value {} }
+    let col = svg_color((model_field(gp,"col") ?? string("black")).text(0))?
+    let fill = svg_color((model_field(gp,"fill") ?? string("none")).text(0))?
+    let prev_x = 0.0
+    let prev_y = 0.0
+    let n = std.num.max(xs.len(),ys.len())
+    if name == "grid.text" { n = std.num.max(n,args[0].len()) }
+    for i in 0..n {
+        let x = grid_coordinate(xs,w,i)?
+        let y = grid_coordinate(ys,h,i)?
+        if name is "grid.rect" | "grid.raster" {
+            let dx = grid_coordinate(widths,w,i)?/2.0
+            let dy = grid_coordinate(heights,h,i)?/2.0
+            if name == "grid.rect" { plot_rect(mut device.current.body,v,x-dx,y-dy,x+dx,y+dy,fill,col) }
+            else { raster_draw(mut device.current,v,args[0],x-dx,y-dy,x+dx,y+dy)? }
+        } else if name == "grid.lines" {
+            if i > 0 { plot_segment(mut device.current.body,v,prev_x,prev_y,x,y,col) }
+        } else if name == "grid.text" {
+            if args[0].len() > 0 { svg_label(mut device.current.body,plot_x(v,x),plot_y(v,y),args[0].text(i%args[0].len())," fill=\"$col\"") }
+        } else {
+            let r = if name == "grid.circle" { grid_coordinate(color_component(args,names,"r",2,0.5),w.min(h),i)?*w.min(h) } else { 3.0 }
+            point_symbol(mut device.current.body,plot_x(v,x),plot_y(v,y),r,21,col,fill)
+        }
+        prev_x = x
+        prev_y = y
+    }
+    Value {}
+}

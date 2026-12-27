@@ -13,7 +13,7 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         if a.is_na(j) || !a.nums[j].is_finite() { fail Error { message: "infinite or missing values in matrix" } }
     }
     if name == "chol" {
-        if math_flag(args, names, "pivot", false)? { fail Error { message: "pivoted Cholesky not supported" } }
+        if io_flag(args,names,"pivot",1,false) { return pivoted_cholesky(a,rows,math_arg(args,names,"tol",2,-1.0)?)? }
         return cholesky(a, rows)?
     }
     if name == "det" { return pivoted_solve(a, Value {}, rows, true)? }

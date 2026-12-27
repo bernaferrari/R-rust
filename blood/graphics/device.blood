@@ -3,12 +3,15 @@ namespace rblood
 // Each session owns its numbered devices. Switching banks the whole
 // surface, including its page, parameters, panel layout and clip region.
 priv struct Device {
+    palette: Vec<str> = standard_palette()
     active: bool = false
     current: PlotSurface = PlotSurface {}
     idle: Vec<PlotSurface> = []
 }
 
 priv struct PlotSurface {
+    views: Vec<Viewport> = []
+    view_specs: Vec<Value> = []
     number: u64 = 2
     kind: str = "svg"
     discard: bool = false
@@ -22,6 +25,8 @@ priv struct PlotSurface {
     height: f64 = 504.0
     viewport: Viewport = Viewport {}
     page: u64 = 0
+    pages: Vec<str> = []
+    onefile: bool = true
     body: str = ""
 }
 
@@ -108,7 +113,7 @@ priv fn finish_page(device: PlotSurface, mut files: Files) fails { Error } {
     let page = std.text.show(device.page)
     let padded = if page.len() >= 3 { page.clone() } else { "${"0".repeat(3-page.len())}$page" }
     let path = device.filename.replace("%03d",padded).replace("%d",page)
-    let text = "${device.body}</svg>\n"
+    let text = if device.kind == "svg" { "${device.body}</svg>\n" } else { vector_document(device)? }
     file_cat(mut files,path,text,false)?
 }
 
@@ -158,13 +163,14 @@ priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>
     let id: u64 = 2
     while used.contains(id) { id += 1 }
     if id > 63 { fail Error { message: "too many open devices" } }
-    let discard = name == "pdf"
-    if discard && (args.is_empty() || args[0].kind != .Null) {
-        fail Error { message: "PDF file output is unavailable. Use svg() for a vector file or pdf(NULL) for a null surface" }
-    }
-    let filename = io_string(args,names,"filename",0,"Rplot%03d.svg")
-    let width = io_number(args,names,"width",if discard { 2 } else { 1 },7.0) * 72.0
-    let height = io_number(args,names,"height",if discard { 3 } else { 2 },7.0) * 72.0
+    let paper = name is "pdf" | "postscript"
+    let discard = name == "pdf" && argument(names,"file",0) is .Some(j) && args[j].kind == .Null
+    let onefile = paper && io_flag(args,names,"onefile",if name == "pdf" { 4 } else { 1 },true)
+    let fallback = if name == "pdf" { if onefile { "Rplots.pdf" } else { "Rplot%03d.pdf" } }
+        else if name == "postscript" { if onefile { "Rplots.ps" } else { "Rplot%03d.ps" } } else { "Rplot%03d.svg" }
+    let filename = if discard { "null" } else { io_string(args,names,if paper { "file" } else { "filename" },0,fallback) }
+    let width = io_number(args,names,"width",if paper { 2 } else { 1 },7.0)*72.0
+    let height = io_number(args,names,"height",if paper { 3 } else { 2 },7.0)*72.0
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         fail Error { message: "invalid graphics device dimensions" }
     }
@@ -173,7 +179,7 @@ priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>
     let pointsize = io_number(args,names,"pointsize",std.u64.MAX,12.0)
     if !pointsize.is_finite() || pointsize <= 0.0 { fail Error { message: "invalid 'pointsize'" } }
     if d.active { d.idle.push(d.current.clone()) }
-    d.current = PlotSurface { number:id, kind:if discard { "pdf" } else { "svg" }, discard, width,height,filename,background }
+    d.current = PlotSurface { number:id, kind:if paper { name.clone() } else { "svg" }, onefile,discard, width,height,filename,background }
     d.current.parameters.insert("ps",number(pointsize))
     d.active = true
 }
@@ -198,7 +204,7 @@ priv fn close_surface(mut d: Device, mut files: Files, id: u64) fails { Error } 
 priv fn device_builtin(mut d: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let id = if d.active { d.current.number } else { 1 }
     match name {
-        "svg" | "pdf" | "dev.new" => {
+        "svg" | "pdf" | "postscript" | "dev.new" => {
             open_surface(mut d,name,args,names)?
             Value {}
         }

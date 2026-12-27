@@ -108,6 +108,7 @@ pub fn Value.is_nan(v: Value, i: u64) -> bool {
 /// Extract a single element as for [[ or the iteration variable of for.
 pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
+    if v.kind == .Character && v.sequence.is_some() { return string(v.text(i)) }
     if v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
     if v.is_na(i) { return missing(v.kind) }
     match v.kind {
@@ -127,7 +128,7 @@ pub fn Value.text(v: Value, i: u64) -> str {
     if i >= v.len() || v.is_na(i) { return "NA" }
     match v.kind {
         .Symbol | .Language | .Expression => v.strings.get_cloned(0) ?? ""
-        .Character => v.strings[i].clone()
+        .Character => if v.sequence.is_some() { std.text.show(v.numeric_at(i).to_i64()) } else { v.strings[i].clone() }
         .Logical => if v.nums[i] == 0.0 { "FALSE" } else { "TRUE" }
         .Integer => if v.classes.contains("octmode") && v.numeric_at(i) >= 0.0 { octal_mode(v.numeric_at(i).to_u64()) } else { std.text.show(v.numeric_at(i).to_i64()) }
         .Double => decimal(v.numeric_at(i), 15)

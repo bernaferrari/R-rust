@@ -21,11 +21,15 @@ priv fn snapshot_cost(heap: SexpHeap, x: Sexp, depth: u64, mut known: Map<u64,u6
     if depth > 256 { fail Error { message: "object is too deep to unpack" } }
     if x.is_nil() { return VALUE_WORDS }
     if !heap_valid(heap,x) { fail stale_sexp() }
-    if known.lookup(x.slot) is .Some(size) { return size }
+    if known.lookup(x.slot) is .Some(size) {
+        if size == std.u64.MAX { fail Error { message: "cyclic object requires the SEXP graph API" } }
+        return size
+    }
     let words = VALUE_WORDS
     let recursive = false
     if heap.metadata.get_view(x.slot) is .Some(meta) {
         recursive = true
+        known.insert(x.slot,std.u64.MAX)
         snapshot_text(mut words,meta.shape.names)?
         snapshot_text(mut words,meta.shape.classes)?
         snapshot_text(mut words,meta.shape.levels)?

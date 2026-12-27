@@ -90,7 +90,7 @@ pub fn Session.alloc_matrix(mut s: Session, kind: Sexptype, rows: u64, columns: 
 
 priv fn check_compact_vector(kind: Sexptype, seq: CompactRange) fails { Error } {
     let storage: Type = match kind {
-        .Integer => .Integer
+        .Integer | .String => .Integer
         .Real => .Double
         _ => fail Error { message: "expected an integer or real range" }
     }
@@ -247,7 +247,7 @@ pub fn Session.with_vector_region(mut s: Session, x: Sexp, start: u64, items: Ve
     let n = vector_span(s.runtime.heap,x,start,items.len())?
     check_children(s.runtime.heap,kind,items)?
     if items.is_empty() { return x }
-    let data = s.vector_region(x,0,n)?
+    let data = if kind == .String { s.string_region(x,0,n)? } else { s.vector_region(x,0,n)? }
     for i in 0..items.len() { data[start+i] = items[i] }
     publish_vector(mut s.runtime.heap,x,kind,.Children(move data),n)?
 }

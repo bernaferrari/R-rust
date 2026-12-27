@@ -40,6 +40,10 @@ priv fn finite_design(x: Value) -> bool {
 }
 
 priv fn decompose(x: Value, tol: f64) -> Decomposition fails { Error } {
+    decompose_columns(x,tol,false)?
+}
+
+priv fn decompose_columns(x: Value, tol: f64, largest: bool) -> Decomposition fails { Error } {
     let (n,p) = matrix_shape(x)?
     if !finite_design(x) { fail Error { message: "NA/NaN/Inf in foreign function call (arg 1)" } }
     if !tol.is_finite() || tol < 0.0 { fail Error { message: "invalid tolerance" } }
@@ -50,9 +54,21 @@ priv fn decompose(x: Value, tol: f64) -> Decomposition fails { Error } {
     let aux = original.clone()
     let active = p
     for k in 0..std.num.min(n,p) {
+        if largest {
+            let best = k
+            for j in (k+1)..p { if aux[j] > aux[best] { best = j } }
+            if best != k {
+                for i in 0..n { exchange_rows(mut a,i+k*n,i+best*n) }
+                exchange_rows(mut original,k,best)
+                exchange_rows(mut aux,k,best)
+                let previous = pivot[k]
+                pivot[k] = pivot[best]
+                pivot[best] = previous
+            }
+        }
         // Move numerically dependent columns to the far right. Keep the
         // original norm so that rescaling individual predictors is harmless.
-        while k < active && aux[k] < tol * (if original[k] == 0.0 { 1.0 } else { original[k] }) {
+        while !largest && k < active && aux[k] < tol * (if original[k] == 0.0 { 1.0 } else { original[k] }) {
             for j in k..(p-1) {
                 for i in 0..n { exchange_rows(mut a, i+j*n, i+(j+1)*n) }
                 exchange_rows(mut original, j, j+1)

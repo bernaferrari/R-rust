@@ -135,7 +135,7 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
         return
     }
     let n = if v.kind is .Character {
-        let s = v.strings[i].trim()
+        let s = v.text(i).trim()
         if out.kind is .Logical {
             match s {
                 "TRUE" | "true" | "True" | "T" => 1.0

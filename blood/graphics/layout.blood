@@ -164,7 +164,12 @@ priv fn begin_page(mut d: PlotSurface, mut files: Files, x: AxisRange, y: AxisRa
     let v = panel_viewport(d,next)
     if !(v.left < v.right && v.top < v.bottom) { fail Error { message: "figure margins too large" } }
     if d.page == 0 || (!overlay && next == 0) {
-        finish_page(d,mut files)?
+        if d.page > 0 && d.onefile && !d.discard && d.kind != "svg" {
+            let page = document_page(d,d.kind == "postscript")?
+            d.pages.push(move page)
+        } else { finish_page(d,mut files)? }
+        d.views.clear()
+        d.view_specs.clear()
         d.page += 1
         d.sequence = 0
         let w = svg_num(d.width)

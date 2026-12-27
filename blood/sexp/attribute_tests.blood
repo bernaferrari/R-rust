@@ -116,3 +116,19 @@ test "single-axis names occupy dimnames and support removal" {
     assert s.get_attrib(stripped,"dimnames")?.is_nil()
     assert s.get_attrib(stripped,"dim")? == dims
 }
+
+test "attribute graph preserves back edges across duplication and archive" {
+    let s = Session.new()
+    let a = s.sexp(integer(1))?
+    let b = s.sexp(string("b"))?
+    let nodes = s.link_attributes([a,b],[AttributeLink { from: 0,key: "next",to: 1 },AttributeLink { from: 1,key: "prev",to: 0 }])?
+    assert s.get_attrib(a,"next")?.is_nil()
+    let copy = s.duplicate(nodes[0])?
+    let next = s.get_attrib(copy,"next")?
+    assert s.get_attrib(next,"prev")? == copy
+    assert (try s.value(copy)).is_err()
+    let bytes = s.encode_attribute_graph(nodes)?
+    let restored = s.decode_attribute_graph(move bytes)?
+    assert s.get_attrib(restored[0],"next")? == restored[1]
+    assert s.get_attrib(restored[1],"prev")? == restored[0]
+}

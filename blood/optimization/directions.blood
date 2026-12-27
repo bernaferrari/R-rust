@@ -1,0 +1,77 @@
+namespace rblood
+
+priv struct SecantPair {
+    dx: Vec<f64>
+    dy: Vec<f64>
+    rho: f64
+}
+
+// Two-loop recursion stores at most lmm displacement/gradient pairs.
+// Projection and the descent check use the actual bounded trial step.
+priv fn limited_direction(history: Vec<SecantPair>, gradient: Vec<f64>) -> Vec<f64> {
+    let direction = gradient.clone()
+    let alpha: Vec<f64> = Vec.filled(history.len(),0.0)
+    let i = history.len()
+    while i > 0 {
+        i -= 1
+        let pair = history[i]
+        alpha[i] = pair.rho*opt_dot(pair.dx,direction)
+        for j in 0..direction.len() { direction[j] -= alpha[i]*pair.dy[j] }
+    }
+    if !history.is_empty() {
+        let last = history[history.len()-1]
+        let scale = 1.0/(last.rho*opt_dot(last.dy,last.dy))
+        for j in 0..direction.len() { direction[j] *= scale }
+    }
+    for k in 0..history.len() {
+        let pair = history[k]
+        let beta = pair.rho*opt_dot(pair.dy,direction)
+        for j in 0..direction.len() { direction[j] += (alpha[k]-beta)*pair.dx[j] }
+    }
+    direction.map { z => -z }
+}
+
+priv fn conjugate_update(previous: Vec<f64>, next: Vec<f64>, delta: Vec<f64>, direction: Vec<f64>, method: u64) -> Vec<f64> {
+    let denom = if method == 3 { opt_dot(previous,delta) } else { opt_dot(previous,previous) }
+    let numerator = if method == 1 { opt_dot(next,next) } else if method == 2 { opt_dot(next,delta) } else { opt_dot(delta,delta) }
+    let beta = if denom == 0.0 { 0.0 } else { numerator/denom }
+    let d = Vec.from_fn<f64>(next.len()) { i => beta*direction[i]-next[i] }
+    if opt_dot(d,next) < 0.0 { d } else { next.map { z => -z } }
+}
+
+priv fn opt_anneal(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution fails { Error, Jump } {
+    let temp = opt_control(control,"temp",10.0)?
+    let batch = opt_count(opt_control(control,"tmax",10.0)?,"tmax")?
+    if batch == 0 || !temp.is_finite() || temp <= 0.0 { fail Error { message: "invalid annealing controls" } }
+    let x = start.clone()
+    opt_project(p,mut x)?
+    let current = opt_value(mut s,mut p,x)?
+    let best = OptSolution { x: x.clone(),value: current,converged: true }
+    for i in 1..p.maxiter {
+        let t = temp/(((i-1)/batch*batch).to_f64()+std.f64.exp(1.0)).ln()
+        let trial = x.clone()
+        if p.gradient.kind == .Null {
+            import_random(mut s)?
+            for j in 0..x.len() { trial[j] += draw_normal(mut s.random)*t/temp }
+            export_random(mut s)
+        } else {
+            let proposal = opt_invoke(mut s,p.f,p.gradient,opt_input(p,x))?
+            if !opt_finite(proposal) || proposal.len() != x.len() { fail Error { message: "invalid candidate generator" } }
+            trial = proposal.nums.clone()
+        }
+        opt_project(p,mut trial)?
+        let value = opt_value(mut s,mut p,trial)?
+        if !value.is_finite() { continue }
+        if value > current {
+            import_random(mut s)?
+            let u = uniform(mut s.random)
+            export_random(mut s)
+            if u > ((current-value)/t).exp() { continue }
+        }
+        x = move trial
+        current = value
+        if value <= best.value { best.value = value; best.x = x.clone() }
+    }
+    best.iterations = p.maxiter
+    best
+}

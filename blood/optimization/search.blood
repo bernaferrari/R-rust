@@ -20,10 +20,20 @@ priv fn opt_bfgs_update(mut h: Vec<f64>, dx: Vec<f64>, dy: Vec<f64>) {
     }
 }
 
-priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f64>) -> OptSolution fails { Error, Jump } {
+priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f64>, algorithm: str, control: Value) -> OptSolution fails { Error, Jump } {
     let n = initial.len()
-    let inv: Vec<f64> = Vec.filled(matrix_count([n,n])?,0.0)
-    for i in 0..n { inv[i+i*n] = 1.0 }
+    let limited = algorithm == "L-BFGS-B"
+    let cg = algorithm == "CG"
+    let limit = if limited { opt_count(opt_control(control,"lmm",5.0)?,"lmm")? } else { 1u64 }
+    let variant = if cg { opt_count(opt_control(control,"type",1.0)?,"type")? } else { 1u64 }
+    if limit == 0 || variant < 1 || variant > 3 { fail Error { message: "invalid optimizer control" } }
+    let history: Vec<SecantPair> = []
+    let conjugate: Vec<f64> = []
+    let inv: Vec<f64> = []
+    if !limited && !cg {
+        inv = Vec.filled(matrix_count([n,n])?,0.0)
+        for i in 0..n { inv[i+i*n] = 1.0 }
+    }
     let x = move initial
     opt_project(p,mut x)?
     let fx = opt_value(mut s,mut p,x)?
@@ -39,6 +49,13 @@ priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f6
             let rhs = Value { kind: .Double, nums: negative.clone() }
             let solution = pivoted_solve(h,move rhs,n,false) ?? Value { kind: .Double, nums: negative.clone() }
             direction = solution.nums.clone()
+        } else if limited {
+            direction = limited_direction(history,g)
+            for i in 0..n {
+                if (x[i] <= p.lower[i] && direction[i] < 0.0) || (x[i] >= p.upper[i] && direction[i] > 0.0) { direction[i] = 0.0 }
+            }
+        } else if cg {
+            direction = if iterations%n == 0 { negative.clone() } else { conjugate.clone() }
         } else {
             for i in 0..n {
                 for j in 0..n { direction[i] -= inv[i+j*n]*g[j] }
@@ -77,7 +94,14 @@ priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f6
         if p.hessian.kind == .Null {
             let dy: Vec<f64> = []
             for i in 0..n { dy.push(next[i]-g[i]) }
-            opt_bfgs_update(mut inv,dx,dy)
+            if limited {
+                let curvature = opt_dot(dx,dy)
+                if curvature > 1.0e-14*qr_norm(dx,0,n)*qr_norm(dy,0,n) {
+                    if history.len() == limit { let _ = try history.remove(0) }
+                    history.push(SecantPair { dx: dx.clone(),dy,rho: 1.0/curvature })
+                }
+            } else if cg { conjugate = conjugate_update(g,next,dy,direction,variant) }
+            else { opt_bfgs_update(mut inv,dx,dy) }
         }
         let change = (fx-value).abs()
         x = move trial

@@ -60,6 +60,7 @@ priv fn inspect_node(heap: SexpHeap, x: Sexp, indent: str, level: u64, mut out: 
     match cell.payload {
         .Sequence(r) => {
             let last = if n == 0 { r.first } else { r.first+r.step*(n-1).to_f64() }
+            if kind == .String { out.text.push(" (deferred string conversion)") }
             out.text.push(" ${r.first} : $last (compact)")
         }
         .Char(atom) => {

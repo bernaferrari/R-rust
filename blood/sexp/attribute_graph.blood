@@ -1,0 +1,95 @@
+namespace rblood
+
+/// A graph edge refers to a node index in this batch, never a heap slot.
+pub struct AttributeLink {
+    pub from: u64
+    pub key: str
+    pub to: u64
+}
+
+priv fn graph_field(key: str) -> bool {
+    !key.is_empty() && key.len() <= 10000 &&
+        !(key is "dim" | "dimnames" | "names" | "class" | "oldClass" | "levels" | "row.names" | "rownames" | "colnames")
+}
+
+// Publish fresh nodes in two phases. A cycle never exposes a partially
+// initialized handle or changes the original, even when a node is shared.
+pub fn Session.link_attributes(mut s: Session, sources: Vec<Sexp>, links: Vec<AttributeLink>) -> Vec<Sexp> fails { Error } {
+    if sources.len() > MAX_LENGTH || links.len() > MAX_LENGTH { fail Error { message: "attribute graph too large" } }
+    let seen: Set<str> = Set.new()
+    for node in sources {
+        let kind = s.type_of(node)?
+        if !(kind is .Integer | .Logical | .Real | .Complex | .Raw | .String | .Vector | .Expression) {
+            fail Error { message: "attribute graph requires vector nodes" }
+        }
+    }
+    for edge in links {
+        if edge.from >= sources.len() || edge.to >= sources.len() || !graph_field(edge.key) ||
+            !seen.insert("${edge.from}:${edge.key}") { fail Error { message: "invalid attribute graph edge" } }
+    }
+    let nodes: Vec<Sexp> = []
+    for node in sources {
+        let draft = attribute_edit(s,node)?
+        nodes.push(publish_attributes(mut s,move draft)?)
+    }
+    for edge in links {
+        let slot = nodes[edge.from].slot
+        let .Some(meta) = s.runtime.heap.metadata.shift_remove(slot) else { fail stale_sexp() }
+        meta.attrs.insert(edge.key.clone(),nodes[edge.to])
+        s.runtime.heap.metadata.insert(slot,move meta)
+    }
+    nodes
+}
+
+// GNU serialization does not assign reference numbers to arbitrary
+// vectors. Encode a portable R list of payloads and one-based edge indices.
+// Ordinary serialize() stays compatible with GNU's object stream.
+pub fn Session.encode_attribute_graph(mut s: Session, nodes: Vec<Sexp>) -> Vec<u8> fails { Error } {
+    let ids: Map<u64,u64> = Map.new()
+    for i in 0..nodes.len() {
+        if !s.alive(nodes[i]) || nodes[i].is_nil() || ids.contains(nodes[i].serial) { fail Error { message: "invalid graph node" } }
+        ids.insert(nodes[i].serial,i+1)
+    }
+    let data = Value { kind: .List }
+    let from = Value { kind: .Integer }
+    let to = Value { kind: .Integer }
+    let keys = Value { kind: .Character }
+    for i in 0..nodes.len() {
+        let draft = attribute_edit(s,nodes[i])?
+        let remove: Vec<str> = []
+        for key in draft.meta.attrs.keys_view() {
+            if graph_field(key) && draft.meta.attrs.lookup(key) is .Some(target) && ids.lookup(target.serial) is .Some(id) {
+                from.nums.push((i+1).to_f64())
+                to.nums.push(id.to_f64())
+                keys.strings.push(key.clone())
+                remove.push(key.clone())
+            }
+        }
+        for key in remove { let _ = draft.meta.attrs.shift_remove(key) }
+        let plain = publish_attributes(mut s,move draft)?
+        data.items.push(s.value(plain)?)
+    }
+    let archive = Value { kind: .List,classes: ["rblood.attribute.graph"],names: ["nodes","from","key","to"],items: [data,from,keys,to] }
+    encode_r(archive,3,false,true,false)?
+}
+
+pub fn Session.decode_attribute_graph(mut s: Session, move bytes: Vec<u8>) -> Vec<Sexp> fails { Error } {
+    let archive = decode_r(move bytes,false)?
+    if archive.classes != ["rblood.attribute.graph"] { fail stream_error() }
+    let data = model_field(archive,"nodes")?
+    let from = model_field(archive,"from")?
+    let keys = model_field(archive,"key")?
+    let to = model_field(archive,"to")?
+    if data.kind != .List || from.kind != .Integer || keys.kind != .Character || to.kind != .Integer ||
+        from.len() != keys.len() || to.len() != keys.len() || keys.len() > MAX_LENGTH { fail stream_error() }
+    let links: Vec<AttributeLink> = []
+    for i in 0..keys.len() {
+        let a = from.numeric_at(i)
+        let b = to.numeric_at(i)
+        if from.is_na(i) || to.is_na(i) || keys.is_na(i) || a < 1.0 || b < 1.0 || a > data.len().to_f64() || b > data.len().to_f64() { fail stream_error() }
+        links.push(AttributeLink { from: a.to_u64()-1,key: keys.text(i),to: b.to_u64()-1 })
+    }
+    let nodes: Vec<Sexp> = []
+    for item in data.items { nodes.push(s.sexp(item.clone())?) }
+    s.link_attributes(nodes,links)?
+}

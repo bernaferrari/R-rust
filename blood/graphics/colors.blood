@@ -1,0 +1,188 @@
+namespace rblood
+
+priv fn color_operation(name: str) -> bool {
+    name is "rgb" | "hsv" | "col2rgb" | "rgb2hsv" | "gray" | "grey" | "rainbow" | "gray.colors" |
+        "grey.colors" | "colors" | "colours" | "palette" | "palette.colors" | "adjustcolor" | "as.raster" | "is.raster"
+}
+
+priv fn standard_palette() -> Vec<str> {
+    ["black","#DF536B","#61D04F","#2297E6","#28E2E5","#CD0BBC","#F5C710","gray62"]
+}
+
+priv fn color_byte(x: f64) -> str fails { Error } {
+    if !x.is_finite() || x < 0.0 || x > 1.0 { fail Error { message: "color intensity outside [0,1]" } }
+    std.text.upper(std.text.fmt_hex_u64((255.0*x+0.5).floor().to_u64(),2))
+}
+
+priv fn color_hex(r: f64, g: f64, b: f64, a: f64, alpha: bool) -> str fails { Error } {
+    let red = color_byte(r)?
+    let green = color_byte(g)?
+    let blue = color_byte(b)?
+    let opacity = if alpha { color_byte(a)? } else { "" }
+    "#$red$green$blue$opacity"
+}
+
+priv fn rgba(text: str) -> Vec<f64> fails { Error } {
+    let spec = svg_color(text)?
+    if spec == "none" { return [1.0,1.0,1.0,0.0] }
+    let key = std.text.lower(spec)
+    let hex = named_rgb(key) ?? key.clone()
+    if !hex.starts_with("#") { fail Error { message: "invalid color name '$text'" } }
+    let short = hex.len() <= 5
+    let step: u64 = if short { 1 } else { 2 }
+    let result: Vec<f64> = []
+    let i: u64 = 1
+    while i < hex.len() {
+        let value = parse_radix(hex[i..i+step],16)?
+        result.push(value/(if short { 15.0 } else { 255.0 }))
+        i += step
+    }
+    if result.len() == 3 { result.push(1.0) }
+    result
+}
+
+priv fn hsv_color(h: f64, s: f64, v: f64, alpha: f64, explicit: bool) -> str fails { Error } {
+    if !(h >= 0.0 && h <= 1.0 && s >= 0.0 && s <= 1.0 && v >= 0.0 && v <= 1.0) {
+        fail Error { message: "invalid hsv color" }
+    }
+    let t = h*6.0
+    let f = t-t.floor()
+    let p = v*(1.0-s)
+    let q = v*(1.0-s*f)
+    let u = v*(1.0-s*(1.0-f))
+    let (red,green,blue) = match t.floor().to_u64()%6 {
+        0 => (v,u,p)
+        1 => (q,v,p)
+        2 => (p,v,u)
+        3 => (p,q,v)
+        4 => (u,p,v)
+        _ => (v,p,q)
+    }
+    color_hex(red,green,blue,alpha,explicit)?
+}
+
+priv fn color_matrix(args: Vec<Value>, names: Vec<str>, hsv: bool) -> Value fails { Error } {
+    let x = args[0]
+    let alpha = !hsv && io_flag(args,names,"alpha",1,false)
+    let rows: u64 = if alpha { 4 } else { 3 }
+    let count = if hsv { x.len()/3 } else { x.len() }
+    let size = matrix_count([rows,count])?
+    let out = Value { kind: if hsv { .Double } else { .Integer },dim: [rows,count],nums: Vec.with_capacity(size) }
+    let maximum = numeric_arg(args,names,"maxColorValue",1,255.0)
+    if hsv && (!x.is_numeric() || x.len()%3 != 0 || maximum <= 0.0) { fail Error { message: "invalid RGB matrix" } }
+    for i in 0..count {
+        if !hsv {
+            let channels = rgba(x.text(i))?
+            for j in 0..rows { out.nums.push((channels[j]*255.0).round()) }
+        } else {
+            let r = x.numeric_at(3*i)/maximum
+            let g = x.numeric_at(3*i+1)/maximum
+            let b = x.numeric_at(3*i+2)/maximum
+            let v = r.max(g).max(b)
+            let delta = v-r.min(g).min(b)
+            let h = if delta == 0.0 { 0.0 } else if v == r { (g-b)/delta } else if v == g { 2.0+(b-r)/delta } else { 4.0+(r-g)/delta }
+            out.nums.push((if h < 0.0 { h+6.0 } else { h })/6.0)
+            out.nums.push(if v == 0.0 { 0.0 } else { delta/v })
+            out.nums.push(v)
+        }
+    }
+    let labels = if hsv { ["h","s","v"] } else if alpha { ["red","green","blue","alpha"] } else { ["red","green","blue"] }
+    label_matrix(mut out,move labels,if hsv { axis_labels(x,1) } else { x.names.clone() })
+    out
+}
+
+priv fn color_component(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, fallback: f64) -> Value {
+    if argument(names,key,pos) is .Some(i) && args[i].kind != .Null { return args[i].clone() }
+    number(fallback)
+}
+
+priv fn color_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let gray = name is "gray" | "grey"
+    let hsv = name == "hsv"
+    let red = color_component(args,names,if hsv { "h" } else if gray { "level" } else { "red" },0,1.0)
+    let green = if gray { red.clone() } else { color_component(args,names,if hsv { "s" } else { "green" },1,1.0) }
+    let blue = if gray { red.clone() } else { color_component(args,names,if hsv { "v" } else { "blue" },2,1.0) }
+    let maximum = if gray || hsv { 1.0 } else { numeric_arg(args,names,"maxColorValue",5,1.0) }
+    let pos: u64 = if gray { 1 } else { 3 }
+    let alpha = color_component(args,names,"alpha",pos,maximum)
+    let explicit = argument(names,"alpha",pos) is .Some(k) && args[k].kind != .Null
+    let n: u64 = 0
+    for part in [red.clone(),green.clone(),blue.clone(),alpha.clone()] {
+        if part.len() == 0 { return Value { kind: .Character } }
+        if !part.is_numeric() || part.na.contains(true) { fail Error { message: "invalid color component" } }
+        n = std.num.max(n,part.len())
+    }
+    let out = Value { kind: .Character }
+    for i in 0..n {
+        let r = red.numeric_at(i%red.len())/maximum
+        let g = green.numeric_at(i%green.len())/maximum
+        let b = blue.numeric_at(i%blue.len())/maximum
+        let a = alpha.numeric_at(i%alpha.len())/maximum
+        out.strings.push(if hsv { hsv_color(r,g,b,a,explicit)? } else { color_hex(r,g,b,a,explicit)? })
+    }
+    if argument(names,"names",4) is .Some(k) && args[k].kind != .Null {
+        if args[k].len() != n { fail Error { message: "invalid color names" } }
+        out.names = args[k].strings.clone()
+    }
+    out
+}
+
+priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "colors" | "colours" {
+        let result = Value { kind: .Character }
+        let seen: Set<str> = Set.new()
+        let unique = io_flag(args,names,"distinct",0,false)
+        for key in color_names() {
+            if !unique || seen.insert(named_rgb(key) ?? "") { result.strings.push(key.clone()) }
+        }
+        return result
+    }
+    if name == "palette" {
+        let old = device.palette.clone()
+        if !args.is_empty() {
+            let next = args[0].strings.clone()
+            if next == ["default"] { next = standard_palette() }
+            if next.len() < 2 || next.len() > 1024 { fail Error { message: "invalid palette size" } }
+            for color in next { let _ = rgba(color)? }
+            device.palette = move next
+        }
+        return Value { kind: .Character,strings: old }
+    }
+    if name == "palette.colors" {
+        let palette = standard_palette()
+        let count = checked_count(numeric_arg(args,names,"n",0,8.0))?
+        return Value { kind: .Character,strings: Vec.from_fn(count) { i => palette[i%8].clone() } }
+    }
+    if args.is_empty() { fail Error { message: "missing color argument" } }
+    if name == "is.raster" { return logical(args[0].classes.contains("raster")) }
+    if name == "as.raster" { return raster_value(args[0],numeric_arg(args,names,"max",1,1.0))? }
+    if name is "col2rgb" | "rgb2hsv" { return color_matrix(args,names,name == "rgb2hsv")? }
+    if name is "rgb" | "hsv" | "gray" | "grey" { return color_vector(name,args,names)? }
+    let out = Value { kind: .Character }
+    if name == "adjustcolor" {
+        for i in 0..args[0].len() {
+            let c = rgba(args[0].text(i))?
+            let keys = ["red.f","green.f","blue.f","alpha.f"]
+            for j in 0..4 { c[j] = (c[j]*numeric_arg(args,names,keys[j],if j == 3 { 1 } else { j+2 },1.0)).max(0.0).min(1.0) }
+            out.strings.push(color_hex(c[0],c[1],c[2],c[3],true)?)
+        }
+        return out
+    }
+    let n = checked_count(numeric_arg(args,names,"n",0,0.0))?
+    if n == 0 { return out }
+    let rainbow = name == "rainbow"
+    let start = numeric_arg(args,names,"start",if rainbow { 3 } else { 1 },if rainbow { 0.0 } else { 0.3 })
+    let end = numeric_arg(args,names,"end",if rainbow { 4 } else { 2 },if rainbow { 1.0-1.0/n.to_f64() } else { 0.9 })
+    let gamma = numeric_arg(args,names,"gamma",3,2.2)
+    let alpha = numeric_arg(args,names,"alpha",if rainbow { 5 } else { 4 },1.0)
+    let explicit = names.contains("alpha")
+    for i in 0..n {
+        let t = i.to_f64()/(n-1).to_f64().max(1.0)
+        if rainbow { out.strings.push(hsv_color(start+(end-start)*t,numeric_arg(args,names,"s",1,1.0),numeric_arg(args,names,"v",2,1.0),alpha,explicit)?) }
+        else {
+            let v = std.f64.pow((1.0-t)*std.f64.pow(start,gamma)+t*std.f64.pow(end,gamma),1.0/gamma)
+            out.strings.push(color_hex(v,v,v,alpha,explicit)?)
+        }
+    }
+    out
+}

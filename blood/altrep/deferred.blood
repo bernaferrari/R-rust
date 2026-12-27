@@ -1,0 +1,46 @@
+namespace rblood
+
+// Integer formatting has no locale, rounding or scipen dependency. Keep
+// the descriptor through consecutive selections and format only on demand.
+priv fn deferred_integer_text(x: Value) -> Value {
+    if x.sequence is .Some(seq) { return Value { kind: .Character,compact: true,sequence: .Some(seq) } }
+    coerce_vector(x,.Character)
+}
+
+priv fn deferred_operation(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let base = Value { kind: .Integer,sequence: x.sequence,compact: true }
+    match name {
+        "length" | "NROW" => .Some(range_position(x.len()))
+        "anyNA" | "is.numeric" | "is.integer" | "is.double" => .Some(logical(false))
+        "is.character" => .Some(logical(true))
+        "as.character" | "as.vector" if args.len() == 1 => .Some(x.clone())
+        "as.integer" => .Some(base)
+        "as.double" | "as.numeric" => .Some(Value { kind: .Double,sequence: x.sequence,compact: true })
+        "head" | "tail" => .Some(deferred_integer_text(range_ends(base,name == "tail",args,names)?))
+        "rev" => .Some(deferred_integer_text(range_slice(base,0,x.len(),true)?))
+        "[" | ".subset" if args.len() == 1 => .Some(x.clone())
+        "[" | "[[" | ".subset" | ".subset2" if args.len() == 2 || (args.len() == 3 && (names[2] is "drop" | "exact")) =>
+            .Some(deferred_integer_text(range_subset(base,args[1],name is "[[" | ".subset2")?))
+        _ => .None
+    }
+}
+
+// Allocating an interned CHARSXP requires a mutable session. The original
+// read-only vector_region remains available for already stored handles.
+pub fn Session.string_region(mut s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
+    if s.type_of(x)? != .String { fail Error { message: "expected a STRSXP" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    let .Sequence(seq) = s.runtime.heap.slots[x.slot-1].payload else { return s.vector_region(x,start,count)? }
+    let range = seq
+    let result: Vec<Sexp> = []
+    for i in 0..count {
+        let number = range.first+range.step*(start+i).to_f64()
+        result.push(s.mk_char(std.text.show(number.to_i64()),false))
+    }
+    result
+}
+
+pub fn Session.string_elt(mut s: Session, x: Sexp, i: u64) -> Sexp fails { Error } {
+    let part = s.string_region(x,i,1)?
+    part[0]
+}

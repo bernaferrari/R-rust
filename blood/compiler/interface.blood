@@ -88,5 +88,12 @@ priv fn compiler_apply(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         let _ = compiler_settings(mut s,"setCompilerOptions",options.items,options.names)?
     }
     s.visible = true
-    compiler_builtin(mut s,name,[args[input].clone()])?
+    let result = compiler_builtin(mut s,name,[args[input].clone()])?
+    if name == "compile" {
+        for key in ["srcref","srcfile","wholeSrcref"] {
+            if args[input].attrs.lookup(key) is .Some(data) { result.attrs.insert(key.clone(),move data) }
+        }
+        if slots[3] is .Some(i) && args[i].kind != .Null { result.attrs.insert("srcref",args[i].clone()) }
+    }
+    result
 }

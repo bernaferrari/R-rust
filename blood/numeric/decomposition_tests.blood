@@ -1,0 +1,49 @@
+namespace rblood
+
+test "symmetric and general eigen systems satisfy the eigenvector equation" {
+    let s = Session.new()
+    for input in ["matrix(c(2,1,1,2),2)","matrix(c(0,1,0,-1,0,0,2,3,5),3)","matrix(c(3,1i,-1i,3),2)"] {
+        let a = s.run(input)?
+        let system = spectral("eigen",[a.clone()],[""])?
+        let d = system.items[0]
+        let v = system.items[1]
+        let n = d.len()
+        for k in 0..n {
+            let lambda = cx(d.nums[k],d.imag.get_cloned(k) ?? 0.0)
+            for i in 0..n {
+                let av = cx(0.0,0.0)
+                for j in 0..n {
+                    let x = cx(a.nums[i+j*n],a.imag.get_cloned(i+j*n) ?? 0.0)
+                    let y = cx(v.nums[j+k*n],v.imag.get_cloned(j+k*n) ?? 0.0)
+                    av = cx_add(av,cx_mul(x,y))
+                }
+                let z = cx(v.nums[i+k*n],v.imag.get_cloned(i+k*n) ?? 0.0)
+                assert cx_abs(cx_sub(av,cx_mul(lambda,z))) < 1e-9
+            }
+        }
+    }
+}
+
+test "pivoted factors expose rank and order and complete SVD has a full basis" {
+    let s = Session.new()
+    let r = s.run("chol(matrix(c(1,2,2,4),2),pivot=TRUE)")?
+    assert attribute(r,"rank").text(0) == "1"
+    assert attribute(r,"pivot").nums == [2.0,1.0]
+    assert s.run("svd(matrix(1:6,3),nu=3)$$u")?.dim == [3u64,3u64]
+    assert s.run("qr(diag(c(1,5,2)),LAPACK=TRUE)$$pivot")?.nums == [2.0,3.0,1.0]
+}
+
+test "cylindrical functions have correct order zero limits and scaled values" {
+    let s = Session.new()
+    assert s.run("besselJ(0,0)")?.nums == [1.0]
+    assert (s.run("besselK(1,0)")?.nums[0]-0.4210244382407083).abs() < 1e-8
+    assert (s.run("besselI(1000,0,TRUE)")?.nums[0]-0.0126172404558913).abs() < 1e-12
+}
+
+test "projected and conjugate optimizers handle different minima" {
+    let s = Session.new()
+    let v = s.run("optim(c(0,0),function(x) sum((x-2)^2),method='CG')")?
+    assert v.items[1].nums[0] < 1e-8
+    let bounded = s.run("optim(c(0,0),function(x) sum((x-2)^2),method='L-BFGS-B',upper=1)")?
+    assert bounded.items[0].nums == [1.0,1.0]
+}

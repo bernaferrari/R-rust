@@ -95,8 +95,28 @@ priv fn singular_system(x: Value) -> SingularSystem fails { Error } {
 
 priv fn leading_columns(x: Value, n: u64) -> Value fails { Error } {
     let (rows,cols) = matrix_shape(x)?
-    if n > cols { fail Error { message: "only economy singular vectors are available" } }
-    Value { kind: .Double, dim: [rows,n], nums: Vec.from_fn<f64>(rows*n) { i => x.nums[i] } }
+    if n > rows { fail Error { message: "too many singular vectors requested" } }
+    let size = matrix_count([rows,n])?
+    let out = Value { kind: .Double,dim: [rows,n],nums: x.nums.slice(0,std.num.min(size,x.len())) }
+    if n <= cols { return out }
+    // Complete the orthogonal basis without changing existing singular
+    // vectors. Reorthogonalize to resist cancellation near dependence.
+    for k in 0..rows {
+        let v: Vec<f64> = Vec.filled(rows,0.0)
+        v[k] = 1.0
+        for _ in 0..2 {
+            for j in 0..(out.nums.len()/rows) {
+                let dot = 0.0
+                for i in 0..rows { dot += v[i]*out.nums[i+j*rows] }
+                for i in 0..rows { v[i] -= dot*out.nums[i+j*rows] }
+            }
+        }
+        let norm = qr_norm(v,0,rows)
+        if norm < 1.0e-12 { continue }
+        for z in v { out.nums.push(z/norm) }
+        if out.nums.len() == size { return out }
+    }
+    fail Error { message: "could not complete singular basis" }
 }
 
 priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
@@ -124,7 +144,20 @@ priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
 priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = as_data_matrix(args[0])?
     let (n,p) = matrix_shape(x)?
+    if name == "eigen" && x.kind == .Complex {
+        let hermitian = n == p && x.nums.len() == x.imag.len()
+        if hermitian {
+            for j in 0..n {
+                for i in 0..(j+1) {
+                    if x.nums[i+j*n] != x.nums[j+i*n] || x.imag[i+j*n] != -x.imag[j+i*n] { hermitian = false }
+                }
+            }
+        }
+        return schur_eigen(x,io_flag(args,names,"only.values",2,false),io_flag(args,names,"symmetric",1,hermitian))?
+    }
     if !x.is_numeric() { fail Error { message: "numeric matrix required" } }
+    if name == "eigen" { return real_eigen(x,args,names)? }
+    if name == "chol2inv" { return chol_inverse(x,checked_count(numeric_arg(args,names,"size",1,p.to_f64()))?)? }
     if name == "norm" {
         for i in 0..x.len() {
             if x.is_na(i) { return missing(.Double) }

@@ -150,6 +150,7 @@ priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fail
     if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
     if x.classes.contains("connection") { fail Error { message: "cannot serialize a live connection" } }
     if x.kind != .Closure && x.bytecode.is_some() { stream_gnu_bytecode(mut s,mut w,x,depth)?; return }
+    if w.version == 3 && x.kind == .Character && x.sequence.is_some() { stream_deferred_text(mut s,mut w,x,depth)?; return }
     if w.version == 3 && compact_stream_sequence(x) { stream_sequence(mut s,mut w,x,depth)?; return }
     if x.sequence.is_some() { stream_object(mut s,mut w,x.materialized()?,depth)?; return }
     if x.kind is .ExternalPtr | .WeakRef { stream_resource(mut s,mut w,x,depth)?; return }

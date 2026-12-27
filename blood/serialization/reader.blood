@@ -310,22 +310,26 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         x = state.items[0].clone()
     } else if key == "deferred_string" && state.items.len() >= 2 {
         let input = state.items[0]
-        if input.sequence.is_some() {
-            if input.len() > r.remaining { fail stream_error() }
-            r.remaining -= input.len()
-        }
-        let options = state.items[1]
-        let mark = options.attrs.lookup("OutDec") ?? string(".")
-        let scipen = options.nums.get_cloned(0) ?? 0.0
-        x.kind = .Character
-        for i in 0..input.len() {
-            if input.is_na(i) { append_na(mut x); continue }
-            let text = input.text(i)
-            if scipen > 0.0 && text.contains("e") && (i < input.nums.len() || input.sequence.is_some()) {
-                let fixed = trim_fraction(std.text.fmt_f64_fixed_ties_even(input.numeric_at(i),15))
-                if fixed.len().to_f64() <= scipen + text.len().to_f64() { text = move fixed }
+        if input.kind == .Integer && input.sequence.is_some() {
+            x = deferred_integer_text(input)
+        } else {
+            if input.sequence.is_some() {
+                if input.len() > r.remaining { fail stream_error() }
+                r.remaining -= input.len()
             }
-            x.strings.push(text.replace(".",mark.text(0)))
+            let options = state.items[1]
+            let mark = options.attrs.lookup("OutDec") ?? string(".")
+            let scipen = options.nums.get_cloned(0) ?? 0.0
+            x.kind = .Character
+            for i in 0..input.len() {
+                if input.is_na(i) { append_na(mut x); continue }
+                let text = input.text(i)
+                if scipen > 0.0 && text.contains("e") && (i < input.nums.len() || input.sequence.is_some()) {
+                    let fixed = trim_fraction(std.text.fmt_f64_fixed_ties_even(input.numeric_at(i),15))
+                    if fixed.len().to_f64() <= scipen + text.len().to_f64() { text = move fixed }
+                }
+                x.strings.push(text.replace(".",mark.text(0)))
+            }
         }
     } else { fail Error { message: "unsupported ALTREP class '$key'" } }
     // Matrix and class-specific code can directly access its dense payload.

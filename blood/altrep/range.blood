@@ -67,6 +67,7 @@ pub fn Value.region(v: Value, start: u64, count: u64) -> Value fails { Error } {
 priv fn compact_deparse(v: Value) -> str {
     if v.len() == 0 { return if v.kind == .Double { "numeric(0)" } else { "integer(0)" } }
     let range = "${v.text(0)}:${v.text(v.len()-1)}"
+    if v.kind == .Character { return "as.character($range)" }
     if v.kind == .Double { "as.double($range)" } else { range }
 }
 
@@ -75,6 +76,7 @@ priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool 
         return left.count == right.count && same_number(left.first,right.first,options) && left.step == right.step
     }
     for i in 0..a.len() {
+        if a.kind == .Character { if a.is_na(i) || b.is_na(i) || a.text(i) != b.text(i) { return false }; continue }
         if a.is_na(i) || b.is_na(i) || !same_number(a.numeric_at(i),b.numeric_at(i),options) { return false }
     }
     true
@@ -87,7 +89,10 @@ priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error }
     if x.sequence is .Some(seq) {
         if seq.count > budget { fail Error { message: "compact vector too large to materialize" } }
         budget -= seq.count
-        x.nums = Vec.from_fn(seq.count) { i => seq.first + seq.step*i.to_f64() }
+        if x.kind == .Character {
+            x.strings = Vec.from_fn(seq.count) { i => std.text.show((seq.first+seq.step*i.to_f64()).to_i64()) }
+            x.compact = false
+        } else { x.nums = Vec.from_fn(seq.count) { i => seq.first + seq.step*i.to_f64() } }
         x.sequence = .None
     }
     for child in mut x.items { expand_ranges(mut child,mut budget,depth+1)? }

@@ -1,12 +1,12 @@
 namespace rblood
 
 priv fn device_operation(name: str) -> bool {
-    name is "svg" | "pdf" | "dev.new" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
+    name is "svg" | "pdf" | "postscript" | "dev.new" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
         "dev.next" | "dev.prev" | "dev.set" | "graphics.off"
 }
 
 priv fn is_graphics_builtin(name: str) -> bool {
-    device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
+    grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
         "plot" | "plot.default" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" |
@@ -15,6 +15,8 @@ priv fn is_graphics_builtin(name: str) -> bool {
 }
 
 priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
+    if color_operation(name) { return name != "palette" || args.is_empty() }
+    if name is "viewport" | "unit" | "gpar" | "current.viewport" { return true }
     if name == "par" {
         if args.len() == 1 && args[0].kind == .List { return false }
         for tag in names { if !tag.is_empty() && tag != "no.readonly" { return false } }
@@ -28,6 +30,8 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
 }
 
 priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if grid_operation(name) { return grid_builtin(mut device,mut files,name,args,names)? }
+    if color_operation(name) { return color_builtin(mut device,name,args,names)? }
     if device_operation(name) { return device_builtin(mut device,mut files,name,args,names)? }
     if name is "pretty" | "pretty.default" { return graph_pretty(args,names)? }
     let chart = name is "hist" | "hist.default" | "boxplot" | "boxplot.default" | "barplot" | "barplot.default"
@@ -49,6 +53,17 @@ priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: 
             params.push(move value)
             tags.push(key.clone())
         }
+    }
+    for i in 0..tags.len() {
+        if !(tags[i] is "col" | "bg" | "border" | "fg") || !params[i].is_numeric() { continue }
+        let mapped = Value { kind: .Character }
+        for j in 0..params[i].len() {
+            let k = params[i].numeric_at(j)
+            if params[i].is_na(j) || k == 0.0 { mapped.strings.push("transparent") }
+            else if k.is_finite() && k >= 1.0 && k <= 2147483647.0 { mapped.strings.push(device.palette[(k.to_u64()-1)%device.palette.len()].clone()) }
+            else { fail Error { message: "invalid palette index" } }
+        }
+        params[i] = move mapped
     }
     surface_operation(mut device.current,mut files,name,params,tags)?
 }

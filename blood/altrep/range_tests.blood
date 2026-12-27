@@ -43,3 +43,13 @@ test "compact integer and real ranges round trip by descriptor in version three"
     let dense = decode_r(encode_r(small,2,false,true,false)?,false)?
     assert !dense.sequence.is_some() && same_value(small,dense)
 }
+
+test "long integer labels retain deferred storage across a v3 stream" {
+    let s = Session.new()
+    let v = s.run("x <- as.character(1:100000000); unserialize(serialize(x,NULL))")?
+    assert v.sequence.is_some() && v.strings.is_empty()
+    assert v.at(99999999).text(0) == "100000000"
+    let handle = s.sexp(move v)?
+    let end = s.string_region(handle,99999998,2)?
+    assert s.value(end[0])?.text(0) == "99999999"
+}

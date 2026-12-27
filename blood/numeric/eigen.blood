@@ -1,0 +1,130 @@
+namespace rblood
+
+priv fn eigen_result(move values: Value, move vectors: Value, only: bool) -> Value {
+    let result = Value { kind: .List,names: ["values","vectors"],items: [values,if only { Value {} } else { vectors }] }
+    if !only { result.classes = ["eigen"] }
+    result
+}
+
+// Symmetric Jacobi rotations. Scale once, use the lower triangle and
+// accumulate an orthogonal basis only when the caller requests it.
+priv fn real_eigen(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if n == 0 || p != n || !finite_design(x) { fail Error { message: "finite square matrix required" } }
+    let only = io_flag(args,names,"only.values",2,false)
+    let a = x.nums.clone()
+    let scale = 0.0
+    for z in a { scale = scale.max(z.abs()) }
+    if scale == 0.0 { scale = 1.0 }
+    let symmetric = true
+    for i in 0..n {
+        for j in 0..i {
+            if (a[i+j*n]-a[j+i*n]).abs() > 2.22e-14*scale { symmetric = false }
+        }
+    }
+    if !io_flag(args,names,"symmetric",1,symmetric) && !symmetric {
+        return schur_eigen(x,only,false)?
+    }
+    let basis: Vec<f64> = []
+    if !only { basis = Vec.filled(a.len(),0.0) }
+    for i in 0..n {
+        if !only { basis[i+i*n] = 1.0 }
+        for j in 0..(i+1) {
+            let z = a[i+j*n]/scale
+            a[i+j*n] = z
+            a[j+i*n] = z
+        }
+    }
+    let done = false
+    for _ in 0..80 {
+        done = true
+        for j in 0..n {
+            for i in 0..j {
+                let h = a[i+j*n]
+                let left = a[i+i*n]
+                let right = a[j+j*n]
+                if h.abs() <= 2.22e-16*(left.abs()+right.abs()) { continue }
+                let tau = (right-left)/(2.0*h)
+                let t = 1.0.copysign(tau)/(tau.abs()+tau.hypot(1.0))
+                let c = 1.0/t.hypot(1.0)
+                let sn = c*t
+                done = false
+                for k in 0..n {
+                    if k == i || k == j { continue }
+                    let u = a[k+i*n]
+                    let v = a[k+j*n]
+                    a[k+i*n] = c*u-sn*v
+                    a[i+k*n] = c*u-sn*v
+                    a[k+j*n] = sn*u+c*v
+                    a[j+k*n] = sn*u+c*v
+                }
+                a[i+i*n] = left-t*h
+                a[j+j*n] = right+t*h
+                a[i+j*n] = 0.0
+                a[j+i*n] = 0.0
+                if !only { rotate_columns(mut basis,n,i,j,c,sn) }
+            }
+        }
+        if done { break }
+    }
+    if !done { fail Error { message: "eigen decomposition did not converge" } }
+    let values = Value { kind: .Double }
+    let vectors = Value { kind: .Double,dim: [n,n] }
+    let order = positions(n)
+    for i in 0..n {
+        let best = i
+        for j in (i+1)..n { if a[order[j]*(n+1)] > a[order[best]*(n+1)] { best = j } }
+        let col = order[best]
+        order[best] = order[i]
+        order[i] = col
+        values.nums.push(a[col*(n+1)]*scale)
+        if !only { for row in 0..n { vectors.nums.push(basis[row+col*n]) } }
+    }
+    eigen_result(move values,move vectors,only)
+}
+
+priv fn pivoted_cholesky(a: Value, n: u64, tolerance: f64) -> Value fails { Error } {
+    let out = Value { kind: .Double,dim: [n,n],nums: Vec.filled(a.len(),0.0) }
+    let perm = positions(n)
+    let diag = Vec.from_fn<f64>(n) { i => a.nums[i+i*n] }
+    let bound = tolerance
+    let rank: u64 = 0
+    for i in 0..n {
+        let best = i
+        for j in (i+1)..n { if diag[j] > diag[best] { best = j } }
+        if i == 0 && bound < 0.0 { bound = n.to_f64()*2.220446049250313e-16*diag[best] }
+        if diag[best] <= bound || diag[best] <= 0.0 { break }
+        let k = perm[best]
+        perm[best] = perm[i]; perm[i] = k
+        let pivot = diag[best]
+        diag[best] = diag[i]; diag[i] = pivot
+        for row in 0..i {
+            let z = out.nums[row+i*n]
+            out.nums[row+i*n] = out.nums[row+best*n]
+            out.nums[row+best*n] = z
+        }
+        out.nums[i+i*n] = pivot.sqrt()
+        for j in (i+1)..n {
+            let v = a.nums[std.num.min(k,perm[j])+std.num.max(k,perm[j])*n]
+            for r in 0..i { v -= out.nums[r+i*n]*out.nums[r+j*n] }
+            v /= pivot.sqrt()
+            out.nums[i+j*n] = v
+            diag[j] -= v*v
+        }
+        rank += 1
+    }
+    let cols = axis_labels(a,1)
+    if cols.len() == n { label_matrix(mut out,axis_labels(a,0),perm.map { j => cols[j].clone() }) }
+    out.attrs.insert("pivot",Value { kind: .Integer,nums: perm.map { j => (j+1).to_f64() } })
+    out.attrs.insert("rank",integer(rank.to_i64()))
+    out
+}
+
+priv fn chol_inverse(x: Value, n: u64) -> Value fails { Error } {
+    let (r,c) = matrix_shape(x)?
+    if n == 0 || n > r || n > c { fail Error { message: "invalid 'size' argument" } }
+    let rhs = Value { kind: .Double,dim: [n,n],nums: Vec.filled(matrix_count([n,n])?,0.0) }
+    for i in 0..n { rhs.nums[i+i*n] = 1.0 }
+    let y = triangular_solve(x.nums,move rhs,n,r,true,true)?
+    triangular_solve(x.nums,move y,n,r,true,false)?
+}

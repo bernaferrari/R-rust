@@ -1,0 +1,194 @@
+namespace rblood
+
+// Consume the closed set of shapes written by the plotting primitives.
+// Only numeric operands and escaped labels reach the document stream.
+priv fn mark_field(line: str, key: str, fallback: str) -> str {
+    let prefix = " $key=\""
+    let start = line.find(prefix) ?? std.u64.MAX
+    if start == std.u64.MAX { return fallback.clone() }
+    let rest = line[start+prefix.len()..]
+    let end = rest.find("\"") ?? rest.len()
+    rest[0..end].clone()
+}
+
+priv fn mark_number(line: str, key: str) -> f64 { std.num.parse_f64(mark_field(line,key,"0")) ?? 0.0 }
+
+priv fn document_color(color: str) -> str fails { Error } {
+    let c = rgba(color)?
+    // Both page formats use an opaque white paper background.
+    for i in 0..3 { c[i] = 1.0-(1.0-c[i])*c[3] }
+    "${svg_num(c[0])} ${svg_num(c[1])} ${svg_num(c[2])}"
+}
+
+priv fn document_path(path: str) -> str fails { Error } {
+    let source = path.clone()
+    for code in ["M","L","H","V","v","h","Z","A"] { source = source.replace(code," $code ") }
+    let tokens: Vec<str> = []
+    for token in source.split(" ") { if !token.is_empty() { tokens.push(token.clone()) } }
+    let i: u64 = 0
+    let x = 0.0
+    let y = 0.0
+    let out = ""
+    while i < tokens.len() {
+        let op = tokens[i]
+        i += 1
+        if op == "Z" { out.push("h\n"); continue }
+        let count: u64 = if op is "M" | "L" { 2 } else if op == "A" { 7 } else { 1 }
+        if count > tokens.len()-i { fail Error { message: "incomplete graphics path" } }
+        let values: Vec<f64> = []
+        for k in 0..count { values.push(std.num.parse_f64(tokens[i+k]) ?? 0.0) }
+        i += count
+        if op == "A" {
+            // Pie sectors are circular arcs spanning at most half a turn.
+            let dx = values[5]-x
+            let dy = values[6]-y
+            let chord = dx.hypot(dy)
+            if chord == 0.0 { continue }
+            let r = values[0].max(chord/2.0)
+            let sign = if values[4] == 0.0 { -1.0 } else { 1.0 }
+            let a = sign*((r*r-0.25*chord*chord).max(0.0)).sqrt()/chord
+            let cx = x+dx*0.5-dy*a
+            let cy = y+dy*0.5+dx*a
+            let start = (y-cy).atan2(x-cx)
+            let span = 2.0*sign*(chord/(2.0*r)).min(1.0).asin()
+            for k in 1..33 {
+                let t = start+span*k.to_f64()/32.0
+                x = cx+r*t.cos()
+                y = cy+r*t.sin()
+                out.push("${svg_num(x)} ${svg_num(y)} l\n")
+            }
+            continue
+        }
+        match op {
+            "M" | "L" => { x = values[0]; y = values[1] }
+            "H" => x = values[0]
+            "V" => y = values[0]
+            "h" => x += values[0]
+            "v" => y += values[0]
+            _ => fail Error { message: "unknown graphics path command" }
+        }
+        let command = if op == "M" { "m" } else { "l" }
+        out.push("${svg_num(x)} ${svg_num(y)} $command\n")
+    }
+    out
+}
+
+priv fn document_shape(line: str) -> str fails { Error } {
+    if line.starts_with("<rect ") {
+        return "${svg_num(mark_number(line,"x"))} ${svg_num(mark_number(line,"y"))} ${svg_num(mark_number(line,"width"))} ${svg_num(mark_number(line,"height"))} re\n"
+    }
+    if line.starts_with("<line ") {
+        return "${svg_num(mark_number(line,"x1"))} ${svg_num(mark_number(line,"y1"))} m ${svg_num(mark_number(line,"x2"))} ${svg_num(mark_number(line,"y2"))} l\n"
+    }
+    if line.starts_with("<circle ") {
+        let cx = mark_number(line,"cx")
+        let cy = mark_number(line,"cy")
+        let r = mark_number(line,"r")
+        let out = ""
+        for k in 0..48 {
+            let angle = std.f64.PI*k.to_f64()/24.0
+            let op = if k == 0 { "m" } else { "l" }
+            out.push("${svg_num(cx+r*angle.cos())} ${svg_num(cy+r*angle.sin())} $op\n")
+        }
+        out.push("h\n")
+        return out
+    }
+    if line.starts_with("<path ") { return document_path(mark_field(line,"d",""))? }
+    ""
+}
+
+priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
+    let out = "q 1 0 0 -1 0 ${svg_num(d.height)} cm\n"
+    let strokes = ["none"]
+    let widths = ["0.75"]
+    let clips: Map<str,str> = Map.new()
+    for line in d.body.split("\n") {
+        if line.starts_with("<defs><clipPath ") {
+            let k = line.find("<rect ") ?? line.len()
+            clips.insert(mark_field(line,"id",""),document_shape(line[k..])?)
+            continue
+        }
+        if line.starts_with("</g") {
+            if strokes.len() > 1 {
+                let _ = strokes.pop() ?? ""
+                let _ = widths.pop() ?? ""
+                out.push("Q\n")
+            }
+            continue
+        }
+        let stroke = mark_field(line,"stroke",strokes[strokes.len()-1])
+        let width = mark_field(line,"stroke-width",widths[widths.len()-1])
+        if line.starts_with("<g ") || line == "<g>" {
+            strokes.push(stroke.clone())
+            widths.push(width.clone())
+            out.push("q\n")
+            let key = mark_field(line,"clip-path","").replace("url(#","").replace(")","")
+            if clips.lookup(key) is .Some(rect) { out.push("${rect}W n\n") }
+            continue
+        }
+        if line.starts_with("<text ") {
+            let start = line.find(">") ?? line.len()
+            let end = line.find("</text>") ?? line.len()
+            if start >= end { continue }
+            let label = line[start+1..end].replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&apos;","'").replace("&amp;","&")
+            let size = graph_scale(d,"ps",12.0)
+            let x = mark_number(line,"x")-size*0.25*label.len().to_f64()
+            let y = mark_number(line,"y")
+            let text = label.replace("\\","\\\\").replace("(","\\(").replace(")","\\)")
+            let paint = document_color(mark_field(line,"fill","black"))?
+            out.push("q $paint rg BT /F1 ${svg_num(size)} Tf 1 0 0 -1 ${svg_num(x)} ${svg_num(y)} Tm ($text) Tj ET Q\n")
+            continue
+        }
+        let shape = document_shape(line)?
+        if shape.is_empty() { continue }
+        let fill = mark_field(line,"fill","none")
+        if fill != "none" {
+            let color = document_color(fill)?
+            out.push("$color rg\n${shape}f\n")
+        }
+        if stroke != "none" && mark_field(line,"stroke-opacity","1") != "0" {
+            let color = document_color(stroke)?
+            let w = svg_num(std.num.parse_f64(width) ?? 0.75)
+            out.push("$color RG $w w\n${shape}S\n")
+        }
+    }
+    for _ in strokes { out.push("Q\n") }
+    if postscript { out.push("showpage\n") }
+    out
+}
+
+priv fn pdf_document(pages: Vec<str>, box: str) -> str {
+    let kids = ""
+    for i in 0..pages.len() { kids.push("${4+2*i} 0 R ") }
+    let objects = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [$kids] /Count ${pages.len()} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    for i in 0..pages.len() {
+        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $box] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5+2*i} 0 R >>")
+        objects.push("<< /Length ${pages[i].len()} >>\nstream\n${pages[i]}endstream")
+    }
+    let doc = "%PDF-1.4\n"
+    let refs = "xref\n0 ${objects.len()+1}\n0000000000 65535 f \n"
+    for i in 0..objects.len() {
+        let offset = std.text.show(doc.len())
+        refs.push("${"0".repeat(10-offset.len())}$offset 00000 n \n")
+        doc.push("${i+1} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let start = doc.len()
+    doc.push("${refs}trailer\n<< /Size ${objects.len()+1} /Root 1 0 R >>\nstartxref\n$start\n%%EOF\n")
+    doc
+}
+
+priv fn vector_document(d: PlotSurface) -> str fails { Error } {
+    let ps = d.kind == "postscript"
+    let pages = d.pages.clone()
+    pages.push(document_page(d,ps)?)
+    let box = "${svg_num(d.width)} ${svg_num(d.height)}"
+    if !ps { return pdf_document(pages,box) }
+    let doc = "%!PS-Adobe-3.0\n%%BoundingBox: 0 0 $box\n%%Pages: ${pages.len()}\n"
+    doc.push("/q {gsave} def /Q {grestore} def /cm {6 array astore concat} def /m {moveto} def /l {lineto} def /h {closepath} def\n")
+    doc.push("/re {/dy exch def /dx exch def moveto dx 0 rlineto 0 dy rlineto dx neg 0 rlineto closepath} def /f {fill} def /S {stroke} def /W {clip} def /n {newpath} def\n")
+    doc.push("/rg {setrgbcolor} def /RG {setrgbcolor} def /w {setlinewidth} def /BT {} def /ET {} def /Tf {exch pop /Helvetica findfont exch scalefont setfont} def /Tm {cm 0 0 moveto} def /Tj {show} def\n")
+    for i in 0..pages.len() { doc.push("%%Page: ${i+1} ${i+1}\n${pages[i]}") }
+    doc.push("%%EOF\n")
+    doc
+}

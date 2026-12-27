@@ -80,6 +80,14 @@ priv fn range_order(name: str, x: Value, args: Vec<Value>, names: Vec<str>, seq:
 // bounded, private dense copy before invoking an older numerical kernel.
 priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
+    for x in args {
+        if x.kind == .Character && x.sequence.is_some() {
+            let first = args[0]
+            if first.kind != .Character || first.sequence.is_none() || first.s4 || !first.classes.is_empty() ||
+                !first.dim.is_empty() || !first.names.is_empty() { return .None }
+            return deferred_operation(name,first,args,names)?
+        }
+    }
     if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") {
         return range_match(name,args,names,table)?
     }
@@ -98,6 +106,7 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
         "head" | "tail" => .Some(range_ends(x,name == "tail",args,names)?)
         "rev" => .Some(range_slice(x,0,seq.count,true)?)
         "sort" | "sort.list" | "order" | "rank" => range_order(name,x,args,names,seq)?
+        "as.character" if x.kind == .Integer => .Some(deferred_integer_text(x))
         "as.double" | "as.numeric" => .Some(range_value(.Double,seq.first,seq.step,seq.count)?)
         "as.integer" if valid_range(.Integer,seq.first,seq.step,seq.count) =>
             .Some(range_value(.Integer,seq.first,seq.step,seq.count)?)

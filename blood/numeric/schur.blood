@@ -1,0 +1,189 @@
+namespace rblood
+
+priv fn cx(a: f64, b: f64) -> RComplex { RComplex { real: a,imaginary: b } }
+priv fn cx_add(a: RComplex, b: RComplex) -> RComplex { cx(a.real+b.real,a.imaginary+b.imaginary) }
+priv fn cx_sub(a: RComplex, b: RComplex) -> RComplex { cx(a.real-b.real,a.imaginary-b.imaginary) }
+priv fn cx_mul(a: RComplex, b: RComplex) -> RComplex {
+    cx(a.real*b.real-a.imaginary*b.imaginary,a.real*b.imaginary+a.imaginary*b.real)
+}
+priv fn cx_scale(a: RComplex, factor: f64) -> RComplex { cx(a.real*factor,a.imaginary*factor) }
+priv fn cx_conj(a: RComplex) -> RComplex { cx(a.real,-a.imaginary) }
+priv fn cx_abs(a: RComplex) -> f64 { a.real.hypot(a.imaginary) }
+
+priv struct Schur {
+    n: u64
+    h: Vec<RComplex>
+    basis: Vec<RComplex> = []
+}
+
+// A plane rotation acts on the left and its adjoint on the right.
+// Accumulating the right factors maps triangular eigenvectors back to x.
+priv fn schur_right(mut a: Vec<RComplex>, n: u64, j: u64, u: RComplex, v: RComplex) {
+    for i in 0..n {
+        let k = i+j*n
+        let x = a[k]
+        let y = a[k+n]
+        a[k] = cx_add(cx_mul(x,u),cx_mul(y,v))
+        a[k+n] = cx_sub(cx_mul(y,cx_conj(u)),cx_mul(x,cx_conj(v)))
+    }
+}
+
+priv fn schur_rotate(mut s: Schur, row: u64, a: RComplex, b: RComplex) {
+    let norm = cx_abs(a).hypot(cx_abs(b))
+    if norm == 0.0 { return }
+    let u = cx(a.real/norm,a.imaginary/norm)
+    let v = cx(b.real/norm,b.imaginary/norm)
+    let n = s.n
+    for j in 0..n {
+        let k = row+j*n
+        let x = s.h[k]
+        let y = s.h[k+1]
+        s.h[k] = cx_add(cx_mul(cx_conj(u),x),cx_mul(cx_conj(v),y))
+        s.h[k+1] = cx_sub(cx_mul(u,y),cx_mul(v,x))
+    }
+    schur_right(mut s.h,n,row,u,v)
+    if !s.basis.is_empty() { schur_right(mut s.basis,n,row,u,v) }
+}
+
+priv fn schur_shift(s: Schur, end: u64, iterations: u64) -> RComplex {
+    let i = end*(s.n+1)
+    let d = s.h[i]
+    if iterations%24 == 23 { return cx_add(d,cx(cx_abs(s.h[i-s.n]),0.0)) }
+    let a = s.h[i-s.n-1]
+    let delta = cx_scale(cx_sub(a,d),0.5)
+    let disc = cx_add(cx_mul(delta,delta),cx_mul(s.h[i-1],s.h[i-s.n]))
+    let (r,t) = complex_function("sqrt",disc.real,disc.imaginary,0.0)
+    let b = cx(r,t)
+    let left = cx_sub(delta,b)
+    let right = cx_add(delta,b)
+    cx_add(d,if cx_abs(left) <= cx_abs(right) { left } else { right })
+}
+
+priv fn schur_reduce(mut s: Schur) fails { Error } {
+    let n = s.n
+    let zero = cx(0.0,0.0)
+    // Hessenberg reduction by adjacent unitary transformations.
+    for j in 0..n {
+        let i = n-1
+        while i > j+1 {
+            let a = s.h[i-1+j*n]
+            let b = s.h[i+j*n]
+            if cx_abs(b) > 0.0 { schur_rotate(mut s,i-1,a,b) }
+            s.h[i+j*n] = zero
+            i -= 1
+        }
+    }
+    let end = n-1
+    let iterations: u64 = 0
+    while end > 0 {
+        let start = end
+        while start > 0 {
+            let k = start*(n+1)
+            let size = cx_abs(s.h[k])+cx_abs(s.h[k-n-1])
+            if cx_abs(s.h[k-n]) <= 8.0*std.f64.EPSILON*size.max(1e-300) {
+                s.h[k-n] = zero
+                break
+            }
+            start -= 1
+        }
+        if start == end { end -= 1; iterations = 0; continue }
+        if iterations >= 160 { fail Error { message: "complex QR iteration failed to converge" } }
+        let shift = schur_shift(s,end,iterations)
+        for i in start..end {
+            let k = if i == start { i+i*n } else { i+(i-1)*n }
+            let a = if i == start { cx_sub(s.h[k],shift) } else { s.h[k] }
+            let b = s.h[k+1]
+            schur_rotate(mut s,i,a,b)
+            if i != start { s.h[k+1] = zero }
+        }
+        iterations += 1
+    }
+}
+
+priv fn schur_vector(s: Schur, col: u64) -> Vec<RComplex> {
+    let n = s.n
+    let lambda = s.h[col*(n+1)]
+    let y = Vec.filled(n,cx(0.0,0.0))
+    y[col] = cx(1.0,0.0)
+    let i = col
+    while i > 0 {
+        i -= 1
+        let rhs = cx(0.0,0.0)
+        for j in (i+1)..(col+1) { rhs = cx_add(rhs,cx_mul(s.h[i+j*n],y[j])) }
+        let div = cx_sub(lambda,s.h[i*(n+1)])
+        if cx_abs(div) < std.f64.EPSILON { div = cx(std.f64.EPSILON,0.0) }
+        let (r,t) = complex_quotient(rhs.real,rhs.imaginary,div.real,div.imaginary)
+        y[i] = cx(r,t)
+        let mag = cx_abs(y[i])
+        if mag > 1.0 { for j in i..(col+1) { y[j] = cx_scale(y[j],1.0/mag) } }
+    }
+    let z = Vec.filled(n,cx(0.0,0.0))
+    let norm = 0.0
+    let peak: u64 = 0
+    for row in 0..n {
+        let total = cx(0.0,0.0)
+        for j in 0..(col+1) { total = cx_add(total,cx_mul(s.basis[row+j*n],y[j])) }
+        z[row] = total
+        norm = norm.hypot(cx_abs(total))
+        if cx_abs(total) > cx_abs(z[peak]) { peak = row }
+    }
+    let phase = cx_scale(cx_conj(z[peak]),1.0/(norm*cx_abs(z[peak])))
+    z.map { a => cx_mul(a,phase) }
+}
+
+priv fn schur_eigen(x: Value, only: bool, hermitian: bool) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if n == 0 || n != p { fail Error { message: "non-square matrix in 'eigen'" } }
+    let s = Schur { n,h: [] }
+    let scale = 0.0
+    for i in 0..x.len() {
+        let a = x.nums[i]
+        let b = x.imag.get_cloned(i) ?? 0.0
+        if x.is_na(i) || !a.is_finite() || !b.is_finite() { fail Error { message: "infinite or missing values in 'x'" } }
+        scale = scale.max(a.abs()).max(b.abs())
+        s.h.push(cx(a,b))
+    }
+    if scale == 0.0 { scale = 1.0 }
+    for i in 0..s.h.len() { let z = s.h[i]; s.h[i] = cx(z.real/scale,z.imaginary/scale) }
+    if hermitian {
+        for j in 0..n {
+            s.h[j+j*n].imaginary = 0.0
+            for i in 0..j { let z = s.h[j+i*n]; s.h[i+j*n] = cx_conj(z) }
+        }
+    }
+    if !only {
+        s.basis = Vec.filled(x.len(),cx(0.0,0.0))
+        for i in 0..n { s.basis[i*(n+1)] = cx(1.0,0.0) }
+    }
+    schur_reduce(mut s)?
+    let order = positions(n)
+    let complex = x.kind == .Complex && !hermitian
+    for i in 0..n {
+        let z = s.h[i*(n+1)]
+        if !hermitian && z.imaginary.abs() > 64.0*std.f64.EPSILON { complex = true }
+        let j = i
+        while j > 0 {
+            let prev = s.h[order[j-1]*(n+1)]
+            let larger = if hermitian { z.real > prev.real } else { cx_abs(z) > cx_abs(prev) }
+            if !larger { break }
+            let previous = order[j-1]
+            order[j] = previous
+            j -= 1
+        }
+        order[j] = i
+    }
+    let values = Value { kind: if complex { .Complex } else { .Double } }
+    let vectors = Value { kind: if complex || x.kind == .Complex { .Complex } else { .Double },dim: [n,n] }
+    for k in order {
+        let z = s.h[k*(n+1)]
+        values.nums.push(z.real*scale)
+        if complex { values.imag.push(z.imaginary*scale) }
+        if !only {
+            for element in schur_vector(s,k) {
+                vectors.nums.push(element.real)
+                if vectors.kind == .Complex { vectors.imag.push(element.imaginary) }
+            }
+        }
+    }
+    eigen_result(move values,move vectors,only)
+}

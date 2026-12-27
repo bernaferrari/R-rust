@@ -36,7 +36,7 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     let c = call.params.lookup("control") ?? Value {}
     if !(c.kind is .Null | .List) { fail Error { message: "'control' must be a list" } }
     let method = opt_string(call,"method",if name == "optim" { "Nelder-Mead" } else { "BFGS" })
-    if !(method is "BFGS" | "Nelder-Mead" | "Brent" | "L-BFGS-B") { fail Error { message: "unsupported optimization method '$method'" } }
+    if !(method is "BFGS" | "Nelder-Mead" | "Brent" | "L-BFGS-B" | "CG" | "SANN") { fail Error { message: "unsupported optimization method '$method'" } }
     let f = objective(mut s,env,call,if nlm || constrained { "f" } else if port { "objective" } else { "fn" })?
     let gradient = opt_callback(mut s,env,call,if port { "gradient" } else if constrained { "grad" } else { "gr" })?
     let hessian = if port { opt_callback(mut s,env,call,"hessian")? } else { Value {} }
@@ -51,7 +51,7 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     }
     let scale = opt_control(c,"fnscale",1.0)?
     let limit = if nlm { opt_number(call,"iterlim",100.0) } else if port { opt_control(c,"iter.max",150.0)? }
-        else { opt_control(c,"maxit",if method == "Nelder-Mead" { 500.0 } else { 100.0 })? }
+        else { opt_control(c,"maxit",if method == "SANN" { 10000.0 } else if method == "Nelder-Mead" { 500.0 } else { 100.0 })? }
     let maxiter = opt_count(limit,"maxit")?
     let tolerance = opt_control(c,if port { "rel.tol" } else { "reltol" },if port || nlm { 1e-10 } else { 1.4901161193847656e-8 })?
     let gradtol = opt_number(call,"gradtol",opt_control(c,"pgtol",1e-8)?)
@@ -86,12 +86,16 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     } else if maxiter == 0 {
         OptSolution { x: start.nums.clone(), value: opt_value(mut s,mut p,start.nums)?, converged: true }
     } else if simplex { opt_simplex(mut s,mut p,start.nums)? }
-    else { opt_quasi_newton(mut s,mut p,start.nums.clone())? }
+    else if method == "SANN" { opt_anneal(mut s,mut p,start.nums,c)? }
+    else {
+        let algorithm = if bounded && !port { "L-BFGS-B" } else { method.clone() }
+        opt_quasi_newton(mut s,mut p,start.nums.clone(),algorithm,c)?
+    }
     let solution = opt_input(p,fit.x)
     let value = number(fit.value*scale)
     let iterations = integer(fit.iterations.to_i64())
     let status = integer(if fit.converged { 0 } else { 1 })
-    let counts = opt_counts(p.calls,p.gradients,simplex || method == "Brent")
+    let counts = opt_counts(p.calls,p.gradients,simplex || method == "Brent" || method == "SANN")
     if method == "Brent" { counts.mark_na(0) }
     if port {
         let message = if fit.converged { "X-convergence (3)" } else { "iteration limit reached without convergence (10)" }

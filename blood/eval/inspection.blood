@@ -62,7 +62,7 @@ priv fn debug_entry(mut s: Runtime, id: u64) fails { Error, Jump } {
 priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
     if name == "traceback" {
-        let skip = checked_count(numeric_arg(args,names,"x",0,0.0))?
+        let skip = checked_count(if names.contains(".internal") && !args.is_empty() { args[0].numeric_at(0) } else { numeric_arg(args,names,"x",0,0.0) })?
         let out = Value { kind: .List }
         for i in 0..s.traceback.len() {
             if i < skip { continue }
