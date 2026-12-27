@@ -1,0 +1,197 @@
+namespace rblood.syntax
+
+priv fn hex_digit(b: u8) -> u32 {
+    if b <= '9' { (b - '0').to_u32() }
+    else if b <= 'F' { (b - 'A').to_u32() + 10 }
+    else { (b - 'a').to_u32() + 10 }
+}
+
+// Blood's decimal conversion does not accept R's hexadecimal mantissas.
+// Keep the first significant digits and a sticky bit; store the remaining
+// magnitude in the binary exponent even if the mantissa exceeds 64 bits.
+priv fn hexadecimal(s: str) -> str {
+    let mantissa: u64 = 0
+    let scale: i64 = 0
+    let fraction = false
+    let i: u64 = 2
+    while i < s.len() {
+        let b = s.byte(i)
+        i += 1
+        if b == 'p' || b == 'P' {
+            let negative = s.byte(i) == '-'
+            if negative || s.byte(i) == '+' { i += 1 }
+            let power: i64 = 0
+            while i < s.len() && power < 1_000_000_000 {
+                power = power * 10 + (s.byte(i) - '0').to_i64()
+                i += 1
+            }
+            scale += if negative { -power } else { power }
+            break
+        }
+        if b == '.' {
+            fraction = true
+            continue
+        }
+        let digit = hex_digit(b).to_u64()
+        if mantissa < 0x1000000000000000 {
+            mantissa = mantissa * 16 + digit
+        } else {
+            if digit != 0 { mantissa |= 1 }
+            scale += 4
+        }
+        if fraction { scale -= 4 }
+    }
+    if mantissa == 0 || scale < -1138 { return "0" }
+    if scale > 1023 { return "Inf" }
+    let value = mantissa.to_f64()
+    if scale < -1022 {
+        value *= std.f64.from_bits(1u64 << 52)
+        scale += 1022
+    }
+    value *= std.f64.from_bits((scale + 1023).to_u64() << 52)
+    let text = ""
+    std.text.push_f64_shortest(mut text, value)
+    text
+}
+
+priv fn number(source: str, mut i: u64) -> Token fails { Error } {
+    let offset = i
+    let hex = source.byte(i) == '0' && (byte(source, i + 1) is 'x' | 'X')
+    if hex { i += 2 }
+    let dot = false
+    let digits = false
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == '.' && !dot {
+            dot = true
+        } else if std.text.is_ascii_digit(b) || (hex && std.text.is_ascii_hexdigit(b)) {
+            digits = true
+        } else {
+            break
+        }
+        i += 1
+    }
+    if !digits { fail Error { offset, message: "missing digits in numeric literal" } }
+    let marker = byte(source, i)
+    if (hex && (marker is 'p' | 'P')) || (!hex && (marker is 'e' | 'E')) {
+        i += 1
+        if byte(source, i) is '+' | '-' { i += 1 }
+        if !std.text.is_ascii_digit(byte(source, i)) {
+            fail Error { offset, message: "missing exponent digits" }
+        }
+        while std.text.is_ascii_digit(byte(source, i)) { i += 1 }
+    }
+    let text = if hex { hexadecimal(source[offset..i]) } else { source[offset..i].clone() }
+    if byte(source, i) == 'L' {
+        i += 1
+        let n = std.num.parse_f64(text) ?? -1.0
+        if n >= 0.0 && n == n.to_i32().to_f64() {
+            return Token { offset, tag: .Integer, text: "${n.to_i32()}" }
+        }
+    } else if byte(source, i) == 'i' {
+        i += 1
+        return Token { offset, tag: .Imaginary, text }
+    }
+    Token { offset, tag: .Number, text }
+}
+
+priv fn raw_string(source: str, mut i: u64) -> str fails { Error } {
+    let offset = i
+    i += 2
+    while byte(source, i) == '-' { i += 1 }
+    let closing = match byte(source, i) {
+        '(' => ")",
+        '[' => "]",
+        '{' => "}",
+        '|' => "|",
+        _ => fail Error { offset, message: "malformed raw string literal" },
+    }
+    closing.push(source[offset + 2..i])
+    closing.push(source[offset + 1..offset + 2])
+    let start = i + 1
+    let end = source.find_from(closing, start) catch {
+        NotFound {} => fail Error { offset, message: "unterminated raw string" },
+    }
+    i = end + closing.len()
+    source[start..end].clone()
+}
+
+priv fn escape_digits(source: str, mut i: u64, radix: u32, limit: u64) -> u32 fails { Error } {
+    let offset = i
+    let n: u32 = 0
+    while i - offset < limit {
+        let b = byte(source, i)
+        if !std.text.is_ascii_hexdigit(b) || hex_digit(b) >= radix { break }
+        n = n * radix + hex_digit(b)
+        i += 1
+    }
+    if i == offset { fail Error { offset, message: "missing digits in escape" } }
+    if n == 0 { fail Error { offset, message: "nul character not allowed" } }
+    n
+}
+
+priv fn quoted(source: str, mut i: u64) -> str fails { Error } {
+    let offset = i
+    let delimiter = source.byte(i)
+    i += 1
+    let bytes = std.bytes.Bytes.new()
+    let has_bytes = false
+    let unicode = false
+    while i < source.len() {
+        let b = source.byte(i)
+        i += 1
+        if b == delimiter {
+            return bytes.to_str() catch {
+                std.Malformed { .. } => fail Error { offset, message: "invalid UTF-8 in string literal" },
+            }
+        }
+        if b == 0 { fail Error { offset: i - 1, message: "nul character not allowed" } }
+        if b != '\\' {
+            bytes.push_byte(b)
+            continue
+        }
+        if i == source.len() { break }
+        let code = source.byte(i)
+        i += 1
+        if code is 'u' | 'U' {
+            if delimiter == '`' {
+                fail Error { offset: i - 2, message: "Unicode escapes not supported inside backticks" }
+            }
+            unicode = true
+            let braced = byte(source, i) == '{'
+            if braced { i += 1 }
+            let n = escape_digits(source, mut i, 16, if code == 'u' { 4 } else { 8 })?
+            if braced {
+                if byte(source, i) != '}' {
+                    fail Error { offset: i, message: "missing '}' in Unicode escape" }
+                }
+                i += 1
+            }
+            if n >= 0x110000 || (n >= 0xd800 && n <= 0xdfff) {
+                fail Error { offset: i, message: "invalid Unicode code point" }
+            }
+            bytes.push_str(std.text.from_scalar(n))
+        } else if code == 'x' || (code >= '0' && code <= '7') {
+            has_bytes = true
+            let n = if code == 'x' {
+                escape_digits(source, mut i, 16, 2)?
+            } else {
+                i -= 1
+                escape_digits(source, mut i, 8, 3)?
+            }
+            if n > 255 { fail Error { offset: i, message: "octal escape exceeds 377" } }
+            bytes.push_byte(n.to_u8())
+        } else {
+            let escaped: u8 = match code {
+                'a' => 7, 'b' => 8, 'f' => 12, 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => 11,
+                '\\' | '\'' | '"' | '`' | ' ' | '\n' => code,
+                _ => fail Error { offset: i - 2, message: "unrecognized escape in string" },
+            }
+            bytes.push_byte(escaped)
+        }
+        if has_bytes && unicode {
+            fail Error { offset, message: "cannot mix Unicode and byte escapes" }
+        }
+    }
+    fail Error { offset, message: "unterminated string" }
+}

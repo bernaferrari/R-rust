@@ -1,0 +1,38 @@
+namespace rblood.syntax
+
+/// A program owns its expressions. Child IDs index the same arena as roots.
+/// Offsets refer to the original UTF-8 source, in bytes, starting at zero.
+pub struct Program {
+    pub nodes: Vec<Node> = []
+    pub roots: Vec<u64> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Number
+    Integer
+    Imaginary
+    String
+    Symbol
+    Quoted
+    Missing
+    Call
+    Function
+}
+
+/// A Call stores its callee first. Names correspond to args[1..] and an
+/// empty string denotes an unnamed argument. A Function stores one default
+/// expression per formal (Missing if absent), then its body as the last ID.
+pub struct Node {
+    pub kind: Kind
+    pub offset: u64
+    pub text: str = ""
+    pub args: Vec<u64> = []
+    pub names: Vec<str> = []
+}
+
+@derive(Show)
+pub struct Error {
+    pub message: str
+    pub offset: u64
+}

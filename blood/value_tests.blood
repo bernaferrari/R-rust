@@ -1,0 +1,30 @@
+namespace rblood
+
+test "missingness is independent of IEEE NaN and vector storage" {
+    let x = Value { kind: .Double, nums: [1.0, std.f64.NAN, 0.0] }
+    x.mark_na(2)
+    assert !x.is_na(0)
+    assert x.is_nan(1)
+    assert !x.is_na(1)
+    assert x.at(2).is_na(0)
+    assert x.at(2).kind is .Double
+    assert x.text(1) == "NaN"
+    assert x.text(2) == "NA"
+}
+
+test "lists and attributes own their elements" {
+    let x = Value { kind: .List, items: [string("one")] }
+    x.attrs.insert("unit", string("metres"))
+    let y = x.clone()
+    y.items[0] = integer(2)
+    assert x.at(0).text(0) == "one"
+    assert y.at(0).text(0) == "2"
+    assert y.attrs.get("unit")?.text(0) == "metres"
+}
+
+test "scalar conversions use compact R notation" {
+    assert number(1.2).text(0) == "1.2"
+    assert number(1.0e-6).text(0) == "1e-06"
+    assert number(100000.0).text(0) == "1e+05"
+    assert number(-0.0).text(0) == "0"
+}

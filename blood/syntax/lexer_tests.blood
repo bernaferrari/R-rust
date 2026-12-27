@@ -1,0 +1,31 @@
+namespace rblood.syntax
+
+test "lexes R numerals including hexadecimal fractions and imaginary values" {
+    let tokens = lex("10L .5 1e-2 0x1.fp2 0x100000000L 1.5L 4i")?
+    assert tokens[0].tag is .Integer
+    assert tokens[0].text == "10"
+    assert tokens[1].text == ".5"
+    assert tokens[2].text == "1e-2"
+    assert tokens[3].text == "7.75"
+    assert tokens[4].tag is .Number
+    assert tokens[5].tag is .Number
+    assert tokens[6].tag is .Imaginary
+    assert tokens[6].text == "4"
+}
+
+test "escapes and raw strings preserve Unicode and byte offsets" {
+    let tokens = lex(r#"π "x\u{3b1}" `a b` '\101\x42' R"--(\na)--""#)?
+    assert tokens[0].text == "π"
+    assert tokens[1].text == "xα"
+    assert tokens[1].offset == 3
+    assert tokens[2].tag is .Quoted
+    assert tokens[2].text == "a b"
+    assert tokens[3].text == "AB"
+    assert tokens[4].text == r"\na"
+}
+
+test "rejects incomplete and invalid tokens" {
+    for x in ["0x", "1e+", "0x1p", "%op", "``", "'\\0'", "'\\uD800'", "r\"(abc\"", "'\\q'"] {
+        assert (try lex(x)).is_err()
+    }
+}

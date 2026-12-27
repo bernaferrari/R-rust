@@ -1,0 +1,54 @@
+namespace rblood.syntax
+
+priv fn placeholder(n: Node) -> bool {
+    n.kind is .Symbol && n.text == "_"
+}
+
+// The native pipe is syntax. Lower it to an ordinary call so the evaluator
+// gives the left side the same lazy, caller-scoped semantics as other args.
+priv fn pipe(mut p: Parser, lhs: u64, rhs: u64, offset: u64) -> u64 fails { Error } {
+    if !(p.nodes[rhs].kind is .Call) {
+        fail Error { offset, message: "The pipe operator requires a function call as RHS" }
+    }
+    let call = rhs
+    while p.nodes[call].kind is .Call {
+        let op = p.nodes[call].args[0]
+        if !(p.nodes[op].text is "[" | "[[" | "$" | "@") || p.nodes[call].args.len() < 2 {
+            break
+        }
+        let target = p.nodes[call].args[1]
+        if placeholder(p.nodes[target]) {
+            p.nodes[call].args[1] = lhs
+            p.nodes[target].kind = .Missing
+            p.placeholders -= 1
+            return rhs
+        }
+        call = target
+    }
+    let size = p.nodes[rhs].args.len()
+    for i in 1..size {
+        let id = p.nodes[rhs].args[i]
+        if placeholder(p.nodes[id]) {
+            if p.nodes[rhs].names[i - 1].is_empty() {
+                fail Error { offset, message: "pipe placeholder can only be used as a named argument" }
+            }
+            p.nodes[rhs].args[i] = lhs
+            p.nodes[id].kind = .Missing
+            p.placeholders -= 1
+            return rhs
+        }
+    }
+    let head = p.nodes[rhs].args[0]
+    if p.nodes[head].kind is .Symbol && (p.nodes[head].text is
+        "+" | "-" | "*" | "/" | "^" | ":" | "<-" | "<<-" | "=" | "(" | "{" |
+        "[" | "[[" | "$" | "@" | "if" | "for" | "while" | "repeat" | "break" | "next") {
+        fail Error { offset, message: "unsupported function in RHS call of a pipe" }
+    }
+    try {
+        p.nodes[rhs].args.insert(1, lhs)?
+        p.nodes[rhs].names.insert(0, "")?
+    } catch {
+        NotFound {} => fail Error { offset, message: "missing pipe call target" },
+    }
+    rhs
+}

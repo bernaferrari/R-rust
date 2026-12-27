@@ -1,0 +1,312 @@
+namespace rblood.syntax
+
+/// Parse the entire input before evaluating any of it. A bad trailing
+/// expression must not commit earlier assignments to the caller's session.
+pub fn parse(source: str) -> Program fails { Error } {
+    let p = Parser { tokens: lex(source)? }
+    let roots = p.statements(false)?
+    if p.placeholders != 0 {
+        for n in p.nodes {
+            if n.kind is .Symbol && n.text == "_" {
+                fail Error { offset: n.offset, message: "invalid use of pipe placeholder" }
+            }
+        }
+    }
+    Program { nodes: p.nodes, roots }
+}
+
+priv struct Parser {
+    tokens: Vec<Token>
+    pos: u64 = 0
+    nodes: Vec<Node> = []
+    depth: u64 = 0
+    blocks: u64 = 0
+    placeholders: u64 = 0
+}
+
+priv fn Parser.current(p: Parser) -> view Token {
+    p.tokens[p.pos]
+}
+
+priv fn Parser.at(p: Parser, text: str) -> bool {
+    let t = p.current()
+    (t.tag is .Name | .Op) && t.text == text
+}
+
+priv fn Parser.eat(mut p: Parser, text: str) -> bool {
+    if !p.at(text) { return false }
+    p.pos += 1
+    true
+}
+
+priv fn Parser.newlines(mut p: Parser) {
+    while p.eat("\n") {}
+}
+
+priv fn Parser.error(p: Parser, move message: str) -> Error {
+    Error { offset: p.current().offset, message }
+}
+
+priv fn Parser.expect(mut p: Parser, text: str) fails { Error } {
+    if !p.eat(text) { fail p.error("expected '$text'") }
+}
+
+priv fn Parser.store(mut p: Parser, move node: Node) -> u64 {
+    let id = p.nodes.len()
+    p.nodes.push(move node)
+    id
+}
+
+priv fn Parser.missing(mut p: Parser) -> u64 {
+    let offset = p.current().offset
+    p.store(Node { offset, kind: .Missing })
+}
+
+priv fn Parser.call(mut p: Parser, op: str, offset: u64, operands: Vec<u64>) -> u64 {
+    let callee = p.store(Node { offset, kind: .Symbol, text: op.clone() })
+    let args: Vec<u64> = [callee]
+    for id in operands { args.push(id) }
+    p.store(Node { offset, kind: .Call, args, names: Vec.filled(operands.len(), "") })
+}
+
+priv fn Parser.statements(mut p: Parser, block: bool) -> Vec<u64> fails { Error } {
+    let expressions: Vec<u64> = []
+    p.newlines()
+    while !(p.current().tag is .Eof) && !(block && p.at("}")) {
+        expressions.push(p.expression(0, false)?)
+        if p.eat(";") || p.eat("\n") {
+            p.newlines()
+        } else if !(p.current().tag is .Eof) && !(block && p.at("}")) {
+            fail p.error("unexpected token '${p.current().text}'")
+        }
+    }
+    if block { p.expect("}")? }
+    expressions
+}
+
+// The precedence tiers follow gram.y. Return zero for delimiters. Prefix
+// signs bind below ^, whereas ! includes comparisons and excludes &.
+priv fn precedence(op: str) -> u64 {
+    match op {
+        "?" => 1,
+        "=" => 2,
+        "<-" | "<<-" | ":=" => 3,
+        "->" | "->>" => 4,
+        "~" => 5,
+        "|" | "||" => 6,
+        "&" | "&&" => 7,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => 9,
+        "+" | "-" => 10,
+        "*" | "/" => 11,
+        "|>" => 12,
+        ":" => 13,
+        "^" => 15,
+        "(" | "[" | "[[" | "$" | "@" | "::" | ":::" => 16,
+        _ => if op.starts_with("%") { 12 } else { 0 },
+    }
+}
+
+// Parentheses and subscripts ignore newlines; scripts and blocks stop at
+// a newline after a complete expression. After an operator, both continue.
+priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fails { Error } {
+    if p.depth >= 128 { fail p.error("expression nested too deeply") }
+    p.depth += 1
+    p.newlines()
+    let lhs = p.prefix(joined)?
+    let compared = false
+    loop {
+        if joined { p.newlines() }
+        if !(p.current().tag is .Op) { break }
+        let rank = precedence(p.current().text)
+        if rank == 0 || rank < minimum { break }
+        if rank == 9 && compared { fail p.error("unexpected comparison operator") }
+        compared = rank == 9
+        let offset = p.current().offset
+        let op = p.current().text.clone()
+        p.pos += 1
+        if op is "(" | "[" | "[[" {
+            lhs = p.arguments(lhs, op, offset)?
+        } else if op is "$" | "@" | "::" | ":::" {
+            p.newlines()
+            if !(p.current().tag is .String) && !is_name(p.current()) {
+                fail p.error("expected member name")
+            }
+            let member = p.atom(.Symbol)
+            lhs = p.call(op, offset, [lhs, member])
+        } else {
+            let right_assoc = op is "=" | "<-" | "<<-" | ":=" | "^"
+            let rhs = p.expression(if right_assoc { rank } else { rank + 1 }, joined)?
+            lhs = match op {
+                "->" => p.call("<-", offset, [rhs, lhs]),
+                "->>" => p.call("<<-", offset, [rhs, lhs]),
+                "|>" => pipe(mut p, lhs, rhs, offset)?,
+                _ => p.call(op, offset, [lhs, rhs]),
+            }
+        }
+    }
+    p.depth -= 1
+    lhs
+}
+
+priv fn reserved(name: str) -> bool {
+    name is "if" | "else" | "for" | "in" | "while" | "repeat" | "function" |
+        "next" | "break" | "TRUE" | "FALSE" | "NA" | "NULL" | "Inf" | "NaN" |
+        "NA_integer_" | "NA_real_" | "NA_complex_" | "NA_character_" | "_"
+}
+
+priv fn is_name(t: Token) -> bool {
+    (t.tag is .Quoted) || ((t.tag is .Name) && !reserved(t.text))
+}
+
+priv fn Parser.atom(mut p: Parser, kind: Kind) -> u64 {
+    let pos = p.pos
+    p.pos += 1
+    let offset = p.tokens[pos].offset
+    let text = std.mem.take(mut p.tokens[pos].text)
+    p.store(Node { offset, kind, text })
+}
+
+priv fn Parser.prefix(mut p: Parser, joined: bool) -> u64 fails { Error } {
+    let offset = p.current().offset
+    match p.current().tag {
+        .Number => return p.atom(.Number),
+        .Integer => return p.atom(.Integer),
+        .Imaginary => return p.atom(.Imaginary),
+        .String => return p.atom(.String),
+        .Quoted => return p.atom(.Quoted),
+        .Eof => fail p.error("unexpected end of input"),
+        .Op | .Name => (),
+    }
+    if p.at("else") || p.at("in") { fail p.error("unexpected '${p.current().text}'") }
+    let op = p.current().text.clone()
+    if p.current().tag is .Name && !(op is "function" | "if" | "for" | "while" | "repeat" | "break" | "next") {
+        if op == "_" { p.placeholders += 1 }
+        return p.atom(.Symbol)
+    }
+    p.pos += 1
+    match op {
+        "(" => {
+            let child = p.expression(0, true)?
+            p.expect(")")?
+            p.call("(", offset, [child])
+        },
+        "{" => {
+            p.blocks += 1
+            let body = p.statements(true)?
+            p.blocks -= 1
+            p.call("{", offset, body)
+        },
+        "function" | "\\" => p.function_def(offset, joined)?,
+        "if" | "while" | "for" | "repeat" => p.control(op, offset, joined)?,
+        "next" | "break" => p.call(op, offset, []),
+        "+" | "-" | "~" | "!" | "?" => {
+            let rank: u64 = match op { "?" => 2, "~" => 6, "!" => 9, _ => 14 }
+            let rhs = p.expression(rank, joined)?
+            p.call(op, offset, [rhs])
+        },
+        _ => fail Error { offset, message: "unexpected '$op'" },
+    }
+}
+
+priv fn Parser.control(mut p: Parser, op: str, offset: u64, joined: bool) -> u64 fails { Error } {
+    let children: Vec<u64> = []
+    if op != "repeat" {
+        p.newlines()
+        p.expect("(")?
+        if op == "for" {
+            p.newlines()
+            if !is_name(p.current()) { fail p.error("expected loop variable") }
+            children.push(p.atom(.Symbol))
+            p.newlines()
+            p.expect("in")?
+        }
+        children.push(p.expression(0, true)?)
+        p.expect(")")?
+    }
+    children.push(p.expression(0, joined)?)
+    if op == "if" {
+        let end = p.pos
+        if p.blocks > 0 || joined { p.newlines() }
+        if p.eat("else") {
+            children.push(p.expression(0, joined)?)
+        } else {
+            p.pos = end
+        }
+    }
+    p.call(op, offset, children)
+}
+
+priv fn Parser.function_def(mut p: Parser, offset: u64, joined: bool) -> u64 fails { Error } {
+    p.newlines()
+    p.expect("(")?
+    p.newlines()
+    let names: Vec<str> = []
+    let args: Vec<u64> = []
+    if !p.eat(")") {
+        loop {
+            if !is_name(p.current()) { fail p.error("expected formal argument name") }
+            let name = p.current().text.clone()
+            if names.contains(name) { fail p.error("repeated formal argument '$name'") }
+            names.push(move name)
+            p.pos += 1
+            p.newlines()
+            if p.eat("=") {
+                args.push(p.expression(0, true)?)
+            } else {
+                args.push(p.missing())
+            }
+            if p.eat(")") { break }
+            p.expect(",")?
+            p.newlines()
+        }
+    }
+    args.push(p.expression(0, joined)?)
+    p.store(Node { offset, kind: .Function, args, names })
+}
+
+priv fn Parser.argument_name(mut p: Parser) -> str fails { Error } {
+    if !is_name(p.current()) && !(p.current().tag is .String) && !p.at("NULL") { return "" }
+    let start = p.pos
+    p.pos += 1
+    p.newlines()
+    if !p.eat("=") {
+        p.pos = start
+        return ""
+    }
+    p.newlines()
+    let name = p.tokens[start].text.clone()
+    if name.is_empty() { fail p.error("attempt to use zero-length variable name") }
+    name
+}
+
+priv fn Parser.arguments(mut p: Parser, lhs: u64, op: str, offset: u64) -> u64 fails { Error } {
+    let index = op != "("
+    let close = if index { "]" } else { ")" }
+    let names: Vec<str> = []
+    let args: Vec<u64> = []
+    if index {
+        args.push(p.store(Node { offset, kind: .Symbol, text: op.clone() }))
+        names.push("")
+    }
+    args.push(lhs)
+    p.newlines()
+    // x[] has a missing subscript. A call f() has no arguments.
+    if index || !p.at(close) {
+        loop {
+            names.push(p.argument_name()?)
+            if p.at(",") || p.at(close) {
+                args.push(p.missing())
+            } else {
+                args.push(p.expression(0, true)?)
+            }
+            if !p.eat(",") { break }
+            p.newlines()
+        }
+    }
+    p.expect(close)?
+    if op == "[[" {
+        p.newlines()
+        p.expect("]")?
+    }
+    p.store(Node { offset, kind: .Call, args, names })
+}
