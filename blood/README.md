@@ -1,10 +1,13 @@
 # R in Blood
 
-This is an independent, partial R implementation. Its parser, interpreter,
-numerical routines, table operations, virtual files and SVG device are written
-in Blood. The CLI does not invoke Rust R, GNU R, an external math library or a
+This is an independent, partial R implementation. The parser, evaluator,
+bytecode compiler, numerical routines, package loader, virtual filesystem
+and SVG renderer are written in Blood. The CLI does not invoke Rust R, GNU R, an external math library or a
 subprocess to evaluate R code. The package pins Blood 0.0.25 and the Blood
 project's CSV and regex packages. The toolchain is pre-alpha.
+
+**Implementation in progress.** The latest changes have not been built or
+tested. The validation commands below are for the later comparison phase.
 
 ## Run a script
 
@@ -60,12 +63,31 @@ and export flags. The interpreter decodes this data itself. The file contains
   options, handlers, random stream, files and graphics device. A closure can
   refer to an earlier submission. Calls release temporary frames and promises
   when no captured scope escapes. Control transfers and R errors are distinct.
+* `compiler/` lowers selected R expressions to a stack machine. Both execution
+  paths share environment lookup, primitive dispatch and condition handling.
+  A call guard checks for shadowed primitives before evaluating arguments.
+  Other forms use their original syntax and the interpreter's lazy call path.
+  `compiler::cmpfun` returns a new closure. `compiler::compile` creates a
+  session-local plan for `eval`. `disassemble` reports instructions, operands,
+  source offsets and the constant pool. The default JIT level is zero.
+* `packages/` loads source packages from guest library directories. Each
+  namespace has its own imports, exports, methods and hooks. `methods/` owns
+  S4 class definitions, inheritance, coercions and generic method selection.
 * `value.blood` defines the common values, typed missingness, attributes and
   identity handles. `vectors/` handles coercion, indexing, replacement,
   recycling and grouping. `print.blood` formats values independently of the CLI.
 * `numeric/`, `distributions.blood` and `tukey.blood` implement numerical
-  operations on those values. Model evaluation resolves formulas and data in
-  the evaluator before passing matrices to the fitting routines.
+  operations on those values. Formula expansion, data masking and matrix
+  construction live in `eval/`. Fitting and prediction share predictor
+  transformations, interaction ordering and training factor levels.
+* `descriptive/` handles density estimation, Fourier transforms, smoothers
+  and related statistics. `optimization/` separates R callbacks from the
+  numerical search and integration routines. `learning/` handles clustering
+  and local regression. `timeseries/` covers time indexes, filtering,
+  state-space models, ARIMA and forecasting.
+* `random/` implements generator state, normal draws and distribution
+  samplers. `eval/random.blood` owns the default engine and sampling logic.
+  The global `.Random.seed` binding allows saving and restoring a stream.
 * `calendar/` implements civil dates, time zones and duration arithmetic.
   Embedders can use `set_time(seconds)` with a Unix timestamp. The CLI samples
   the clock at the start of a run. Pure sessions start at the Unix epoch.
@@ -74,6 +96,7 @@ and export flags. The interpreter decodes this data itself. The file contains
   The reader handles common compact and deferred vector representations.
   Use `set_datasets(bytes)` to supply a named list from a shared RDS archive.
 * `io/`, `tables/` and `graphics/` share session-owned byte storage.
+  The evaluator manages text connection bindings, output sinks and captures.
   `main.blood` performs host I/O. The separate `rblood.verify` executable
   reads the repository's conformance fixtures.
 
@@ -83,6 +106,27 @@ run, inspect `output()`, `diagnostics()` and `visible()`. These are per-run
 observations. Bindings, files and the random stream persist. Use `write_file`
 and `read_file` to exchange bytes. A parse failure runs no expressions. An
 evaluation error leaves changes from earlier expressions in the session.
+
+## Evaluation modes
+
+Both modes use the same R source and session state. This example keeps
+the plain closure so a later comparison can exercise both paths.
+
+```r
+f <- function(x) {
+    shifted <- x - mean(x)
+    if (length(x) > 1L) sum(shifted ^ 2) else 0
+}
+compiled <- compiler::cmpfun(f)
+compiler::disassemble(compiled)
+compiled(1:5)
+```
+
+To load a local source package, place its `DESCRIPTION`, `NAMESPACE` and
+R sources under a guest path such as `/lib/example/`. Use one `--import`
+per file or call `Session.write_file`. Set `.libPaths("/lib")` and load
+the package with `library(example)`. The loader evaluates R code inside
+the same session. It never opens host libraries.
 
 ## Test and compare
 
@@ -105,8 +149,8 @@ golden when present. Each line reports the outcome and fixture path. The last
 line reports the totals. A wrong success or failure status always fails.
 `exact` requires identical bytes after joining output, diagnostics and the
 formatted error. `normalized` permits carriage returns, trailing ASCII
-whitespace and trailing blank lines. The full run currently exits 1 because
-some cases fail. A prefix that matches nothing exits 2.
+whitespace and trailing blank lines. The verifier exits 1 if any case
+fails. A prefix that matches nothing exits 2.
 
 Keep raw output, exit status, diagnostics and the toolchain version when
 comparing implementations. Compare the same fixtures and explicit seeds
@@ -115,15 +159,22 @@ fixture reads and comparison overhead.
 
 ## Known limits
 
-The port covers a subset of base R and statistics. Package loading, namespace
-semantics, S4 dispatch, bytecode, many statistical algorithms, encodings and
-devices remain incomplete. Time zone support uses a limited set of civil
+The port covers a subset of base R and statistics. The compiler uses a Blood
+instruction format. GNU R bytecode interchange, native extensions, installed
+lazy-load databases, complete S4 and namespace semantics, some statistical
+algorithms, encodings and device types remain outside current coverage.
+The XZ reader accepts uncompressed LZMA2 chunks. Compressed LZMA2 chunks and
+bzip2 streams are unsupported. Time zone support uses a limited set of civil
 rules and lacks a full historical time zone database. Serialization of
 closures, environments and S4 objects is incomplete. Some functions support
 only common argument combinations.
-The default unseeded random stream starts from seed 1. Use `set.seed()` for
-reproducible comparisons. File operations are in memory and the graphics
-backend supports one active SVG device.
+
+The default unseeded stream starts from seed 1. Use explicit seeds for
+comparisons. Some samplers, including large-parameter Poisson draws, use
+quantile inversion and can consume a different sequence of uniforms than
+GNU R. Optimization and smoothing algorithms may converge differently.
+File operations are in memory. Multiple graphics devices can retain separate
+plot state. SVG is the file output format and `pdf(NULL)` discards output.
 
 The evaluator limits nesting to 160 and steps to five million per submission.
 Many vector operations cap lengths at ten million. These checks do not bound

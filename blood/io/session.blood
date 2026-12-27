@@ -1,0 +1,181 @@
+namespace rblood
+
+// File operations have no evaluator dependency. The adapter emits R
+// conditions here, where an active handler can muffle or escalate them.
+priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    initialize_files(mut s.files)
+    if name == "scan" { return scan_input(mut s,args,names)? }
+    if name == "readLines" {
+        let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
+        let con = args[index]
+        let label = if con.kind == .Character { con.text(0) }
+            else { let id = handle(s.files,con)?; s.files.connections[id].path.clone() }
+        let report = read_line_report(mut s.files,args,names,index) catch {
+            Error { message,call } => {
+                if message == "cannot open the connection" {
+                    signal(mut s,"warning","cannot open file '$label': No such file or directory")?
+                }
+                fail Error { message,call }
+            }
+        }
+        if io_flag(args,names,"warn",3,true) {
+            if report.nul { signal(mut s,"warning","embedded nul(s) found in input")? }
+            if report.partial { signal(mut s,"warning","incomplete final line found on '$label'")? }
+        }
+        s.visible = true
+        return report.value
+    }
+    let result = file_builtin(mut s.files,name,args,names) catch {
+        Error { message,call } => {
+            if message == "cannot open the connection" {
+                let path = io_string(args,names,"description",0,"")
+                signal(mut s,"warning","cannot open file '$path': No such file or directory")?
+            }
+            fail Error { message,call }
+        }
+    }
+    if name == "file.remove" {
+        let paths = file_paths(args,names)?
+        for i in 0..result.len() {
+            if result.nums[i] == 0.0 {
+                signal(mut s,"warning","cannot remove file '${paths[i]}', reason 'No such file or directory'")?
+            }
+        }
+    }
+    if name == "dir.create" && result.nums[0] == 0.0 && io_flag(args,names,"showWarnings",1,true) {
+        let path = io_string(args,names,"path",0,"")
+        let reason = if entry_id(s.files,path).is_some() { "already exists" } else { "cannot be created" }
+        signal(mut s,"warning","'$path' $reason")?
+    }
+    if name is "pushBack" | "clearPushBack" | "truncate" { s.visible = false }
+    if name == "seek" && argument(names,"where",1) is .Some(i) && !args[i].is_na(0) { s.visible = false }
+    result
+}
+
+priv fn connection_can_read(mode: str) -> bool { mode.starts_with("r") || mode.contains("+") }
+
+priv fn connection_can_write(mode: str) -> bool {
+    mode.starts_with("w") || mode.starts_with("a") || mode.contains("+")
+}
+
+priv fn validate_connection_mode(mode: str) fails { Error } {
+    if !(mode is "r" | "w" | "a" | "rb" | "wb" | "ab" | "rt" | "wt" | "at" |
+        "r+" | "w+" | "a+" | "r+b" | "w+b" | "a+b" | "rb+" | "wb+" | "ab+" |
+        "r+t" | "w+t" | "a+t" | "rt+" | "wt+" | "at+") {
+        fail Error { message: "invalid 'open' argument" }
+    }
+}
+
+priv fn connection_status(fs: Files, id: u64, rw: str) -> Value fails { Error } {
+    let open = fs.connections[id].entry.is_some()
+    if rw.is_empty() { return logical(open) }
+    let mode = fs.connections[id].mode
+    if rw == "read" { return logical(open && connection_can_read(mode)) }
+    if rw == "write" { return logical(open && connection_can_write(mode)) }
+    fail Error { message: "invalid 'rw' argument" }
+}
+
+// Maintain an anonymous entry for each raw stream. The same cursor machinery
+// is used by readBin, saveRDS and all other binary consumers.
+priv fn raw_connection(mut fs: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"object",0) else { fail Error { message: "missing raw vector" } }
+    if args[k].kind != .Raw { fail Error { message: "invalid 'raw' argument" } }
+    let mode = io_string(args,names,"open",1,"r")
+    validate_connection_mode(mode)?
+    let data: Vec<u8> = if mode.starts_with("w") { [] } else { args[k].nums.map { x => x.to_u8() } }
+    let position = if mode.starts_with("a") { data.len() } else { 0 }
+    let entry = fs.entries.len()
+    fs.entries.push(FileEntry { bytes: data })
+    let id = fs.connections.len()
+    fs.connections.push(Connection { path: "raw", mode, raw: true, entry: .Some(entry), position })
+    Value { kind: .Integer, nums: [(id+3).to_f64()], classes: ["rawConnection","connection"], id }
+}
+
+priv fn raw_connection_value(fs: Files, id: u64) -> Value fails { Error } {
+    if !fs.connections[id].raw { fail Error { message: "not a rawConnection" } }
+    let .Some(index) = fs.connections[id].entry else { fail Error { message: "connection is not open" } }
+    Value { kind: .Raw, nums: fs.entries[index].bytes.map { b => b.to_f64() } }
+}
+
+priv fn connection_cursor(mut fs: Files, id: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let seekable = !fs.connections[id].text && !fs.connections[id].compressed
+    if name == "isSeekable" { return logical(seekable) }
+    if !seekable { fail Error { message: "seek not enabled for this connection" } }
+    let .Some(entry) = fs.connections[id].entry else { fail Error { message: "connection is not open" } }
+    let previous = fs.connections[id].position
+    let size = fs.entries[entry].bytes.len()
+    if name == "truncate" {
+        if !connection_can_write(fs.connections[id].mode) || previous > size {
+            fail Error { message: "can only truncate connections open for writing" }
+        }
+        fs.entries[entry].bytes = fs.entries[entry].bytes.slice(0,previous)
+        return Value {}
+    }
+    if argument(names,"where",1) is .Some(i) && !args[i].is_na(0) {
+        let origin: u64 = match io_string(args,names,"origin",2,"start") {
+            "start" => 0
+            "current" => previous
+            "end" => size
+            _ => fail Error { message: "invalid 'origin' argument" }
+        }
+        let position = origin.to_f64() + io_number(args,names,"where",1,0.0)
+        if !position.is_finite() || position < 0.0 || position > MAX_LENGTH.to_f64() ||
+            (fs.connections[id].raw && position > size.to_f64()) {
+            fail Error { message: "invalid seek position" }
+        }
+        fs.connections[id].position = position.to_u64()
+        fs.connections[id].pending.clear()
+    }
+    number(previous.to_f64())
+}
+
+priv fn connection_pushback(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(j) = argument(names,"connection",if name == "pushBack" { 1 } else { 0 }) else {
+        fail Error { message: "invalid connection" }
+    }
+    let id = handle(fs,args[j])?
+    if name == "pushBackLength" { return integer(fs.connections[id].pending.len().to_i64()) }
+    if name == "clearPushBack" { fs.connections[id].pending.clear(); return Value {} }
+    let mode = fs.connections[id].mode
+    if !connection_can_read(mode) || mode.contains("b") || fs.connections[id].raw {
+        fail Error { message: "can only push back on text-mode connections open for reading" }
+    }
+    let .Some(i) = argument(names,"data",0) else { fail Error { message: "missing data" } }
+    if args[i].kind != .Character { fail Error { message: "invalid 'data' argument" } }
+    let newline = io_flag(args,names,"newLine",2,true)
+    let n = args[i].len()
+    while n > 0 {
+        n -= 1
+        let line = args[i].text(n)
+        if newline { line.push("\n") }
+        fs.connections[id].pending.push(move line)
+    }
+    Value {}
+}
+
+// Only the session's own virtual paths are addressable. Decode percent
+// escapes after checking the URL authority. A plus sign is a path byte.
+priv fn connection_path(description: str, url: bool) -> str fails { Error } {
+    if !description.starts_with("file://") {
+        if url || description.contains("://") { fail Error { message: "URL scheme unsupported in this session" } }
+        return description.clone()
+    }
+    let path = description[7..]
+    let start: u64 = if path.starts_with("localhost/") { 9 } else { 0 }
+    if start >= path.len() || path.byte(start) != '/' { fail Error { message: "invalid file:// URL" } }
+    let bytes: Vec<u8> = []
+    let i = start
+    while i < path.len() {
+        if path.byte(i) != '%' { bytes.push(path.byte(i)); i += 1; continue }
+        if i+2 >= path.len() || !std.text.is_ascii_hexdigit(path.byte(i+1)) || !std.text.is_ascii_hexdigit(path.byte(i+2)) {
+            fail Error { message: "invalid escape in file:// URL" }
+        }
+        let value = std.num.parse_u64_radix(path[i+1..i+3],16) ?? 0
+        if value == 0 { fail Error { message: "invalid NUL in file:// URL" } }
+        bytes.push(value.to_u8())
+        i += 3
+    }
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => fail Error { message: "invalid encoding in file:// URL" }
+    }
+}

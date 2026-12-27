@@ -11,7 +11,7 @@ priv fn numeric_description(x: Value) -> Value fails { Error } {
     }
     let n: u64 = 0
     for i in 0..x.len() { if x.is_na(i) || x.is_nan(i) { n += 1 } }
-    if n != 0 { out.names.push("NA's"); out.nums.push(n.to_f64()) }
+    if n != 0 { out.names.push("NAs"); out.nums.push(n.to_f64()) }
     out
 }
 
@@ -34,7 +34,9 @@ priv fn inverse_triangle(q: Decomposition) -> Value fails { Error } {
 priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let fit = args[0]
     if name == "summary" && fit.classes.contains("factor") { return summary_factor(fit,args,names)? }
-    if name == "summary" && fit.is_numeric() { return numeric_description(fit)? }
+    if name == "summary.default" || (name == "summary" && (fit.is_numeric() || fit.kind == .Character)) {
+        return describe_atomic(fit)?
+    }
     let q = decode_qr(model_field(fit,"qr")?)?
     let coef = model_field(fit,"coefficients")?
     let residuals = model_field(fit,"residuals")?

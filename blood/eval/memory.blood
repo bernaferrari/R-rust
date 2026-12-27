@@ -1,0 +1,98 @@
+namespace rblood
+
+// Blood owns vector payloads directly. The R-shaped usage table counts
+// retained interpreter objects and eight-byte payload cells. The allocator
+// has no R collection thresholds, so those entries are unavailable.
+priv struct Memory {
+    verbose: bool = false
+    interval: u64 = 0
+    until: u64 = 0
+    peak_nodes: u64 = 0
+    peak_cells: u64 = 0
+}
+
+priv fn value_cells(x: Value) -> u64 {
+    let cells = x.nums.len()+x.imag.len()+x.items.len()
+    for text in x.strings { cells += (text.len()+7)/8 }
+    for item in x.items { cells += value_cells(item) }
+    for key in x.attrs.keys_view() {
+        if x.attrs.get_view(key) is .Some(a) { cells += value_cells(a) }
+    }
+    cells
+}
+
+// An unlinked file remains readable while a connection references its entry.
+// Reclaim only payloads unreachable through both names and open handles.
+priv fn reclaim_files(mut fs: Files) {
+    let live = Vec.filled(fs.entries.len(),false)
+    for key in fs.names.keys_view() {
+        if fs.names.lookup(key) is .Some(i) { live[i] = true }
+    }
+    for con in fs.connections {
+        if con.closed { continue }
+        if con.entry is .Some(i) { live[i] = true }
+        if con.backing is .Some(i) { live[i] = true }
+    }
+    for i in 0..live.len() {
+        if !live[i] { fs.entries[i].bytes = [] }
+    }
+}
+
+priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "gcinfo" {
+        if args.is_empty() { fail Error { message: "argument \"verbose\" is missing, with no default",call: "gcinfo()" } }
+        let previous = s.memory.verbose
+        if !args[0].is_na(0) { s.memory.verbose = condition_true(args[0])? }
+        return logical(previous)
+    }
+    if name is "gctorture" | "gctorture2" {
+        if name == "gctorture2" && args.is_empty() { fail Error { message: "argument \"step\" is missing, with no default",call: "gctorture2()" } }
+        let old = s.memory.interval
+        let step = checked_length(io_number(args,names,if name == "gctorture" { "on" } else { "step" },0,1.0))?
+        s.memory.interval = step
+        s.memory.until = checked_length(io_number(args,names,"wait",1,step.to_f64()))?
+        if name == "gctorture" { return logical(old != 0) }
+        return integer(old.to_i64())
+    }
+    reclaim_files(mut s.files)
+    let cells = value_cells(s.datasets)
+    let nodes = s.code.len()+s.frames.len()+s.closures.len()+s.promises.len()
+    for plan in s.plans {
+        nodes += plan.code.len()+plan.constants.len()
+        for x in plan.constants { cells += value_cells(x) }
+    }
+    cells += s.random.words.len()
+    for frame in s.frames {
+        nodes += frame.locals.len()
+        for key in frame.locals.keys_view() {
+            if frame.locals.get_view(key) is .Some(.Bound(x)) { cells += value_cells(x) }
+        }
+    }
+    for promise in s.promises {
+        if promise.result is .Some(x) { cells += value_cells(x) }
+    }
+    for entry in s.files.entries { cells += (entry.bytes.len()+7)/8 }
+    if io_flag(args,names,"reset",1,false) {
+        s.memory.peak_nodes = 0
+        s.memory.peak_cells = 0
+    }
+    s.memory.peak_nodes = std.num.max(nodes,s.memory.peak_nodes)
+    s.memory.peak_cells = std.num.max(cells,s.memory.peak_cells)
+    let out = Value { kind: .Double, dim: [2,6] }
+    let rows = Value { kind: .Character, strings: ["Ncells","Vcells"] }
+    let cols = Value { kind: .Character, strings: ["used","(Mb)","gc trigger","(Mb)","max used","(Mb)"] }
+    out.attrs.insert("dimnames",Value { kind: .List,items: [rows,cols] })
+    for pass in 0..3 {
+        if pass == 1 { for _ in 0..4 { append_na(mut out) }; continue }
+        let a = if pass == 0 { nodes } else { s.memory.peak_nodes }
+        let b = if pass == 0 { cells } else { s.memory.peak_cells }
+        out.nums.push(a.to_f64())
+        out.nums.push(b.to_f64())
+        out.nums.push(a.to_f64()*8.0/1048576.0)
+        out.nums.push(b.to_f64()*8.0/1048576.0)
+    }
+    if io_flag(args,names,"verbose",0,s.memory.verbose) {
+        emit_diagnostic(mut s,"Blood session retains $nodes interpreter nodes and $cells data cells\n")?
+    }
+    out
+}

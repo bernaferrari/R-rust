@@ -1,0 +1,210 @@
+namespace rblood
+
+priv fn graphic_parameters() -> Vec<str> {
+    ["xlog","ylog","adj","ann","ask","bg","bty","cex","cex.axis","cex.lab","cex.main","cex.sub","cin","col",
+     "col.axis","col.lab","col.main","col.sub","cra","crt","csi","cxy","din","err","family","fg","fig","fin",
+     "font","font.axis","font.lab","font.main","font.sub","lab","las","lend","lheight","ljoin","lmitre","lty",
+     "lwd","mai","mar","mex","mfcol","mfg","mfrow","mgp","mkh","new","oma","omd","omi","page","pch","pin",
+     "plt","ps","pty","smo","srt","tck","tcl","usr","xaxp","xaxs","xaxt","xpd","yaxp","yaxs","yaxt","ylbias"]
+}
+
+priv fn immutable_parameter(key: str) -> bool { key is "cin" | "cra" | "csi" | "cxy" | "din" | "page" }
+
+priv fn par_numbers(move values: Vec<f64>) -> Value { Value { kind: .Double, nums: move values } }
+
+priv fn read_parameter(d: PlotSurface, key: str) -> Value {
+    if d.parameters.lookup(key) is .Some(v) { return v }
+    let v = d.viewport
+    let ps = graph_scale(d,"ps",12.0)
+    let height = ps*1.2
+    let width = ps*0.9
+    match key {
+        "mfcol" | "mfrow" => Value { kind:.Integer, nums:[d.layout.rows.to_f64(),d.layout.cols.to_f64()] }
+        "mfg" => {
+            let panel = d.layout.panels[d.layout.current]
+            Value { kind:.Integer, nums:[panel.row.to_f64(),panel.col.to_f64(),d.layout.rows.to_f64(),d.layout.cols.to_f64()] }
+        }
+        "mar" | "mai" | "oma" | "omi" => {
+            let margins = margin_points(d,key=="oma" || key=="omi")
+            let factor = if key=="mai" || key=="omi" { 72.0 } else { height*graph_scale(d,"mex",1.0) }
+            for u in mut margins { u /= factor }
+            par_numbers(move margins)
+        }
+        "pin" | "fig" | "fin" | "plt" | "omd" | "cxy" => {
+            let f = panel_figure(d,d.layout.current)
+            let p = panel_viewport(d,d.layout.current)
+            let outer = margin_points(d,true)
+            let w = f.right-f.left
+            let h = f.bottom-f.top
+            let aw = d.width-outer[1]-outer[3]
+            let ah = d.height-outer[0]-outer[2]
+            match key {
+                "fin" => par_numbers([w/72.0,h/72.0])
+                "pin" => par_numbers([(p.right-p.left)/72.0,(p.bottom-p.top)/72.0])
+                "plt" => par_numbers([(p.left-f.left)/w,(p.right-f.left)/w,(f.bottom-p.bottom)/h,(f.bottom-p.top)/h])
+                "fig" => par_numbers([(f.left-outer[1])/aw,(f.right-outer[1])/aw,1.0-(f.bottom-outer[2])/ah,1.0-(f.top-outer[2])/ah])
+                "omd" => par_numbers([outer[1]/d.width,1.0-outer[3]/d.width,outer[0]/d.height,1.0-outer[2]/d.height])
+                _ => par_numbers([width*(v.xmax-v.xmin)/(p.right-p.left),height*(v.ymax-v.ymin)/(p.bottom-p.top)])
+            }
+        }
+        "usr" => par_numbers([v.xmin,v.xmax,v.ymin,v.ymax])
+        "xlog" => logical(v.xlog)
+        "ylog" => logical(v.ylog)
+        "din" => par_numbers([d.width/72.0,d.height/72.0])
+        "cin" => par_numbers([width/72.0,height/72.0])
+        "cra" => par_numbers([width,height])
+        "csi" => number(height/72.0)
+        "page" => logical(d.layout.current+1 == d.layout.panels.len() && graph_scale(d,"new",0.0) == 0.0)
+        "adj" => number(0.5)
+        "cex.axis" | "cex.lab" | "cex.sub" | "lheight" | "lwd" | "smo" | "cex" | "mex" => number(1.0)
+        "cex.main" => number(1.2)
+        "crt" | "srt" => number(0.0)
+        "lmitre" => number(10.0)
+        "mkh" => number(0.001)
+        "tck" => missing(.Double)
+        "tcl" => number(-0.5)
+        "ylbias" => number(0.2)
+        "mgp" => par_numbers([3.0,1.0,0.0])
+        "err" | "las" => integer(0)
+        "font" | "font.axis" | "font.lab" | "font.sub" | "pch" => integer(1)
+        "font.main" => integer(2)
+        "lab" => Value { kind:.Integer,nums:[5.0,5.0,7.0] }
+        "bty" => string("o")
+        "col" | "col.axis" | "col.lab" | "col.main" | "col.sub" | "fg" => string("black")
+        "family" => string("")
+        "lend" | "ljoin" => string("round")
+        "lty" => string("solid")
+        "xaxs" | "yaxs" => string("r")
+        "xaxt" | "yaxt" => string("s")
+        "ask" | "new" | "xpd" => logical(false)
+        "ann" => logical(true)
+        "bg" => string(d.background)
+        "ps" => number(ps)
+        "pty" => string("m")
+        "xaxp" => par_numbers([v.xmin,v.xmax,5.0])
+        "yaxp" => par_numbers([v.ymin,v.ymax,5.0])
+        _ => Value {}
+    }
+}
+
+priv fn write_parameter(mut d: PlotSurface, key: str, value: Value) fails { Error } {
+    if immutable_parameter(key) { return }
+    let bad = "invalid value specified for graphical parameter '$key'"
+    if !graphic_parameters().contains(key) || value.len() == 0 { fail Error { message: bad } }
+    let count: u64 = match key {
+        "mar" | "mai" | "oma" | "omi" | "omd" | "usr" | "fig" | "plt" => 4
+        "mgp" | "lab" | "xaxp" | "yaxp" => 3
+        "mfrow" | "mfcol" | "pin" | "fin" => 2
+        "mfg" => if value.len() == 4 { 4 } else { 2 }
+        _ => 1
+    }
+    if value.len() != count { fail Error { message: bad } }
+    let v = value.clone()
+    if count > 1 {
+        if !value.is_numeric() { fail Error { message: bad } }
+        for i in 0..count { if !plot_number(value,i).is_finite() { fail Error { message: bad } } }
+        v.kind = if key == "lab" { .Integer } else { .Double }
+    }
+    let z = plot_number(value,0)
+    match key {
+        "mfrow" | "mfcol" => {
+            let layout = panel_grid(checked_count(z)?,checked_count(v.nums[1])?,key=="mfcol")?
+            install_layout(mut d,move layout)
+            return
+        }
+        "mfg" => {
+            let i = checked_count(z)?
+            let j = checked_count(v.nums[1])?
+            for index in 0..d.layout.panels.len() {
+                let p = d.layout.panels[index]
+                if p.row == i && p.col == j {
+                    d.layout.current = index
+                    d.parameters.insert("new",logical(true))
+                    return
+                }
+            }
+            fail Error { message: bad }
+        }
+        "xlog" | "ylog" => {
+            if !z.is_finite() { fail Error { message: bad } }
+            if key == "xlog" { d.viewport.xlog = z != 0.0 } else { d.viewport.ylog = z != 0.0 }
+            return
+        }
+        "usr" => {
+            if z == v.nums[1] || v.nums[2] == v.nums[3] { fail Error { message: bad } }
+            d.viewport.xmin = z
+            d.viewport.xmax = v.nums[1]
+            d.viewport.ymin = v.nums[2]
+            d.viewport.ymax = v.nums[3]
+            return
+        }
+        "mar" | "mai" | "oma" | "omi" => {
+            for a in v.nums { if a < 0.0 { fail Error { message: bad } } }
+            let opposite = match key { "mar" => "mai", "mai" => "mar", "oma" => "omi", _ => "oma" }
+            let _ = d.parameters.remove(opposite)
+            if key == "mar" || key == "mai" { let _ = d.parameters.remove("pin"); let _ = d.parameters.remove("plt") }
+        }
+        "fig" | "plt" | "omd" => {
+            if z < 0.0 || v.nums[2] < 0.0 || v.nums[1] > 1.0 || v.nums[3] > 1.0 || z >= v.nums[1] || v.nums[2] >= v.nums[3] { fail Error { message: bad } }
+            if key == "omd" {
+                let a = par_numbers([v.nums[2]*d.height/72.0,z*d.width/72.0,(1.0-v.nums[3])*d.height/72.0,(1.0-v.nums[1])*d.width/72.0])
+                d.parameters.insert("omi",move a)
+                let _ = d.parameters.remove("oma")
+                return
+            }
+            let _ = d.parameters.remove(if key == "fig" { "fin" } else { "pin" })
+        }
+        "pin" | "fin" => {
+            if z <= 0.0 || v.nums[1] <= 0.0 { fail Error { message: bad } }
+            let _ = d.parameters.remove(if key == "pin" { "plt" } else { "fig" })
+        }
+        "las" | "font" | "font.axis" | "font.lab" | "font.main" | "font.sub" | "err" => {
+            if !z.is_finite() || z < 0.0 || z > 2147483647.0 || key=="las" && z > 3.0 { fail Error { message: bad } }
+            v = integer(z.to_i64())
+        }
+        "cex" | "cex.lab" | "cex.axis" | "cex.sub" | "cex.main" | "mex" | "ps" | "lwd" | "lheight" => {
+            if !z.is_finite() || z <= 0.0 { fail Error { message: bad } }
+            v = number(z)
+        }
+        "col" | "col.axis" | "col.lab" | "col.main" | "col.sub" | "fg" | "bg" => {
+            let color = svg_color(v.text(0))?
+            if key == "bg" { d.background = color.clone() }
+            if key == "fg" { d.parameters.insert("col",string(color)) }
+            if v.kind != .Character { v = string(color) }
+        }
+        "ann" | "ask" | "new" | "xpd" => v = if v.is_na(0) { missing(.Logical) } else { logical(z != 0.0) }
+        _ => {}
+    }
+    d.parameters.insert(key.clone(),move v)
+}
+
+priv fn graphics_par(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let result = Value { kind:.List }
+    let exclude = io_flag(args,names,"no.readonly",std.u64.MAX,false)
+    let changed = false
+    if args.len() == 1 && args[0].kind == .List { return graphics_par(mut d,args[0].items,args[0].names)? }
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "no.readonly" { continue }
+        if !tag.is_empty() {
+            result.names.push(tag.clone())
+            result.items.push(read_parameter(d,tag))
+            write_parameter(mut d,tag,args[i])?
+            changed = true
+        } else {
+            if args[i].kind != .Character { fail Error { message: "invalid argument to 'par'" } }
+            for key in args[i].strings {
+                result.names.push(key.clone())
+                result.items.push(read_parameter(d,key))
+            }
+        }
+    }
+    if result.len() == 0 {
+        for key in graphic_parameters() {
+            if exclude && immutable_parameter(key) { continue }
+            result.names.push(key.clone())
+            result.items.push(read_parameter(d,key))
+        }
+    } else if !changed && result.len() == 1 { return result.items[0].clone() }
+    result
+}

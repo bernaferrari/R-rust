@@ -1,0 +1,83 @@
+namespace rblood
+
+// Local linear regression with tricube distance weights, including all
+// ties at the target abscissa. A nearly constant predictor falls back to
+// a local weighted mean rather than dividing by a tiny variance.
+priv fn lowess_point(x: Vec<f64>, y: Vec<f64>, i: u64, left: u64, right: u64, robust: Vec<f64>, mut weights: Vec<f64>) -> f64 {
+    let h = (x[i]-x[left]).max(x[right]-x[i])
+    let sum: f64 = 0.0
+    let end = left
+    while end < x.len() {
+        let distance = (x[end]-x[i]).abs()
+        weights[end] = 0.0
+        if distance <= 0.999*h {
+            let u = if distance <= 0.001*h { 0.0 } else { distance/h }
+            let b = 1.0-u*u*u
+            weights[end] = b*b*b*robust[end]
+            sum += weights[end]
+        } else if x[end] > x[i] { break }
+        end += 1
+    }
+    if sum == 0.0 { return y[i] }
+    let mean: f64 = 0.0
+    for j in left..end { weights[j] /= sum; mean += weights[j]*x[j] }
+    let variance: f64 = 0.0
+    for j in left..end {
+        let d = x[j]-mean
+        variance += weights[j]*d*d
+    }
+    let slope = if variance.sqrt() > 0.001*(x[x.len()-1]-x[0]) { (x[i]-mean)/variance } else { 0.0 }
+    let result: f64 = 0.0
+    for j in left..end { result += weights[j]*(1.0+slope*(x[j]-mean))*y[j] }
+    result
+}
+
+priv fn lowess_curve(x: Vec<f64>, y: Vec<f64>, fraction: f64, steps: u64, delta: f64) -> Vec<f64> {
+    let n = x.len()
+    if n < 2 { return y.clone() }
+    let span = (fraction*n.to_f64()+1e-7).max(2.0).min(n.to_f64()).to_u64()
+    let robust: Vec<f64> = Vec.filled(n,1.0)
+    let work: Vec<f64> = Vec.filled(n,0.0)
+    let fit: Vec<f64> = Vec.filled(n,0.0)
+    for step in 0..=steps {
+        let left: u64 = 0
+        let right = span-1
+        let i: u64 = 0
+        let last: u64 = 0
+        loop {
+            while right+1 < n && x[i]-x[left] > x[right+1]-x[i] { left += 1; right += 1 }
+            fit[i] = lowess_point(x,y,i,left,right,robust,mut work)
+            if last+1 < i {
+                for j in (last+1)..i {
+                    let u = (x[j]-x[last])/(x[i]-x[last])
+                    fit[j] = u*fit[i]+(1.0-u)*fit[last]
+                }
+            }
+            last = i
+            let next = i+1
+            while next < n && x[next] <= x[i]+delta {
+                if x[next] == x[i] { fit[next] = fit[i]; last = next }
+                next += 1
+            }
+            if last+1 == n { break }
+            i = std.num.max(last+1,next-1)
+        }
+        if step == steps { break }
+        let total: f64 = 0.0
+        for j in 0..n { work[j] = (y[j]-fit[j]).abs(); total += work[j] }
+        sample_sort(mut work)
+        let scale = 6.0*type_seven(work,0.5)
+        if scale < 1e-7*total/n.to_f64() { break }
+        for j in 0..n {
+            let residual = (y[j]-fit[j]).abs()
+            if residual <= 0.001*scale { robust[j] = 1.0 }
+            else if residual > 0.999*scale { robust[j] = 0.0 }
+            else {
+                let t = residual/scale
+                let v = 1.0-t*t
+                robust[j] = v*v
+            }
+        }
+    }
+    fit
+}

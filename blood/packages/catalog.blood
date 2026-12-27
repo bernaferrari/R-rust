@@ -1,0 +1,220 @@
+namespace rblood
+
+priv fn package_inventory(s: Runtime, paths: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for dir in paths {
+        let prefix = if dir == "/" { "/" } else { "$dir/" }
+        let names: Vec<str> = []
+        for path in s.files.names.keys_view() {
+            if !path.starts_with(prefix) || !path.ends_with("/DESCRIPTION") { continue }
+            let suffix = path[prefix.len()..]
+            if suffix.len() <= 12 { continue }
+            let name = suffix[0..suffix.len()-12]
+            if package_identifier(name) && !result.contains(name) { names.push(name.clone()) }
+        }
+        names.sort()
+        for name in names { result.push(name.clone()) }
+    }
+    result
+}
+
+priv fn package_table(columns: Vec<Value>, labels: Vec<str>, class: str) -> Value fails { Error } {
+    let n = columns[0].len()
+    let result = concatenate(columns,[])?
+    result.dim = [n,columns.len()]
+    result.attrs.insert("dimnames",Value { kind: .List, items: [Value {},Value { kind: .Character,strings: labels.clone() }] })
+    Value { kind: .List, classes: [class.clone()], names: ["results"], items: [result] }
+}
+
+priv fn package_catalog(s: Runtime, paths: Vec<str>) -> Value fails { Error } {
+    let pkgs = Value { kind: .Character }
+    let libs = Value { kind: .Character }
+    let titles = Value { kind: .Character }
+    for pkg in package_inventory(s,paths) {
+        let .Some(root) = package_root(s,pkg,paths) else { continue }
+        let fields = package_description(s.files,root)?
+        pkgs.strings.push(pkg.clone())
+        libs.strings.push(std.path.parent(root) ?? "")
+        titles.strings.push(fields.lookup("Title") ?? "")
+    }
+    package_table([pkgs,libs,titles],["Package","LibPath","Title"],"libraryIQR")?
+}
+
+priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let pkg = io_string(args,names,"package",std.u64.MAX,"datasets")
+    let target = if argument(names,"envir",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value { kind: .Environment } }
+    if target.kind != .Environment { fail Error { message: "invalid 'envir' argument" } }
+    let keys: Vec<str> = []
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "list" || tag.is_empty() {
+            for j in 0..args[i].len() { keys.push(args[i].text(j)) }
+        }
+    }
+    if pkg != "datasets" { fail Error { message: "no dataset archive for package '$pkg'" } }
+    let _ = dataset(mut s,"")?
+    if keys.is_empty() {
+        let n = s.datasets.names.len()
+        let packages = Value { kind: .Character, strings: Vec.filled(n,pkg.clone()) }
+        let libraries = Value { kind: .Character, strings: Vec.filled(n,PACKAGE_LIBRARY) }
+        let titles = Value { kind: .Character, strings: Vec.filled(n,"") }
+        let datasets = Value { kind: .Character, strings: s.datasets.names.clone() }
+        return package_table([packages,libraries,datasets,titles],["Package","LibPath","Item","Title"],"packageIQR")?
+    }
+    for key in keys {
+        if dataset(mut s,key)? is .Some(value) { bind_value(mut s,target.id,key,value.clone())? }
+        else { signal(mut s,"warning","data set '$key' not found")? }
+    }
+    s.visible = false
+    Value { kind: .Character, strings: keys }
+}
+
+priv fn package_system_file(s: Runtime, paths: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let pkg = io_string(args,names,"package",std.u64.MAX,"base")
+    let must = io_flag(args,names,"mustWork",std.u64.MAX,false)
+    let .Some(root) = package_root(s,pkg,paths) else {
+        if must { fail Error { message: "there is no package called '$pkg'" } }
+        return string("")
+    }
+    let parts: Vec<u64> = []
+    let count: u64 = 1
+    for i in 0..args.len() {
+        if !(names.get_cloned(i) ?? "").is_empty() { continue }
+        if args[i].len() == 0 { return string("") }
+        parts.push(i)
+        count = std.num.max(count,args[i].len())
+    }
+    let out = Value { kind: .Character }
+    for i in 0..count {
+        let relative = ""
+        for j in parts {
+            let component = args[j].text(i%args[j].len())
+            if !relative.is_empty() { relative.push("/") }
+            relative.push(component)
+        }
+        let path = std.path.normalize("$root/$relative")
+        if path != root && !path.starts_with("$root/") { continue }
+        if entry_id(s.files,path).is_some() { out.strings.push(move path); continue }
+        // In a source tree the files installed at the package root reside in inst/.
+        let source = std.path.normalize("$root/inst/$relative")
+        if source.starts_with("$root/inst/") && entry_id(s.files,source).is_some() { out.strings.push(move source) }
+    }
+    if out.len() > 0 { return out }
+    if must { fail Error { message: "no file found" } }
+    string("")
+}
+
+priv fn package_file_description(fields: Map<str,str>, args: Vec<Value>, names: Vec<str>) -> Value {
+    let keys: Vec<str> = []
+    if argument(names,"fields",2) is .Some(j) && args[j].kind == .Character { keys = args[j].strings.clone() }
+    else { for key in fields.keys_view() { keys.push(key.clone()) } }
+    if keys.len() == 1 && io_flag(args,names,"drop",3,true) {
+        if fields.lookup(keys[0]) is .Some(text) { return string(text) }
+        return missing(.Character)
+    }
+    let out = Value { kind: .List, classes: ["packageDescription"], names: keys.clone() }
+    for key in keys {
+        if fields.lookup(key) is .Some(text) { out.items.push(string(text)) }
+        else { out.items.push(missing(.Character)) }
+    }
+    out
+}
+
+priv fn package_files(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let paths = package_paths(s,args,names,if name == "system.file" { std.u64.MAX } else { 1 })
+    if name == "system.file" { return package_system_file(s,paths,args,names)? }
+    if name == ".packages" {
+        let keys = if io_flag(args,names,"all.available",0,false) { package_inventory(s,paths) } else { package_attached(s) }
+        return Value { kind: .Character, strings: keys }
+    }
+    let requested = if argument(names,"package",0) is .Some(j) && args[j].kind != .Null {
+        args[j].strings.clone()
+    } else { package_attached(s) }
+    let locations = Value { kind: .Character }
+    let quiet = io_flag(args,names,"quiet",2,false)
+    for pkg in requested {
+        let .Some(root) = package_root(s,pkg,paths) else {
+            if name == "packageDescription" { return missing(.Character) }
+            if quiet { continue }
+            fail Error { message: "there is no package called '$pkg'" }
+        }
+        if name is "packageDescription" | "packageVersion" {
+            let fields = package_description(s.files,root)?
+            if name == "packageVersion" {
+                let version = fields.lookup("Version") ?? ""
+                let parts = package_version_parts(version)?
+                let numbers = Value { kind: .Integer, nums: parts.map { i => i.to_f64() } }
+                return Value { kind: .List, items: [numbers], classes: ["package_version","numeric_version"] }
+            }
+            return package_file_description(fields,args,names)
+        }
+        locations.strings.push(root.clone())
+    }
+    locations
+}
+
+priv fn is_package_version_dispatch(name: str, args: Vec<Value>) -> bool {
+    (name is "as.character" | "format") && !args.is_empty() && args[0].classes.contains("numeric_version")
+}
+
+priv fn package_version_text(version: Value) -> Value fails { Error } {
+    if version.kind != .List { fail Error { message: "invalid package version" } }
+    let result = Value { kind: .Character, names: version.names.clone() }
+    for item in version.items {
+        if item.kind != .Integer || item.nums.is_empty() { fail Error { message: "invalid package version" } }
+        let text = ""
+        for i in 0..item.len() {
+            if i > 0 { text.push(".") }
+            text.push(item.text(i))
+        }
+        result.strings.push(move text)
+    }
+    result
+}
+
+// The package matrix also serves as the "db" input to package_dependencies.
+// Keep NA distinct from empty DESCRIPTION fields and preserve library order.
+priv fn package_installed(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let paths = package_paths(s,args,names,0)
+    let labels: Vec<str> = ["Package","LibPath","Version","Priority","Depends","Imports","LinkingTo",
+        "Suggests","Enhances","License","License_is_FOSS","License_restricts_use","OS_type","MD5sum",
+        "NeedsCompilation","Built"]
+    if argument(names,"fields",2) is .Some(i) {
+        for field in args[i].strings { if !labels.contains(field) { labels.push(field.clone()) } }
+    }
+    let packages = Value { kind: .Character }
+    let records: Vec<Map<str,str>> = []
+    for lib in paths {
+        let path = [lib.clone()]
+        for pkg in package_inventory(s,path) {
+            let .Some(root) = package_root(s,pkg,path) else { continue }
+            let fields = package_description(s.files,root)?
+            fields.insert("LibPath",lib.clone())
+            records.push(move fields)
+            packages.strings.push(pkg.clone())
+        }
+    }
+    let result = Value { kind: .Character, dim: [records.len(),labels.len()] }
+    for field in labels {
+        for record in records {
+            if record.lookup(field) is .Some(text) { result.strings.push(text.clone()) }
+            else { let index = result.strings.len(); result.mark_na(index); result.strings.push("") }
+        }
+    }
+    result.attrs.insert("dimnames",Value { kind: .List,items: [packages,Value { kind: .Character,strings: labels }] })
+    result
+}
+
+priv fn package_versions(source: Value, kind: str) -> Value fails { Error } {
+    let classes: Vec<str> = if kind == "numeric_version" { ["numeric_version"] }
+        else if kind is "R_system_version" | "getRversion" { ["R_system_version","package_version","numeric_version"] }
+        else { ["package_version","numeric_version"] }
+    let result = Value { kind: .List, classes, names: source.names.clone() }
+    for i in 0..source.len() {
+        let text = source.text(i)
+        let parts = package_version_parts(text)?
+        if kind != "numeric_version" && parts.len() < 2 { fail Error { message: "invalid package version '$text'" } }
+        result.items.push(Value { kind: .Integer,nums: parts.map { n => n.to_f64() } })
+    }
+    result
+}

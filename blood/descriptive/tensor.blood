@@ -1,0 +1,103 @@
+namespace rblood
+
+priv fn tensor_dims(x: Value) -> Vec<u64> {
+    if x.dim.is_empty() { [x.len()] } else { x.dim.clone() }
+}
+
+priv fn tensor_labels(x: Value) -> Vec<Value> {
+    if x.dim.is_empty() { return [optional_strings(x.names)] }
+    let labels = attribute(x, "dimnames")
+    Vec.from_fn(x.dim.len()) { i => labels.items.get_cloned(i) ?? Value {} }
+}
+
+// Apply the supplied vectorized function exactly once. Each output axis
+// in a Kronecker product interleaves the left and right coordinates.
+priv fn tensor_product(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len() < 2 { fail Error { message: "two input arrays required" } }
+    let outer = name == "outer" || name == "%o%"
+    let x = args[0]
+    let y = args[1]
+    let count = stat_product(x.len(), y.len())?
+    let a = tensor_dims(x)
+    let b = tensor_dims(y)
+    let dimensions: Vec<u64> = []
+    let left: Vec<u64> = []
+    let right: Vec<u64> = []
+    let labels = Value { kind: .List }
+    if outer {
+        dimensions.append_copy(a)
+        dimensions.append_copy(b)
+        labels.items = tensor_labels(x)
+        labels.items.append_cloned(tensor_labels(y))
+        for i in 0..count { left.push(i%x.len()); right.push(i/x.len()) }
+    } else {
+        let rank = std.num.max(a.len(), b.len())
+        while a.len() < rank { a.push(1) }
+        while b.len() < rank { b.push(1) }
+        let make_names = io_flag(args, names, "make.dimnames", 3, false)
+        for axis in 0..rank {
+            let size = stat_product(a[axis], b[axis])?
+            dimensions.push(size)
+            if make_names {
+                let u = if x.dim.is_empty() && axis == 0 { x.names.clone() } else { axis_labels(x,axis) }
+                let v = if y.dim.is_empty() && axis == 0 { y.names.clone() } else { axis_labels(y,axis) }
+                let axis_names = Value {}
+                if !u.is_empty() || !v.is_empty() {
+                    axis_names.kind = .Character
+                    for k in 0..size {
+                        let p = u.get_cloned(k/b[axis]) ?? ""
+                        let q = v.get_cloned(k%b[axis]) ?? ""
+                        axis_names.strings.push(if p.is_empty() || q.is_empty() { "$p$q" } else { "$p:$q" })
+                    }
+                }
+                labels.items.push(move axis_names)
+            }
+        }
+        for i in 0..count {
+            let p: u64 = 0
+            let q: u64 = 0
+            let cell = i
+            let stride_a: u64 = 1
+            let stride_b: u64 = 1
+            for j in 0..rank {
+                if dimensions[j] == 0 { fail Error { message: "invalid array dimensions" } }
+                let c = cell % dimensions[j]
+                cell /= dimensions[j]
+                p += (c/b[j])*stride_a
+                q += (c%b[j])*stride_b
+                stride_a *= a[j]
+                stride_b *= b[j]
+            }
+            left.push(p)
+            right.push(q)
+        }
+    }
+    let fun = if argument(names, "FUN", 2) is .Some(i) { args[i].clone() } else { string("*") }
+    let params: Vec<Value> = [gather(x,left,false), gather(y,right,false)]
+    let tags: Vec<str> = ["",""]
+    for i in 2..args.len() {
+        if names[i] == "FUN" || i == 2 && names[i].is_empty() || !outer && names[i] == "make.dimnames" { continue }
+        params.push(args[i].clone())
+        tags.push(names[i].clone())
+    }
+    let result = if fun.kind == .Character && fun.text(0) == "*" && params.len() == 2 {
+        if params[0].kind is .Integer | .Logical { params[0] = coerce_vector(params[0], .Double) }
+        math_operator("*",params)?
+    } else {
+        let f = if fun.kind == .Character {
+            let key = fun.text(0)
+            lookup_symbol(mut s, env, key, true) catch {
+                Error { .. } => fail Error { message: "object '$key' of mode 'function' was not found" }
+                _ => ?
+            }
+        } else { function_value(mut s, env, fun)? }
+        invoke_values(mut s, env, f, params, tags)?
+    }
+    if result.len() != count { fail Error { message: "dims [product $count] do not match the length of object [${result.len()}]" } }
+    result.dim = move dimensions
+    result.names.clear()
+    for axis in labels.items {
+        if axis.len() != 0 { result.attrs.insert("dimnames", labels.clone()); break }
+    }
+    result
+}

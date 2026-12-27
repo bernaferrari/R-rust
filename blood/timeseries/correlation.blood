@@ -1,0 +1,127 @@
+namespace rblood
+
+// Durbin-Levinson recursion. Work with a single previous row for PACF.
+// acf2AR also retains every coefficient set in a lower triangular matrix.
+priv fn series_levinson(cov: Vec<f64>, full: bool) -> Value fails { Error } {
+    if cov.len() < 2 { fail Error { message: "at least two autocovariances required" } }
+    let n = cov.len()-1
+    let out = Value { kind: .Double }
+    if full {
+        out.dim = [n,n]
+        out.nums = Vec.filled(matrix_count([n,n])?,0.0)
+        label_matrix(mut out,Vec.from_fn<str>(n) { i => "ar(${i+1})" },Vec.from_fn<str>(n) { i => "${i+1}" })
+    }
+    let coefficients: Vec<f64> = []
+    let variance = cov[0]
+    for i in 0..n {
+        let cross = cov[i+1]
+        for k in 0..i { cross -= coefficients[k]*cov[i-k] }
+        let partial = cross/variance
+        let previous = coefficients.clone()
+        for k in 0..i { coefficients[k] -= partial*previous[i-1-k] }
+        coefficients.push(partial)
+        variance *= 1.0-partial*partial
+        if full {
+            for j in 0..=i { out.nums[i+j*n] = coefficients[j] }
+        } else { out.nums.push(partial) }
+    }
+    out
+}
+
+priv fn theoretical_acf(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let ar = series_arg(args,names,"ar",0)
+    let ma = series_arg(args,names,"ma",1)
+    if (ar.kind != .Null && !finite_design(ar)) || (ma.kind != .Null && !finite_design(ma)) {
+        fail Error { message: "invalid ARMA coefficients" }
+    }
+    let width = std.num.max(ar.len(),ma.len()+1)
+    if width > 256 { fail Error { message: "ARMA order too large" } }
+    let impulse = name == "ARMAtoMA"
+    let default_lag = if impulse { -1.0 } else { std.num.max(ar.len()+1,ma.len()+1).to_f64() }
+    let lag = checked_count(math_arg(args,names,"lag.max",2,default_lag)?)?
+    if lag == 0 || lag >= MAX_LENGTH { fail Error { message: "invalid maximum lag" } }
+    let response = Vec.filled<f64>(width,0.0)
+    response[0] = 1.0
+    for i in 0..ma.len() { response[i+1] = ma.nums[i] }
+    if !impulse {
+        let stationary = stationary_prior(ar.nums,response)?
+        for i in 0..width { response[i] = stationary[i]/stationary[0] }
+    }
+    let result = Value { kind: .Double }
+    if !impulse { result.nums.push(1.0) }
+    // Multiplying by the companion matrix advances an impulse response,
+    // or the first column of the lagged state covariance, one time step.
+    for _ in 0..lag {
+        let head = response[0]
+        for i in 0..width {
+            let next = if i+1 < width { response[i+1] } else { 0.0 }
+            response[i] = next+head*(ar.nums.get_cloned(i) ?? 0.0)
+        }
+        result.nums.push(response[0])
+    }
+    if !impulse {
+        if math_arg(args,names,"pacf",3,0.0)? != 0.0 { return series_levinson(result.nums,false)? }
+        result.names = Vec.from_fn<str>(lag+1) { i => "$i" }
+    }
+    result
+}
+
+priv fn lagged_products(a: Vec<f64>, b: Vec<f64>, lag: u64) -> f64 {
+    let sum = Accumulator {}
+    for i in lag..a.len() { accumulate_number(mut sum,a[i]*b[i-lag]) }
+    accumulated_number(sum)
+}
+
+priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "ARMAacf" | "ARMAtoMA" { return theoretical_acf(name,args,names)? }
+    let x = args[0]
+    if !finite_design(x) || x.len() < 2 { fail Error { message: "finite numeric series required" } }
+    if name == "acf2AR" { return series_levinson(x.nums,true)? }
+    let axis = series_axis(x)?
+    if axis.rows != x.len() { fail Error { message: "only a univariate series is supported" } }
+    let pair = name == "ccf"
+    let y = if pair { series_arg(args,names,"y",1) } else { x.clone() }
+    if !finite_design(y) || x.len() != y.len() { fail Error { message: "incompatible time series" } }
+    if pair {
+        let other = series_axis(y)?
+        if (axis.first-other.first).abs() > 1e-5 || (axis.rate-other.rate).abs() > 1e-5 {
+            fail Error { message: "series must have matching time axes" }
+        }
+    }
+    let n = x.len()
+    let default_lag = (10.0*(n.to_f64()/if pair { 2.0 } else { 1.0 }).log10()).floor()
+    let requested = checked_count(math_arg(args,names,"lag.max",if pair { 2 } else { 1 },default_lag)?)?
+    let lagmax = std.num.min(n-1,requested)
+    let kind = if name == "pacf" { "partial" } else { string_arg(args,names,"type",if pair { 3 } else { 2 },"correlation") }
+    if !(kind is "correlation" | "partial" | "covariance") || (pair && kind == "partial") {
+        fail Error { message: "unknown autocorrelation type" }
+    }
+    if math_flag(args,names,"plot",false)? { fail Error { message: "time series plots are unavailable" } }
+    let a = x.nums.clone()
+    let b = y.nums.clone()
+    if math_flag(args,names,"demean",true)? {
+        let ma = sample_moments(a).mean
+        let mb = sample_moments(b).mean
+        for i in 0..n { a[i] -= ma; b[i] -= mb }
+    }
+    let divisor = if kind == "covariance" { n.to_f64() }
+        else { lagged_products(a,a,0).sqrt()*lagged_products(b,b,0).sqrt() }
+    let data = Value { kind: .Double }
+    let lags = Value { kind: .Double }
+    if pair {
+        if 2*lagmax+1 > MAX_LENGTH { fail Error { message: "too many lags" } }
+        for i in 0..lagmax {
+            data.nums.push(lagged_products(b,a,lagmax-i)/divisor)
+            lags.nums.push(-(lagmax-i).to_f64()/axis.rate)
+        }
+    }
+    for i in 0..=lagmax {
+        data.nums.push(if i == 0 && !pair && kind != "covariance" && divisor != 0.0 { 1.0 } else { lagged_products(a,b,i)/divisor })
+        if i != 0 || kind != "partial" { lags.nums.push(i.to_f64()/axis.rate) }
+    }
+    if kind == "partial" { data = series_levinson(data.nums,false)? }
+    data.dim = [data.len(),1,1]
+    lags.dim = data.dim.clone()
+    Value { kind: .List, classes: ["acf"], names: ["acf","type","n.used","lag","snames"],
+        items: [move data,string(kind),integer(n.to_i64()),move lags,Value {}] }
+}

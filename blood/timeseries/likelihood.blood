@@ -1,0 +1,177 @@
+namespace rblood
+
+// The concentrated Gaussian likelihood estimates the innovation scale
+// after filtering. Diffuse gains initialize the integrated state but do
+// not contribute to the finite likelihood, as in r-stats::arima_like.
+priv struct ArimaLikelihood {
+    model: KalmanState
+    residuals: Value
+    objective: f64
+    ss: f64
+}
+
+priv fn arima_likelihood(problem: CssProblem, par: Vec<f64>, keep: bool) -> ArimaLikelihood fails { Error } {
+    let (phi,theta) = arima_polynomials(problem.order,par)
+    let model = arima_state(phi,theta,arima_delta(problem.order),problem.kappa)?
+    let x = arima_centered(problem,par)
+    let residuals = Value { kind: .Double }
+    let ss: f64 = 0.0
+    let log_det: f64 = 0.0
+    let count: f64 = 0.0
+    for t in 0..x.len() {
+        kalman_advance(mut model,t > 0)
+        if x.is_na(t) || x.is_nan(t) {
+            model.posterior = model.prior.clone()
+            if keep { append_na(mut residuals) }
+            continue
+        }
+        let (pred,gain,load) = kalman_observation(model)
+        if gain <= 0.0 || !gain.is_finite() { fail Error { message: "invalid likelihood innovation variance" } }
+        let error = x.nums[t]-pred
+        if gain < 1e4 {
+            count += 1.0
+            ss += error*error/gain
+            log_det += gain.ln()
+        }
+        if keep { residuals.nums.push(error/gain.sqrt()) }
+        kalman_condition(mut model,error,gain,load)
+    }
+    if count == 0.0 || !ss.is_finite() { fail Error { message: "no finite ARIMA likelihood" } }
+    let objective = 0.5*((ss/count).ln()+log_det/count)
+    ArimaLikelihood { model, residuals, objective, ss }
+}
+
+// The inverse Durbin-Levinson recursion recovers partial autocorrelations
+// from an AR polynomial. tanh maps unconstrained optimizer points to the
+// stationary region independently for the two AR blocks.
+priv fn arima_transform_block(mut par: Vec<f64>, base: u64, n: u64, inverse: bool) {
+    if n == 0 { return }
+    if inverse {
+        let j = n
+        while j > 1 {
+            j -= 1
+            let a = par[base+j]
+            let work = par.clone()
+            for k in 0..j {
+                par[base+k] = (work[base+k]+a*work[base+j-k-1])/(1.0-a*a)
+            }
+        }
+        for i in 0..n {
+            let x = par[base+i]
+            par[base+i] = 0.5*(x.log1p()-(-x).log1p())
+        }
+    } else {
+        for i in 0..n { par[base+i] = par[base+i].tanh() }
+        for j in 1..n {
+            let a = par[base+j]
+            let work = par.clone()
+            for k in 0..j { par[base+k] = work[base+k]-a*work[base+j-k-1] }
+        }
+    }
+}
+
+priv fn arima_transform(order: ArimaOrder, par: Vec<f64>, inverse: bool) -> Vec<f64> {
+    let out = par.clone()
+    arima_transform_block(mut out,0,order.p,inverse)
+    arima_transform_block(mut out,order.p+order.q,order.sp,inverse)
+    out
+}
+
+priv fn arima_actual(problem: CssProblem, point: Vec<f64>) -> Vec<f64> {
+    let par = css_parameters(problem,point)
+    if problem.transform { arima_transform(problem.order,par,false) } else { par }
+}
+
+priv fn arima_ml_objective(problem: CssProblem, point: Vec<f64>) -> f64 fails { Error } {
+    let fit = arima_likelihood(problem,arima_actual(problem,point),false)?
+    fit.objective
+}
+
+priv fn arima_enable_ml(mut problem: CssProblem, start: Vec<f64>, transform: bool) fails { Error } {
+    let order = problem.order
+    let active = transform && !problem.free.is_empty()
+    for i in 0..order.p { if !problem.free.contains(i) { active = false } }
+    for i in 0..order.sp { if !problem.free.contains(order.p+order.q+i) { active = false } }
+    let initial = if active { arima_transform(order,start,true) } else { start.clone() }
+    for v in initial { if !v.is_finite() { fail Error { message: "non-stationary AR part in starting values" } } }
+    if active { arima_normalize_ma(problem,mut initial)? }
+    problem.initial = move initial
+    problem.transform = active
+    problem.likelihood = true
+    problem.ncond = 0
+}
+
+// Map the inverse observed information from the unconstrained optimizer
+// to the reported coefficients by the Jacobian of the stationarity map.
+priv fn arima_covariance(problem: CssProblem, point: Vec<f64>, labels: Vec<str>, used: u64) -> Value fails { Error } {
+    let raw = css_covariance(problem,point,labels,used)?
+    let n = problem.free.len()
+    if !problem.transform || n == 0 { return raw }
+    let par = css_parameters(problem,point)
+    let base = arima_transform(problem.order,par,false)
+    let jac = Value { kind: .Double, dim: [n,n], nums: Vec.filled(n*n,0.0) }
+    for j in 0..n {
+        let trial = par.clone()
+        trial[problem.free[j]] += 0.001
+        let next = arima_transform(problem.order,trial,false)
+        for i in 0..n {
+            let k = problem.free[i]
+            jac.nums[i+n*j] = (next[k]-base[k])/0.001
+        }
+    }
+    let product = matrix_product("%*%",jac,raw)?
+    let out = matrix_product("tcrossprod",product,jac)?
+    out.attrs = raw.attrs.clone()
+    out
+}
+
+// Reflect each MA root strictly inside the unit circle across that
+// circle. Multiplication of the resulting conjugate factors recovers a
+// real, constant-normalized polynomial with the same spectral shape.
+priv fn invert_ma_block(mut par: Vec<f64>, base: u64, n: u64) fails { Error } {
+    if n == 0 { return }
+    if n == 1 {
+        if par[base].abs() > 1.0 { par[base] = 1.0/par[base] }
+        return
+    }
+    let polynomial = Value { kind: .Double, nums: [1.0] }
+    for i in 0..n { polynomial.nums.push(par[base+i]) }
+    let roots = opt_roots([move polynomial])?
+    let changed = false
+    let real = Vec.filled<f64>(n+1,0.0)
+    let imag = Vec.filled<f64>(n+1,0.0)
+    real[0] = 1.0
+    for i in 0..roots.len() {
+        let a = roots.nums[i]
+        let b = roots.imag[i]
+        let radius = a.hypot(b)
+        if radius < 1.0 { changed = true }
+        let scale = if radius < 1.0 { 1.0 } else { radius*radius }
+        let u = -a/scale
+        let v = b/scale
+        let j = i+1
+        while j > 0 {
+            real[j] += u*real[j-1]-v*imag[j-1]
+            imag[j] += u*imag[j-1]+v*real[j-1]
+            j -= 1
+        }
+    }
+    if changed { for i in 0..n { par[base+i] = real[i+1] } }
+}
+
+priv fn arima_normalize_ma(problem: CssProblem, mut par: Vec<f64>) fails { Error } {
+    let order = problem.order
+    let regular = true
+    let seasonal = true
+    let start = order.p+order.q+order.sp
+    for i in 0..order.q { if !problem.free.contains(order.p+i) { regular = false } }
+    for i in 0..order.sq { if !problem.free.contains(start+i) { seasonal = false } }
+    if regular { invert_ma_block(mut par,order.p,order.q)? }
+    if seasonal { invert_ma_block(mut par,start,order.sq)? }
+}
+
+priv fn arima_invert_ma(problem: CssProblem, mut point: Vec<f64>) fails { Error } {
+    let par = css_parameters(problem,point)
+    arima_normalize_ma(problem,mut par)?
+    for i in 0..point.len() { point[i] = par[problem.free[i]]/problem.scale[i] }
+}

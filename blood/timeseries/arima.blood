@@ -1,0 +1,101 @@
+namespace rblood
+
+priv fn arima_labels(order: ArimaOrder) -> Vec<str> {
+    let labels: Vec<str> = []
+    for i in 0..order.p { labels.push("ar${i+1}") }
+    for i in 0..order.q { labels.push("ma${i+1}") }
+    for i in 0..order.sp { labels.push("sar${i+1}") }
+    for i in 0..order.sq { labels.push("sma${i+1}") }
+    if order.intercept { labels.push("intercept") }
+    labels
+}
+
+priv fn arima_conditional(problem: CssProblem, par: Vec<f64>, used: u64) -> ArimaLikelihood fails { Error } {
+    let (variance,innovations) = css_residuals(problem,par)
+    if !variance.is_finite() { fail Error { message: "non-finite conditional sum of squares" } }
+    let residuals = Value { kind: .Double, nums: move innovations }
+    let (phi,theta) = arima_polynomials(problem.order,par)
+    let model = arima_state(phi,theta,arima_delta(problem.order),problem.kappa)?
+    let _ = kalman_filter(mut model,arima_centered(problem,par),0.0,false)?
+    ArimaLikelihood { model, residuals, ss: variance*used.to_f64(), objective: 0.5*variance.ln() }
+}
+
+priv fn arima_fit(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = series_arg(args,names,"x",0)
+    let axis = series_axis(x)?
+    if !x.is_numeric() || axis.rows != x.len() || x.len() == 0 { fail Error { message: "univariate numeric time series required" } }
+    let method = string_arg(args,names,"method",8,"CSS-ML")
+    if !(method is "CSS" | "ML" | "CSS-ML") { fail Error { message: "invalid ARIMA estimation method" } }
+    let observed = clean_sample(x)?.len()
+    if observed < x.len() {
+        if method == "CSS" { fail Error { message: "conditional sum of squares requires complete observations" } }
+        method = "ML"
+    }
+    if string_arg(args,names,"optim.method",11,"BFGS") != "BFGS" { fail Error { message: "only BFGS is available" } }
+    let order = arima_order(args,names,axis.rate)?
+    let lost = order.d+order.period*order.sd
+    if observed <= lost { fail Error { message: "too few non-missing observations" } }
+    let used = observed-lost
+    let problem = css_problem(x,order,args,names)?
+    if method != "CSS" {
+        let start = problem.initial.clone()
+        if method == "CSS-ML" {
+            let (preliminary,convergence) = css_minimize(problem)?
+            if convergence == 0 { start = css_parameters(problem,preliminary) }
+        }
+        arima_enable_ml(mut problem,start,math_arg(args,names,"transform.pars",5,1.0)? != 0.0)?
+    }
+    let (point,code) = css_minimize(problem)?
+    if problem.transform { arima_invert_ma(problem,mut point)? }
+    let par = arima_actual(problem,point)
+    let labels = arima_labels(order)
+    for label in axis_labels(problem.regressors,1) { labels.push(label.clone()) }
+    let result = if problem.likelihood { arima_likelihood(problem,par,true)? }
+        else { arima_conditional(problem,par,used)? }
+    let variance = result.ss/used.to_f64()
+    let residuals = result.residuals.clone()
+    series_stamp(mut residuals,axis,true)
+    let loglik = -0.5*used.to_f64()*(2.0*result.objective+1.0+(2.0*std.f64.PI).ln())
+    let covariance = arima_covariance(problem,point,labels,used)?
+    let mask = Value { kind: .Logical, nums: Vec.filled(par.len(),0.0) }
+    for i in problem.free { mask.nums[i] = 1.0 }
+    let arma = Value { kind: .Integer, nums: [order.p.to_f64(),order.q.to_f64(),order.sp.to_f64(),order.sq.to_f64(),
+        order.period.to_f64(),order.d.to_f64(),order.sd.to_f64()] }
+    let fit = Value { kind: .List, classes: [if name == "arima0" { "arima0" } else { "Arima" }] }
+    model_add(mut fit,"coef",Value { kind: .Double, nums: move par, names: move labels })
+    model_add(mut fit,"sigma2",number(variance))
+    model_add(mut fit,"var.coef",move covariance)
+    model_add(mut fit,"mask",move mask)
+    model_add(mut fit,"loglik",number(loglik))
+    model_add(mut fit,"aic",if problem.likelihood { number(-2.0*loglik+2.0*(problem.free.len()+1).to_f64()) } else { missing(.Double) })
+    model_add(mut fit,"arma",move arma)
+    model_add(mut fit,"residuals",move residuals)
+    model_add(mut fit,"code",integer(code.to_i64()))
+    model_add(mut fit,"n.cond",number(problem.ncond.to_f64()))
+    model_add(mut fit,"nobs",integer(used.to_i64()))
+    model_add(mut fit,"model",state_value(result.model))
+    fit
+}
+
+priv fn arima_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let count = checked_count(math_arg(args,names,"n.ahead",1,1.0)?)?
+    if count == 0 { fail Error { message: "invalid prediction horizon" } }
+    let axis = series_axis(model_field(fit,"residuals")?)?
+    let future = TimeAxis { first: axis_end(axis)+1.0/axis.rate, rate: axis.rate, rows: count }
+    let variance = model_field(fit,"sigma2")?
+    let coefficients = model_field(fit,"coef")?
+    if !finite_design(variance) || variance.len() != 1 || variance.nums[0] < 0.0 || !finite_design(coefficients) {
+        fail Error { message: "invalid ARIMA fit" }
+    }
+    let mean = arima_forecast_mean(fit,coefficients,series_arg(args,names,"newxreg",2),count)?
+    let model = decode_state(model_field(fit,"model")?)?
+    let (pred,se) = kalman_forecast(mut model,count)?
+    for i in 0..count {
+        pred.nums[i] += mean[i]
+        se.nums[i] = (se.nums[i]*variance.nums[0]).sqrt()
+    }
+    series_stamp(mut pred,future,true)
+    if math_arg(args,names,"se.fit",3,1.0)? == 0.0 { return pred }
+    series_stamp(mut se,future,true)
+    Value { kind: .List, names: ["pred","se"], items: [move pred,move se] }
+}

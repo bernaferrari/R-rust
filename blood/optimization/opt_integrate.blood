@@ -1,0 +1,132 @@
+namespace rblood
+
+@derive(Copy)
+priv struct QuadPanel {
+    left: f64
+    right: f64
+    value: f64
+    error: f64
+}
+
+@derive(Copy)
+priv struct QuadTransform {
+    origin: f64 = 0.0
+    direction: f64 = 0.0
+    both: bool = false
+}
+
+// Keep the 21 abscissae in one vector, in QUADPACK's order. The callback
+// can observe vector length and side effects. Infinite tails are mapped by
+// x = origin +/- (1-t)/t, with the Jacobian applied to the returned values.
+priv fn quad_values(mut s: Runtime, f: Objective, transform: QuadTransform, points: Vec<f64>) -> Vec<f64> fails { Error, Jump } {
+    let results: Vec<f64> = Vec.filled(points.len(),0.0)
+    let calls: u64 = if transform.both { 2 } else { 1 }
+    for k in 0..calls {
+        let x = Value { kind: .Double }
+        for t in points {
+            let sign = if k == 0 { transform.direction } else { -transform.direction }
+            x.nums.push(if sign == 0.0 { t } else { transform.origin + sign*(1.0-t)/t })
+        }
+        let y = opt_invoke(mut s,f,f.fun,move x)?
+        if y.len() != points.len() { fail Error { message: "evaluation of function gave a result of wrong length" } }
+        if !(y.kind is .Double | .Integer) { fail Error { message: "evaluation of function gave a result of wrong type" } }
+        if !opt_finite(y) { fail Error { message: "non-finite function value" } }
+        for j in 0..points.len() {
+            results[j] += if transform.direction == 0.0 { y.nums[j] } else { y.nums[j]/points[j]/points[j] }
+            if !results[j].is_finite() { fail Error { message: "non-finite function value" } }
+        }
+    }
+    results
+}
+
+// Embedded Gauss 10 / Kronrod 21 weights and rescaled local error estimate
+// from crates/r-stats/src/integrate.rs (rdqk21).
+priv fn quad_panel(mut s: Runtime, f: Objective, transform: QuadTransform, a: f64, b: f64) -> QuadPanel fails { Error, Jump } {
+    let gauss: Vec<f64> = [0.06667134430868814,0.1494513491505806,0.21908636251598204,0.26926671930999635,0.29552422471475287]
+    let nodes: Vec<f64> = [0.9739065285171717,0.8650633666889845,0.6794095682990244,0.4333953941292472,0.14887433898163122,
+        0.9956571630258081,0.9301574913557082,0.7808177265864169,0.5627571346686047,0.2943928627014602]
+    let weights: Vec<f64> = [0.032558162307964725,0.07503967481091996,0.10938715880229764,0.13470921731147334,
+        0.14773910490133849,0.011694638867371874,0.054755896574351995,0.0931254545836976,0.12349197626206584,
+        0.14277593857706009,0.1494455540029169]
+    let mid = a*0.5+b*0.5
+    let half = b*0.5-a*0.5
+    let x: Vec<f64> = [mid]
+    for z in nodes { x.push(mid-half*z); x.push(mid+half*z) }
+    let y = quad_values(mut s,f,transform,x)?
+    let low = 0.0
+    let high = weights[10]*y[0]
+    let magnitude = high.abs()
+    for j in 0..10 {
+        let l = y[2*j+1]
+        let r = y[2*j+2]
+        if j < 5 { low += gauss[j]*(l+r) }
+        high += weights[j]*(l+r)
+        magnitude += weights[j]*(l.abs()+r.abs())
+    }
+    let mean = high*0.5
+    let variation = weights[10]*(y[0]-mean).abs()
+    for j in 0..10 {
+        variation += weights[j]*((y[2*j+1]-mean).abs()+(y[2*j+2]-mean).abs())
+    }
+    variation *= half.abs()
+    let error = ((high-low)*half).abs()
+    if error > 0.0 && variation > 0.0 { error = variation*(200.0*error/variation).pow(1.5).min(1.0) }
+    error = error.max(1.1102230246251565e-14*magnitude*half.abs())
+    if !error.is_finite() || !(high*half).is_finite() { fail Error { message: "non-finite integral estimate" } }
+    QuadPanel { left: a, right: b, value: high*half, error }
+}
+
+priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let call = opt_args(["f","lower","upper","...","subdivisions","rel.tol","abs.tol","stop.on.error","keep.xy","aux"],args,names)?
+    let f = objective(mut s,env,call,"f")?
+    let lower = opt_number(call,"lower",std.f64.NAN)
+    let upper = opt_number(call,"upper",std.f64.NAN)
+    if lower.is_nan() || upper.is_nan() || (!lower.is_finite() && lower == upper) {
+        fail Error { message: "invalid integration limits" }
+    }
+    let rel = opt_number(call,"rel.tol",0.0001220703125)
+    let abs = opt_number(call,"abs.tol",rel)
+    let limit = opt_count(opt_number(call,"subdivisions",100.0),"subdivisions")?
+    if limit < 1 || !rel.is_finite() || !abs.is_finite() || (abs <= 0.0 && rel < 1.1102230246251565e-14) {
+        fail Error { message: "invalid parameter values" }
+    }
+    let a = lower.min(upper)
+    let b = lower.max(upper)
+    let transform = QuadTransform {}
+    if !a.is_finite() || !b.is_finite() {
+        transform.both = !a.is_finite() && !b.is_finite()
+        transform.direction = if b.is_finite() { -1.0 } else { 1.0 }
+        transform.origin = if a.is_finite() { a } else if b.is_finite() { b } else { 0.0 }
+        a = 0.0
+        b = 1.0
+    }
+    let initial = quad_panel(mut s,f,transform,a,b)?
+    let panels: Vec<QuadPanel> = [initial]
+    let sum = initial.value
+    let error = initial.error
+    let message = "OK"
+    let stalled: u64 = 0
+    while error > abs.max(rel*sum.abs()) {
+        if panels.len() == limit { message = "maximum number of subdivisions reached"; break }
+        let worst: u64 = 0
+        for i in 1..panels.len() { if panels[i].error > panels[worst].error { worst = i } }
+        let old = panels[worst]
+        let mid = old.left*0.5+old.right*0.5
+        if mid == old.left || mid == old.right || stalled >= 12 {
+            message = "roundoff error was detected"
+            break
+        }
+        let left = quad_panel(mut s,f,transform,old.left,mid)?
+        let right = quad_panel(mut s,f,transform,mid,old.right)?
+        let delta = left.value+right.value-old.value
+        if delta.abs() <= 1e-5*old.value.abs() && left.error+right.error >= 0.99*old.error { stalled += 1 }
+        sum += delta
+        error = (error-old.error+left.error+right.error).max(0.0)
+        panels[worst] = left
+        panels.push(right)
+    }
+    if message != "OK" && opt_number(call,"stop.on.error",1.0) != 0.0 { fail Error { message } }
+    let invocation = if s.current_call is .Some(node) { quoted(mut s,env,node,"quote",0)? } else { Value {} }
+    Value { kind: .List, classes: ["integrate"], names: ["value","abs.error","subdivisions","message","call"],
+        items: [number(if upper < lower { -sum } else { sum }),number(error),integer(panels.len().to_i64()),string(message),move invocation] }
+}

@@ -8,9 +8,17 @@ pub struct Session {
 
 priv struct Runtime {
     code: Vec<rblood.syntax.Node> = []
-    frames: Vec<Frame> = [Frame {}, Frame {}]
+    frames: Vec<Frame> = [
+        Frame { parent: .Some(2), label: ".GlobalEnv" },
+        Frame { label: "R_EmptyEnv", locked: true },
+        Frame { parent: .Some(1), label: "package:base", locked: true }
+    ]
+    search: Vec<u64> = [0,2]
     stack: Vec<u64> = []
     closures: Vec<Closure> = []
+    plans: Vec<CompiledBody> = []
+    jit_level: u64 = 0
+    packages: PackageRegistry = PackageRegistry {}
     promises: Vec<Promise> = []
     output: str = ""
     diagnostics: str = ""
@@ -22,25 +30,36 @@ priv struct Runtime {
     current_call: Option<u64> = .None
     options: Map<str, Value> = option_defaults()
     files: Files = Files {}
+    memory: Memory = Memory {}
+    domains: Map<str, str> = Map.new()
+    last_error: str = ""
     classes: Map<str, ClassDef> = Map.new()
+    methods: MethodRegistry = MethodRegistry {}
+    streams: Streams = Streams {}
     lib_paths: Vec<str> = []
     dataset_bytes: Vec<u8> = []
     datasets: Value = Value {}
     device: Device = Device {}
     random: Random = Random {}
+    seed_changed: bool = false
     quiet_warnings: bool = false
     quiet_messages: bool = false
     handlers: Vec<Handler> = []
     restart: str = ""
+    restarts: Vec<Restart> = []
+    restart_id: u64 = 0
 }
 
 @derive(Copy)
 priv struct Closure {
+    plan: Option<u64> = .None
+    calls: u64 = 0
     node: u64
     env: u64
 }
 
 priv struct Frame {
+    label: str = ""
     parent: Option<u64> = .None
     locals: Map<str, Binding> = Map.new()
     dots: Vec<Actual> = []
@@ -76,6 +95,7 @@ priv struct Promise {
 
 priv enum Jump {
     Muffle
+    Resume { id: u64, args: Vec<Value>, names: Vec<str> }
     Return { target: u64, value: Value }
     Break(u64)
     Next(u64)
@@ -96,16 +116,27 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     s.runtime.steps = 0
     initialize_files(mut s.runtime.files)
     s.runtime.visible = false
+    // A submission with no escaping promise or function can release its
+    // syntax immediately. Program indices held by older closures stay stable.
+    let base = s.runtime.code.len()
+    let promises = s.runtime.promises.len()
+    let closures = s.runtime.closures.len()
+    let plans = s.runtime.plans.len()
+    defer {
+        if s.runtime.promises.len() == promises && s.runtime.closures.len() == closures && s.runtime.plans.len() == plans {
+            s.runtime.code.truncate(base)
+        }
+    }
     let roots = install_source(mut s.runtime, source)?
     let value = Value {}
     for root in roots {
         value = eval(mut s.runtime, 0, root) catch {
-            Jump.Muffle => fail Error { message: "no restart available" }
+            Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
             Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
             Error { message, call } => fail Error { message, call }
         }
-        if s.runtime.visible { s.runtime.output.push(render(value)) }
+        if s.runtime.visible { emit_output(mut s.runtime,render(value))? }
     }
     value
 }
@@ -129,6 +160,7 @@ priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) fails
         let _ = invoke_values(mut s,env,fun,[value],[""])?
         return
     }
+    if env == 0 && name == ".Random.seed" { s.seed_changed = true }
     s.frames[env].locals.insert(name.clone(), .Bound(move value))
 }
 
@@ -163,7 +195,11 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let .Some(parent) = s.frames[frame].parent else { break }
         scope = parent
     }
-    if is_builtin(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
+    if !reaches_frame(s,env,2) {
+        if callable { fail Error { message: "could not find function \"$name\"" } }
+        fail Error { message: "object '$name' not found" }
+    }
+    if is_builtin(name) || is_special(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
     if callable { fail Error { message: "could not find function \"$name\"" } }
     match name {
         "pi" => number(std.f64.PI)
@@ -186,14 +222,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
 }
 
-priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
-    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
-    if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
-    s.steps += 1
-    s.depth += 1
-    defer { s.depth -= 1 }
-    s.visible = true
-    let node = s.code[id].clone()
+priv fn literal_value(node: rblood.syntax.Node) -> Value fails { Error } {
     let text = node.text
     match node.kind {
         .Number | .Integer | .Imaginary => {
@@ -208,6 +237,47 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
         }
         .String => string(text)
         .Missing => Value { kind: .Missing }
+        _ => fail Error { message: "invalid literal" }
+    }
+}
+
+priv fn named_constant(node: rblood.syntax.Node) -> Option<Value> {
+    let text = node.text
+    if node.kind is .Symbol {
+        match text {
+            "NULL" => return .Some(Value {})
+            "NA" => return .Some(missing(.Logical))
+            "NA_integer_" => return .Some(missing(.Integer))
+            "NA_real_" => return .Some(missing(.Double))
+            "NA_character_" => return .Some(missing(.Character))
+            "NA_complex_" => return .Some(missing(.Complex))
+            "NaN" => return .Some(number(std.f64.NAN))
+            "Inf" => return .Some(number(std.f64.INFINITY))
+            "TRUE" => return .Some(logical(true))
+            "FALSE" => return .Some(logical(false))
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
+    if s.memory.interval > 0 {
+        if s.memory.until <= 1 {
+            reclaim_files(mut s.files)
+            s.memory.until = s.memory.interval
+        } else { s.memory.until -= 1 }
+    }
+    s.steps += 1
+    s.depth += 1
+    defer { s.depth -= 1 }
+    s.visible = true
+    let node = s.code[id].clone()
+    let text = node.text
+    match node.kind {
+        .Number | .Integer | .Imaginary | .String | .Missing => literal_value(node)?
         .Function => {
             s.captures += 1
             let id_closure = s.closures.len()
@@ -221,6 +291,10 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
             eval_call(mut s, env, node) catch {
                 Error { message, call } => {
                     let head = s.code[node.args[0]].text
+                    if head == ".Internal" && node.args.len() > 1 {
+                        let inner = s.code[node.args[1]]
+                        if inner.kind == .Call && s.code[inner.args[0]].text is "stop" | ".dfltStop" { fail Error { message,call } }
+                    }
                     if !call.is_empty() || head is "stop" | "stopifnot" | "tryCatch" | "{" | "(" | "<-" | "=" ||
                         message.ends_with("is missing, with no default") {
                         fail Error { message, call }
@@ -231,21 +305,7 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
             }
         }
         .Symbol | .Quoted => {
-            if node.kind is .Symbol {
-                match text {
-                    "NULL" => return Value {}
-                    "NA" => return missing(.Logical)
-                    "NA_integer_" => return missing(.Integer)
-                    "NA_real_" => return missing(.Double)
-                    "NA_character_" => return missing(.Character)
-                    "NA_complex_" => return missing(.Complex)
-                    "NaN" => return number(std.f64.NAN)
-                    "Inf" => return number(std.f64.INFINITY)
-                    "TRUE" => return logical(true)
-                    "FALSE" => return logical(false)
-                    _ => {}
-                }
-            }
+            if named_constant(node) is .Some(value) { return value.clone() }
             let result = lookup_symbol(mut s, env, text, false)?
             s.visible = true
             result
@@ -257,7 +317,14 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
 /// permission to access host paths. Each session starts with a fresh store.
 pub fn Session.write_file(mut s: Session, path: str, move bytes: Vec<u8>) fails { Error } {
     initialize_files(mut s.runtime.files)
-    let id = write_target(mut s.runtime.files, path, false)?
+    // A host import may populate a nested package tree in one pass.
+    // Ordinary guest file writes still require existing parent directories.
+    let key = canonical(s.runtime.files,path)
+    let parent = std.path.parent(key) ?? "/"
+    if !directory_exists(s.runtime.files,parent) && !create_dir(mut s.runtime.files,parent,true,493) {
+        fail Error { message: "cannot create guest directory '$parent'" }
+    }
+    let id = write_target(mut s.runtime.files, key, false)?
     s.runtime.files.entries[id].bytes = move bytes
 }
 

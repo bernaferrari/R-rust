@@ -1,0 +1,187 @@
+namespace rblood
+
+// A layout is an ordered set of normalized figure rectangles. A repeated
+// figure number in layout(mat) spans the bounding rectangle of its cells.
+@derive(Copy)
+priv struct Panel {
+    row: u64 = 1
+    col: u64 = 1
+    left: f64 = 0.0
+    right: f64 = 1.0
+    top: f64 = 0.0
+    bottom: f64 = 1.0
+}
+
+priv struct PanelLayout {
+    rows: u64 = 1
+    cols: u64 = 1
+    current: u64 = 0
+    panels: Vec<Panel> = [Panel {}]
+}
+
+priv fn panel_grid(rows: u64, cols: u64, column_first: bool) -> PanelLayout fails { Error } {
+    if rows == 0 || cols == 0 || rows > 200 || cols > 200 || rows*cols > 10007 {
+        fail Error { message: "invalid layout dimensions" }
+    }
+    let panels: Vec<Panel> = []
+    for k in 0..(rows*cols) {
+        let i = if column_first { k%rows } else { k/cols }
+        let j = if column_first { k/rows } else { k%cols }
+        panels.push(Panel { row:i+1, col:j+1, left:j.to_f64()/cols.to_f64(),
+            right:(j+1).to_f64()/cols.to_f64(), top:i.to_f64()/rows.to_f64(), bottom:(i+1).to_f64()/rows.to_f64() })
+    }
+    PanelLayout { rows,cols,panels,current:rows*cols-1 }
+}
+
+priv fn layout_fractions(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, count: u64) -> Vec<f64> fails { Error } {
+    let result: Vec<f64> = [0.0]
+    let size = argument(names,key,pos)
+    for i in 0..count {
+        let width = if size is .Some(k) && i < args[k].len() { plot_number(args[k],i) } else { 1.0 }
+        if width <= 0.0 || !width.is_finite() { fail Error { message: "invalid layout '$key'" } }
+        result.push(result[i]+width)
+    }
+    let total = result[count]
+    if !total.is_finite() { fail Error { message: "invalid layout '$key'" } }
+    for u in mut result { u /= total }
+    result
+}
+
+priv fn install_layout(mut d: PlotSurface, move layout: PanelLayout) {
+    let scale = if layout.rows >= 3 || layout.cols >= 3 { 0.66 } else if layout.rows == 2 && layout.cols == 2 { 0.83 } else { 1.0 }
+    d.layout = move layout
+    d.parameters.insert("cex",number(scale))
+    d.parameters.insert("mex",number(1.0))
+    d.parameters.insert("new",logical(false))
+    for key in ["fig","fin","plt","pin"] { let _ = d.parameters.remove(key) }
+}
+
+priv fn arrange_panels(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"mat",0) else { fail Error { message: "'mat' is required" } }
+    let x = args[k]
+    let rows = x.dim.get_cloned(0) ?? x.len()
+    let cols = x.dim.get_cloned(1) ?? 1
+    if rows == 0 || cols == 0 || rows > 200 || cols > 200 || rows*cols > 10007 || rows*cols != x.len() || !x.is_numeric() {
+        fail Error { message: "invalid layout matrix" }
+    }
+    let n: u64 = 0
+    for j in 0..x.len() {
+        let id = plot_number(x,j)
+        if !id.is_finite() || id < 0.0 || id > x.len().to_f64() || id != id.trunc() { fail Error { message: "invalid layout matrix" } }
+        n = std.num.max(n,id.to_u64())
+    }
+    if n == 0 { fail Error { message: "layout must contain at least one figure" } }
+    let widths = layout_fractions(args,names,"widths",1,cols)?
+    let heights = layout_fractions(args,names,"heights",2,rows)?
+    let panels = Vec.filled(n,Panel { row:rows+1, col:cols+1, left:1.0, right:0.0, top:1.0, bottom:0.0 })
+    for j in 0..cols {
+        for i in 0..rows {
+            let id = x.nums[i+j*rows].to_u64()
+            if id == 0 { continue }
+            let a = panels[id-1]
+            panels[id-1] = Panel { row:std.num.min(a.row,i+1), col:std.num.min(a.col,j+1),
+                left:a.left.min(widths[j]), right:a.right.max(widths[j+1]),
+                top:a.top.min(heights[i]), bottom:a.bottom.max(heights[i+1]) }
+        }
+    }
+    for p in panels {
+        if p.right <= p.left || p.bottom <= p.top { fail Error { message: "layout matrix must contain all figure numbers" } }
+    }
+    install_layout(mut d,PanelLayout { rows,cols,panels,current:n-1 })
+    integer(n.to_i64())
+}
+
+priv fn graph_scale(d: PlotSurface, key: str, fallback: f64) -> f64 {
+    if d.parameters.get_view(key) is .Some(v) { return v.nums.get_cloned(0) ?? fallback }
+    fallback
+}
+
+priv fn graph_string(d: PlotSurface, key: str, fallback: str) -> str {
+    if d.parameters.get_view(key) is .Some(v) && v.len() > 0 { return v.text(0) }
+    fallback.clone()
+}
+
+priv fn margin_points(d: PlotSurface, outer: bool) -> Vec<f64> {
+    let factor = 1.2*graph_scale(d,"ps",12.0)*graph_scale(d,"mex",1.0)
+    let key = if outer { "oma" } else { "mar" }
+    let inch_key = if outer { "omi" } else { "mai" }
+    if d.parameters.get_view(inch_key) is .Some(v) { return Vec.from_fn(4) { i => v.nums[i]*72.0 } }
+    let defaults: Vec<f64> = if outer { [0.0,0.0,0.0,0.0] } else { [5.1,4.1,4.1,2.1] }
+    let values = if d.parameters.get_view(key) is .Some(v) { v.nums.clone() } else { defaults.clone() }
+    Vec.from_fn(4) { i => values[i]*factor }
+}
+
+priv fn panel_figure(d: PlotSurface, k: u64) -> Panel {
+    let p = d.layout.panels[k]
+    let margins = margin_points(d,true)
+    let width = d.width-margins[1]-margins[3]
+    let height = d.height-margins[0]-margins[2]
+    if d.parameters.get_view("fig") is .Some(fig) {
+        p.left = fig.nums[0]
+        p.right = fig.nums[1]
+        p.top = 1.0-fig.nums[3]
+        p.bottom = 1.0-fig.nums[2]
+    } else if d.parameters.get_view("fin") is .Some(fin) && width > 0.0 && height > 0.0 {
+        p.left = 0.5-36.0*fin.nums[0]/width
+        p.right = 1.0-p.left
+        p.top = 0.5-36.0*fin.nums[1]/height
+        p.bottom = 1.0-p.top
+    }
+    Panel { row:p.row,col:p.col, left:margins[1]+width*p.left, right:margins[1]+width*p.right,
+        top:margins[2]+height*p.top, bottom:margins[2]+height*p.bottom }
+}
+
+priv fn panel_viewport(d: PlotSurface, k: u64) -> Viewport {
+    let p = panel_figure(d,k)
+    let margins = margin_points(d,false)
+    let v = Viewport { left:p.left+margins[1], right:p.right-margins[3], top:p.top+margins[2], bottom:p.bottom-margins[0] }
+    if d.parameters.get_view("plt") is .Some(plt) {
+        v.left = p.left+(p.right-p.left)*plt.nums[0]
+        v.right = p.left+(p.right-p.left)*plt.nums[1]
+        v.bottom = p.bottom-(p.bottom-p.top)*plt.nums[2]
+        v.top = p.bottom-(p.bottom-p.top)*plt.nums[3]
+    } else if d.parameters.get_view("pin") is .Some(pin) {
+        let cx = (p.right+p.left)/2.0
+        let cy = (p.bottom+p.top)/2.0
+        v.left = cx-36.0*pin.nums[0]
+        v.right = cx+36.0*pin.nums[0]
+        v.top = cy-36.0*pin.nums[1]
+        v.bottom = cy+36.0*pin.nums[1]
+    }
+    if graph_string(d,"pty","m") == "s" {
+        let side = (v.right-v.left).min(v.bottom-v.top)
+        v.left += 0.5*(v.right-v.left-side)
+        v.top += 0.5*(v.bottom-v.top-side)
+        v.right = v.left+side
+        v.bottom = v.top+side
+    }
+    v
+}
+
+priv fn begin_page(mut d: PlotSurface, mut files: Files, x: AxisRange, y: AxisRange) fails { Error } {
+    let overlay = graph_scale(d,"new",0.0) != 0.0
+    let next = if overlay { d.layout.current } else { (d.layout.current+1)%d.layout.panels.len() }
+    let v = panel_viewport(d,next)
+    if !(v.left < v.right && v.top < v.bottom) { fail Error { message: "figure margins too large" } }
+    if d.page == 0 || (!overlay && next == 0) {
+        finish_page(d,mut files)?
+        d.page += 1
+        d.sequence = 0
+        let w = svg_num(d.width)
+        let h = svg_num(d.height)
+        let font = svg_num(graph_scale(d,"ps",12.0))
+        d.body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        d.body.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}pt\" height=\"${h}pt\" viewBox=\"0 0 $w $h\" font-family=\"sans-serif\" font-size=\"$font\">\n")
+        d.body.push("<rect width=\"$w\" height=\"$h\" fill=\"${d.background}\"/>\n")
+    }
+    d.layout.current = next
+    d.parameters.insert("new",logical(false))
+    v.xmin = x.low
+    v.xmax = x.high
+    v.ymin = y.low
+    v.ymax = y.high
+    d.viewport = v
+    d.sequence += 1
+    d.clip = if d.sequence == 1 { "plot" } else { "plot-${d.sequence}" }
+    d.body.push("<defs><clipPath id=\"${d.clip}\"><rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\"/></clipPath></defs>\n")
+}

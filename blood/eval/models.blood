@@ -1,135 +1,9 @@
 namespace rblood
 
-/// Formula expansion is separate from numerical fitting. Columns are
-/// column-major, with one assign index per term, even for multilevel factors.
-priv struct Terms {
-    intercept: bool = true
-    labels: Vec<str> = []
-    predictors: Vec<Value> = []
-}
-
-priv fn collect_terms(mut terms: Terms, expr: Value, add: bool) fails { Error } {
-    if expr.kind is .Language && !expr.items.is_empty() {
-        let head = expr.items[0].text(0)
-        if head is "+" | "-" && expr.items.len() == 3 {
-            collect_terms(mut terms, expr.items[1], add)?
-            collect_terms(mut terms, expr.items[2], if head == "+" { add } else { !add })?
-            return
-        }
-        if head == "-" && expr.items.len() == 2 {
-            collect_terms(mut terms, expr.items[1], !add)?
-            return
-        }
-        if head is "*" | ":" | "/" | "^" | "|" {
-            fail Error { message: "unsupported formula operator '$head'" }
-        }
-    }
-    if expr.is_numeric() && expr.len() == 1 {
-        if expr.nums[0] == 1.0 { terms.intercept = add; return }
-        if expr.nums[0] == 0.0 { terms.intercept = !add; return }
-        fail Error { message: "invalid model formula in ExtractVars" }
-    }
-    let label = deparse_value(expr)
-    if !add { fail Error { message: "term removal is unsupported for '$label'" } }
-    if !terms.labels.contains(label) {
-        terms.labels.push(move label)
-        terms.predictors.push(expr.clone())
-    }
-}
-
 priv fn predictor(mut s: Runtime, scope: u64, expr: Value) -> Value fails { Error, Jump } {
     if expr.kind is .Symbol { return lookup_symbol(mut s, scope, expr.text(0), false)? }
     if expr.kind is .Language { return eval_text(mut s, scope, deparse_value(expr))? }
     expr.clone()
-}
-
-priv fn model_design(mut s: Runtime, scope: u64, terms: Terms, nrows: u64) -> Value fails { Error, Jump } {
-    let labels: Vec<str> = []
-    let assignment = Value { kind: .Integer }
-    let values: Vec<Value> = []
-    let n = nrows
-    for expr in terms.predictors {
-        let x = predictor(mut s, scope, expr)?
-        if n == 0 { n = x.len() }
-        if x.len() != n { fail Error { message: "variable lengths differ" } }
-        if x.kind is .Character { x = make_factor([x.clone()], [""], false)? }
-        if !x.is_numeric() { fail Error { message: "invalid type for model variable" } }
-        values.push(move x)
-    }
-    let matrix = Value { kind: .Double }
-    if terms.intercept {
-        matrix.nums = Vec.filled(n, 1.0)
-        assignment.nums.push(0.0)
-        labels.push("(Intercept)")
-    }
-    for j in 0..values.len() {
-        let x = values[j]
-        let categorical = x.classes.contains("factor") || x.kind is .Logical
-        if categorical {
-            let levels: Vec<str> = if x.kind is .Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
-            if levels.len() < 2 { fail Error { message: "contrasts can be applied only to factors with 2 or more levels" } }
-            let first: u64 = if terms.intercept || j > 0 { 1 } else { 0 }
-            for k in first..levels.len() {
-                labels.push("${terms.labels[j]}${levels[k]}")
-                assignment.nums.push((j+1).to_f64())
-                for i in 0..n {
-                    let code = x.nums[i] - (if x.kind is .Logical { 0.0 } else { 1.0 })
-                    math_push(mut matrix, if code == k.to_f64() { 1.0 } else { 0.0 }, x.is_na(i))
-                }
-            }
-        } else {
-            labels.push(terms.labels[j].clone())
-            assignment.nums.push((j+1).to_f64())
-            for i in 0..n { math_push(mut matrix, x.nums[i], x.is_na(i)) }
-        }
-    }
-    matrix.dim = [n, labels.len()]
-    let rows = Vec.from_fn<str>(n) { i => "${i+1}" }
-    label_matrix(mut matrix, move rows, move labels)
-    matrix.attrs.insert("assign", move assignment)
-    matrix
-}
-
-priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if args.is_empty() { fail Error { message: "argument \"formula\" is missing, with no default" } }
-    let formula = args[0]
-    if name == "getCall" { return model_field(formula, "call") ?? Value {} }
-    if name == "model.offset" { return model_field(formula, "offset") ?? Value {} }
-    if formula.classes.contains("lm") {
-        if name == "formula" { return model_field(formula, "terms")? }
-        return model_field(formula, "x")?
-    }
-    if !(formula.kind is .Language) || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
-        fail Error { message: "invalid model formula" }
-    }
-    if name == "formula" { return formula.clone() }
-    for label in names {
-        if !(label is "" | "formula" | "data" | "object" | "family" | "weights" | "offset" | "na.action" | "subset") { fail Error { message: "unsupported model argument '$label'" } }
-    }
-    let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
-    let mark = checkpoint(s)
-    defer release_call(mut s, mark)
-    let data = if argument(names, "data", 1) is .Some(i) { args[i].clone() } else { Value {} }
-    let scope = data_mask(mut s, parent, data)?
-    let response = if formula.items.len() == 3 { predictor(mut s, scope, formula.items[1])? } else { Value {} }
-    let terms = Terms {}
-    let rhs = formula.items[formula.items.len()-1]
-    if rhs.kind is .Symbol && rhs.text(0) == "." && data.kind is .List {
-        for key in data.names {
-            if formula.items.len() == 3 && key == deparse_value(formula.items[1]) { continue }
-            collect_terms(mut terms, symbol(key), true)?
-        }
-    } else { collect_terms(mut terms, rhs, true)? }
-    let n = if response.dim.len() == 2 { response.dim[0] } else if response.len() > 0 { response.len() } else if data.classes.contains("data.frame") { frame_rows(data) } else { 0 }
-    let design = model_design(mut s, scope, terms, n)?
-    s.visible = true
-    if name is "model.matrix" | "model.matrix.lm" { return design }
-    if response.kind is .Null { fail Error { message: "missing response in model formula" } }
-    let fit = fit_selected(mut s, scope, name, design, response, data, args, names)?
-    model_add(mut fit, "terms", formula.clone())
-    model_add(mut fit, "call", as_call([symbol(name), formula.clone()], ["","formula"])?)
-    s.visible = true
-    fit
 }
 
 priv fn model_option(mut s: Runtime, scope: u64, args: Vec<Value>, names: Vec<str>, key: str) -> Value fails { Error, Jump } {
@@ -196,8 +70,13 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     let w = selected_rows(weights, selected, row_labels)?
     let off = selected_rows(offset, selected, row_labels)?
     let fit = if name == "glm" {
-        let family_arg = if argument(names, "family", std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
-        glm_fit(x, y, family_arg, w, off)?
+        let family_arg = if argument(names,"family",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let control = if argument(names,"control",std.u64.MAX) is .Some(i) { args[i].clone() } else { glm_control([],[])? }
+        let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
+        let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)
+        let model = glm_iterations(x,y,family_arg,w,off,maxit,epsilon)?
+        if !condition_true(model_field(model,"converged")?)? { signal(mut s,"warning","glm.fit: algorithm did not converge")? }
+        model
     } else { weighted_lm_fit(x, y, w, off)? }
     if omitted.len() > 0 {
         omitted.classes = [if action == "na.exclude" { "exclude" } else { "omit" }]
@@ -205,5 +84,97 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     }
     fit.classes = if name == "glm" { ["glm", "lm"] } else { ["lm"] }
     model_add(mut fit, "x", move x)
+    fit
+}
+
+priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error { message: "argument \"formula\" is missing, with no default" } }
+    let formula = args[0].clone()
+    if name == "getCall" { return model_field(formula,"call") ?? Value {} }
+    if name is "model.response" | "model.extract" | "model.weights" | "model.offset" {
+        let key = match name {
+            "model.weights" => "weights"
+            "model.offset" => "offset"
+            "model.extract" => io_string(args,names,"component",1,"response")
+            _ => "response"
+        }
+        if key == "response" {
+            if formula.attrs.lookup("terms") is .Some(t) && t.items.len() == 3 { return formula.items.get_cloned(0) ?? Value {} }
+            return Value {}
+        }
+        return model_field(formula,"($key)") ?? (model_field(formula,key) ?? Value {})
+    }
+    if name == "factor.scope" { return factor_scope(args)? }
+    if formula.kind == .List {
+        if name == "terms" { return model_field(formula,"terms")? }
+        if name == "model.frame" { return model_field(formula,"model")? }
+        if name == "expand.model.frame" { return expand_frame(mut s,env,args)? }
+        if name is "formula" | "as.formula" {
+            if formula.names.contains("formula") { return model_field(formula,"formula")? }
+            let result = model_field(formula,"terms")?
+            result.classes = ["formula"]
+            return result
+        }
+        if formula.classes.contains("lm") { return model_field(formula,"x")? }
+    }
+    if formula.kind == .Character && formula.len() == 1 {
+        let source = formula.text(0)
+        let roots = install_source(mut s,source)?
+        if roots.len() != 1 || s.code[roots[0]].kind != .Call || s.code[s.code[roots[0]].args[0]].text != "~" {
+            fail Error { message: "invalid formula" }
+        }
+        formula = eval(mut s,env,roots[0])?
+    }
+    if name is "formula" | "as.formula" {
+        if formula.kind != .Language || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
+            fail Error { message: "invalid model formula" }
+        }
+        formula.classes = ["formula"]
+        if argument(names,"env",1) is .Some(i) && args[i].kind == .Environment { formula.attrs.insert(".Environment",args[i].clone()) }
+        return formula
+    }
+    let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let data_index: u64 = if name == "glm" && !names.contains("family") { 2 } else { 1 }
+    let data = if argument(names,"data",data_index) is .Some(i) { args[i].clone() } else { Value {} }
+    let terms = parse_terms(formula,data.names)?
+    if name is "terms" | "terms.formula" { return term_object(formula,terms)? }
+    if name is "delete.response" | "drop.terms" | "add.scope" | "drop.scope" {
+        return edit_terms(name,formula,terms,args,names)?
+    }
+    if name == ".getXlevels" { return frame_levels(terms,data)? }
+    let scope = data_mask(mut s,parent,data)?
+    let matrix = name is "model.matrix" | "model.matrix.default" | "model.matrix.lm"
+    let frame = resolve_frame(mut s,scope,formula,terms,data,!matrix,Value {})?
+    let metadata = term_object(formula,terms)?
+    let types = Value { kind: .Character, names: frame.names.clone() }
+    for x in frame.items { types.strings.push(class_names(x).get_cloned(0) ?? "") }
+    metadata.attrs.insert("dataClasses",move types)
+    frame.attrs.insert("terms",metadata.clone())
+    s.visible = true
+    if name is "model.frame" | "model.frame.default" {
+        for key in ["weights","offset"] {
+            if argument(names,key,std.u64.MAX).is_some() {
+                model_add(mut frame,"($key)",model_option(mut s,scope,args,names,key)?)
+            }
+        }
+        if argument(names,"subset",std.u64.MAX).is_some() {
+            let selected = model_option(mut s,scope,args,names,"subset")?
+            let subset = frame_subset([frame,selected,Value { kind: .Missing }],true,false)?
+            subset.attrs.insert("terms",move metadata)
+            return subset
+        }
+        return frame
+    }
+    let design = model_design(terms,frame)?
+    if matrix { return design }
+    if formula.items.len() != 3 || frame.items.is_empty() { fail Error { message: "missing response in model formula" } }
+    let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,args,names)?
+    model_add(mut fit,"terms",move metadata)
+    model_add(mut fit,"call",as_call([symbol(name),formula.clone()],["","formula"])?)
+    model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+    if io_flag(args,names,"model",std.u64.MAX,true) { model_add(mut fit,"model",move frame) }
+    s.visible = true
     fit
 }

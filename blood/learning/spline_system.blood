@@ -1,0 +1,283 @@
+namespace rblood
+
+// Cubic B-splines have four active columns on each knot interval. Preserve
+// the same four diagonals through assembly, factorization and selected
+// inversion as r-stats/src/spline/{system,driver}.rs.
+priv struct SmsRow {
+    first: u64
+    basis: Vec<f64>
+}
+
+priv struct SmsSystem {
+    knots: Vec<f64>
+    rows: Vec<SmsRow>
+    gram: Vec<f64>
+    penalty: Vec<f64>
+    rhs: Vec<f64>
+    ratio: f64
+}
+
+priv struct SmsData {
+    x: Vec<f64>
+    y: Vec<f64>
+    w: Vec<f64>
+    index: Vec<u64>
+    within: f64
+}
+
+priv struct SmsCriterion {
+    cv: bool
+    penalty: f64
+    offset: f64
+    target: f64
+}
+
+priv struct SmsFit {
+    coefficients: Vec<f64>
+    fitted: Vec<f64>
+    leverage: Vec<f64>
+    df: f64
+    criterion: f64
+    rss: f64
+    lambda: f64
+}
+
+priv fn sms_interval(knots: Vec<f64>, t: f64) -> u64 {
+    let low: u64 = 3
+    let high = knots.len()-4
+    while high > low+1 {
+        let mid = (low+high)/2
+        if knots[mid] > t { high = mid } else { low = mid }
+    }
+    low-3
+}
+
+// Cox-de Boor recurrence differentiated through the requested order.
+// A repeated endpoint contributes no term when its denominator vanishes.
+priv fn sms_basis(knots: Vec<f64>, first: u64, t: f64, deriv: u64) -> Vec<f64> {
+    let prev = Vec.filled<f64>(16,0.0)
+    prev[3] = 1.0
+    for degree in 1..4 {
+        let next = Vec.filled<f64>(16,0.0)
+        for i in (3-degree)..4 {
+            let j = first+i
+            let a = knots[j+degree]-knots[j]
+            let b = knots[j+degree+1]-knots[j+1]
+            if a > 0.0 {
+                next[i] += (t-knots[j])*prev[i]/a
+                for d in 1..(std.num.min(deriv,degree)+1) {
+                    next[d*4+i] += degree.to_f64()*prev[(d-1)*4+i]/a
+                }
+            }
+            if i < 3 && b > 0.0 {
+                next[i] += (knots[j+degree+1]-t)*prev[i+1]/b
+                for d in 1..(std.num.min(deriv,degree)+1) {
+                    next[d*4+i] -= degree.to_f64()*prev[(d-1)*4+i+1]/b
+                }
+            }
+        }
+        prev = move next
+    }
+    prev.slice(4*deriv,4*deriv+4)
+}
+
+priv fn sms_prepare(data: SmsData, move knots: Vec<f64>) -> SmsSystem fails { Error } {
+    let nk = knots.len()-4
+    let storage = matrix_count([4,nk])?
+    let _ = matrix_count([4,data.x.len()])?
+    let rows: Vec<SmsRow> = []
+    let gram = Vec.filled<f64>(storage,0.0)
+    let penalty = Vec.filled<f64>(storage,0.0)
+    let rhs = Vec.filled<f64>(nk,0.0)
+    let range = data.x[data.x.len()-1]-data.x[0]
+    for i in 0..data.x.len() {
+        let t = (data.x[i]-data.x[0])/range
+        let first = sms_interval(knots,t)
+        let basis = sms_basis(knots,first,t,0)
+        for a in 0..4 {
+            let weighted = data.w[i]*basis[a]
+            rhs[first+a] += weighted*data.y[i]
+            for b in a..4 { gram[4*(first+a)+b-a] += weighted*basis[b] }
+        }
+        rows.push(SmsRow { first, basis })
+    }
+    // R's sgram uses 0.3330 for the quadratic term of the integral.
+    for first in 0..(nk-3) {
+        let lo = knots[first+3]
+        let hi = knots[first+4]
+        let left = sms_basis(knots,first,lo,2)
+        let right = sms_basis(knots,first,hi,2)
+        for a in 0..4 {
+            let da = right[a]-left[a]
+            for b in a..4 {
+                let db = right[b]-left[b]
+                let integral = left[a]*left[b]+0.5*(left[a]*db+left[b]*da)+0.3330*da*db
+                penalty[4*(first+a)+b-a] += (hi-lo)*integral
+            }
+        }
+    }
+    let numerator: f64 = 0.0
+    let denominator: f64 = 0.0
+    for i in 2..(nk-3) { numerator += gram[4*i]; denominator += penalty[4*i] }
+    if !(denominator > 0.0 && numerator > 0.0) { fail Error { message: "singular smoothing spline design" } }
+    SmsSystem { knots, rows, gram, penalty, rhs, ratio: numerator/denominator }
+}
+
+priv fn sms_band(i: u64, j: u64) -> u64 {
+    if i <= j { 4*i+(j-i) } else { 4*j+(i-j) }
+}
+
+priv fn sms_factor(system: SmsSystem, lambda: f64) -> Vec<f64> fails { Error } {
+    let n = system.rhs.len()
+    let l = Vec.filled<f64>(4*n,0.0)
+    for i in 0..n {
+        for j in i..std.num.min(n,i+4) {
+            let slot = sms_band(i,j)
+            let entry = system.gram[slot]+lambda*system.penalty[slot]
+            let begin = if j > 3 { j-3 } else { 0u64 }
+            for k in begin..i { entry -= l[sms_band(i,k)]*l[sms_band(j,k)] }
+            if i == j {
+                if !entry.is_finite() || entry <= 0.0 { fail Error { message: "smoothing parameter outside numerical range" } }
+                l[slot] = entry.sqrt()
+            } else { l[slot] = entry/l[4*i] }
+        }
+    }
+    l
+}
+
+// Only inverse entries less than four indices apart contribute to a
+// leverage. Back substitution on L' A^-1 = L^-1 yields that subset.
+priv fn sms_inverse(l: Vec<f64>) -> Vec<f64> {
+    let n = l.len()/4
+    let inv = Vec.filled<f64>(l.len(),0.0)
+    for step in 0..n {
+        let i = n-step-1
+        let end = std.num.min(n,i+4)
+        for offset in 0..(end-i) {
+            let j = end-offset-1
+            let sum = if i == j { 1.0/l[4*i] } else { 0.0 }
+            for k in (i+1)..end { sum -= l[sms_band(i,k)]*inv[sms_band(j,k)] }
+            inv[sms_band(i,j)] = sum/l[4*i]
+        }
+    }
+    inv
+}
+
+priv fn sms_solve(system: SmsSystem, data: SmsData, rule: SmsCriterion, lambda: f64) -> SmsFit fails { Error } {
+    let l = sms_factor(system,lambda)?
+    let coef = system.rhs.clone()
+    let nk = coef.len()
+    for i in 0..nk {
+        let begin = if i > 3 { i-3 } else { 0u64 }
+        let value = coef[i]
+        for j in begin..i { value -= l[sms_band(i,j)]*coef[j] }
+        coef[i] = value/l[4*i]
+    }
+    for step in 0..nk {
+        let i = nk-step-1
+        let value = coef[i]
+        for j in (i+1)..std.num.min(nk,i+4) { value -= l[sms_band(i,j)]*coef[j] }
+        coef[i] = value/l[4*i]
+    }
+    let inv = sms_inverse(l)
+    let fitted: Vec<f64> = []
+    let leverage: Vec<f64> = []
+    let df: f64 = 0.0
+    let rss: f64 = 0.0
+    let cv: f64 = 0.0
+    let total: f64 = 0.0
+    for i in 0..system.rows.len() {
+        let row = system.rows[i]
+        let y: f64 = 0.0
+        let hat: f64 = 0.0
+        for j in 0..4 {
+            y += coef[row.first+j]*row.basis[j]
+            for k in 0..4 { hat += row.basis[j]*row.basis[k]*inv[sms_band(row.first+j,row.first+k)] }
+        }
+        hat *= data.w[i]
+        fitted.push(y)
+        leverage.push(hat)
+        df += hat
+        total += data.w[i]
+        let error = data.y[i]-y
+        rss += data.w[i]*error*error
+        cv += data.w[i]*error*error/((1.0-hat)*(1.0-hat))
+    }
+    let rem = 1.0-(rule.offset+rule.penalty*df)/total
+    let criterion = if rule.target > 0.0 { 3.0+(df-rule.target)*(df-rule.target) }
+        else if rule.cv { cv/data.x.len().to_f64() } else { (rss+data.within)/(total*rem*rem) }
+    SmsFit { coefficients: move coef, fitted, leverage, df, criterion, rss, lambda }
+}
+
+priv fn sms_lambda(system: SmsSystem, spar: f64) -> f64 {
+    system.ratio*std.f64.pow(256.0,3.0*spar-1.0)
+}
+
+priv fn sms_loss(system: SmsSystem, data: SmsData, rule: SmsCriterion, spar: f64) -> f64 {
+    let .Ok(fit) = try sms_solve(system,data,rule,sms_lambda(system,spar)) else { return 1e100 }
+    if fit.criterion.is_finite() { fit.criterion } else { 1e100 }
+}
+
+// Brent minimization with the stopping rule in r-stats/src/spline/sbart.rs.
+priv fn sms_optimize(system: SmsSystem, data: SmsData, rule: SmsCriterion, controls: Value) -> f64 fails { Error } {
+    let lo = math_arg(controls.items,controls.names,"low",0,-1.5)?
+    let hi = math_arg(controls.items,controls.names,"high",1,1.5)?
+    let tol = math_arg(controls.items,controls.names,"tol",2,1e-4)?
+    let eps = math_arg(controls.items,controls.names,"eps",3,2e-8)?
+    let maxit = checked_count(math_arg(controls.items,controls.names,"maxit",4,500.0)?)?
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi || tol < 0.0 || eps <= 0.0 || maxit == 0 { fail Error { message: "invalid 'control.spar'" } }
+    let gold: f64 = 0.38196601125010515
+    let x = lo+gold*(hi-lo)
+    let v = x
+    let w = x
+    let fx = sms_loss(system,data,rule,x)
+    let fv = fx
+    let fw = fx
+    let e: f64 = 0.0
+    let d: f64 = 0.0
+    for _ in 0..maxit {
+        let center = 0.5*(lo+hi)
+        let step = eps*x.abs()+tol/3.0
+        if (x-center).abs() <= 2.0*step-0.5*(hi-lo) { break }
+        let parabola = false
+        if e.abs() > step && fx < 1e100 && fv < 1e100 && fw < 1e100 {
+            let r = (x-w)*(fx-fv)
+            let q = (x-v)*(fx-fw)
+            let p = (x-v)*q-(x-w)*r
+            q = 2.0*(q-r)
+            if q > 0.0 { p = -p }
+            q = q.abs()
+            let previous = e
+            e = d
+            if p.abs() < (0.5*q*previous).abs() && p > q*(lo-x) && p < q*(hi-x) {
+                parabola = true
+                d = p/q
+                if x+d-lo < 2.0*step || hi-x-d < 2.0*step { d = if x < center { step } else { -step } }
+            }
+        }
+        if !parabola {
+            e = if x >= center { lo-x } else { hi-x }
+            d = gold*e
+        }
+        let u = x + (if d.abs() >= step { d } else if d > 0.0 { step } else { -step })
+        let fu = sms_loss(system,data,rule,u)
+        if fu <= fx {
+            if u >= x { lo = x } else { hi = x }
+            v = w
+            fv = fw
+            w = x
+            fw = fx
+            x = u
+            fx = fu
+        } else {
+            if u < x { lo = u } else { hi = u }
+            if fu <= fw || w == x {
+                v = w
+                fv = fw
+                w = u
+                fw = fu
+            } else if fu <= fv || v == x || v == w { v = u; fv = fu }
+        }
+    }
+    x
+}

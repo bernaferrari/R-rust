@@ -1,0 +1,142 @@
+namespace rblood
+
+// tools::package_dependencies and DESCRIPTION parsing share the session's
+// package catalog, but a caller-supplied database can also describe packages
+// that have never been installed. Preserve duplicate queries and input order.
+priv fn package_scan_dependencies(values: Value) -> Value fails { Error } {
+    if values.kind != .Character { fail Error { message: "non-character argument" } }
+    let out = Value { kind: .Character }
+    for i in 0..values.len() {
+        if values.is_na(i) { continue }
+        for part in values.strings[i].split(",") {
+            let end = part.find("(") ?? part.len()
+            let key = part[0..end].trim()
+            if !key.is_empty() && key != "R" { out.strings.push(move key) }
+        }
+    }
+    out
+}
+
+priv struct PackageDatabase {
+    order: Vec<str> = []
+    rows: Map<str,Map<str,str>> = Map.new()
+}
+
+priv fn package_database(s: Runtime, db: Value) -> PackageDatabase fails { Error } {
+    let result = PackageDatabase {}
+    if db.kind == .Null {
+        for pkg in package_inventory(s,s.lib_paths) {
+            let .Some(root) = package_root(s,pkg,s.lib_paths) else { continue }
+            result.order.push(pkg.clone())
+            result.rows.insert(pkg.clone(),package_description(s.files,root)?)
+        }
+        return result
+    }
+    let frame = db.kind == .List
+    if !frame && db.dim.len() != 2 { fail Error { message: "'db' must be a matrix or data frame" } }
+    let keys = if frame { db.names.clone() } else { axis_labels(db,1) }
+    if !keys.contains("Package") { fail Error { message: "'db' must contain a 'Package' column" } }
+    let n = if frame { frame_rows(db) } else { db.dim[0] }
+    if n > MAX_LENGTH { fail Error { message: "package database too large" } }
+    for i in 0..n {
+        let record: Map<str,str> = Map.new()
+        for j in 0..keys.len() {
+            if frame {
+                if j >= db.items.len() || i >= db.items[j].len() || db.items[j].is_na(i) { continue }
+                record.insert(keys[j].clone(),factor_label(db.items[j],i))
+            } else {
+                let k = i+j*n
+                if k >= db.len() || db.is_na(k) { continue }
+                record.insert(keys[j].clone(),db.text(k))
+            }
+        }
+        let pkg = record.lookup("Package") ?? ""
+        if pkg.is_empty() || result.rows.contains(pkg) { continue }
+        result.order.push(pkg.clone())
+        result.rows.insert(move pkg,move record)
+    }
+    result
+}
+
+priv fn dependency_fields(which: Value) -> Vec<str> fails { Error } {
+    let keys: Vec<str> = []
+    for key in which.strings {
+        if key is "strong" | "most" | "all" {
+            for field in ["Depends","Imports","LinkingTo","Suggests","Enhances"] {
+                if key == "strong" && field == "Suggests" { break }
+                if key == "most" && field == "Enhances" { break }
+                if !keys.contains(field) { keys.push(field.clone()) }
+            }
+        } else if key is "Depends" | "Imports" | "Suggests" | "LinkingTo" | "Enhances" {
+            if !keys.contains(key) { keys.push(key.clone()) }
+        } else { fail Error { message: "unknown dependency type '$key'" } }
+    }
+    if keys.is_empty() { fail Error { message: "empty dependency selection" } }
+    keys
+}
+
+priv fn dependency_edges(db: PackageDatabase, keys: Vec<str>, reverse: bool) -> Map<str,Vec<str>> fails { Error } {
+    let edges: Map<str,Vec<str>> = Map.new()
+    for pkg in db.order {
+        let .Some(row) = db.rows.get_view(pkg) else { continue }
+        let entries = Value { kind: .Character }
+        for field in keys {
+            if row.lookup(field) is .Some(value) { entries.strings.push(value.clone()) }
+        }
+        let deps = package_scan_dependencies(entries)?
+        let unique: Vec<str> = []
+        for dep in deps.strings {
+            if dep == pkg || unique.contains(dep) { continue }
+            unique.push(dep.clone())
+            if reverse {
+                let previous = edges.remove(dep) ?? []
+                previous.push(pkg.clone())
+                edges.insert(dep.clone(),move previous)
+            }
+        }
+        if !reverse { edges.insert(pkg.clone(),move unique) }
+    }
+    edges
+}
+
+priv fn package_dependency_query(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let source = if argument(names,"db",1) is .Some(j) { args[j].clone() } else { Value {} }
+    let db = package_database(s,source)?
+    let packages = if argument(names,"packages",0) is .Some(j) && args[j].kind != .Null {
+        args[j].strings.clone()
+    } else { db.order.clone() }
+    let which = if argument(names,"which",2) is .Some(j) { args[j].clone() } else { string("strong") }
+    let recursive = if argument(names,"recursive",3) is .Some(j) { args[j].clone() } else { logical(false) }
+    let expand = recursive.kind == .Character || condition_true(recursive)?
+    let reverse = io_flag(args,names,"reverse",4,false)
+    let direct = dependency_fields(which)?
+    let edges = dependency_edges(db,direct,reverse)?
+    let follow: Map<str,Vec<str>> = if recursive.kind == .Character {
+        dependency_edges(db,dependency_fields(recursive)?,reverse)?
+    } else { Map.new() }
+    let out = Value { kind: .List, names: packages.clone() }
+    for pkg in packages {
+        if !db.rows.contains(pkg) && !edges.contains(pkg) { out.items.push(Value {}); continue }
+        let row = Value { kind: .Character, strings: edges.lookup(pkg) ?? [] }
+        if expand {
+            let seen: Set<str> = Set.new()
+            let _ = seen.insert(pkg.clone())
+            for key in row.strings { let _ = seen.insert(key.clone()) }
+            let i: u64 = 0
+            while i < row.strings.len() {
+                let current = row.strings[i].clone()
+                i += 1
+                let next = if recursive.kind == .Character { follow.lookup(current) } else { edges.lookup(current) }
+                if next is .Some(list) {
+                    for child in list {
+                        if seen.contains(child) { continue }
+                        let _ = seen.insert(child.clone())
+                        row.strings.push(child.clone())
+                    }
+                }
+            }
+        }
+        out.items.push(move row)
+    }
+    out
+}

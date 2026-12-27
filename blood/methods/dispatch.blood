@@ -1,0 +1,179 @@
+namespace rblood
+
+// Match every dispatch argument separately, then order applicable methods
+// by distance. Exact matches beat inherited matches, and ANY is last.
+// The full chain is retained for callNextMethod(), without forcing
+// arguments outside the selected generic's signature.
+priv struct MethodRank {
+    index: u64
+    total: u64
+    distances: Vec<u64>
+}
+
+priv fn rank_formal_methods(s: Runtime, generic: FormalGeneric, actual: Vec<str>, inherited: bool) -> Vec<FormalMethod> {
+    let paths: Vec<ClassPath> = []
+    for cls in actual { paths.push(class_path(s,cls)) }
+    let ranks: Vec<MethodRank> = []
+    for i in 0..generic.entries.len() {
+        let method = generic.entries[i]
+        if method.classes.len()!=paths.len() { continue }
+        let score = MethodRank { index:i,total:0,distances:[] }
+        for j in 0..paths.len() {
+            let wanted = method.classes[j]
+            let path = paths[j]
+            let distance = std.u64.MAX
+            if wanted==actual[j] { distance=0 }
+            else if inherited && wanted=="ANY" { distance=MAX_LENGTH }
+            else if inherited {
+                for k in 0..path.keys.len() {
+                    if path.keys[k]==wanted { distance=path.depth[k]; break }
+                }
+            }
+            if distance==std.u64.MAX { break }
+            score.total += distance
+            score.distances.push(distance)
+        }
+        if score.distances.len()==paths.len() { ranks.push(move score) }
+    }
+    ranks.sort_by { a,b =>
+        if a.total < b.total { .Less }
+        else if a.total > b.total { .Greater }
+        else {
+            let k: u64 = 0
+            while k<a.distances.len() && a.distances[k]==b.distances[k] { k+=1 }
+            if k==a.distances.len() { .Equal }
+            else if a.distances[k]<b.distances[k] { .Less } else { .Greater }
+        }
+    }
+    Vec.from_fn(ranks.len()) { i => generic.entries[ranks[i].index].clone() }
+}
+
+priv fn formal_method_bindings(s: Runtime, id: u64, mut frame: Frame) {
+    if s.methods.active.is_empty() { return }
+    let top = s.methods.active[s.methods.active.len()-1]
+    if top.method.kind!=.Closure || top.method.id!=id { return }
+    frame.locals.insert(".Generic",.Bound(string(top.generic)))
+    frame.locals.insert(".Method",.Bound(top.method.clone()))
+    frame.locals.insert(".defined",.Bound(top.method.attrs.lookup("defined") ?? Value {}))
+    let mut_target = Value { kind:.Character,strings:top.target.clone() }
+    if top.method.attrs.get_view("defined") is .Some(def) { mut_target.names=def.names.clone() }
+    frame.locals.insert(".target",.Bound(move mut_target))
+}
+
+priv fn force_method_values(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> (Vec<Value>,Vec<str>) fails { Error, Jump } {
+    let args: Vec<Value> = []
+    let labels: Vec<str> = []
+    for item in actuals {
+        labels.push(item.name.clone())
+        if s.promises[item.promise].absent { args.push(Value { kind:.Missing }) }
+        else { args.push(force_promise(mut s,item.promise,item.name,env)?) }
+    }
+    (move args,move labels)
+}
+
+priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec<str>, actuals: Vec<Actual>, move methods: Vec<FormalMethod>) -> Value fails { Error, Jump } {
+    if methods.is_empty() {
+        fail Error { message:"unable to find an inherited method for function '$generic' for signature ‘${std.text.join(target,", ")}’" }
+    }
+    let first = methods.remove(0) ?? FormalMethod { classes:[],definition:Value {} }
+    let fun = first.definition
+    if fun.kind==.Builtin {
+        let (args,names) = force_method_values(mut s,env,actuals)?
+        let key = fun.strings.get_cloned(0) ?? ""
+        if key==generic {
+            s.methods.bypass=key.clone()
+            defer { s.methods.bypass="" }
+            return builtin(mut s,env,key,args,names)?
+        }
+        return invoke_values(mut s,env,fun,args,names)?
+    }
+    if fun.kind!=.Closure || fun.id>=s.closures.len() { fail Error { message:"invalid method for '$generic'" } }
+    let depth = s.methods.active.len()
+    s.methods.active.push(FormalInvocation { generic:generic.clone(),method:fun.clone(),target:target.clone(),
+        remaining:move methods,actuals:actuals.clone() })
+    defer { s.methods.active.truncate(depth) }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let result = invoke_closure(mut s,fun.id,actuals)?
+    result
+}
+
+priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { Error, Jump } {
+    let .Some(g) = s.methods.generics.lookup(key) else { fail Error { message:"no generic function '$key' is defined" } }
+    if env==0 || env>=s.frames.len() || s.frames[env].function_id.is_none() {
+        fail Error { message:"'standardGeneric' called from outside a generic function" }
+    }
+    let actuals = s.frames[env].actuals.clone()
+    let target: Vec<str> = []
+    for field in g.signature {
+        let binding = s.frames[env].locals.lookup(field)
+        if binding.is_none() { target.push("missing"); continue }
+        if binding is .Some(.Lazy(id)) && s.promises[id].absent { target.push("missing"); continue }
+        let x = lookup_symbol(mut s,env,field,false)?
+        target.push(class_names(x).get_cloned(0) ?? "ANY")
+    }
+    let methods = rank_formal_methods(s,g,target,true)
+    if g.fallback.kind is .Closure | .Builtin { methods.push(FormalMethod { classes:[],definition:g.fallback.clone() }) }
+    invoke_formal_method(mut s,env,key,target,actuals,move methods)?
+}
+
+priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
+    if name==s.methods.bypass {
+        s.methods.bypass=""
+        return .None
+    }
+    if args.is_empty() || s.methods.generics.is_empty() { return .None }
+    let group = formal_group(name)
+    if group.is_empty() && !s.methods.generics.contains(name) { return .None }
+    let keys: Vec<str> = [name.clone()]
+    if !group.is_empty() {
+        keys.push(group.clone())
+        if group is "Compare" | "Arith" | "Logic" { keys.push("Ops") }
+    }
+    let methods: Vec<FormalMethod> = []
+    let target: Vec<str> = []
+    for key in keys {
+        let .Some(g) = s.methods.generics.lookup(key) else { continue }
+        if !g.primitive || g.entries.is_empty() { continue }
+        let classes: Vec<str> = []
+        for i in 0..g.signature.len() {
+            let field = g.signature[i]
+            let index = argument(names,field,i)
+            if field=="value" && index.is_none() { index=.Some(args.len()-1) }
+            if index is .Some(j) && j<args.len() && args[j].kind!=.Missing {
+                classes.push(class_names(args[j]).get_cloned(0) ?? "ANY")
+            } else { classes.push("missing") }
+        }
+        let chain = rank_formal_methods(s,g,classes,true)
+        if chain.is_empty() { continue }
+        if methods.is_empty() { target=classes.clone() }
+        methods.append_cloned(chain)
+    }
+    if methods.is_empty() { return .None }
+    methods.push(FormalMethod { classes:[],definition:Value { kind:.Builtin,strings:[name.clone()] } })
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals: Vec<Actual> = []
+    for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
+    .Some(invoke_formal_method(mut s,env,name,target,actuals,move methods)?)
+}
+
+priv fn next_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let depth = s.methods.active.len()
+    if depth==0 { fail Error { message:"a method must be active to call the next method" } }
+    let state = s.methods.active[depth-1].clone()
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = state.actuals.clone()
+    if !args.is_empty() {
+        actuals.clear()
+        for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
+    }
+    if repeat_generic {
+        let fun = lookup_symbol(mut s,env,state.generic,true)?
+        if fun.kind==.Closure { return invoke_closure(mut s,fun.id,actuals)? }
+        let (values,tags) = force_method_values(mut s,env,actuals)?
+        return invoke_values(mut s,env,fun,values,tags)?
+    }
+    invoke_formal_method(mut s,env,state.generic,state.target,actuals,move state.remaining)?
+}

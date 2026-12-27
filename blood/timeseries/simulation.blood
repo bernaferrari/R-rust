@@ -1,0 +1,72 @@
+namespace rblood
+
+// Evaluate the two innovation streams in R's order: burn-in first and
+// then the sample. Explicit innovations do not advance the session RNG.
+priv fn arima_innovations(mut s: Runtime, supplied: Value, count: u64, mean: f64, sd: f64) -> Vec<f64> fails { Error } {
+    if supplied.kind == .Null {
+        let generated = random_builtin(mut s,"rnorm",[integer(count.to_i64()),number(mean),number(sd)],["n","mean","sd"])?
+        return generated.nums.clone()
+    }
+    if !finite_design(supplied) || supplied.len() < count { fail Error { message: "insufficient finite innovations" } }
+    Vec.from_fn<f64>(count) { i => supplied.nums[i] }
+}
+
+priv fn simulate_arima(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() != names.len() { fail Error { message: "invalid simulation arguments" } }
+    let model = series_arg(args,names,"model",0)
+    if model.kind != .List { fail Error { message: "'model' must be list" } }
+    let n = checked_count(math_arg(args,names,"n",1,0.0)?)?
+    if n == 0 { fail Error { message: "'n' must be strictly positive" } }
+    let ar = model_field(model,"ar") ?? Value { kind: .Double }
+    let ma = model_field(model,"ma") ?? Value { kind: .Double }
+    if !finite_design(ar) || !finite_design(ma) || ar.len() > 100 || ma.len() > 100 {
+        fail Error { message: "invalid simulation coefficients" }
+    }
+    let generator = series_arg(args,names,"rand.gen",2)
+    if generator.kind != .Null && !(generator.kind == .Builtin && generator.text(0) == "rnorm") {
+        fail Error { message: "supply explicit innovations for a custom random generator" }
+    }
+    let spec = model_field(model,"order") ?? Value {}
+    let order = order_parts(spec)?
+    if spec.kind != .Null && (order[0] != ar.len() || order[2] != ma.len()) {
+        fail Error { message: "inconsistent ARIMA order and coefficients" }
+    }
+    let differences = order[1]
+    let minimum = ar.len()+ma.len()
+    let default_start = minimum.to_f64()
+    if ar.len() > 0 {
+        let poly = Value { kind: .Double, nums: [1.0] }
+        for a in ar.nums { poly.nums.push(-a) }
+        let roots = opt_roots([move poly])?
+        let radius = std.f64.INFINITY
+        for j in 0..roots.len() { radius = radius.min(roots.nums[j].hypot(roots.imag[j])) }
+        if radius <= 1.0 { fail Error { message: "'ar' part of model is not stationary" } }
+        default_start += (6.0/radius.ln()).ceil()
+    }
+    let supplied_start = series_arg(args,names,"n.start",4)
+    let burn = checked_count(if supplied_start.is_na(0) { default_start } else { math_arg(args,names,"n.start",4,default_start)? })?
+    if burn < minimum || n+burn+differences > MAX_LENGTH { fail Error { message: "invalid burn-in or simulation length" } }
+    let mean = math_arg(args,names,"mean",std.u64.MAX,0.0)?
+    let sd = math_arg(args,names,"sd",std.u64.MAX,1.0)?
+    if sd < 0.0 || !sd.is_finite() || !mean.is_finite() { fail Error { message: "invalid innovation distribution" } }
+    let noise = arima_innovations(mut s,series_arg(args,names,"start.innov",5),burn,mean,sd)?
+    let innovations = arima_innovations(mut s,series_arg(args,names,"innov",3),n,mean,sd)?
+    for v in innovations { noise.push(v) }
+    let y = Vec.filled<f64>(n+burn,0.0)
+    for i in ma.len()..(n+burn) {
+        let value = noise[i]
+        for j in 0..ma.len() { value += ma.nums[j]*noise[i-j-1] }
+        for j in 0..std.num.min(i,ar.len()) { value += ar.nums[j]*y[i-j-1] }
+        y[i] = value
+    }
+    let values = Vec.from_fn<f64>(n) { i => y[burn+i] }
+    for _ in 0..differences {
+        let integrated: Vec<f64> = [0.0]
+        let total: f64 = 0.0
+        for v in values { total += v; integrated.push(total) }
+        values = move integrated
+    }
+    let result = Value { kind: .Double, nums: move values }
+    series_stamp(mut result,TimeAxis { first: 1.0, rate: 1.0, rows: n+differences },true)
+    result
+}

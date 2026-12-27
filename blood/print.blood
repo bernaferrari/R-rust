@@ -139,6 +139,7 @@ priv fn print_vector(mut out: str, v: Value, labels: Vec<str>, options: PrintOpt
     if v.len() == 0 {
         let name = if factor { "factor()" } else if v.kind == .Double { "numeric(0)" }
             else { "${storage_name(v.kind)}(0)" }
+        if v.attrs.contains("names") { out.push("named ") }
         out.push("$name\n")
     } else {
         let n = options.count(v.len())
@@ -295,6 +296,18 @@ priv fn list_tag(name: str, i: u64) -> str {
 
 priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
     if is_calendar(v) { print_calendar(mut out, v, options); return }
+    if v.classes.contains("summaryDefault") {
+        let display = Value { kind: .Character }
+        let fields = print_fields(v,0,v.len(),false,options)
+        for i in 0..v.len() {
+            if v.kind == .Character || v.names.get_cloned(i) == .Some("NAs") { display.strings.push(v.text(i)) }
+            else { display.strings.push(fields.cells[i].clone()) }
+        }
+        let opts = options.clone()
+        opts.quote = false
+        print_vector(mut out,display,v.names,opts)
+        return
+    }
     if v.classes.contains("data.frame") { print_frame(mut out, v, options); return }
     if v.dim.len() >= 2 {
         let size = v.dim[0] * v.dim[1]
@@ -325,7 +338,10 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
                 out.push("${v.strings.get_cloned(0) ?? ""}\n")
                 return
             },
-            .Closure => out.push("${v.strings.get_cloned(0) ?? "function (...) NULL"}\n"),
+            .Closure => {
+                out.push("${v.strings.get_cloned(0) ?? "function (...) NULL"}\n")
+                if v.plan is .Some(id) { out.push("<bytecode: 0x${plan_label(id)}>\n") }
+            },
             .Builtin => out.push(".Primitive(\"${v.strings.get_cloned(0) ?? ""}\")\n"),
             .Environment => out.push(if v.id == 0 { "<environment: R_GlobalEnv>\n" } else { "<environment>\n" }),
             .List => {
@@ -353,7 +369,7 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
         print_vector(mut out, Value { kind: .Character, strings: v.classes.clone() }, [], options)
     }
     for key in v.attrs.keys_view() {
-        if key == "dimnames" && !v.dim.is_empty() { continue }
+        if (key == "dimnames" && !v.dim.is_empty()) || key == "names" { continue }
         if v.attrs.get_view(key) is .Some(value) {
             out.push("attr(,${escaped_text(key, true)})\n")
             print_value(mut out, value, "", options)

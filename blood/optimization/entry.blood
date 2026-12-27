@@ -1,0 +1,105 @@
+namespace rblood
+
+// Keep R argument matching and callback lifetime rules at the interpreter
+// boundary. The numerical kernels receive resolved arguments and controls.
+priv struct OptArgs {
+    params: Map<str, Value> = Map.new()
+    extra: Vec<Value> = []
+    tags: Vec<str> = []
+}
+
+priv fn opt_args(formals: Vec<str>, args: Vec<Value>, names: Vec<str>) -> OptArgs fails { Error } {
+    let indices = match_evaluated(formals,args,names)?
+    let call = OptArgs {}
+    for j in 0..indices.len() {
+        if indices[j] is .Some(i) && args[i].kind != .Missing { call.params.insert(formals[j].clone(),args[i].clone()) }
+    }
+    for i in 0..args.len() {
+        if !indices.contains(.Some(i)) { call.extra.push(args[i].clone()); call.tags.push(names.get_cloned(i) ?? "") }
+    }
+    call
+}
+
+priv fn opt_require(call: OptArgs, key: str) -> Value fails { Error } {
+    let .Some(v) = call.params.lookup(key) else { fail Error { message: "argument \"$key\" is missing, with no default" } }
+    v
+}
+
+priv fn opt_number(call: OptArgs, key: str, fallback: f64) -> f64 {
+    let .Some(x) = call.params.get_view(key) else { return fallback }
+    if x.is_na(0) || x.nums.len() != 1 { return std.f64.NAN }
+    x.nums[0]
+}
+
+priv fn opt_string(call: OptArgs, key: str, fallback: str) -> str {
+    if call.params.get_view(key) is .Some(x) && x.len() != 0 { return x.text(0) }
+    fallback.clone()
+}
+
+priv fn opt_count(n: f64, key: str) -> u64 fails { Error } {
+    if !n.is_finite() || n < 0.0 || n > MAX_LENGTH.to_f64() {
+        fail Error { message: "invalid '$key' value" }
+    }
+    n.to_u64()
+}
+
+priv fn opt_finite(x: Value) -> bool {
+    if !x.is_numeric() { return false }
+    for i in 0..x.nums.len() {
+        if x.is_na(i) || !x.nums[i].is_finite() { return false }
+    }
+    true
+}
+
+priv struct Objective {
+    env: u64
+    fun: Value
+    extra: Vec<Value> = []
+    tags: Vec<str> = []
+}
+
+priv fn objective(mut s: Runtime, env: u64, call: OptArgs, key: str) -> Objective fails { Error, Jump } {
+    let fun = function_value(mut s,env,opt_require(call,key)?)?
+    Objective { env, fun, extra: call.extra.clone(), tags: call.tags.clone() }
+}
+
+priv fn opt_invoke(mut s: Runtime, f: Objective, fun: Value, move x: Value) -> Value fails { Error, Jump } {
+    let params: Vec<Value> = [move x]
+    let names: Vec<str> = [""]
+    for i in 0..f.extra.len() { params.push(f.extra[i].clone()); names.push(f.tags[i].clone()) }
+    invoke_values(mut s,f.env,fun,params,names)?
+}
+
+priv fn opt_scalar(mut s: Runtime, f: Objective, move x: Value) -> f64 fails { Error, Jump } {
+    let v = opt_invoke(mut s,f,f.fun,move x)?
+    if !(v.kind is .Double | .Integer) || v.nums.len() != 1 {
+        fail Error { message: "objective function must return a single numeric value" }
+    }
+    if v.is_na(0) { return std.f64.NAN }
+    v.nums[0]
+}
+
+priv fn is_optimizer(name: str) -> bool {
+    name is "uniroot" | "optimize" | "optimise" | "integrate" | "optim" | "optimHess" | "nlm" |
+        "nlminb" | "constrOptim" | "zapsmall" | "polyroot" | "approx" | "spline" | "approxfun" | "splinefun" | "splinefunH" |
+        ".interpolate" | "nls" | "nls.control" |
+        "SSasymp" | "SSasympOff" | "SSasympOrig" | "SSbiexp" | "SSfol" | "SSfpl" | "SSlogis" | "SSmicmen" | "SSgompertz" | "SSweibull" |
+        "sortedXyData" | "NLSstAsymptotic" | "NLSstClosestX" | "NLSstLfAsymptote" | "NLSstRtAsymptote"
+}
+
+priv fn optimizer_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let result = match name {
+        "uniroot" | "optimize" | "optimise" => opt_interval(mut s,env,name,args,names)?
+        "integrate" => opt_integrate(mut s,env,args,names)?
+        "optim" | "optimHess" | "nlm" | "nlminb" | "constrOptim" => opt_minimize(mut s,env,name,args,names)?
+        "zapsmall" => opt_zapsmall(args,names)?
+        "polyroot" => opt_roots(args)?
+        "approx" | "spline" | "approxfun" | "splinefun" | "splinefunH" | ".interpolate" => opt_interpolate(mut s,env,name,args,names)?
+        "SSasymp" | "SSasympOff" | "SSasympOrig" | "SSbiexp" | "SSfol" | "SSfpl" | "SSlogis" | "SSmicmen" | "SSgompertz" | "SSweibull" => opt_curve(name,args,names)?
+        "sortedXyData" | "NLSstAsymptotic" | "NLSstClosestX" | "NLSstLfAsymptote" | "NLSstRtAsymptote" => opt_starting_values(name,args,names)?
+        "nls" | "nls.control" => opt_nls(mut s,env,name,args,names)?
+        _ => fail Error { message: "unsupported optimization method '$name'" }
+    }
+    s.visible = true
+    result
+}

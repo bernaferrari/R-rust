@@ -1,0 +1,100 @@
+namespace rblood
+
+test "optimization Brent root reuses the bracket and supports forwarded arguments" {
+    let s = Session.new()
+    let fit = s.run("uniroot(sin,c(3,4))")?
+    assert (fit.items[0].nums[0]-3.1416072907454).abs() < 1e-13
+    assert fit.items[2].nums == [3.0]
+    assert fit.items[3].is_na(0)
+    let endpoint = s.run("uniroot(function(x) x^2, c(0,1))")?
+    assert endpoint.items[2].nums == [0.0] && endpoint.items[4].nums == [0.0]
+    let extended = s.run("uniroot(function(x,a) x-a,0:1,a=4,extendInt='yes')")?
+    assert (extended.items[0].nums[0]-4.0).abs() < 1e-12
+    assert (try s.run("uniroot(function(x) x^2+1, c(-2,2))")).is_err()
+    assert (try s.run("uniroot(function(x) c(x,x),0:1)")).is_err()
+}
+
+test "optimization bounded search handles maxima and lexical callbacks" {
+    let s = Session.new()
+    let fit = s.run("target <- 3.25; optimise(function(t) 7-(t-target)^2,lower=-5,upper=10,maximum=TRUE)")?
+    assert fit.names[0] == "maximum"
+    assert (fit.items[0].nums[0]-3.25).abs() < 1e-10
+    assert (fit.items[1].nums[0]-7.0).abs() < 1e-12
+    assert (try s.run("optimize(sin,0:1,tol=0)")).is_err()
+}
+
+test "optimization adaptive quadrature validates vectors and infinite tails" {
+    let s = Session.new()
+    let fit = s.run("integrate(function(x) x^2,1,0)")?
+    assert fit.classes == ["integrate"]
+    assert (fit.items[0].nums[0]+1.0/3.0).abs() < 1e-14
+    assert fit.items[1].nums[0] < 1e-12
+    let gaussian = s.run("integrate(dnorm,-Inf,Inf,rel.tol=1e-9)")?
+    assert (gaussian.items[0].nums[0]-1.0).abs() < 1e-9
+    let singular = s.run("integrate(function(x) 1/sqrt(x),0,1,rel.tol=1e-7)")?
+    assert (singular.items[0].nums[0]-2.0).abs() < 1e-7
+    assert singular.items[2].nums[0] > 1.0
+    assert (try s.run("integrate(function(x) 1,0,1)")).is_err()
+    assert (try s.run("integrate(function(x) x*Inf,0,1)")).is_err()
+}
+
+test "optimization gradient and derivative free searches minimize a quadratic" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) sum((x-c(2,-1))^2); g <- function(x) 2*(x-c(2,-1))")?
+    let fit = s.run("optim(c(a=4,b=3),f,g,method='BFGS',hessian=TRUE)")?
+    assert fit.items[0].names == ["a","b"]
+    assert fit.items[1].nums[0] < 1e-15
+    assert (fit.items[5].nums[0]-2.0).abs() < 1e-8
+    let simplex = s.run("optim(c(4,3),f,control=list(reltol=1e-12))")?
+    assert simplex.items[1].nums[0] < 1e-9
+    let hess = s.run("optimHess(c(0,0),f)")?
+    assert hess.dim == [2u64,2u64] && (hess.nums[3]-2.0).abs() < 1e-7
+    let fit1 = s.run("nlm(function(x) 1+(x-3)^2,0)")?
+    assert (fit1.items[1].nums[0]-3.0).abs() < 1e-6
+}
+
+test "optimization constrained search projects and rejects invalid derivatives" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) sum((x-c(1,2))^2); g <- function(x) 2*(x-c(1,2))")?
+    let fit = s.run("nlminb(c(5,7),f,g,function(x) diag(c(2,2)),lower=c(2,-5))")?
+    assert (fit.items[0].nums[0]-2.0).abs() < 1e-8
+    assert (fit.items[0].nums[1]-2.0).abs() < 1e-8
+    let constrained = s.run("constrOptim(c(3,0),f,g,ui=rbind(c(1,0)),ci=2)")?
+    assert (constrained.items[1].nums[0]-1.0).abs() < 1e-8
+    assert (try s.run("constrOptim(c(1,0),f,g,ui=rbind(c(1,0)),ci=2)")).is_err()
+    assert (try s.run("nlminb(c(5,7),f,function(x) 1)")).is_err()
+    assert (try s.run("nlminb(c(5,7),f,g,function(x) diag(3))")).is_err()
+}
+
+test "optimization polynomial roots include complex conjugates and zero multiplicity" {
+    let s = Session.new()
+    let roots = s.run("polyroot(c(0,0,1,0,1,0))")?
+    assert roots.len() == 4 && roots.nums[0] == 0.0 && roots.nums[1] == 0.0
+    assert (roots.imag[2].abs()-1.0).abs() < 1e-12
+    assert (roots.imag[3]+roots.imag[2]).abs() < 1e-12
+    assert s.run("polyroot(c(1,2,0))")?.nums == [-0.5]
+    assert s.run("polyroot(0)")?.len() == 0
+    assert (try s.run("polyroot(c(NA,1))")).is_err()
+}
+
+test "optimization interpolants retain knots and support derivatives" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:5; g <- splinefun(x,x^2); h <- approxfun(x,x^2); x <- 9")?
+    assert s.run("g(2.5)")?.nums == [6.25]
+    assert s.run("g(2.5,deriv=1)")?.nums == [5.0]
+    assert s.run("h(2.5)")?.nums == [6.5]
+    assert s.run("h(9)")?.is_na(0)
+    let fit = s.run("splinefunH(1:3,c(1,4,9),c(2,4,6))(c(1.5,2.5))")?
+    assert fit.nums == [2.25,6.25]
+    assert s.run("approx(1:3,1:3,xout=c(0,4),rule=2)$$y")?.nums == [1.0,3.0]
+}
+
+test "optimization nonlinear least squares uses formula scope and QR steps" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:10; y <- 1-exp(-0.4*x); fit <- nls(y ~ 1-exp(-rate*x),start=list(rate=0.2))")?
+    let fitted = s.run("coef(fit)")?
+    assert fitted.names == ["rate"] && (fitted.nums[0]-0.4).abs() < 1.0e-6
+    let linear = s.run("y <- 1+3*x; coef(nls(y ~ a+b*x,start=list(a=0,b=1)))")?
+    assert (linear.nums[0]-1.0).abs() < 1.0e-6 && (linear.nums[1]-3.0).abs() < 1.0e-6
+    assert (try s.run("nls(y ~ a+b,start=list(a=1,b=2))")).is_err()
+}

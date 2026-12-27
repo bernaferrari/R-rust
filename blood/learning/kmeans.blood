@@ -1,0 +1,251 @@
+namespace rblood
+
+priv struct Partition {
+    centers: Value
+    cluster: Vec<u64>
+    second: Vec<u64>
+    size: Vec<u64>
+    iterations: u64 = 0
+    fault: u64 = 0
+}
+
+priv fn km_distance(x: Value, centers: Value, i: u64, c: u64) -> f64 {
+    let d: f64 = 0.0
+    for j in 0..x.dim[1] {
+        let diff = x.nums[i+j*x.dim[0]]-centers.nums[c+j*centers.dim[0]]
+        d += diff*diff
+    }
+    d
+}
+
+priv fn km_nearest(x: Value, centers: Value, i: u64) -> (u64,u64) {
+    let best: u64 = 0
+    let second: u64 = 0
+    let first = std.f64.INFINITY
+    let next = std.f64.INFINITY
+    for c in 0..centers.dim[0] {
+        let d = km_distance(x,centers,i,c)
+        if d < first {
+            second = best
+            next = first
+            best = c
+            first = d
+        } else if d < next { second = c; next = d }
+    }
+    (best,second)
+}
+
+priv fn km_update(x: Value, mut state: Partition) fails { Error } {
+    let k = state.size.len()
+    state.size = Vec.filled(k,0)
+    state.centers.nums = Vec.filled(k*x.dim[1],0.0)
+    for i in 0..x.dim[0] {
+        let c = state.cluster[i]
+        state.size[c] += 1
+        for j in 0..x.dim[1] { state.centers.nums[c+j*k] += x.nums[i+j*x.dim[0]] }
+    }
+    for c in 0..k {
+        if state.size[c] == 0 { fail Error { message: "empty cluster: try a better set of initial centers" } }
+        for j in 0..x.dim[1] { state.centers.nums[c+j*k] /= state.size[c].to_f64() }
+    }
+}
+
+priv fn km_transfer(x: Value, mut state: Partition, i: u64, target: u64) {
+    let from = state.cluster[i]
+    let a = state.size[from].to_f64()
+    let b = state.size[target].to_f64()
+    for j in 0..x.dim[1] {
+        let value = x.nums[i+j*x.dim[0]]
+        let begin = from+j*state.size.len()
+        let end = target+j*state.size.len()
+        state.centers.nums[begin] = (a*state.centers.nums[begin]-value)/(a-1.0)
+        state.centers.nums[end] = (b*state.centers.nums[end]+value)/(b+1.0)
+    }
+    state.size[from] -= 1
+    state.size[target] += 1
+    state.cluster[i] = target
+    state.second[i] = from
+}
+
+// AS 136's transfer criterion (crates/r-stats/src/kmns.rs). Recompute
+// distances against current centers. An optimal pass examines every
+// cluster and quick transfers revisit only the closest alternative.
+priv fn km_improve(x: Value, mut state: Partition, i: u64, quick: bool) -> bool {
+    let from = state.cluster[i]
+    let count = state.size[from].to_f64()
+    if count < 2.0 { return false }
+    let removed = km_distance(x,state.centers,i,from)*(count/(count-1.0))
+    let target = state.second[i]
+    let size = state.size[target].to_f64()
+    let added = km_distance(x,state.centers,i,target)*(size/(size+1.0))
+    if !quick {
+        for c in 0..state.size.len() {
+            if c == from || c == target { continue }
+            let m = state.size[c].to_f64()
+            let cost = km_distance(x,state.centers,i,c)*(m/(m+1.0))
+            if cost < added { target = c; added = cost }
+        }
+    }
+    if target == from || added >= removed {
+        state.second[i] = target
+        return false
+    }
+    km_transfer(x,mut state,i,target)
+    true
+}
+
+priv fn km_run(x: Value, initial: Value, method: str, limit: u64) -> Partition fails { Error } {
+    let n = x.dim[0]
+    let k = initial.dim[0]
+    let state = Partition { centers: initial.clone(), size: Vec.filled(k,0), cluster: [], second: [] }
+    for i in 0..n {
+        let (best,other) = km_nearest(x,initial,i)
+        state.cluster.push(best)
+        state.second.push(other)
+    }
+    km_update(x,mut state)?
+    let hartigan = method == "Hartigan-Wong" && k > 1
+    let online = method == "MacQueen" || k == 1
+    let converged = false
+    let unchanged: u64 = 0
+    for pass in 1..=limit {
+        state.iterations = pass
+        let changed = false
+        for i in 0..n {
+            if hartigan {
+                unchanged += 1
+                if km_improve(x,mut state,i,false) { unchanged = 0; changed = true }
+                if unchanged == n { converged = true; break }
+            } else {
+                let (best,_) = km_nearest(x,state.centers,i)
+                if best != state.cluster[i] {
+                    if online {
+                        if state.size[state.cluster[i]] == 1 { continue }
+                        km_transfer(x,mut state,i,best)
+                    } else { state.cluster[i] = best }
+                    changed = true
+                }
+            }
+        }
+        if converged || !changed { converged = true; break }
+        if hartigan {
+            let quiet: u64 = 0
+            let step: u64 = 0
+            while quiet < n && step < 50*n {
+                let i = step%n
+                if km_improve(x,mut state,i,true) { quiet = 0; unchanged = 0 } else { quiet += 1 }
+                step += 1
+            }
+            if quiet < n { state.fault = 4; converged = true; break }
+            if k == 2 { converged = true; break }
+        } else if !online { km_update(x,mut state)? }
+    }
+    if !converged { state.iterations = limit+1; state.fault = 2 }
+    km_update(x,mut state)?
+    state
+}
+
+// Distinct rows remain in first-occurrence order before random sampling.
+priv fn km_unique(x: Value) -> Vec<u64> {
+    let seen: Map<str,bool> = Map.new()
+    let rows: Vec<u64> = []
+    for i in 0..x.dim[0] {
+        let key = ""
+        for j in 0..x.dim[1] {
+            let value = x.nums[i+j*x.dim[0]]
+            let atom = if value == 0.0 { "0" } else { decimal(value,17) }
+            key = "$key/$atom"
+        }
+        if !seen.contains(key) {
+            seen.insert(move key,true)
+            rows.push(i)
+        }
+    }
+    rows
+}
+
+priv fn km_draw(mut rng: Random, x: Value, rows: Vec<u64>, k: u64) -> Value fails { Error } {
+    if rows.len() < k { fail Error { message: "more cluster centers than distinct data points." } }
+    let pool = rows.clone()
+    let out = Value { kind: .Double, dim: [k,x.dim[1]], nums: Vec.filled(k*x.dim[1],0.0) }
+    for c in 0..k {
+        let slot = draw_index(mut rng,pool.len()-c)
+        let i = pool[slot]
+        pool[slot] = pool[pool.len()-c-1]
+        for j in 0..x.dim[1] { out.nums[c+j*k] = x.nums[i+j*x.dim[0]] }
+    }
+    out
+}
+
+priv fn fit_kmeans(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = as_data_matrix(learn_arg(args,names,"x",0))?
+    let (n,p) = matrix_shape(x)?
+    let centers = learn_arg(args,names,"centers",1)
+    if !finite_design(x) || n == 0 || p == 0 || !finite_design(centers) || centers.len() == 0 {
+        fail Error { message: "finite matrix and cluster centers required" }
+    }
+    let method = string_arg(args,names,"algorithm",4,"Hartigan-Wong")
+    if !(method is "Hartigan-Wong" | "Lloyd" | "Forgy" | "MacQueen") { fail Error { message: "invalid clustering algorithm" } }
+    let random = centers.len() == 1
+    let initial = if random { Value { kind: .Double } } else { as_data_matrix(centers)? }
+    let k = if random { checked_count(centers.nums[0])? } else {
+        let (count,_) = matrix_shape(initial)?
+        count
+    }
+    if k == 0 || k > n || (method == "Hartigan-Wong" && k > 1 && k == n) {
+        fail Error { message: "number of cluster centres must lie between 1 and nrow(x)" }
+    }
+    if !random && (initial.dim[1] != p || km_unique(initial).len() != k) {
+        fail Error { message: "incompatible or duplicated cluster centers" }
+    }
+    let limit = checked_count(math_arg(args,names,"iter.max",2,10.0)?)?
+    let starts = if random { checked_count(math_arg(args,names,"nstart",3,1.0)?)? } else { 1u64 }
+    if limit == 0 || starts == 0 { fail Error { message: "positive iteration and restart counts required" } }
+    let rows: Vec<u64> = []
+    if random {
+        if starts == 1 { initial = km_draw(mut rng,x,positions(n),k)? }
+        if starts > 1 || km_unique(initial).len() < k {
+            rows = km_unique(x)
+            initial = km_draw(mut rng,x,rows,k)?
+        }
+    }
+    initial.kind = .Double
+    let result = Value {}
+    let minimum = std.f64.INFINITY
+    let total: f64 = 0.0
+    for j in 0..p {
+        let column = Vec.from_fn<f64>(n) { i => x.nums[i+j*n] }
+        total += sample_moments(column).ss
+    }
+    for round in 0..starts {
+        if round > 0 { initial = km_draw(mut rng,x,rows,k)? }
+        let state = km_run(x,initial,method,limit)?
+        let within = Value { kind: .Double, nums: Vec.filled(k,0.0) }
+        for i in 0..n { within.nums[state.cluster[i]] += km_distance(x,state.centers,i,state.cluster[i]) }
+        let score: f64 = 0.0
+        for value in within.nums { score += value }
+        if !score.is_finite() { fail Error { message: "non-finite within-cluster sum of squares" } }
+        if score >= minimum { continue }
+        minimum = score
+        let labels = Vec.from_fn<str>(k) { j => "${j+1}" }
+        let fitted = state.centers.clone()
+        label_matrix(mut fitted,move labels,axis_labels(x,1))
+        let assignments = Value { kind: .Integer, names: axis_labels(x,0), nums: Vec.from_fn<f64>(n) { i => (state.cluster[i]+1).to_f64() } }
+        let sizes = Value { kind: .Integer, nums: Vec.from_fn<f64>(k) { j => state.size[j].to_f64() } }
+        result = Value { kind: .List, classes: ["kmeans"],
+            names: ["cluster","centers","totss","withinss","tot.withinss","betweenss","size","iter","ifault"],
+            items: [move assignments,move fitted,number(total),move within,number(score),number(total-score),move sizes,
+                integer(state.iterations.to_i64()),integer(state.fault.to_i64())] }
+    }
+    result
+}
+
+priv fn fitted_kmeans(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let groups = model_field(fit,"cluster")?
+    let method = string_arg(args,names,"method",1,"centers")
+    if method == "classes" { return groups }
+    if method != "centers" { fail Error { message: "unknown fitted k-means method" } }
+    let centers = model_field(fit,"centers")?
+    let _ = matrix_shape(centers)?
+    matrix_subset(centers,groups,Value { kind: .Missing },false)?
+}

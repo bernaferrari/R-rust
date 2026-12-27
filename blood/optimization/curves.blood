@@ -1,0 +1,179 @@
+namespace rblood
+
+// Response functions used by the self-starting models in
+// crates/r-base/src/assets/rlevel/stats/zzModels.R. nls computes its
+// Jacobian independently, including when a curve appears inside a formula.
+priv fn opt_curve_parameters(name: str) -> Vec<str> {
+    match name {
+        "SSasymp" => ["input","Asym","R0","lrc"]
+        "SSasympOff" => ["input","Asym","lrc","c0"]
+        "SSasympOrig" => ["input","Asym","lrc"]
+        "SSbiexp" => ["input","A1","lrc1","A2","lrc2"]
+        "SSfol" => ["Dose","input","lKe","lKa","lCl"]
+        "SSfpl" => ["input","A","B","xmid","scal"]
+        "SSlogis" => ["input","Asym","xmid","scal"]
+        "SSmicmen" => ["input","Vm","K"]
+        "SSgompertz" => ["x","Asym","b2","b3"]
+        "SSweibull" => ["x","Asym","Drop","lrc","pwr"]
+        _ => []
+    }
+}
+
+priv fn opt_curve_point(name: str, v: Vec<f64>) -> f64 {
+    let x = v[0]
+    match name {
+        "SSasymp" => v[1]+(v[2]-v[1])*(-v[3].exp()*x).exp()
+        "SSasympOff" => v[1]*(1.0-(-v[2].exp()*(x-v[3])).exp())
+        "SSasympOrig" => v[1]*(1.0-(-v[2].exp()*x).exp())
+        "SSbiexp" => v[1]*(-v[2].exp()*x).exp()+v[3]*(-v[4].exp()*x).exp()
+        "SSfol" => {
+            let elimination = v[2].exp()
+            let absorption = v[3].exp()
+            let diff = (-elimination*v[1]).exp()-(-absorption*v[1]).exp()
+            x*(v[2]+v[3]-v[4]).exp()*diff/(absorption-elimination)
+        }
+        "SSfpl" => v[1]+(v[2]-v[1])/(1.0+((v[3]-x)/v[4]).exp())
+        "SSlogis" => v[1]/(1.0+((v[2]-x)/v[3]).exp())
+        "SSmicmen" => v[1]*x/(v[2]+x)
+        "SSgompertz" => v[1]*(-v[2]*v[3].pow(x)).exp()
+        "SSweibull" => v[1]-v[2]*(-v[3].exp()*x.pow(v[4])).exp()
+        _ => std.f64.NAN
+    }
+}
+
+priv fn opt_curve(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keys = opt_curve_parameters(name)
+    let call = opt_args(keys,args,names)?
+    let parameters: Vec<Value> = []
+    let n: u64 = 0
+    let out = Value { kind: .Double }
+    for key in keys {
+        let item = opt_require(call,key)?
+        if !item.is_numeric() { fail Error { message: "non-numeric argument to model function" } }
+        if item.len() == 0 { return out }
+        if item.len() > n { n = item.len(); out.names = item.names.clone() }
+        parameters.push(move item)
+    }
+    let values: Vec<f64> = Vec.filled(parameters.len(),0.0)
+    for i in 0..n {
+        let absent = false
+        for j in 0..parameters.len() {
+            let col = parameters[j]
+            let k = i%col.len()
+            if col.is_na(k) { absent = true }
+            values[j] = col.nums[k]
+        }
+        if absent { append_na(mut out) } else { out.nums.push(opt_curve_point(name,values)) }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct AsymptoteFit {
+    intercept: f64 = 0.0
+    slope: f64 = 0.0
+    loss: f64 = std.f64.INFINITY
+}
+
+// For fixed log-rate the curve is linear in its other two parameters.
+// Minimize the profiled residual sum of squares, as in selfStart.R.
+priv fn opt_asymptote_fit(x: Vec<f64>, y: Vec<f64>, log_rate: f64) -> AsymptoteFit {
+    let rate = log_rate.exp()
+    let z: Vec<f64> = []
+    let zbar: f64 = 0.0
+    let ybar: f64 = 0.0
+    for i in 0..x.len() {
+        let value = 1.0-(-rate*x[i]).exp()
+        z.push(value)
+        zbar += value
+        ybar += y[i]
+    }
+    zbar /= x.len().to_f64()
+    ybar /= x.len().to_f64()
+    let variance: f64 = 0.0
+    let covariance: f64 = 0.0
+    for i in 0..z.len() {
+        let d = z[i]-zbar
+        covariance += d*(y[i]-ybar)
+        variance += d*d
+    }
+    if variance < 1e-14 || !variance.is_finite() { return AsymptoteFit {} }
+    let slope = covariance/variance
+    let intercept = ybar-slope*zbar
+    let loss: f64 = 0.0
+    for i in 0..z.len() {
+        let residual = y[i]-intercept-slope*z[i]
+        loss += residual*residual
+    }
+    AsymptoteFit { intercept, slope, loss }
+}
+
+priv fn opt_asymptotic(x: Vec<f64>, y: Vec<f64>) -> Value fails { Error } {
+    let a: f64 = -8.0
+    let b: f64 = 4.0
+    let ratio: f64 = 0.6180339887498949
+    let left = b-ratio*(b-a)
+    let right = a+ratio*(b-a)
+    let lower = opt_asymptote_fit(x,y,left)
+    let upper = opt_asymptote_fit(x,y,right)
+    for _ in 0..100 {
+        if b-a < 1e-13 { break }
+        if lower.loss < upper.loss {
+            b = right
+            right = left
+            upper = lower
+            left = b-ratio*(b-a)
+            lower = opt_asymptote_fit(x,y,left)
+        } else {
+            a = left
+            left = right
+            lower = upper
+            right = a+ratio*(b-a)
+            upper = opt_asymptote_fit(x,y,right)
+        }
+    }
+    let lrc = 0.5*(a+b)
+    let fit = opt_asymptote_fit(x,y,lrc)
+    if !fit.loss.is_finite() { fail Error { message: "singular asymptotic regression" } }
+    Value { kind: .Double, nums: [fit.intercept,fit.slope,lrc], names: ["b0","b1","lrc"] }
+}
+
+priv fn opt_starting_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "sortedXyData" {
+        let call = opt_args(["x","y","data"],args,names)?
+        let (x,y,_) = opt_knots(opt_require(call,"x")?,opt_require(call,"y")?)?
+        let out = data_frame([move x,move y],["x","y"])?
+        out.classes = ["sortedXyData","data.frame"]
+        return out
+    }
+    if args.is_empty() { fail Error { message: "missing 'xy' argument" } }
+    let x = model_field(args[0],"x")?
+    let y = model_field(args[0],"y")?
+    if !opt_finite(x) || !opt_finite(y) || x.len() == 0 || x.len() != y.len() {
+        fail Error { message: "invalid XY data" }
+    }
+    if name == "NLSstAsymptotic" { return opt_asymptotic(x.nums,y.nums)? }
+    if name == "NLSstClosestX" {
+        let target = numeric_arg(args,names,"yval",1,std.f64.NAN)
+        if !target.is_finite() { fail Error { message: "invalid target value" } }
+        let low = std.f64.INFINITY
+        let high = std.f64.INFINITY
+        let before: f64 = 0.0
+        let after: f64 = 0.0
+        for i in 0..x.len() {
+            let delta = y.nums[i]-target
+            if delta == 0.0 { return number(x.nums[i]) }
+            if delta < 0.0 && -delta < low { low = -delta; before = x.nums[i] }
+            if delta > 0.0 && delta < high { high = delta; after = x.nums[i] }
+        }
+        if !low.is_finite() { return number(after) }
+        if !high.is_finite() { return number(before) }
+        return number(before+(after-before)*low/(low+high))
+    }
+    let low = y.nums[0]
+    let high = low
+    for value in y.nums { low = low.min(value); high = high.max(value) }
+    let edge = if name == "NLSstLfAsymptote" { y.nums[0] } else { y.nums[y.len()-1] }
+    let offset = (high-low)/8.0
+    number(if edge-low > high-edge { high+offset } else { low-offset })
+}

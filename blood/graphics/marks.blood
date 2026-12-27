@@ -16,10 +16,10 @@ priv fn plot_rect(mut out: str, v: Viewport, a: f64, b: f64, c: f64, d: f64, fil
     out.push("<rect x=\"$x\" y=\"$y\" width=\"${svg_num((x2-x1).abs())}\" height=\"${svg_num((y2-y1).abs())}\" stroke=\"$stroke\" fill=\"$fill\"/>\n")
 }
 
-priv fn plot_marks(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+priv fn plot_marks(mut d: PlotSurface, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
     let width = plot_width(args,names)?
     let v = d.viewport
-    let body = "<g clip-path=\"url(#plot)\"$width>\n"
+    let body = "<g clip-path=\"url(#${d.clip})\"$width>\n"
     if name == "abline" {
         if argument(names,"a",0) is .Some(i) {
             let intercept = plot_number(args[i],0)
@@ -54,9 +54,75 @@ priv fn plot_marks(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>) 
             let y1 = plot_number(args[ids[3]],k)
             let fill = plot_color(args,names,"col",k,if rect { "none" } else { "black" })?
             if rect { plot_rect(mut body,v,x0,y0,x1,y1,fill,plot_color(args,names,"border",k,"black")?) }
-            else { plot_segment(mut body,v,x0,y0,x1,y1,fill) }
+            else {
+                plot_segment(mut body,v,x0,y0,x1,y1,fill)
+                if name == "arrows" {
+                    let length = io_number(args,names,"length",4,0.25)*72.0
+                    let angle = io_number(args,names,"angle",5,30.0)*std.f64.PI/180.0
+                    let code = checked_count(io_number(args,names,"code",6,2.0))?
+                    if code>3 || !length.is_finite() || length<0.0 || !angle.is_finite() { fail Error { message:"invalid arrow parameters" } }
+                    let a = plot_x(v,x0)
+                    let b = plot_y(v,y0)
+                    let c = plot_x(v,x1)
+                    let e = plot_y(v,y1)
+                    if code==1 || code==3 { arrow_head(mut body,a,b,c,e,length,angle,fill) }
+                    if code==2 || code==3 { arrow_head(mut body,c,e,a,b,length,angle,fill) }
+                }
+            }
         }
     }
     d.body.push(body)
     d.body.push("</g>\n")
+}
+
+priv fn plot_polygon(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let .Some(ix) = argument(names,"x",0) else { fail Error { message:"polygon requires coordinates" } }
+    let x = args[ix].clone()
+    let y = Value {}
+    if argument(names,"y",1) is .Some(i) { y = args[i].clone() }
+    else if x.kind==.List && x.items.len()>=2 {
+        y = x.items[1].clone()
+        x = x.items[0].clone()
+    } else if x.dim.len()==2 && x.dim[1]>=2 && x.dim[0] <= x.len()/2 {
+        let n = x.dim[0]
+        y = gather(x,Vec.from_fn(n) { i => n+i },false)
+        x = gather(x,Vec.from_fn(n) { i => i },false)
+    }
+    if !x.is_numeric() || !y.is_numeric() || x.len()!=y.len() { fail Error { message:"invalid polygon coordinates" } }
+    let v = d.viewport
+    let width = plot_width(args,names)?
+    let rule = if io_flag(args,names,"fillOddEven",std.u64.MAX,false) { "evenodd" } else { "nonzero" }
+    let path = ""
+    let index: u64 = 0
+    d.body.push("<g clip-path=\"url(#${d.clip})\"$width>\n")
+    for i in 0..=x.len() {
+        let px = if i==x.len() { std.f64.NAN } else { plot_x(v,plot_number(x,i)) }
+        let py = if i==y.len() { std.f64.NAN } else { plot_y(v,plot_number(y,i)) }
+        if !px.is_finite() || !py.is_finite() {
+            if !path.is_empty() {
+                let fill = plot_color(args,names,"col",index,"none")?
+                let border = plot_color(args,names,"border",index,"black")?
+                d.body.push("<path d=\"${path}Z\" fill=\"$fill\" fill-rule=\"$rule\" stroke=\"$border\"/>\n")
+                index += 1
+                path = ""
+            }
+        } else {
+            let command = if path.is_empty() { "M" } else { "L" }
+            path.push("$command${svg_num(px)} ${svg_num(py)}")
+        }
+    }
+    d.body.push("</g>\n")
+}
+
+priv fn arrow_head(mut out: str, x: f64, y: f64, a: f64, b: f64, length: f64, angle: f64, color: str) {
+    let dx = a-x
+    let dy = b-y
+    let norm = (dx*dx+dy*dy).sqrt()
+    if !norm.is_finite() || norm==0.0 { return }
+    let along = angle.cos()*length/norm
+    let across = angle.sin()*length/norm
+    let u = x+dx*along
+    let v = y+dy*along
+    let path = "M${svg_num(u-dy*across)} ${svg_num(v+dx*across)}L${svg_num(x)} ${svg_num(y)}L${svg_num(u+dy*across)} ${svg_num(v-dx*across)}"
+    out.push("<path d=\"$path\" fill=\"none\" stroke=\"$color\"/>\n")
 }

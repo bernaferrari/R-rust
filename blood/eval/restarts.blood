@@ -1,0 +1,63 @@
+namespace rblood
+
+// Restart invocation unwinds to the dynamic frame that installed it. The
+// handler runs after uninstalling the restart, even if it raises an error.
+priv struct Restart {
+    id: u64
+    name: str
+    handler: Value
+}
+
+priv fn restart_value(r: Restart) -> Value {
+    Value { kind: .List, classes: ["restart"], id: r.id,
+        names: ["name","exit","handler","description","test","interactive"],
+        items: [string(r.name),Value {},r.handler.clone(),string(""),Value {},Value {}] }
+}
+
+priv fn with_restarts(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let start = s.restarts.len()
+    defer { s.restarts.truncate(start) }
+    for i in 2..call.args.len() {
+        let fun = eval(mut s,env,call.args[i])?
+        if !(fun.kind is .Builtin | .Closure) { fail Error { message: "invalid restart specification" } }
+        s.restart_id += 1
+        s.restarts.push(Restart { id: s.restart_id, name: call.names[i-1].clone(), handler: fun })
+    }
+    eval(mut s,env,call.args[1]) catch {
+        Jump.Resume { id, args, names } => {
+            for i in start..s.restarts.len() {
+                if s.restarts[i].id == id {
+                    let handler = s.restarts[i].handler.clone()
+                    s.restarts.truncate(start)
+                    return invoke_values(mut s,env,handler,args,names)?
+                }
+            }
+            fail Jump.Resume { id, args, names }
+        }
+        _ => ?
+    }
+}
+
+priv fn restart_builtin(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "computeRestarts" {
+        let items: Vec<Value> = []
+        for i in 0..s.restarts.len() { items.push(restart_value(s.restarts[s.restarts.len()-1-i])) }
+        return Value { kind: .List,items }
+    }
+    if args.is_empty() { fail Error { message: "no restart available" } }
+    let x = args[0]
+    if name == "isRestart" { return logical(x.classes.contains("restart")) }
+    if name == "restartDescription" { return x.items.get_cloned(3) ?? Value {} }
+    let key = x.text(0)
+    if name != "findRestart" && !s.restart.is_empty() && key == s.restart { fail Jump.Muffle }
+    for i in 0..s.restarts.len() {
+        let r = s.restarts[s.restarts.len()-1-i]
+        if x.classes.contains("restart") {
+            if x.id != r.id { continue }
+        } else if key != r.name { continue }
+        if name == "findRestart" { return restart_value(r) }
+        fail Jump.Resume { id: r.id, args: args.slice(1,args.len()), names: names.slice(1,names.len()) }
+    }
+    if name is "tryInvokeRestart" | "findRestart" { return Value {} }
+    fail Error { message: "no 'restart' '$key' found" }
+}

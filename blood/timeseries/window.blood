@@ -1,0 +1,86 @@
+namespace rblood
+
+priv fn series_window(x: Value, args: Vec<Value>, names: Vec<str>, replace: bool) -> Value fails { Error } {
+    let axis = series_axis(x)?
+    let (n,p) = series_shape(x)?
+    if n == 0 || p == 0 { fail Error { message: "empty series" } }
+    let rate = series_rate(args,names,axis.rate)?
+    let step = axis.rate/rate
+    if step < 1.0 || (step-step.round()).abs() > 1e-5 { fail Error { message: "frequency is not a divisor of the original frequency" } }
+    let extend = math_arg(args,names,"extend",5,0.0)? != 0.0
+    let first = series_point(series_arg(args,names,"start",1),axis.rate,axis.first)?
+    let last = series_point(series_arg(args,names,"end",2),axis.rate,axis_end(axis))?
+    let from = ((first-axis.first)*axis.rate-1e-5).ceil()
+    let to = ((last-axis.first)*axis.rate+1e-5).floor()
+    if !extend { from = from.max(0.0); to = to.min((n-1).to_f64()) }
+    if !from.is_finite() || !to.is_finite() || from > to || from.abs() > 1e15 || to.abs() > 1e15 {
+        fail Error { message: "invalid time window" }
+    }
+    let count = checked_count(((to-from)/step.round()).floor()+1.0)?
+    let size = matrix_count([count,p])?
+    if replace {
+        if from < 0.0 || to >= n.to_f64() { fail Error { message: "cannot extend a window during replacement" } }
+        let replacement = series_arg(args,names,"value",std.u64.MAX)
+        if replacement.len() == 0 || size % replacement.len() != 0 { fail Error { message: "invalid replacement length" } }
+        let subscript = Value { kind: .Integer }
+        for j in 0..p {
+            for i in 0..count { subscript.nums.push(from+i.to_f64()*step.round()+(1+j*n).to_f64()) }
+        }
+        return replace_subset("[<-",[x.clone(),move subscript,move replacement])?
+    }
+    let result = Value { kind: x.kind }
+    for j in 0..p {
+        for i in 0..count {
+            let k = from+i.to_f64()*step.round()
+            if k < 0.0 || k >= n.to_f64() { append_na(mut result) } else { append_element(mut result,x,k.to_u64()+j*n) }
+        }
+    }
+    if x.dim.len() == 2 {
+        result.dim = [count,p]
+        label_matrix(mut result,[],axis_labels(x,1))
+    }
+    series_stamp(mut result,TimeAxis { first: axis.first+from/axis.rate, rate, rows: count },x.classes.contains("ts"))
+    result
+}
+
+priv fn join_series(args: Vec<Value>, names: Vec<str>, intersect: bool) -> Value fails { Error } {
+    let axis = series_axis(args[0])?
+    let start = axis.first
+    let end = axis_end(axis)
+    let cols: u64 = 0
+    let kind: Type = .Null
+    for i in 0..args.len() {
+        if names[i] == "dframe" { fail Error { message: "data frame time series joins are unavailable" } }
+        let current = series_axis(args[i])?
+        if (current.rate-axis.rate).abs() > 1e-6 { fail Error { message: "not all series have the same frequency" } }
+        let delta = (current.first-axis.first)*axis.rate
+        if (delta-delta.round()).abs() > 1e-5 { fail Error { message: "series have different phase" } }
+        start = if intersect { start.max(current.first) } else { start.min(current.first) }
+        end = if intersect { end.min(axis_end(current)) } else { end.max(axis_end(current)) }
+        let (_,width) = series_shape(args[i])?
+        cols += width
+        kind = common_type(kind,args[i].kind)
+    }
+    if end < start { fail Error { message: "non-overlapping series" } }
+    let n = checked_count(((end-start)*axis.rate).round()+1.0)?
+    let _ = matrix_count([n,cols])?
+    let out = Value { kind, dim: [n,cols] }
+    let labels: Vec<str> = []
+    for i in 0..args.len() {
+        let current = series_axis(args[i])?
+        let (_,width) = series_shape(args[i])?
+        let offset = ((current.first-start)*axis.rate).round()
+        let columns = axis_labels(args[i],1)
+        for j in 0..width {
+            labels.push(columns.get_cloned(j) ?? names[i].clone())
+            for k in 0..n {
+                let index = k.to_f64()-offset
+                if index < 0.0 || index >= current.rows.to_f64() { append_na(mut out) }
+                else { append_element(mut out,args[i],index.to_u64()+j*current.rows) }
+            }
+        }
+    }
+    label_matrix(mut out,[],move labels)
+    series_stamp(mut out,TimeAxis { first: start, rate: axis.rate, rows: n },true)
+    out
+}

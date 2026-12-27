@@ -1,0 +1,225 @@
+namespace rblood
+
+/// File ownership belongs to the individual diversion. Popping a sink
+/// closes a connection created for a path, never a caller's open handle.
+priv struct Diversion {
+    con: Value
+    owned: bool = false
+    split: bool = false
+}
+
+priv struct TextBinding {
+    env: u64
+    key: str
+}
+
+priv struct Streams {
+    output: Vec<Diversion> = []
+    messages: Option<Value> = .None
+    bindings: Map<u64,TextBinding> = Map.new()
+}
+
+priv fn text_lines(fs: Files, id: u64, closing: bool) -> Value fails { Error } {
+    let .Some(index) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+    let text = std.text.from_utf8(fs.entries[index].bytes) catch {
+        std.Malformed { .. } => fail Error { message: "invalid UTF-8 on text connection" }
+    }
+    let lines = text.lines()
+    if !closing && !text.ends_with("\n") && !lines.is_empty() { let _ = lines.pop() ?? "" }
+    Value { kind: .Character, strings: lines }
+}
+
+priv fn publish_text(mut s: Runtime, con: Value, closing: bool) fails { Error } {
+    if !con.classes.contains("textConnection") { return }
+    let id = handle(s.files,con)?
+    let .Some(target) = s.streams.bindings.lookup(id) else { return }
+    let lines = text_lines(s.files,id,closing)?
+    s.frames[target.env].locals.insert(target.key.clone(),.Bound(move lines))
+    if closing {
+        let _ = s.frames[target.env].locked_bindings.remove(target.key)
+        let _ = s.streams.bindings.remove(id)
+    }
+}
+
+priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let mode = io_string(args,names,"open",1,"r")
+    if !(mode is "" | "r" | "w" | "a") { fail Error { message: "invalid 'open' argument" } }
+    let object = if argument(names,"object",0) is .Some(i) { args[i].clone() } else { Value {} }
+    let reading = mode is "r" | ""
+    let id = s.files.connections.len()
+    let target: u64 = if io_flag(args,names,"local",2,false) { env } else { 0 }
+    let key = if object.kind == .Character && object.len() == 1 { object.text(0) } else { "" }
+    let initial = Value { kind: .Character }
+    if reading {
+        if object.kind != .Character { fail Error { message: "invalid 'object' argument" } }
+        initial = object.clone()
+    } else if object.kind != .Null {
+        if key.is_empty() { fail Error { message: "invalid 'object' argument" } }
+        check_binding(s,target,key)?
+        if mode == "a" && s.frames[target].locals.contains(key) {
+            initial = lookup_symbol(mut s,target,key,false)?
+            if initial.kind != .Character { fail Error { message: "invalid text connection variable" } }
+        }
+    }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..initial.len() { bytes.push_str(initial.text(i)); bytes.push_byte('\n') }
+    let entry = s.files.entries.len()
+    let position = if reading { 0 } else { bytes.len() }
+    s.files.entries.push(FileEntry { bytes: std.bytes.Bytes.into_vec(move bytes) })
+    let description = if reading || key.is_empty() { "<textConnection>" } else { key.clone() }
+    let actual_mode = if reading { "r" } else { mode.clone() }
+    s.files.connections.push(Connection { path: description, mode: actual_mode, entry: .Some(entry), position, text: true })
+    if !reading && !key.is_empty() {
+        bind_value(mut s,target,key,move initial)?
+        let _ = s.frames[target].locked_bindings.insert(key.clone())
+        s.streams.bindings.insert(id,TextBinding { env: target, key })
+        s.captures += 1
+    }
+    Value { kind: .Integer, nums: [(id+3).to_f64()], classes: ["textConnection","connection"], id }
+}
+
+priv fn stream_write(mut s: Runtime, con: Value, text: str) fails { Error } {
+    write_data(mut s.files,con,std.bytes.of_str(text))?
+    publish_text(mut s,con,false)?
+}
+
+priv fn emit_output(mut s: Runtime, text: str) fails { Error } {
+    let i = s.streams.output.len()
+    while i > 0 {
+        i -= 1
+        let sink = s.streams.output[i].clone()
+        stream_write(mut s,sink.con,text)?
+        if !sink.split { return }
+    }
+    s.output.push(text)
+}
+
+priv fn emit_diagnostic(mut s: Runtime, text: str) fails { Error } {
+    if s.streams.messages.clone() is .Some(con) { stream_write(mut s,con,text)? }
+    else { s.diagnostics.push(text) }
+}
+
+priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "textConnection" { return make_text_connection(mut s,env,args,names)? }
+    if name == "textConnectionValue" {
+        if args.is_empty() || !args[0].classes.contains("textConnection") { fail Error { message: "not a text connection" } }
+        let id = handle(s.files,args[0])?
+        if s.files.connections[id].mode == "r" { fail Error { message: "not an output text connection" } }
+        return text_lines(s.files,id,false)?
+    }
+    let channel = io_string(args,names,"type",if name == "sink" { 2 } else { 0 },"output")
+    if !(channel is "output" | "message") { fail Error { message: "invalid sink type" } }
+    if name == "sink.number" {
+        if channel == "output" { return integer(s.streams.output.len().to_i64()) }
+        if s.streams.messages is .Some(con) { return integer((con.id+3).to_i64()) }
+        return integer(2)
+    }
+    s.visible = false
+    let file = if argument(names,"file",0) is .Some(i) { args[i].clone() } else { Value {} }
+    if channel == "message" {
+        if file.kind == .Null { s.streams.messages = .None; return Value {} }
+        let id = handle(s.files,file)?
+        if s.files.connections[id].entry.is_none() { fail Error { message: "'file' must be an open connection" } }
+        s.streams.messages = .Some(move file)
+        return Value {}
+    }
+    if file.kind == .Null {
+        let .Ok(last) = try s.streams.output.pop() else {
+            signal(mut s,"warning","no sink to remove")?
+            return Value {}
+        }
+        if last.owned { let _ = connection_op(mut s.files,"close",[last.con],[""])? }
+        return Value {}
+    }
+    if s.streams.output.len() >= 20 { fail Error { message: "sink stack is full" } }
+    let split = io_flag(args,names,"split",3,false)
+    let owned = file.kind == .Character
+    if owned {
+        let mode = if io_flag(args,names,"append",1,false) { "a" } else { "w" }
+        file = connection_op(mut s.files,"file",[file.clone(),string(mode)],["",""])?
+    } else {
+        let id = handle(s.files,file)?
+        if s.files.connections[id].entry.is_none() { open_connection(mut s.files,id,"w")? }
+        let mode = s.files.connections[id].mode
+        if mode.starts_with("r") && !mode.contains("+") { fail Error { message: "cannot write to this connection" } }
+    }
+    s.streams.output.push(Diversion { con: file, owned, split })
+    Value {}
+}
+
+priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "close" && !args.is_empty() && args[0].classes.contains("connection") {
+        let id = handle(s.files,args[0])?
+        for sink in s.streams.output {
+            if sink.con.id == id { fail Error { message: "cannot close 'output' sink connection" } }
+        }
+        if s.streams.messages is .Some(con) && con.id == id { s.streams.messages = .None }
+        publish_text(mut s,args[0],true)?
+    }
+    if name == "writeLines" && argument(names,"con",1).is_none() {
+        let .Some(i) = argument(names,"text",0) else { fail Error { message: "invalid text" } }
+        if args[i].kind != .Character { fail Error { message: "can only write character objects" } }
+        let sep = io_string(args,names,"sep",2,"\n")
+        for j in 0..args[i].len() { emit_output(mut s,"${args[i].text(j)}$sep")? }
+        return Value {}
+    }
+    let result = runtime_file_builtin(mut s,name,args,names)?
+    if name is "writeLines" | "writeChar" && argument(names,"con",1) is .Some(i) {
+        publish_text(mut s,args[i],false)?
+    }
+    result
+}
+
+/// Preserve the outer redirections even on a non-local return from one of
+/// the captured expressions. Capture only the requested stream.
+priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let args: Vec<Value> = []
+    let names: Vec<str> = []
+    let body: Vec<u64> = []
+    for i in 0..call.names.len() {
+        if call.names[i] is "file" | "append" | "type" | "split" {
+            names.push(call.names[i].clone())
+            args.push(eval(mut s,env,call.args[i+1])?)
+        } else { body.push(call.args[i+1]) }
+    }
+    let channel = io_string(args,names,"type",std.u64.MAX,"output")
+    let destination = if argument(names,"file",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
+    let split = io_flag(args,names,"split",std.u64.MAX,false)
+    let append = io_flag(args,names,"append",std.u64.MAX,false)
+    let captured = capture_stream(mut s,env,body,channel)?
+    if split {
+        if channel == "message" { emit_diagnostic(mut s,captured)? }
+        else { emit_output(mut s,captured)? }
+    }
+    if destination.kind == .Null {
+        s.visible = true
+        return Value { kind: .Character, strings: captured.lines() }
+    }
+    if destination.kind == .Character { file_cat(mut s.files,destination.text(0),captured,append)? }
+    else { stream_write(mut s,destination,captured)? }
+    s.visible = false
+    Value {}
+}
+
+priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -> str fails { Error, Jump } {
+    if channel == "message" {
+        let saved = std.mem.take(mut s.diagnostics)
+        let previous = s.streams.messages.clone()
+        s.streams.messages = .None
+        defer { s.streams.messages = previous.clone(); s.diagnostics = saved.clone() }
+        for node in body {
+            let x = eval(mut s,env,node)?
+            if s.visible { emit_output(mut s,render(x))? }
+        }
+        return std.mem.take(mut s.diagnostics)
+    }
+    if channel != "output" { fail Error { message: "invalid capture type" } }
+    let saved = std.mem.take(mut s.output)
+    let previous = std.mem.take(mut s.streams.output)
+    defer { s.streams.output = previous.clone(); s.output = saved.clone() }
+    for node in body {
+        let x = eval(mut s,env,node)?
+        if s.visible { emit_output(mut s,render(x))? }
+    }
+    std.mem.take(mut s.output)
+}

@@ -1,0 +1,153 @@
+namespace rblood
+
+priv struct OptProblem {
+    f: Objective
+    gradient: Value = Value {}
+    hessian: Value = Value {}
+    labels: Vec<str> = []
+    calls: u64 = 0
+    gradients: u64 = 0
+    scale: f64 = 1.0
+    steps: Vec<f64>
+    lower: Vec<f64>
+    upper: Vec<f64>
+    ui: Value = Value {}
+    ci: Value = Value {}
+    maxiter: u64
+    tolerance: f64
+    gradtol: f64
+    alpha: f64 = 1.0
+    beta: f64 = 0.5
+    gamma: f64 = 2.0
+}
+
+priv struct OptSolution {
+    x: Vec<f64>
+    value: f64
+    gradient: Vec<f64> = []
+    iterations: u64 = 0
+    converged: bool = false
+}
+
+priv fn opt_dot(x: Vec<f64>, y: Vec<f64>) -> f64 {
+    let total = 0.0
+    for i in 0..x.len() { total += x[i]*y[i] }
+    total
+}
+
+priv fn opt_control(c: Value, key: str, fallback: f64) -> f64 fails { Error } {
+    let v = model_field(c,key) ?? Value {}
+    if v.kind == .Null { return fallback }
+    if v.len() != 1 || !opt_finite(v) { fail Error { message: "invalid control parameter '$key'" } }
+    v.nums[0]
+}
+
+priv fn opt_recycle(v: Value, n: u64, fallback: f64) -> Vec<f64> fails { Error } {
+    if v.kind == .Null { return Vec.filled(n,fallback) }
+    if !v.is_numeric() || v.len() == 0 { fail Error { message: "invalid numeric parameter" } }
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let j = i%v.len()
+        if v.is_na(j) || v.nums[j].is_nan() { fail Error { message: "missing parameter" } }
+        out.push(v.nums[j])
+    }
+    out
+}
+
+priv fn opt_input(p: OptProblem, x: Vec<f64>) -> Value {
+    Value { kind: .Double, nums: x.clone(), names: p.labels.clone() }
+}
+
+priv fn opt_value(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> f64 fails { Error, Jump } {
+    p.calls += 1
+    opt_scalar(mut s,p.f,opt_input(p,x))? / p.scale
+}
+
+priv fn opt_gradient(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Vec<f64> fails { Error, Jump } {
+    p.gradients += 1
+    let n = x.len()
+    if p.gradient.kind != .Null {
+        let g = opt_invoke(mut s,p.f,p.gradient,opt_input(p,x))?
+        if g.len() != n || !g.is_numeric() { fail Error { message: "gradient function must return a numeric vector of length $n" } }
+        if !opt_finite(g) { fail Error { message: "NA/NaN gradient evaluation" } }
+        let scale = p.scale
+        return g.nums.map { value => value / scale }
+    }
+    let g: Vec<f64> = []
+    let trial = x.clone()
+    for i in 0..n {
+        let left = (x[i]-p.steps[i]).max(p.lower[i])
+        let right = (x[i]+p.steps[i]).min(p.upper[i])
+        if left == right { g.push(0.0); continue }
+        trial[i] = right
+        let plus = opt_scalar(mut s,p.f,opt_input(p,trial))?
+        trial[i] = left
+        let minus = opt_scalar(mut s,p.f,opt_input(p,trial))?
+        trial[i] = x[i]
+        let value = (plus-minus)/((right-left)*p.scale)
+        if !value.is_finite() { fail Error { message: "non-finite finite-difference value [${i+1}]" } }
+        g.push(value)
+    }
+    g
+}
+
+priv fn opt_hessian(mut s: Runtime, mut p: OptProblem, x: Vec<f64>) -> Value fails { Error, Jump } {
+    let n = x.len()
+    if p.hessian.kind != .Null {
+        let h = opt_invoke(mut s,p.f,p.hessian,opt_input(p,x))?
+        if h.dim != [n,n] || !h.is_numeric() || h.len() != n*n {
+            fail Error { message: "Hessian function must return a square numeric matrix of order $n" }
+        }
+        if !opt_finite(h) { fail Error { message: "NA/NaN Hessian evaluation" } }
+        return h
+    }
+    let matrix = Value { kind: .Double, dim: [n,n], nums: Vec.filled(matrix_count([n,n])?,0.0) }
+    let trial = x.clone()
+    for j in 0..n {
+        let step = p.steps[j]
+        trial[j] = x[j]+step
+        let plus = opt_gradient(mut s,mut p,trial)?
+        trial[j] = x[j]-step
+        let minus = opt_gradient(mut s,mut p,trial)?
+        trial[j] = x[j]
+        for i in 0..n { matrix.nums[i+j*n] = p.scale*(plus[i]-minus[i])/(2.0*step) }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            let average = 0.5*(matrix.nums[i+j*n]+matrix.nums[j+i*n])
+            matrix.nums[i+j*n] = average
+            matrix.nums[j+i*n] = average
+        }
+    }
+    if !p.labels.is_empty() { label_matrix(mut matrix,p.labels.clone(),p.labels.clone()) }
+    matrix
+}
+
+priv fn opt_slack(p: OptProblem, x: Vec<f64>, row: u64) -> f64 {
+    let z = -p.ci.nums[row]
+    for i in 0..x.len() { z += p.ui.nums[i*p.ci.len()+row]*x[i] }
+    z
+}
+
+// Alternating projections enforce box and linear inequality constraints.
+// Bounds are applied before invoking the objective, even during line search.
+priv fn opt_project(p: OptProblem, mut x: Vec<f64>) fails { Error } {
+    for _ in 0..256 {
+        for i in 0..x.len() { x[i] = x[i].max(p.lower[i]).min(p.upper[i]) }
+        let valid = true
+        for j in 0..p.ci.len() {
+            let violation = -opt_slack(p,x,j)
+            if violation <= 1.0e-13 { continue }
+            let norm = 0.0
+            for i in 0..x.len() {
+                let a = p.ui.nums[i*p.ci.len()+j]
+                norm += a*a
+            }
+            if norm == 0.0 { fail Error { message: "infeasible linear constraints" } }
+            for i in 0..x.len() { x[i] += violation*p.ui.nums[i*p.ci.len()+j]/norm }
+            valid = false
+        }
+        if valid { return }
+    }
+    fail Error { message: "constraint projection did not converge" }
+}

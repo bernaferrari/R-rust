@@ -1,0 +1,123 @@
+namespace rblood
+
+priv fn sample_grid(a: f64, b: f64, n: u64) -> Vec<f64> {
+    if n == 0 { return [] }
+    if n == 1 { return [a] }
+    let x = Vec.from_fn(n) { i => a + (b-a)*i.to_f64()/(n-1).to_f64() }
+    x[n-1] = b
+    x
+}
+
+priv fn density_shape(kernel: str, d: f64, bw: f64) -> f64 {
+    let pi = std.f64.PI
+    if kernel == "gaussian" { return (-0.5*(d/bw).pow(2.0)).exp()*0.3989422804014327/bw }
+    let half = match kernel {
+        "rectangular" => bw*std.f64.sqrt(3.0)
+        "triangular" => bw*std.f64.sqrt(6.0)
+        "epanechnikov" => bw*std.f64.sqrt(5.0)
+        "biweight" => bw*std.f64.sqrt(7.0)
+        "cosine" => bw/std.f64.sqrt(1.0/3.0-2.0/(pi*pi))
+        _ => bw/std.f64.sqrt(1.0-8.0/(pi*pi))
+    }
+    if d >= half { return 0.0 }
+    let u = d/half
+    let height = match kernel {
+        "rectangular" => 0.5
+        "triangular" => 1.0-u
+        "epanechnikov" => 0.75*(1.0-u*u)
+        "biweight" => 0.9375*(1.0-u*u).pow(2.0)
+        "cosine" => 0.5*(1.0+(pi*u).cos())
+        _ => 0.25*pi*(pi*u/2.0).cos()
+    }
+    height/half
+}
+
+// Use the same two grids as R's density.default: distribute each sample
+// over its adjacent grid cells, convolve on a doubled, zero-padded grid,
+// and interpolate the fitted ordinates to the user's requested points.
+priv fn kernel_density(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let input = args[0]
+    if !input.is_numeric() { fail Error { message: "argument 'x' must be numeric" } }
+    let omit = io_flag(args,names,"na.rm",16,false)
+    let kernel = string_arg(args,names,"kernel",3,"gaussian")
+    if !(kernel is "gaussian" | "rectangular" | "triangular" | "epanechnikov" | "biweight" | "cosine" | "optcosine") {
+        fail Error { message: "unknown kernel" }
+    }
+    let weights = if argument(names,"weights",4) is .Some(i) { args[i].clone() } else { Value {} }
+    if weights.kind != .Null && (!weights.is_numeric() || weights.len() != input.len()) {
+        fail Error { message: "'x' and 'weights' have unequal length" }
+    }
+    let sorted: Vec<f64> = []
+    let total: u64 = 0
+    let mass: f64 = 0.0
+    for i in 0..input.len() {
+        if input.is_na(i) || input.is_nan(i) {
+            if omit { continue }
+            fail Error { message: "'x' contains missing values" }
+        }
+        if weights.kind != .Null {
+            if weights.is_na(i) || !weights.nums[i].is_finite() || weights.nums[i] < 0.0 { fail Error { message: "invalid weights" } }
+            mass += weights.nums[i]
+        }
+        total += 1
+        if input.nums[i].is_finite() { sorted.push(input.nums[i]) }
+    }
+    if sorted.is_empty() { fail Error { message: "no finite observations" } }
+    sample_sort(mut sorted)
+    let rule = if argument(names,"bw",1) is .Some(k) { args[k].clone() } else { string("nrd0") }
+    let bw = if rule.kind == .Character {
+        let label = std.text.lower(rule.text(0))
+        if label is "sj" | "sj-ste" | "sj-dpi" {
+            select_bandwidth("bw.SJ",sorted,[string(if label == "sj-dpi" { "dpi" } else { "ste" })],["method"])?
+        } else if label is "nrd0" | "nrd" | "ucv" | "bcv" { select_bandwidth("bw.$label",sorted,[],[])? }
+        else { fail Error { message: "unknown bandwidth rule" } }
+    } else { math_arg(args,names,"bw",1,0.0)? }
+    bw *= math_arg(args,names,"adjust",2,1.0)?
+    if bw <= 0.0 || !bw.is_finite() { fail Error { message: "'bw' is not positive." } }
+    let count = checked_count(math_arg(args,names,"n",10,512.0)?)?
+    let n = transform_size(std.num.max(count,512))?
+    if n > MAX_LENGTH/2 { fail Error { message: "density grid too large" } }
+    let cut = math_arg(args,names,"cut",13,3.0)?
+    let ext = math_arg(args,names,"ext",14,4.0)?
+    let old = io_flag(args,names,"old.coords",15,false)
+    let from = math_arg(args,names,"from",11,sorted[0]-cut*bw)?
+    let to = math_arg(args,names,"to",12,sorted[sorted.len()-1]+cut*bw)?
+    let lo = from-ext*bw
+    let hi = to+ext*bw
+    let spacing = (hi-lo)/(n-1).to_f64()
+    if !(to >= from && ext >= 0.0 && spacing > 0.0 && spacing.is_finite()) { fail Error { message: "invalid density grid" } }
+    let bins = Vec.filled(2*n,Wave {})
+    let curve = Vec.filled(2*n,Wave {})
+    for i in 0..input.len() {
+        if input.is_na(i) || !input.nums[i].is_finite() { continue }
+        let pos = (input.nums[i]-lo)/spacing
+        if pos <= -1.0 || pos >= n.to_f64() { continue }
+        let weight = if weights.kind == .Null { 1.0/total.to_f64() }
+            else if omit && total < input.len() && mass > 0.0 { weights.nums[i]/mass }
+            else { weights.nums[i] }
+        if pos < 0.0 { bins[0].re += weight*(1.0+pos); continue }
+        let j = pos.to_u64()
+        let fraction = pos-j.to_f64()
+        bins[j].re += weight*(1.0-fraction)
+        if j+1 < n { bins[j+1].re += weight*fraction }
+    }
+    let step = if old { 2.0*(hi-lo)/(2*n-1).to_f64() } else { spacing }
+    for j in 0..=n {
+        let height = density_shape(kernel,step*j.to_f64(),bw)
+        curve[j].re = height
+        if j > 0 { curve[2*n-j].re = height }
+    }
+    fft_convolution(mut bins,mut curve,true)
+    let grid = sample_grid(from,to,count)
+    let values = Value { kind: .Double }
+    for point in grid {
+        let pos = ((point-lo)/spacing).max(0.0).min((n-1).to_f64())
+        let j = std.num.min(pos.to_u64(),n-2)
+        let fraction = pos-j.to_f64()
+        values.nums.push((1.0-fraction)*bins[j].re.max(0.0)+fraction*bins[j+1].re.max(0.0))
+    }
+    let out = named_list([Value { kind: .Double, nums: move grid },values,number(bw),integer(total.to_i64()),logical(old),logical(false)],
+        ["x","y","bw","n","old.coords","has.na"])?
+    out.classes = ["density"]
+    out
+}

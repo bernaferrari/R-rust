@@ -1,0 +1,78 @@
+namespace rblood
+
+// Build an ordinary R closure in this session's syntax arena. The knots
+// and plateau values live in a private frame shared by calls to the
+// closure, so subsequent edits to the caller's vectors have no effect.
+priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, right: bool, empirical: bool) -> Value fails { Error, Jump } {
+    let scope = s.frames.len()
+    let frame = Frame {}
+    frame.locals.insert("x", .Bound(move knots))
+    frame.locals.insert("y", .Bound(move levels))
+    frame.locals.insert("right", .Bound(logical(right)))
+    s.frames.push(move frame)
+    let k = s.code.len()
+    for label in ["[", "y", "+", "findInterval", "v", "x", "right"] {
+        s.code.push(rblood.syntax.Node { offset: 0, kind: .Symbol, text: label.clone() })
+    }
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Integer, text: "1" })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args: [k+3,k+4,k+5,k+6], names: ["", "", "left.open"] })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args: [k+2,k+8,k+7], names: ["",""] })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args: [k,k+1,k+9], names: ["",""] })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Missing })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Function, args: [k+11,k+10], names: ["v"] })
+    let out = eval(mut s, scope, k+12)?
+    out.classes = if empirical { ["ecdf","stepfun","function"] } else { ["stepfun","function"] }
+    out
+}
+
+priv fn step_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let x = args[0]
+    if name == "ecdf" {
+        if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+        let data: Vec<f64> = []
+        for i in 0..x.len() {
+            if !x.is_na(i) && !x.is_nan(i) { data.push(x.nums[i]) }
+        }
+        if data.is_empty() { fail Error { message: "'x' must have 1 or more non-missing values" } }
+        sample_sort(mut data)
+        let knots = Value { kind: .Double }
+        let levels = number(0.0)
+        for i in 0..data.len() {
+            if i+1 == data.len() || data[i] != data[i+1] {
+                knots.nums.push(data[i])
+                levels.nums.push((i+1).to_f64()/data.len().to_f64())
+            }
+        }
+        return step_closure(mut s, move knots, move levels, false, true)?
+    }
+    if name == "stepfun" {
+        if args.len() < 2 || args[1].len() != x.len()+1 { fail Error { message: "'y' must be one longer than 'x'" } }
+        let data = sample_data(x,false)?
+        if data.is_empty() { fail Error { message: "'x' must have length >= 1" } }
+        for i in 1..data.len() {
+            if data[i] < data[i-1] { fail Error { message: "stepfun: 'x' must be ordered increasingly" } }
+        }
+        let right = io_flag(args,names,"right",4,false)
+        let f = math_arg(args,names,"f",2,math_truth(right))?
+        if f != math_truth(right) { fail Error { message: "only left or right continuous step functions are supported" } }
+        return step_closure(mut s, x.clone(), args[1].clone(), right, false)?
+    }
+    let is_step = x.kind == .Closure && x.classes.contains("stepfun")
+    if name == "is.stepfun" { return logical(is_step) }
+    if !is_step || x.id >= s.closures.len() { fail Error { message: "not a valid step function" } }
+    if name == "as.stepfun" { return x.clone() }
+    let scope = s.closures[x.id].env
+    let knots = lookup_symbol(mut s, scope, "x", false)?
+    if name != "summary.stepfun" { return knots }
+    let y = lookup_symbol(mut s, scope, "y", false)?
+    let right = lookup_symbol(mut s, scope, "right", false)?
+    let f = if right.nums.get_cloned(0) == .Some(1.0) { "1" } else { "0" }
+    let text = ""
+    text.push("Step function with continuity 'f'= $f ,  ${knots.len()} knots at\n")
+    print_value(mut text, knots, "", PrintOptions {})
+    text.push("  and\t${y.len()} plateau levels (y) at\n")
+    print_value(mut text, y, "", PrintOptions {})
+    emit_output(mut s,text)?
+    s.visible = false
+    Value {}
+}

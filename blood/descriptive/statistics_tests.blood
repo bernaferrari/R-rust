@@ -1,0 +1,100 @@
+namespace rblood
+
+test "real and complex FFTs round trip for prime and power-of-two lengths" {
+    for n in [2u64,7u64,16u64,31u64] {
+        let a = Vec.from_fn(n) { i => Wave { re: i.to_f64(), im: (i.to_f64()*0.5).sin() } }
+        let z = a.clone()
+        wave_transform(mut z,false)?
+        assert (z[0].re-(n*(n-1)/2).to_f64()).abs() < 1e-9
+        wave_transform(mut z,true)?
+        for i in 0..n {
+            assert (z[i].re/n.to_f64()-a[i].re).abs() < 1e-10
+            assert (z[i].im/n.to_f64()-a[i].im).abs() < 1e-10
+        }
+    }
+}
+
+test "circular correlation and open convolution have different support" {
+    let s = Session.new()
+    assert s.run("round(convolve(1:3,c(1,0,0)))")?.nums == [1.0,2.0,3.0]
+    assert s.run("round(convolve(1:3,c(2,1),type='open'))")?.nums == [1.0,4.0,7.0,6.0]
+    assert (try s.run("convolve(1:2,1:3)")).is_err()
+}
+
+test "tensor products respect axis order and vectorized R callbacks" {
+    let s = Session.new()
+    let outer = s.run("outer(1:2,3:5,function(u,v) u-v)")?
+    assert outer.dim == [2,3]
+    assert outer.nums == [-2.0,-1.0,-3.0,-2.0,-4.0,-3.0]
+    assert s.run("kronecker(1:2,3:5)")?.nums == [3.0,4.0,5.0,6.0,8.0,10.0]
+    assert s.run("50000L %o% 50000L")?.nums == [2500000000.0]
+}
+
+test "step closures preserve captured samples and handle ties" {
+    let s = Session.new()
+    let _ = s.run("a <- c(1,1,2,3,NA); f <- ecdf(a); a <- 10")?
+    assert s.run("f(0:4)")?.nums == [0.0,0.5,0.75,1.0,1.0]
+    assert s.run("knots(f)")?.nums == [1.0,2.0,3.0]
+    assert s.run("stepfun(1:2,0:2,right=TRUE)(1:3)")?.nums == [0.0,1.0,2.0]
+}
+
+test "density interpolation preserves symmetry and approximates unit mass" {
+    let d = kernel_density([row_numbers(5),integer(103)],["","n"])?
+    let grid = d.items[0].nums
+    let heights = d.items[1].nums
+    let integral: f64 = 0.0
+    for i in 0..103 {
+        assert (heights[i]-heights[102-i]).abs() < 1e-9
+        integral += heights[i]*(grid[1]-grid[0])
+    }
+    assert (integral-1.0).abs() < 0.002
+    assert (d.items[2].nums[0]-0.973584622851).abs() < 1e-10
+}
+
+test "normal scale bandwidth and histogram rules handle tied observations" {
+    let s = Session.new()
+    assert s.run("nclass.FD(rep(7,32))")?.nums == [1.0]
+    assert s.run("nclass.Sturges(1:16)")?.nums == [5.0]
+    assert s.run("bw.nrd0(rep(0,5))")?.nums[0] > 0.0
+    assert (try s.run("bw.nrd0(1)")).is_err()
+}
+
+test "rectangular and repeated Daniell kernels retain unit mass" {
+    let s = Session.new()
+    assert s.run("round(kernapply(1:9,kernel('daniell',2)))")?.nums == [3.0,4.0,5.0,6.0,7.0]
+    assert s.run("kernel('modified.daniell',c(1,1))$$coef")?.nums == [0.375,0.25,0.0625]
+    assert (try s.run("kernel(c(1,1))")).is_err()
+}
+
+test "isotonic means pool whole runs of violations" {
+    let f = isotonic_fit([1.0,2.0,3.0,4.0],[3.0,1.0,2.0,5.0])?
+    assert f.items[2].nums == [2.0,2.0,2.0,5.0]
+    assert f.items[3].nums == [0.0,3.0,4.0,6.0,11.0]
+    assert f.items[4].nums == [3.0,4.0]
+}
+
+test "kernel regression marks empty neighborhoods and handles unsorted inputs" {
+    let s = Session.new()
+    let v = s.run("ksmooth(c(3,2,1),c(9,4,1),bandwidth=2,x.points=c(8,1,2))$$y")?
+    assert v.nums[0] == 2.5 && v.nums[1] == 14.0/3.0 && v.is_na(2)
+}
+
+test "robust LOWESS resists outliers and interpolates exact linear trends" {
+    let x = sample_grid(1.0,9.0,9)
+    let y = x.clone()
+    y[3] = 10.0
+    let fitted = lowess_curve(x,y,2.0/3.0,3,0.1)
+    let sparse = lowess_curve(x,x,0.5,1,4.0)
+    for j in 0..9 {
+        assert (fitted[j]-x[j]).abs() < 1e-8
+        assert (sparse[j]-x[j]).abs() < 1e-8
+    }
+}
+
+test "lagged differences integrate with the supplied initial conditions" {
+    let s = Session.new()
+    assert s.run("diffinv(c(2,2,2),differences=2,xi=c(0,1))")?.nums == [0.0,1.0,4.0,9.0,16.0]
+    assert s.run("embed(1:4,2)")?.nums == [2.0,3.0,4.0,1.0,2.0,3.0]
+    assert s.run("nextn(c(6,7,11,25))")?.nums == [6.0,8.0,12.0,25.0]
+    assert (try s.run("diffinv(1:3,differences=0)")).is_err()
+}

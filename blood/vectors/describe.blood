@@ -1,0 +1,66 @@
+namespace rblood
+
+priv fn describe_atomic(x: Value) -> Value fails { Error } {
+    if x.kind == .Integer || x.kind == .Double { return numeric_description(x)? }
+    let na: u64 = 0
+    if x.kind == .Logical {
+        let yes: u64 = 0
+        let no: u64 = 0
+        for i in 0..x.len() {
+            if x.is_na(i) { na += 1 }
+            else if x.nums[i] != 0.0 { yes += 1 }
+            else { no += 1 }
+        }
+        let table = Value { kind: .Character, classes: ["summaryDefault","table"], names: ["Mode"], strings: ["logical"] }
+        if no > 0 { table.names.push("FALSE"); table.strings.push(std.text.show(no)) }
+        if yes > 0 { table.names.push("TRUE"); table.strings.push(std.text.show(yes)) }
+        if na > 0 { table.names.push("NAs"); table.strings.push(std.text.show(na)) }
+        return table
+    }
+    if x.kind != .Character { fail Error { message: "unsupported summary type" } }
+    let values: Set<str> = Set.new()
+    let blank: u64 = 0
+    let least = std.u64.MAX
+    let most: u64 = 0
+    for i in 0..x.len() {
+        if x.is_na(i) { na += 1; continue }
+        let _ = values.insert(x.strings[i].clone())
+        let size: u64 = 0
+        for _ in x.strings[i].chars() { size += 1 }
+        if size == 0 { blank += 1 }
+        least = std.num.min(least,size)
+        most = std.num.max(most,size)
+    }
+    let out = Value { kind: .Integer, classes: ["summaryDefault","table"],
+        names: ["Length","N.unique","N.blank","Min.nchar","Max.nchar"],
+        nums: [x.len().to_f64(),values.len().to_f64(),blank.to_f64()] }
+    if least == std.u64.MAX { append_na(mut out); append_na(mut out) }
+    else { out.nums.push(least.to_f64()); out.nums.push(most.to_f64()) }
+    if na > 0 { out.names.push("NAs"); out.nums.push(na.to_f64()) }
+    out
+}
+
+priv fn merge_named_list(x: Value, updates: Value, keep_null: bool) -> Value fails { Error } {
+    if x.kind != .List || updates.kind != .List { fail Error { message: "is.list(x) is not TRUE" } }
+    let result = x.clone()
+    for i in 0..std.num.min(updates.names.len(),updates.items.len()) {
+        let key = updates.names[i]
+        if key.is_empty() { continue }
+        let value = updates.items[i].clone()
+        let index = result.names.index_of(key) ?? result.len()
+        if index < result.len() && value.kind == .List && result.items[index].kind == .List {
+            value = merge_named_list(result.items[index],value,keep_null)?
+        }
+        if !keep_null && value.kind == .Null {
+            if index < result.len() {
+                let _ = result.names.remove(index) ?? ""
+                let _ = result.items.remove(index) ?? Value {}
+            }
+        } else if index == result.len() {
+            while result.names.len() < result.items.len() { result.names.push("") }
+            result.names.push(key.clone())
+            result.items.push(move value)
+        } else { result.items[index] = move value }
+    }
+    result
+}

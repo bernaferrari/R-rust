@@ -1,0 +1,94 @@
+namespace rblood
+
+// The global search path is an ordered view of the same frame chain that
+// lexical lookup traverses. Attach copies bindings, without aliasing the
+// source environment. Closures can retain a detached frame.
+priv fn base_symbol(key: str) -> bool {
+    is_builtin(key) || is_special(key) || key is "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "p.adjust.methods"
+}
+
+priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {
+    let id = start
+    loop {
+        if id == target { return true }
+        let .Some(parent) = s.frames[id].parent else { return false }
+        id = parent
+    }
+}
+
+priv fn search_index(s: Runtime, value: Value) -> u64 fails { Error } {
+    if value.kind == .Character && value.len() == 1 {
+        let label = value.text(0)
+        for i in 0..s.search.len() {
+            if s.frames[s.search[i]].label == label { return i }
+        }
+        fail Error { message: "no item called \"$label\" on the search list" }
+    }
+    if value.len() == 1 && value.is_numeric() && !value.is_na(0) {
+        let pos = value.nums[0]
+        if pos >= 1.0 && pos <= s.search.len().to_f64() { return pos.to_u64()-1 }
+    }
+    fail Error { message: "invalid 'pos' argument" }
+}
+
+priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "baseenv" { return Value { kind: .Environment, id: 2 } }
+    if name == "search" || name == "searchpaths" {
+        let out = Value { kind: .Character }
+        for id in s.search { out.strings.push(s.frames[id].label.clone()) }
+        return out
+    }
+    if name == "find" {
+        let key = io_string(args,names,"what",0,"")
+        let mode = io_string(args,names,"mode",1,"any")
+        let numeric = io_flag(args,names,"numeric",2,false)
+        let result = Value { kind: if numeric { .Integer } else { .Character } }
+        for i in 0..s.search.len() {
+            let id = s.search[i]
+            let hit = if id == 2 {
+                base_symbol(key) && (mode == "any" || ((is_builtin(key) || is_special(key)) && mode == "function"))
+            } else if s.frames[id].locals.lookup(key) is .Some(binding) {
+                if binding is .Bound(x) { mode == "any" || storage_name(x.kind) == mode || class_names(x).contains(mode) }
+                else { mode == "any" }
+            } else { false }
+            if !hit { continue }
+            let label = s.frames[id].label.clone()
+            if numeric {
+                result.nums.push((i+1).to_f64())
+                result.names.push(move label)
+            } else { result.strings.push(move label) }
+        }
+        if numeric && result.len() == 0 { result.attrs.insert("names",Value { kind: .Character }) }
+        return result
+    }
+    let pos: u64 = 1
+    if name == "detach" {
+        if !args.is_empty() { pos = search_index(s,args[0])? }
+        if pos == 0 || pos+1 >= s.search.len() { fail Error { message: "invalid 'name' argument" } }
+        let id = s.search[pos]
+        let prev = s.search[pos-1]
+        let next = s.search[pos+1]
+        s.frames[prev].parent = .Some(next)
+        let _ = s.search.remove(pos) ?? id
+        s.visible = false
+        return Value { kind: .Environment,id }
+    }
+    if args.is_empty() { fail Error { message: "missing object to attach" } }
+    let x = args[0]
+    if argument(names,"pos",1) is .Some(k) { pos = search_index(s,args[k])? }
+    if pos == 0 { fail Error { message: "invalid 'pos' argument" } }
+    let label = io_string(args,names,"name",2,"user database")
+    let frame = Frame { label,parent: .Some(s.search[pos]) }
+    if x.kind == .Environment { frame.locals = s.frames[x.id].locals.clone() }
+    else if x.kind == .List && x.items.len() == x.names.len() {
+        for i in 0..x.len() { frame.locals.insert(x.names[i].clone(),.Bound(x.items[i].clone())) }
+    } else { fail Error { message: "'attach' only works for lists, data frames and environments" } }
+    let id = s.frames.len()
+    let prev = s.search[pos-1]
+    s.captures += 1
+    s.frames.push(move frame)
+    s.frames[prev].parent = .Some(id)
+    s.search.insert(pos,id) catch { std.NotFound { .. } => fail Error { message: "invalid position" } }
+    s.visible = false
+    Value { kind: .Environment,id }
+}

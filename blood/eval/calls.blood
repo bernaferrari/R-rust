@@ -37,7 +37,7 @@ priv fn value_actual(mut s: Runtime, name: str, move value: Value) -> Actual {
 
 /// Match all exact names first. Partial and positional matching stop at ...
 /// but formals following it may still be supplied by their full names.
-priv fn match_formals(formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64>> fails { Error } {
+priv fn match_positions(formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64>> fails { Error } {
     let slots: Vec<Option<u64>> = Vec.filled(formals.len(), .None)
     let used = Vec.filled(actuals.len(), false)
     let dots = formals.len()
@@ -53,16 +53,20 @@ priv fn match_formals(formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64
             }
         }
     }
+    let exact = slots.clone()
     for i in 0..actuals.len() {
         if used[i] || actuals[i].name.is_empty() { continue }
         let found: Option<u64> = .None
         for j in 0..dots {
-            if slots[j].is_none() && formals[j].starts_with(actuals[i].name) {
+            if exact[j].is_none() && formals[j].starts_with(actuals[i].name) {
                 if found.is_some() { fail Error { message: "argument ${i+1} matches multiple formal arguments" } }
                 found = .Some(j)
             }
         }
         if found is .Some(j) {
+            if slots[j].is_some() {
+                fail Error { message: "formal argument \"${formals[j]}\" matched by multiple actual arguments" }
+            }
             slots[j] = .Some(i)
             used[i] = true
         }
@@ -74,10 +78,43 @@ priv fn match_formals(formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64
         if next < dots && actuals[i].name.is_empty() {
             slots[next] = .Some(i)
             next += 1
-        } else if dots == formals.len() {
-            fail Error { message: "unused argument (${actuals[i].name})" }
         }
     }
+    slots
+}
+
+priv fn report_unused(unused: Vec<str>) fails { Error } {
+    if unused.is_empty() { return }
+    let plural = if unused.len() == 1 { "" } else { "s" }
+    fail Error { message: "unused argument$plural (${std.text.join(unused,", ")})" }
+}
+
+// Share positional matching between interpreted functions and primitive
+// wrappers. Only reconstruct an argument for the unused-argument diagnostic.
+priv fn match_formals(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64>> fails { Error } {
+    let slots = match_positions(formals,actuals)?
+    if formals.contains("...") { return slots }
+    let unused: Vec<str> = []
+    for i in 0..actuals.len() {
+        if slots.contains(.Some(i)) { continue }
+        let p = s.promises[actuals[i].promise]
+        let expr = if p.result is .Some(x) { deparse_value(x) } else { syntax_text(s,p.node,0) }
+        unused.push(argument_text(actuals[i].name,expr))
+    }
+    report_unused(unused)?
+    slots
+}
+
+priv fn match_evaluated(formals: Vec<str>, args: Vec<Value>, names: Vec<str>) -> Vec<Option<u64>> fails { Error } {
+    let tags: Vec<Actual> = []
+    for i in 0..args.len() { tags.push(Actual { name: names.get_cloned(i) ?? "", promise: i }) }
+    let slots = match_positions(formals,tags)?
+    if formals.contains("...") { return slots }
+    let unused: Vec<str> = []
+    for i in 0..args.len() {
+        if !slots.contains(.Some(i)) { unused.push(argument_text(tags[i].name,deparse_value(args[i]))) }
+    }
+    report_unused(unused)?
     slots
 }
 
@@ -90,7 +127,7 @@ priv fn enter_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>, move method
     let frame = Frame { parent: .Some(s.closures[id].env), actuals: actuals.clone(),
         first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
     let env = s.frames.len()
-    let slots = match_formals(fun.names, actuals)?
+    let slots = match_formals(s, fun.names, actuals)?
     for j in 0..fun.names.len() {
         let name = fun.names[j]
         if name == "..." {
@@ -107,13 +144,14 @@ priv fn enter_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>, move method
             s.promises.push(Promise { node: fun.args[j], env, absent: true })
         }
     }
+    formal_method_bindings(s,id,mut frame)
     frame.function_id = .Some(id)
     s.frames.push(move frame)
     s.stack.push(env)
     defer { let _ = s.stack.pop() ?? 0 }
     defer run_exit(mut s, env)?
     let body = fun.args[fun.names.len()]
-    eval(mut s, env, body) catch {
+    execute_body(mut s, env, id, body) catch {
         Jump.Return { target, value } if target == env => value
         Jump.Break(target) | Jump.Next(target) if target == env => fail Error { message: "no loop for break/next, jumping to top level" }
         _ => ?
@@ -147,8 +185,13 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     }
     if !(fun.kind is .Builtin) { fail Error { message: "attempt to apply non-function" } }
     let name = fun.strings[0]
+    if is_special(name) { return special(mut s,env,call,name)? }
     let args: Vec<Value> = []
     let names: Vec<str> = []
+    let loading = name is "library" | "require"
+    let character_only = if loading && argument(call.names,"character.only",std.u64.MAX) is .Some(k) {
+        condition_true(eval(mut s,env,call.args[k+1])?)?
+    } else { false }
     for i in 1..call.args.len() {
         let expr = call.args[i]
         let child = s.code[expr].clone()
@@ -162,10 +205,19 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
             }
             continue
         }
+        if child.kind is .Missing && name is "list" | "c" | "sum" | "prod" | "min" | "max" {
+            fail Error { message: "argument $i is empty" }
+        }
         let label = call.names[i - 1].clone()
-        if name is "lm" | "glm" && label is "weights" | "offset" | "subset" | "na.action" {
+        if name == "model.extract" && i == 2 && child.kind is .Symbol {
+            args.push(string(child.text))
+        } else if loading && label == "character.only" {
+            args.push(logical(character_only))
+        } else if loading && !character_only && (label == "package" || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
+            args.push(string(child.text))
+        } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" && label is "weights" | "offset" | "subset" | "na.action" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)
-        } else if (name is "$" | "@" && i == 2) || (name is "rm" | "save" && child.kind is .Symbol && label.is_empty()) {
+        } else if (name is "$" | "@" && i == 2) || (name is "rm" | "save" | "data" && child.kind is .Symbol && label.is_empty()) {
             args.push(string(child.text))
         } else {
             args.push(eval(mut s, env, expr)?)

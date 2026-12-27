@@ -1,0 +1,129 @@
+namespace rblood
+
+// Generate smooth numbers only as far as the largest requested target
+// (plus the nearest candidate above it). This avoids unbounded scanning
+// through long gaps for sparse sets of factors.
+priv fn next_smooth(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = coerce_vector(args[0], .Integer)
+    let factors = if argument(names, "factors", 1) is .Some(i) { coerce_vector(args[i], .Integer) }
+        else { Value { kind: .Integer, nums: [2.0, 3.0, 5.0] } }
+    if factors.len() == 0 { fail Error { message: "no factors" } }
+    let max: u64 = 1
+    for v in x.nums { if v > max.to_f64() { max = v.to_u64() } }
+    let values: Vec<u64> = [1]
+    let seen: Set<u64> = Set.new()
+    let next = std.u64.MAX
+    for f in factors.nums {
+        if f < 2.0 { fail Error { message: "invalid factors" } }
+        let k = f.to_u64()
+        let n = values.len()
+        for j in 0..n {
+            let product = values[j]
+            while product < max {
+                product *= k
+                if product > max { next = std.num.min(next,product); break }
+                if !seen.insert(product) { break }
+                if values.len() >= MAX_LENGTH { fail Error { message: "too many smooth numbers" } }
+                values.push(product)
+            }
+        }
+    }
+    if next <= 2147483647 { values.push(next) }
+    values.sort()
+    let out = Value { kind: .Integer }
+    for i in 0..x.len() {
+        let key = x.nums[i]
+        let lo: u64 = 0
+        let hi = values.len()
+        while lo < hi {
+            let m = (lo+hi)/2
+            if values[m].to_f64() < key { lo=m+1 } else { hi=m }
+        }
+        if x.is_na(i) || lo == values.len() { append_na(mut out) }
+        else { out.nums.push(values[lo].to_f64()) }
+    }
+    out
+}
+
+priv fn lag_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "nextn" { return next_smooth(args,names)? }
+    if name == "diffinv" { return integrate_differences(args,names)? }
+    let indices: Vec<u64> = []
+    let rows: u64 = 0
+    let cols: u64 = 0
+    if name == "embed" {
+        let width = checked_count(math_arg(args,names,"dimension",1,1.0)?)?
+        let n = row_count(x)
+        if width < 1 || width > n || x.dim.len() > 2 { fail Error { message: "wrong embedding dimension" } }
+        let p = x.dim.get_cloned(1) ?? 1
+        cols = stat_product(p,width)?
+        rows = n+1-width
+        indices.reserve(stat_product(rows,cols)?)
+        for lag in 0..width {
+            for col in 0..p {
+                for i in 0..rows { indices.push(col*n+i+width-1-lag) }
+            }
+        }
+    } else if name == "toeplitz2" {
+        cols = checked_count(math_arg(args,names,"n",1,-1.0)?)?
+        if cols == 0 || cols > x.len() { fail Error { message: "invalid number of columns" } }
+        rows = cols
+        indices.reserve(stat_product(rows,cols)?)
+        for j in 0..cols { for i in 0..rows { indices.push(cols-1-j+i) } }
+    } else {
+        rows = x.len()
+        cols = x.len()
+        indices.reserve(stat_product(rows,cols)?)
+        for j in 0..cols { for i in 0..rows { indices.push(if i>=j { i-j } else { j-i }) } }
+    }
+    let out = gather(x,indices,false)
+    out.dim = [rows,cols]
+    out
+}
+
+// Difference the initial conditions first. On the return path, each
+// integration restores the appropriate lagged prefix for that order.
+priv fn integrate_differences(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let lag = checked_count(math_arg(args,names,"lag",1,1.0)?)?
+    let order = checked_count(math_arg(args,names,"differences",2,1.0)?)?
+    if lag == 0 || order == 0 || !x.is_numeric() || x.dim.len() > 2 { fail Error { message: "invalid lag or differences" } }
+    let n = row_count(x)
+    let p = x.dim.get_cloned(1) ?? 1
+    let initial = stat_product(lag,order)?
+    if initial+n > MAX_LENGTH || order > 100000000/(initial+n) { fail Error { message: "too many differences" } }
+    let size = stat_product(initial+n,p)?
+    let xi = if argument(names, "xi", 3) is .Some(i) { coerce_vector(args[i],.Double) } else { empty_vector(.Double,initial*p) }
+    if xi.len() != initial*p { fail Error { message: "'xi' does not have the right length" } }
+    let out = empty_vector(.Double,size)
+    if x.dim.len() == 2 { out.dim = [n+initial,p] }
+    for col in 0..p {
+        let base = col*(n+initial)
+        for i in 0..initial {
+            let k = col*initial+i
+            out.nums[base+i] = xi.nums[k]
+            if xi.is_na(k) { out.mark_na(base+i) }
+        }
+        for i in 0..n {
+            let k = col*n+i
+            out.nums[base+initial+i] = x.nums[k]
+            if x.is_na(k) { out.mark_na(base+initial+i) }
+        }
+        for d in 1..order {
+            for j in 0..(initial-d*lag) {
+                let i = base+initial-1-j
+                out.nums[i] -= out.nums[i-lag]
+                if out.is_na(i-lag) { out.mark_na(i) }
+            }
+        }
+        for d in 0..order {
+            for j in (initial-d*lag)..(n+initial) {
+                let i = base+j
+                out.nums[i] += out.nums[i-lag]
+                if out.is_na(i-lag) { out.mark_na(i) }
+            }
+        }
+    }
+    out
+}

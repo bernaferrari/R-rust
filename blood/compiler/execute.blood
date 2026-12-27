@@ -1,0 +1,97 @@
+namespace rblood
+
+priv fn execute_body(mut s: Runtime, env: u64, id: u64, body: u64) -> Value fails { Error, Jump } {
+    if s.closures[id].plan is .Some(plan) { return execute_plan(mut s,env,plan)? }
+    if s.jit_level > 0 {
+        s.closures[id].calls += 1
+        let large = s.code[body].args.len() > 3
+        if large || s.jit_level >= 3 || (s.jit_level == 2 && s.closures[id].calls >= 2) {
+            let plan = compile_roots(mut s,[body])?
+            s.closures[id].plan = .Some(plan)
+            return execute_plan(mut s,env,plan)?
+        }
+    }
+    eval(mut s,env,body)?
+}
+
+priv fn take_operand(mut stack: Vec<Value>) -> Value fails { Error } {
+    let .Ok(x) = try stack.pop() else { fail Error { message: "empty bytecode operand stack" } }
+    x
+}
+
+priv fn invoke_instruction(mut s: Runtime, env: u64, id: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let node = s.code[id].clone()
+    let head = s.code[node.args[0]].text.clone()
+    let saved = s.current_call
+    s.current_call = .Some(id)
+    defer { s.current_call = saved }
+    builtin(mut s,env,head,args,node.names) catch {
+        Error { message, call } => {
+            if !call.is_empty() { fail Error { message, call } }
+            fail Error { message, call: syntax_text(s,id,0) }
+        }
+        _ => ?
+    }
+}
+
+/// Copy a single instruction at a time. A callback can recursively compile
+/// another function and grow both the plan table and the syntax arena.
+priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if id >= s.plans.len() { fail Error { message: "expired compiled expression" } }
+    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    s.depth += 1
+    defer { s.depth -= 1 }
+    let stack: Vec<Value> = []
+    let pc: u64 = 0
+    while pc < s.plans[id].code.len() {
+        if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
+        s.steps += 1
+        let inst = s.plans[id].code[pc]
+        pc += 1
+        match inst.op {
+            .Literal => {
+                stack.push(s.plans[id].constants[inst.operand].clone())
+                s.visible = true
+            }
+            .Lookup => {
+                let key = s.code[inst.node].text.clone()
+                stack.push(lookup_symbol(mut s,env,key,false)?)
+                s.visible = true
+            }
+            .Discard => { let _ = take_operand(mut stack)? }
+            .Visible => { s.visible = true }
+            .InvisibleNull => {
+                stack.push(Value {})
+                s.visible = false
+            }
+            .Store => {
+                let rhs = take_operand(mut stack)?
+                let outer = s.code[s.code[inst.node].args[0]].text == "<<-"
+                assign(mut s,env,inst.operand,outer,rhs)?
+                stack.push(move rhs)
+                s.visible = false
+            }
+            .IfFalse => {
+                let x = take_operand(mut stack)?
+                if !condition_true(x)? { pc = inst.operand }
+            }
+            .GoTo => { pc = inst.operand }
+            .Guard => {
+                let name = s.code[s.code[inst.node].args[0]].text.clone()
+                if locate_binding(s,env,name).is_some() || !reaches_frame(s,env,2) {
+                    stack.push(eval(mut s,env,inst.node)?)
+                    pc = inst.operand
+                }
+            }
+            .Invoke => {
+                let args: Vec<Value> = []
+                for i in 0..inst.operand { args.push(take_operand(mut stack)?) }
+                args.reverse()
+                stack.push(invoke_instruction(mut s,env,inst.node,args)?)
+            }
+            .Interpret => stack.push(eval(mut s,env,inst.node)?)
+        }
+    }
+    if stack.len() != 1 { fail Error { message: "invalid bytecode stack depth" } }
+    take_operand(mut stack)?
+}

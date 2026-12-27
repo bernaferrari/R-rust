@@ -1,0 +1,259 @@
+namespace rblood
+
+priv fn plot_side(args: Vec<Value>, names: Vec<str>, pos: u64, fallback: f64) -> u64 fails { Error } {
+    let side = checked_count(io_number(args,names,"side",pos,fallback))?
+    if side < 1 || side > 4 { fail Error { message:"invalid axis number" } }
+    side
+}
+
+priv fn graphic_ticks(v: Viewport, horizontal: bool, divisions: f64) -> Value {
+    let a = if horizontal { v.xmin } else { v.ymin }
+    let b = if horizontal { v.xmax } else { v.ymax }
+    let log = if horizontal { v.xlog } else { v.ylog }
+    let step = tick_step(b-a,divisions)
+    let out = Value { kind:.Double }
+    if !step.is_finite() || step<=0.0 { return out }
+    let start = (a.min(b)/step).ceil()
+    for j in 0..10000 {
+        let point = (start+j.to_f64())*step
+        if point > a.max(b)+step*1e-10 { break }
+        out.nums.push(if log { std.f64.pow(10.0,point) } else { point })
+    }
+    if b<a { out.nums.reverse() }
+    out
+}
+
+priv fn custom_axis(mut d: PlotSurface, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let v = d.viewport
+    let side = plot_side(args,names,0,0.0)?
+    let horizontal = side==1 || side==3
+    let direction = if side==1 || side==4 { 1.0 } else { -1.0 }
+    let ticks = graphic_ticks(v,horizontal,5.0)
+    if name=="axTicks" { return ticks }
+    if argument(names,"at",1) is .Some(i) && args[i].kind != .Null {
+        if !args[i].is_numeric() { fail Error { message:"invalid 'at' argument" } }
+        ticks = args[i].clone()
+        ticks.kind = .Double
+    }
+    let labels = argument(names,"labels",2)
+    let show = true
+    if labels is .Some(i) {
+        if args[i].kind == .Logical { show = io_flag(args,names,"labels",2,true) }
+        else if args[i].len() != ticks.len() { fail Error { message:"'at' and 'labels' lengths differ" } }
+    }
+    let stroke = plot_color(args,names,"col",0,"black")?
+    let font_color = plot_color(args,names,"col.axis",0,"black")?
+    let las = io_number(args,names,"las",std.u64.MAX,0.0)
+    let rotate = if horizontal { las==2.0 || las==3.0 } else { las==0.0 || las==3.0 }
+    let edge = match side { 1 => v.bottom, 2 => v.left, 3 => v.top, _ => v.right }
+    let base = edge+direction*io_number(args,names,"line",4,0.0)*14.4
+    if argument(names,"pos",5) is .Some(i) {
+        let pos = plot_number(args[i],0)
+        if pos.is_finite() { base = if horizontal { plot_y(v,pos) } else { plot_x(v,pos) } }
+    }
+    let draw = io_flag(args,names,"tick",3,true)
+    if draw {
+        let path = if horizontal { "M${svg_num(v.left)} ${svg_num(base)}H${svg_num(v.right)}" }
+            else { "M${svg_num(base)} ${svg_num(v.top)}V${svg_num(v.bottom)}" }
+        d.body.push("<path d=\"$path\" stroke=\"$stroke\"/>\n")
+    }
+    for k in 0..ticks.len() {
+        let t = plot_number(ticks,k)
+        if !t.is_finite() { continue }
+        let p = if horizontal { plot_x(v,t) } else { plot_y(v,t) }
+        if !p.is_finite() || (horizontal && (p<v.left || p>v.right)) || (!horizontal && (p<v.top || p>v.bottom)) { continue }
+        let x = if horizontal { p } else { base }
+        let y = if horizontal { base } else { p }
+        if draw {
+            let axis = if horizontal { "v" } else { "h" }
+            d.body.push("<path d=\"M${svg_num(x)} ${svg_num(y)}$axis${svg_num(6.0*direction)}\" stroke=\"$stroke\"/>\n")
+        }
+        if show {
+            let label = if labels is .Some(i) && args[i].kind != .Logical { args[i].text(k) } else { decimal(t,7) }
+            let a = if horizontal { x } else { x+direction*19.0 }
+            let b = if horizontal { y+direction*17.0+4.0 } else { y+4.0 }
+            let style = " fill=\"$font_color\""
+            if rotate { style.push(" transform=\"rotate(-90 ${svg_num(a)} ${svg_num(b)})\"") }
+            svg_label(mut d.body,a,b,label,style)
+        }
+    }
+    ticks
+}
+
+priv fn coordinate_span(d: PlotSurface, horizontal: bool, units: str) -> (f64,f64) fails { Error } {
+    let v = d.viewport
+    let size = if horizontal { d.width } else { d.height }
+    let origin = if horizontal { v.left } else { d.height-v.bottom }
+    let span = if horizontal { v.right-v.left } else { v.bottom-v.top }
+    match units {
+        "device" => if horizontal { (0.0,1.0) } else { (d.height,-1.0) }
+        "ndc" => (0.0,size)
+        "inches" => (0.0,72.0)
+        "npc" => (origin,span)
+        "nfc" => {
+            let panel = panel_figure(d,d.layout.current)
+            if horizontal { (panel.left,panel.right-panel.left) } else { (d.height-panel.bottom,panel.bottom-panel.top) }
+        }
+        "nic" => {
+            let margins = margin_points(d,true)
+            if horizontal { (margins[1],size-margins[1]-margins[3]) } else { (margins[0],size-margins[0]-margins[2]) }
+        }
+        "chars" => (0.0,graph_scale(d,"ps",12.0)*(if horizontal { 0.9 } else { 1.2 }))
+        "lines" => (0.0,graph_scale(d,"ps",12.0)*1.2*graph_scale(d,"mex",1.0))
+        "user" => {
+            let a = if horizontal { v.xmin } else { v.ymin }
+            let b = if horizontal { v.xmax } else { v.ymax }
+            let scale = span/(b-a)
+            (origin-a*scale,scale)
+        }
+        _ => fail Error { message:"invalid coordinate system '$units'" }
+    }
+}
+
+priv fn plot_convert(d: PlotSurface, horizontal: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || !args[0].is_numeric() { fail Error { message:"numeric coordinates required" } }
+    let from = io_string(args,names,"from",1,"user")
+    let to = io_string(args,names,"to",2,"user")
+    let (a,m) = coordinate_span(d,horizontal,from)?
+    let (b,q) = coordinate_span(d,horizontal,to)?
+    let log = if horizontal { d.viewport.xlog } else { d.viewport.ylog }
+    let result = Value { kind:.Double,na:args[0].na.clone() }
+    for t in args[0].nums {
+        let u = if log && from=="user" { t.log10() } else { t }
+        let z = (a+m*u-b)/q
+        result.nums.push(if log && to=="user" { std.f64.pow(10.0,z) } else { z })
+    }
+    result
+}
+
+priv fn plot_extras(mut d: PlotSurface, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let v = d.viewport
+    let color = plot_color(args,names,"col",0,if name=="grid" { "#d3d3d3" } else { "black" })?
+    let width = plot_width(args,names)?
+    if name == "box" {
+        d.body.push("<rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\" fill=\"none\" stroke=\"$color\"$width/>\n")
+        return
+    }
+    if name == "grid" {
+        d.body.push("<g clip-path=\"url(#${d.clip})\" stroke=\"$color\"$width>\n")
+        for axis in 0..2 {
+            let horizontal = axis==0
+            let key = if horizontal { "nx" } else { "ny" }
+            let ticks = graphic_ticks(v,horizontal,5.0)
+            if argument(names,key,axis) is .Some(i) && args[i].kind != .Null {
+                if args[i].is_na(0) { continue }
+                let n = checked_count(plot_number(args[i],0))?
+                if n>10000 { fail Error { message:"too many grid lines" } }
+                ticks.nums.clear()
+                let start = if horizontal { v.xmin } else { v.ymin }
+                let stop = if horizontal { v.xmax } else { v.ymax }
+                let log = if horizontal { v.xlog } else { v.ylog }
+                for j in 1..n {
+                    let t = start+(stop-start)*j.to_f64()/n.to_f64()
+                    ticks.nums.push(if log { std.f64.pow(10.0,t) } else { t })
+                }
+            }
+            for t in ticks.nums {
+                let path = if horizontal { "M${svg_num(plot_x(v,t))} ${svg_num(v.top)}V${svg_num(v.bottom)}" }
+                    else { "M${svg_num(v.left)} ${svg_num(plot_y(v,t))}H${svg_num(v.right)}" }
+                d.body.push("<path d=\"$path\"/>\n")
+            }
+        }
+        d.body.push("</g>\n")
+        return
+    }
+    if args.is_empty() { fail Error { message:"missing argument to '$name'" } }
+    let rug = name=="rug"
+    let side = plot_side(args,names,if rug { 2 } else { 1 },if rug { 1.0 } else { 3.0 })?
+    let horizontal = side==1 || side==3
+    let direction = if side==1 || side==4 { 1.0 } else { -1.0 }
+    let base = match side { 1 => v.bottom, 2 => v.left, 3 => v.top, _ => v.right }
+    let length = io_number(args,names,"ticksize",1,0.03)*(if horizontal { v.bottom-v.top } else { v.right-v.left })
+    let line = io_number(args,names,"line",2,0.0)
+    let at = argument(names,"at",std.u64.MAX)
+    for i in 0..args[0].len() {
+        let point = if rug { plot_number(args[0],i) } else if at is .Some(k) { plot_number(args[k],i) } else { std.f64.NAN }
+        let pos = if point.is_finite() { if horizontal { plot_x(v,point) } else { plot_y(v,point) } }
+            else if rug { continue } else if horizontal { (v.left+v.right)/2.0 } else { (v.top+v.bottom)/2.0 }
+        if !pos.is_finite() { continue }
+        if rug {
+            let path = if horizontal { "M${svg_num(pos)} ${svg_num(base)}v${svg_num(-direction*length)}" }
+                else { "M${svg_num(base)} ${svg_num(pos)}h${svg_num(-direction*length)}" }
+            d.body.push("<path d=\"$path\" stroke=\"$color\"$width/>\n")
+        } else {
+            let offset = base+direction*(line+0.7)*14.4
+            let x = if horizontal { pos } else { offset }
+            let y = if horizontal { offset+4.0 } else { pos }
+            let style = " fill=\"$color\""
+            if !horizontal { style.push(" transform=\"rotate(-90 ${svg_num(x)} ${svg_num(y)})\"") }
+            svg_label(mut d.body,x,y,args[0].text(i),style)
+        }
+    }
+}
+
+priv fn draw_legend(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"x",0) else { fail Error { message:"missing legend position" } }
+    let place = args[k]
+    let anchored = place.kind==.Character
+    let .Some(li) = argument(names,"legend",if anchored { 1 } else { 2 }) else { fail Error { message:"missing legend labels" } }
+    let labels = args[li]
+    if labels.len()==0 { fail Error { message:"'legend' is of length 0" } }
+    let v = d.viewport
+    let scale = io_number(args,names,"cex",std.u64.MAX,1.0)
+    if scale<=0.0 || !scale.is_finite() { fail Error { message:"invalid legend scale" } }
+    let spacing = 17.0*scale
+    let height = (labels.len().to_f64()+0.5)*spacing
+    let width: f64 = 0.0
+    for i in 0..labels.len() { width = width.max(46.0+labels.text(i).len().to_f64()*7.5) }
+    width *= scale
+    let left = plot_x(v,plot_number(place,0))
+    let top = plot_y(v,io_number(args,names,"y",1,std.f64.NAN))
+    if anchored {
+        let position = place.text(0)
+        if !(position is "bottomright" | "bottom" | "bottomleft" | "left" | "topleft" | "top" | "topright" | "right" | "center") {
+            fail Error { message:"invalid legend position" }
+        }
+        let inset = io_number(args,names,"inset",std.u64.MAX,0.0)
+        left = if position.contains("left") { v.left+inset*(v.right-v.left) }
+            else if position.contains("right") { v.right-width-inset*(v.right-v.left) } else { (v.left+v.right-width)*0.5 }
+        top = if position.contains("top") { v.top+inset*(v.bottom-v.top) }
+            else if position.contains("bottom") { v.bottom-height-inset*(v.bottom-v.top) } else { (v.top+v.bottom-height)*0.5 }
+    }
+    if !left.is_finite() || !top.is_finite() { fail Error { message:"invalid legend coordinates" } }
+    let draw = io_flag(args,names,"plot",std.u64.MAX,true)
+    if draw && io_string(args,names,"bty",std.u64.MAX,"o")!="n" {
+        let bg = plot_color(args,names,"bg",0,d.background)?
+        let border = plot_color(args,names,"box.col",0,"black")?
+        d.body.push("<rect x=\"${svg_num(left)}\" y=\"${svg_num(top)}\" width=\"${svg_num(width)}\" height=\"${svg_num(height)}\" fill=\"$bg\" stroke=\"$border\"/>\n")
+    }
+    let scale_x = (v.xmax-v.xmin)/(v.right-v.left)
+    let scale_y = (v.ymax-v.ymin)/(v.bottom-v.top)
+    let xs = Value { kind:.Double }
+    let ys = Value { kind:.Double }
+    for i in 0..labels.len() {
+        let y = top+(i.to_f64()+0.75)*spacing
+        let tx = left+37.0*scale
+        xs.nums.push(v.xmin+(tx-v.left)*scale_x)
+        ys.nums.push(v.ymax-(y-v.top)*scale_y)
+        if !draw { continue }
+        let color = plot_color(args,names,"col",i,"black")?
+        let text_color = plot_color(args,names,"text.col",i,"black")?
+        if names.contains("fill") {
+            let fill = plot_color(args,names,"fill",i,"none")?
+            d.body.push("<rect x=\"${svg_num(left+7.0*scale)}\" y=\"${svg_num(y-5.0*scale)}\" width=\"${svg_num(22.0*scale)}\" height=\"${svg_num(10.0*scale)}\" fill=\"$fill\" stroke=\"black\"/>\n")
+        } else {
+            if names.contains("lty") || names.contains("lwd") {
+                let style = plot_width(args,names)?
+                d.body.push("<path d=\"M${svg_num(left+6.0*scale)} ${svg_num(y)}h${svg_num(24.0*scale)}\" stroke=\"$color\"$style/>\n")
+            }
+            if argument(names,"pch",std.u64.MAX) is .Some(j) {
+                let code = plot_number(args[j],i)
+                if code>=0.0 && code<=255.0 { point_symbol(mut d.body,left+18.0*scale,y,2.7*scale,code.to_u64(),color,"none") }
+            }
+        }
+        d.body.push("<text x=\"${svg_num(tx)}\" y=\"${svg_num(y+4.0*scale)}\" font-size=\"${svg_num(12.0*scale)}\" fill=\"$text_color\">${xml_text(labels.text(i))}</text>\n")
+    }
+    let rect = named_list([number(width*scale_x),number(height*scale_y),number(v.xmin+(left-v.left)*scale_x),number(v.ymax-(top-v.top)*scale_y)],["w","h","left","top"])?
+    let text = named_list([xs,ys],["x","y"])?
+    named_list([rect,text],["rect","text"])?
+}

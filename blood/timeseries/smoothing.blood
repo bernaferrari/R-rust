@@ -1,0 +1,85 @@
+namespace rblood
+
+// A' B A, retaining column-major order and skipping zeros in sparse
+// companion matrices. Both backward information updates have this form.
+priv fn kalman_quadratic(a: Vec<f64>, b: Vec<f64>, n: u64) -> Vec<f64> {
+    let product = Vec.filled<f64>(n*n,0.0)
+    let result = Vec.filled<f64>(n*n,0.0)
+    for j in 0..n {
+        for k in 0..n {
+            let w = a[k+j*n]
+            if w == 0.0 { continue }
+            for i in 0..n { product[i+j*n] += b[i+k*n]*w }
+        }
+    }
+    for i in 0..n {
+        for k in 0..n {
+            let w = a[k+i*n]
+            if w == 0.0 { continue }
+            for j in 0..n { result[i+j*n] += w*product[k+j*n] }
+        }
+    }
+    result
+}
+
+// Fixed-interval smoother, as in r-stats/src/arima.rs kalman_smooth.
+// Record each prior before conditioning on its observation. Traverse the
+// priors backwards with the information vector r and matrix N. This avoids
+// ever inverting a potentially singular predicted covariance.
+priv fn kalman_smooth(mut model: KalmanState, x: Value, nit: f64) -> Value fails { Error } {
+    let n = model.size
+    let rows = x.len()
+    let count = matrix_count([rows,n,n])?
+    let means = Vec.filled<f64>(rows*n,0.0)
+    let priors = Vec.filled<f64>(count,0.0)
+    for t in 0..rows {
+        kalman_advance(mut model,t.to_f64() > nit)
+        for i in 0..n { means[i+t*n] = model.a[i] }
+        for i in 0..(n*n) { priors[i+t*n*n] = model.prior[i] }
+        if x.is_na(t) || x.is_nan(t) {
+            model.posterior = model.prior.clone()
+        } else {
+            let (pred,gain,load) = kalman_observation(model)
+            if gain <= 0.0 || !gain.is_finite() { fail Error { message: "invalid innovation variance" } }
+            kalman_condition(mut model,x.nums[t]-pred,gain,load)
+        }
+    }
+    let smooth = Value { kind: .Double, dim: [rows,n], nums: Vec.filled(rows*n,0.0) }
+    let variance = Value { kind: .Double, dim: [rows,n,n], nums: Vec.filled(count,0.0) }
+    let r = Vec.filled<f64>(n,0.0)
+    let info = Vec.filled<f64>(n*n,0.0)
+    let t = rows
+    while t > 0 {
+        t -= 1
+        for i in 0..n { model.a[i] = means[i+t*n] }
+        for i in 0..(n*n) { model.prior[i] = priors[i+t*n*n] }
+        let (pred,gain,load) = kalman_observation(model)
+        let missing_row = x.is_na(t) || x.is_nan(t)
+        let precision = if missing_row { 0.0 } else { 1.0/gain }
+        let error = if missing_row { 0.0 } else { x.nums[t]-pred }
+        let l = model.transition.clone()
+        for i in 0..n {
+            let w: f64 = 0.0
+            for k in 0..n { w += model.transition[i+k*n]*load[k] }
+            for j in 0..n { l[i+j*n] -= w*precision*model.z[j] }
+        }
+        let next = Vec.filled<f64>(n,0.0)
+        info = kalman_quadratic(l,info,n)
+        for i in 0..n {
+            next[i] = model.z[i]*error*precision
+            for j in 0..n {
+                next[i] += l[j+i*n]*r[j]
+                info[i+j*n] += model.z[i]*model.z[j]*precision
+            }
+        }
+        r = move next
+        let reduction = kalman_quadratic(model.prior,info,n)
+        for i in 0..n {
+            let value = model.a[i]
+            for j in 0..n { value += model.prior[i+j*n]*r[j] }
+            smooth.nums[t+rows*i] = value
+        }
+        for k in 0..(n*n) { variance.nums[t+rows*k] = model.prior[k]-reduction[k] }
+    }
+    Value { kind: .List, names: ["smooth","var"], items: [move smooth,move variance] }
+}

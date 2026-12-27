@@ -1,0 +1,246 @@
+namespace rblood
+
+/// A variable is one evaluated expression (including transformations like
+/// log(x)). A term is a set of variable indices. This keeps x:y and y:x
+/// identical while preserving the variable order in the source.
+priv struct Terms {
+    intercept: bool = true
+    labels: Vec<str> = []
+    predictors: Vec<Value> = []
+    groups: Vec<Vec<u64>> = []
+    dots: Vec<str> = []
+}
+
+priv fn term_variable(mut terms: Terms, expr: Value) -> u64 {
+    let label = deparse_value(expr)
+    if (try terms.labels.index_of(label)) is .Ok(i) { return i }
+    let i = terms.labels.len()
+    terms.labels.push(move label)
+    terms.predictors.push(expr.clone())
+    i
+}
+
+priv fn include_term(mut groups: Vec<Vec<u64>>, group: Vec<u64>, add: bool) fails { Error } {
+    if group.is_empty() { return }
+    if (try groups.index_of(group)) is .Ok(i) {
+        if !add { let _ = groups.remove(i) ?? [] }
+        return
+    }
+    if !add { return }
+    if groups.len() >= 4096 { fail Error { message: "model formula has too many terms" } }
+    groups.push(group.clone())
+}
+
+priv fn cross_terms(mut result: Vec<Vec<u64>>, left: Vec<Vec<u64>>, right: Vec<Vec<u64>>) fails { Error } {
+    for a in left {
+        for b in right {
+            let joined = a.clone()
+            for id in b { if !joined.contains(id) { joined.push(id) } }
+            joined.sort()
+            include_term(mut result,joined,true)?
+        }
+    }
+}
+
+priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec<u64>> fails { Error } {
+    if expr.is_numeric() && expr.len() == 1 {
+        if expr.nums[0] == 1.0 { terms.intercept = positive; return [] }
+        if expr.nums[0] == 0.0 { terms.intercept = !positive; return [] }
+        fail Error { message: "invalid model formula in ExtractVars" }
+    }
+    let groups: Vec<Vec<u64>> = []
+    if expr.kind is .Symbol && expr.text(0) == "." {
+        if terms.dots.is_empty() { fail Error { message: "'.' in formula and no 'data' argument" } }
+        let columns = terms.dots.clone()
+        for key in columns {
+            let id = term_variable(mut terms,symbol(key))
+            include_term(mut groups,[id],true)?
+        }
+        return groups
+    }
+    if expr.kind is .Language && !expr.items.is_empty() {
+        let op = expr.items[0].text(0)
+        if expr.items.len() == 2 && op is "(" | "+" | "-" {
+            let nested = expand_formula(mut terms,expr.items[1],if op == "-" { !positive } else { positive })?
+            if op == "-" { return [] }
+            return nested
+        }
+        if expr.items.len() == 3 && op is "+" | "-" | "*" | ":" | "/" | "^" | "%in%" {
+            let left = expand_formula(mut terms,expr.items[1],positive)?
+            if op == "^" {
+                let power = expr.items[2].nums.get_cloned(0) ?? 0.0
+                if power < 2.0 || power > 160.0 || power != power.trunc() { fail Error { message: "invalid power in formula" } }
+                groups = left.clone()
+                for _ in 1..power.to_u64() {
+                    let previous = groups.clone()
+                    cross_terms(mut groups,previous,left)?
+                    if previous.len() == groups.len() { break }
+                }
+                return groups
+            }
+            let right = expand_formula(mut terms,expr.items[2],if op == "-" { !positive } else { positive })?
+            if !(op is ":" | "%in%") { groups = left.clone() }
+            if op is "+" | "-" | "*" {
+                for term in right { include_term(mut groups,term,op != "-")? }
+            }
+            if op is "*" | ":" { cross_terms(mut groups,left,right)? }
+            if op is "/" | "%in%" {
+                let parent = if op == "/" { left.clone() } else { right.clone() }
+                let children = if op == "/" { right.clone() } else { left.clone() }
+                let nested: Vec<u64> = []
+                for group in parent { for id in group { if !nested.contains(id) { nested.push(id) } } }
+                cross_terms(mut groups,[nested],children)?
+            }
+            return groups
+        }
+    }
+    let id = term_variable(mut terms,expr)
+    [[id]]
+}
+
+priv fn parse_terms(formula: Value, columns: Vec<str>) -> Terms fails { Error } {
+    if formula.kind != .Language || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
+        fail Error { message: "invalid model formula" }
+    }
+    let terms = Terms {}
+    for key in columns {
+        if formula.items.len() != 3 || key != deparse_value(formula.items[1]) { terms.dots.push(key.clone()) }
+    }
+    let groups = expand_formula(mut terms,formula.items[formula.items.len()-1],true)?
+    // Stable order by interaction degree, then by first appearance.
+    for degree in 1..=terms.labels.len() {
+        for group in groups { if group.len() == degree { terms.groups.push(group.clone()) } }
+    }
+    terms
+}
+
+priv fn term_name(terms: Terms, group: Vec<u64>) -> str {
+    let labels: Vec<str> = []
+    for j in group { labels.push(terms.labels[j].clone()) }
+    std.text.join(labels,":")
+}
+
+// When a lower-order term already accounts for the baseline, use contrasts
+// for this factor. Otherwise the interaction needs every indicator column.
+priv fn factor_code(terms: Terms, group: Vec<u64>, j: u64) -> u64 {
+    if group.len() == 1 { return 1 }
+    let other: Vec<u64> = []
+    for id in group { if id != j { other.push(id) } }
+    if terms.groups.contains(other) { 1 } else { 2 }
+}
+
+priv fn term_object(formula: Value, terms: Terms) -> Value fails { Error } {
+    let result = formula.clone()
+    result.classes = ["terms","formula"]
+    let response = formula.items.len() == 3
+    let labels = Value { kind: .Character }
+    let order = Value { kind: .Integer }
+    let variables: Vec<Value> = [symbol("list")]
+    let rows: Vec<str> = []
+    if response { variables.push(formula.items[1].clone()); rows.push(deparse_value(formula.items[1])) }
+    for j in 0..terms.labels.len() {
+        variables.push(terms.predictors[j].clone())
+        rows.push(terms.labels[j].clone())
+    }
+    let factors = Value { kind: .Integer, dim: [rows.len(),terms.groups.len()] }
+    for group in terms.groups {
+        labels.strings.push(term_name(terms,group))
+        order.nums.push(group.len().to_f64())
+        if response { factors.nums.push(0.0) }
+        for j in 0..terms.labels.len() {
+            factors.nums.push(if group.contains(j) { factor_code(terms,group,j).to_f64() } else { 0.0 })
+        }
+    }
+    label_matrix(mut factors,move rows,labels.strings.clone())
+    result.attrs.insert("variables",as_call(move variables,[])?)
+    result.attrs.insert("factors",move factors)
+    result.attrs.insert("term.labels",move labels)
+    result.attrs.insert("order",move order)
+    result.attrs.insert("intercept",integer(if terms.intercept { 1 } else { 0 }))
+    result.attrs.insert("response",integer(if response { 1 } else { 0 }))
+    result
+}
+
+priv fn term_subset(a: Vec<str>, b: Vec<str>) -> bool {
+    for item in a { if !b.contains(item) { return false } }
+    true
+}
+
+priv fn scope_candidates(current: Vec<str>, upper: Vec<str>, add: bool) -> Value {
+    let out = Value { kind: .Character }
+    let candidates = if add { upper.clone() } else { current.clone() }
+    for label in candidates {
+        if add && current.contains(label) { continue }
+        if !add && upper.contains(label) { continue }
+        let parts = label.split(":")
+        let allowed = true
+        for other in candidates {
+            if label == other { continue }
+            let sub = other.split(":")
+            if add && sub.len() < parts.len() && term_subset(sub,parts) && !current.contains(other) { allowed = false }
+            if !add && sub.len() > parts.len() && term_subset(parts,sub) { allowed = false }
+        }
+        if allowed { out.strings.push(label.clone()) }
+    }
+    out
+}
+
+priv fn factor_scope(args: Vec<Value>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "missing scope" } }
+    let current = axis_labels(args[0],1)
+    let upper = axis_labels(model_field(args[1],"add") ?? Value {},1)
+    let lower = axis_labels(model_field(args[1],"drop") ?? Value {},1)
+    Value { kind: .List, names: ["drop","add"], items: [scope_candidates(current,lower,false),scope_candidates(current,upper,true)] }
+}
+
+priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "drop.scope" | "add.scope" {
+        let current: Vec<str> = []
+        let other: Vec<str> = []
+        for group in terms.groups { current.push(term_name(terms,group)) }
+        if args.len() > 1 {
+            let upper = parse_terms(args[1],[])?
+            for group in upper.groups { other.push(term_name(upper,group)) }
+        }
+        return scope_candidates(current,other,name == "add.scope")
+    }
+    let drop = if name == "drop.terms" && args.len() > 1 { args[1].nums.clone() } else { [] }
+    let rhs = Value {}
+    for i in 0..terms.groups.len() {
+        if drop.contains((i+1).to_f64()) { continue }
+        let item = Value {}
+        for j in terms.groups[i] {
+            if item.kind == .Null { item = terms.predictors[j].clone() }
+            else { item = as_call([symbol(":"),item.clone(),terms.predictors[j].clone()],[])? }
+        }
+        if rhs.kind == .Null { rhs = move item }
+        else { rhs = as_call([symbol("+"),rhs.clone(),item],[])? }
+    }
+    if rhs.kind == .Null { rhs = number(if terms.intercept { 1.0 } else { 0.0 }) }
+    else if !terms.intercept { rhs = as_call([symbol("-"),rhs.clone(),number(1.0)],[])? }
+    let items: Vec<Value> = [symbol("~")]
+    if name == "drop.terms" && formula.items.len() == 3 && io_flag(args,names,"keep.response",2,false) {
+        items.push(formula.items[1].clone())
+    }
+    items.push(move rhs)
+    let updated = as_call(move items,[])?
+    if formula.attrs.lookup(".Environment") is .Some(e) { updated.attrs.insert(".Environment",e.clone()) }
+    term_object(updated,parse_terms(updated,[])?)?
+}
+
+priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
+    if args.len() < 2 { fail Error { message: "missing variables" } }
+    let frame = model_field(args[0],"model")?
+    let terms = parse_terms(args[1],frame.names)?
+    let parent = if args[1].attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope = data_mask(mut s,parent,frame)?
+    for j in 0..terms.labels.len() {
+        if frame.names.contains(terms.labels[j]) { continue }
+        let x = predictor(mut s,scope,terms.predictors[j])?
+        if x.len() != frame_rows(frame) { fail Error { message: "variable lengths differ" } }
+        model_add(mut frame,terms.labels[j],move x)
+    }
+    frame
+}

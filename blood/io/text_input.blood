@@ -1,0 +1,178 @@
+namespace rblood
+
+// A connection owns two cursors. Pushback is consumed before the next
+// physical byte. A caller can stop after any record and commit both.
+priv struct LineInput {
+    position: u64 = 0
+    pending: Vec<str> = []
+    skip_nul: bool = false
+    latin: bool = false
+    saw_nul: bool = false
+    partial: bool = false
+}
+
+priv fn start_input(fs: Files, cursor: ReadCursor, skip_nul: bool, latin: bool) -> LineInput {
+    let input = LineInput { position: cursor.offset, skip_nul, latin }
+    if cursor.handle_id is .Some(id) { input.pending = fs.connections[id].pending.clone() }
+    input
+}
+
+priv fn commit_input(mut fs: Files, cursor: ReadCursor, move input: LineInput) {
+    if cursor.handle_id is .Some(id) {
+        fs.connections[id].position = input.position
+        fs.connections[id].pending = input.pending
+    }
+}
+
+priv fn input_line(bytes: Vec<u8>, mut input: LineInput) -> Option<str> fails { Error } {
+    let line = ""
+    while !input.pending.is_empty() {
+        let next = input.pending.pop() ?? ""
+        if next.find("\n") is .Some(split) {
+            if split+1 < next.len() { input.pending.push(next[split+1..].clone()) }
+            line.push(next[0..split])
+            return .Some(move line)
+        }
+        line.push(next)
+    }
+    let pos = input.position
+    if pos >= bytes.len() {
+        if line.is_empty() { return .None }
+        input.partial = true
+        return .Some(move line)
+    }
+    if pos == 0 && !input.latin && bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
+        pos = 3
+        if pos == bytes.len() && line.is_empty() { input.position = pos; return .None }
+    }
+    let start = pos
+    let nul = false
+    while pos < bytes.len() && bytes[pos] != '\n' && bytes[pos] != '\r' {
+        if bytes[pos] == 0 { nul = true }
+        pos += 1
+    }
+    if nul && !input.skip_nul { input.saw_nul = true }
+    if input.latin {
+        for j in start..pos {
+            if bytes[j] == 0 { if input.skip_nul { continue } else { break } }
+            line.push(std.text.from_scalar(bytes[j].to_u32()))
+        }
+    } else if nul {
+        let data: Vec<u8> = []
+        for j in start..pos {
+            if bytes[j] == 0 { if input.skip_nul { continue } else { break } }
+            data.push(bytes[j])
+        }
+        let token = std.text.from_utf8(data) catch {
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in input" }
+        }
+        line.push(token)
+    } else {
+        let token = std.text.from_utf8_slice(bytes[start..pos]) catch {
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in input" }
+        }
+        line.push(token)
+    }
+    input.partial = pos == bytes.len()
+    if pos < bytes.len() && bytes[pos] == '\r' { pos += 1 }
+    if pos < bytes.len() && bytes[pos] == '\n' { pos += 1 }
+    input.position = pos
+    .Some(move line)
+}
+
+priv fn text_characters(bytes: Vec<u8>, mut pos: u64, counts: Value, by_bytes: bool) -> Value fails { Error } {
+    let out = Value { kind: .Character }
+    for i in 0..counts.len() {
+        if counts.is_na(i) || !counts.is_numeric() || !counts.nums[i].is_finite() || counts.nums[i] < 0.0 {
+            fail Error { message: "invalid 'nchars' argument" }
+        }
+        if pos >= bytes.len() { break }
+        let n = counts.nums[i].to_u64()
+        let start = pos
+        if by_bytes { pos += std.num.min(n,bytes.len()-pos) }
+        else {
+            let chars: u64 = 0
+            while pos < bytes.len() && chars < n {
+                pos += 1
+                while pos < bytes.len() && (bytes[pos] & 192) == 128 { pos += 1 }
+                chars += 1
+            }
+        }
+        let end = start
+        while end < pos && bytes[end] != 0 { end += 1 }
+        let part = std.text.from_utf8_slice(bytes[start..end]) catch {
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in input" }
+        }
+        out.strings.push(move part)
+    }
+    out
+}
+
+priv fn text_read_lines(bytes: Vec<u8>, mut input: LineInput, n: u64) -> Value fails { Error } {
+    let out = Value { kind: .Character }
+    while out.len() < n {
+        let .Some(line) = input_line(bytes,mut input)? else { break }
+        out.strings.push(move line)
+    }
+    out
+}
+
+priv fn decompress_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    if bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd { return xz_unpack(bytes)? }
+    std.compress.gzip.decompress(bytes,MAX_LENGTH) catch {
+        err => fail Error { message: "invalid gzip input: $err" }
+    }
+}
+
+priv fn input_compressed(fs: Files, cursor: ReadCursor) -> bool {
+    if cursor.handle_id.is_some() { return false }
+    let bytes = fs.entries[cursor.entry].bytes
+    (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
+        (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd)
+}
+
+priv fn read_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
+    if !lines {
+        let .Some(j) = argument(names,"nchars",1) else { fail Error { message: "missing 'nchars' argument" } }
+        let by_bytes = io_flag(args,names,"useBytes",2,false)
+        if args[index].kind == .Raw {
+            let data = args[index].nums.map { b => b.to_u8() }
+            let pos: u64 = 0
+            return text_characters(data,mut pos,args[j],by_bytes)?
+        }
+        let cursor = read_cursor(mut fs,args[index])?
+        let pos = cursor.offset
+        let value = text_characters(fs.entries[cursor.entry].bytes,mut pos,args[j],by_bytes)?
+        if cursor.handle_id is .Some(id) { fs.connections[id].position = pos }
+        return value
+    }
+    let report = read_line_report(mut fs,args,names,index)?
+    report.value
+}
+
+priv struct LineReport {
+    value: Value
+    partial: bool
+    nul: bool
+}
+
+priv fn read_line_report(mut fs: Files, args: Vec<Value>, names: Vec<str>, index: u64) -> LineReport fails { Error } {
+    let n = io_number(args,names,"n",1,-1.0)
+    if !n.is_finite() { fail Error { message: "invalid 'n' argument" } }
+    let limit = if n < 0.0 { std.u64.MAX } else { n.to_u64() }
+    let cursor = read_cursor(mut fs,args[index])?
+    let latin = std.text.lower(io_string(args,names,"encoding",4,"")) is "latin1" | "iso-8859-1"
+    let input = start_input(fs,cursor,io_flag(args,names,"skipNul",5,false),latin)
+    let lines_read = if input_compressed(fs,cursor) {
+        let bytes = decompress_input(fs.entries[cursor.entry].bytes)?
+        text_read_lines(bytes,mut input,limit)?
+    } else { text_read_lines(fs.entries[cursor.entry].bytes,mut input,limit)? }
+    let partial = input.partial
+    let nul = input.saw_nul
+    commit_input(mut fs,cursor,move input)
+    if !io_flag(args,names,"ok",2,true) && n > 0.0 && lines_read.len() < limit {
+        fail Error { message: "too few lines read in readLines" }
+    }
+    LineReport { value: lines_read, partial, nul }
+}

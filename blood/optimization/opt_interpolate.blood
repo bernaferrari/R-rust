@@ -1,0 +1,183 @@
+namespace rblood
+
+// Solve the tridiagonal system for cubic spline curvatures, then convert
+// to nodal slopes. Natural and Forsythe–Malcolm–Moler boundary conditions
+// follow crates/r-stats/src/splines.rs. Both share Hermite evaluation.
+priv fn opt_slopes(x: Vec<f64>, y: Vec<f64>, natural: bool) -> Vec<f64> {
+    let n = x.len()
+    let last = n-1
+    let h: Vec<f64> = []
+    let secant: Vec<f64> = []
+    for i in 0..last {
+        h.push(x[i+1]-x[i])
+        secant.push((y[i+1]-y[i])/h[i])
+    }
+    if n == 2 { return [secant[0],secant[0]] }
+    let b: Vec<f64> = Vec.filled(n,0.0)
+    let c: Vec<f64> = Vec.filled(n,0.0)
+    for i in 1..last { b[i] = 2.0*(h[i-1]+h[i]); c[i] = secant[i]-secant[i-1] }
+    let first: u64 = if natural { 1 } else { 0 }
+    let end = last-first
+    if !natural {
+        b[0] = -h[0]
+        b[last] = -h[last-1]
+        if n > 3 {
+            c[0] = (c[2]/(x[3]-x[1])-c[1]/(x[2]-x[0]))*h[0]*h[0]/(x[3]-x[0])
+            let d = c[last-1]/(x[last]-x[last-2])-c[last-2]/(x[last-1]-x[last-3])
+            c[last] = -d*h[last-1]*h[last-1]/(x[last]-x[last-3])
+        }
+    }
+    for i in (first+1)..(end+1) {
+        let ratio = h[i-1]/b[i-1]
+        b[i] -= ratio*h[i-1]
+        let prev = c[i-1]
+        c[i] -= ratio*prev
+    }
+    c[end] /= b[end]
+    let i = end
+    while i > first {
+        i -= 1
+        let value = (c[i]-h[i]*c[i+1])/b[i]
+        c[i] = value
+    }
+    let slopes: Vec<f64> = []
+    for j in 0..last { slopes.push(secant[j]-h[j]*(2.0*c[j]+c[j+1])) }
+    slopes.push(secant[last-1]+h[last-1]*(c[last-1]+2.0*c[last]))
+    slopes
+}
+
+priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails { Error } {
+    if data.items.len() != 7 || deriv > 3 || !query.is_numeric() { fail Error { message: "invalid interpolant" } }
+    let x = data.items[0].nums
+    let y = data.items[1].nums
+    let m = data.items[2].nums
+    let method = data.items[3].text(0)
+    let n = x.len()
+    if n < 2 || y.len() != n || m.len() != n || data.items[6].nums.is_empty() { fail Error { message: "invalid interpolation data" } }
+    let fraction = data.items[6].nums[0]
+    let out = Value { kind: .Double }
+    for k in 0..query.len() {
+        if query.is_na(k) { append_na(mut out); continue }
+        let t = query.nums[k]
+        if t < x[0] || t > x[n-1] {
+            if method is "linear" | "constant" {
+                append_element(mut out,data.items[if t < x[0] { 4u64 } else { 5u64 }],0)
+                continue
+            }
+            if method == "natural" {
+                let j = if t < x[0] { 0 } else { n-1 }
+                out.nums.push(if deriv == 0 { y[j]+m[j]*(t-x[j]) } else if deriv == 1 { m[j] } else { 0.0 })
+                continue
+            }
+        }
+        let i: u64 = 0
+        let end = n-1
+        while end-i > 1 {
+            let j = (i+end)/2
+            if t < x[j] { end = j } else { i = j }
+        }
+        let h = x[i+1]-x[i]
+        let d = t-x[i]
+        let slope = (y[i+1]-y[i])/h
+        let value = if deriv == 0 && t == x[i+1] { y[i+1] }
+            else if method == "linear" { y[i]+d*slope }
+            else if method == "constant" { if d == 0.0 { y[i] } else { (1.0-fraction)*y[i]+fraction*y[i+1] } }
+            else {
+                let quadratic = (3.0*slope-2.0*m[i]-m[i+1])/h
+                let cubic = (m[i]+m[i+1]-2.0*slope)/(h*h)
+                match deriv {
+                    0 => y[i]+d*(m[i]+d*(quadratic+d*cubic))
+                    1 => m[i]+d*(2.0*quadratic+3.0*d*cubic)
+                    2 => 2.0*quadratic+6.0*d*cubic
+                    _ => 6.0*cubic
+                }
+            }
+        out.nums.push(value)
+    }
+    out
+}
+
+priv fn opt_knots(a: Value, b: Value) -> (Value,Value,Vec<u64>) fails { Error } {
+    if !a.is_numeric() || !b.is_numeric() || a.len() != b.len() { fail Error { message: "'x' and 'y' lengths differ" } }
+    let order: Vec<u64> = []
+    for i in 0..a.len() {
+        if !a.is_na(i) && !b.is_na(i) && !a.is_nan(i) && !b.is_nan(i) { order.push(i) }
+    }
+    order.sort_by { i,j => vector_order(a,i,j) }
+    let x = Value { kind: .Double }
+    let y = Value { kind: .Double }
+    let i: u64 = 0
+    while i < order.len() {
+        let start = i
+        let t = a.nums[order[i]]
+        let total = 0.0
+        while i < order.len() && a.nums[order[i]] == t { total += b.nums[order[i]]; i += 1 }
+        x.nums.push(t)
+        y.nums.push(total/(i-start).to_f64())
+    }
+    (x,y,order)
+}
+
+priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == ".interpolate" {
+        if args.len() < 2 { fail Error { message: "missing interpolation arguments" } }
+        return opt_interp_values(args[0],args[1],opt_count(numeric_arg(args,names,"deriv",2,0.0),"deriv")?)?
+    }
+    let approx = name is "approx" | "approxfun"
+    let hermite = name == "splinefunH"
+    let create = name is "approxfun" | "splinefun" | "splinefunH"
+    let formal: Vec<str> = match name {
+        "approx" => ["x","y","xout","method","n","yleft","yright","rule","f","ties","na.rm"]
+        "approxfun" => ["x","y","method","yleft","yright","rule","f","ties","na.rm"]
+        "spline" => ["x","y","n","method","xmin","xmax","xout","ties"]
+        "splinefunH" => ["x","y","m","method"]
+        _ => ["x","y","method","ties"]
+    }
+    let call = opt_args(formal,args,names)?
+    let raw = opt_require(call,"x")?
+    let a = raw.clone()
+    let b = call.params.lookup("y") ?? Value {}
+    if b.kind == .Null {
+        if raw.items.len() >= 2 { a = raw.items[0].clone(); b = raw.items[1].clone() }
+        else {
+            a = Value { kind: .Double, nums: Vec.from_fn(raw.len()) { i => (i+1).to_f64() } }
+            b = raw.clone()
+        }
+    }
+    let (x,y,order) = opt_knots(a,b)?
+    let n = x.len()
+    if n < 2 { fail Error { message: "need at least two non-NA values to interpolate" } }
+    let method = if hermite { "hermite" } else { opt_string(call,"method",if approx { "linear" } else { "fmm" }) }
+    let m = if hermite {
+        let slopes = opt_require(call,"m")?
+        if !opt_finite(slopes) || slopes.len() != n || n != a.len() { fail Error { message: "invalid Hermite slopes" } }
+        gather(slopes,order,false)
+    } else if approx && method is "linear" | "constant" { Value { kind: .Double, nums: Vec.filled(n,0.0) } }
+    else if !approx && method is "fmm" | "natural" { Value { kind: .Double, nums: opt_slopes(x.nums,y.nums,method=="natural") } }
+    else { fail Error { message: "invalid interpolation method" } }
+    let rule = call.params.lookup("rule") ?? number(1.0)
+    if rule.nums.is_empty() { fail Error { message: "invalid 'rule' argument" } }
+    let left = call.params.lookup("yleft") ?? (if rule.nums[0] == 2.0 { y.at(0) } else { missing(.Double) })
+    let right = call.params.lookup("yright") ?? (if rule.nums[rule.len()-1] == 2.0 { y.at(n-1) } else { missing(.Double) })
+    let fraction = opt_number(call,"f",0.0)
+    if !fraction.is_finite() || fraction < 0.0 || fraction > 1.0 { fail Error { message: "invalid 'f' value" } }
+    let data = Value { kind: .List, items: [x.clone(),y,move m,string(method),left,right,number(fraction)] }
+    if create {
+        // Only fixed source is installed. Data stays in a private lexical
+        // frame, so a later assignment to x or y cannot affect the function.
+        let scope = s.frames.len()
+        s.frames.push(Frame { parent: .Some(env) })
+        bind_value(mut s,scope,".curve",move data)?
+        return eval_text(mut s,scope,if approx { "function(v) .interpolate(.curve, v)" } else { "function(x, deriv=0) .interpolate(.curve, x, deriv)" })?
+    }
+    let query = if call.params.lookup("xout") is .Some(q) { q.clone() } else {
+        let size = opt_count(opt_number(call,"n",if approx { 50.0 } else { 3.0*n.to_f64() }),"n")?
+        if size == 0 { fail Error { message: "'n' must be positive" } }
+        let xmin = opt_number(call,"xmin",x.nums[0])
+        let xmax = opt_number(call,"xmax",x.nums[n-1])
+        let span = (xmax-xmin)/std.num.max(1,size-1).to_f64()
+        Value { kind: .Double, nums: Vec.from_fn(size) { j => xmin+span*j.to_f64() } }
+    }
+    let values = opt_interp_values(data,query,0)?
+    Value { kind: .List, names: ["x","y"], items: [query,values] }
+}

@@ -1,0 +1,88 @@
+namespace rblood
+
+priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = checked_count(math_arg(args,names,"n",0,0.0)?)?
+    let size = checked_count(math_arg(args,names,"size",1,0.0)?)?
+    let .Some(j) = argument(names,"prob",2) else { fail Error { message: "missing probabilities" } }
+    let p = args[j]
+    if p.len() == 0 || !p.is_numeric() { fail Error { message: "invalid probabilities" } }
+    let total = 0.0
+    for k in 0..p.len() {
+        if p.is_na(k) || !p.nums[k].is_finite() || p.nums[k] < 0.0 { fail Error { message: "invalid probabilities" } }
+        total += p.nums[k]
+    }
+    if total <= 0.0 || !total.is_finite() { fail Error { message: "too few positive probabilities" } }
+    let out = Value { kind: .Integer, dim: [p.len(),n], nums: Vec.with_capacity(matrix_count([p.len(),n])?) }
+    for _ in 0..n {
+        let remaining = size.to_f64()
+        let mass = total
+        for k in 0..p.len() {
+            let count = if remaining <= 0.0 || p.nums[k] == 0.0 { 0.0 }
+                else if k+1 == p.len() || p.nums[k] >= mass { remaining }
+                else { draw_binomial(mut rng,remaining,p.nums[k]/mass) }
+            out.nums.push(count)
+            remaining -= count
+            mass -= p.nums[k]
+        }
+    }
+    label_matrix(mut out,p.names.clone(),[])
+    out
+}
+
+priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() != names.len() { fail Error { message: "invalid random generator arguments" } }
+    if name != "set.seed" { import_random(mut s)? }
+    if name is "RNGkind" | "set.seed" { return configure_random(mut s,name == "set.seed",args,names)? }
+    if args.is_empty() { fail Error { message: "argument \"n\" is missing, with no default" } }
+    defer { export_random(mut s) }
+    if name is "sample" | "sample.int" { return sample_values(mut s.random,name,args,names)? }
+    if name == "rmultinom" { return multinomial_sample(mut s.random,args,names)? }
+    let .Some(family) = family_of("q${name[1..]}") else { fail Error { message: "unknown random generator '$name'" } }
+    let keys: Vec<str> = [if family == .Hypergeometric { "nn" } else { "n" }]
+    for key in move distribution_parameters(family) { keys.push(move key) }
+    let slots = match_evaluated(keys,args,names)?
+    let .Some(first) = slots[0] else { fail Error { message: "missing sample size" } }
+    let count = args[first]
+    let n = if count.len() != 1 { count.len() } else if count.is_numeric() && !count.is_na(0) {
+        checked_count(count.nums[0])?
+    } else { fail Error { message: "invalid arguments" } }
+    let discrete = family is .Binomial | .Geometric | .Poisson | .NegativeBinomial | .Hypergeometric
+    let out = Value { kind: if discrete { .Integer } else { .Double }, nums: Vec.with_capacity(n) }
+    let defaults: [f64; 4] = [0.0,0.0,0.0,0.0]
+    for k in 1..keys.len() {
+        if slots[k] is .Some(j) && args[j].kind != .Missing {
+            if !args[j].is_numeric() { fail Error { message: "invalid arguments" } }
+        } else {
+            slots[k] = .None
+            defaults[k] = match keys[k] {
+                "mean" | "meanlog" | "location" | "min" | "ncp" | "mu" => 0.0
+                "sd" | "sdlog" | "scale" | "max" | "rate" => 1.0
+                "prob" if family == .NegativeBinomial && slots[3].is_some() => 0.0
+                _ => fail Error { message: "argument \"${keys[k]}\" is missing, with no default" }
+            }
+        }
+    }
+    if family == .NegativeBinomial && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'mu' or 'prob', not both" } }
+    if family == .Gamma && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'rate' or 'scale', not both" } }
+    for i in 0..n {
+        let values = defaults
+        for k in 1..keys.len() {
+            if slots[k] is .Some(j) {
+                let x = args[j]
+                if x.len() == 0 || x.is_na(i%x.len()) { values[k] = std.f64.NAN }
+                else { values[k] = x.nums[i%x.len()] }
+            }
+        }
+        if family == .Gamma { values[2] = if slots[3].is_some() { values[3] } else { 1.0/values[2] } }
+        if family == .NegativeBinomial && slots[3].is_some() {
+            values[2] = if values[1] == 0.0 { 1.0 } else { values[1]/(values[1]+values[3]) }
+        }
+        let result = draw_variate(mut s.random,family,values[1],values[2],values[3])
+        if discrete && result.is_nan() { append_na(mut out) }
+        else {
+            if discrete && !fits_integer(result) { out.kind = .Double }
+            out.nums.push(result)
+        }
+    }
+    out
+}

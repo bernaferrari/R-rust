@@ -1,0 +1,77 @@
+namespace rblood
+
+priv fn is_series_builtin(name: str) -> bool {
+    name is "filter" | "decompose" | "spec.taper" | "diff.ts" | "ARMAacf" | "ARMAtoMA" | "acf" | "pacf" | "ccf" | "acf2AR" |
+        "ar" | "ar.yw" | "ar.burg" | "ar.ols" | "ar.mle" | "predict.ar" | "arima.sim" |
+        "HoltWinters" | "predict.HoltWinters" | "residuals.HoltWinters" |
+        "arima" | "arima0" | "predict.Arima" | "makeARIMA" | "KalmanLike" | "KalmanRun" | "KalmanForecast" | "KalmanSmooth" |
+        "ts" | "as.ts" | "is.ts" | "is.mts" | "tsp" | "tsp<-" | "hasTsp" | "frequency" |
+        "time" | "deltat" | "cycle" | "start" | "end" | "window" | "window<-" | "lag" | "ts.intersect" | "ts.union"
+}
+
+priv fn is_series_dispatch(name: str, args: Vec<Value>) -> bool {
+    if args.is_empty() { return false }
+    if args[0].classes.contains("ar") && (name is "predict" | "resid" | "residuals" | "coef" | "coefficients" | "nobs") { return true }
+    if args[0].classes.contains("HoltWinters") && (name is "predict" | "resid" | "residuals" | "coef" | "coefficients" | "fitted") { return true }
+    if (args[0].classes.contains("Arima") || args[0].classes.contains("arima0")) &&
+        (name is "coef" | "coefficients" | "predict" | "resid" | "residuals" | "vcov" | "nobs") { return true }
+    if args[0].classes.contains("ts") && (name == "diff" || (math_group(name) is .Math | .Operator)) { return true }
+    if args.len() == 2 && args[1].classes.contains("ts") && math_group(name) == .Operator { return true }
+    false
+}
+
+priv fn series_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || args.len() != names.len() { fail Error { message: "missing time series argument" } }
+    let x = args[0]
+    if x.classes.contains("ar") {
+        match name {
+            "predict" | "predict.ar" => return ar_predict(x,args,names)?
+            "resid" | "residuals" => return model_field(x,"resid")?
+            "coef" | "coefficients" => return model_field(x,"ar")?
+            "nobs" => return model_field(x,"n.obs")?
+            _ => {}
+        }
+    }
+    if x.classes.contains("HoltWinters") {
+        match name {
+            "predict" | "predict.HoltWinters" => return hw_predict(x,args,names)?
+            "resid" | "residuals" | "residuals.HoltWinters" => return hw_residuals(x)?
+            "coef" | "coefficients" => return model_field(x,"coefficients")?
+            "fitted" => return model_field(x,"fitted")?
+            _ => {}
+        }
+    }
+    match name {
+        "HoltWinters" => holt_winters(args,names)?
+        "ar" | "ar.yw" | "ar.burg" | "ar.ols" | "ar.mle" => autoregression(name,args,names)?
+        "predict.ar" => ar_predict(x,args,names)?
+        "predict.HoltWinters" => hw_predict(x,args,names)?
+        "residuals.HoltWinters" => hw_residuals(x)?
+        "arima.sim" => fail Error { message: "arima.sim requires the session random generator" }
+        "filter" => series_filter(args,names)?
+        "spec.taper" => series_taper(x,args,names)?
+        "diff" | "diff.ts" => series_difference(x,args,names)?
+        "decompose" => seasonal_decomposition(args,names)?
+        "ARMAacf" | "ARMAtoMA" | "acf" | "pacf" | "ccf" | "acf2AR" => autocorrelation(name,args,names)?
+        "arima" | "arima0" => arima_fit(name,args,names)?
+        "makeARIMA" | "KalmanLike" | "KalmanRun" | "KalmanForecast" | "KalmanSmooth" => kalman_call(name,args,names)?
+        "predict" | "predict.Arima" => arima_predict(x,args,names)?
+        "coef" | "coefficients" => model_field(x,"coef")?
+        "resid" | "residuals" => model_field(x,"residuals")?
+        "vcov" => model_field(x,"var.coef")?
+        "nobs" => model_field(x,"nobs")?
+        "ts" => make_series(x,args,names)?
+        "tsp" => attribute(x,"tsp")
+        "tsp<-" => {
+            if args.len() != 2 { fail Error { message: "missing 'value' argument" } }
+            series_set_tsp(x,args[1])?
+        }
+        "is.ts" => logical(x.classes.contains("ts") && x.len() > 0)
+        "is.mts" => logical(x.classes.contains("mts") && x.len() > 0)
+        "window" | "window<-" => series_window(x,args,names,name == "window<-")?
+        "ts.union" | "ts.intersect" => join_series(args,names,name == "ts.intersect")?
+        "frequency" | "time" | "deltat" | "cycle" | "start" | "end" | "lag" | "hasTsp" | "as.ts" =>
+            series_coordinates(name,x,args,names)?
+        _ => series_math(name,args,names)?
+    }
+}

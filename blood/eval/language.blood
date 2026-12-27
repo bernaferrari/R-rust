@@ -187,11 +187,23 @@ priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, nam
     }
     if call.args.len() < 2 { fail Error { message: "argument is missing, with no default" } }
     let scope = env
-    if name == "substitute" && call.args.len() > 2 {
-        let data = eval(mut s, env, call.args[2])?
-        scope = data_mask(mut s, env, data)?
+    let expr = call.args[1]
+    if name == "substitute" {
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let actuals = collect_actuals(mut s,env,call)?
+        let slots = match_formals(s,["expr","env"],actuals)?
+        let .Some(i) = slots[0] else { fail Error { message: "argument \"expr\" is missing, with no default" } }
+        expr = s.promises[actuals[i].promise].node
+        if slots[1] is .Some(j) {
+            let data = force_promise(mut s,actuals[j].promise,"env",env)?
+            scope = data_mask(mut s,env,data)?
+        }
+        let x = quoted(mut s,scope,expr,name,0)?
+        s.visible = true
+        return x
     }
-    let x = quoted(mut s, scope, call.args[1], name, 0)?
+    let x = quoted(mut s, scope, expr, name, 0)?
     s.visible = true
     x
 }
@@ -222,7 +234,10 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             let source = if argument(names, "text", std.u64.MAX) is .Some(j) {
                 std.text.join(args[j].strings, "\n")
             } else if argument(names, "file", 0) is .Some(j) {
-                file_text(s.files, args[j].text(0))?
+                if args[j].classes.contains("connection") {
+                    let lines = read_text_data(mut s.files,true,[args[j].clone()],[""])?
+                    std.text.join(lines.strings,"\n")
+                } else { file_text(s.files,args[j].text(0))? }
             } else { fail Error { message: "parse requires text or a file" } }
             let roots = install_source(mut s, source)?
             let items: Vec<Value> = []
@@ -231,6 +246,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         }
         "eval" => {
             let scope = if args.len() > 1 { data_mask(mut s, env, args[1])? } else { env }
+            if x.plan is .Some(id) { return execute_plan(mut s,scope,id)? }
             if x.kind is .Expression {
                 let result = Value {}
                 for item in x.items { result = eval_text(mut s, scope, deparse_value(item))? }
@@ -274,8 +290,10 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         }
         "dput" => {
             let path = io_string(args, names, "file", 1, "")
-            let text = "${dput_text(x)}\n"
-            if path.is_empty() { s.output.push(text) }
+            let text = "${wrap_dump(dput_text(x))}\n"
+            if argument(names,"file",1) is .Some(i) && args[i].classes.contains("connection") {
+                stream_write(mut s,args[i],text)?
+            } else if path.is_empty() { emit_output(mut s,text)? }
             else { file_cat(mut s.files, path, text, false)? }
             s.visible = false
             x.clone()
@@ -315,4 +333,34 @@ priv fn syntax_text(s: Runtime, id: u64, depth: u64) -> str {
 priv fn missing_argument(s: Runtime, env: u64, name: str) -> Error {
     let call = if s.frames[env].invocation is .Some(id) { syntax_text(s, id, 0) } else { "" }
     Error { message: "argument \"$name\" is missing, with no default", call }
+}
+
+// R's default deparse cutoff is a soft break after a completed element.
+// Delimiters in quoted strings, escaped identifiers and nested calls are data.
+priv fn wrap_dump(text: str) -> str {
+    if text.len() <= 60 { return text.clone() }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let quote: u8 = 0
+    let escaped = false
+    let indent = if text.starts_with("new(") { "    " } else { "" }
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if escaped { escaped = false; continue }
+        if quote != 0 {
+            if b == 92 { escaped = true }
+            else if b == quote { quote = 0 }
+        } else if b == 34 || b == 39 || b == 96 { quote = b }
+        else if b == 44 && i < text.len() && text.byte(i) == 32 && i-start > 60 {
+            i += 1
+            out.push(text[start..i])
+            out.push("\n")
+            out.push(indent)
+            start = i
+        }
+    }
+    out.push(text[start..])
+    out
 }

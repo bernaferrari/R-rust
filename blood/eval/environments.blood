@@ -53,7 +53,7 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
     if args.is_empty() { fail Error { message: "missing environment" } }
     let x = args[0]
     if name == "parent.env<-" {
-        if args.len() != 2 || x.kind != .Environment || args[1].kind != .Environment || x.id == 1 {
+        if args.len() != 2 || x.kind != .Environment || args[1].kind != .Environment || x.id <= 2 || s.search.contains(x.id) {
             fail Error { message: "invalid environment" }
         }
         let parent = args[1].id
@@ -74,13 +74,8 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
         for i in 0..x.len() { bind_value(mut s,id,x.names[i],x.items[i].clone())? }
         return Value { kind: .Environment, id }
     }
-    if x.kind == .Character {
-        let key = x.text(0)
-        if key == ".GlobalEnv" { return Value { kind: .Environment } }
-        fail Error { message: "no item called \"$key\" on the search list" }
-    }
-    if x.nums.get_cloned(0) == .Some(1.0) { return Value { kind: .Environment } }
-    fail Error { message: "invalid 'pos' argument" }
+    let pos = search_index(s,x)?
+    Value { kind: .Environment, id: s.search[pos] }
 }
 
 // Dynamic callers are separate from lexical parents. sys.frame() exposes an
@@ -111,4 +106,48 @@ priv fn stack_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> 
     }
     let .Some(node) = s.frames[id].invocation else { return Value {} }
     quoted(mut s,env,node,"quote",0)?
+}
+
+priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    if call.args.len() < 3 { fail Error { message: "missing value for delayed assignment" } }
+    let key = eval(mut s,env,call.args[1])?
+    if key.kind != .Character || key.len() != 1 || key.is_na(0) { fail Error { message: "invalid first argument" } }
+    let scopes: Vec<u64> = []
+    for tag in ["eval.env","assign.env"] {
+        if argument(call.names,tag,scopes.len()+2) is .Some(i) {
+            let scope = eval(mut s,env,call.args[i+1])?
+            if scope.kind != .Environment { fail Error { message: "invalid '$tag' argument" } }
+            scopes.push(scope.id)
+        } else { scopes.push(env) }
+    }
+    check_binding(s,scopes[1],key.text(0))?
+    s.captures += 1
+    let promise = s.promises.len()
+    s.promises.push(Promise { node: call.args[2], env: scopes[0] })
+    s.frames[scopes[1]].locals.insert(key.text(0),.Lazy(promise))
+    s.visible = false
+    Value {}
+}
+
+priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let scope = dots_frame(s,env)?
+    let n = s.frames[scope].dots.len()
+    if name == "...length" { return integer(n.to_i64()) }
+    if name == "...names" {
+        let labels: Vec<str> = []
+        let named = false
+        for item in s.frames[scope].dots {
+            labels.push(item.name.clone())
+            if !item.name.is_empty() { named = true }
+        }
+        if !named { return Value {} }
+        return Value { kind: .Character,strings: labels }
+    }
+    if args.is_empty() || args[0].len() != 1 || !args[0].is_numeric() || args[0].is_na(0) {
+        fail Error { message: "invalid 'n' value" }
+    }
+    let k = args[0].nums[0]
+    if !(k >= 1.0 && k <= n.to_f64()) { fail Error { message: "the ... list contains fewer than ${k.to_i64()} elements" } }
+    let item = s.frames[scope].dots[k.to_u64()-1].clone()
+    force_promise(mut s,item.promise,item.name,env)?
 }

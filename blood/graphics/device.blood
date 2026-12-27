@@ -1,9 +1,21 @@
 namespace rblood
 
-// One session, one graphics device. Coordinates are stored in plot units
-// until emitted. The SVG viewport uses PostScript points (72 per inch).
+// Each session owns its numbered devices. Switching banks the whole
+// surface, including its page, parameters, panel layout and clip region.
 priv struct Device {
     active: bool = false
+    current: PlotSurface = PlotSurface {}
+    idle: Vec<PlotSurface> = []
+}
+
+priv struct PlotSurface {
+    number: u64 = 2
+    kind: str = "svg"
+    discard: bool = false
+    clip: str = "plot"
+    sequence: u64 = 0
+    parameters: Map<str, Value> = Map.new()
+    layout: PanelLayout = PanelLayout {}
     filename: str = "Rplots.svg"
     background: str = "white"
     width: f64 = 504.0
@@ -15,6 +27,8 @@ priv struct Device {
 
 @derive(Copy)
 priv struct Viewport {
+    xlog: bool = false
+    ylog: bool = false
     xmin: f64 = 0.0
     xmax: f64 = 1.0
     ymin: f64 = 0.0
@@ -26,11 +40,13 @@ priv struct Viewport {
 }
 
 priv fn plot_x(v: Viewport, x: f64) -> f64 {
-    v.left + (x - v.xmin) / (v.xmax - v.xmin) * (v.right - v.left)
+    let u = if v.xlog { x.log10() } else { x }
+    v.left + (u - v.xmin) / (v.xmax - v.xmin) * (v.right - v.left)
 }
 
 priv fn plot_y(v: Viewport, y: f64) -> f64 {
-    v.bottom - (y - v.ymin) / (v.ymax - v.ymin) * (v.bottom - v.top)
+    let u = if v.ylog { y.log10() } else { y }
+    v.bottom - (u - v.ymin) / (v.ymax - v.ymin) * (v.bottom - v.top)
 }
 
 priv fn svg_num(x: f64) -> str {
@@ -87,7 +103,8 @@ priv fn svg_color(value: str) -> str fails { Error } {
     color
 }
 
-priv fn finish_page(device: Device, mut files: Files) fails { Error } {
+priv fn finish_page(device: PlotSurface, mut files: Files) fails { Error } {
+    if device.discard || device.page == 0 { return }
     let page = std.text.show(device.page)
     let padded = if page.len() >= 3 { page.clone() } else { "${"0".repeat(3-page.len())}$page" }
     let path = device.filename.replace("%03d",padded).replace("%d",page)
@@ -95,65 +112,136 @@ priv fn finish_page(device: Device, mut files: Files) fails { Error } {
     file_cat(mut files,path,text,false)?
 }
 
-priv fn begin_page(mut d: Device, mut files: Files, x: AxisRange, y: AxisRange) fails { Error } {
-    if d.active && d.page > 0 { finish_page(d,mut files)? }
-    d.active = true
-    d.page += 1
-    let w = svg_num(d.width)
-    let h = svg_num(d.height)
-    let v = Viewport { xmin: x.low, xmax: x.high, ymin: y.low, ymax: y.high, right: d.width - 26.0, bottom: d.height - 64.0 }
-    d.viewport = v
-    d.body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    d.body.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}pt\" height=\"${h}pt\" viewBox=\"0 0 $w $h\" font-family=\"sans-serif\" font-size=\"12\">\n")
-    d.body.push("<rect width=\"$w\" height=\"$h\" fill=\"${d.background}\"/>\n")
-    d.body.push("<defs><clipPath id=\"plot\"><rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\"/></clipPath></defs>\n")
+priv fn device_identifier(surface: PlotSurface) -> Value {
+    Value { kind: .Integer, nums: [surface.number.to_f64()], names: [surface.kind.clone()] }
 }
 
-priv fn current_device(active: bool) -> Value {
-    if active { Value { kind: .Integer, nums: [2.0], names: ["svg"] } }
+priv fn current_device(d: Device) -> Value {
+    if d.active { device_identifier(d.current) }
     else { Value { kind: .Integer, nums: [1.0], names: ["null device"] } }
 }
 
-priv fn is_graphics_builtin(name: str) -> bool {
-    name is "svg" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
-        "plot" | "points" | "lines" | "segments" | "title" | "abline" |
-        "rect" | "text" | "hist" | "barplot"
+priv fn device_numbers(d: Device) -> Vec<u64> {
+    let result: Vec<u64> = []
+    if d.active { result.push(d.current.number) }
+    for surface in d.idle { result.push(surface.number) }
+    result.sort()
+    result
 }
 
-priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn adjacent_device(d: Device, origin: u64, forward: bool) -> u64 {
+    let numbers = device_numbers(d)
+    if numbers.is_empty() { return 1 }
+    for j in 0..numbers.len() {
+        let id = if forward { numbers[j] } else { numbers[numbers.len()-1-j] }
+        if (forward && id > origin) || (!forward && id < origin) { return id }
+    }
+    if forward { numbers[0] } else { numbers[numbers.len()-1] }
+}
+
+priv fn idle_index(d: Device, id: u64) -> u64 fails { Error } {
+    for i in 0..d.idle.len() { if d.idle[i].number == id { return i } }
+    fail Error { message: "invalid device" }
+}
+
+priv fn select_device(mut d: Device, id: u64) fails { Error } {
+    if d.active && d.current.number == id { return }
+    let i = idle_index(d,id)?
+    let surface = d.idle.remove(i) ?? PlotSurface {}
+    if d.active { d.idle.push(d.current.clone()) }
+    d.current = move surface
+    d.active = true
+}
+
+priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let used = device_numbers(d)
+    let id: u64 = 2
+    while used.contains(id) { id += 1 }
+    if id > 63 { fail Error { message: "too many open devices" } }
+    let discard = name == "pdf"
+    if discard && (args.is_empty() || args[0].kind != .Null) {
+        fail Error { message: "PDF file output is unavailable. Use svg() for a vector file or pdf(NULL) for a null surface" }
+    }
+    let filename = io_string(args,names,"filename",0,"Rplot%03d.svg")
+    let width = io_number(args,names,"width",if discard { 2 } else { 1 },7.0) * 72.0
+    let height = io_number(args,names,"height",if discard { 3 } else { 2 },7.0) * 72.0
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        fail Error { message: "invalid graphics device dimensions" }
+    }
+    if filename.is_empty() { fail Error { message: "invalid 'filename' argument" } }
+    let background = svg_color(io_string(args,names,"bg",std.u64.MAX,"white"))?
+    let pointsize = io_number(args,names,"pointsize",std.u64.MAX,12.0)
+    if !pointsize.is_finite() || pointsize <= 0.0 { fail Error { message: "invalid 'pointsize'" } }
+    if d.active { d.idle.push(d.current.clone()) }
+    d.current = PlotSurface { number:id, kind:if discard { "pdf" } else { "svg" }, discard, width,height,filename,background }
+    d.current.parameters.insert("ps",number(pointsize))
+    d.active = true
+}
+
+priv fn close_surface(mut d: Device, mut files: Files, id: u64) fails { Error } {
+    if id == 1 || !d.active { fail Error { message: "cannot shut down device 1 (the null device)" } }
+    if id != d.current.number {
+        let i = idle_index(d,id)?
+        finish_page(d.idle[i],mut files)?
+        let _ = d.idle.remove(i) ?? PlotSurface {}
+        return
+    }
+    finish_page(d.current,mut files)?
+    d.current = PlotSurface {}
+    d.active = false
+    if !d.idle.is_empty() {
+        let next = adjacent_device(d,id,true)
+        select_device(mut d,next)?
+    }
+}
+
+priv fn device_builtin(mut d: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let id = if d.active { d.current.number } else { 1 }
     match name {
-        "svg" => {
-            if device.active { fail Error { message: "close the current graphics device with dev.off() first" } }
-            let filename = io_string(args,names,"filename",0,"Rplot%03d.svg")
-            let width = io_number(args,names,"width",1,7.0) * 72.0
-            let height = io_number(args,names,"height",2,7.0) * 72.0
-            if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-                fail Error { message: "invalid graphics device dimensions" }
+        "svg" | "pdf" | "dev.new" => {
+            open_surface(mut d,name,args,names)?
+            Value {}
+        }
+        "dev.cur" => current_device(d)
+        "dev.list" => {
+            if !d.active { return Value {} }
+            let result = Value { kind:.Integer }
+            for n in device_numbers(d) {
+                result.nums.push(n.to_f64())
+                let label = if n == id { d.current.kind.clone() } else { d.idle[idle_index(d,n)?].kind.clone() }
+                result.names.push(move label)
             }
-            if filename.is_empty() { fail Error { message: "invalid 'filename' argument" } }
-            let background = svg_color(io_string(args,names,"bg",std.u64.MAX,"white"))?
-            device = Device { active: true, width, height, filename, background }
-            return Value {}
-        },
-        "dev.off" => {
-            if !device.active { fail Error { message: "cannot shut down device 1 (the null device)" } }
-            if device.page > 0 { finish_page(device,mut files)? }
-            device = Device {}
-            return current_device(false)
-        },
-        "dev.cur" => return current_device(device.active),
-        "dev.list" => return if device.active { current_device(true) } else { Value {} },
-        "dev.size" => return Value { kind: .Double, nums: [device.width / 72.0,device.height / 72.0] },
-        "hist" => return histogram(mut device,mut files,args,names)?,
-        "barplot" => return bar_plot(mut device,mut files,args,names)?,
-        _ => {},
+            result
+        }
+        "graphics.off" => {
+            while d.active {
+                let n = d.current.number
+                close_surface(mut d,mut files,n)?
+            }
+            Value {}
+        }
+        "dev.size" => {
+            let factor: f64 = match io_string(args,names,"units",0,"in") {
+                "in" => 1.0
+                "cm" => 2.54
+                "mm" => 25.4
+                "px" => 72.0
+                _ => fail Error { message: "invalid units" }
+            }
+            Value { kind:.Double, nums:[d.current.width*factor/72.0,d.current.height*factor/72.0] }
+        }
+        _ => {
+            let target = checked_count(io_number(args,names,"which",0,id.to_f64()))?
+            if name == "dev.off" { close_surface(mut d,mut files,target)? }
+            else if name == "dev.set" {
+                if target == 1 { open_surface(mut d,"svg",[],[])? }
+                else { select_device(mut d,target)? }
+            } else {
+                let next = adjacent_device(d,target,name=="dev.next")
+                if next == id { return current_device(d) }
+                return device_identifier(d.idle[idle_index(d,next)?])
+            }
+            current_device(d)
+        }
     }
-    if name != "plot" && device.page == 0 { fail Error { message: "plot.new has not been called yet" } }
-    match name {
-        "plot" | "lines" | "points" | "text" => plot_series(mut device,mut files,name,args,names)?,
-        "title" => plot_titles(mut device,args,names,true,"",""),
-        "segments" | "abline" | "rect" => plot_marks(mut device,name,args,names)?,
-        _ => fail Error { message: "unknown graphics operation '$name'" },
-    }
-    Value {}
 }

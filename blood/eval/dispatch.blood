@@ -13,8 +13,9 @@ priv fn dispatch(mut s: Runtime, env: u64, move state: Dispatch) -> Value fails 
     while state.next < state.classes.len() {
         let key = "${state.generic}.${state.classes[state.next]}"
         state.next += 1
-        if locate_binding(s, env, key).is_none() { continue }
-        let method = lookup_symbol(mut s, env, key, true)?
+        let method = if locate_binding(s,env,key).is_some() {
+            lookup_symbol(mut s,env,key,true)?
+        } else if package_method(s,key) is .Some(fun) { fun.clone() } else { continue }
         if !(method.kind is .Closure) { fail Error { message: "invalid S3 method '$key'" } }
         let actuals = state.actuals.clone()
         return enter_closure(mut s, method.id, actuals, .Some(move state))?
@@ -70,7 +71,7 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     let classes = args[0].classes.clone()
     classes.push("default")
     for cls in classes {
-        if locate_binding(s,env,"$name.$cls").is_none() { continue }
+        if locate_binding(s,env,"$name.$cls").is_none() && package_method(s,"$name.$cls").is_none() { continue }
         let mark = checkpoint(s)
         defer release_call(mut s,mark)
         let actuals: Vec<Actual> = []

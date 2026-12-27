@@ -1,0 +1,56 @@
+namespace rblood
+
+// match.arg can recover a formal's default without evaluating the supplied
+// expression twice. char.expand forces its fallback only on a failed match.
+priv fn match_choice(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let expand = name == "char.expand"
+    let .Some(i) = argument(call.names,if expand { "input" } else { "arg" },0) else { fail Error { message: "missing argument" } }
+    let expr = call.args[i+1]
+    let choices = if argument(call.names,if expand { "target" } else { "choices" },1) is .Some(k) {
+        eval(mut s,env,call.args[k+1])?
+    } else {
+        let .Some(id) = s.frames[env].function_id else { fail Error { message: "no formal arguments" } }
+        let fun = s.code[s.closures[id].node].clone()
+        let .Ok(k) = try fun.names.index_of(s.code[expr].text) else { fail Error { message: "no matching formal" } }
+        eval(mut s,env,fun.args[k])?
+    }
+    let arg = eval(mut s,env,expr)?
+    s.visible = true
+    if expand {
+        if arg.len() != 1 { fail Error { message: "'input' must have length 1" } }
+        if arg.kind != .Character || choices.kind != .Character { fail Error { message: "'input' and 'target' must be character vectors" } }
+        let indices = partial_match("charmatch",[arg,choices.clone()],["",""])?
+        if indices.is_na(0) {
+            let .Some(k) = argument(call.names,"nomatch",2) else { fail Error { message: "no match", call: "eval(nomatch)" } }
+            let _ = eval(mut s,env,call.args[k+1])?
+            return missing(.Character)
+        }
+        if indices.nums[0] == 0.0 { return Value { kind: .Character } }
+        return choices.at(indices.nums[0].to_u64()-1)
+    }
+    if arg.kind == .Null { return choices.at(0) }
+    if arg.kind != .Character { fail Error { message: "'arg' must be NULL or a character vector" } }
+    let several = false
+    let all = false
+    if argument(call.names,"several.ok",2) is .Some(k) {
+        let mode = eval(mut s,env,call.args[k+1])?
+        all = mode.kind == .Character && mode.text(0).starts_with("all")
+        several = all || condition_true(mode)?
+    }
+    if !several && same_value(arg,choices) { return choices.at(0) }
+    if !several && arg.len() != 1 { fail Error { message: "'arg' must be of length 1" } }
+    let indices = partial_match("pmatch",[arg,choices.clone(),integer(0),logical(true)],["","","",""])?
+    let rows: Vec<u64> = []
+    for n in indices.nums { if n > 0.0 { rows.push(n.to_u64()-1) } }
+    if rows.is_empty() || (all && rows.len() != indices.len()) {
+        let labels: Vec<str> = []
+        for item in choices.strings {
+            let label = "“$item”"
+            if !item.is_empty() && !labels.contains(label) { labels.push(move label) }
+        }
+        let one = if labels.len() == 1 { "" } else { " one of" }
+        let suffix = if labels.is_empty() { "" } else { " ${std.text.join(labels,", ")}" }
+        fail Error { message: "'arg' should be$one$suffix" }
+    }
+    gather(choices,rows,true)
+}

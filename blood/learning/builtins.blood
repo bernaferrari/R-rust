@@ -1,0 +1,60 @@
+namespace rblood
+
+priv fn is_learning_builtin(name: str) -> bool {
+    name is "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
+        "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
+        "smooth.spline" | "predict.smooth.spline" | "predict.smooth.spline.fit" |
+        "fitted.smooth.spline" | "residuals.smooth.spline" | "hatvalues.smooth.spline" | ".nknots.smspl"
+}
+
+priv fn is_learning_dispatch(name: str, args: Vec<Value>) -> bool {
+    if args.is_empty() { return false }
+    let classes = args[0].classes
+    if classes.contains("smooth.spline.fit") { return name == "predict" }
+    if classes.contains("kmeans") { return name == "fitted" || name == "fitted.values" }
+    if classes.contains("loess") || classes.contains("smooth.spline") {
+        return name is "predict" | "fitted" | "fitted.values" | "residuals" | "resid" | "hatvalues"
+    }
+    false
+}
+
+priv fn learn_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Value {
+    if argument(names,key,pos) is .Some(i) && args[i].kind != .Missing { return args[i].clone() }
+    Value {}
+}
+
+priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len() != names.len() { fail Error { message: "invalid argument names" } }
+    if name == "loess.control" { return loess_control(args,names)? }
+    if args.is_empty() { fail Error { message: "missing argument" } }
+    let object = args[0]
+    match name {
+        "kmeans" => {
+            let random = learn_arg(args,names,"centers",1).len() == 1
+            if random { import_random(mut s)? }
+            let fitted = fit_kmeans(mut s.random,args,names)?
+            if random { export_random(mut s) }
+            return fitted
+        }
+        "hclust" => return cluster_hierarchy(args,names)?
+        "cutree" => return cut_hierarchy(args,names)?
+        "as.hclust" => {
+            if !object.classes.contains("hclust") { fail Error { message: "no as.hclust method for this class" } }
+            return object.clone()
+        }
+        "loess" | "loess.smooth" => return fit_loess(mut s,env,name,args,names)?
+        "smooth.spline" => return fit_smoothing_spline(args,names)?
+        ".nknots.smspl" => return integer(sms_knots_count(checked_count(math_arg(args,names,"n",0,0.0)?)?).to_i64())
+        _ => {}
+    }
+    if object.classes.contains("kmeans") || name == "fitted.kmeans" { return fitted_kmeans(object,args,names)? }
+    if object.classes.contains("smooth.spline") || object.classes.contains("smooth.spline.fit") ||
+        name.ends_with(".smooth.spline") || name == "predict.smooth.spline.fit" { return spline_method(name,args,names)? }
+    match name {
+        "predict" | "predict.loess" => predict_loess(mut s,env,args,names)?
+        "residuals" | "resid" => model_field(object,"residuals")?
+        "hatvalues" => model_field(object,"diagonal")?
+        "fitted" | "fitted.values" => model_field(object,"fitted")?
+        _ => fail Error { message: "unknown model operation" }
+    }
+}

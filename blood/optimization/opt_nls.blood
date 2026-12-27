@@ -1,0 +1,135 @@
+namespace rblood
+
+priv fn opt_nls_control(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keys: Vec<str> = ["maxiter","tol","minFactor","printEval","warnOnly","scaleOffset","nDcentral"]
+    let call = opt_args(keys,args,names)?
+    let out = Value { kind: .List, names: keys.clone(),
+        items: [number(50.0),number(1.0e-5),number(0.0009765625),logical(false),logical(false),number(0.0),logical(false)] }
+    for i in 0..keys.len() { if call.params.lookup(keys[i]) is .Some(v) { out.items[i] = v.clone() } }
+    out
+}
+
+priv struct NlsModel {
+    scope: u64
+    rhs: u64
+    y: Value
+    weights: Vec<f64>
+    names: Vec<str>
+}
+
+priv fn nls_predict(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails { Error, Jump } {
+    for i in 0..par.len() { bind_value(mut s,model.scope,model.names[i],number(par[i]))? }
+    let result = eval(mut s,model.scope,model.rhs)?
+    if !opt_finite(result) || result.len() != model.y.len() {
+        fail Error { message: "invalid model evaluation" }
+    }
+    result
+}
+
+priv fn nls_residual(model: NlsModel, fitted: Value) -> Value {
+    let out = Value { kind: .Double }
+    for i in 0..model.y.len() { out.nums.push((model.y.nums[i]-fitted.nums[i])*model.weights[i]) }
+    out
+}
+
+// A central-difference Jacobian and the shared rank-revealing QR solver
+// give the Gauss-Newton step. Halve the step until the residual norm falls.
+priv fn nls_increment(mut s: Runtime, model: NlsModel, par: Vec<f64>, residual: Value) -> Value fails { Error, Jump } {
+    let n = model.y.len()
+    let p = par.len()
+    let _ = matrix_count([n,p])?
+    let jacobian = Value { kind: .Double, dim: [n,p] }
+    let trial = par.clone()
+    for j in 0..p {
+        let h = 6.055454452393343e-6*par[j].abs().max(1.0)
+        trial[j] = par[j]+h
+        let plus = nls_predict(mut s,model,trial)?
+        trial[j] = par[j]-h
+        let minus = nls_predict(mut s,model,trial)?
+        trial[j] = par[j]
+        for i in 0..n { jacobian.nums.push(model.weights[i]*(plus.nums[i]-minus.nums[i])/(2.0*h)) }
+    }
+    let qr = decompose(jacobian,1e-10)?
+    if qr.rank != p { fail Error { message: "singular gradient matrix at initial parameter estimates" } }
+    model_field(project_response(qr,residual,false)?,"coefficients")?
+}
+
+priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "nls.control" { return opt_nls_control(args,names)? }
+    let call = opt_args(["formula","data","start","control","algorithm","trace","subset","weights","na.action","model","lower","upper","..."],args,names)?
+    let formula = opt_require(call,"formula")?
+    if formula.kind != .Language || formula.items.len() != 3 || formula.items[0].text(0) != "~" {
+        fail Error { message: "invalid nonlinear model formula" }
+    }
+    if opt_string(call,"algorithm","default") != "default" || call.params.contains("subset") {
+        fail Error { message: "only the default nonlinear least squares algorithm on complete data is supported" }
+    }
+    let data = call.params.lookup("data") ?? Value {}
+    let start = opt_require(call,"start")?
+    if start.len() == 0 || start.names.len() != start.len() { fail Error { message: "invalid starting values" } }
+    let par: Vec<f64> = []
+    for i in 0..start.len() {
+        let item = start.at(i)
+        if !opt_finite(item) || item.len() != 1 || start.names[i].is_empty() { fail Error { message: "invalid starting values" } }
+        par.push(item.nums[0])
+    }
+    let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind == .Environment { e.id } else { env }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let mask = data_mask(mut s,parent,data)?
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(mask) })
+    let y = predictor(mut s,scope,formula.items[1])?
+    if !opt_finite(y) || y.len() < par.len() { fail Error { message: "invalid response" } }
+    let roots = install_source(mut s,deparse_value(formula.items[2]))?
+    if roots.len() != 1 { fail Error { message: "invalid model expression" } }
+    let weights = opt_recycle(call.params.lookup("weights") ?? Value {},y.len(),1.0)?
+    for i in 0..weights.len() {
+        let w = weights[i]
+        if !w.is_finite() || w < 0.0 { fail Error { message: "invalid weights" } }
+        weights[i] = w.sqrt()
+    }
+    let model = NlsModel { scope, rhs: roots[0], y, weights, names: start.names.clone() }
+    let control = call.params.lookup("control") ?? Value {}
+    let limit = opt_count(opt_control(control,"maxiter",50.0)?,"maxiter")?
+    let tol = opt_control(control,"tol",1e-5)?
+    let minimum = opt_control(control,"minFactor",0.0009765625)?
+    if minimum <= 0.0 || minimum > 1.0 || tol <= 0.0 { fail Error { message: "invalid nls controls" } }
+    let fitted = nls_predict(mut s,model,par)?
+    let residual = nls_residual(model,fitted)
+    let score = opt_dot(residual.nums,residual.nums)
+    let converged = false
+    let iterations: u64 = 0
+    let criterion = std.f64.INFINITY
+    for i in 0..limit {
+        let increment = nls_increment(mut s,model,par,residual)?
+        criterion = qr_norm(increment.nums,0,par.len()) / (1.0+qr_norm(par,0,par.len()))
+        if criterion <= tol*0.01 { converged = true; break }
+        let step: f64 = 1.0
+        let trial = par.clone()
+        while step >= minimum {
+            for j in 0..par.len() { trial[j] = par[j]+step*increment.nums[j] }
+            let prediction = nls_predict(mut s,model,trial)?
+            let r = nls_residual(model,prediction)
+            let loss = opt_dot(r.nums,r.nums)
+            if loss <= score {
+                fitted = move prediction
+                residual = move r
+                score = loss
+                par = move trial
+                break
+            }
+            step *= 0.5
+        }
+        iterations = i+1
+        if step < minimum { break }
+    }
+    if !converged {
+        if opt_control(control,"warnOnly",0.0)? == 0.0 { fail Error { message: "nonlinear least squares did not converge" } }
+        signal(mut s,"warning","nonlinear least squares did not converge")?
+    }
+    let coefficients = Value { kind: .Double, names: start.names.clone(), nums: par }
+    let info = Value { kind: .List, names: ["isConv","finIter","finTol"], items: [logical(converged),integer(iterations.to_i64()),number(criterion)] }
+    Value { kind: .List, classes: ["nls"], names: ["coefficients","residuals","fitted.values","convInfo","terms","df.residual"],
+        items: [coefficients,residual,fitted,info,formula.clone(),integer((model.y.len()-start.len()).to_i64())] }
+}

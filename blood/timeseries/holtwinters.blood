@@ -1,0 +1,271 @@
+namespace rblood
+
+priv struct HwStart {
+    period: u64
+    skip: u64
+    additive: bool
+    trend: bool
+    seasonal: bool
+    level: f64
+    slope: f64
+    profile: Vec<f64>
+}
+
+priv struct HwPath {
+    level: f64
+    slope: f64
+    profile: Vec<f64>
+    fitted: Value
+    sse: f64
+}
+
+priv fn hw_disabled(x: Value) -> bool {
+    x.kind == .Logical && x.len() == 1 && !x.is_na(0) && x.nums[0] == 0.0
+}
+
+// Estimate the initial trend from the centered moving averages, with
+// unit-spaced time measured from the first complete moving average.
+priv fn hw_start(x: Value, args: Vec<Value>, names: Vec<str>, kind: str) -> HwStart fails { Error } {
+    let axis = series_axis(x)?
+    let trend = !hw_disabled(series_arg(args,names,"beta",2))
+    let seasonal = !hw_disabled(series_arg(args,names,"gamma",3))
+    let period: u64 = if seasonal { checked_count(axis.rate)? } else { 1 }
+    let skip: u64 = if seasonal { period } else if trend { 2 } else { 1 }
+    if x.len() <= skip { fail Error { message: "not enough observations for exponential smoothing" } }
+    let level = x.nums[skip-1]
+    let slope = if trend { x.nums[1]-x.nums[0] } else { 0.0 }
+    let profile: Vec<f64> = []
+    if seasonal {
+        let cycles = checked_count(math_arg(args,names,"start.periods",5,2.0)?)?
+        if cycles < 2 || period < 2 || axis.rate != period.to_f64() || period*cycles > x.len() {
+            fail Error { message: "time series has no or less than 2 periods" }
+        }
+        let count = cycles*period
+        let initial = Value { kind: .Double, nums: Vec.from_fn<f64>(count) { i => x.nums[i] } }
+        series_stamp(mut initial,TimeAxis { first: axis.first, rate: axis.rate, rows: count },true)
+        let components = seasonal_decomposition([move initial,string(kind)],["","type"])?
+        let means = clean_sample(model_field(components,"trend")?)?
+        if means.len() < 2 { fail Error { message: "insufficient observations to estimate the trend" } }
+        let avg = sample_moments(means).mean
+        let midpoint = (means.len()+1).to_f64()/2.0
+        let cross: f64 = 0.0
+        let ss: f64 = 0.0
+        for i in 0..means.len() {
+            let time = (i+1).to_f64()-midpoint
+            cross += time*(means[i]-avg)
+            ss += time*time
+        }
+        slope = cross/ss
+        level = avg-slope*midpoint
+        let supplied = series_arg(args,names,"s.start",8)
+        let seasons = if supplied.kind == .Null { model_field(components,"figure")? } else { supplied }
+        if seasons.len() != period || !finite_design(seasons) { fail Error { message: "invalid initial seasonal profile" } }
+        profile = seasons.nums.clone()
+    }
+    if series_arg(args,names,"l.start",6).kind != .Null { level = math_arg(args,names,"l.start",6,level)? }
+    if series_arg(args,names,"b.start",7).kind != .Null { slope = math_arg(args,names,"b.start",7,slope)? }
+    if !trend { slope = 0.0 }
+    if !level.is_finite() || !slope.is_finite() { fail Error { message: "invalid initial state" } }
+    HwStart { period, skip, additive: kind == "additive", trend, seasonal, level, slope, profile }
+}
+
+// crates/r-stats/src/holtwinters.rs recurrence. Only the last season is
+// needed by the forward recursion. Retain the pre-update states when
+// producing the fitted matrix, and avoid this allocation during fitting.
+priv fn hw_path(x: Value, start: HwStart, parameter: Vec<f64>, keep: bool) -> HwPath {
+    let alpha = parameter[0]
+    let beta = parameter[1]
+    let gamma = parameter[2]
+    let level = start.level
+    let slope = start.slope
+    let profile = start.profile.clone()
+    let rows = x.len()-start.skip
+    let cols: u64 = 2+(if start.trend { 1u64 } else { 0u64 })+(if start.seasonal { 1u64 } else { 0u64 })
+    let fit = Value { kind: .Double }
+    if keep {
+        fit.dim = [rows,cols]
+        fit.nums = Vec.filled(rows*cols,0.0)
+    }
+    let sse: f64 = 0.0
+    for i in 0..rows {
+        let sample = x.nums[start.skip+i]
+        let slot = i%start.period
+        let season = if start.seasonal { profile[slot] } else if start.additive { 0.0 } else { 1.0 }
+        let prediction = if start.additive { level+slope+season } else { (level+slope)*season }
+        let error = sample-prediction
+        sse += error*error
+        if keep {
+            fit.nums[i] = prediction
+            fit.nums[i+rows] = level
+            if start.trend { fit.nums[i+2*rows] = slope }
+            if start.seasonal { fit.nums[i+(cols-1)*rows] = season }
+        }
+        let adjusted = if start.additive { sample-season } else { sample/season }
+        let previous = level
+        level = alpha*adjusted+(1.0-alpha)*(previous+slope)
+        if start.trend { slope = beta*(level-previous)+(1.0-beta)*slope }
+        if start.seasonal {
+            let update = if start.additive { sample-level } else { sample/level }
+            profile[slot] = gamma*update+(1.0-gamma)*season
+        }
+    }
+    HwPath { level, slope, profile, fitted: move fit, sse }
+}
+
+// Minimize conditional squared error on the bounded smoothing cube.
+// Coordinate searches include both endpoints, so a constant trend or
+// a fully adaptive level can be selected without clipping a final iterate.
+priv fn hw_optimize(x: Value, start: HwStart, mut par: Vec<f64>, free: Vec<u64>, maxit: u64) {
+    let best = hw_path(x,start,par,false).sse
+    for _ in 0..maxit {
+        let previous = best
+        for k in free {
+            let winner = par[k]
+            let lower: f64 = 0.0
+            let upper: f64 = 1.0
+            for endpoint in [0.0f64,1.0f64] {
+                par[k] = endpoint
+                let loss = hw_path(x,start,par,false).sse
+                if loss < best { winner = endpoint; best = loss }
+            }
+            for _ in 0..34 {
+                let left = lower+(upper-lower)*0.3819660112501051
+                let right = upper-(upper-lower)*0.3819660112501051
+                par[k] = left
+                let a = hw_path(x,start,par,false).sse
+                par[k] = right
+                let b = hw_path(x,start,par,false).sse
+                if a < best { winner = left; best = a }
+                if b < best { winner = right; best = b }
+                if a <= b { upper = right } else { lower = left }
+            }
+            par[k] = winner
+        }
+        if previous-best <= 1e-10*(1.0+previous.abs()) { break }
+    }
+}
+
+priv fn holt_winters(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let axis = series_axis(x)?
+    if !finite_design(x) || axis.rows != x.len() { fail Error { message: "finite univariate time series required" } }
+    let kind = string_arg(args,names,"seasonal",4,"additive")
+    if !(kind is "additive" | "multiplicative") { fail Error { message: "invalid seasonal model" } }
+    if kind == "multiplicative" {
+        for y in x.nums { if y == 0.0 { fail Error { message: "multiplicative seasonality requires non-zero observations" } } }
+    }
+    let start = hw_start(x,args,names,kind)?
+    let rows = x.len()-start.skip
+    let labels: Vec<str> = ["xhat","level"]
+    if start.trend { labels.push("trend") }
+    if start.seasonal { labels.push("season") }
+    let _ = matrix_count([rows,labels.len()])?
+    let keys: Vec<str> = ["alpha","beta","gamma"]
+    let par: Vec<f64> = [0.3,0.1,0.1]
+    let free: Vec<u64> = []
+    let seed = series_arg(args,names,"optim.start",9)
+    if seed.kind != .Null {
+        if !finite_design(seed) || seed.len() != 3 { fail Error { message: "invalid initial smoothing parameters" } }
+        par = seed.nums.clone()
+    }
+    for k in 0..3 {
+        let v = series_arg(args,names,keys[k],k+1)
+        if v.kind == .Null { free.push(k) }
+        else {
+            if !finite_design(v) || v.len() != 1 { fail Error { message: "invalid smoothing parameter" } }
+            par[k] = v.nums[0]
+        }
+        if par[k] < 0.0 || par[k] > 1.0 { fail Error { message: "smoothing parameters must be in [0,1]" } }
+    }
+    let control = series_arg(args,names,"optim.control",10)
+    let iterations = checked_count(css_scalar(control,"maxit",100.0)?)?
+    if !free.is_empty() { hw_optimize(x,start,mut par,free,iterations) }
+    let path = hw_path(x,start,par,true)
+    if !path.sse.is_finite() { fail Error { message: "non-finite Holt-Winters fit" } }
+    let fitted = path.fitted.clone()
+    label_matrix(mut fitted,[],move labels)
+    series_stamp(mut fitted,TimeAxis { first: axis.first+start.skip.to_f64()/axis.rate, rate: axis.rate, rows },true)
+    let coef = named_stat("a",path.level)
+    if start.trend { coef.names.push("b"); coef.nums.push(path.slope) }
+    if start.seasonal {
+        for i in 0..start.period {
+            coef.names.push("s${i+1}")
+            coef.nums.push(path.profile[(rows+i)%start.period])
+        }
+    }
+    let result = Value { kind: .List, classes: ["HoltWinters"] }
+    model_add(mut result,"fitted",move fitted)
+    model_add(mut result,"x",x.clone())
+    model_add(mut result,"alpha",number(par[0]))
+    model_add(mut result,"beta",if start.trend { number(par[1]) } else { logical(false) })
+    model_add(mut result,"gamma",if start.seasonal { number(par[2]) } else { logical(false) })
+    model_add(mut result,"coefficients",move coef)
+    model_add(mut result,"seasonal",string(kind))
+    model_add(mut result,"SSE",number(path.sse))
+    result
+}
+
+priv fn hw_residuals(fit: Value) -> Value fails { Error } {
+    let x = model_field(fit,"x")?
+    let matrix = model_field(fit,"fitted")?
+    let axis = series_axis(matrix)?
+    if !finite_design(x) || !matrix.is_numeric() || matrix.len() < axis.rows || x.len() < axis.rows {
+        fail Error { message: "invalid Holt-Winters fit" }
+    }
+    let start = x.len()-axis.rows
+    let out = Value { kind: .Double, nums: Vec.from_fn<f64>(axis.rows) { i => x.nums[start+i]-matrix.nums[i] } }
+    series_stamp(mut out,axis,true)
+    out
+}
+
+priv fn hw_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let horizon = checked_count(math_arg(args,names,"n.ahead",1,1.0)?)?
+    let interval = math_arg(args,names,"prediction.interval",2,0.0)? != 0.0
+    let level = math_arg(args,names,"level",3,0.95)?
+    if horizon == 0 || level <= 0.0 || level >= 1.0 { fail Error { message: "invalid prediction horizon or level" } }
+    let axis = series_axis(model_field(fit,"x")?)?
+    let parameters = model_field(fit,"coefficients")?
+    let trend = !hw_disabled(model_field(fit,"beta")?)
+    let season = !hw_disabled(model_field(fit,"gamma")?)
+    let additive = model_field(fit,"seasonal")?.text(0) == "additive"
+    let offset: u64 = if trend { 2 } else { 1 }
+    let period: u64 = if season { checked_count(axis.rate)? } else { 1 }
+    if !finite_design(parameters) || period == 0 || parameters.len() < offset || (season && parameters.len() < offset+period) {
+        fail Error { message: "invalid Holt-Winters coefficients" }
+    }
+    let cols: u64 = if interval { 3 } else { 1 }
+    let pred = Value { kind: .Double, nums: Vec.filled(matrix_count([horizon,cols])?,0.0) }
+    let slope = if trend { parameters.nums[1] } else { 0.0 }
+    let alpha = css_scalar(fit,"alpha",0.0)?
+    let beta = css_scalar(fit,"beta",0.0)?
+    let gamma = css_scalar(fit,"gamma",0.0)?
+    let sigma: f64 = 0.0
+    if interval {
+        if season && !additive { fail Error { message: "multiplicative seasonal prediction intervals are unavailable" } }
+        let residuals = hw_residuals(fit)?
+        let stats = sample_moments(residuals.nums)
+        sigma = (stats.ss/(stats.count-1.0)).sqrt()*normal_quantile((1.0+level)/2.0)
+        pred.dim = [horizon,3]
+        label_matrix(mut pred,[],["fit","lwr","upr"])
+    }
+    let variance: f64 = 1.0
+    for i in 0..horizon {
+        let forecast = parameters.nums[0]+(i+1).to_f64()*slope
+        if season {
+            let index = parameters.nums[offset+i%period]
+            forecast = if additive { forecast+index } else { forecast*index }
+        }
+        pred.nums[i] = forecast
+        if interval {
+            if i > 0 {
+                let effect = alpha*(1.0+i.to_f64()*beta)
+                if season && i%period == 0 { effect += gamma*(1.0-alpha) }
+                variance += effect*effect
+            }
+            pred.nums[i+horizon] = forecast-sigma*variance.sqrt()
+            pred.nums[i+2*horizon] = forecast+sigma*variance.sqrt()
+        }
+    }
+    series_stamp(mut pred,TimeAxis { first: axis_end(axis)+1.0/axis.rate, rate: axis.rate, rows: horizon },true)
+    pred
+}

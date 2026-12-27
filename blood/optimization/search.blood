@@ -1,0 +1,155 @@
+namespace rblood
+
+// Dense inverse BFGS update. Keep symmetry explicit and skip pairs without
+// positive curvature rather than dividing by an unreliable secant product.
+priv fn opt_bfgs_update(mut h: Vec<f64>, dx: Vec<f64>, dy: Vec<f64>) {
+    let curvature = opt_dot(dx,dy)
+    if curvature <= 1.0e-14*qr_norm(dx,0,dx.len())*qr_norm(dy,0,dy.len()) { return }
+    let n = dx.len()
+    let hy: Vec<f64> = Vec.filled(n,0.0)
+    for i in 0..n {
+        for j in 0..n { hy[i] += h[i+j*n]*dy[j] }
+    }
+    let factor = 1.0 + opt_dot(dy,hy)/curvature
+    for i in 0..n {
+        for j in 0..(i+1) {
+            let updated = h[i+j*n] + (factor*dx[i]*dx[j]-hy[i]*dx[j]-dx[i]*hy[j])/curvature
+            h[i+j*n] = updated
+            h[j+i*n] = updated
+        }
+    }
+}
+
+priv fn opt_quasi_newton(mut s: Runtime, mut p: OptProblem, move initial: Vec<f64>) -> OptSolution fails { Error, Jump } {
+    let n = initial.len()
+    let inv: Vec<f64> = Vec.filled(matrix_count([n,n])?,0.0)
+    for i in 0..n { inv[i+i*n] = 1.0 }
+    let x = move initial
+    opt_project(p,mut x)?
+    let fx = opt_value(mut s,mut p,x)?
+    if !fx.is_finite() { fail Error { message: "initial value in 'vmmin' is not finite" } }
+    let g = opt_gradient(mut s,mut p,x)?
+    let iterations: u64 = 0
+    let converged = false
+    while iterations < p.maxiter {
+        let negative = g.map { z => -z }
+        let direction: Vec<f64> = Vec.filled(n,0.0)
+        if p.hessian.kind != .Null {
+            let h = opt_hessian(mut s,mut p,x)?
+            let rhs = Value { kind: .Double, nums: negative.clone() }
+            let solution = pivoted_solve(h,move rhs,n,false) ?? Value { kind: .Double, nums: negative.clone() }
+            direction = solution.nums.clone()
+        } else {
+            for i in 0..n {
+                for j in 0..n { direction[i] -= inv[i+j*n]*g[j] }
+            }
+        }
+        let projected = x.clone()
+        for i in 0..n { projected[i] -= g[i] }
+        opt_project(p,mut projected)?
+        let maxgrad: f64 = 0.0
+        for i in 0..n { maxgrad = maxgrad.max((projected[i]-x[i]).abs()) }
+        if maxgrad <= p.gradtol { converged = true; break }
+        let step: f64 = 1.0
+        let trial = x.clone()
+        let dx: Vec<f64> = Vec.filled(n,0.0)
+        let value = fx
+        let accepted = false
+        for pass in 0..2 {
+            if pass == 1 { direction = negative.clone(); step = 1.0 }
+            for _ in 0..55 {
+                for i in 0..n { trial[i] = x[i]+step*direction[i] }
+                opt_project(p,mut trial)?
+                for i in 0..n { dx[i] = trial[i]-x[i] }
+                let descent = opt_dot(g,dx)
+                if descent >= 0.0 { break }
+                value = opt_value(mut s,mut p,trial)?
+                if value.is_finite() && value <= fx + 1e-4*descent {
+                    accepted = true
+                    break
+                }
+                step *= 0.5
+            }
+            if accepted { break }
+        }
+        if !accepted { break }
+        let next = opt_gradient(mut s,mut p,trial)?
+        if p.hessian.kind == .Null {
+            let dy: Vec<f64> = []
+            for i in 0..n { dy.push(next[i]-g[i]) }
+            opt_bfgs_update(mut inv,dx,dy)
+        }
+        let change = (fx-value).abs()
+        x = move trial
+        g = move next
+        fx = value
+        iterations += 1
+        if change <= p.tolerance*(fx.abs()+p.tolerance) {
+            converged = true
+            break
+        }
+    }
+    OptSolution { x, value: fx, gradient: g, iterations, converged }
+}
+
+priv struct Vertex {
+    point: Vec<f64>
+    score: f64
+}
+
+priv fn opt_vertex(mut s: Runtime, mut p: OptProblem, origin: Vec<f64>, end: Vec<f64>, scale: f64) -> Vertex fails { Error, Jump } {
+    let point: Vec<f64> = []
+    for j in 0..origin.len() { point.push(origin[j]+scale*(end[j]-origin[j])) }
+    opt_project(p,mut point)?
+    let score = opt_value(mut s,mut p,point)?
+    Vertex { point, score: if score.is_finite() { score } else { std.f64.INFINITY } }
+}
+
+priv fn opt_simplex(mut s: Runtime, mut p: OptProblem, start: Vec<f64>) -> OptSolution fails { Error, Jump } {
+    let n = start.len()
+    let _ = matrix_count([n,n+1])?
+    let first = opt_value(mut s,mut p,start)?
+    if !first.is_finite() { fail Error { message: "function cannot be evaluated at initial parameters" } }
+    let tolerance = p.tolerance*(first.abs()+p.tolerance)
+    let vertices: Vec<Vertex> = [Vertex { point: start.clone(), score: first }]
+    let step: f64 = 0.0
+    for x in start { step = step.max(0.1*x.abs()) }
+    if step == 0.0 { step = 0.1 }
+    for j in 0..n {
+        let point = start.clone()
+        point[j] += step
+        let score = opt_value(mut s,mut p,point)?
+        vertices.push(Vertex { point, score: if score.is_finite() { score } else { std.f64.INFINITY } })
+    }
+    let iterations: u64 = 0
+    loop {
+        vertices.sort_by { a,b => if a.score < b.score { .Less } else if a.score > b.score { .Greater } else { .Equal } }
+        let converged = vertices[n].score - vertices[0].score <= tolerance
+        if converged || p.calls >= p.maxiter {
+            return OptSolution { x: vertices[0].point.clone(), value: vertices[0].score, iterations, converged }
+        }
+        let center: Vec<f64> = Vec.filled(n,0.0)
+        for i in 0..n { for j in 0..n { center[j] += vertices[i].point[j]/n.to_f64() } }
+        let alpha = p.alpha
+        let reflected = opt_vertex(mut s,mut p,center,vertices[n].point,-alpha)?
+        iterations += 1
+        if reflected.score < vertices[0].score {
+            let gamma = p.gamma
+            let expanded = opt_vertex(mut s,mut p,center,reflected.point,gamma)?
+            vertices[n] = if expanded.score < reflected.score { move expanded } else { move reflected }
+        } else if reflected.score < vertices[n-1].score {
+            vertices[n] = move reflected
+        } else {
+            if reflected.score < vertices[n].score { vertices[n] = move reflected }
+            let beta = p.beta
+            let contracted = opt_vertex(mut s,mut p,center,vertices[n].point,beta)?
+            if contracted.score < vertices[n].score { vertices[n] = move contracted }
+            else {
+                for i in 1..(n+1) {
+                    let shrunk = opt_vertex(mut s,mut p,vertices[0].point,vertices[i].point,0.5)?
+                    vertices[i] = move shrunk
+                }
+            }
+        }
+    }
+}

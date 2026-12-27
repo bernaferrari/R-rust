@@ -1,0 +1,158 @@
+namespace rblood
+
+// Brent's methods mirror the interval invariants in the Rust port's
+// primitives/stats_direct/brent.rs. A rejected interpolation always falls
+// back to a bracket-reducing step.
+@derive(Copy)
+priv struct OptPoint { x: f64, y: f64 }
+
+priv fn opt_trial(mut s: Runtime, f: Objective, x: f64, scale: f64) -> OptPoint fails { Error, Jump } {
+    let y = opt_scalar(mut s,f,number(x))? / scale
+    if !y.is_finite() {
+        signal(mut s,"warning","NA/NaN replaced by maximum positive value")?
+        y = if y < 0.0 { -1.7976931348623157e308 } else { 1.7976931348623157e308 }
+    }
+    OptPoint { x, y }
+}
+
+priv fn opt_brent(mut s: Runtime, f: Objective, lower: f64, upper: f64, tol: f64, scale: f64) -> OptPoint fails { Error, Jump } {
+    let a = lower
+    let b = upper
+    let golden = 0.3819660112501051
+    let start = if (b-a).is_finite() { a+golden*(b-a) } else { (1.0-golden)*a+golden*b }
+    let best = opt_trial(mut s,f,start,scale)?
+    let w = best
+    let v = w
+    let d: f64 = 0.0
+    let e: f64 = 0.0
+    for _ in 0..4096 {
+        let mid = a*0.5 + b*0.5
+        let x = best.x
+        let epsilon = 1.4901161193847656e-8 * x.abs() + tol/3.0
+        if (x-mid).abs() <= 2.0*epsilon - (b-a)*0.5 { return best }
+        let p: f64 = 0.0
+        let q: f64 = 0.0
+        let previous = e
+        if e.abs() > epsilon {
+            let r = (x-w.x)*(best.y-v.y)
+            q = (x-v.x)*(best.y-w.y)
+            p = (x-v.x)*q - (x-w.x)*r
+            q = 2.0*(q-r)
+            if q > 0.0 { p = -p } else { q = -q }
+            e = d
+        }
+        if !p.is_finite() || !q.is_finite() || p.abs() >= (q*0.5*previous).abs() || p <= q*(a-x) || p >= q*(b-x) {
+            let end = if x < mid { b } else { a }
+            e = end-x
+            d = if e.is_finite() { golden*e } else { golden*end-golden*x }
+        } else {
+            d = p/q
+            if x+d-a < 2.0*epsilon || b-(x+d) < 2.0*epsilon { d = if x >= mid { -epsilon } else { epsilon } }
+        }
+        let u = x + (if d.abs() >= epsilon { d } else if d > 0.0 { epsilon } else { -epsilon })
+        if u == x { return best }
+        let trial = opt_trial(mut s,f,u,scale)?
+        if trial.y <= best.y {
+            if u < x { b = x } else { a = x }
+            v = w
+            w = best
+            best = trial
+        } else {
+            if u < x { a = u } else { b = u }
+            if trial.y <= w.y || w.x == x { v = w; w = trial }
+            else if trial.y <= v.y || v.x == x || v.x == w.x { v = trial }
+        }
+    }
+    fail Error { message: "optimization failed to converge" }
+}
+
+priv fn opt_same_sign(x: f64, y: f64) -> bool { (x > 0.0 && y > 0.0) || (x < 0.0 && y < 0.0) }
+
+priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, tol: f64, limit: u64, call: OptArgs) -> Value fails { Error, Jump } {
+    let a = first
+    let b = last
+    let extension = opt_string(call,"extendInt","no")
+    let initial: u64 = 0
+    if opt_same_sign(a.y,b.y) && extension == "no" {
+        fail Error { message: "f() values at end points not of opposite sign" }
+    }
+    let da = 0.01*a.x.abs().max(1.0e-4)
+    let db = 0.01*b.x.abs().max(1.0e-4)
+    while opt_same_sign(a.y,b.y) {
+        if initial == limit { fail Error { message: "no sign change found in $initial iterations" } }
+        initial += 1
+        let left = extension == "yes" || (extension == "upX" && a.y > 0.0) || (extension == "downX" && a.y < 0.0)
+        let right = extension == "yes" || (extension == "upX" && b.y < 0.0) || (extension == "downX" && b.y > 0.0)
+        if (!left && !right) || !(a.x-da).is_finite() || !(b.x+db).is_finite() { fail Error { message: "cannot extend interval" } }
+        if left { a = opt_trial(mut s,f,a.x-da,1.0)? }
+        if right { b = opt_trial(mut s,f,b.x+db,1.0)? }
+        da *= 2.0
+        db *= 2.0
+    }
+    if a.y == 0.0 { b = a }
+    let c = if b.y == 0.0 { b } else { a }
+    let count: u64 = 0
+    loop {
+        let previous = b.x-a.x
+        if c.y.abs() < b.y.abs() { a = b; b = c; c = a }
+        let eps = 4.440892098500626e-16*b.x.abs() + tol*0.5
+        let width = c.x-b.x
+        let step = if width.is_finite() { width*0.5 } else { c.x*0.5-b.x*0.5 }
+        if step.abs() <= eps || b.y == 0.0 { break }
+        if count >= limit {
+            if opt_number(call,"check.conv",0.0) != 0.0 { fail Error { message: "_NOT_ converged in $limit iterations" } }
+            signal(mut s,"warning","_NOT_ converged in $limit iterations")?
+            break
+        }
+        if previous.abs() >= eps && a.y.abs() > b.y.abs() {
+            let r = b.y/a.y
+            let p = width*r
+            let q = 1.0-r
+            if a.x != c.x {
+                let ac = a.y/c.y
+                let bc = b.y/c.y
+                p = r*(width*ac*(ac-bc)-(b.x-a.x)*(bc-1.0))
+                q = (ac-1.0)*(bc-1.0)*(r-1.0)
+            }
+            if p > 0.0 { q = -q } else { p = -p }
+            if p < 0.75*width*q-(eps*q).abs()*0.5 && p < (previous*q*0.5).abs() { step = p/q }
+        }
+        if step.abs() < eps { step = if step > 0.0 { eps } else { -eps } }
+        if b.x+step == b.x { break }
+        a = b
+        b = opt_trial(mut s,f,b.x+step,1.0)?
+        if opt_same_sign(b.y,c.y) { c = a }
+        count += 1
+    }
+    let value = opt_scalar(mut s,f,number(b.x))?
+    let init = if initial == 0 { missing(.Integer) } else { integer(initial.to_i64()) }
+    Value { kind: .List, names: ["root","f.root","iter","init.it","estim.prec"],
+        items: [number(b.x),number(value),integer((count+initial).to_i64()),move init,number((c.x-b.x).abs())] }
+}
+
+priv fn opt_interval(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let call = opt_args(["f","interval","...","lower","upper","f.lower","f.upper","extendInt","check.conv","tol","maxiter","trace","maximum"],args,names)?
+    let f = objective(mut s,env,call,"f")?
+    let interval = call.params.lookup("interval") ?? Value {}
+    if interval.kind != .Null && (interval.len() != 2 || !opt_finite(interval)) { fail Error { message: "'interval' must be a vector of length 2" } }
+    let a = interval.nums.get_cloned(0) ?? std.f64.NAN
+    let b = interval.nums.get_cloned(1) ?? std.f64.NAN
+    let lo = opt_number(call,"lower",a.min(b))
+    let hi = opt_number(call,"upper",a.max(b))
+    let tol = opt_number(call,"tol",0.0001220703125)
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi { fail Error { message: "lower < upper is not fulfilled" } }
+    if !tol.is_finite() || tol <= 0.0 { fail Error { message: "invalid 'tol' value" } }
+    if name == "uniroot" {
+        let left = if call.params.contains("f.lower") { opt_number(call,"f.lower",0.0) } else { opt_scalar(mut s,f,number(lo))? }
+        let right = if call.params.contains("f.upper") { opt_number(call,"f.upper",0.0) } else { opt_scalar(mut s,f,number(hi))? }
+        if left.is_nan() { fail Error { message: "f.lower = f(lower) is NA" } }
+        if right.is_nan() { fail Error { message: "f.upper = f(upper) is NA" } }
+        let limit = opt_count(opt_number(call,"maxiter",1000.0),"maxiter")?
+        if limit == 0 { fail Error { message: "'maxiter' must be positive" } }
+        return opt_zero(mut s,f,OptPoint { x: lo, y: left },OptPoint { x: hi, y: right },tol,limit,call)?
+    }
+    let maximum = opt_number(call,"maximum",0.0) != 0.0
+    let best = opt_brent(mut s,f,lo,hi,tol,if maximum { -1.0 } else { 1.0 })?
+    let result = opt_scalar(mut s,f,number(best.x))?
+    Value { kind: .List, names: [if maximum { "maximum" } else { "minimum" },"objective"], items: [number(best.x),number(result)] }
+}

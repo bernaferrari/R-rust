@@ -1,0 +1,52 @@
+namespace rblood
+
+// Internal primitives have a separate name space and receive an unevaluated
+// call. Unknown names must not resolve through a user binding of the same name.
+priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+    let call = s.code[node].clone()
+    if call.kind != .Call { fail Error { message: "invalid .Internal() argument" } }
+    let name = s.code[call.args[0]].text.clone()
+    if name == "delayedAssign" { return delayed_assign(mut s,env,call)? }
+    if !(name is "stop" | ".dfltStop" | "warning" | ".dfltWarn" | "gettext" | "ngettext" | "bindtextdomain" |
+        "geterrmessage" | "seterrmessage" | "printDeferredWarnings" | "interruptsSuspended" |
+        "mean" | "eval" | "length" | "typeof" | "is.na" | "cbind" | "rbind" | "class" | "match" | "pmatch" |
+        "charmatch" | "inherits" | "anyNA" | "is.vector" | "paste" | "paste0" | "identical" | "which") {
+        fail Error { message: "there is no .Internal function '$name'" }
+    }
+    let args: Vec<Value> = []
+    for i in 1..call.args.len() { args.push(eval(mut s,env,call.args[i])?) }
+    s.visible = true
+    match name {
+        "stop" | ".dfltStop" => {
+            let message = io_string(args,call.names,"message",if name == "stop" { 1 } else { 0 },"")
+            fail Error { message }
+        }
+        "warning" | ".dfltWarn" => {
+            let message = io_string(args,call.names,"message",if name == "warning" { 3 } else { 0 },"")
+            signal(mut s,"warning",message)?
+            string(message)
+        }
+        "gettext" => if args.len() > 1 { args[1].clone() } else { Value {} }
+        "ngettext" => {
+            if args.len() < 3 { fail Error { message: "invalid number of arguments" } }
+            args[if args[0].nums.get_cloned(0) == .Some(1.0) { 1u64 } else { 2u64 }].clone()
+        }
+        "bindtextdomain" => {
+            if args.len() < 2 || args[0].kind == .Null { return logical(true) }
+            let key = args[0].text(0)
+            if key.is_empty() { return Value {} }
+            if args[1].kind == .Character { s.domains.insert(key.clone(),args[1].text(0)) }
+            if s.domains.lookup(key) is .Some(dir) { return string(dir) }
+            Value {}
+        }
+        "seterrmessage" => { s.last_error = io_string(args,call.names,"message",0,""); Value {} }
+        "geterrmessage" => string(s.last_error)
+        "interruptsSuspended" => logical(false)
+        "printDeferredWarnings" => {
+            let text = std.mem.take(mut s.diagnostics)
+            emit_output(mut s,text)?
+            Value {}
+        }
+        _ => builtin(mut s,env,name,args,call.names)?
+    }
+}

@@ -32,7 +32,7 @@ priv fn math_group(name: str) -> MathGroup {
         "predict" | "predict.lm" |
         "hatvalues" | "covratio" | "dfbeta" | "dfbetas" | "rstudent" | "rstandard" | "dffits" |
         "cooks.distance" | "lm.influence" | "influence" | "qr.influence" |
-        "summary" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
+        "summary" | "summary.default" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
         "weights" | "variable.names" | "case.names" | "nobs" => .Regression
         "p.adjust" | "fivenum" | "mad" | "boxplot.stats" | "ppoints" | "qqnorm" => .Descriptive
         "t.test" | "var.test" | "cor.test" | "Box.test" => .Inference

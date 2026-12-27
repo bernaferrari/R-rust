@@ -1,0 +1,222 @@
+namespace rblood
+
+// The successive fits share a coefficient path, prediction variance
+// and centering convention. The selected model alone stores residuals.
+priv struct ArCandidate {
+    ar: Vec<f64>
+    variance: f64
+    center: f64
+    score: f64
+    intercept: f64 = 0.0
+}
+
+priv fn ar_candidate(ar: Vec<f64>, variance: f64, center: f64, intercept: f64, n: u64) -> ArCandidate {
+    ArCandidate { ar: ar.clone(), variance, center, intercept,
+        score: n.to_f64()*variance.ln()+2.0*ar.len().to_f64() }
+}
+
+// Yule-Walker and Burg share the same Levinson coefficient update. Burg
+// estimates each reflection from both prediction errors instead of
+// forming sample autocovariances. The backward iteration follows the
+// in-place storage order in r-base/src/primitives/foreign/ar.rs.
+priv fn ar_lattice(x: Vec<f64>, center: f64, order: u64, burg: bool, residual_variance: bool) -> (Vec<ArCandidate>,Value) fails { Error } {
+    let n = x.len()
+    let covariance: Vec<f64> = []
+    for lag in 0..=order {
+        covariance.push(lagged_products(x,x,lag)/n.to_f64())
+        if burg { break }
+    }
+    let variance = covariance[0]
+    if variance <= 0.0 { fail Error { message: "zero-variance series" } }
+    let candidates: Vec<ArCandidate> = [ar_candidate([],variance,center,0.0,n)]
+    let pacf = Value { kind: .Double, dim: [order,1,1] }
+    let forward = x.clone()
+    forward.reverse()
+    let backward = forward.clone()
+    let ar: Vec<f64> = []
+    for k in 1..=order {
+        let reflection: f64 = 0.0
+        if burg {
+            let cross: f64 = 0.0
+            let norm: f64 = 0.0
+            for t in k..n {
+                cross += backward[t]*forward[t-1]
+                norm += backward[t]*backward[t]+forward[t-1]*forward[t-1]
+            }
+            reflection = 2.0*cross/norm
+        } else {
+            let numerator = covariance[k]
+            for j in 0..(k-1) { numerator -= ar[j]*covariance[k-j-1] }
+            reflection = numerator/variance
+        }
+        if !reflection.is_finite() { fail Error { message: "singular autoregression" } }
+        pacf.nums.push(reflection)
+        let previous = ar.clone()
+        for j in 0..(k-1) { ar[j] -= reflection*previous[k-2-j] }
+        ar.push(reflection)
+        variance *= 1.0-reflection*reflection
+        let estimate = variance
+        if burg {
+            let t = n
+            let sum: f64 = 0.0
+            while t > k {
+                t -= 1
+                forward[t] = forward[t-1]-reflection*backward[t]
+                backward[t] -= reflection*forward[t-1]
+                sum += forward[t]*forward[t]+backward[t]*backward[t]
+            }
+            if residual_variance { estimate = sum/(2.0*(n-k).to_f64()) }
+        }
+        candidates.push(ar_candidate(ar,estimate,center,0.0,n))
+    }
+    (move candidates,move pacf)
+}
+
+priv fn ar_least_squares(x: Vec<f64>, center: f64, p: u64, intercept: bool) -> ArCandidate fails { Error } {
+    let n = x.len()
+    let rows = n-p
+    let first: u64 = if intercept { 1 } else { 0 }
+    let cols = first+p
+    if rows <= cols { fail Error { message: "too few observations for autoregression" } }
+    if cols == 0 { return ar_candidate([],lagged_products(x,x,0)/n.to_f64(),center,0.0,n) }
+    let design = Value { kind: .Double, dim: [rows,cols], nums: Vec.filled(matrix_count([rows,cols])?,1.0) }
+    for j in 0..p {
+        for i in 0..rows { design.nums[i+(j+first)*rows] = x[i+p-1-j] }
+    }
+    let y = Value { kind: .Double, nums: Vec.from_fn<f64>(rows) { i => x[p+i] } }
+    let fit = regression_fit(design,y,1e-7,false,false)?
+    let coefficients = model_field(fit,"coefficients")?
+    let constant = if intercept { coefficients.nums[0] } else { 0.0 }
+    let ar = Vec.from_fn<f64>(p) { j => coefficients.nums[first+j] }
+    let variance = rss_of(model_field(fit,"residuals")?)/rows.to_f64()
+    ar_candidate(ar,variance,center,constant,n)
+}
+
+priv fn ar_likelihood_fit(x: Value, p: u64, mean: bool) -> ArCandidate fails { Error } {
+    let order = Value { kind: .Integer, nums: [p.to_f64(),0.0,0.0] }
+    let fit = arima_fit("arima",[x.clone(),order,logical(mean),string("ML")],["","order","include.mean","method"])?
+    let coef = model_field(fit,"coef")?
+    let center = if mean { coef.nums[p] } else { 0.0 }
+    ArCandidate { ar: Vec.from_fn<f64>(p) { j => coef.nums[j] }, variance: model_field(fit,"sigma2")?.nums[0],
+        center, score: model_field(fit,"aic")?.nums[0] }
+}
+
+priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let n = x.len()
+    if !finite_design(x) || n < 2 || series_axis(x)?.rows != n { fail Error { message: "finite univariate series required" } }
+    let method = match name {
+        "ar.burg" => "burg"
+        "ar.ols" => "ols"
+        "ar.mle" => "mle"
+        "ar.yw" => "yule-walker"
+        _ => string_arg(args,names,"method",3,"yule-walker")
+    }
+    let burg = method == "burg"
+    let yw = method is "yule-walker" | "yw" | "yule"
+    if !yw && !burg && !(method is "ols" | "mle") { fail Error { message: "unrecognized AR estimator" } }
+    let select = math_arg(args,names,"aic",1,1.0)? != 0.0
+    let demean = math_flag(args,names,"demean",true)?
+    let intercept = math_flag(args,names,"intercept",demean)?
+    let upper = if method == "ols" { (n-2)/2 } else { n-1 }
+    let default_order = (10.0*n.to_f64().log10()).floor().min(upper.to_f64())
+    let specified = series_arg(args,names,"order.max",2)
+    let order = if specified.kind == .Null { checked_count(default_order)? }
+        else { checked_count(math_arg(args,names,"order.max",2,default_order)?)? }
+    if order >= n || order > 3000 || (method == "mle" && order > 100) { fail Error { message: "invalid autoregressive order" } }
+    let center = if demean { sample_moments(x.nums).mean } else { 0.0 }
+    let centered = Vec.from_fn<f64>(n) { i => x.nums[i]-center }
+    let first: u64 = if select || burg || yw { 0 } else { order }
+    let candidates: Vec<ArCandidate> = []
+    let pacf = Value {}
+    if burg || yw {
+        let kind = math_arg(args,names,"variance.method",std.u64.MAX,1.0)?
+        if burg && kind != 1.0 && kind != 2.0 { fail Error { message: "invalid variance method" } }
+        let (path,partial) = ar_lattice(centered,center,order,burg,kind == 2.0)?
+        candidates = move path
+        pacf = move partial
+    } else {
+        for p in first..=order {
+            let candidate = if method == "mle" { ar_likelihood_fit(x,p,demean)? }
+                else { ar_least_squares(centered,center,p,intercept)? }
+            candidates.push(move candidate)
+        }
+    }
+    let chosen: u64 = if select { 0 } else { candidates.len()-1 }
+    let minimum = candidates[0].score
+    for i in 0..candidates.len() {
+        if candidates[i].score < minimum {
+            minimum = candidates[i].score
+            if select { chosen = i }
+        }
+    }
+    let aic = Value { kind: .Double }
+    for i in 0..candidates.len() {
+        aic.names.push("${i+first}")
+        aic.nums.push(candidates[i].score-minimum)
+    }
+    let best = candidates[chosen]
+    let p = best.ar.len()
+    let variance = if yw { best.variance*n.to_f64()/(n-p-1).to_f64() } else { best.variance }
+    let residuals = Value { kind: .Double }
+    for i in 0..n {
+        if i < p { append_na(mut residuals); continue }
+        let e = x.nums[i]-best.center-best.intercept
+        for j in 0..p { e -= best.ar[j]*(x.nums[i-1-j]-best.center) }
+        residuals.nums.push(e)
+    }
+    if x.classes.contains("ts") { series_stamp(mut residuals,series_axis(x)?,true) }
+    let description = if burg { "Burg" } else if yw { "Yule-Walker" } else if method == "ols" { "Unconstrained LS" } else { "MLE" }
+    let result = Value { kind: .List, classes: ["ar"] }
+    model_add(mut result,"order",integer(p.to_i64()))
+    model_add(mut result,"ar",Value { kind: .Double, nums: best.ar.clone() })
+    model_add(mut result,"var.pred",number(variance))
+    model_add(mut result,"x.mean",number(best.center))
+    if method == "ols" { model_add(mut result,"x.intercept",number(best.intercept)) }
+    model_add(mut result,"aic",move aic)
+    model_add(mut result,"n.used",integer(n.to_i64()))
+    model_add(mut result,"n.obs",integer(n.to_i64()))
+    model_add(mut result,"order.max",integer(order.to_i64()))
+    model_add(mut result,"partialacf",move pacf)
+    model_add(mut result,"resid",move residuals)
+    model_add(mut result,"method",string(description))
+    model_add(mut result,"x",x.clone())
+    result
+}
+
+priv fn ar_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = series_arg(args,names,"newdata",1)
+    if x.kind == .Null { x = model_field(fit,"x")? }
+    let ar = model_field(fit,"ar")?
+    let axis = series_axis(x)?
+    let h = checked_count(math_arg(args,names,"n.ahead",2,1.0)?)?
+    if !finite_design(x) || !finite_design(ar) || x.len() < ar.len() || axis.rows != x.len() || h == 0 || x.len()+h > MAX_LENGTH {
+        fail Error { message: "invalid time series or prediction horizon" }
+    }
+    let center = css_scalar(fit,"x.mean",0.0)?
+    let intercept = css_scalar(fit,"x.intercept",0.0)?
+    let variance = css_scalar(fit,"var.pred",0.0)?
+    let work = Vec.from_fn<f64>(x.len()) { i => x.nums[i]-center }
+    let impulse: Vec<f64> = [1.0]
+    let pred = Value { kind: .Double }
+    let se = Value { kind: .Double }
+    let sum: f64 = 0.0
+    for i in 0..h {
+        let y = intercept
+        let response: f64 = 0.0
+        for j in 0..ar.len() {
+            y += ar.nums[j]*work[work.len()-1-j]
+            if j <= i { response += ar.nums[j]*impulse[i-j] }
+        }
+        work.push(y)
+        pred.nums.push(y+center)
+        sum += impulse[i]*impulse[i]
+        se.nums.push((sum*variance).sqrt())
+        impulse.push(response)
+    }
+    let future = TimeAxis { first: axis_end(axis)+1.0/axis.rate, rate: axis.rate, rows: h }
+    series_stamp(mut pred,future,true)
+    if math_arg(args,names,"se.fit",3,1.0)? == 0.0 { return pred }
+    series_stamp(mut se,future,true)
+    Value { kind: .List, names: ["pred","se"], items: [move pred,move se] }
+}

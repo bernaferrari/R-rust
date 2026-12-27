@@ -5,6 +5,9 @@ namespace rblood
 priv fn prediction_design(fit: Value, coef: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let .Some(k) = argument(names,"newdata",1) else { return model_field(fit,"x")? }
     let frame = args[k]
+    if frame.kind == .Double && frame.dim.len() == 2 && axis_labels(frame,1) == coef.names {
+        return frame.clone()
+    }
     if frame.kind != .List || frame.items.is_empty() { fail Error { message: "'newdata' must be a data frame" } }
     let n = frame.items[0].len()
     for value in frame.items {

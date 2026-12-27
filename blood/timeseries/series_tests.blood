@@ -1,0 +1,112 @@
+namespace rblood
+
+priv fn quarterly_sample() -> Value {
+    let x = Value { kind: .Double, nums: [1.2,0.8,1.1,0.5,0.9,1.4,0.7,1.0,0.6,1.3,0.85,1.15] }
+    series_stamp(mut x,TimeAxis { first: 2017.25, rate: 4.0, rows: 12 },true)
+    x
+}
+
+test "seasonal windows round endpoints once and pad out-of-range observations" {
+    let x = quarterly_sample()
+    let start = Value { kind: .Double, nums: [2018.0,3.0] }
+    let end = Value { kind: .Double, nums: [2020.0,2.0] }
+    let data = series_builtin("window",[x,start,end,logical(true)],["","start","end","extend"])?
+    assert data.len() == 8 && data.nums[0] == 1.4 && data.is_na(7)
+    assert attribute(data,"tsp").nums == [2018.5,2020.25,4.0]
+}
+
+test "seasonal lag polynomials preserve ordinary and seasonal cross terms" {
+    let order = ArimaOrder { p: 1, d: 1, q: 1, sp: 1, sd: 1, sq: 1, period: 4, intercept: false }
+    let (ar,ma) = arima_polynomials(order,[0.5,0.25,0.5,-0.25])
+    assert ar == [0.5,0.0,0.0,0.5,-0.25]
+    assert ma == [0.25,0.0,0.0,-0.25,-0.0625]
+    assert arima_delta(order) == [1.0,0.0,0.0,1.0,-1.0]
+}
+
+test "CSS estimates a scaled intercept, observed information and AR forecasts" {
+    let order = Value { kind: .Integer, nums: [2.0,0.0,0.0] }
+    let fit = series_builtin("arima",[quarterly_sample(),order,string("CSS")],["","order","method"])?
+    let coef = model_field(fit,"coef")?
+    assert coef.names == ["ar1","ar2","intercept"]
+    assert (coef.nums[0]+0.626378290750691).abs() < 1e-6
+    assert (coef.nums[1]+0.154879012272201).abs() < 1e-6
+    assert (coef.nums[2]-0.937692307931347).abs() < 1e-6
+    assert (model_field(fit,"sigma2")?.nums[0]-0.0554863539312446).abs() < 1e-9
+    assert (model_field(fit,"var.coef")?.nums[0]-0.0858296209548619).abs() < 1e-6
+    let output = series_builtin("predict",[fit,integer(4)],["","n.ahead"])?
+    let pred = model_field(output,"pred")?
+    assert attribute(pred,"tsp").nums == [2020.25,2021.0,4.0]
+    assert (pred.nums[0]-0.818289076696436).abs() < 1e-6
+    assert (model_field(output,"se")?.nums[3]-0.283784989437936).abs() < 1e-6
+}
+
+test "fixed MA coefficients use a diffuse state for seasonally integrated forecasts" {
+    let order = Value { kind: .Integer, nums: [0.0,1.0,1.0] }
+    let fixed = Value { kind: .Double, nums: [0.3,-0.2] }
+    let fit = series_builtin("arima",[quarterly_sample(),order.clone(),order,fixed,string("CSS")],
+        ["","order","seasonal","fixed","method"])?
+    assert model_field(fit,"n.cond")?.nums[0] == 5.0
+    assert model_field(fit,"nobs")?.nums[0] == 7.0
+    assert (model_field(fit,"sigma2")?.nums[0]-0.869945883982887).abs() < 1e-12
+    let output = series_builtin("predict",[fit,integer(5)],["","n.ahead"])?
+    let pred = model_field(output,"pred")?
+    let se = model_field(output,"se")?
+    assert attribute(se,"tsp").nums == [2020.25,2021.25,4.0]
+    assert (pred.nums[0]-0.953947714524766).abs() < 1e-7
+    assert (pred.nums[4]-1.1742555191747).abs() < 1e-7
+    assert (se.nums[0]-0.933418124196204).abs() < 1e-7
+    assert (se.nums[4]-3.02036849410746).abs() < 1e-7
+}
+
+test "state prior satisfies the Lyapunov equation and missing observations skip updates" {
+    let model = arima_state([0.25,-0.15],[0.3,0.2],[],1e6)?
+    assert (model.prior[0]-1.34033613445378).abs() < 1e-12
+    assert (model.prior[4]-0.10015756302521).abs() < 1e-12
+    let prior = model.prior.clone()
+    model.posterior = prior.clone()
+    kalman_advance(mut model,true)
+    for i in 0..prior.len() { assert (prior[i]-model.prior[i]).abs() < 1e-12 }
+    let y = Value { kind: .Double, nums: [1.0,0.0,1.5,2.0,1.0], na: [false,true] }
+    let run = kalman_filter(mut model,y,0.0,true)?
+    assert model_field(run,"resid")?.is_na(1)
+    assert (model_field(run,"values")?.nums[0]-0.0759473611006111).abs() < 1e-12
+    assert (model_field(run,"states")?.nums[1]-0.483385579937304).abs() < 1e-12
+}
+
+test "malformed time axes, lag orders, fixed vectors and Kalman states raise errors" {
+    let rate = try series_builtin("ts",[quarterly_sample(),number(0.0)],["","frequency"])
+    assert rate.is_err()
+    let order = Value { kind: .Integer, nums: [2.0,-1.0,1.0] }
+    let fit = try series_builtin("arima",[quarterly_sample(),order,string("CSS")],["","order","method"])
+    assert fit.is_err()
+    let fixed = try series_builtin("arima",[quarterly_sample(),Value { kind: .Double },string("CSS")],["","fixed","method"])
+    assert fixed.is_err()
+    let bad_state = try decode_state(Value { kind: .List, names: ["a"], items: [number(1.0)] })
+    assert bad_state.is_err()
+}
+
+test "the smoother conditions a missing row on later observations" {
+    let model = arima_state([0.25,-0.15],[0.3,0.2],[],1e6)?
+    let y = Value { kind: .Double, nums: [1.0,0.0,1.5,2.0,1.0], na: [false,true] }
+    let run = kalman_smooth(mut model,y,0.0)?
+    assert (model_field(run,"smooth")?.nums[1]-0.947082345300663).abs() < 1e-11
+    assert (model_field(run,"var")?.nums[1]-0.76908320814839).abs() < 1e-11
+    assert model_field(run,"var")?.dim == [5,3,3]
+}
+
+test "autocorrelation and partial autocorrelation obey the AR recurrence" {
+    let ar = Value { kind: .Double, nums: [0.5,-0.1] }
+    let acf = theoretical_acf("ARMAacf",[ar.clone(),integer(4)],["ar","lag.max"])?
+    assert (acf.nums[1]-0.5/1.1).abs() < 1e-12
+    let partial = theoretical_acf("ARMAacf",[ar,integer(4),logical(true)],["ar","lag.max","pacf"])?
+    assert (partial.nums[1]+0.1).abs() < 1e-12
+    assert partial.nums[2].abs() < 1e-12 && partial.nums[3].abs() < 1e-12
+}
+
+test "recursive filtering uses initial values in reverse time order" {
+    let input = Value { kind: .Double, nums: [1.0,1.0,1.0,1.0] }
+    let weights = Value { kind: .Double, nums: [0.5,0.25] }
+    let init = Value { kind: .Double, nums: [2.0,4.0] }
+    let output = series_filter([input,weights,string("recursive"),init],["","filter","method","init"])?
+    assert output.nums[0] == 3.0 && output.nums[1] == 3.0 && output.nums[2] == 3.25
+}

@@ -1,0 +1,106 @@
+namespace rblood
+
+priv fn rng_engines() -> Vec<str> {
+    ["Wichmann-Hill","Marsaglia-Multicarry","Super-Duper","Mersenne-Twister","Knuth-TAOCP","user-supplied","Knuth-TAOCP-2002","L'Ecuyer-CMRG"]
+}
+
+priv fn rng_normals() -> Vec<str> {
+    ["Buggy Kinderman-Ramage","Ahrens-Dieter","Box-Muller","user-supplied","Inversion","Kinderman-Ramage"]
+}
+
+priv fn generator_id(name: str, options: Vec<str>, fallback: u64) -> u64 fails { Error } {
+    if name == "default" { return fallback }
+    if name == "user-supplied" { fail Error { message: "user-supplied random generators are unavailable" } }
+    let found: Option<u64> = .None
+    for j in 0..options.len() {
+        if options[j] == name { return j }
+        if options[j].starts_with(name) {
+            if found.is_some() { fail Error { message: "'$name' is not a valid abbreviation of a generator" } }
+            found = .Some(j)
+        }
+    }
+    let .Some(id) = found else { fail Error { message: "'$name' is not a valid generator" } }
+    if options[id] == "user-supplied" { fail Error { message: "user-supplied random generators are unavailable" } }
+    id
+}
+
+priv fn export_random(mut s: Runtime) {
+    if s.random.words.is_empty() { return }
+    let kind = s.random.kind
+    let sample: u64 = if s.random.rounding { 0 } else { 10000 }
+    let state = Value { kind: .Integer, nums: [(100000+sample+100*s.random.normal+kind).to_f64()] }
+    if kind == 3 { state.nums.push(s.random.cursor.to_f64()) }
+    for word in s.random.words {
+        let signed = if word >= 2147483648 { word.to_f64()-4294967296.0 } else { word.to_f64() }
+        state.nums.push(signed)
+    }
+    if kind == 4 || kind == 6 { state.nums.push(s.random.cursor.to_f64()) }
+    s.frames[0].locals.insert(".Random.seed",.Bound(move state))
+    s.seed_changed = false
+}
+
+priv fn import_random(mut s: Runtime) fails { Error } {
+    if !s.seed_changed { return }
+    let .Some(.Bound(state)) = s.frames[0].locals.lookup(".Random.seed") else { return }
+    if state.kind != .Integer || state.len() == 0 || state.is_na(0) || state.nums[0] < 0.0 ||
+        !state.nums[0].is_finite() || state.nums[0] > 199999.0 { fail Error { message: "invalid '.Random.seed'" } }
+    let code = state.nums[0].to_u64()
+    let kind = code%100
+    let normal = (code/100)%100
+    if kind > 7 || kind == 5 || normal > 5 || normal == 3 || (code/10000)%10 > 1 {
+        fail Error { message: "invalid RNG kind in '.Random.seed'" }
+    }
+    let n = state_size(kind)
+    let offset: u64 = if kind == 3 { 2 } else { 1 }
+    let indexed = kind == 3 || kind == 4 || kind == 6
+    let expected = n+(if indexed { 2 } else { 1 })
+    if state.len() < expected { fail Error { message: "'.Random.seed' has wrong length" } }
+    let engine = Random { kind, normal, rounding: (code/10000)%10 == 0 }
+    for j in 0..n {
+        let value = state.nums[j+offset]
+        if !value.is_finite() || value < -2147483648.0 || value > 2147483647.0 { fail Error { message: "invalid RNG state word" } }
+        let word = if value < 0.0 { (4294967296.0+value).to_u64() } else { value.to_u64() }
+        if (kind == 4 || kind == 6) && word > 1073741823 { fail Error { message: "invalid Knuth state word" } }
+        engine.words.push(word)
+    }
+    if indexed {
+        let pos = state.nums[if kind == 3 { 1 } else { n+1 }]
+        if !pos.is_finite() || pos < 0.0 || pos > n.to_f64() { fail Error { message: "invalid RNG cursor" } }
+        engine.cursor = pos.to_u64()
+    }
+    normalize_state(mut engine)
+    s.random = move engine
+    s.seed_changed = false
+}
+
+priv fn configure_random(mut s: Runtime, seed: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let generators = rng_engines()
+    let normals = rng_normals()
+    let previous = Value { kind: .Character, strings: [generators[s.random.kind].clone(),normals[s.random.normal].clone(),
+        if s.random.rounding { "Rounding" } else { "Rejection" }] }
+    let offset: u64 = if seed { 1 } else { 0 }
+    let engine = s.random.clone()
+    if argument(names,"kind",offset) is .Some(i) && args[i].kind != .Null {
+        let kind = generator_id(args[i].text(0),generators,3)?
+        if !seed {
+            let draw = uniform(mut engine)
+            engine.kind = kind
+            seed_random(mut engine,(draw*4294967295.0).to_i64())
+        } else { engine.kind = kind }
+    }
+    if argument(names,"normal.kind",offset+1) is .Some(i) && args[i].kind != .Null {
+        engine.normal = generator_id(args[i].text(0),normals,4)?
+        engine.spare = 0.0
+    }
+    if argument(names,"sample.kind",offset+2) is .Some(i) && args[i].kind != .Null {
+        engine.rounding = generator_id(args[i].text(0),["Rounding","Rejection"],1)? == 0
+    }
+    if seed {
+        let value = math_arg(args,names,"seed",0,1.0)?
+        if !fits_integer(value.trunc()) { fail Error { message: "supplied seed is not a valid integer" } }
+        seed_random(mut engine,value.to_i64())
+    }
+    s.random = move engine
+    if !args.is_empty() { s.visible = false; export_random(mut s) }
+    if seed { Value {} } else { previous }
+}

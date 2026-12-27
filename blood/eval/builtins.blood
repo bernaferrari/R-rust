@@ -14,6 +14,8 @@ priv enum PrimitiveGroup {
     Language
     Formula
     File
+    Streams
+    Learning
     Options
     Equality
     Loader
@@ -22,6 +24,16 @@ priv enum PrimitiveGroup {
     Calendar
     Serialization
     Packages
+    Compiler
+    Search
+    Restarts
+    Dots
+    Series
+    Optimization
+    Descriptive
+    Memory
+    Modify
+    Primitive
     Classes
     Binding
     Stack
@@ -32,22 +44,39 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "options" | "getOption" => .Some(.Options)
         "all.equal" | "all.equal.numeric" => .Some(.Equality)
         "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "load" => .Some(.Serialization)
-        ".libPaths" | "find.package" | "system.file" => .Some(.Packages)
-        "setClass" | "isS4" | "new" | "is" | "slot" | "slot<-" | "slotNames" | "@" | "@<-" | "validObject" => .Some(.Classes)
+        "cmpfun" | "compile" | "disassemble" | "enableJIT" => .Some(.Compiler)
+        "textConnection" | "textConnectionValue" | "sink" | "sink.number" => .Some(.Streams)
+        "baseenv" | "attach" | "detach" | "find" | "search" | "searchpaths" => .Some(.Search)
+        "gc" | "gcinfo" | "gctorture" | "gctorture2" => .Some(.Memory)
+        ".Primitive" | "geterrmessage" => .Some(.Primitive)
+        "modifyList" => .Some(.Modify)
         "is.loaded" => .Some(.Loader)
-        "RNGkind" | "set.seed" | "runif" | "rnorm" | "sample" | "sample.int" => .Some(.Random)
-        "model.matrix" | "model.matrix.lm" | "formula" | "lm" | "glm" | "getCall" | "model.offset" => .Some(.Formula)
+        "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
+        "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
+        "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" => .Some(.Random)
+        "model.matrix" | "model.matrix.lm" | "model.matrix.default" | "formula" | "as.formula" | "terms" | "terms.formula" |
+        "model.frame" | "model.frame.default" | "model.response" | "model.extract" | "model.weights" | "model.offset" |
+        ".getXlevels" | "delete.response" | "drop.terms" | "drop.scope" | "add.scope" | "factor.scope" |
+        "expand.model.frame" | "lm" | "glm" | "getCall" => .Some(.Formula)
         "body" | "formals" | "is.recursive" | "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
         "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
-        "cat" | "print" | "print.default" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
+        "cat" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
         "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "makeActiveBinding" => .Some(.Binding)
         "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
         "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Map" => .Some(.Apply)
         "identity" | "force" | "I" => .Some(.Identity)
-        "invokeRestart" | "conditionMessage" | "conditionCall" => .Some(.Condition)
+        "...length" | "...names" | "...elt" => .Some(.Dots)
+        "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" => .Some(.Restarts)
+        "conditionMessage" | "conditionCall" => .Some(.Condition)
         _ => {
+            if is_class_builtin(name) { return .Some(.Classes) }
+            if is_learning_builtin(name) { return .Some(.Learning) }
+            if is_package_builtin(name) { return .Some(.Packages) }
+            if is_series_builtin(name) { return .Some(.Series) }
+            if is_optimizer(name) { return .Some(.Optimization) }
+            if is_descriptive(name) { return .Some(.Descriptive) }
             if is_calendar_builtin(name) { return .Some(.Calendar) }
             if is_table_builtin(name) { return .Some(.Table) }
             if is_graphics_builtin(name) { return .Some(.Graphics) }
@@ -80,10 +109,23 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         return lookup_symbol(mut s, scope, key, false)?
     }
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
+    if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if name == "c" && !args.is_empty() && args[0].s4 { return named_list(args,names)? }
-    let group = if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    let group = if is_package_version_dispatch(name,args) { PrimitiveGroup.Packages }
+        else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
+        else if is_series_dispatch(name,args) { PrimitiveGroup.Series }
+        else if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    let consumes_random = name is "kmeans" | "jitter"
+    if consumes_random { import_random(mut s)? }
+    defer { if consumes_random { export_random(mut s) } }
     let result = match group {
+        .Series => {
+            if name == "arima.sim" { return simulate_arima(mut s,args,names)? }
+            return series_builtin(name,args,names)?
+        }
+        .Optimization => return optimizer_builtin(mut s,env,name,args,names)?
+        .Descriptive => return descriptive_builtin(mut s,env,name,args,names)?
         .Calendar => {
             let zone = s.files.variables.lookup("TZ") ?? "UTC"
             if zone.is_empty() { zone = "UTC" }
@@ -93,20 +135,29 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Table => {
             let result = table_builtin(mut s.files, name, args, names)?
             if name.starts_with("write.") {
-                if result.kind is .Character { s.output.push(result.text(0)) }
+                if result.kind is .Character { emit_output(mut s,result.text(0))? }
                 s.visible = false
                 return Value {}
             }
             return result
         }
         .Graphics => {
+            if name == "hist" && argument(names,"breaks",1) is .Some(i) && args[i].kind is .Closure | .Builtin {
+                let .Some(x) = argument(names,"x",0) else { fail Error { message: "missing histogram data" } }
+                let resolved = args.clone()
+                resolved[i] = invoke_values(mut s,env,args[i],[args[x].clone()],[""])?
+                let result = graphics_builtin(mut s.device,mut s.files,name,resolved,names)?
+                s.visible = graphics_visible(name,resolved,names)
+                return result
+            }
             let result = graphics_builtin(mut s.device, mut s.files, name, args, names)?
-            s.visible = name is "dev.cur" | "dev.list" | "dev.size" | "dev.off" ||
-                (name == "hist" && !io_flag(args, names, "plot", std.u64.MAX, true))
+            s.visible = graphics_visible(name,args,names)
             return result
         }
+        .Streams => return stream_builtin(mut s,env,name,args,names)?
+        .Learning => return learning_builtin(mut s,env,name,args,names)?
         .File => {
-            let x = file_builtin(mut s.files, name, args, names)?
+            let x = stream_file(mut s,name,args,names)?
             if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "open" | "flush" |
                 "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {
                 s.visible = false
@@ -114,7 +165,22 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return x
         }
         .Serialization => return persistence(mut s, env, name, args, names)?
-        .Packages => return package_builtin(mut s,name,args,names)?
+        .Restarts => return restart_builtin(s,name,args,names)?
+        .Dots => return dots_builtin(mut s,env,name,args)?
+        .Modify => {
+            if args.len() < 2 { fail Error { message: "missing list" } }
+            return merge_named_list(args[0],args[1],io_flag(args,names,"keep.null",2,false))?
+        }
+        .Memory => return memory_builtin(mut s,name,args,names)?
+        .Primitive => {
+            if name == "geterrmessage" { return string(s.last_error) }
+            let key = io_string(args,names,"name",0,"")
+            if !is_builtin(key) && !is_special(key) { fail Error { message: "no such primitive function" } }
+            return Value { kind: .Builtin, strings: [key] }
+        }
+        .Search => return search_builtin(mut s,name,args,names)?
+        .Compiler => return compiler_builtin(mut s,name,args)?
+        .Packages => return package_builtin(mut s,env,name,args,names)?
         .Binding => return binding_builtin(mut s,name,args)?
         .Stack => return stack_builtin(mut s,env,name,args)?
         .Classes => return class_builtin(mut s,env,name,args,names)?
@@ -125,6 +191,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Language => return language_builtin(mut s, env, name, args, names)?
         .Random => return random_builtin(mut s, name, args, names)?
         .Numeric => {
+            if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
+                args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
+                let resolved = args.clone()
+                resolved[i] = prediction_matrix(mut s,env,args[0],args[i])?
+                s.visible = true
+                return regression_builtin(name,resolved,names)?
+            }
             if name is "mean" | "mean.default" && !args.is_empty() && !(args[0].is_numeric() || args[0].kind is .Complex) {
                 signal(mut s, "warning", "argument is not numeric or logical: returning NA")?
                 s.visible = true
@@ -144,10 +217,6 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return x
         }
         .Condition => {
-            if name == "invokeRestart" {
-                if !args.is_empty() && !s.restart.is_empty() && args[0].text(0) == s.restart { fail Jump.Muffle }
-                fail Error { message: "no restart available" }
-            }
             if args.is_empty() || args[0].items.len() < 2 { fail Error { message: "invalid condition" } }
             let i: u64 = if name == "conditionMessage" { 0 } else { 1 }
             return args[0].items[i].clone()
@@ -173,7 +242,12 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
     match name {
         "getS3method" => {
             if args.len() < 2 { fail Error { message: "missing method name" } }
-            return lookup_symbol(mut s, env, "${args[0].text(0)}.${args[1].text(0)}", true)?
+            let key = "${args[0].text(0)}.${args[1].text(0)}"
+            if locate_binding(s,env,key).is_none() {
+                if package_method(s,key) is .Some(fun) { return fun.clone() }
+                if io_flag(args,names,"optional",2,false) { return Value {} }
+            }
+            return lookup_symbol(mut s,env,key,true)?
         }
         "globalenv" => return Value { kind: .Environment }
         "emptyenv" => return Value { kind: .Environment, id: 1 }
@@ -197,7 +271,7 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         "parent.env" | "environmentName" => {
             if args.is_empty() || !(args[0].kind is .Environment) { fail Error { message: "argument is not an environment" } }
             let id = args[0].id
-            if name == "environmentName" { return string(match id { 0 => "R_GlobalEnv", 1 => "R_EmptyEnv", _ => "" }) }
+            if name == "environmentName" { return string(match id { 0 => "R_GlobalEnv", 1 => "R_EmptyEnv", 2 => "base", _ => s.frames[id].label.clone() }) }
             let .Some(parent) = s.frames[id].parent else { fail Error { message: "the empty environment has no parent" } }
             return Value { kind: .Environment, id: parent }
         }
@@ -235,9 +309,8 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         s.visible = false
         return args[1].clone()
     }
-    let constant = key is "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS"
-    let found = if inherits { locate_binding(s, target, key).is_some() || (target != 1 && (is_builtin(key) || constant)) }
-        else { s.frames[target].locals.contains(key) }
+    let found = if inherits { locate_binding(s,target,key).is_some() || (reaches_frame(s,target,2) && base_symbol(key)) }
+        else { s.frames[target].locals.contains(key) || (target == 2 && base_symbol(key)) }
     if name == "exists" {
         if !found { return logical(false) }
         if argument(names, "mode", std.u64.MAX) is .Some(i) && args[i].text(0) != "any" {

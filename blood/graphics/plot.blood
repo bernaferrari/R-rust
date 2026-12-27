@@ -27,6 +27,12 @@ priv fn axis_range(data: AxisRange, key: str, args: Vec<Value>, names: Vec<str>,
         limits.low -= extra
         limits.high += extra
     }
+    let log = io_string(args,names,"log",std.u64.MAX,"")
+    if (key == "xlim" && log.contains("x")) || (key == "ylim" && log.contains("y")) {
+        if limits.low <= 0.0 || limits.high <= 0.0 { fail Error { message: "logarithmic axes require positive limits" } }
+        limits.low = limits.low.log10()
+        limits.high = limits.high.log10()
+    }
     if expand {
         let pad = 0.04 * (limits.high - limits.low)
         limits.low -= pad
@@ -49,7 +55,7 @@ priv fn svg_label(mut out: str, x: f64, y: f64, label: str, style: str) {
     out.push("<text x=\"${svg_num(x)}\" y=\"${svg_num(y)}\" text-anchor=\"middle\"$style>${xml_text(label)}</text>\n")
 }
 
-priv fn plot_titles(mut d: Device, args: Vec<Value>, names: Vec<str>, standalone: bool, xname: str, yname: str) {
+priv fn plot_titles(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>, standalone: bool, xname: str, yname: str) {
     let v = d.viewport
     let cx = (v.left + v.right) / 2.0
     let cy = (v.top + v.bottom) / 2.0
@@ -57,13 +63,13 @@ priv fn plot_titles(mut d: Device, args: Vec<Value>, names: Vec<str>, standalone
     let sub = io_string(args,names,"sub",if standalone { 1 } else { std.u64.MAX },"")
     let xlabel = io_string(args,names,"xlab",if standalone { 2 } else { std.u64.MAX },xname)
     let ylabel = io_string(args,names,"ylab",if standalone { 3 } else { std.u64.MAX },yname)
-    svg_label(mut d.body,cx,27.0,main," font-size=\"15\" font-weight=\"bold\"")
-    svg_label(mut d.body,cx,d.height-7.0,sub,"")
+    svg_label(mut d.body,cx,v.top-22.0,main," font-size=\"15\" font-weight=\"bold\"")
+    svg_label(mut d.body,cx,v.bottom+58.0,sub,"")
     svg_label(mut d.body,cx,v.bottom+43.0,xlabel,"")
-    svg_label(mut d.body,16.0,cy,ylabel," transform=\"rotate(-90 16 ${svg_num(cy)})\"")
+    svg_label(mut d.body,v.left-42.0,cy,ylabel," transform=\"rotate(-90 ${svg_num(v.left-42.0)} ${svg_num(cy)})\"")
 }
 
-priv fn draw_axis(mut d: Device, horizontal: bool) {
+priv fn draw_axis(mut d: PlotSurface, horizontal: bool) {
     let v = d.viewport
     let start = if horizontal { v.xmin } else { v.ymin }
     let end = if horizontal { v.xmax } else { v.ymax }
@@ -76,30 +82,57 @@ priv fn draw_axis(mut d: Device, horizontal: bool) {
     for index in 0..64 {
         let x = (first + index.to_f64()) * step
         if x > max_value { break }
-        let label = decimal(x,7)
+        let tick = if (horizontal && v.xlog) || (!horizontal && v.ylog) { std.f64.pow(10.0,x) } else { x }
+        let label = decimal(tick,7)
         if horizontal {
-            let px = plot_x(v,x)
+            let px = plot_x(v,tick)
             d.body.push("<path d=\"M${svg_num(px)} ${svg_num(v.bottom)}v6\" stroke=\"black\"/>\n")
             svg_label(mut d.body,px,v.bottom+20.0,label,"")
         } else {
-            let py = plot_y(v,x)
+            let py = plot_y(v,tick)
             d.body.push("<path d=\"M${svg_num(v.left)} ${svg_num(py)}h-6\" stroke=\"black\"/>\n")
             svg_label(mut d.body,v.left-16.0,py,label," transform=\"rotate(-90 ${svg_num(v.left-16.0)} ${svg_num(py)})\"")
         }
     }
 }
 
-priv fn start_plot(mut d: Device, mut files: Files, xrange: AxisRange, yrange: AxisRange, args: Vec<Value>, names: Vec<str>, xname: str, yname: str, numeric_x: bool) fails { Error } {
-    if d.width <= 86.0 || d.height <= 116.0 { fail Error { message: "figure margins too large" } }
+priv fn plot_limits(xrange: AxisRange, yrange: AxisRange, args: Vec<Value>, names: Vec<str>) -> (AxisRange,AxisRange) fails { Error } {
     let x = axis_range(xrange,"xlim",args,names,io_string(args,names,"xaxs",std.u64.MAX,"r") != "i")?
     let y = axis_range(yrange,"ylim",args,names,io_string(args,names,"yaxs",std.u64.MAX,"r") != "i")?
+    (x,y)
+}
+
+priv fn plot_window(mut d: PlotSurface, x: AxisRange, y: AxisRange, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let log = io_string(args,names,"log",std.u64.MAX,"")
+    if !(log is "" | "x" | "y" | "xy" | "yx") { fail Error { message: "invalid 'log' argument" } }
+    let v = d.viewport
+    v.xlog = log.contains("x")
+    v.ylog = log.contains("y")
+    let asp = io_number(args,names,"asp",std.u64.MAX,0.0)
+    let sx = x.high-x.low
+    let sy = y.high-y.low
+    if asp > 0.0 && asp.is_finite() && !v.xlog && !v.ylog {
+        let ratio = (v.bottom-v.top)/(v.right-v.left)/asp
+        if sy.abs() < sx.abs()*ratio { sy = sx.abs()*ratio*(if sy>0.0 { 1.0 } else { -1.0 }) }
+        else { sx = sy.abs()/ratio*(if sx>0.0 { 1.0 } else { -1.0 }) }
+    }
+    v.xmin = x.low+0.5*((x.high-x.low)-sx)
+    v.ymin = y.low+0.5*((y.high-y.low)-sy)
+    v.xmax = v.xmin+sx
+    v.ymax = v.ymin+sy
+    d.viewport = v
+}
+
+priv fn start_plot(mut d: PlotSurface, mut files: Files, xrange: AxisRange, yrange: AxisRange, args: Vec<Value>, names: Vec<str>, xname: str, yname: str, numeric_x: bool) fails { Error } {
+    let (x,y) = plot_limits(xrange,yrange,args,names)?
     begin_page(mut d,mut files,x,y)?
+    plot_window(mut d,x,y,args,names)?
     let axes = io_flag(args,names,"axes",std.u64.MAX,true)
     if axes {
-        if numeric_x { draw_axis(mut d,true) }
-        draw_axis(mut d,false)
+        if numeric_x && io_string(args,names,"xaxt",std.u64.MAX,"s") != "n" { draw_axis(mut d,true) }
+        if io_string(args,names,"yaxt",std.u64.MAX,"s") != "n" { draw_axis(mut d,false) }
     }
-    if io_flag(args,names,"frame.plot",std.u64.MAX,axes) {
+    if io_flag(args,names,"frame.plot",std.u64.MAX,axes) && io_string(args,names,"bty",std.u64.MAX,"o") != "n" {
         let v = d.viewport
         d.body.push("<rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\" fill=\"none\" stroke=\"black\"/>\n")
     }
@@ -157,12 +190,28 @@ priv fn point_symbol(mut out: str, x: f64, y: f64, radius: f64, pch: u64, color:
     }
 }
 
-priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+priv fn plot_series(mut d: PlotSurface, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
     let .Some(i) = argument(names,"x",0) else { fail Error { message: "argument \"x\" is missing, with no default" } }
     let yarg = argument(names,"y",1)
     let indexed = if yarg is .Some(k) { args[k].kind == .Null } else { true }
-    let x = args[i]
-    let y = args[if indexed { i } else { yarg ?? i }]
+    let x = args[i].clone()
+    let y = args[if indexed { i } else { yarg ?? i }].clone()
+    if indexed && x.kind == .List && x.items.len() >= 2 {
+        let mut_x: u64 = 0
+        let mut_y: u64 = 1
+        for k in 0..std.num.min(x.names.len(),x.items.len()) {
+            if x.names[k]=="x" { mut_x=k }
+            if x.names[k]=="y" { mut_y=k }
+        }
+        y = x.items[mut_y].clone()
+        x = x.items[mut_x].clone()
+        indexed = false
+    } else if indexed && x.dim.len()==2 && x.dim[1]>=2 && x.dim[0] <= x.len()/2 {
+        let n = x.dim[0]
+        y = gather(x,Vec.from_fn(n) { j => j+n },false)
+        x = gather(x,Vec.from_fn(n) { j => j },false)
+        indexed = false
+    }
     if !x.is_numeric() || !y.is_numeric() { fail Error { message: "non-numeric argument to plot" } }
     if x.len() != y.len() { fail Error { message: "'x' and 'y' lengths differ" } }
     let kind = if name == "text" { "t" } else { io_string(args,names,"type",2,if name == "lines" { "l" } else { "p" }) }
@@ -179,9 +228,12 @@ priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>
     if name == "plot" {
         let xrange = AxisRange {}
         let yrange = AxisRange {}
+        let log = io_string(args,names,"log",std.u64.MAX,"")
         for j in 0..x.len() {
-            wider(mut xrange,if indexed { (j + 1).to_f64() } else { plot_number(x,j) })
-            wider(mut yrange,plot_number(y,j))
+            let xx = if indexed { (j+1).to_f64() } else { plot_number(x,j) }
+            let yy = plot_number(y,j)
+            if !log.contains("x") || xx>0.0 { wider(mut xrange,xx) }
+            if !log.contains("y") || yy>0.0 { wider(mut yrange,yy) }
         }
         start_plot(mut d,mut files,xrange,yrange,args,names,if indexed { "Index" } else { "x" },"y",true)?
     }
@@ -193,7 +245,7 @@ priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>
     for j in 0..x.len() {
         let xx = if indexed { (j + 1).to_f64() } else { plot_number(x,j) }
         let yy = plot_number(y,j)
-        if !xx.is_finite() || !yy.is_finite() { gap = true; continue }
+        if !xx.is_finite() || !yy.is_finite() || (v.xlog && xx<=0.0) || (v.ylog && yy<=0.0) { gap = true; continue }
         let px = plot_x(v,xx)
         let py = plot_y(v,yy)
         if line {
@@ -209,8 +261,17 @@ priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>
             let color = plot_color(args,names,"col",j,"black")?
             if points {
                 let scale = if scales is .Some(k) { plot_number(args[k],j) } else { 1.0 }
+                if symbols is .Some(k) && args[k].kind==.Character && args[k].len()>0 {
+                    let glyph = args[k].text(j%args[k].len())
+                    if scale.is_finite() && scale>0.0 {
+                        svg_label(mut marks,px,py+4.0*scale,glyph," fill=\"$color\" font-size=\"${svg_num(12.0*scale)}\"")
+                    }
+                    gap = false
+                    continue
+                }
                 let symbol = if symbols is .Some(k) { plot_number(args[k],j) } else { 1.0 }
                 if !scale.is_finite() || !symbol.is_finite() || scale <= 0.0 { gap = false; continue }
+                if symbol < 0.0 || symbol > 255.0 { continue }
                 let pch = symbol.to_u64()
                 let radius = if pch == 20 { 1.8 * scale } else { 2.7 * scale }
                 let bg = plot_color(args,names,"bg",j,"none")?
@@ -222,7 +283,7 @@ priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>
         }
         gap = false
     }
-    d.body.push("<g clip-path=\"url(#plot)\"$width>\n")
+    d.body.push("<g clip-path=\"url(#${d.clip})\"$width>\n")
     if !line_path.is_empty() {
         d.body.push("<path d=\"$line_path\" fill=\"none\" stroke=\"$stroke\" stroke-linejoin=\"round\"/>\n")
     }

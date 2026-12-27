@@ -37,6 +37,7 @@ pub struct Value {
     pub missing_level: Option<u64> = .None
     pub attrs: Map<str, Value> = Map.new()
     pub id: u64 = 0
+    pub plan: Option<u64> = .None
 }
 
 @derive(Show)

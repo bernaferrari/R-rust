@@ -1,0 +1,204 @@
+namespace rblood
+
+priv fn box_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"invalid first argument" } }
+    let groups: Vec<Value> = []
+    let labels: Vec<str> = []
+    if args[0].kind == .List {
+        groups = args[0].items.clone()
+        labels = args[0].names.clone()
+    } else if args[0].dim.len() == 2 {
+        let x = args[0]
+        let rows = x.dim[0]
+        let cols = x.dim[1]
+        if cols == 0 || cols > MAX_LENGTH/5 || rows > MAX_LENGTH/cols || x.len() != rows*cols { fail Error { message: "invalid dimensions" } }
+        for j in 0..cols { groups.push(gather(x,Vec.from_fn(rows) { i => j*rows+i },false)) }
+        labels = axis_labels(x,1)
+    } else {
+        for i in 0..args.len() {
+            if i == 0 || names[i].is_empty() {
+                groups.push(args[i].clone())
+                labels.push(if names[i]=="x" { "" } else { names[i].clone() })
+            }
+        }
+    }
+    let n = groups.len()
+    if n == 0 || n > MAX_LENGTH/5 { fail Error { message:"invalid first argument" } }
+    if argument(names,"names",std.u64.MAX) is .Some(j) {
+        labels = coerce_vector(args[j],.Character).strings.clone()
+        if labels.len() != n { fail Error { message:"incorrect number of names" } }
+    }
+    while labels.len() < n { labels.push("") }
+    let positions = if argument(names,"at",std.u64.MAX) is .Some(j) { args[j].clone() } else { row_numbers(n) }
+    if positions.len() != n || !positions.is_numeric() { fail Error { message:"invalid box positions" } }
+    let stats = Value { kind:.Double,dim:[5,n] }
+    let sizes = Value { kind:.Double }
+    let offsets = Value { kind:.Double,dim:[2,n] }
+    let out = Value { kind:.Double }
+    let indices = Value { kind:.Double }
+    let coef = io_number(args,names,"range",std.u64.MAX,1.5)
+    let xr = AxisRange {}
+    let yr = AxisRange {}
+    let outline = io_flag(args,names,"outline",std.u64.MAX,true)
+    let max_size: f64 = 1.0
+    for i in 0..n {
+        if labels[i].is_empty() { labels[i] = std.text.show(i+1) }
+        let g = descriptive("boxplot.stats",[groups[i].clone(),number(coef)],["","coef"])?
+        let at = plot_number(positions,i)
+        wider(mut xr,at-0.5)
+        wider(mut xr,at+0.5)
+        for j in 0..5 {
+            append_element(mut stats,g.items[0],j)
+            wider(mut yr,plot_number(g.items[0],j))
+        }
+        let size = g.items[1].nums[0]
+        max_size = max_size.max(size)
+        sizes.nums.push(size)
+        for j in 0..2 { append_element(mut offsets,g.items[2],j) }
+        for x in g.items[3].nums {
+            out.nums.push(x)
+            indices.nums.push((i+1).to_f64())
+            if outline { wider(mut yr,x) }
+        }
+    }
+    if io_flag(args,names,"plot",std.u64.MAX,true) {
+        let horizontal = io_flag(args,names,"horizontal",std.u64.MAX,false)
+        let vary = io_flag(args,names,"varwidth",std.u64.MAX,false)
+        if !io_flag(args,names,"add",std.u64.MAX,false) {
+            if horizontal { start_plot(mut d,mut files,yr,xr,args,names,"","",true)? }
+            else { start_plot(mut d,mut files,xr,yr,args,names,"","",false)? }
+        } else if d.page == 0 { fail Error { message:"plot.new has not been called yet" } }
+        let v = d.viewport
+        d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+        for i in 0..n {
+            if sizes.nums[i] == 0.0 { continue }
+            let p = positions.nums[i]
+            let half = if vary { 0.4*(sizes.nums[i]/max_size).sqrt() } else { 0.4 }
+            let fill = plot_color(args,names,"col",i,"#d3d3d3")?
+            let edge = plot_color(args,names,"border",i,"black")?
+            let low = stats.nums[5*i]
+            let high = stats.nums[5*i+4]
+            let a = stats.nums[5*i+1]
+            let b = stats.nums[5*i+3]
+            let median = stats.nums[5*i+2]
+            if horizontal {
+                plot_segment(mut d.body,v,low,p,high,p,edge)
+                plot_rect(mut d.body,v,a,p-half,b,p+half,fill,edge)
+                plot_segment(mut d.body,v,median,p-half,median,p+half,edge)
+                for tip in [low,high] { plot_segment(mut d.body,v,tip,p-half/2.0,tip,p+half/2.0,edge) }
+            } else {
+                plot_segment(mut d.body,v,p,low,p,high,edge)
+                plot_rect(mut d.body,v,p-half,a,p+half,b,fill,edge)
+                plot_segment(mut d.body,v,p-half,median,p+half,median,edge)
+                for tip in [low,high] { plot_segment(mut d.body,v,p-half/2.0,tip,p+half/2.0,tip,edge) }
+            }
+        }
+        if outline {
+            for i in 0..out.len() {
+                let p = positions.nums[indices.nums[i].to_u64()-1]
+                let x = if horizontal { out.nums[i] } else { p }
+                let y = if horizontal { p } else { out.nums[i] }
+                if x.is_finite() && y.is_finite() { point_symbol(mut d.body,plot_x(v,x),plot_y(v,y),2.7,1,"black","none") }
+            }
+        }
+        d.body.push("</g>\n")
+        if io_flag(args,names,"axes",std.u64.MAX,true) {
+            for i in 0..n {
+                if horizontal { svg_label(mut d.body,v.left-20.0,plot_y(v,positions.nums[i]),labels[i],"") }
+                else { svg_label(mut d.body,plot_x(v,positions.nums[i]),v.bottom+20.0,labels[i],"") }
+            }
+        }
+    }
+    Value { kind:.List, names:["stats","n","conf","out","group","names"],
+        items:[stats,sizes,offsets,out,indices,Value { kind:.Character, strings:move labels }] }
+}
+
+priv fn pie_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || !args[0].is_numeric() { fail Error { message:"'x' must be numeric" } }
+    let x = args[0]
+    let total: f64 = 0.0
+    for i in 0..x.len() {
+        let weight = plot_number(x,i)
+        if !weight.is_finite() || weight < 0.0 { fail Error { message:"'x' values must be positive." } }
+        total += weight
+    }
+    if total <= 0.0 || !total.is_finite() { fail Error { message:"invalid sector weights" } }
+    let clockwise = io_flag(args,names,"clockwise",std.u64.MAX,false)
+    let origin = io_number(args,names,"init.angle",std.u64.MAX,if clockwise { 90.0 } else { 0.0 })
+    let direction = if clockwise { -1.0 } else { 1.0 }
+    let labels = argument(names,"labels",1)
+    let bounds = AxisRange { low:-1.0,high:1.0 }
+    begin_page(mut d,mut files,bounds,bounds)?
+    let v = d.viewport
+    let radius = io_number(args,names,"radius",std.u64.MAX,0.8)*0.5*(v.right-v.left).min(v.bottom-v.top)
+    if !radius.is_finite() || radius <= 0.0 || !origin.is_finite() { fail Error { message:"invalid pie dimensions" } }
+    let cx = (v.left+v.right)/2.0
+    let cy = (v.top+v.bottom)/2.0
+    let defaults: Vec<str> = ["#fff","#add8e6","#ffc0cb","#90ee90","#ffdab9","#ee82ee","#ffffe0"]
+    let angle = origin*std.f64.PI/180.0
+    for i in 0..x.len() {
+        if x.nums[i] == 0.0 { continue }
+        let delta = direction*2.0*std.f64.PI*(x.nums[i]/total)
+        let middle = angle+delta/2.0
+        let end = angle+delta
+        let fill = plot_color(args,names,"col",i,defaults[i%defaults.len()])?
+        let stroke = plot_color(args,names,"border",i,"black")?
+        let path = "M${svg_num(cx)} ${svg_num(cy)}L${svg_num(cx+radius*angle.cos())} ${svg_num(cy-radius*angle.sin())}"
+        let sweep = if clockwise { "1" } else { "0" }
+        for t in [middle,end] {
+            path.push("A${svg_num(radius)} ${svg_num(radius)} 0 0 $sweep ${svg_num(cx+radius*t.cos())} ${svg_num(cy-radius*t.sin())}")
+        }
+        d.body.push("<path d=\"${path}Z\" fill=\"$fill\" stroke=\"$stroke\"/>\n")
+        let label = if labels is .Some(k) {
+            if args[k].len() == 0 { "" } else { args[k].text(i%args[k].len()) }
+        } else { x.names.get_cloned(i) ?? std.text.show(i+1) }
+        svg_label(mut d.body,cx+1.15*radius*middle.cos(),cy-1.15*radius*middle.sin(),label,"")
+        angle = end
+    }
+    plot_titles(mut d,args,names,false,"","")
+    Value {}
+}
+
+// Matplot recycles columns, never rows. All series use a common range
+// and are then rendered by the same primitive as lines() and points().
+priv fn matrix_chart(mut d: PlotSurface, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let series = name is "ts.plot" | "plot.ts"
+    if args.is_empty() || args[0].len()==0 { fail Error { message:"'ts' object must have one or more observations" } }
+    let ix = argument(names,"x",0) ?? 0
+    let iy = if series { ix } else { argument(names,"y",1) ?? ix }
+    let y = args[iy]
+    let n = row_count(y)
+    if n == 0 || !y.is_numeric() { fail Error { message:"invalid matrix data" } }
+    let x = if ix==iy { row_numbers(n) } else { args[ix].clone() }
+    if ix==iy && y.attrs.get_view("tsp") is .Some(tsp) && tsp.nums.len()==3 && tsp.nums[2]>0.0 {
+        x.kind = .Double
+        for i in 0..n { x.nums[i] = tsp.nums[0]+i.to_f64()/tsp.nums[2] }
+    }
+    if !x.is_numeric() || row_count(x) != n || x.len()%n != 0 || y.len()%n != 0 || y.len()==0 || x.len()==0 {
+        fail Error { message:"'x' and 'y' must have same number of rows" }
+    }
+    let cx = x.len()/n
+    let cy = y.len()/n
+    let xr = AxisRange {}
+    let yr = AxisRange {}
+    for i in 0..x.len() { wider(mut xr,plot_number(x,i)) }
+    for i in 0..y.len() { wider(mut yr,plot_number(y,i)) }
+    if name is "matlines" | "matpoints" || io_flag(args,names,"add",std.u64.MAX,false) {
+        if d.page == 0 { fail Error { message:"plot.new has not been called yet" } }
+    } else { start_plot(mut d,mut files,xr,yr,args,names,if ix == iy { "Index" } else { "x" },"y",true)? }
+    for k in 0..std.num.max(cx,cy) {
+        let a = gather(x,Vec.from_fn(n) { i => i+n*(k%cx) },false)
+        let b = gather(y,Vec.from_fn(n) { i => i+n*(k%cy) },false)
+        let kind = if series || name=="matlines" { "l" } else { "p" }
+        let columns: Vec<Value> = [a,b,string(io_string(args,names,"type",2,kind))]
+        let tags: Vec<str> = ["","","type"]
+        for key in ["col","pch","cex","lwd","lty"] {
+            if argument(names,key,std.u64.MAX) is .Some(i) && args[i].len()>0 {
+                columns.push(args[i].at(k%args[i].len()))
+                tags.push(key.clone())
+            } else if key=="col" { columns.push(integer((k%8+1).to_i64())); tags.push("col") }
+        }
+        plot_series(mut d,mut files,"lines",columns,tags)?
+    }
+    Value {}
+}

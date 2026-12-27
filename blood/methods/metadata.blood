@@ -1,0 +1,145 @@
+namespace rblood
+
+priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = class_key(args[0])
+    let known = s.classes.contains(key) || builtin_class(key)
+    if name=="isClass" { return logical(known) }
+    if name=="isClassDef" { return logical(args[0].s4 && args[0].classes.contains("classRepresentation")) }
+    if name=="getClassName" { return string(key) }
+    if name=="setOldClass" {
+        let chain = args[0].strings
+        if chain.is_empty() { fail Error { message:"empty class specification" } }
+        for i in 0..chain.len() {
+            let j = chain.len()-1-i
+            let def = ClassDef { old_class:true,abstract_class:true }
+            if j+1<chain.len() { def.parents.push(chain[j+1].clone()) }
+            s.classes.insert(chain[j].clone(),move def)
+        }
+        s.visible = false
+        return Value {}
+    }
+    if name=="setClassUnion" {
+        let members: Vec<str> = if argument(names,"members",1) is .Some(i) { args[i].strings.clone() } else { [] }
+        for member in members {
+            if !s.classes.contains(member) && !builtin_class(member) { fail Error { message:"undefined member '$member'" } }
+            if extends_class(s,key,member) { fail Error { message:"circular class union" } }
+        }
+        let def = ClassDef { abstract_class:true,union_members:move members }
+        s.classes.insert(key.clone(),move def)
+        s.visible = false
+        return string(key)
+    }
+    if name=="removeClass" {
+        if s.classes.get_view(key) is .Some(def) && def.sealed { fail Error { message:"class '$key' is sealed" } }
+        let removed = s.classes.remove(key).is_some()
+        s.visible = false
+        return logical(removed)
+    }
+    if name=="extends" {
+        if args.len()>1 { return logical(extends_class(s,key,args[1].text(0))) }
+        return Value { kind:.Character,strings:class_path(s,key).keys.clone() }
+    }
+    if !known {
+        if name=="getClassDef" { return Value {} }
+        fail Error { message:"\"$key\" is not a defined class" }
+    }
+    let def = s.classes.lookup(key) ?? ClassDef { parents:basic_parents(key),package:"base" }
+    match name {
+        "setIs" => {
+            if args.len()<2 { fail Error { message:"missing superclass" } }
+            add_superclass(s,mut def,key,args[1].text(0))?
+            s.classes.insert(key.clone(),move def)
+            s.visible=false
+            logical(true)
+        }
+        "setValidity" => {
+            if args.len()<2 || !(args[1].kind is .Closure | .Builtin | .Null) { fail Error { message:"invalid validity method" } }
+            def.validity = args[1].clone()
+            let meta = class_metadata(key,def)
+            s.classes.insert(key.clone(),move def)
+            s.visible=false
+            meta
+        }
+        "getSlots" => {
+            let out = Value { kind:.Character,names:def.slots.clone(),strings:def.types.clone() }
+            if !def.data_class.is_empty() { out.names.push(".Data"); out.strings.push(def.data_class.clone()) }
+            out
+        }
+        "getValidity" => def.validity.clone()
+        "getClassPackage" => string(def.package)
+        "isClassUnion" => logical(!def.union_members.is_empty())
+        "selectSuperClasses" => {
+            let direct = io_flag(args,names,"directOnly",1,true)
+            let drop_virtual = io_flag(args,names,"dropVirtual",2,false)
+            let result = Value { kind:.Character }
+            let path = class_path(s,key)
+            for j in 1..path.keys.len() {
+                if direct && path.depth[j]>1 { continue }
+                if drop_virtual && s.classes.get_view(path.keys[j]) is .Some(parent) && parent.abstract_class { continue }
+                result.strings.push(path.keys[j].clone())
+            }
+            result
+        }
+        "isVirtualClass" => logical(def.abstract_class)
+        "isSealedClass" => logical(def.sealed)
+        "showClass" => {
+            let output = ""
+            let prefix = if def.abstract_class { "Virtual Class" } else { "Class" }
+            output.push("$prefix \"$key\" [in \"${def.package}\"]\n")
+            if !def.slots.is_empty() {
+                output.push("\nSlots:\n")
+                for i in 0..def.slots.len() { output.push("  ${def.slots[i]}: ${def.types[i]}\n") }
+            }
+            if !def.parents.is_empty() { output.push("\nExtends: ${std.text.join(def.parents,", ")}\n") }
+            emit_output(mut s,output)?
+            s.visible=false
+            Value {}
+        }
+        _ => class_metadata(key,def)
+    }
+}
+
+priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len()<2 { fail Error { message:"missing target class" } }
+    let to = args[1].text(0)
+    if name=="setAs" {
+        let from = args[0].text(0)
+        if args.len()<3 || !(args[2].kind is .Closure | .Builtin) { fail Error { message:"invalid coercion function" } }
+        let methods: Map<str,Value> = s.methods.coercions.lookup(from) ?? Map.new()
+        methods.insert(to.clone(),args[2].clone())
+        s.methods.coercions.insert(from.clone(),move methods)
+        s.visible=false
+        return string(from)
+    }
+    let x = args[0]
+    let key = class_names(x).get_cloned(0) ?? ""
+    if key==to || to=="ANY" { return x.clone() }
+    for parent in class_path(s,key).keys {
+        if s.methods.coercions.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
+            let needs_target = fun.kind==.Closure && fun.id<s.closures.len() && s.code[s.closures[fun.id].node].names.len()>=2
+            if needs_target { return invoke_values(mut s,env,fun,[x.clone(),string(to)],["",""])? }
+            return invoke_values(mut s,env,fun,[x.clone()],[""])?
+        }
+    }
+    let data = if x.s4 && s.classes.get_view(key) is .Some(def) { instance_data(x,def) } else { x.clone() }
+    if s.classes.lookup(to) is .Some(target) {
+        if extends_class(s,key,to) {
+            if !io_flag(args,names,"strict",2,true) || target.abstract_class { return x.clone() }
+            let value = object_prototype(s,to,target,0)?
+            if !target.data_class.is_empty() { assign_data(mut value,data,target)? }
+            for field in target.slots {
+                if x.attrs.lookup(field) is .Some(slot) { value.attrs.insert(field.clone(),move slot) }
+            }
+            validate_class(mut s,env,value,target)?
+            return value
+        }
+        if !target.data_class.is_empty() && class_accepts(s,data,target.data_class) {
+            let value = object_prototype(s,to,target,0)?
+            return initialize_instance(mut s,env,move value,target,[string(to),data],["",""] )?
+        }
+    }
+    if to is "integer" | "numeric" | "double" | "raw" | "character" | "list" | "complex" | "logical" {
+        return coerce_vector(data,vector_type(to)?)
+    }
+    fail Error { message:"no method for coercing this S4 class to a vector of class \"$to\"" }
+}

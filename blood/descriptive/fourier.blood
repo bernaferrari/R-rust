@@ -1,0 +1,152 @@
+namespace rblood
+
+@derive(Copy)
+priv struct Wave {
+    re: f64 = 0.0
+    im: f64 = 0.0
+}
+
+priv fn wave_product(a: Wave, b: Wave) -> Wave {
+    Wave { re: a.re*b.re-a.im*b.im, im: a.re*b.im+a.im*b.re }
+}
+
+priv fn phase(angle: f64) -> Wave { Wave { re: angle.cos(), im: angle.sin() } }
+
+priv fn transform_size(n: u64) -> u64 fails { Error } {
+    let size: u64 = 1
+    while size < n {
+        if size > MAX_LENGTH/2 { fail Error { message: "transform workspace too large" } }
+        size *= 2
+    }
+    size
+}
+
+// Iterative decimation in time. Neither transform direction divides by n,
+// matching R's fft() convention. The convolution caller owns normalization.
+priv fn fft_power_two(mut z: Vec<Wave>, inverse: bool) {
+    let n = z.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n/2
+        while bit > 0 && (j & bit) != 0 { j ^= bit; bit /= 2 }
+        j ^= bit
+        if i < j { let saved = z[j]; z[j] = z[i]; z[i] = saved }
+    }
+    let step = if inverse { 2.0*std.f64.PI } else { -2.0*std.f64.PI }
+    let width: u64 = 2
+    while width <= n {
+        let half = width/2
+        for k in 0..half {
+            let root = phase(step*k.to_f64()/width.to_f64())
+            let pos = k
+            while pos < n {
+                let left = z[pos]
+                let right = wave_product(root,z[pos+half])
+                z[pos] = Wave { re: left.re+right.re, im: left.im+right.im }
+                z[pos+half] = Wave { re: left.re-right.re, im: left.im-right.im }
+                pos += width
+            }
+        }
+        width *= 2
+    }
+}
+
+priv fn fft_convolution(mut a: Vec<Wave>, mut b: Vec<Wave>, conjugate: bool) {
+    fft_power_two(mut a,false)
+    fft_power_two(mut b,false)
+    for i in 0..a.len() {
+        if conjugate { b[i].im = -b[i].im }
+        a[i] = wave_product(a[i],b[i])
+    }
+    fft_power_two(mut a,true)
+    let scale = a.len().to_f64()
+    for z in mut a { z.re /= scale; z.im /= scale }
+}
+
+// Bluestein's identity turns any length into a padded convolution. Reduce
+// k^2 modulo 2n before computing the phase to retain accuracy for large k.
+priv fn wave_transform(mut z: Vec<Wave>, inverse: bool) fails { Error } {
+    let n = z.len()
+    if n < 2 { return }
+    if (n & (n-1)) == 0 { fft_power_two(mut z,inverse); return }
+    let size = transform_size(2*n-1)?
+    let a = Vec.filled(size, Wave {})
+    let b = Vec.filled(size, Wave {})
+    let angle = (if inverse { std.f64.PI } else { -std.f64.PI })/n.to_f64()
+    for k in 0..n {
+        let c = phase(angle*((k*k)%(2*n)).to_f64())
+        a[k] = wave_product(c,z[k])
+        b[k] = Wave { re: c.re, im: -c.im }
+        if k != 0 { b[size-k] = b[k] }
+        z[k] = c
+    }
+    fft_convolution(mut a,mut b,false)
+    for i in 0..n { z[i] = wave_product(z[i],a[i]) }
+}
+
+priv fn wave_data(x: Value) -> Vec<Wave> fails { Error } {
+    if !x.is_numeric() && x.kind != .Complex { fail Error { message: "non-numeric argument" } }
+    Vec.from_fn(x.len()) { i => Wave { re: if x.is_na(i) { std.f64.NAN } else { x.nums[i] }, im: x.imag.get_cloned(i) ?? 0.0 } }
+}
+
+priv fn convolve_samples(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "missing convolution kernel" } }
+    let conjugate = io_flag(args,names,"conj",2,true)
+    let mode = string_arg(args,names,"type",3,"circular")
+    if !(mode is "circular" | "open" | "filter") { fail Error { message: "invalid convolution type" } }
+    let x = wave_data(args[0])?
+    let y = wave_data(args[1])?
+    if x.is_empty() || y.is_empty() || (mode == "circular" && x.len() != y.len()) {
+        fail Error { message: "length mismatch in convolution" }
+    }
+    let pad = if mode == "circular" { 0 } else { y.len()-1 }
+    let n = x.len()+pad
+    if n > MAX_LENGTH { fail Error { message: "convolution too large" } }
+    let a = Vec.filled(n, Wave {})
+    let b = Vec.filled(n, Wave {})
+    for i in 0..x.len() { a[i+pad] = x[i] }
+    for i in 0..y.len() { b[i] = y[i] }
+    wave_transform(mut a,false)?
+    wave_transform(mut b,false)?
+    for i in 0..n {
+        if conjugate { b[i].im = -b[i].im }
+        a[i] = wave_product(a[i],b[i])
+    }
+    wave_transform(mut a,true)?
+    let trim = if mode == "filter" { pad } else { 0 }
+    let complex = args[0].kind == .Complex || args[1].kind == .Complex
+    let out = Value { kind: if complex { .Complex } else { .Double } }
+    for i in trim..(n-trim) {
+        out.nums.push(a[i].re/n.to_f64())
+        if complex { out.imag.push(a[i].im/n.to_f64()) }
+    }
+    out
+}
+
+priv fn fourier_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "convolve" { return convolve_samples(args,names)? }
+    let x = args[0]
+    let inverse = io_flag(args,names,"inverse",1,false)
+    let data = wave_data(x)?
+    let dims = tensor_dims(x)
+    let stride: u64 = 1
+    for size in dims {
+        if data.is_empty() { break }
+        if size == 0 || size > data.len()/stride { fail Error { message: "invalid transform dimensions" } }
+        let block = size*stride
+        let scratch = Vec.filled(size, Wave {})
+        for j in 0..(data.len()/block) {
+            for i in 0..stride {
+                let at = j*block+i
+                for k in 0..size { scratch[k] = data[at+k*stride] }
+                wave_transform(mut scratch,inverse)?
+                for k in 0..size { data[at+k*stride] = scratch[k] }
+            }
+        }
+        stride = block
+        if name == "mvfft" { break }
+    }
+    let out = numeric_like(x,.Complex)
+    for z in data { out.nums.push(z.re); out.imag.push(z.im) }
+    out
+}

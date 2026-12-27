@@ -1,0 +1,273 @@
+namespace rblood
+
+priv fn loess_control(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let surface = string_arg(args,names,"surface",0,"interpolate")
+    let statistics = string_arg(args,names,"statistics",1,"approximate")
+    let trace = string_arg(args,names,"trace.hat",2,"exact")
+    let cell = math_arg(args,names,"cell",3,0.2)?
+    let iterations = checked_count(math_arg(args,names,"iterations",4,4.0)?)?
+    if !(surface is "interpolate" | "direct") || !(statistics is "none" | "approximate" | "exact") ||
+        !(trace is "exact" | "approximate" | "wait.to.decide") || !(cell > 0.0) || iterations == 0 {
+        fail Error { message: "invalid loess control parameters" }
+    }
+    Value { kind: .List, names: ["surface","statistics","trace.hat","cell","iterations","iterTrace"],
+        items: [string(surface),string(statistics),string(trace),number(cell),integer(iterations.to_i64()),
+            logical(math_flag(args,names,"iterTrace",false)?)] }
+}
+
+priv struct LoessSample {
+    x: Value
+    y: Value
+    weights: Value
+    divisor: Value
+    robust: Value
+    degree: u64
+    span: f64
+    direct: bool
+}
+
+priv fn loess_matrix(frame: Value, labels: Vec<str>) -> Value fails { Error } {
+    if labels.is_empty() || labels.len() > 4 { fail Error { message: "loess requires 1 to 4 predictors" } }
+    let n = frame_rows(frame)
+    let _ = matrix_count([n,labels.len()])?
+    let x = Value { kind: .Double, dim: [n,labels.len()] }
+    for key in labels {
+        let col = model_field(frame,key)?
+        if !col.is_numeric() || col.classes.contains("factor") || col.len() != n { fail Error { message: "invalid loess predictor '$key'" } }
+        for i in 0..n { math_push(mut x,col.nums[i],col.is_na(i)) }
+    }
+    label_matrix(mut x,coerce_vector(attribute(frame,"row.names"),.Character).strings,labels.clone())
+    x
+}
+
+priv struct LocalEstimate {
+    fitted: f64
+    variance: f64
+    leverage: f64
+    squared: f64
+}
+
+// A centered polynomial makes the intercept the required prediction. The
+// first row of R^-1 projected back through Q gives the local smoother row.
+priv fn loess_at(sample: LoessSample, query: Value, row: u64, training: bool) -> LocalEstimate fails { Error } {
+    let n = sample.y.len()
+    let p = sample.x.dim[1]
+    let m = query.dim[0]
+    let distance = Vec.filled<f64>(n,0.0)
+    for j in 0..p {
+        let target = query.nums[row+m*j]
+        if query.is_na(row+m*j) || !target.is_finite() { return LocalEstimate { fitted: std.f64.NAN, variance: std.f64.NAN, leverage: 0.0, squared: 0.0 } }
+        let low = sample.x.nums[n*j]
+        let high = low
+        for i in 0..n {
+            let v = sample.x.nums[i+j*n]
+            low = low.min(v)
+            high = high.max(v)
+            let delta = (v-target)/sample.divisor.nums[j]
+            distance[i] += delta*delta
+        }
+        if !training && !sample.direct && (target < low || target > high) {
+            return LocalEstimate { fitted: std.f64.NAN, variance: std.f64.NAN, leverage: 0.0, squared: 0.0 }
+        }
+    }
+    let order = sample_order(distance)
+    let count = (sample.span.min(1.0)*n.to_f64()+1e-10).floor().to_u64()
+    if count == 0 || count > n { fail Error { message: "invalid neighborhood size" } }
+    let radius = distance[order[count-1]] * sample.span.max(1.0)
+    let width = if sample.degree == 0 { 1u64 } else if sample.degree == 1 { p+1 } else { 1+p+p*(p+1)/2 }
+    let design = Value { kind: .Double, dim: [count,width], nums: Vec.filled(matrix_count([count,width])?,0.0) }
+    let response = Value { kind: .Double }
+    for a in 0..count {
+        let i = order[a]
+        let r = if radius == 0.0 { 0.0 } else { (distance[i]/radius).sqrt() }
+        let u = (1.0-r*r*r).max(0.0)
+        let w = (u*u*u*sample.weights.nums[i]*sample.robust.nums[i]).sqrt()
+        design.nums[a] = w
+        response.nums.push(w*sample.y.nums[i])
+        if sample.degree == 0 { continue }
+        let column = 1+p
+        for j in 0..p {
+            let d = (sample.x.nums[i+n*j]-query.nums[row+m*j])/sample.divisor.nums[j]
+            design.nums[a+(j+1)*count] = w*d
+            if sample.degree == 2 {
+                for k in 0..(j+1) {
+                    design.nums[a+column*count] = d*design.nums[a+(k+1)*count]
+                    column += 1
+                }
+            }
+        }
+    }
+    let qr = decompose(design,1e-8)?
+    if qr.rank == 0 || qr.pivot[0] != 0 { fail Error { message: "all data on boundary of neighborhood" } }
+    let inverse = inverse_triangle(qr)?
+    let smoother = Vec.filled<f64>(count,0.0)
+    for j in 0..qr.rank { smoother[j] = inverse.nums[j*qr.rank] }
+    reflect(qr,mut smoother,0,qr.rank,false)
+    let estimate: f64 = 0.0
+    let variance: f64 = 0.0
+    let diagonal: f64 = 0.0
+    let squared: f64 = 0.0
+    for a in 0..count {
+        let i = order[a]
+        let h = design.nums[a]*smoother[a]
+        estimate += smoother[a]*response.nums[a]
+        if training && i == row { diagonal = h }
+        if sample.weights.nums[i] > 0.0 { variance += h*h/sample.weights.nums[i] }
+        squared += h*h
+    }
+    LocalEstimate { fitted: estimate, variance, leverage: diagonal, squared }
+}
+
+priv fn loess_predictions(sample: LoessSample, query: Value, training: bool, se: bool, scale: f64, df: f64) -> Value fails { Error } {
+    let (m,p) = matrix_shape(query)?
+    let (n,k) = matrix_shape(sample.x)?
+    if p != k || n == 0 || p == 0 || p > 4 || !query.is_numeric() || !finite_design(sample.x) ||
+       sample.y.nums.len() != n || sample.weights.nums.len() != n || sample.robust.nums.len() != n || sample.divisor.nums.len() != p ||
+       !sample.span.is_finite() || sample.span <= 0.0 || sample.degree > 2 {
+        fail Error { message: "invalid loess model or prediction matrix" }
+    }
+    let fitted = Value { kind: .Double, names: axis_labels(query,0) }
+    let errors = Value { kind: .Double, names: fitted.names.clone() }
+    for i in 0..m {
+        let point = loess_at(sample,query,i,training)?
+        math_push(mut fitted,point.fitted,point.fitted.is_nan())
+        if se { math_push(mut errors,scale*point.variance.sqrt(),point.fitted.is_nan()) }
+    }
+    if !se { return fitted }
+    Value { kind: .List, names: ["fit","se.fit","residual.scale","df"], items: [move fitted,move errors,number(scale),number(df)] }
+}
+
+priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let simple = name == "loess.smooth"
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let x = Value {}
+    let y = Value {}
+    let weights = Value {}
+    let subset = Value {}
+    let formula = if simple { learn_arg(args,names,"x",0) } else { learn_arg(args,names,"formula",0) }
+    if simple {
+        let (sx,sy) = sms_xy(formula,learn_arg(args,names,"y",1))?
+        x = as_data_matrix(sx)?
+        y = move sy
+    } else {
+        let data = learn_arg(args,names,"data",1)
+        let scope = data_mask(mut s,env,data)?
+        let terms = parse_terms(formula,data.names)?
+        if formula.items.len() != 3 { fail Error { message: "response required in formula" } }
+        let frame = resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+        x = loess_matrix(frame,terms.labels)?
+        y = frame.items[0].clone()
+        weights = model_option(mut s,scope,args,names,"weights")?
+        subset = model_option(mut s,scope,args,names,"subset")?
+    }
+    let (size,p) = matrix_shape(x)?
+    if !y.is_numeric() || y.len() != size || (weights.kind != .Null && weights.len() != size) || (simple && p != 1) {
+        fail Error { message: "incompatible loess inputs" }
+    }
+    let labels = axis_labels(x,0)
+    let rows = if subset.kind is .Null { positions(size) } else { subscripts(subset,size,labels)? }
+    let kept: Vec<u64> = []
+    let ids: Vec<str> = []
+    for i in rows {
+        if i >= size { fail Error { message: "invalid model subset" } }
+        if incomplete_row(x,i,size) || incomplete_row(y,i,size) || incomplete_row(weights,i,size) { continue }
+        kept.push(i)
+        ids.push(labels.get_cloned(i) ?? "${i+1}")
+    }
+    let n = kept.len()
+    if n < 2 { fail Error { message: "too few observations" } }
+    x = selected_rows(x,kept,ids)?
+    y = selected_rows(y,kept,ids)?
+    weights = model_vector(selected_rows(weights,kept,ids)?,n,1.0)?
+    if !finite_design(x) || !finite_design(y) { fail Error { message: "non-finite observations" } }
+    for w in weights.nums { if w < 0.0 { fail Error { message: "negative weights" } } }
+    let control = learn_arg(args,names,"control",14)
+    if control.kind is .Null { control = loess_control([],[])? }
+    let span = if simple { math_arg(args,names,"span",2,2.0/3.0)? } else { math_arg(args,names,"span",6,0.75)? }
+    let degree = checked_count(if simple { math_arg(args,names,"degree",3,1.0)? } else { math_arg(args,names,"degree",8,2.0)? })?
+    let family = if simple { string_arg(args,names,"family",4,"symmetric") } else { string_arg(args,names,"family",12,"gaussian") }
+    let direct = simple || string_arg(control.items,control.names,"surface",0,"interpolate") == "direct"
+    let iterations = if family == "gaussian" { 1u64 } else { checked_count(math_arg(control.items,control.names,"iterations",4,4.0)?)? }
+    if degree > 2 || !span.is_finite() || span <= 0.0 || iterations == 0 || !(family is "gaussian" | "symmetric") {
+        fail Error { message: "invalid loess parameters" }
+    }
+    let divisor = Value { kind: .Double, names: axis_labels(x,1), nums: Vec.filled(p,1.0) }
+    if p > 1 && math_flag(args,names,"normalize",true)? {
+        for j in 0..p {
+            let col = x.nums.slice(j*n,(j+1)*n)
+            sample_sort(mut col)
+            let trim = n/10
+            let sd = (sample_moments(col.slice(trim,n-trim)).ss/(n-2*trim-1).to_f64()).sqrt()
+            if sd > 0.0 { divisor.nums[j] = sd }
+        }
+    }
+    let sample = LoessSample { x, y, weights, divisor, robust: Value { kind: .Double, nums: Vec.filled(n,1.0) }, degree, span, direct }
+    let fitted = Value { kind: .Double, nums: Vec.filled(n,0.0), names: ids.clone() }
+    let residual = fitted.clone()
+    let diagonal = fitted.clone()
+    let trace: f64 = 0.0
+    let norm: f64 = 0.0
+    let rss: f64 = 0.0
+    for pass in 0..iterations {
+        rss = 0.0
+        let absolute: Vec<f64> = []
+        for i in 0..n {
+            let point = loess_at(sample,sample.x,i,true)?
+            if pass == 0 { diagonal.nums[i] = point.leverage; trace += point.leverage; norm += point.squared }
+            fitted.nums[i] = point.fitted
+            let error = sample.y.nums[i]-point.fitted
+            residual.nums[i] = error
+            absolute.push(error.abs())
+            rss += error*error*sample.weights.nums[i]
+        }
+        if pass+1 == iterations { break }
+        sample_sort(mut absolute)
+        let cutoff = 6.0*type_seven(absolute,0.5)
+        if cutoff < 1e-30 { break }
+        for i in 0..n {
+            let v = residual.nums[i]/cutoff
+            let a = (1.0-v*v).max(0.0)
+            sample.robust.nums[i] = a*a
+        }
+    }
+    if simple {
+        let count = checked_count(math_arg(args,names,"evaluation",5,50.0)?)?
+        if count < 2 { fail Error { message: "invalid evaluation count" } }
+        let sorted = sample.x.nums.clone()
+        sample_sort(mut sorted)
+        let grid = Value { kind: .Double, dim: [count,1], nums: Vec.from_fn<f64>(count) { i => sorted[0]+(sorted[n-1]-sorted[0])*i.to_f64()/(count-1).to_f64() } }
+        let smooth = loess_predictions(sample,grid,false,false,0.0,0.0)?
+        grid.dim = []
+        return Value { kind: .List, names: ["x","y"], items: [move grid,move smooth] }
+    }
+    let df = n.to_f64()-2.0*trace+norm
+    let pars = Value { kind: .List, names: ["span","degree","family","surface","iterations"],
+        items: [number(span),integer(degree.to_i64()),string(family),string(if direct { "direct" } else { "interpolate" }),integer(iterations.to_i64())] }
+    Value { kind: .List, classes: ["loess"],
+        names: ["n","fitted","residuals","enp","s","one.delta","two.delta","trace.hat","divisor","robust","pars","x","y","weights","formula","diagonal"],
+        items: [integer(n.to_i64()),move fitted,move residual,number(norm),number((rss/df).sqrt()),number(df),number(df),number(trace),
+            sample.divisor.clone(),sample.robust.clone(),move pars,sample.x.clone(),sample.y.clone(),sample.weights.clone(),move formula,move diagonal] }
+}
+
+priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let fit = args[0]
+    let data = learn_arg(args,names,"newdata",1)
+    let se = if argument(names,"se",2) is .Some(j) { condition_true(args[j])? } else { false }
+    let training = data.kind is .Null
+    if training && !se { return model_field(fit,"fitted")? }
+    let pars = model_field(fit,"pars")?
+    let sample = LoessSample { x: model_field(fit,"x")?, y: model_field(fit,"y")?, weights: model_field(fit,"weights")?,
+        divisor: model_field(fit,"divisor")?, robust: model_field(fit,"robust")?, degree: checked_count(math_arg(pars.items,pars.names,"degree",1,2.0)?)?,
+        span: math_arg(pars.items,pars.names,"span",0,0.75)?, direct: string_arg(pars.items,pars.names,"surface",3,"interpolate") == "direct" }
+    let query = if training { sample.x.clone() } else if data.kind == .List {
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let scope = data_mask(mut s,env,data)?
+        let formula = model_field(fit,"formula")?
+        let terms = parse_terms(formula,data.names)?
+        let frame = resolve_frame(mut s,scope,formula,terms,data,false,Value {})?
+        loess_matrix(frame,terms.labels)?
+    } else { as_data_matrix(data)? }
+    loess_predictions(sample,query,training,se,math_arg(fit.items,fit.names,"s",4,1.0)?,math_arg(fit.items,fit.names,"one.delta",5,1.0)?)?
+}

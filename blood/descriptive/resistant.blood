@@ -1,0 +1,123 @@
+namespace rblood
+
+// Tukey's resistant line uses the midpoint of the bounding order
+// statistics at each tertile, keeping tied abscissae in the same group.
+priv fn resistant_cut(x: Vec<f64>, fraction: f64) -> f64 {
+    let pos = (x.len()-1).to_f64()*fraction
+    0.5*(x[pos.floor().to_u64()]+x[pos.ceil().to_u64()])
+}
+
+priv fn resistant_span(x: Vec<f64>, y: Vec<f64>, lower: f64, upper: f64) -> f64 {
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for i in 0..x.len() {
+        if x[i] <= lower { a.push(y[i]) }
+        if x[i] >= upper { b.push(y[i]) }
+    }
+    sample_sort(mut a)
+    sample_sort(mut b)
+    resistant_cut(b,0.5)-resistant_cut(a,0.5)
+}
+
+priv fn resistant_line(x: Vec<f64>, y: Vec<f64>, steps: u64) -> Value fails { Error } {
+    if x.len() < 2 || steps > MAX_LENGTH/x.len() { fail Error { message: "invalid sample or iteration count" } }
+    let residuals = x.clone()
+    sample_sort(mut residuals)
+    let lower = resistant_cut(residuals,1.0/3.0)
+    let upper = resistant_cut(residuals,2.0/3.0)
+    let dx = resistant_span(x,x,lower,upper)
+    if dx == 0.0 { fail Error { message: "insufficient variation in 'x'" } }
+    let slope: f64 = 0.0
+    residuals = y.clone()
+    for _ in 0..steps {
+        let old = slope
+        slope += resistant_span(x,residuals,lower,upper)/dx
+        if old == slope { break }
+        for j in 0..x.len() { residuals[j] = y[j]-slope*x[j] }
+    }
+    sample_sort(mut residuals)
+    let intercept = resistant_cut(residuals,0.5)
+    let fit = Vec.from_fn(x.len()) { i => intercept+slope*x[i] }
+    for j in 0..x.len() { residuals[j] = y[j]-fit[j] }
+    let result = named_list([
+        Value { kind:.Double, nums:[intercept,slope] },
+        Value { kind:.Double, nums:move residuals },Value { kind:.Double, nums:move fit }],
+        ["coefficients","residuals","fitted.values"])?
+    result.classes = ["tukeyline"]
+    result
+}
+
+priv fn polish_axis(mut z: Value, mut effects: Value, mut opposite: Value, rows: bool) -> f64 fails { Error } {
+    let width = effects.len()
+    let length = opposite.len()
+    let cells: Vec<f64> = []
+    for k in 0..width {
+        cells.clear()
+        let origin = if rows { k } else { length*k }
+        let step: u64 = if rows { width } else { 1 }
+        for j in 0..length {
+            let index = origin+j*step
+            if !z.is_na(index) && !z.is_nan(index) { cells.push(z.nums[index]) }
+        }
+        if cells.is_empty() { fail Error { message: "no observations in margin" } }
+        sample_sort(mut cells)
+        let middle = type_seven(cells,0.5)
+        effects.nums[k] += middle
+        for j in 0..length { z.nums[origin+j*step] -= middle }
+    }
+    cells = opposite.nums.clone()
+    sample_sort(mut cells)
+    let center = type_seven(cells,0.5)
+    for u in mut opposite.nums { u -= center }
+    center
+}
+
+// Alternate row and column median sweeps, transferring each margin's
+// common offset to the overall estimate. Stop on relative change in L1.
+priv fn median_polish(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if !x.is_numeric() || x.dim.len() != 2 || x.len() == 0 || stat_product(x.dim[0],x.dim[1])? != x.len() {
+        fail Error { message: "expected a non-empty numeric matrix" }
+    }
+    let tolerance = math_arg(args,names,"eps",1,0.01)?
+    let steps = checked_count(math_arg(args,names,"maxiter",2,10.0)?)?
+    let omit = io_flag(args,names,"na.rm",4,false)
+    if !omit { let _ = sample_data(x,false)? }
+    let z = x.clone()
+    z.kind = .Double
+    let row = empty_vector(.Double,x.dim[0])
+    let col = empty_vector(.Double,x.dim[1])
+    row.names = axis_labels(x,0)
+    col.names = axis_labels(x,1)
+    let overall: f64 = 0.0
+    let old: f64 = 0.0
+    for _ in 0..steps {
+        overall += polish_axis(mut z,mut row,mut col,true)?
+        overall += polish_axis(mut z,mut col,mut row,false)?
+        let sum: f64 = 0.0
+        for j in 0..z.len() { if !z.is_na(j) && !z.is_nan(j) { sum += z.nums[j].abs() } }
+        if sum == 0.0 || (sum-old).abs() < tolerance*sum { break }
+        old = sum
+    }
+    let result = named_list([number(overall),row,col,z],["overall","row","col","residuals"])?
+    result.classes = ["medpolish"]
+    result
+}
+
+priv fn spline_knots(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = math_arg(args,names,"n",0,0.0)?
+    if !n.is_finite() || n < 0.0 { fail Error { message: "invalid sample size" } }
+    if n < 50.0 { return args[0].clone() }
+    if n >= 3200.0 { return number((200.0+(n-3200.0).pow(0.2)).trunc()) }
+    let sizes: Vec<f64> = [50.0,200.0,800.0,3200.0]
+    let counts: Vec<f64> = [50.0,100.0,140.0,200.0]
+    for i in 1..sizes.len() {
+        if n < sizes[i] {
+            let ratio = (n-sizes[i-1])/(sizes[i]-sizes[i-1])
+            let lo = counts[i-1].log2()
+            let hi = counts[i].log2()
+            return number(std.f64.pow(2.0,lo+(hi-lo)*ratio).trunc())
+        }
+    }
+    fail Error { message: "invalid knot interval" }
+}

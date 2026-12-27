@@ -1,0 +1,85 @@
+namespace rblood
+
+// Two time series are comparable on their common observation grid. A
+// scalar or ordinary vector has no grid of its own and recycles normally.
+priv fn series_math(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let binary = args.len() == 2 && math_group(name) == .Operator
+    let left = args[0].classes.contains("ts")
+    let right = binary && args[1].classes.contains("ts")
+    let source: u64 = if left || !right { 0 } else { 1 }
+    let data = args.clone()
+    if left && right {
+        let a = series_axis(args[0])?
+        let b = series_axis(args[1])?
+        let phase = (a.first-b.first)*a.rate
+        if (a.rate-b.rate).abs() > 1e-5 || (phase-phase.round()).abs() > 1e-5 {
+            fail Error { message: "time series have incompatible observation grids" }
+        }
+        let start = a.first.max(b.first)
+        let end = axis_end(a).min(axis_end(b))
+        if start > end+1e-5/a.rate { fail Error { message: "non-overlapping time series" } }
+        if a.first != b.first || a.rows != b.rows {
+            for i in 0..2 {
+                let bounds: Vec<Value> = [args[i].clone(),number(start),number(end)]
+                data[i] = series_window(args[i],bounds,["","start","end"],false)?
+            }
+        }
+    } else if binary && data[1-source].len() > data[source].len() {
+        fail Error { message: "time series/vector length mismatch" }
+    }
+    let .Some(result) = numeric(name,data,names)? else { fail Error { message: "unknown time series operation" } }
+    let out = result.clone()
+    if out.len() == data[source].len() {
+        out.classes = data[source].classes.clone()
+        out.attrs.insert("tsp",attribute(data[source],"tsp"))
+    }
+    out
+}
+
+priv fn series_difference(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !x.is_numeric() { fail Error { message: "numeric time series required" } }
+    let axis = series_axis(x)?
+    let (n,p) = series_shape(x)?
+    let lag = checked_count(math_arg(args,names,"lag",1,1.0)?)?
+    let count = checked_count(math_arg(args,names,"differences",2,1.0)?)?
+    if lag == 0 || count == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
+    let kind: Type = if x.kind == .Double { .Double } else { .Integer }
+    let skip = lag*count
+    if skip >= n { return Value { kind } }
+    let result = Value { kind }
+    for j in 0..p {
+        let column = Value { kind: x.kind }
+        for i in 0..n { append_element(mut column,x,i+n*j) }
+        let delta = differences(column,args,names)?
+        for i in 0..delta.len() { append_element(mut result,delta,i) }
+    }
+    if x.dim.len() == 2 {
+        result.dim = [n-skip,p]
+        label_matrix(mut result,[],axis_labels(x,1))
+    }
+    series_stamp(mut result,TimeAxis { first: axis.first+skip.to_f64()/axis.rate, rate: axis.rate, rows: n-skip },true)
+    result
+}
+
+// Split cosine taper, with each observation sampled at its bin midpoint.
+priv fn series_taper(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let (rows,cols) = series_shape(x)?
+    let fraction = series_arg(args,names,"p",1)
+    if fraction.kind == .Null { fraction = number(0.1) }
+    if !x.is_numeric() || !finite_design(fraction) || (fraction.len() != 1 && fraction.len() != cols) {
+        fail Error { message: "invalid taper or time series" }
+    }
+    let out = x.clone()
+    out.kind = .Double
+    for j in 0..cols {
+        let share = fraction.nums[j%fraction.len()]
+        if share < 0.0 || share > 0.5 { fail Error { message: "taper proportion must lie in [0, 0.5]" } }
+        let length = (share*rows.to_f64()).floor().to_u64()
+        for i in 0..length {
+            let weight = 0.5*(1.0-(std.f64.PI*(i.to_f64()+0.5)/length.to_f64()).cos())
+            out.nums[j*rows+i] *= weight
+            out.nums[(j+1)*rows-1-i] *= weight
+        }
+    }
+    out
+}

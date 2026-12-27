@@ -1,0 +1,199 @@
+namespace rblood
+
+// Packed lower triangle, in the same column order as stats::dist.
+priv fn hierarchy_index(n: u64, a: u64, b: u64) -> u64 {
+    let i = std.num.min(a,b)
+    let j = std.num.max(a,b)
+    i*(2*n-i-1)/2+(j-i-1)
+}
+
+priv fn linkage(method: str, a: f64, b: f64, ab: f64, na: f64, nb: f64, nc: f64) -> f64 {
+    match method {
+        "single" => a.min(b)
+        "complete" => a.max(b)
+        "average" => (na*a+nb*b)/(na+nb)
+        "mcquitty" => 0.5*(a+b)
+        "median" => 0.5*(a+b-0.5*ab)
+        "centroid" => (na*a+nb*b-na*nb*ab/(na+nb))/(na+nb)
+        _ => ((na+nc)*a+(nb+nc)*b-nc*ab)/(na+nb+nc)
+    }
+}
+
+priv fn linkage_method(key: str) -> str fails { Error } {
+    if key == "ward" { return "ward.D" }
+    let selected = ""
+    for label in ["ward.D","single","complete","average","mcquitty","median","centroid","ward.D2"] {
+        if key == label { return label.clone() }
+        if label.starts_with(key) {
+            if !selected.is_empty() { fail Error { message: "ambiguous clustering method" } }
+            selected = label.clone()
+        }
+    }
+    if selected.is_empty() { fail Error { message: "invalid clustering method '$key'" } }
+    selected
+}
+
+priv fn nearest_right(dist: Vec<f64>, alive: Vec<bool>, i: u64) -> (u64,f64) {
+    let n = alive.len()
+    let best = n
+    let distance = std.f64.INFINITY
+    for j in (i+1)..n {
+        if !alive[j] { continue }
+        let d = dist[hierarchy_index(n,i,j)]
+        if d < distance { best = j; distance = d }
+    }
+    (best,distance)
+}
+
+priv fn hierarchy_order(merge: Value, n: u64) -> Value fails { Error } {
+    let pending: Vec<f64> = [(n-1).to_f64()]
+    let out = Value { kind: .Integer }
+    while !pending.is_empty() {
+        let node = pending.pop() ?? 0.0
+        if node < 0.0 { out.nums.push(-node); continue }
+        if node == 0.0 || node >= n.to_f64() { fail Error { message: "invalid merge index" } }
+        let row = node.to_u64()-1
+        pending.push(merge.nums[row+n-1])
+        pending.push(merge.nums[row])
+    }
+    out
+}
+
+// Lance-Williams recurrence and right-neighbor cache from r-stats/src/hclust.rs.
+// The lower surviving slot holds each merged cluster. A negative node
+// identifies an observation and a positive node references a merge row.
+priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = learn_arg(args,names,"d",0)
+    let size = attribute(x,"Size")
+    if !finite_design(x) || !finite_design(size) || size.len() != 1 { fail Error { message: "invalid dissimilarities" } }
+    let n = checked_count(size.nums[0])?
+    if n < 2 || n > 65536 || x.len() != n*(n-1)/2 { fail Error { message: "dissimilarities of improper length" } }
+    let method = linkage_method(string_arg(args,names,"method",1,"complete"))?
+    let supplied = learn_arg(args,names,"members",2)
+    let mass = model_vector(supplied,n,1.0)?
+    for w in mass.nums { if w <= 0.0 { fail Error { message: "non-positive cluster size" } } }
+    let dist = x.nums.clone()
+    if method == "ward.D2" { for v in mut dist { v *= v } }
+    let alive = Vec.filled<bool>(n,true)
+    let node = Vec.from_fn<f64>(n) { i => -(i+1).to_f64() }
+    let neighbor = Vec.filled<u64>(n,n)
+    let minimum = Vec.filled<f64>(n,std.f64.INFINITY)
+    for i in 0..n {
+        let (j,d) = nearest_right(dist,alive,i)
+        neighbor[i] = j
+        minimum[i] = d
+    }
+    let merge = Value { kind: .Integer, dim: [n-1,2], nums: Vec.filled(2*(n-1),0.0) }
+    let heights = Value { kind: .Double }
+    for row in 0..(n-1) {
+        let a = n
+        let distance = std.f64.INFINITY
+        for i in 0..n {
+            if alive[i] && minimum[i] < distance { a = i; distance = minimum[i] }
+        }
+        if a == n || neighbor[a] >= n { fail Error { message: "non-finite cluster distance" } }
+        let b = neighbor[a]
+        let swap = node[a] > 0.0 && node[a] > node[b]
+        merge.nums[row] = if swap { node[b] } else { node[a] }
+        merge.nums[row+n-1] = if swap { node[a] } else { node[b] }
+        heights.nums.push(if method == "ward.D2" { distance.sqrt() } else { distance })
+        node[a] = (row+1).to_f64()
+        alive[b] = false
+        for i in 0..n {
+            if i == a || !alive[i] { continue }
+            let index = hierarchy_index(n,i,a)
+            let other = hierarchy_index(n,i,b)
+            let updated = linkage(method,dist[index],dist[other],distance,mass.nums[a],mass.nums[b],mass.nums[i])
+            if !updated.is_finite() { fail Error { message: "non-finite cluster distance" } }
+            dist[index] = updated
+            // A centroid or median merge can become nearer even when
+            // neither child was the cached neighbor.
+            if i < a && updated < minimum[i] { minimum[i] = updated; neighbor[i] = a }
+        }
+        mass.nums[a] += mass.nums[b]
+        for i in 0..n {
+            if alive[i] && (i == a || neighbor[i] == a || neighbor[i] == b) {
+                let (j,d) = nearest_right(dist,alive,i)
+                neighbor[i] = j
+                minimum[i] = d
+            }
+        }
+    }
+    let order = hierarchy_order(merge,n)?
+    Value { kind: .List, classes: ["hclust"], names: ["merge","height","order","labels","method","dist.method"],
+        items: [move merge,move heights,move order,attribute(x,"Labels"),string(method),attribute(x,"method")] }
+}
+
+priv fn cut_node(code: f64, n: u64, row: u64) -> u64 fails { Error } {
+    if code != code.trunc() || code == 0.0 || code < -n.to_f64() || code > row.to_f64() {
+        fail Error { message: "invalid child in merge matrix" }
+    }
+    if code < 0.0 { (-code).to_u64()-1 } else { n+code.to_u64()-1 }
+}
+
+priv fn root_cluster(mut parent: Vec<u64>, leaf: u64) -> u64 {
+    let i = leaf
+    while parent[i] != i {
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    }
+    i
+}
+
+// Sweep the tree once in merge order. Record each requested partition
+// in input order, numbering clusters by their first original observation.
+priv fn cut_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let tree = learn_arg(args,names,"tree",0)
+    let merge = model_field(tree,"merge")?
+    let (rows,cols) = matrix_shape(merge)?
+    if rows == 0 || cols != 2 || !finite_design(merge) { fail Error { message: "invalid merge matrix" } }
+    let n = rows+1
+    let k = learn_arg(args,names,"k",1)
+    let cuts = if k.kind == .Null { learn_arg(args,names,"h",2) } else { k.clone() }
+    if !finite_design(cuts) || cuts.len() == 0 { fail Error { message: "either 'k' or 'h' must be specified" } }
+    let out = Value { kind: .Integer, nums: Vec.filled(matrix_count([n,cuts.len()])?,0.0) }
+    let steps: Vec<u64> = []
+    if k.kind == .Null {
+        let height = model_field(tree,"height")?
+        if !finite_design(height) || height.len() != rows { fail Error { message: "invalid heights" } }
+        for i in 1..rows {
+            if height.nums[i] < height.nums[i-1] { fail Error { message: "tree height is not sorted increasingly" } }
+        }
+        for threshold in cuts.nums {
+            let row: u64 = 0
+            while row < rows && height.nums[row] <= threshold { row += 1 }
+            steps.push(row)
+        }
+    } else {
+        for count in cuts.nums {
+            if count < 1.0 || count > n.to_f64() { fail Error { message: "elements of 'k' must be between 1 and $n" } }
+            steps.push(n-count.to_u64())
+        }
+    }
+    let parent = Vec.from_fn<u64>(2*n-1) { i => i }
+    for row in 0..n {
+        for j in 0..steps.len() {
+            if steps[j] != row { continue }
+            let ids = Vec.filled<f64>(2*n-1,0.0)
+            let count: f64 = 0.0
+            for i in 0..n {
+                let root = root_cluster(mut parent,i)
+                if ids[root] == 0.0 { count += 1.0; ids[root] = count }
+                out.nums[j*n+i] = ids[root]
+            }
+        }
+        if row == rows { break }
+        let a = cut_node(merge.nums[row],n,row)?
+        let b = cut_node(merge.nums[row+rows],n,row)?
+        if a == b || parent[a] != a || parent[b] != b { fail Error { message: "repeated child in merge matrix" } }
+        parent[a] = n+row
+        parent[b] = n+row
+    }
+    let labels = model_field(tree,"labels") ?? Value {}
+    if cuts.len() == 1 { out.names = labels.strings.clone() }
+    else {
+        out.dim = [n,cuts.len()]
+        label_matrix(mut out,labels.strings.clone(),coerce_vector(cuts,.Character).strings.clone())
+    }
+    out
+}

@@ -1,43 +1,6 @@
 namespace rblood
 
-priv fn bar_plot(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let .Some(j) = argument(names,"height",0) else { fail Error { message: "'height' must be a vector" } }
-    let heights = args[j]
-    if !heights.is_numeric() || heights.nums.is_empty() || !heights.dim.is_empty() {
-        fail Error { message: "barplot requires a numeric vector" }
-    }
-    let width = io_number(args,names,"width",1,1.0)
-    let gap = io_number(args,names,"space",2,0.2) * width
-    if width <= 0.0 || !width.is_finite() || !gap.is_finite() { fail Error { message: "invalid bar width" } }
-    let n = heights.len()
-    let centers = Value { kind: .Double, dim: [n,1] }
-    let yrange = AxisRange { low: 0.0, high: 0.0 }
-    for i in 0..n {
-        centers.nums.push(gap + width * 0.5 + i.to_f64() * (gap + width))
-        wider(mut yrange,plot_number(heights,i))
-    }
-    if !io_flag(args,names,"plot",std.u64.MAX,true) { return centers }
-    let xrange = AxisRange { low: gap, high: n.to_f64() * (width + gap) }
-    start_plot(mut d,mut files,xrange,yrange,args,names,"","",false)?
-    let labels = if argument(names,"names.arg",3) is .Some(k) { args[k].strings.clone() } else { heights.names.clone() }
-    let v = d.viewport
-    d.body.push("<g clip-path=\"url(#plot)\">\n")
-    for i in 0..n {
-        let x = centers.nums[i]
-        let fill = plot_color(args,names,"col",i,"#bdbdbd")?
-        let stroke = plot_color(args,names,"border",i,"black")?
-        plot_rect(mut d.body,v,x-width/2.0,0.0,x+width/2.0,plot_number(heights,i),fill,stroke)
-    }
-    d.body.push("</g>\n")
-    if io_flag(args,names,"axisnames",std.u64.MAX,true) {
-        for i in 0..std.num.min(n,labels.len()) {
-            svg_label(mut d.body,plot_x(v,centers.nums[i]),v.bottom+20.0,labels[i],"")
-        }
-    }
-    centers
-}
-
-priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let .Some(j) = argument(names,"x",0) else { fail Error { message: "'x' must be numeric" } }
     if !args[j].is_numeric() { fail Error { message: "'x' must be numeric" } }
     let limits = AxisRange {}
@@ -49,7 +12,6 @@ priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<
             wider(mut limits,x)
         }
     }
-    if data.is_empty() { fail Error { message: "invalid number of 'breaks'" } }
     let breaks = Value { kind: .Double }
     let bins = (data.len().to_f64().log2() + 1.0).ceil()
     if argument(names,"breaks",1) is .Some(k) {
@@ -62,20 +24,33 @@ priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<
             }
             breaks.nums.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
         } else if value.nums.len() == 1 {
-            bins = value.nums[0]
+            bins = plot_number(value,0)
+        } else if value.kind == .Character {
+            let rule = std.text.lower(value.text(0))
+            let method = match rule {
+                "sturges" => "nclass.Sturges"
+                "scott" => "nclass.scott"
+                "fd" | "freedman-diaconis" => "nclass.FD"
+                _ => fail Error { message: "invalid histogram rule" }
+            }
+            sample_sort(mut data)
+            bins = histogram_classes(method,data).nums[0]
         }
     }
     if breaks.len() == 0 {
         if bins < 1.0 || bins > 1000000.0 || !bins.is_finite() { fail Error { message: "invalid number of 'breaks'" } }
+        if data.is_empty() { fail Error { message: "invalid number of 'breaks'" } }
         if limits.low == limits.high {
-            limits.low -= 0.5
-            limits.high += 0.5
+            if limits.low == 0.0 { limits.high = 1.0 }
+            else if limits.low > 0.0 { limits.low = 0.0 } else { limits.high = 0.0 }
+            bins = 1.0
         }
         let step = tick_step(limits.high-limits.low,bins)
         if step <= 0.0 || !step.is_finite() { fail Error { message: "invalid breakpoints" } }
         let lo = (limits.low / step).floor()
         let hi = (limits.high / step).ceil()
-        let n = std.num.min(2000000,(hi-lo).to_u64())
+        if !(hi-lo >= 1.0 && hi-lo <= 2000000.0) { fail Error { message: "invalid bin count" } }
+        let n = (hi-lo).to_u64()
         for i in 0..=n { breaks.nums.push((lo+i.to_f64()) * step) }
     }
     let n = breaks.len() - 1
@@ -86,15 +61,26 @@ priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<
     let equidistant = true
     let right = io_flag(args,names,"right",std.u64.MAX,true)
     let inclusive = io_flag(args,names,"include.lowest",std.u64.MAX,true)
+    let widths = Vec.from_fn(n) { i => breaks.nums[i+1]-breaks.nums[i] }
+    sample_sort(mut widths)
+    if widths[0] <= 0.0 { fail Error { message: "'breaks' are not strictly increasing" } }
+    let fuzz = io_number(args,names,"fuzz",std.u64.MAX,1e-7)
+    if !fuzz.is_finite() || fuzz < 0.0 { fail Error { message: "invalid 'fuzz' argument" } }
+    let delta = fuzz*(if n > 4 { type_seven(widths,0.5) } else if n <= 2 && !data.is_empty() { limits.high-limits.low } else { widths[0] })
+    let edges = breaks.nums.clone()
+    for i in 0..=n {
+        let up = if right { i>0 || !inclusive } else { i==n && inclusive }
+        edges[i] += if up { delta } else { -delta }
+    }
     for x in data {
-        if x < breaks.nums[0] || x > breaks.nums[n] || (!inclusive && x == breaks.nums[if right { 0 } else { n }]) {
+        if x < edges[0] || x > edges[n] || (!inclusive && x == edges[if right { 0 } else { n }]) {
             fail Error { message: "some 'x' not counted; maybe 'breaks' do not span range of 'x'" }
         }
         let lo: u64 = 0
         let hi = n
         while hi - lo > 1 {
             let mid = (hi + lo) / 2
-            let edge = breaks.nums[mid]
+            let edge = edges[mid]
             if x > edge || (!right && x == edge) { lo = mid } else { hi = mid }
         }
         counts.nums[lo] += 1.0
@@ -113,7 +99,7 @@ priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<
         let xrange = AxisRange { low: breaks.nums[0], high: breaks.nums[n] }
         start_plot(mut d,mut files,xrange,yrange,args,names,"x",if freq { "Frequency" } else { "Density" },true)?
         let v = d.viewport
-        d.body.push("<g clip-path=\"url(#plot)\">\n")
+        d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
         for i in 0..n {
             let height = if freq { counts.nums[i] } else { density.nums[i] }
             let fill = plot_color(args,names,"col",i,"#d3d3d3")?
@@ -124,4 +110,109 @@ priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<
     }
     Value { kind: .List, classes: ["histogram"], names: ["breaks","counts","density","mids","xname","equidist"],
             items: [breaks,counts,density,mids,string("x"),logical(equidistant)] }
+}
+
+priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || args[0].len() == 0 { return Value { kind:.Double } }
+    let limits = AxisRange {}
+    for i in 0..args[0].len() { wider(mut limits,plot_number(args[0],i)) }
+    if !limits.low.is_finite() { return Value { kind:.Double } }
+    let n = checked_count(io_number(args,names,"n",1,5.0))?
+    let minimum = checked_count(io_number(args,names,"min.n",2,(n/3).to_f64()))?
+    let span = limits.high-limits.low
+    let raw = if span == 0.0 { (limits.low.abs().max(1.0)*0.75)/std.num.max(1,minimum).to_f64() }
+        else { span/std.num.max(1,n).to_f64() }
+    let step = tick_step(raw,1.0)
+    if !(step > 0.0 && step.is_finite()) { fail Error { message:"invalid range" } }
+    let lower = (limits.low/step+1e-12).floor()
+    let upper = (limits.high/step-1e-12).ceil()
+    if upper-lower < minimum.to_f64() {
+        let extra = minimum.to_f64()-(upper-lower)
+        if lower >= 0.0 { lower -= extra.ceil().min(lower); upper = lower+minimum.to_f64() }
+        else { upper += extra.ceil().min(-upper.min(0.0)); lower = upper-minimum.to_f64() }
+    }
+    let count = checked_count(upper-lower+1.0)?
+    Value { kind:.Double, nums:Vec.from_fn(count) { i => (lower+i.to_f64())*step } }
+}
+
+priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names,"height",0) else { fail Error { message: "'height' must be supplied" } }
+    let h = args[k]
+    if !h.is_numeric() || h.nums.is_empty() || h.dim.len() > 2 { fail Error { message:"'height' must be a vector or a matrix" } }
+    let matrix = h.dim.len() == 2
+    let beside = !matrix || io_flag(args,names,"beside",std.u64.MAX,false)
+    let horizontal = io_flag(args,names,"horiz",std.u64.MAX,false)
+    let rows = if matrix { h.dim[0] } else { h.len() }
+    let cols = if matrix { h.dim[1] } else { 1 }
+    if rows == 0 || cols == 0 || rows > MAX_LENGTH/cols || rows*cols != h.len() { fail Error { message:"invalid bar dimensions" } }
+    let widths = if argument(names,"width",1) is .Some(i) { args[i].clone() } else { number(1.0) }
+    let spaces = if argument(names,"space",2) is .Some(i) { args[i].clone() }
+        else if matrix && beside { par_numbers([0.0,1.0]) } else { number(0.2) }
+    let offset = if argument(names,"offset",std.u64.MAX) is .Some(i) { args[i].clone() } else { number(0.0) }
+    let mean_width: f64 = 0.0
+    if widths.len() == 0 { fail Error { message:"empty widths" } }
+    for i in 0..widths.len() {
+        let width = plot_number(widths,i)
+        if !width.is_finite() || width <= 0.0 { fail Error { message: "invalid bar width" } }
+        mean_width += width/widths.len().to_f64()
+    }
+    let bars = if beside { h.len() } else { cols }
+    let centers = Value { kind:.Double }
+    if beside { centers.dim = [rows,cols] }
+    let xr = AxisRange {}
+    let yr = AxisRange {}
+    let cursor: f64 = 0.0
+    let values: Vec<f64> = []
+    for i in 0..bars {
+        let pos = if beside && spaces.len()==2 { if i%rows==0 { 1 } else { 0 } } else { i }
+        let gap = plot_number(spaces,pos)*mean_width
+        if !gap.is_finite() { fail Error { message: "invalid bar spacing" } }
+        let w = plot_number(widths,if beside { i%rows } else { i })
+        values.push(w)
+        cursor += gap
+        wider(mut xr,cursor)
+        centers.nums.push(cursor+w/2.0)
+        cursor += w
+        wider(mut xr,cursor)
+    }
+    if !io_flag(args,names,"plot",std.u64.MAX,true) { return centers }
+    let bases: Vec<f64> = []
+    let tops: Vec<f64> = []
+    let top: f64 = 0.0
+    for i in 0..h.len() {
+        let bar = if beside { i } else { i/rows }
+        if beside || i%rows == 0 { top = plot_number(offset,bar) }
+        wider(mut yr,top)
+        bases.push(top)
+        top += plot_number(h,i)
+        tops.push(top)
+        wider(mut yr,top)
+    }
+    if !io_flag(args,names,"add",std.u64.MAX,false) {
+        if horizontal { start_plot(mut d,mut files,yr,xr,args,names,"","",true)? }
+        else { start_plot(mut d,mut files,xr,yr,args,names,"","",false)? }
+    } else if d.page == 0 { fail Error { message:"plot.new has not been called yet" } }
+    let v = d.viewport
+    d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+    for i in 0..h.len() {
+        let bar = if beside { i } else { i/rows }
+        let x = centers.nums[bar]
+        let width = values[bar]/2.0
+        let fill = plot_color(args,names,"col",i,"#bdbdbd")?
+        let stroke = plot_color(args,names,"border",i,"black")?
+        if horizontal { plot_rect(mut d.body,v,bases[i],x-width,tops[i],x+width,fill,stroke) }
+        else { plot_rect(mut d.body,v,x-width,bases[i],x+width,tops[i],fill,stroke) }
+    }
+    d.body.push("</g>\n")
+    if io_flag(args,names,"axisnames",std.u64.MAX,true) {
+        let labels = if argument(names,"names.arg",3) is .Some(i) { coerce_vector(args[i],.Character).strings.clone() }
+            else if matrix { axis_labels(h,1) } else { h.names.clone() }
+        let groups = if labels.len() == cols && matrix && beside { rows } else { 1 }
+        for i in 0..std.num.min(labels.len(),bars/groups) {
+            let center = (centers.nums[i*groups]+centers.nums[(i+1)*groups-1])/2.0
+            if horizontal { svg_label(mut d.body,v.left-20.0,plot_y(v,center),labels[i],"") }
+            else { svg_label(mut d.body,plot_x(v,center),v.bottom+20.0,labels[i],"") }
+        }
+    }
+    centers
 }

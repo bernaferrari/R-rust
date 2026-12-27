@@ -35,7 +35,7 @@ test "nonlocal returns, handlers and cleanup preserve evaluation state" {
 test "transient closure calls release their environments and promises" {
     let s = Session.new()
     let _ = s.run("f <- function(x) x+1; for(i in 1:500) f(i)")?
-    assert s.runtime.frames.len() == 2
+    assert s.runtime.frames.len() == 3
     assert s.runtime.promises.is_empty()
     assert s.runtime.depth == 0
     assert s.output().is_empty()
@@ -126,4 +126,35 @@ test "calendar methods and S4 classes are scoped to a single session" {
     assert s.output() == "[1] \"custom\"\n[1] 2\n"
     let other = Session.new()
     assert (try other.run("new('Pair')")).is_err()
+}
+
+test "submissions discard temporary syntax without breaking persistent closures or delayed bindings" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x + 1; delayedAssign('p', f(9))")?
+    let n = s.runtime.code.len()
+    for _ in 0..16 {
+        assert s.run("f(2)")?.text(0) == "3"
+        assert s.runtime.code.len() == n
+    }
+    assert s.run("p")?.text(0) == "10"
+}
+
+test "search path attachment preserves lexical lookup and detachment" {
+    let s = Session.new()
+    let _ = s.run("attach(list(a = 3), name='source'); f <- function() a; f(); detach('source'); exists('a')")?
+    assert s.output() == "[1] 3\n[1] FALSE\n"
+    assert s.run("identical(parent.env(globalenv()), baseenv())")?.text(0) == "TRUE"
+    assert (try s.run("eval(quote(1+2), emptyenv())")).is_err()
+}
+
+test "restart unwind runs on.exit handlers and removes the dynamic restart" {
+    let s = Session.new()
+    let _ = s.run("f <- function() { on.exit(cat('cleanup')); invokeRestart('jump', 41) }; withRestarts(f(), jump=function(n) n+1); is.null(findRestart('jump'))")?
+    assert s.output() == "cleanup[1] 42\n[1] TRUE\n"
+}
+
+test "argument errors preserve source expressions without side effects" {
+    let s = Session.new()
+    let _ = s.run("x <- 0; g <- function(a) a; tryCatch(g(1, x <- 2, b=3), error=conditionMessage); x")?
+    assert s.output() == "[1] \"unused arguments (x <- 2, b = 3)\"\n[1] 0\n"
 }

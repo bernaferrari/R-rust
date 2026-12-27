@@ -1,0 +1,132 @@
+namespace rblood
+
+/// Plans hold indices into the session's syntax arena. A guarded call keeps
+/// the original, unevaluated argument nodes for lazy or redefined functions.
+@derive(Copy, Show)
+priv enum Opcode {
+    Literal
+    Lookup
+    Discard
+    Visible
+    InvisibleNull
+    Store
+    IfFalse
+    GoTo
+    Guard
+    Invoke
+    Interpret
+}
+
+@derive(Copy)
+priv struct Instruction {
+    op: Opcode
+    node: u64
+    operand: u64 = 0
+}
+
+priv struct CompiledBody {
+    code: Vec<Instruction> = []
+    constants: Vec<Value> = []
+}
+
+priv fn emit_constant(mut plan: CompiledBody, id: u64, move value: Value) {
+    plan.code.push(Instruction { op: .Literal, node: id, operand: plan.constants.len() })
+    plan.constants.push(move value)
+}
+
+// Only lower calls whose complete argument policy is eager. In particular,
+// a promise in ... can be forwarded without forcing and must stay lazy.
+priv fn eager_call(s: Runtime, node: rblood.syntax.Node, head: str) -> bool {
+    if !(head is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | ":" | "%*%" |
+        "<" | ">" | "<=" | ">=" | "==" | "!=" | "!" | "&" | "|" | "[" | "[[" |
+        "length" | "abs" | "sqrt" | "log" | "exp" | "cos" | "sin" | "tan" |
+        "sum" | "min" | "max" | "prod" | "mean" | "c" | "list" | "is.na") { return false }
+    for i in 1..node.args.len() {
+        let child = s.code[node.args[i]]
+        if child.kind is .Symbol && child.text == "..." { return false }
+        if child.kind is .Missing && !(head is "[" | "[[") { return false }
+    }
+    is_builtin(head)
+}
+
+priv fn lower_node(s: Runtime, mut plan: CompiledBody, id: u64, depth: u64) fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    let node = s.code[id]
+    match node.kind {
+        .Number | .Integer | .Imaginary | .String | .Missing => {
+            emit_constant(mut plan,id,literal_value(node)?)
+            return
+        }
+        .Symbol | .Quoted => {
+            if named_constant(node) is .Some(x) { emit_constant(mut plan,id,x.clone()) }
+            else { plan.code.push(Instruction { op: .Lookup, node: id }) }
+            return
+        }
+        .Function => {
+            plan.code.push(Instruction { op: .Interpret, node: id })
+            return
+        }
+        .Call => {}
+    }
+    let ids = node.args
+    let head = s.code[ids[0]]
+    if head.kind is .Symbol | .Quoted | .String {
+        let name = head.text
+        if name == "{" {
+            if ids.len() == 1 { plan.code.push(Instruction { op: .InvisibleNull, node: id }) }
+            for i in 1..ids.len() {
+                lower_node(s,mut plan,ids[i],depth+1)?
+                if i+1 < ids.len() { plan.code.push(Instruction { op: .Discard, node: id }) }
+            }
+            return
+        }
+        if name == "(" && ids.len() == 2 {
+            lower_node(s,mut plan,ids[1],depth+1)?
+            plan.code.push(Instruction { op: .Visible, node: id })
+            return
+        }
+        if name is "<-" | "=" | "<<-" && ids.len() == 3 {
+            lower_node(s,mut plan,ids[2],depth+1)?
+            plan.code.push(Instruction { op: .Store, node: id, operand: ids[1] })
+            return
+        }
+        if name == "if" && (ids.len() == 3 || ids.len() == 4) {
+            lower_node(s,mut plan,ids[1],depth+1)?
+            let branch = plan.code.len()
+            plan.code.push(Instruction { op: .IfFalse, node: id })
+            lower_node(s,mut plan,ids[2],depth+1)?
+            let end = plan.code.len()
+            plan.code.push(Instruction { op: .GoTo, node: id })
+            plan.code[branch].operand = end+1
+            if ids.len() == 4 { lower_node(s,mut plan,ids[3],depth+1)? }
+            else { plan.code.push(Instruction { op: .InvisibleNull, node: id }) }
+            let after = plan.code.len()
+            plan.code[end].operand = after
+            return
+        }
+        if eager_call(s,node,name) {
+            let guard = plan.code.len()
+            plan.code.push(Instruction { op: .Guard, node: id })
+            for i in 1..ids.len() { lower_node(s,mut plan,ids[i],depth+1)? }
+            plan.code.push(Instruction { op: .Invoke, node: id, operand: ids.len()-1 })
+            let after = plan.code.len()
+            plan.code[guard].operand = after
+            return
+        }
+    }
+    // Function calls, loops, non-local control and reflective forms share
+    // the evaluator's original promise creation and stack unwinding paths.
+    plan.code.push(Instruction { op: .Interpret, node: id })
+}
+
+priv fn compile_roots(mut s: Runtime, roots: Vec<u64>) -> u64 fails { Error } {
+    let plan = CompiledBody {}
+    if roots.is_empty() { plan.code.push(Instruction { op: .InvisibleNull, node: 0 }) }
+    for i in 0..roots.len() {
+        if i > 0 { plan.code.push(Instruction { op: .Discard, node: roots[i-1] }) }
+        lower_node(s,mut plan,roots[i],0)?
+    }
+    let id = s.plans.len()
+    s.plans.push(move plan)
+    id
+}

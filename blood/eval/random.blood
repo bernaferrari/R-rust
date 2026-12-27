@@ -5,22 +5,35 @@ namespace rblood
 priv struct Random {
     words: Vec<u64> = []
     cursor: u64 = 624
+    kind: u64 = 3
+    normal: u64 = 4
+    rounding: bool = false
+    spare: f64 = 0.0
 }
 
 priv fn seed_random(mut rng: Random, seed: i64) {
     let x = (seed + 4294967296).to_u64() & 0xffffffff
-    // The 51st LCG value was historically the cursor and is discarded.
-    for _ in 0..51 { x = (69069 * x + 1) & 0xffffffff }
-    rng.words = Vec.with_capacity(624)
-    for _ in 0..624 {
-        x = (69069 * x + 1) & 0xffffffff
+    rng.spare = 0.0
+    for _ in 0..50 { x = (69069*x+1) & 0xffffffff }
+    if rng.kind == 4 || rng.kind == 6 {
+        knuth_start(mut rng,x%1073741821)
+        return
+    }
+    if rng.kind == 3 { x = (69069*x+1) & 0xffffffff }
+    let n = state_size(rng.kind)
+    rng.words = Vec.with_capacity(n)
+    for _ in 0..n {
+        x = (69069*x+1) & 0xffffffff
+        if rng.kind == 7 { while x >= 4294944443 { x = (69069*x+1) & 0xffffffff } }
         rng.words.push(x)
     }
-    rng.cursor = 624
+    rng.cursor = n
+    normalize_state(mut rng)
 }
 
 priv fn uniform(mut rng: Random) -> f64 {
-    if rng.words.is_empty() { seed_random(mut rng, 1) }
+    if rng.words.is_empty() { seed_random(mut rng,1) }
+    if rng.kind != 3 { return alternate_uniform(mut rng) }
     if rng.cursor == 624 {
         for i in 0..624 {
             let y = (rng.words[i] & 0x80000000) | (rng.words[(i+1) % 624] & 0x7fffffff)
@@ -40,6 +53,7 @@ priv fn uniform(mut rng: Random) -> f64 {
 }
 
 priv fn draw_index(mut rng: Random, n: u64) -> u64 {
+    if rng.rounding { return std.num.min(n-1,(uniform(mut rng)*n.to_f64()).floor().to_u64()) }
     let mask: u64 = 0
     let bits: u64 = 0
     while mask + 1 < n { mask = mask * 2 + 1; bits += 1 }
@@ -108,39 +122,6 @@ priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<s
         fail Error { message: "invalid sample" }
     }
     answer
-}
-
-priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if name == "RNGkind" {
-        if !args.is_empty() { fail Error { message: "only the default random generators are available" } }
-        return Value { kind: .Character, strings: ["Mersenne-Twister", "Inversion", "Rejection"] }
-    }
-    if args.is_empty() { fail Error { message: "missing random generator argument" } }
-    if name == "set.seed" {
-        let seed = math_arg(args, names, "seed", 0, 1.0)?
-        if !fits_integer(seed.trunc()) { fail Error { message: "supplied seed is not a valid integer" } }
-        seed_random(mut s.random, seed.to_i64())
-        s.visible = false
-        return Value {}
-    }
-    if name is "sample" | "sample.int" { return sample_values(mut s.random, name, args, names)? }
-    let n = if args[0].len() > 1 { args[0].len() } else { checked_count(math_arg(args, names, "n", 0, 0.0)?)? }
-    let gaussian = name == "rnorm"
-    let a = math_arg(args, names, if gaussian { "mean" } else { "min" }, 1, 0.0)?
-    let b = math_arg(args, names, if gaussian { "sd" } else { "max" }, 2, 1.0)?
-    let out = Value { kind: .Double, nums: Vec.with_capacity(n) }
-    for _ in 0..n {
-        if gaussian {
-            if b < 0.0 || !b.is_finite() { out.nums.push(std.f64.NAN); continue }
-            if b == 0.0 || !a.is_finite() { out.nums.push(a); continue }
-            let high = (134217728.0 * uniform(mut s.random)).floor()
-            let p = (high + uniform(mut s.random)) / 134217728.0
-            out.nums.push(a + b * normal_quantile(p))
-        } else if a > b || !a.is_finite() || !b.is_finite() { out.nums.push(std.f64.NAN) }
-        else if a == b { out.nums.push(a) }
-        else { out.nums.push(a + (b-a) * uniform(mut s.random)) }
-    }
-    out
 }
 
 test "Mersenne-Twister seeds and rejection draws match R" {

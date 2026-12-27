@@ -1,0 +1,103 @@
+namespace rblood
+
+// The convolution form uses the R convention filter[1] * x[t+offset].
+// In recursive mode earlier output values replace lagged inputs, and
+// init[1] is the value immediately before the first observation.
+priv fn series_filter(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let axis = series_axis(x)?
+    let (n,p) = series_shape(x)?
+    let weights = series_arg(args,names,"filter",1)
+    if !x.is_numeric() || !finite_design(weights) || weights.len() == 0 || weights.len() > n {
+        fail Error { message: "invalid filter length or coefficients" }
+    }
+    let method = string_arg(args,names,"method",2,"convolution")
+    if !(method is "convolution" | "recursive") { fail Error { message: "invalid filtering method" } }
+    let recursive = method == "recursive"
+    let sides = math_arg(args,names,"sides",3,2.0)?
+    if !recursive && sides != 1.0 && sides != 2.0 { fail Error { message: "argument 'sides' must be 1 or 2" } }
+    let circular = math_arg(args,names,"circular",4,0.0)? != 0.0
+    let initial = series_arg(args,names,"init",5)
+    let length = weights.len()
+    if recursive && initial.kind != .Null && (!finite_design(initial) || initial.len() != length*p) {
+        fail Error { message: "invalid initial conditions" }
+    }
+    let offset = if sides == 2.0 { length/2 } else { 0 }
+    let out = Value { kind: .Double, dim: x.dim.clone() }
+    for j in 0..p {
+        let base = j*n
+        for i in 0..n {
+            let value: f64 = 0.0
+            let na = false
+            if recursive {
+                value = x.nums[base+i]
+                na = x.is_na(base+i) || x.is_nan(base+i)
+                for k in 0..length {
+                    if k < i {
+                        na = na || out.is_na(base+i-1-k)
+                        value += weights.nums[k]*out.nums[base+i-1-k]
+                    } else if initial.kind != .Null { value += weights.nums[k]*initial.nums[j*length+k-i] }
+                }
+            } else {
+                for k in 0..length {
+                    if !circular && (i+offset < k || i+offset >= n+k) { na = true; break }
+                    let index = base+(n+i+offset-k)%n
+                    na = na || x.is_na(index) || x.is_nan(index)
+                    value += weights.nums[k]*x.nums[index]
+                }
+            }
+            math_push(mut out,value,na)
+        }
+    }
+    if x.dim.len() == 2 { label_matrix(mut out,[],axis_labels(x,1)) }
+    series_stamp(mut out,axis,true)
+    out
+}
+
+priv fn seasonal_decomposition(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let axis = series_axis(x)?
+    let period = checked_count(axis.rate)?
+    if !x.is_numeric() || period < 2 || axis.rate != period.to_f64() || axis.rows != x.len() || axis.rows < 2*period {
+        fail Error { message: "time series has no or less than 2 periods" }
+    }
+    let kind = string_arg(args,names,"type",1,"additive")
+    if !(kind is "additive" | "multiplicative") { fail Error { message: "invalid decomposition type" } }
+    let additive = kind == "additive"
+    let weights = series_arg(args,names,"filter",2)
+    if weights.kind == .Null {
+        let length = if period%2 == 0 { period+1 } else { period }
+        weights = Value { kind: .Double, nums: Vec.filled(length,1.0/axis.rate) }
+        if length > period { weights.nums[0] *= 0.5; weights.nums[period] *= 0.5 }
+    }
+    let trend = series_filter([x.clone(),move weights],["",""])?
+    let profile = Value { kind: .Double }
+    for j in 0..period {
+        let i = j
+        let sum = Accumulator {}
+        let count: f64 = 0.0
+        while i < x.len() {
+            if !trend.is_na(i) && !x.is_na(i) && !x.is_nan(i) {
+                let y = if additive { x.nums[i]-trend.nums[i] } else { x.nums[i]/trend.nums[i] }
+                accumulate_number(mut sum,y)
+                count += 1.0
+            }
+            i += period
+        }
+        profile.nums.push(accumulated_number(sum)/count)
+    }
+    let average = sample_moments(profile.nums).mean
+    for i in 0..period {
+        profile.nums[i] = if additive { profile.nums[i]-average } else { profile.nums[i]/average }
+    }
+    let seasonal = Value { kind: .Double, nums: Vec.from_fn<f64>(x.len()) { i => profile.nums[i%period] } }
+    let remainder = Value { kind: .Double }
+    for i in 0..x.len() {
+        let error = if additive { x.nums[i]-seasonal.nums[i]-trend.nums[i] } else { x.nums[i]/seasonal.nums[i]/trend.nums[i] }
+        math_push(mut remainder,error,x.is_na(i) || trend.is_na(i))
+    }
+    series_stamp(mut seasonal,axis,true)
+    series_stamp(mut remainder,axis,true)
+    Value { kind: .List, classes: ["decomposed.ts"], names: ["x","seasonal","trend","random","figure","type"],
+        items: [x.clone(),move seasonal,move trend,move remainder,move profile,string(kind)] }
+}

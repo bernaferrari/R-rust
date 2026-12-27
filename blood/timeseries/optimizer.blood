@@ -1,0 +1,117 @@
+namespace rblood
+
+// The vmmin iteration in crates/r-stats/src/optimbfgs.rs, specialized
+// to ARIMA objectives. The inverse Hessian acts on scaled parameters.
+// Restart after 2*n updates or when a curvature estimate is not positive.
+priv fn css_minimize(problem: CssProblem) -> (Vec<f64>,u64) fails { Error } {
+    let n = problem.free.len()
+    let point = Vec.from_fn<f64>(n) { i => problem.initial[problem.free[i]]/problem.scale[i] }
+    if n == 0 || problem.iterations == 0 { return (move point,0) }
+    let best = css_objective(problem,point)
+    if !best.is_finite() { fail Error { message: "initial value in 'vmmin' is not finite" } }
+    let gradient = css_gradient(problem,point)?
+    let inverse = Vec.filled<f64>(n*n,0.0)
+    let count: u64 = 1
+    let restart = count
+    let direction = Vec.filled<f64>(n,0.0)
+    while count <= problem.iterations {
+        if restart == count {
+            for i in 0..n {
+                for j in 0..n { inverse[i*n+j] = math_truth(i==j) }
+            }
+        }
+        let projection: f64 = 0.0
+        for i in 0..n {
+            let term: f64 = 0.0
+            for j in 0..n { term -= inverse[i*n+j]*gradient[j] }
+            direction[i] = term
+            projection += term*gradient[i]
+        }
+        let accepted = false
+        let step: f64 = 1.0
+        if projection < 0.0 {
+            let origin = point.clone()
+            while step > 0.0 {
+                let changed = false
+                for i in 0..n {
+                    point[i] = origin[i]+step*direction[i]
+                    if 10.0+point[i] != 10.0+origin[i] { changed = true }
+                }
+                if !changed { break }
+                let trial = css_objective(problem,point)
+                if trial.is_finite() && trial <= best+1e-4*step*projection {
+                    accepted = trial > problem.abstol && (trial-best).abs() > problem.reltol*(best.abs()+problem.reltol)
+                    best = trial
+                    break
+                }
+                step *= 0.2
+            }
+        }
+        if accepted {
+            let next = css_gradient(problem,point)?
+            count += 1
+            let curvature: f64 = 0.0
+            let difference = Vec.filled<f64>(n,0.0)
+            for i in 0..n {
+                direction[i] *= step
+                difference[i] = next[i]-gradient[i]
+                curvature += direction[i]*difference[i]
+            }
+            gradient = move next
+            if curvature > 0.0 {
+                let product = Vec.filled<f64>(n,0.0)
+                let quadratic: f64 = 0.0
+                for i in 0..n {
+                    for j in 0..n { product[i] += inverse[i*n+j]*difference[j] }
+                    quadratic += product[i]*difference[i]
+                }
+                let weight = 1.0+quadratic/curvature
+                for i in 0..n {
+                    for j in 0..=i {
+                        let change = weight*direction[i]*direction[j]-product[i]*direction[j]-direction[i]*product[j]
+                        inverse[i*n+j] += change/curvature
+                        inverse[j*n+i] = inverse[i*n+j]
+                    }
+                }
+            } else { restart = count }
+        } else {
+            if restart == count { break }
+            restart = count
+        }
+        if count >= problem.iterations { break }
+        if count-restart > 2*n { restart = count }
+    }
+    (move point,if count >= problem.iterations { 1 } else { 0 })
+}
+
+// Invert the symmetrized observed-information matrix in coefficient
+// coordinates. The outer finite-difference step is in original units.
+priv fn css_covariance(problem: CssProblem, point: Vec<f64>, labels: Vec<str>, used: u64) -> Value fails { Error } {
+    let n = point.len()
+    if n == 0 { return Value { kind: .Double } }
+    let trial = point.clone()
+    let info = Value { kind: .Double, dim: [n,n], nums: Vec.filled(n*n,0.0) }
+    let names: Vec<str> = []
+    for i in 0..n {
+        names.push(labels[problem.free[i]].clone())
+        let h = problem.eps[i]/problem.scale[i]
+        trial[i] = point[i]+h
+        let plus = css_gradient(problem,trial)?
+        trial[i] = point[i]-h
+        let minus = css_gradient(problem,trial)?
+        trial[i] = point[i]
+        for j in 0..n {
+            info.nums[i*n+j] = used.to_f64()*(plus[j]-minus[j])/(2.0*h*problem.scale[i]*problem.scale[j])
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            let avg = (info.nums[i*n+j]+info.nums[j*n+i])/2.0
+            info.nums[i*n+j] = avg
+            info.nums[j*n+i] = avg
+        }
+    }
+    let cov = linear_algebra("solve",[move info],[""])?
+    label_matrix(mut cov,names.clone(),move names)
+    cov
+}

@@ -1,0 +1,116 @@
+namespace rblood
+
+priv fn generic_names(s: Runtime) -> Vec<str> {
+    let keys: Vec<str> = []
+    for key in s.methods.generics.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    keys
+}
+
+priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keys = generic_names(s)
+    if name=="getGenerics" { return Value { kind:.Character,strings:move keys } }
+    let list = Value { kind:.List }
+    if argument(names,"f",0) is .Some(k) && args[k].kind!=.Null {
+        if args[k].kind==.Character { keys=args[k].strings.clone() }
+        else { keys=[generic_name(args[k])?] }
+    }
+    let classes = if argument(names,"classes",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
+    let lines: Vec<str> = []
+    for key in keys {
+        let .Some(g) = s.methods.generics.lookup(key) else { continue }
+        let first = true
+        for entry in g.entries {
+            if classes.kind==.Character {
+                let matches = false
+                for cls in classes.strings { if entry.classes.contains(cls) { matches=true; break } }
+                if !matches { continue }
+            }
+            let parts: Vec<str> = []
+            for i in 0..entry.classes.len() {
+                parts.push("${g.signature[i]}=${quote_string(entry.classes[i])}")
+            }
+            if first {
+                lines.push("Function: $key (package: .GlobalEnv)")
+                first=false
+            }
+            lines.push(std.text.join(parts,", "))
+            list.names.push(std.text.join(entry.classes,"#"))
+            list.items.push(entry.definition.clone())
+        }
+        if !first { lines.push("") }
+    }
+    if name=="findMethods" {
+        list.classes=["listOfMethods"]
+        return list
+    }
+    if argument(names,"printTo",std.u64.MAX) is .Some(i) && args[i].kind==.Logical && args[i].nums.get_cloned(0)==.Some(0.0) {
+        return Value { kind:.Character,strings:move lines }
+    }
+    for line in lines { emit_output(mut s,"$line\n")? }
+    s.visible=false
+    Value {}
+}
+
+priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="signature" { return formal_signature(args,names)? }
+    if name is "getGenerics" | "showMethods" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
+    if name is "callNextMethod" | "callGeneric" { return next_formal_method(mut s,env,name=="callGeneric",args,names)? }
+    if args.is_empty() { fail Error { message:"missing generic name" } }
+    let key = generic_name(args[0])?
+    if name is "setReplaceMethod" | "getReplaceMethod" | "removeReplaceMethod" { key.push("<-") }
+    match name {
+        "standardGeneric" => return standard_dispatch(mut s,env,key)?
+        "setGeneric" => {
+            if !s.methods.generics.contains(key) || argument(names,"def",1).is_some() {
+                let g = install_generic(mut s,env,key,args,names)?
+                s.methods.generics.insert(key.clone(),move g)
+            }
+            s.visible=true
+            return string(key)
+        }
+        "isGeneric" => return logical(s.methods.generics.contains(key))
+        "setMethod" | "setReplaceMethod" => return register_method(mut s,env,key,args,names)?
+        "removeGeneric" => {
+            let .Some(g) = s.methods.generics.remove(key) else { return logical(false) }
+            if !g.primitive && g.owner<s.frames.len() {
+                if g.fallback.kind==.Closure { bind_value(mut s,g.owner,key,g.fallback.clone())? }
+                else { let _ = s.frames[g.owner].locals.remove(key) }
+            }
+            s.visible=false
+            return logical(true)
+        }
+        _ => {}
+    }
+    let optional = io_flag(args,names,"optional",std.u64.MAX,false)
+    let .Some(g) = s.methods.generics.lookup(key) else {
+        if name is "hasMethod" | "removeMethod" | "removeReplaceMethod" { return logical(false) }
+        if optional || name=="getGeneric" { return Value {} }
+        fail Error { message:"no generic function found for '$key'" }
+    }
+    if name=="getGeneric" { return g.definition.clone() }
+    let spec = if argument(names,"signature",1) is .Some(i) { args[i].clone() } else { Value {} }
+    let target = normalize_signature(g,spec)?
+    if name is "removeMethod" | "removeReplaceMethod" {
+        for j in 0..g.entries.len() {
+            if g.entries[j].classes!=target { continue }
+            if g.entries[j].sealed { fail Error { message:"cannot remove a sealed method" } }
+            let _ = g.entries.remove(j) ?? FormalMethod { classes:[],definition:Value {} }
+            s.methods.generics.insert(key.clone(),move g)
+            s.visible=false
+            return logical(true)
+        }
+        return logical(false)
+    }
+    let inherited = (name=="selectMethod" || name=="hasMethod") && io_flag(args,names,"useInherited",std.u64.MAX,true)
+    let methods = rank_formal_methods(s,g,target,inherited)
+    if name=="hasMethod" { return logical(!methods.is_empty()) }
+    if methods.is_empty() {
+        if inherited && g.fallback.kind is .Closure | .Builtin { return g.fallback.clone() }
+        if optional { return Value {} }
+        fail Error { message:"no method found for function '$key' and signature ${std.text.join(target,", ")}" }
+    }
+    let method = methods[0].definition.clone()
+    if method.s4 { method.attrs.insert("target",Value { kind:.Character,strings:target,names:g.signature.clone() }) }
+    method
+}

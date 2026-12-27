@@ -1,0 +1,341 @@
+namespace rblood
+
+// R's scan separates the shape of its result (a vector or parallel
+// columns) from the syntax of the fields. A NULL column still consumes
+// one field. Quoted fields can span physical input lines.
+priv struct ScanSyntax {
+    separator: str
+    quotes: str
+    comment: str
+    decimal_mark: str
+    missing: Vec<str>
+    strip: Vec<bool>
+    skip_blank: bool
+    escapes: bool
+    multi: bool
+    flush: bool
+    fill: bool
+    records: bool
+    limit: u64
+}
+
+priv struct ScanState {
+    columns: Vec<Value> = []
+    row: u64 = 0
+    column: u64 = 0
+    line: u64 = 0
+}
+
+priv fn scan_options(args: Vec<Value>, names: Vec<str>, shape: Value, width: u64) -> ScanSyntax fails { Error } {
+    let separator = io_string(args,names,"sep",4,"")
+    let comment = io_string(args,names,"comment.char",16,"")
+    let decimal_mark = io_string(args,names,"dec",6,".")
+    if separator.char_count() > 1 { fail Error { message: "invalid 'sep' value" } }
+    if comment.char_count() > 1 { fail Error { message: "invalid 'comment.char' value" } }
+    if decimal_mark.char_count() != 1 { fail Error { message: "invalid decimal separator" } }
+    let defaults = if separator == "\n" { "" } else { "'\"" }
+    let quotes = io_string(args,names,"quote",5,defaults)
+    let limit = io_number(args,names,"nmax",2,0.0)
+    if argument(names,"n",3) is .Some(k) {
+        if argument(names,"nmax",2).is_some() {
+            fail Error { message: "either specify 'nmax' or 'n', but not both." }
+        }
+        limit = (args[k].nums.get_cloned(0) ?? 0.0) / std.num.max(1,shape.len()).to_f64()
+    }
+    let strip: Vec<bool> = []
+    if argument(names,"strip.white",12) is .Some(k) {
+        if args[k].len() != 1 && args[k].len() != width { fail Error { message: "invalid 'strip.white' length" } }
+        for x in args[k].nums { strip.push(x != 0.0) }
+    }
+    if strip.is_empty() { strip.push(false) }
+    let missing: Vec<str> = if argument(names,"na.strings",9) is .Some(k) { args[k].strings.clone() } else { ["NA"] }
+    ScanSyntax {
+        separator, quotes, comment, decimal_mark, missing, strip,
+        skip_blank: io_flag(args,names,"blank.lines.skip",14,true),
+        escapes: io_flag(args,names,"allowEscapes",17,false),
+        multi: io_flag(args,names,"multi.line",15,true),
+        flush: io_flag(args,names,"flush",10,false),
+        fill: io_flag(args,names,"fill",11,false),
+        records: shape.kind == .List,
+        limit: if limit >= 1.0 && limit <= MAX_LENGTH.to_f64() { limit.to_u64() } else { std.u64.MAX }
+    }
+}
+
+priv fn scan_invalid(expected: str, field: str) -> Error {
+    Error { message: "scan() expected '$expected', got '$field'" }
+}
+
+priv fn scan_real(token: str, field: str, syntax: ScanSyntax, kind: str) -> f64 fails { Error } {
+    let .Some(value) = table_number(token,syntax.decimal_mark) else { fail scan_invalid(kind,field) }
+    value
+}
+
+priv fn scan_complex(mut out: Value, token: str, field: str, syntax: ScanSyntax) fails { Error } {
+    if !token.ends_with("i") {
+        out.nums.push(scan_real(token,field,syntax,"a complex")?)
+        out.imag.push(0.0)
+        return
+    }
+    let body = token[0..token.len()-1]
+    let start: u64 = 0
+    for i in 1..body.len() {
+        if (body.byte(i) is '+' | '-') && !(body.byte(i-1) is 'e' | 'E' | 'p' | 'P') { start = i; break }
+    }
+    let real = if start > 0 { scan_real(body[0..start],field,syntax,"a complex")? } else { 0.0 }
+    let imaginary = body[start..]
+    let imag = match imaginary {
+        "" | "+" => 1.0
+        "-" => -1.0
+        _ => scan_real(imaginary,field,syntax,"a complex")?
+    }
+    out.nums.push(real)
+    out.imag.push(imag)
+}
+
+priv fn scan_convert(mut out: Value, field: str, syntax: ScanSyntax) fails { Error } {
+    if out.kind == .Null { return }
+    if syntax.missing.contains(field) || (out.kind != .Character && field.trim().is_empty()) {
+        append_na(mut out)
+        return
+    }
+    if out.kind == .Character { out.strings.push(field.clone()); return }
+    let token = field.trim()
+    match out.kind {
+        .Double => out.nums.push(scan_real(token,field,syntax,"a real")?)
+        .Integer => {
+            let number = std.num.parse_i64(token) ?? -2147483648
+            if number < -2147483647 || number > 2147483647 { fail scan_invalid("an integer",field) }
+            out.nums.push(number.to_f64())
+        }
+        .Complex => scan_complex(mut out,token,field,syntax)?
+        .Logical => {
+            match token {
+                "T" | "TRUE" | "true" | "True" => out.nums.push(1.0)
+                "F" | "FALSE" | "false" | "False" => out.nums.push(0.0)
+                _ => fail scan_invalid("a logical",field)
+            }
+        }
+        .Raw => {
+            let byte = std.num.parse_u64_radix(token,16) ?? 256
+            if token.len() != 2 || byte > 255 { fail scan_invalid("a raw",field) }
+            out.nums.push(byte.to_f64())
+        }
+        _ => fail Error { message: "invalid 'what' argument" }
+    }
+}
+
+priv fn scan_emit(mut state: ScanState, field: str, syntax: ScanSyntax) -> bool fails { Error } {
+    let column = state.column
+    let width = state.columns.len()
+    if state.row >= MAX_LENGTH/width { fail Error { message: "scan result too large" } }
+    scan_convert(mut state.columns[column],field,syntax)?
+    state.column += 1
+    if state.column < width { return false }
+    state.column = 0
+    state.row += 1
+    // nmax applies to atomic input immediately and to list input at
+    // the following record boundary, even for records on a single line.
+    syntax.flush || (!syntax.records && state.row >= syntax.limit)
+}
+
+priv fn scan_escape(line: str, mut pos: u64) -> str {
+    if pos >= line.len() { return "\\" }
+    let c = line.byte(pos)
+    if c >= 128 {
+        let start = pos
+        pos += 1
+        while pos < line.len() && !line.is_char_boundary(pos) { pos += 1 }
+        return line[start..pos].clone()
+    }
+    pos += 1
+    if c == 'x' || (c >= '0' && c <= '7') {
+        let radix: u64 = if c == 'x' { 16 } else { 8 }
+        let value: u64 = if c == 'x' { 0 } else { c.to_u64()-48 }
+        for _ in 0..2 {
+            if pos >= line.len() || line.byte(pos) >= 128 { break }
+            let digit = std.num.parse_u64_radix(line[pos..pos+1],16) ?? radix
+            if digit >= radix { break }
+            value = value*radix + digit
+            pos += 1
+        }
+        return std.text.from_scalar(value.to_u32())
+    }
+    match c {
+        'n' => "\n"
+        't' => "\t"
+        'r' => "\r"
+        'b' => std.text.from_scalar(8)
+        'v' => std.text.from_scalar(11)
+        'f' => std.text.from_scalar(12)
+        'a' => std.text.from_scalar(7)
+        _ => std.text.from_scalar(c.to_u32())
+    }
+}
+
+
+// A complete logical record can contain several quoted physical lines.
+// On an early stop, retain the unconsumed suffix for the next read.
+priv fn scan_record(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, syntax: ScanSyntax, move first: str) fails { Error } {
+    let line = move first
+    let delimited = !syntax.separator.is_empty()
+    let quote = ""
+    let fields: u64 = 0
+    let field = ""
+    let started = false
+    let keep: u64 = 0
+    let i: u64 = 0
+    loop {
+        if i >= line.len() {
+            if quote.is_empty() { break }
+            let .Some(next) = input_line(bytes,mut input)? else { break }
+            field.push("\n")
+            keep = field.len()
+            line = move next
+            i = 0
+            continue
+        }
+        let start = i
+        i += 1
+        while i < line.len() && !line.is_char_boundary(i) { i += 1 }
+        let c = line[start..i].clone()
+        if syntax.escapes && c == "\\" { c = scan_escape(line,mut i) }
+        if !quote.is_empty() {
+            if c == quote {
+                if delimited && line[i..].starts_with(quote) {
+                    field.push(quote)
+                    i += quote.len()
+                } else {
+                    quote = ""
+                    if !delimited {
+                        let done = scan_emit(mut state,field,syntax)?
+                        fields += 1
+                        field = ""
+                        started = false
+                        if done {
+                            if !syntax.records && state.row >= syntax.limit && i < line.len() {
+                                let rest = line[i..].trim()
+                                if !rest.is_empty() { input.pending.push("$rest\n") }
+                            }
+                            return
+                        }
+                    }
+                }
+            } else if !syntax.escapes && c == "\\" && line[i..].starts_with(quote) {
+                field.push(quote)
+                i += quote.len()
+            } else { field.push(c) }
+            keep = field.len()
+            continue
+        }
+        if c == syntax.comment { break }
+        if c == "\n" {
+            if i < line.len() { input.pending.push("${line[i..]}\n") }
+            break
+        }
+        let white = c.trim().is_empty()
+        if c == syntax.separator || (!delimited && white) {
+            if delimited || started {
+                let done = scan_emit(mut state,field[0..keep],syntax)?
+                if done {
+                    if !syntax.records && state.row >= syntax.limit && i < line.len() {
+                        if !delimited {
+                            while i < line.len() && (line.byte(i) is ' ' | '\t') { i += 1 }
+                        }
+                        if i < line.len() { input.pending.push("${line[i..]}\n") }
+                    }
+                    return
+                }
+                fields += 1
+                field = ""
+                keep = 0
+                started = false
+            }
+            continue
+        }
+        if (delimited || !started) && syntax.quotes.contains(c) {
+            quote = move c
+            started = true
+            continue
+        }
+        let strip = syntax.strip[state.column % syntax.strip.len()]
+        if strip && white && !started { continue }
+        field.push(c)
+        if !strip || !white { keep = field.len() }
+        started = true
+    }
+    if started || (delimited && fields != 0) || (fields == 0 && !syntax.skip_blank) {
+        let _ = scan_emit(mut state,field[0..keep],syntax)?
+    }
+}
+
+priv fn scan_count(args: Vec<Value>, names: Vec<str>, name: str, position: u64) -> u64 {
+    let n = io_number(args,names,name,position,0.0)
+    if n >= 1.0 && n <= MAX_LENGTH.to_f64() { n.to_u64() } else { 0 }
+}
+
+priv fn scan_stream(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, syntax: ScanSyntax, skip: u64, count: u64) fails { Error } {
+    for _ in 0..skip {
+        if input_line(bytes,mut input)?.is_none() { return }
+    }
+    while count == 0 || state.line < count {
+        let .Some(first) = input_line(bytes,mut input)? else { break }
+        state.line += 1
+        scan_record(bytes,mut input,mut state,syntax,move first)?
+        if state.column != 0 && (syntax.fill || !syntax.multi) {
+            if !syntax.fill {
+                fail Error { message: "line ${state.line} did not have ${state.columns.len()} elements" }
+            }
+            while state.column != 0 { let _ = scan_emit(mut state,"",syntax)? }
+        }
+        if state.row >= syntax.limit { return }
+    }
+    while state.column != 0 { let _ = scan_emit(mut state,"",syntax)? }
+}
+
+priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+    let shape = if argument(names,"what",1) is .Some(i) { args[i].clone() } else { Value { kind: .Double } }
+    let state = ScanState {}
+    if shape.kind == .List {
+        for v in shape.items { state.columns.push(Value { kind: v.kind }) }
+    } else { state.columns.push(Value { kind: if shape.kind == .Null { .Double } else { shape.kind } }) }
+    if state.columns.is_empty() { fail Error { message: "invalid 'what' argument" } }
+    for column in state.columns {
+        if !(column.kind is .Double | .Logical | .Integer | .Character | .Complex | .Raw | .Null) {
+            fail Error { message: "invalid 'what' argument" }
+        }
+    }
+    let syntax = scan_options(args,names,shape,state.columns.len())?
+    let skip = scan_count(args,names,"skip",7)
+    let count = scan_count(args,names,"nlines",8)
+    let skip_nul = io_flag(args,names,"skipNul",21,false)
+    let encoding = std.text.lower(io_string(args,names,"fileEncoding",18,""))
+    let latin = encoding is "latin1" | "iso-8859-1" | "latin-1"
+    let nul = false
+    if argument(names,"text",20) is .Some(t) && args[t].kind != .Null {
+        if argument(names,"file",0).is_some() { fail Error { message: "either specify 'file' or 'text', not both" } }
+        if args[t].kind != .Character { fail Error { message: "invalid 'text' argument" } }
+        let data = std.bytes.Bytes.new()
+        for i in 0..args[t].len() { data.push_str(args[t].text(i)); data.push_byte('\n') }
+        let input = LineInput { skip_nul }
+        scan_stream(std.bytes.Bytes.into_vec(move data),mut input,mut state,syntax,skip,count)?
+        nul = input.saw_nul
+    } else if argument(names,"file",0) is .Some(f) {
+        let cursor = read_cursor(mut s.files,args[f])?
+        let input = start_input(s.files,cursor,skip_nul,latin)
+        if input_compressed(s.files,cursor) {
+            let plain = decompress_input(s.files.entries[cursor.entry].bytes)?
+            scan_stream(plain,mut input,mut state,syntax,skip,count)?
+        } else { scan_stream(s.files.entries[cursor.entry].bytes,mut input,mut state,syntax,skip,count)? }
+        nul = input.saw_nul
+        commit_input(mut s.files,cursor,move input)
+    } else { fail Error { message: "interactive scan requires 'file' or 'text'" } }
+    if nul { signal(mut s,"warning","embedded nul(s) found in input")? }
+    if !io_flag(args,names,"quiet",13,false) {
+        let noun = if syntax.records { "record" } else { "item" }
+        let plural = if state.row == 1 { "" } else { "s" }
+        emit_diagnostic(mut s,"Read ${state.row} $noun$plural\n")?
+    }
+    s.visible = true
+    if syntax.records { return Value { kind: .List,items: state.columns,names: shape.names.clone() } }
+    state.columns[0].clone()
+}

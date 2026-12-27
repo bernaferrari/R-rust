@@ -1,0 +1,195 @@
+namespace rblood
+
+// Matches the compatibility target and library location in the Rust port.
+// These entries describe packages provided by the interpreter. All source
+// packages and files live entirely in the caller's session.
+priv const PACKAGE_LIBRARY: str = "/rport/builtin-library"
+priv const PACKAGE_COMPAT_VERSION: str = "4.7.0"
+
+priv fn standard_packages() -> Vec<str> {
+    ["base","compiler","datasets","grDevices","graphics","methods","stats","tools","utils"]
+}
+
+priv fn package_identifier(pkg: str) -> bool {
+    if pkg.is_empty() || !std.text.is_ascii_alpha(pkg.byte(0)) || pkg.ends_with(".") { return false }
+    for i in 1..pkg.len() {
+        let b = pkg.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '.' { return false }
+    }
+    true
+}
+
+priv fn package_library_setup(mut s: Runtime) fails { Error } {
+    if s.packages.initialized { return }
+    initialize_files(mut s.files)
+    for dir in ["/rport",PACKAGE_LIBRARY] {
+        if entry_id(s.files,dir).is_none() {
+            let _ = add_entry(mut s.files,dir,FileEntry { directory: true, mode: 493 })
+        }
+    }
+    for pkg in standard_packages() {
+        let root = std.path.join(PACKAGE_LIBRARY,pkg)
+        if entry_id(s.files,root).is_some() { continue }
+        let _ = add_entry(mut s.files,root,FileEntry { directory: true, mode: 493 })
+        let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
+        file_cat(mut s.files,std.path.join(root,"DESCRIPTION"),description,false)?
+    }
+    if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY) }
+    s.packages.initialized = true
+}
+
+priv fn package_paths(s: Runtime, args: Vec<Value>, names: Vec<str>, pos: u64) -> Vec<str> {
+    if argument(names,"lib.loc",pos) is .Some(k) && args[k].kind != .Null {
+        let paths: Vec<str> = []
+        for path in args[k].strings {
+            let dir = canonical(s.files,path)
+            if !paths.contains(dir) { paths.push(move dir) }
+        }
+        return paths
+    }
+    s.lib_paths.clone()
+}
+
+priv fn package_root(s: Runtime, pkg: str, paths: Vec<str>) -> Option<str> {
+    if !package_identifier(pkg) { return .None }
+    for dir in paths {
+        let root = std.path.join(dir,pkg)
+        if entry_id(s.files,std.path.join(root,"DESCRIPTION")) is .Some(id) && !s.files.entries[id].directory {
+            return .Some(move root)
+        }
+    }
+    .None
+}
+
+priv fn package_description(fs: Files, root: str) -> Map<str,str> fails { Error } {
+    let source = file_text(fs,std.path.join(root,"DESCRIPTION"))?
+    let fields: Map<str,str> = Map.new()
+    let current = ""
+    for line in source.lines() {
+        if line.trim().is_empty() { current = ""; continue }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if current.is_empty() { fail Error { message: "invalid continuation in DESCRIPTION" } }
+            let previous = fields.lookup(current) ?? ""
+            fields.insert(current.clone(),"$previous ${line.trim()}")
+            continue
+        }
+        let .Some(split) = line.find(":") else { fail Error { message: "invalid line in DESCRIPTION: $line" } }
+        current = line[0..split].trim()
+        if current.is_empty() || fields.contains(current) { fail Error { message: "invalid field '$current' in DESCRIPTION" } }
+        fields.insert(current.clone(),line[split+1..].trim())
+    }
+    fields
+}
+
+priv fn package_version_parts(version: str) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    for token in version.replace("-",".").split(".") {
+        let part = std.num.parse_u64_radix(token,10) ?? std.u64.MAX
+        if part > 2147483647 { fail Error { message: "invalid package version '$version'" } }
+        out.push(part)
+    }
+    if out.is_empty() { fail Error { message: "missing package version" } }
+    out
+}
+
+priv fn package_version_satisfies(version: str, op: str, required: str) -> bool fails { Error } {
+    if op.is_empty() { return true }
+    let a = package_version_parts(version)?
+    let b = package_version_parts(required)?
+    let cmp: i64 = 0
+    for i in 0..std.num.max(a.len(),b.len()) {
+        let x = a.get_cloned(i) ?? 0
+        let y = b.get_cloned(i) ?? 0
+        if x < y { cmp = -1; break }
+        if x > y { cmp = 1; break }
+    }
+    match op {
+        "==" | "=" => cmp == 0
+        ">=" => cmp >= 0
+        ">" => cmp > 0
+        "<" => cmp < 0
+        "<=" => cmp <= 0
+        "!=" => cmp != 0
+        _ => fail Error { message: "invalid package version operator '$op'" }
+    }
+}
+
+priv struct PackageDependency {
+    name: str
+    op: str = ""
+    version: str = ""
+}
+
+priv fn package_dependencies_field(text: str) -> Vec<PackageDependency> fails { Error } {
+    let result: Vec<PackageDependency> = []
+    for chunk in text.split(",") {
+        let item = chunk.trim()
+        if item.is_empty() { continue }
+        let offset = item.find("(") ?? item.len()
+        let name = item[0..offset].trim()
+        if !package_identifier(name) { fail Error { message: "invalid package name '$name'" } }
+        let dep = PackageDependency { name }
+        if offset < item.len() {
+            if !item.ends_with(")") { fail Error { message: "invalid dependency '$item'" } }
+            let clause = item[offset+1..item.len()-1].trim()
+            let i: u64 = 0
+            while i < clause.len() && clause.byte(i) is '<' | '>' | '=' | '!' { i += 1 }
+            dep.op = clause[0..i].clone()
+            dep.version = clause[i..].trim()
+            if i == 0 || dep.version.is_empty() { fail Error { message: "invalid dependency '$item'" } }
+        }
+        result.push(move dep)
+    }
+    result
+}
+
+// Collate is a whitespace-separated list with individually quoted names.
+// Restrict it to direct children of R/ to keep source ordering local.
+priv fn package_collate(text: str) -> Vec<str> fails { Error } {
+    let result: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) is ' ' | '\t' | '\r' | '\n' { i += 1; continue }
+        let quote = text.byte(i)
+        let quoted = quote is 39 | 34
+        if quoted { i += 1 }
+        let start = i
+        while i < text.len() {
+            let c = text.byte(i)
+            if (quoted && c == quote) || (!quoted && c is ' ' | '\t' | '\r' | '\n') { break }
+            i += 1
+        }
+        if quoted && i == text.len() { fail Error { message: "unclosed quote in Collate field" } }
+        let file = text[start..i].clone()
+        if file.is_empty() || file.contains("/") || file is "." | ".." || result.contains(file) {
+            fail Error { message: "invalid file '$file' in Collate field" }
+        }
+        result.push(move file)
+        if quoted { i += 1 }
+    }
+    result
+}
+
+priv fn package_sources(fs: Files, root: str, fields: Map<str,str>) -> Vec<str> fails { Error } {
+    let dir = std.path.join(root,"R")
+    let files: Vec<str> = []
+    let prefix = "$dir/"
+    for path in fs.names.keys_view() {
+        if !path.starts_with(prefix) || directory_exists(fs,path) { continue }
+        let file = path[prefix.len()..]
+        if file.contains("/") || file.starts_with(".") { continue }
+        let lower = std.text.lower(file)
+        if lower.ends_with(".r") || lower.ends_with(".s") || lower.ends_with(".q") { files.push(file.clone()) }
+    }
+    files.sort()
+    let order = fields.lookup("Collate.unix") ?? (fields.lookup("Collate") ?? "")
+    if order.is_empty() { return files }
+    let selected = package_collate(order)?
+    for path in selected {
+        if !files.contains(path) { fail Error { message: "file '$path' listed in Collate field is missing" } }
+    }
+    for file in files {
+        if !selected.contains(file) { fail Error { message: "file '$file' is missing from Collate field" } }
+    }
+    selected
+}

@@ -1,0 +1,91 @@
+namespace rblood
+
+// Keep the raw regressors in model order. CSS differences both the
+// response and design. The likelihood instead observes the raw residuals
+// and handles the integrated component through the diffuse state.
+priv fn arima_regressors(x: Value, n: u64) -> Value fails { Error } {
+    if x.kind == .Null { return Value {} }
+    let design = as_data_matrix(x)?
+    let (rows,p) = matrix_shape(design)?
+    if rows != n || p == 0 || p > 100 || !finite_design(design) {
+        fail Error { message: "invalid external regressors or number of rows" }
+    }
+    if axis_labels(design,1).len() != p {
+        let labels = Vec.from_fn<str>(p) { i => if p == 1 { "xreg" } else { "xreg${i+1}" } }
+        label_matrix(mut design,[],move labels)
+    }
+    design
+}
+
+priv fn arima_regression_start(x: Value, regressors: Value, order: ArimaOrder) -> (Vec<f64>,Vec<f64>) fails { Error } {
+    let n = x.len()
+    let offset: u64 = if order.intercept { 1 } else { 0 }
+    let p = regressors.dim[1]+offset
+    let design = Value { kind: .Double, nums: Vec.filled(matrix_count([n,p])?,1.0) }
+    for j in 0..regressors.len() { design.nums[j+n*offset] = regressors.nums[j] }
+    let response = x.nums.clone()
+    for i in 0..n { if x.is_na(i) { response[i] = std.f64.NAN } }
+    let skip: u64 = 0
+    for lag in difference_lags(order) {
+        skip += lag
+        let i = n
+        while i > lag {
+            i -= 1
+            response[i] -= response[i-lag]
+            for j in 0..p { design.nums[i+n*j] -= design.nums[i+n*j-lag] }
+        }
+    }
+    let y = Value { kind: .Double }
+    let rows: Vec<u64> = []
+    for i in skip..n {
+        if !response[i].is_finite() { continue }
+        y.nums.push(response[i])
+        rows.push(i)
+    }
+    let m = y.len()
+    if m <= p { fail Error { message: "insufficient complete observations for external regressors" } }
+    let active = Value { kind: .Double, dim: [m,p] }
+    for j in 0..p { for i in rows { active.nums.push(design.nums[i+n*j]) } }
+    let fit = regression_fit(active,y,1e-7,false,false)?
+    let coef = model_field(fit,"coefficients")?
+    let cov = regression_summary("vcov",[fit],[""])?
+    let scales: Vec<f64> = []
+    for i in 0..p {
+        let se = cov.nums[i*(p+1)].sqrt()
+        scales.push(if se > 0.0 && se.is_finite() { 10.0*se } else { 1.0 })
+    }
+    (coef.nums.clone(),move scales)
+}
+
+priv fn arima_centered(problem: CssProblem, par: Vec<f64>) -> Value {
+    let order = problem.order
+    let count = order_size(order)
+    let mean = if order.intercept { par[count] } else { 0.0 }
+    let x = problem.response
+    let out = Value { kind: .Double, na: x.na.clone(), nums: Vec.from_fn<f64>(x.len()) { i => x.nums[i]-mean } }
+    if problem.regressors.kind != .Null {
+        let offset = count+if order.intercept { 1u64 } else { 0u64 }
+        for j in 0..problem.regressors.dim[1] {
+            for i in 0..x.len() { out.nums[i] -= problem.regressors.nums[i+j*x.len()]*par[offset+j] }
+        }
+    }
+    out
+}
+
+priv fn arima_forecast_mean(fit: Value, coefficients: Value, future: Value, count: u64) -> Vec<f64> fails { Error } {
+    let spec = model_field(fit,"arma")?
+    if !finite_design(spec) || spec.len() != 7 { fail Error { message: "invalid ARIMA order vector" } }
+    let n: u64 = 0
+    for i in 0..4 { n += checked_count(spec.nums[i])? }
+    if n > coefficients.len() { fail Error { message: "invalid ARIMA coefficient count" } }
+    let intercept = n < coefficients.len() && n < coefficients.names.len() && coefficients.names[n] == "intercept"
+    let result = Vec.filled<f64>(count,if intercept { coefficients.nums[n] } else { 0.0 })
+    if intercept { n += 1 }
+    let x = arima_regressors(future,count)?
+    let p: u64 = if x.kind == .Null { 0 } else { x.dim[1] }
+    if p != coefficients.len()-n { fail Error { message: "'xreg' and 'newxreg' have different numbers of columns" } }
+    for j in 0..p {
+        for i in 0..count { result[i] += x.nums[i+j*count]*coefficients.nums[n+j] }
+    }
+    result
+}

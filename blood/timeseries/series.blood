@@ -1,0 +1,164 @@
+namespace rblood
+
+// Keep observation counts in integers. Convert from calendar coordinates
+// only at the boundary so fractional frequencies do not move endpoints.
+@derive(Copy)
+priv struct TimeAxis {
+    first: f64
+    rate: f64
+    rows: u64
+}
+
+priv fn series_shape(x: Value) -> (u64,u64) fails { Error } {
+    if x.dim.len() > 1 { return matrix_shape(x)? }
+    (x.len(),1)
+}
+
+priv fn axis_end(axis: TimeAxis) -> f64 {
+    axis.first + (axis.rows.to_f64()-1.0)/axis.rate
+}
+
+priv fn axis_value(axis: TimeAxis) -> Value {
+    Value { kind: .Double, nums: [axis.first,axis_end(axis),axis.rate] }
+}
+
+priv fn series_axis(x: Value) -> TimeAxis fails { Error } {
+    let (rows,_) = series_shape(x)?
+    let spec = attribute(x,"tsp")
+    if spec.kind == .Null { return TimeAxis { first: 1.0, rate: 1.0, rows } }
+    if spec.len() != 3 || !finite_design(spec) || spec.nums[2] <= 0.0 {
+        fail Error { message: "invalid time series parameters" }
+    }
+    let axis = TimeAxis { first: spec.nums[0], rate: spec.nums[2], rows }
+    if (axis_end(axis)-spec.nums[1]).abs() > 1e-5 { fail Error { message: "inconsistent time series length" } }
+    axis
+}
+
+priv fn series_stamp(mut x: Value, axis: TimeAxis, classed: bool) {
+    x.attrs.insert("tsp",axis_value(axis))
+    if classed { x.classes = if x.dim.len() == 2 && x.dim[1] > 1 { ["mts","ts","matrix","array"] } else { ["ts"] } }
+}
+
+priv fn series_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Value {
+    if argument(names,key,pos) is .Some(i) && args[i].kind != .Missing { args[i].clone() }
+    else { Value {} }
+}
+
+priv fn series_point(x: Value, rate: f64, fallback: f64) -> f64 fails { Error } {
+    if x.kind == .Null { return fallback }
+    if !finite_design(x) || x.len() == 0 || x.len() > 2 { fail Error { message: "invalid time coordinate" } }
+    let point = x.nums[0] + if x.len() == 2 { (x.nums[1]-1.0)/rate } else { 0.0 }
+    if !point.is_finite() { fail Error { message: "time coordinate out of range" } }
+    point
+}
+
+priv fn series_rate(args: Vec<Value>, names: Vec<str>, fallback: f64) -> f64 fails { Error } {
+    let rate = math_arg(args,names,"frequency",3,fallback)?
+    if argument(names,"deltat",4) is .Some(i) && args[i].kind != .Missing {
+        let step = math_arg(args,names,"deltat",4,1.0)?
+        if argument(names,"frequency",3) is .Some(k) && args[k].kind != .Missing && (rate*step-1.0).abs() > 1e-5 {
+            fail Error { message: "'frequency' and 'deltat' are inconsistent" }
+        }
+        rate = 1.0/step
+    }
+    if !rate.is_finite() || rate <= 0.0 || !(1.0/rate).is_finite() { fail Error { message: "invalid frequency" } }
+    if rate >= 1.0 && (rate-rate.round()).abs() < 1e-5 { rate = rate.round() }
+    rate
+}
+
+priv fn make_series(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let data = if x.classes.contains("data.frame") { as_data_matrix(x)? } else { x.clone() }
+    let (rows,cols) = series_shape(data)?
+    if rows == 0 || cols == 0 || data.is_reference() { fail Error { message: "'ts' object must have one or more observations" } }
+    let rate = series_rate(args,names,1.0)?
+    let start = series_arg(args,names,"start",1)
+    let stop = series_arg(args,names,"end",2)
+    let first = series_point(start,rate,1.0)?
+    let last = series_point(stop,rate,first+(rows-1).to_f64()/rate)?
+    let count = rows
+    if start.kind == .Null && stop.kind != .Null { first = last-(rows-1).to_f64()/rate }
+    if start.kind != .Null && stop.kind != .Null {
+        let steps = (last-first)*rate
+        if steps < 0.0 || (steps-steps.round()).abs() > 1e-5 { fail Error { message: "invalid start, end or frequency" } }
+        count = checked_count(steps.round()+1.0)?
+    }
+    if !first.is_finite() || !last.is_finite() { fail Error { message: "time coordinate out of range" } }
+    let out = Value { kind: data.kind }
+    let _ = matrix_count([count,cols])?
+    for j in 0..cols {
+        for i in 0..count { append_element(mut out,data,(i%rows)+j*rows) }
+    }
+    if data.dim.len() == 2 {
+        out.dim = [count,cols]
+        let labels = series_arg(args,names,"names",7)
+        let columns = if labels.kind != .Null { coerce_vector(labels,.Character).strings.clone() } else { axis_labels(data,1) }
+        if columns.is_empty() { columns = Vec.from_fn<str>(cols) { i => "Series ${i+1}" } }
+        if columns.len() != cols { fail Error { message: "incorrect number of series names" } }
+        label_matrix(mut out,[],move columns)
+    }
+    series_stamp(mut out,TimeAxis { first, rate, rows: count },true)
+    let classes = series_arg(args,names,"class",6)
+    if classes.kind != .Null { set_attribute(mut out,"class",classes)? }
+    out
+}
+
+priv fn series_set_tsp(x: Value, value: Value) -> Value fails { Error } {
+    let out = x.clone()
+    if value.kind == .Null {
+        let _ = out.attrs.shift_remove("tsp")
+        if x.classes.contains("ts") { out.classes = [] }
+        return out
+    }
+    if !(value.kind is .Integer | .Double) || value.len() != 3 {
+        fail Error { message: "'tsp' attribute must be numeric of length three" }
+    }
+    let (rows,_) = series_shape(x)?
+    let spec = coerce_vector(value,.Double)
+    let rate = spec.nums[2]
+    if !spec.is_na(2) && rate <= 0.0 { fail Error { message: "invalid time series parameters specified (0)" } }
+    if !spec.is_na(0) && !spec.is_na(1) && !spec.is_na(2) &&
+        ((spec.nums[1]-spec.nums[0])*rate-(rows.to_f64()-1.0)).abs() > 1e-5 {
+        fail Error { message: "invalid time series parameters specified (1)" }
+    }
+    out.attrs.insert("tsp",move spec)
+    out
+}
+
+priv fn coordinate_value(t: f64, rate: f64) -> Value {
+    if rate == 1.0 { return number(t) }
+    let year = (t+1e-5/rate).floor()
+    Value { kind: .Double, nums: [year,((t-year)*rate).round()+1.0] }
+}
+
+priv fn series_coordinates(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let axis = series_axis(x)?
+    match name {
+        "frequency" => return number(axis.rate)
+        "deltat" => return number(1.0/axis.rate)
+        "start" => return coordinate_value(axis.first,axis.rate)
+        "end" => return coordinate_value(axis_end(axis),axis.rate)
+        _ => {}
+    }
+    if axis.rows == 0 { fail Error { message: "empty time series" } }
+    if name is "time" | "cycle" {
+        let offset = math_arg(args,names,"offset",1,0.0)?
+        let out = Value { kind: .Double }
+        let phase = ((axis.first-axis.first.floor())*axis.rate).round()
+        for i in 0..axis.rows {
+            let t = axis.first+(i.to_f64()+offset)/axis.rate
+            out.nums.push(if name == "cycle" { (phase+i.to_f64()).rem_euclid(axis.rate)+1.0 }
+                else if (t-t.round()).abs() < 1e-8 { t.round() } else { t })
+        }
+        series_stamp(mut out,axis,x.classes.contains("ts") || name == "cycle")
+        return out
+    }
+    let out = x.clone()
+    let shifted = axis
+    if name == "lag" {
+        let k = math_arg(args,names,"k",1,1.0)?
+        shifted.first -= k.round()/axis.rate
+        if !shifted.first.is_finite() { fail Error { message: "invalid lag" } }
+    }
+    series_stamp(mut out,shifted,name == "as.ts" || x.classes.contains("ts"))
+    out
+}

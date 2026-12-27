@@ -1,0 +1,249 @@
+namespace rblood
+
+// Keep orders distinct from the expanded lag polynomials. Coefficient
+// order is AR, MA, seasonal AR, seasonal MA, intercept, then regressors.
+@derive(Copy)
+priv struct ArimaOrder {
+    p: u64
+    d: u64
+    q: u64
+    sp: u64
+    sd: u64
+    sq: u64
+    period: u64
+    intercept: bool
+}
+
+// CSS and likelihood minimization use the same coordinates and parameter
+// masks. Switching to ML only changes the objective and AR transforms.
+priv struct CssProblem {
+    order: ArimaOrder
+    series: Vec<f64>
+    response: Value
+    regressors: Value
+    ncond: u64
+    initial: Vec<f64>
+    free: Vec<u64>
+    scale: Vec<f64>
+    eps: Vec<f64>
+    iterations: u64
+    reltol: f64
+    abstol: f64
+    likelihood: bool = false
+    transform: bool = false
+    kappa: f64 = 1e6
+}
+
+priv fn order_size(order: ArimaOrder) -> u64 {
+    order.p+order.q+order.sp+order.sq
+}
+
+priv fn order_parts(x: Value) -> Vec<u64> fails { Error } {
+    if x.kind == .Null { return [0,0,0] }
+    if !finite_design(x) || x.len() != 3 { fail Error { message: "invalid ARIMA order" } }
+    let out: Vec<u64> = []
+    for v in x.nums {
+        if v < 0.0 || v != v.floor() || v > 256.0 { fail Error { message: "invalid or excessive ARIMA order" } }
+        out.push(v.to_u64())
+    }
+    out
+}
+
+priv fn arima_order(args: Vec<Value>, names: Vec<str>, rate: f64) -> ArimaOrder fails { Error } {
+    let regular = order_parts(series_arg(args,names,"order",1))?
+    let season = series_arg(args,names,"seasonal",2)
+    let period = rate
+    if season.kind == .List {
+        let specified = model_field(season,"period") ?? Value {}
+        if specified.kind != .Null {
+            if !specified.is_numeric() || specified.len() != 1 { fail Error { message: "invalid seasonal period" } }
+            if !specified.is_na(0) && specified.nums[0] != 0.0 { period = specified.nums[0] }
+        }
+        season = model_field(season,"order") ?? Value {}
+    }
+    let extra = order_parts(season)?
+    if !period.is_finite() || period < 1.0 || period != period.floor() || period > MAX_LENGTH.to_f64() {
+        fail Error { message: "invalid seasonal period" }
+    }
+    let mean = math_arg(args,names,"include.mean",4,1.0)? != 0.0
+    let model = ArimaOrder { p: regular[0],d: regular[1],q: regular[2],sp: extra[0],sd: extra[1],sq: extra[2],
+        period: period.to_u64(), intercept: mean && regular[1] == 0 && extra[1] == 0 }
+    let state = std.num.max(model.p+model.period*model.sp,model.q+model.period*model.sq+1)
+    if state+model.d+model.period*model.sd > 256 || order_size(model) > 100 {
+        fail Error { message: "ARIMA state dimension or parameter count too large" }
+    }
+    model
+}
+
+// Expand multiplicative seasonal terms, including cross-lags with the
+// opposite sign for AR and MA. Mirrors r-stats/src/arima.rs arima_trans_pars.
+priv fn arima_polynomials(order: ArimaOrder, par: Vec<f64>) -> (Vec<f64>,Vec<f64>) {
+    let ar = Vec.filled<f64>(order.p+order.period*order.sp,0.0)
+    let ma = Vec.filled<f64>(order.q+order.period*order.sq,0.0)
+    for j in 0..order.p { ar[j] = par[j] }
+    for j in 0..order.q { ma[j] = par[order.p+j] }
+    for k in 0..order.sp {
+        let lag = (k+1)*order.period
+        let z = par[order.p+order.q+k]
+        ar[lag-1] += z
+        for j in 0..order.p { ar[lag+j] -= par[j]*z }
+    }
+    for k in 0..order.sq {
+        let lag = (k+1)*order.period
+        let z = par[order.p+order.q+order.sp+k]
+        ma[lag-1] += z
+        for j in 0..order.q { ma[lag+j] += par[order.p+j]*z }
+    }
+    (move ar,move ma)
+}
+
+priv fn difference_lags(order: ArimaOrder) -> Vec<u64> {
+    let lags = Vec.filled<u64>(order.d,1)
+    for _ in 0..order.sd { lags.push(order.period) }
+    lags
+}
+
+// The state representation stores minus the non-constant coefficients
+// of (1-B)^d (1-B^period)^D, with the constant term left implicit.
+priv fn arima_delta(order: ArimaOrder) -> Vec<f64> {
+    let delta: Vec<f64> = []
+    for lag in difference_lags(order) {
+        let n = delta.len()
+        for _ in 0..lag { delta.push(0.0) }
+        let i = n
+        while i > 0 { i -= 1; delta[i+lag] -= delta[i] }
+        delta[lag-1] += 1.0
+    }
+    delta
+}
+
+priv fn css_control(control: Value, key: str, n: u64) -> Vec<f64> fails { Error } {
+    let v = model_field(control,key) ?? Value {}
+    if v.kind == .Null { return [] }
+    if !finite_design(v) || v.len() != n { fail Error { message: "invalid optimization control '$key'" } }
+    v.nums.clone()
+}
+
+priv fn css_scalar(control: Value, key: str, fallback: f64) -> f64 fails { Error } {
+    let v = css_control(control,key,1)?
+    v.get_cloned(0) ?? fallback
+}
+
+priv fn css_problem(x: Value, order: ArimaOrder, args: Vec<Value>, names: Vec<str>) -> CssProblem fails { Error } {
+    let extra = checked_count(math_arg(args,names,"n.cond",9,0.0)?)?
+    let ncond = order.d+order.period*order.sd+std.num.max(extra,order.p+order.period*order.sp)
+    let method = string_arg(args,names,"method",8,"CSS-ML")
+    if x.len() <= ncond && method != "ML" { fail Error { message: "too few observations for the requested order" } }
+    let series = x.nums.clone()
+    for lag in difference_lags(order) {
+        let i = series.len()
+        while i > lag { i -= 1; series[i] -= series[i-lag] }
+    }
+    let initial = Vec.filled<f64>(order_size(order),0.0)
+    let regressors = arima_regressors(series_arg(args,names,"xreg",3),x.len())?
+    let regression_scale: Vec<f64> = []
+    if regressors.kind != .Null {
+        let (estimate,scales) = arima_regression_start(x,regressors,order)?
+        for value in estimate { initial.push(value) }
+        regression_scale = move scales
+    } else if order.intercept {
+        let stats = sample_moments(clean_sample(x)?)
+        initial.push(stats.mean)
+        regression_scale.push(if stats.count > 1.0 && stats.ss > 0.0 {
+            10.0*(stats.ss/(stats.count-1.0)/stats.count).sqrt()
+        } else { 1.0 })
+    }
+    let fixed = series_arg(args,names,"fixed",6)
+    let init = series_arg(args,names,"init",7)
+    for vector in [fixed.clone(),init.clone()] {
+        if vector.kind != .Null && (!vector.is_numeric() || vector.len() != initial.len()) { fail Error { message: "incorrect number of ARIMA coefficients" } }
+    }
+    let free: Vec<u64> = []
+    let scale: Vec<f64> = []
+    for i in 0..initial.len() {
+        if fixed.kind != .Null && !fixed.is_na(i) && !fixed.is_nan(i) {
+            initial[i] = fixed.nums[i]
+        } else {
+            if init.kind != .Null && !init.is_na(i) { initial[i] = init.nums[i] }
+            free.push(i)
+            scale.push(if i >= order_size(order) { regression_scale[i-order_size(order)] } else { 1.0 })
+        }
+        if !initial[i].is_finite() { fail Error { message: "non-finite ARIMA coefficient" } }
+    }
+    let control = series_arg(args,names,"optim.control",12)
+    if control.kind != .Null && control.kind != .List { fail Error { message: "invalid optimization control" } }
+    let requested = css_control(control,"parscale",free.len())?
+    if !requested.is_empty() { scale = move requested }
+    let eps = css_control(control,"ndeps",free.len())?
+    if eps.is_empty() { eps = Vec.filled(free.len(),0.001) }
+    for i in 0..free.len() {
+        if scale[i] <= 0.0 || eps[i] <= 0.0 { fail Error { message: "non-positive optimization scale" } }
+    }
+    let iterations = checked_count(css_scalar(control,"maxit",100.0)?)?
+    let reltol = css_scalar(control,"reltol",std.f64.EPSILON.sqrt())?
+    let abstol = css_scalar(control,"abstol",-std.f64.INFINITY)?
+    if reltol < 0.0 || iterations > 100000 { fail Error { message: "invalid optimizer settings" } }
+    let kappa = math_arg(args,names,"kappa",13,1e6)?
+    if !kappa.is_finite() || kappa < 0.0 { fail Error { message: "invalid diffuse variance" } }
+    CssProblem { order, series, response: x.clone(), regressors, kappa, ncond, initial, free, scale, eps, iterations, reltol, abstol }
+}
+
+priv fn css_parameters(problem: CssProblem, point: Vec<f64>) -> Vec<f64> {
+    let par = problem.initial.clone()
+    for i in 0..point.len() { par[problem.free[i]] = point[i]*problem.scale[i] }
+    par
+}
+
+// The conditional recursion starts after all differences and AR lags.
+// Earlier innovations are zero; no stationary initialization is used here.
+priv fn css_residuals(problem: CssProblem, par: Vec<f64>) -> (f64,Vec<f64>) {
+    let (ar,ma) = arima_polynomials(problem.order,par)
+    let mean = if problem.order.intercept { par[order_size(problem.order)] } else { 0.0 }
+    let n = problem.series.len()
+    let adjusted = problem.series.clone()
+    if problem.regressors.kind != .Null {
+        adjusted = problem.response.nums.clone()
+        let offset = order_size(problem.order)+if problem.order.intercept { 1u64 } else { 0u64 }
+        for j in 0..problem.regressors.dim[1] {
+            for i in 0..n { adjusted[i] -= problem.regressors.nums[i+j*n]*par[offset+j] }
+        }
+        for lag in difference_lags(problem.order) {
+            let i = n
+            while i > lag { i -= 1; adjusted[i] -= adjusted[i-lag] }
+        }
+    }
+    let residuals = Vec.filled<f64>(n,0.0)
+    let ss: f64 = 0.0
+    for t in problem.ncond..n {
+        let e = adjusted[t]-mean
+        for i in 0..ar.len() { e -= ar[i]*(adjusted[t-1-i]-mean) }
+        for i in 0..std.num.min(ma.len(),t-problem.ncond) { e -= ma[i]*residuals[t-1-i] }
+        residuals[t] = e
+        ss += e*e
+    }
+    (ss/(n-problem.ncond).to_f64(),move residuals)
+}
+
+priv fn css_objective(problem: CssProblem, point: Vec<f64>) -> f64 {
+    if problem.likelihood {
+        return arima_ml_objective(problem,point) ?? std.f64.INFINITY
+    }
+    let (variance,_) = css_residuals(problem,css_parameters(problem,point))
+    0.5*variance.ln()
+}
+
+priv fn css_gradient(problem: CssProblem, point: Vec<f64>) -> Vec<f64> fails { Error } {
+    let gradient: Vec<f64> = []
+    let trial = point.clone()
+    for i in 0..point.len() {
+        trial[i] = point[i]+problem.eps[i]
+        let plus = css_objective(problem,trial)
+        trial[i] = point[i]-problem.eps[i]
+        let minus = css_objective(problem,trial)
+        trial[i] = point[i]
+        let delta = (plus-minus)/(2.0*problem.eps[i])
+        if !delta.is_finite() { fail Error { message: "non-finite finite-difference value" } }
+        gradient.push(delta)
+    }
+    gradient
+}

@@ -1,0 +1,246 @@
+namespace rblood
+
+// Column-major state-space model, shared by ARIMA filtering and the
+// low-level Kalman primitives. P is the posterior and Pn is the prior.
+priv struct KalmanState {
+    size: u64
+    phi: Vec<f64>
+    theta: Vec<f64>
+    delta: Vec<f64>
+    z: Vec<f64>
+    a: Vec<f64>
+    posterior: Vec<f64>
+    prior: Vec<f64>
+    transition: Vec<f64>
+    noise: Vec<f64>
+    h: f64
+}
+
+// For the companion transition, the discrete Lyapunov equation has
+// P[i,j] = V[i,j] + phi[i]*phi[j]*P[0,0] + phi[i]*P[0,j+1]
+//          + phi[j]*P[i+1,0] + P[i+1,j+1], with out-of-range terms zero.
+// Summing each diagonal gives a linear system only in the first row.
+// The other entries follow by backward substitution along the diagonals.
+priv fn stationary_prior(phi: Vec<f64>, innovation: Vec<f64>) -> Vec<f64> fails { Error } {
+    let n = innovation.len()
+    let ar = Vec.from_fn<f64>(n) { i => phi.get_cloned(i) ?? 0.0 }
+    let a = Value { kind: .Double, dim: [n,n], nums: Vec.filled(n*n,0.0) }
+    let rhs = Value { kind: .Double, nums: Vec.filled(n,0.0) }
+    for lag in 0..n {
+        a.nums[lag+n*lag] = 1.0
+        for i in 0..(n-lag) {
+            let j = i+lag
+            rhs.nums[lag] += innovation[i]*innovation[j]
+            a.nums[lag] -= ar[i]*ar[j]
+            if j+1 < n { a.nums[lag+n*(j+1)] -= ar[i] }
+            if i+1 < n { a.nums[lag+n*(i+1)] -= ar[j] }
+        }
+    }
+    let first = if phi.is_empty() { rhs } else { linear_algebra("solve",[move a,move rhs],["",""])? }
+    let cov = Vec.filled<f64>(n*n,0.0)
+    let row = n
+    while row > 0 {
+        row -= 1
+        for col in row..n {
+            let v = innovation[row]*innovation[col]+ar[row]*ar[col]*first.nums[0]
+            if col+1 < n { v += ar[row]*first.nums[col+1]+cov[row+1+n*(col+1)] }
+            if row+1 < n { v += ar[col]*first.nums[row+1] }
+            cov[row+n*col] = v
+            cov[col+n*row] = v
+        }
+    }
+    cov
+}
+
+priv fn arima_state(phi: Vec<f64>, theta: Vec<f64>, delta: Vec<f64>, kappa: f64) -> KalmanState fails { Error } {
+    let r = std.num.max(phi.len(),theta.len()+1)
+    let n = r+delta.len()
+    if n > 256 || !kappa.is_finite() || kappa < 0.0 { fail Error { message: "invalid state dimension or diffuse prior" } }
+    let z = Vec.filled<f64>(n,0.0)
+    let transition = Vec.filled<f64>(n*n,0.0)
+    let prior = Vec.filled<f64>(n*n,0.0)
+    let noise = Vec.filled<f64>(n*n,0.0)
+    let innovation = Vec.filled<f64>(r,0.0)
+    innovation[0] = 1.0
+    z[0] = 1.0
+    for i in 0..phi.len() { transition[i] = phi[i] }
+    for i in 1..r { transition[i-1+n*i] = 1.0 }
+    for i in 0..theta.len() { innovation[i+1] = theta[i] }
+    for i in 0..delta.len() {
+        z[r+i] = delta[i]
+        prior[r+i+n*(r+i)] = kappa
+        if i > 0 { transition[r+i+n*(r+i-1)] = 1.0 }
+    }
+    if !delta.is_empty() { for j in 0..n { transition[r+n*j] = z[j] } }
+    let initial = stationary_prior(phi,innovation)?
+    for j in 0..r {
+        for i in 0..r {
+            noise[i+n*j] = innovation[i]*innovation[j]
+            prior[i+n*j] = initial[i+r*j]
+        }
+    }
+    let padded = Vec.from_fn<f64>(r-1) { i => innovation[i+1] }
+    KalmanState { size: n, phi: phi.clone(), theta: move padded, delta: delta.clone(), z, a: Vec.filled(n,0.0),
+        posterior: Vec.filled(n*n,0.0), prior, transition, noise, h: 0.0 }
+}
+
+priv fn state_value(model: KalmanState) -> Value {
+    let n = model.size
+    Value { kind: .List, names: ["phi","theta","Delta","Z","a","P","T","V","h","Pn"], items: [
+        Value { kind: .Double, nums: model.phi.clone() }, Value { kind: .Double, nums: model.theta.clone() },
+        Value { kind: .Double, nums: model.delta.clone() }, Value { kind: .Double, nums: model.z.clone() },
+        Value { kind: .Double, nums: model.a.clone() }, Value { kind: .Double, nums: model.posterior.clone(), dim: [n,n] },
+        Value { kind: .Double, nums: model.transition.clone(), dim: [n,n] },
+        Value { kind: .Double, nums: model.noise.clone(), dim: [n,n] }, number(model.h),
+        Value { kind: .Double, nums: model.prior.clone(), dim: [n,n] }] }
+}
+
+priv fn state_component(model: Value, key: str, n: u64, matrix: bool) -> Vec<f64> fails { Error } {
+    let value = model_field(model,key)?
+    let length = if matrix { n*n } else { n }
+    if !finite_design(value) || value.len() != length || (matrix && value.dim != [n,n]) {
+        fail Error { message: "invalid state-space component '$key'" }
+    }
+    value.nums.clone()
+}
+
+priv fn decode_state(model: Value) -> KalmanState fails { Error } {
+    let a = model_field(model,"a")?
+    let size = a.len()
+    if !finite_design(a) || size == 0 || size > 256 { fail Error { message: "invalid state vector" } }
+    let phi = model_field(model,"phi") ?? Value {}
+    let theta = model_field(model,"theta") ?? Value {}
+    let delta = model_field(model,"Delta") ?? Value {}
+    let h = state_component(model,"h",1,false)?
+    KalmanState { size, phi: phi.nums.clone(), theta: theta.nums.clone(), delta: delta.nums.clone(),
+        z: state_component(model,"Z",size,false)?, a: a.nums.clone(), posterior: state_component(model,"P",size,true)?,
+        prior: state_component(model,"Pn",size,true)?, transition: state_component(model,"T",size,true)?,
+        noise: state_component(model,"V",size,true)?, h: h[0] }
+}
+
+// Multiply by T a column at a time, skipping zero loads. This keeps
+// seasonal companion models quadratic in their state width per step.
+priv fn kalman_advance(mut model: KalmanState, propagate: bool) {
+    let n = model.size
+    let mean = Vec.filled<f64>(n,0.0)
+    for j in 0..n {
+        for i in 0..n { mean[i] += model.transition[i+n*j]*model.a[j] }
+    }
+    model.a = move mean
+    if !propagate { return }
+    let work = Vec.filled<f64>(n*n,0.0)
+    let prior = model.noise.clone()
+    for k in 0..n {
+        for i in 0..n {
+            let weight = model.transition[i+n*k]
+            if weight == 0.0 { continue }
+            for j in 0..n { work[i+n*j] += weight*model.posterior[k+n*j] }
+        }
+    }
+    for k in 0..n {
+        for j in 0..n {
+            let weight = model.transition[j+n*k]
+            if weight == 0.0 { continue }
+            for i in 0..n { prior[i+n*j] += weight*work[i+n*k] }
+        }
+    }
+    model.prior = move prior
+}
+
+priv fn kalman_observation(model: KalmanState) -> (f64,f64,Vec<f64>) {
+    let n = model.size
+    let gain = model.h
+    let forecast: f64 = 0.0
+    let load = Vec.filled<f64>(n,0.0)
+    for i in 0..n {
+        forecast += model.a[i]*model.z[i]
+        for j in 0..n { load[i] += model.prior[i+n*j]*model.z[j] }
+        gain += load[i]*model.z[i]
+    }
+    (forecast,gain,move load)
+}
+
+priv fn kalman_forecast(mut model: KalmanState, count: u64) -> (Value,Value) fails { Error } {
+    let pred = Value { kind: .Double, nums: Vec.with_capacity(count) }
+    let variance = Value { kind: .Double, nums: Vec.with_capacity(count) }
+    for _ in 0..count {
+        kalman_advance(mut model,true)
+        let (forecast,gain,_) = kalman_observation(model)
+        if gain < 0.0 || !gain.is_finite() || !forecast.is_finite() { fail Error { message: "invalid forecast covariance" } }
+        pred.nums.push(forecast)
+        variance.nums.push(gain)
+        model.posterior = model.prior.clone()
+    }
+    (move pred,move variance)
+}
+
+priv fn kalman_condition(mut model: KalmanState, error: f64, gain: f64, load: Vec<f64>) {
+    let n = model.size
+    for i in 0..n {
+        model.a[i] += load[i]*error/gain
+        for j in 0..n { model.posterior[i+n*j] = model.prior[i+n*j]-load[i]*load[j]/gain }
+    }
+}
+
+priv fn kalman_filter(mut model: KalmanState, y: Value, nit: f64, keep: bool) -> Value fails { Error } {
+    let n = model.size
+    let count = y.len()
+    let residuals = Value { kind: .Double }
+    let states = Value { kind: .Double, dim: [count,n] }
+    if keep { states.nums = Vec.filled(matrix_count([count,n])?,0.0) }
+    let total: f64 = 0.0
+    let ss: f64 = 0.0
+    let logs: f64 = 0.0
+    for t in 0..count {
+        kalman_advance(mut model,t.to_f64() > nit)
+        if y.is_na(t) || y.is_nan(t) {
+            model.posterior = model.prior.clone()
+            if keep { append_na(mut residuals) }
+        } else {
+            let (forecast,gain,load) = kalman_observation(model)
+            if gain <= 0.0 || !gain.is_finite() { fail Error { message: "invalid innovation variance" } }
+            let error = y.nums[t]-forecast
+            ss += error*error/gain
+            logs += gain.ln()
+            total += 1.0
+            if keep { residuals.nums.push(error/gain.sqrt()) }
+            kalman_condition(mut model,error,gain,load)
+        }
+        if keep { for i in 0..n { states.nums[t+count*i] = model.a[i] } }
+    }
+    let s2 = ss/total
+    let values = Value { kind: .Double, names: ["Lik","s2"], nums: [0.5*(s2.ln()+logs/total),s2] }
+    Value { kind: .List, names: ["values","resid","states"], items: [move values,move residuals,move states] }
+}
+
+priv fn kalman_call(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "makeARIMA" {
+        let phi = series_arg(args,names,"phi",0)
+        let theta = series_arg(args,names,"theta",1)
+        let delta = series_arg(args,names,"Delta",2)
+        if !finite_design(phi) || !finite_design(theta) || !finite_design(delta) { fail Error { message: "finite model coefficients required" } }
+        return state_value(arima_state(phi.nums,theta.nums,delta.nums,math_arg(args,names,"kappa",3,1e6)?)?)
+    }
+    let model = decode_state(series_arg(args,names,"mod",1))?
+    let forecast = name == "KalmanForecast"
+    let result = Value {}
+    if forecast {
+        let horizon = checked_count(math_arg(args,names,"n.ahead",0,10.0)?)?
+        let (pred,variance) = kalman_forecast(mut model,horizon)?
+        result = Value { kind: .List, names: ["pred","var"], items: [move pred,move variance] }
+    } else {
+        let x = series_arg(args,names,"y",0)
+        if !x.is_numeric() || x.len() == 0 { fail Error { message: "numeric observations required" } }
+        let nit = math_arg(args,names,"nit",2,0.0)?
+        if name == "KalmanSmooth" { return kalman_smooth(mut model,x,nit)? }
+        result = kalman_filter(mut model,x,nit,name == "KalmanRun")?
+        if name == "KalmanLike" {
+            let values = model_field(result,"values")?
+            result = Value { kind: .List, names: ["Lik","s2"], items: [number(values.nums[0]),number(values.nums[1])] }
+        }
+    }
+    if math_arg(args,names,"update",if forecast { 2 } else { 3 },0.0)? != 0.0 {
+        result.attrs.insert("mod",state_value(model))
+    }
+    result
+}

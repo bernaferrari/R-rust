@@ -1,0 +1,146 @@
+namespace rblood
+
+priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, data: Value,
+                      response: bool, levels: Value) -> Value fails { Error, Jump } {
+    let frame = Value { kind: .List, classes: ["data.frame"] }
+    if response && formula.items.len() == 3 {
+        let y = predictor(mut s,scope,formula.items[1])?
+        model_add(mut frame,deparse_value(formula.items[1]),move y)
+    }
+    for j in 0..terms.predictors.len() {
+        let label = terms.labels[j]
+        let x = predictor(mut s,scope,terms.predictors[j])?
+        if (try levels.names.index_of(label)) is .Ok(i) && i < levels.items.len() {
+            let known = levels.items[i]
+            for row in 0..x.len() {
+                if !x.is_na(row) && !known.strings.contains(factor_label(x,row)) {
+                    fail Error { message: "factor $label has new level ${factor_label(x,row)}" }
+                }
+            }
+            x = make_factor([x.clone(),known.clone()],["","levels"],false)?
+        }
+        model_add(mut frame,label,move x)
+    }
+    let n = if data.classes.contains("data.frame") { frame_rows(data) } else { 0 }
+    for x in frame.items {
+        let size = if x.dim.is_empty() { x.len() } else { x.dim[0] }
+        if n == 0 { n = size }
+        if n != size { fail Error { message: "variable lengths differ" } }
+    }
+    if n == 0 && frame.items.is_empty() && !data.items.is_empty() { n = data.items[0].len() }
+    frame.attrs.insert("row.names",data.attrs.lookup("row.names") ?? row_numbers(n))
+    frame
+}
+
+priv fn frame_levels(terms: Terms, frame: Value) -> Value fails { Error } {
+    let levels = Value { kind: .List }
+    for key in terms.labels {
+        let .Ok(i) = try frame.names.index_of(key) else { continue }
+        if i >= frame.items.len() { continue }
+        let col = frame.items[i].clone()
+        if col.kind == .Character { col = make_factor([col.clone()],[""],false)? }
+        if col.classes.contains("factor") {
+            model_add(mut levels,key,Value { kind: .Character, strings: col.levels.clone() })
+        }
+    }
+    levels
+}
+
+priv struct ModelColumn {
+    name: str
+    data: Value
+}
+
+priv fn predictor_columns(x: Value, name: str, full: bool, n: u64) -> Vec<ModelColumn> fails { Error } {
+    let columns: Vec<ModelColumn> = []
+    if !x.is_numeric() { fail Error { message: "invalid type for model variable '$name'" } }
+    if x.classes.contains("factor") || x.kind is .Logical {
+        let labels: Vec<str> = if x.kind is .Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
+        if labels.len() < 2 { fail Error { message: "contrasts can be applied only to factors with 2 or more levels" } }
+        let start: u64 = if full { 0 } else { 1 }
+        let _ = matrix_count([n,labels.len()-start])?
+        for k in start..labels.len() {
+            let data = Value { kind: .Double }
+            for i in 0..n {
+                let code = x.nums[i] - (if x.kind is .Logical { 0.0 } else { 1.0 })
+                math_push(mut data,math_truth(code == k.to_f64()),x.is_na(i))
+            }
+            columns.push(ModelColumn { name: "$name${labels[k]}", data })
+        }
+    } else if x.dim.len() == 2 {
+        let labels = axis_labels(x,1)
+        for j in 0..x.dim[1] {
+            let data = Value { kind: .Double }
+            for i in 0..n { math_push(mut data,x.nums[i+n*j],x.is_na(i+n*j)) }
+            let suffix = labels.get_cloned(j) ?? "${j+1}"
+            columns.push(ModelColumn { name: "$name$suffix", data })
+        }
+    } else { columns.push(ModelColumn { name: name.clone(), data: x.clone() }) }
+    columns
+}
+
+priv fn model_design(terms: Terms, frame: Value) -> Value fails { Error } {
+    let n = frame_rows(frame)
+    let labels: Vec<str> = []
+    let assignment = Value { kind: .Integer }
+    let values: Vec<Value> = []
+    let first_factor = terms.labels.len()
+    for j in 0..terms.labels.len() {
+        let x = model_field(frame,terms.labels[j])?
+        if x.kind == .Character { x = make_factor([x.clone()],[""],false)? }
+        if first_factor == terms.labels.len() && (x.classes.contains("factor") || x.kind is .Logical) { first_factor = j }
+        values.push(move x)
+    }
+    let matrix = Value { kind: .Double }
+    if terms.intercept {
+        matrix.nums = Vec.filled(n,1.0)
+        assignment.nums.push(0.0)
+        labels.push("(Intercept)")
+    }
+    for k in 0..terms.groups.len() {
+        let group = terms.groups[k]
+        let product: Vec<ModelColumn> = [ModelColumn { name: "", data: Value { kind: .Double, nums: Vec.filled(n,1.0) } }]
+        for j in group {
+            let full = (!terms.intercept && j == first_factor) || factor_code(terms,group,j) == 2
+            let columns = predictor_columns(values[j],terms.labels[j],full,n)?
+            let _ = matrix_count([std.num.max(n,1),product.len(),columns.len()])?
+            let combined: Vec<ModelColumn> = []
+            // In an interaction the first variable varies fastest.
+            for col in columns {
+                for old in product {
+                    let name = if old.name.is_empty() { col.name.clone() } else { "${old.name}:${col.name}" }
+                    let data = Value { kind: .Double, nums: Vec.with_capacity(n) }
+                    for i in 0..n {
+                        math_push(mut data,old.data.nums[i]*col.data.nums[i],old.data.is_na(i) || col.data.is_na(i))
+                    }
+                    combined.push(ModelColumn { name, data })
+                }
+            }
+            product = move combined
+        }
+        let _ = matrix_count([n,labels.len()+product.len()])?
+        for col in product {
+            labels.push(col.name.clone())
+            assignment.nums.push((k+1).to_f64())
+            for i in 0..n { math_push(mut matrix,col.data.nums[i],col.data.is_na(i)) }
+        }
+    }
+    matrix.dim = [n,labels.len()]
+    let rows = coerce_vector(attribute(frame,"row.names"),.Character).strings
+    label_matrix(mut matrix,move rows,move labels)
+    matrix.attrs.insert("assign",move assignment)
+    matrix
+}
+
+priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) -> Value fails { Error, Jump } {
+    let formula = model_field(fit,"terms")?
+    let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope = data_mask(mut s,parent,newdata)?
+    let columns = if formula.attrs.lookup("dataClasses") is .Some(types) { types.names.clone() } else { newdata.names.clone() }
+    let terms = parse_terms(formula,columns)?
+    let levels = model_field(fit,"xlevels") ?? Value {}
+    let frame = resolve_frame(mut s,scope,formula,terms,newdata,false,levels)?
+    model_design(terms,frame)?
+}

@@ -1,0 +1,105 @@
+namespace rblood
+
+@derive(Copy)
+priv enum SampleOp {
+    Tensor
+    Median
+    SplineKnots
+    Polish
+    Smooth
+    Kernel
+    Density
+    Fourier
+    Bandwidth
+    Lags
+    Step
+    Jitter
+}
+
+priv fn sample_op(name: str) -> Option<SampleOp> {
+    match name {
+        "nclass.Sturges" | "nclass.scott" | "nclass.FD" | "bw.nrd0" | "bw.nrd" | "bw.SJ" | "bw.ucv" | "bw.bcv" => .Some(.Bandwidth)
+        "fft" | "mvfft" | "convolve" => .Some(.Fourier)
+        "density" | "density.default" => .Some(.Density)
+        "kernel" | "kernapply" | "df.kernel" | "bandwidth.kernel" => .Some(.Kernel)
+        "ksmooth" | "isoreg" | "line" | "lowess" | "qqplot" => .Some(.Smooth)
+        "medpolish" => .Some(.Polish)
+        ".nknots.smspl" => .Some(.SplineKnots)
+        "smooth" | "runmed" | "smoothEnds" => .Some(.Median)
+        "outer" | "%o%" | "kronecker" | "%x%" => .Some(.Tensor)
+        "toeplitz" | "toeplitz2" | "embed" | "diffinv" | "nextn" => .Some(.Lags)
+        "ecdf" | "stepfun" | "is.stepfun" | "as.stepfun" | "knots" | "knots.stepfun" | "summary.stepfun" => .Some(.Step)
+        "jitter" => .Some(.Jitter)
+        _ => .None
+    }
+}
+
+priv fn is_descriptive(name: str) -> bool { sample_op(name).is_some() }
+
+priv fn descriptive_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let .Some(operation) = sample_op(name) else { fail Error { message: "unknown statistic '$name'" } }
+    if args.is_empty() || args.len() != names.len() { fail Error { message: "missing argument to '$name'" } }
+    match operation {
+        .Bandwidth => bandwidth_builtin(name,args,names)?
+        .Fourier => fourier_builtin(name,args,names)?
+        .Density => kernel_density(args,names)?
+        .Kernel => kernel_builtin(name,args,names)?
+        .Smooth => smooth_builtin(name,args,names)?
+        .Polish => median_polish(args,names)?
+        .SplineKnots => spline_knots(args,names)?
+        .Median => median_builtin(name,args,names)?
+        .Tensor => tensor_product(mut s, env, name, args, names)?
+        .Lags => lag_builtin(name, args, names)?
+        .Step => step_builtin(mut s, name, args, names)?
+        .Jitter => jitter_sample(mut s.random, args, names)?
+    }
+}
+
+priv fn stat_product(a: u64, b: u64) -> u64 fails { Error } {
+    if b > 0 && a > MAX_LENGTH/b { fail Error { message: "result exceeds maximum vector length" } }
+    a*b
+}
+
+priv fn sample_data(x: Value, omit: bool) -> Vec<f64> fails { Error } {
+    if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let result: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || !x.nums[i].is_finite() {
+            if omit { continue }
+            fail Error { message: "missing or infinite values in input" }
+        }
+        result.push(x.nums[i])
+    }
+    result
+}
+
+priv fn jitter_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let sorted = sample_data(x, true)?
+    if sorted.is_empty() { fail Error { message: "no finite observations" } }
+    sample_sort(mut sorted)
+    let scale = math_arg(args, names, "factor", 1, 1.0)?
+    let range = sorted[sorted.len()-1] - sorted[0]
+    if range == 0.0 { range = sorted[0].abs() }
+    if range == 0.0 { range = 1.0 }
+    let radius = 0.0
+    if argument(names, "amount", 2) is .Some(i) && args[i].kind != .Null {
+        radius = math_arg(args, names, "amount", 2, 0.0)?
+        if radius == 0.0 { radius = scale*range/50.0 }
+    } else {
+        let spacing = std.f64.INFINITY
+        for j in 1..sorted.len() {
+            let gap = sorted[j] - sorted[j-1]
+            if gap > 0.0 { spacing = std.f64.min(spacing, gap) }
+        }
+        if !spacing.is_finite() { spacing = if sorted[0] == 0.0 { 0.1 } else { sorted[0].abs()/10.0 } }
+        radius = scale*spacing/5.0
+    }
+    if radius < 0.0 || !radius.is_finite() { fail Error { message: "invalid jitter amplitude" } }
+    let out = numeric_like(x, .Double)
+    for j in 0..x.len() {
+        let noise = if radius > 0.0 { radius*(2.0*uniform(mut rng)-1.0) } else { 0.0 }
+        math_push(mut out, x.nums[j]+noise, x.is_na(j))
+    }
+    out
+}

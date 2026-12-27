@@ -1,0 +1,173 @@
+namespace rblood
+
+// Ahrens-Dieter exponential, followed by their GS and GD gamma algorithms.
+// Keep the order of draws stable, including the rejection paths.
+priv fn draw_exponential(mut rng: Random) -> f64 {
+    let q: [f64; 16] = [0.6931471805599453,0.9333736875190459,0.9888777961838675,
+        0.9984959252914960,0.9998292811061389,0.9999833164100727,0.9999985691438767,
+        0.9999998906925558,0.9999999924734159,0.9999999995283275,0.9999999999728814,
+        0.9999999999985598,0.9999999999999289,0.9999999999999968,0.9999999999999999,1.0]
+    let a = 0.0
+    let u = uniform(mut rng)
+    loop {
+        u *= 2.0
+        if u > 1.0 { break }
+        a += q[0]
+    }
+    u -= 1.0
+    if u <= q[0] { return a+u }
+    let v = uniform(mut rng)
+    for i in 1..16 {
+        v = v.min(uniform(mut rng))
+        if u <= q[i] { break }
+    }
+    a+v*q[0]
+}
+
+priv fn gamma_acceptance(t: f64, s: f64, s2: f64, q: f64) -> f64 {
+    let v = t/(s+s)
+    if v.abs() <= 0.25 {
+        let a = (((((0.1233795*v-0.1367177)*v+0.1423657)*v-0.1662921)*v+0.2000062)*v-0.250003)*v+0.3333333
+        return q+0.5*t*t*a*v
+    }
+    q-s*t+0.25*t*t+2.0*s2*(1.0+v).ln()
+}
+
+priv fn draw_gamma(mut rng: Random, shape: f64, scale: f64) -> f64 {
+    if shape.is_nan() || scale.is_nan() { return std.f64.NAN }
+    if shape == 0.0 || scale == 0.0 { return 0.0 }
+    if shape < 0.0 || scale < 0.0 { return std.f64.NAN }
+    if !shape.is_finite() || !scale.is_finite() { return std.f64.INFINITY }
+    if shape < 1.0 {
+        let e = 1.0+shape*0.3678794411714423
+        loop {
+            let p = e*uniform(mut rng)
+            if p >= 1.0 {
+                let x = -((e-p)/shape).ln()
+                if draw_exponential(mut rng) >= (1.0-shape)*x.ln() { return scale*x }
+            } else {
+                let x = (p.ln()/shape).exp()
+                if draw_exponential(mut rng) >= x { return scale*x }
+            }
+        }
+    }
+    let s2 = shape-0.5
+    let s = s2.sqrt()
+    let z = draw_normal(mut rng)
+    let x = s+0.5*z
+    if z >= 0.0 { return scale*(x*x) }
+    let u = uniform(mut rng)
+    if (5.656854-12.0*s)*u <= z*z*z { return scale*(x*x) }
+    let r = 1.0/shape
+    let q = ((((((0.0002424*r+0.00024511)*r-0.00007388)*r+0.00144121)*r+0.00801191)*r+0.02083148)*r+0.04166669)*r
+    if x > 0.0 && (1.0-u).ln() <= gamma_acceptance(z,s,s2,q) { return scale*(x*x) }
+    let (b,sigma,c) = if shape <= 3.686 {
+        (0.463+s+0.178*s2,1.235,0.195/s-0.079+0.16*s)
+    } else if shape <= 13.022 {
+        (1.654+0.0076*s2,1.68/s+0.275,0.062/s+0.024)
+    } else { (1.77,0.75,0.1515/s) }
+    loop {
+        let e = draw_exponential(mut rng)
+        let v = 2.0*uniform(mut rng)-1.0
+        let t = if v < 0.0 { b-sigma*e } else { b+sigma*e }
+        if t < -0.71874483771719 { continue }
+        let ratio = gamma_acceptance(t,s,s2,q)
+        if ratio > 0.0 && c*v.abs() <= ratio.expm1()*(e-0.5*t*t).exp() {
+            let base = s+0.5*t
+            return scale*base*base
+        }
+    }
+}
+
+priv fn draw_poisson(mut rng: Random, lambda: f64) -> f64 {
+    if !lambda.is_finite() || lambda < 0.0 { return std.f64.NAN }
+    if lambda == 0.0 { return 0.0 }
+    if lambda >= 10.0 { return draw_by_quantile(Law { family: .Poisson, a: lambda },uniform(mut rng)) }
+    loop {
+        let u = uniform(mut rng)
+        let p = (-lambda).exp()
+        let sum = p
+        if u <= sum { return 0.0 }
+        for k in 1..=35 {
+            p *= lambda/k.to_f64()
+            sum += p
+            if u <= sum { return k.to_f64() }
+        }
+    }
+}
+
+priv fn draw_binomial(mut rng: Random, size: f64, prob: f64) -> f64 {
+    if size < 0.0 || !size.is_finite() || size != size.floor() || prob < 0.0 || prob > 1.0 || !prob.is_finite() {
+        return std.f64.NAN
+    }
+    if prob == 0.0 || size == 0.0 { return 0.0 }
+    if prob == 1.0 { return size }
+    let p = prob.min(1.0-prob)
+    let x = draw_by_quantile(Law { family: .Binomial, a: size, b: p },uniform(mut rng))
+    if prob > 0.5 { size-x } else { x }
+}
+
+priv fn draw_chisq(mut rng: Random, df: f64, ncp: f64) -> f64 {
+    if df < 0.0 || ncp < 0.0 || !ncp.is_finite() { return std.f64.NAN }
+    let extra = if ncp == 0.0 { 0.0 } else { draw_poisson(mut rng,ncp*0.5) }
+    draw_gamma(mut rng,df*0.5+extra,2.0)
+}
+
+priv fn draw_variate(mut rng: Random, law: Family, a: f64, b: f64, c: f64) -> f64 {
+    if a.is_nan() || b.is_nan() || c.is_nan() { return std.f64.NAN }
+    match law {
+        .Normal | .LogNormal => {
+            if b < 0.0 || !b.is_finite() { return std.f64.NAN }
+            let draw = if b == 0.0 || !a.is_finite() { a } else { a+b*draw_normal(mut rng) }
+            if law == .LogNormal { draw.exp() } else { draw }
+        }
+        .Uniform => {
+            if a > b || !a.is_finite() || !b.is_finite() { return std.f64.NAN }
+            if a == b { a } else { a+(b-a)*uniform(mut rng) }
+        }
+        .Exponential => if a > 0.0 { draw_exponential(mut rng)/a } else { std.f64.NAN }
+        .Gamma => draw_gamma(mut rng,a,b)
+        .ChiSquare => draw_chisq(mut rng,a,b)
+        .Student => {
+            if a <= 0.0 { return std.f64.NAN }
+            let z = draw_normal(mut rng)+b
+            if a.is_infinite() { z } else { z/(draw_chisq(mut rng,a,0.0)/a).sqrt() }
+        }
+        .Fisher => {
+            if a <= 0.0 || b <= 0.0 { return std.f64.NAN }
+            let x = if a.is_infinite() { 1.0 } else { draw_chisq(mut rng,a,c)/a }
+            if b.is_infinite() { x } else { x/(draw_chisq(mut rng,b,0.0)/b) }
+        }
+        .Weibull => {
+            if b == 0.0 { return 0.0 }
+            if a <= 0.0 || b < 0.0 { return std.f64.NAN }
+            b*(-uniform(mut rng).ln()).pow(1.0/a)
+        }
+        .Cauchy | .Logistic => {
+            if b < 0.0 || !b.is_finite() { return std.f64.NAN }
+            if b == 0.0 || !a.is_finite() { return a }
+            let u = uniform(mut rng)
+            if law == .Cauchy { a+b*(std.f64.PI*u).tan() } else { a+b*(u/(1.0-u)).ln() }
+        }
+        .Beta => {
+            if a < 0.0 || b < 0.0 { return std.f64.NAN }
+            let x = draw_chisq(mut rng,2.0*a,c)
+            let y = draw_chisq(mut rng,2.0*b,0.0)
+            x/(x+y)
+        }
+        .Poisson => draw_poisson(mut rng,a)
+        .Binomial => draw_binomial(mut rng,a,b)
+        .Geometric => {
+            if a <= 0.0 || a > 1.0 { return std.f64.NAN }
+            let lambda = draw_exponential(mut rng)*(1.0-a)/a
+            draw_poisson(mut rng,lambda)
+        }
+        .NegativeBinomial => {
+            if b <= 0.0 || b > 1.0 { return std.f64.NAN }
+            let lambda = draw_gamma(mut rng,a,(1.0-b)/b)
+            draw_poisson(mut rng,lambda)
+        }
+        .Hypergeometric => draw_by_quantile(Law { family: law, a,b,c },uniform(mut rng))
+        _ => std.f64.NAN
+    }
+}

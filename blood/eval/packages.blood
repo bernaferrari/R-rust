@@ -19,41 +19,112 @@ priv fn dataset(mut s: Runtime, key: str) -> Option<Value> fails { Error } {
     .Some(s.datasets.items[i].clone())
 }
 
-priv fn find_package(s: Runtime, pkg: str) -> Option<str> {
-    for dir in s.lib_paths {
-        let root = std.path.join(dir,pkg)
-        if entry_id(s.files,std.path.join(root,"DESCRIPTION")).is_some() { return .Some(root.clone()) }
-    }
-    .None
+priv fn is_package_builtin(name: str) -> bool {
+    name is ".libPaths" | "find.package" | "path.package" | "system.file" | "library" | "require" |
+        "loadNamespace" | "unloadNamespace" | "requireNamespace" | "attachNamespace" | "loadedNamespaces" |
+        "isNamespaceLoaded" | "isNamespace" | "asNamespace" | "getNamespace" | "getRegisteredNamespace" |
+        "getNamespaceName" | "getNamespaceVersion" | "getNamespaceExports" | "getNamespaceImports" |
+        "getNamespaceUsers" | "getNamespaceInfo" | "getExportedValue" | "getFromNamespace" |
+        "packageDescription" | "packageVersion" | "packageName" | "packageStartupMessage" | ".packages" |
+        "installed.packages" | "package_version" | "numeric_version" | "R_system_version" | "getRversion" |
+        "package_dependencies" | "data" | ".Call"
 }
 
-priv fn package_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if name == ".libPaths" {
-        if !args.is_empty() {
-            let paths: Vec<str> = []
-            for path in args[0].strings {
-                let dir = canonical(s.files,path)
-                if directory_exists(s.files,dir) && !paths.contains(dir) { paths.push(move dir) }
+priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if is_package_version_dispatch(name,args) { return package_version_text(args[0])? }
+    if name == ".Call" {
+        // No shared library loader or FFI. Only explicitly registered Blood
+        // implementations can be invoked through this compatibility entry.
+        if args.is_empty() { fail Error { message: "missing native routine name" } }
+        let key = args[0].text(0)
+        if key == "C_package_dependencies_scan" && args.len() == 2 { return package_scan_dependencies(args[1])? }
+        fail Error { message: "unsupported .Call routine '$key'" }
+    }
+    if name == "packageStartupMessage" {
+        let text = ""
+        for item in args { text.push(item.text(0)) }
+        signal(mut s,"message","$text\n")?
+        s.visible = false
+        return Value {}
+    }
+    package_library_setup(mut s)?
+    match name {
+        ".libPaths" => {
+            if !args.is_empty() {
+                let paths: Vec<str> = []
+                for path in args[0].strings {
+                    let dir = canonical(s.files,path)
+                    if directory_exists(s.files,dir) && !paths.contains(dir) { paths.push(move dir) }
+                }
+                if !paths.contains(PACKAGE_LIBRARY) { paths.push(PACKAGE_LIBRARY) }
+                s.lib_paths = move paths
+                s.visible = false
             }
-            s.lib_paths = move paths
-            s.visible = false
+            return Value { kind: .Character, strings: s.lib_paths.clone() }
         }
-        return Value { kind: .Character, strings: s.lib_paths.clone() }
+        "find.package" | "system.file" | "path.package" | ".packages" | "packageDescription" | "packageVersion" =>
+            return package_files(s,name,args,names)?
+        "library" | "require" | "requireNamespace" => return package_attach_call(mut s,name,args,names)?
+        "installed.packages" => return package_installed(s,args,names)?
+        "getRversion" => return package_versions(string(PACKAGE_COMPAT_VERSION),name)?
+        "numeric_version" | "package_version" | "R_system_version" => {
+            if args.is_empty() { fail Error { message: "missing version" } }
+            return package_versions(args[0],name)?
+        }
+        "package_dependencies" => return package_dependency_query(s,args,names)?
+        "data" => return package_data(mut s,env,args,names)?
+        "packageName" => {
+            let scope = if !args.is_empty() && args[0].kind == .Environment { args[0].id } else { env }
+            loop {
+                if scope == 2 && env != 2 { return Value {} }
+                if s.frames[scope].locals.contains(".packageName") { return lookup_symbol(mut s,scope,".packageName",false)? }
+                if s.frames[scope].label.starts_with("package:") { return string(s.frames[scope].label[8..]) }
+                if scope == 0 { return Value {} }
+                let .Some(parent) = s.frames[scope].parent else { return Value {} }
+                scope = parent
+            }
+        }
+        "loadedNamespaces" => {
+            let loaded = s.packages.order.clone()
+            if !loaded.contains("base") { loaded.push("base") }
+            return Value { kind: .Character, strings: loaded }
+        }
+        "isNamespace" => {
+            if args.is_empty() || args[0].kind != .Environment { return logical(false) }
+            return logical((try package_name(s,args[0])) is .Ok(_))
+        }
+        _ => {}
     }
-    if name == "find.package" {
-        let pkg = io_string(args,names,"package",0,"")
-        let .Some(root) = find_package(s,pkg) else { fail Error { message: "there is no package called '$pkg'" } }
-        return string(root)
+    if args.is_empty() { fail Error { message: "missing package name" } }
+    let target: u64 = if name == "getFromNamespace" { argument(names,"ns",1) ?? 1 } else { 0 }
+    if target >= args.len() { fail Error { message: "missing package name" } }
+    let pkg = package_name(s,args[target])?
+    if name == "isNamespaceLoaded" { return logical(pkg == "base" || s.packages.loaded.contains(pkg)) }
+    if name == "getRegisteredNamespace" && pkg != "base" && !s.packages.loaded.contains(pkg) { return Value {} }
+    if name == "unloadNamespace" {
+        package_unload(mut s,pkg)?
+        s.visible = false
+        return Value {}
     }
-    let pkg = io_string(args,names,"package",std.u64.MAX,"base")
-    let .Some(root) = find_package(s,pkg) else { return string("") }
-    let path = root.clone()
-    for i in 0..args.len() {
-        if names[i].is_empty() { path = std.path.join(path,args[i].text(0)) }
+    let paths = package_paths(s,args,names,if name == "loadNamespace" { 1 } else { std.u64.MAX })
+    let ns = package_load(mut s,pkg,paths)?
+    if name == "attachNamespace" {
+        let pos = package_position(s,args,names,1)?
+        let result = package_attach(mut s,ns,pos)?
+        s.visible = false
+        return result
     }
-    if entry_id(s.files,path).is_none() {
-        if io_flag(args,names,"mustWork",std.u64.MAX,false) { fail Error { message: "no file found" } }
-        return string("")
+    if name is "loadNamespace" | "getNamespace" | "getRegisteredNamespace" | "asNamespace" {
+        s.visible = name != "loadNamespace"
+        return Value { kind: .Environment, id: ns.scope }
     }
-    string(path)
+    s.visible = true
+    if name == "getExportedValue" {
+        let key = io_string(args,names,"name",1,"")
+        return package_member(mut s,ns,key,false)?
+    }
+    if name == "getFromNamespace" {
+        return package_member(mut s,ns,io_string(args,names,"x",0,""),true)?
+    }
+    package_info(s,ns,name,args,names)?
 }

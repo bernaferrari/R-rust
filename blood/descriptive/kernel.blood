@@ -1,0 +1,74 @@
+namespace rblood
+
+// A tskernel stores the nonnegative half of a symmetric unit-mass
+// sequence. Repeated passes compose their weights by convolution.
+priv fn kernel_coef(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let weights: Vec<f64> = [1.0]
+    if args[0].kind == .Character {
+        let label = args[0].text(0)
+        if !(label is "daniell" | "modified.daniell") { fail Error { message: "unrecognized kernel" } }
+        let .Some(k) = argument(names,"m",1) else { fail Error { message: "'m' must be supplied" } }
+        let widths = sample_data(args[k], false)?
+        let adjusted = label == "modified.daniell"
+        for radius in widths {
+            let m = checked_count(radius)?
+            let size = weights.len()+m
+            if m == 0 || size > MAX_LENGTH { fail Error { message: "invalid kernel width" } }
+            // Sliding sum of the previous coefficients in [-m, m].
+            let sum: f64 = weights[0]
+            for i in 1..std.num.min(m+1,weights.len()) { sum += 2.0*weights[i] }
+            let next: Vec<f64> = []
+            let norm = (2*m).to_f64() + (if adjusted { 0.0 } else { 1.0 })
+            for j in 0..size {
+                let left = weights.get_cloned(if j < m { m-j } else { j-m }) ?? 0.0
+                let right = weights.get_cloned(j+m) ?? 0.0
+                let edge = if adjusted { 0.5*(left+right) } else { 0.0 }
+                next.push((sum-edge)/norm)
+                sum += (weights.get_cloned(j+m+1) ?? 0.0)-left
+            }
+            weights = move next
+        }
+    } else {
+        weights = sample_data(args[0],false)?
+        if weights.is_empty() { fail Error { message: "empty kernel" } }
+        let mass = weights[0]
+        for j in 1..weights.len() { mass += 2.0*weights[j] }
+        if (mass-1.0).abs() > 1e-6 { fail Error { message: "coefficients do not add to 1" } }
+    }
+    let m = weights.len()-1
+    let result = named_list([Value { kind: .Double, nums: move weights }, integer(m.to_i64())],["coef","m"])?
+    result.classes = ["tskernel"]
+    result
+}
+
+priv fn kernel_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "kernel" { return kernel_coef(args,names)? }
+    let index: u64 = if name == "kernapply" { 1 } else { 0 }
+    if index >= args.len() || !args[index].classes.contains("tskernel") || args[index].items.is_empty() {
+        fail Error { message: "a tskernel object is required" }
+    }
+    let weights = sample_data(args[index].items[0],false)?
+    if weights.is_empty() { fail Error { message: "empty kernel" } }
+    let m = weights.len()-1
+    if name != "kernapply" {
+        let squares = weights[0]*weights[0]
+        let variance: f64 = 1.0/12.0
+        for j in 1..weights.len() {
+            squares += 2.0*weights[j]*weights[j]
+            variance += 2.0*weights[j]*(j*j).to_f64()
+        }
+        return number(if name == "df.kernel" { 2.0/squares } else { variance.sqrt() })
+    }
+    let x = sample_data(args[0],false)?
+    let n = x.len()
+    let circular = io_flag(args,names,"circular",2,false)
+    if n <= 2*m { fail Error { message: "'x' is shorter than kernel 'k'" } }
+    let skip: u64 = if circular { 0 } else { m }
+    let result = Value { kind: .Double }
+    for i in skip..(n-skip) {
+        let y = x[i]*weights[0]
+        for j in 1..weights.len() { y += weights[j]*(x[(i+n-j)%n]+x[(i+j)%n]) }
+        result.nums.push(y)
+    }
+    result
+}

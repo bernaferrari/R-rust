@@ -1,0 +1,98 @@
+namespace rblood
+
+priv struct PackageImport {
+    provider: str
+    only: Vec<str> = []
+    except: Vec<str> = []
+}
+
+priv struct PackageMethod {
+    generic: str
+    class: str
+    binding: str
+}
+
+priv struct PackageManifest {
+    exports: Vec<str> = []
+    patterns: Vec<str> = []
+    imports: Vec<PackageImport> = []
+    methods: Vec<PackageMethod> = []
+}
+
+// Parse NAMESPACE with the same R grammar as normal submissions. Only
+// declarative forms are inspected here. No directive is passed to eval.
+priv fn manifest_atom(program: rblood.syntax.Program, id: u64) -> str fails { Error } {
+    let node = program.nodes[id]
+    if node.kind is .Symbol | .Quoted | .String { return node.text.clone() }
+    if node.kind == .Call && node.args.len() == 3 && program.nodes[node.args[0]].text == "::" {
+        return manifest_atom(program,node.args[2])?
+    }
+    fail Error { message: "invalid NAMESPACE argument at byte ${node.offset}" }
+}
+
+priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax.Program, id: u64) fails { Error } {
+    let node = program.nodes[id]
+    if node.kind != .Call || node.args.is_empty() { fail Error { message: "invalid NAMESPACE directive" } }
+    let op = program.nodes[node.args[0]].text
+    if op == "{" {
+        for j in 1..node.args.len() { manifest_directive(mut manifest,program,node.args[j])? }
+        return
+    }
+    if op == "useDynLib" { fail Error { message: "native shared libraries are unavailable in a pure Blood session" } }
+    if op is "exportClasses" | "exportClass" | "exportClassPattern" { return }
+    let values: Vec<str> = []
+    let except: Vec<str> = []
+    for i in 1..node.args.len() {
+        let arg = node.args[i]
+        if node.names[i-1] == "except" {
+            let expr = program.nodes[arg]
+            if expr.kind == .Call && !expr.args.is_empty() && program.nodes[expr.args[0]].text == "c" {
+                for k in 1..expr.args.len() { except.push(manifest_atom(program,expr.args[k])?) }
+            } else { except.push(manifest_atom(program,arg)?) }
+        } else { values.push(manifest_atom(program,arg)?) }
+    }
+    match op {
+        "export" | "exportMethods" => {
+            for key in values { if !manifest.exports.contains(key) { manifest.exports.push(key.clone()) } }
+        }
+        "exportPattern" => { for pattern in values { manifest.patterns.push(pattern.clone()) } }
+        "import" => {
+            for pkg in values { manifest.imports.push(PackageImport { provider: pkg.clone(), except: except.clone() }) }
+        }
+        "importFrom" | "importMethodsFrom" | "importClassesFrom" => {
+            if values.len() < 2 { fail Error { message: "invalid '$op' directive" } }
+            let selection = if op == "importClassesFrom" { [] } else { values.slice(1,values.len()) }
+            manifest.imports.push(PackageImport { provider: values[0].clone(), only: selection })
+        }
+        "S3method" => {
+            if values.len() < 2 || values.len() > 3 { fail Error { message: "invalid S3method directive" } }
+            let binding = values.get_cloned(2) ?? "${values[0]}.${values[1]}"
+            manifest.methods.push(PackageMethod { generic: values[0].clone(), class: values[1].clone(), binding })
+        }
+        _ => fail Error { message: "unsupported NAMESPACE directive '$op'" }
+    }
+}
+
+priv fn package_manifest(fs: Files, root: str) -> PackageManifest fails { Error } {
+    let file = std.path.join(root,"NAMESPACE")
+    if entry_id(fs,file).is_none() { return PackageManifest { patterns: ["^[^.]"] } }
+    let source = file_text(fs,file)?
+    let program = rblood.syntax.parse(source) catch {
+        rblood.syntax.Error { message,offset } => fail Error { message: "NAMESPACE at byte $offset: $message" }
+    }
+    let manifest = PackageManifest {}
+    for id in program.roots { manifest_directive(mut manifest,program,id)? }
+    manifest
+}
+
+priv fn package_exports(s: Runtime, scope: u64, manifest: PackageManifest) -> Vec<str> fails { Error } {
+    let names = manifest.exports.clone()
+    for pattern in manifest.patterns {
+        let regex = compile_pattern(pattern,false,false,false,false)?
+        for key in s.frames[scope].locals.keys_view() {
+            if search_pattern(regex,key,0).is_some() && !names.contains(key) { names.push(key.clone()) }
+        }
+    }
+    names.sort()
+    names
+}

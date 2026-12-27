@@ -1,0 +1,143 @@
+namespace rblood
+
+priv fn package_position(s: Runtime, args: Vec<Value>, names: Vec<str>, pos: u64) -> u64 fails { Error } {
+    let .Some(j) = argument(names,"pos",pos) else { return 1 }
+    let index = search_index(s,args[j])?
+    if index == 0 { fail Error { message: "invalid 'pos' argument" } }
+    index
+}
+
+priv fn package_attached(s: Runtime) -> Vec<str> {
+    let result: Vec<str> = []
+    for id in s.search {
+        let label = s.frames[id].label
+        if label.starts_with("package:") { result.push(label[8..].clone()) }
+    }
+    result
+}
+
+priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> Value fails { Error, Jump } {
+    let label = "package:${ns.name}"
+    for id in s.search {
+        if s.frames[id].label == label { return Value { kind: .Environment,id } }
+    }
+    if s.packages.attaching.contains(ns.name) { fail Error { message: "recursive attachment of package '${ns.name}'" } }
+    let _ = s.packages.attaching.insert(ns.name.clone())
+    defer { let _ = s.packages.attaching.remove(ns.name) }
+    for pkg in ns.depends {
+        if s.packages.loaded.lookup(pkg) is .Some(other) {
+            let _ = package_attach(mut s,other,position)?
+        }
+    }
+    let source = Value { kind: .List, names: ns.symbols.clone() }
+    for key in ns.symbols { source.items.push(package_member(mut s,ns,key,false)?) }
+    let target = search_builtin(mut s,"attach",[source,integer(position.to_i64()+1),string(label)],["","pos","name"])?
+    let done = false
+    defer {
+        // A failed hook must not leave the new package on the search path.
+        if !done && (try s.search.index_of(target.id)) is .Ok(i) && i > 0 && i+1 < s.search.len() {
+            let parent = s.search[i-1]
+            let next = s.search[i+1]
+            s.frames[parent].parent = .Some(next)
+            let _ = s.search.remove(i) ?? target.id
+        }
+    }
+    package_hook(mut s,ns,".onAttach")?
+    package_seal(mut s,target.id)
+    done = true
+    target
+}
+
+priv fn package_users(s: Runtime, pkg: str) -> Vec<str> {
+    let users: Vec<str> = []
+    for key in s.packages.order {
+        if s.packages.loaded.get_view(key) is .Some(ns) && ns.dependencies.contains(pkg) { users.push(key.clone()) }
+    }
+    users
+}
+
+priv fn package_unload(mut s: Runtime, pkg: str) fails { Error, Jump } {
+    if pkg == "base" { fail Error { message: "the base namespace cannot be unloaded" } }
+    let .Some(ns) = s.packages.loaded.lookup(pkg) else { return }
+    if s.packages.loading.contains(pkg) || s.packages.attaching.contains(pkg) {
+        fail Error { message: "namespace '$pkg' is being loaded" }
+    }
+    let users = package_users(s,pkg)
+    if !users.is_empty() { fail Error { message: "namespace '$pkg' is imported by '${users[0]}' so cannot be unloaded" } }
+    let _ = s.packages.loading.insert(pkg.clone())
+    defer { let _ = s.packages.loading.remove(pkg) }
+    let label = "package:$pkg"
+    if package_attached(s).contains(pkg) {
+        package_hook(mut s,ns,".onDetach")?
+        let _ = search_builtin(mut s,"detach",[string(label)],[""])?
+    }
+    package_hook(mut s,ns,".onUnload")?
+    let _ = s.packages.loaded.remove(pkg)
+    if (try s.packages.order.index_of(pkg)) is .Ok(i) { let _ = s.packages.order.remove(i) ?? "" }
+}
+
+priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let paths = package_paths(s,args,names,if name == "requireNamespace" { std.u64.MAX } else { 2 })
+    let .Some(j) = argument(names,"package",0) else {
+        if name == "library" { return package_catalog(s,paths)? }
+        fail Error { message: "missing package name" }
+    }
+    let pkg = package_name(s,args[j])?
+    let silent = io_flag(args,names,"quietly",std.u64.MAX,false)
+    let flag = name != "library" || io_flag(args,names,"logical.return",std.u64.MAX,false)
+    let ns = package_load(mut s,pkg,paths) catch {
+        Error { message,call } => {
+            if !flag { fail Error { message,call } }
+            if !silent && name != "requireNamespace" { signal(mut s,"warning",message)? }
+            s.visible = false
+            return logical(false)
+        }
+        _ => ?
+    }
+    if name != "requireNamespace" {
+        let pos = package_position(s,args,names,3)?
+        let _ = package_attach(mut s,ns,pos) catch {
+            Error { message,call } => {
+                if !flag { fail Error { message,call } }
+                if !silent { signal(mut s,"warning",message)? }
+                s.visible = false
+                return logical(false)
+            }
+            _ => ?
+        }
+    }
+    s.visible = false
+    if flag { logical(true) } else { Value { kind: .Character, strings: package_attached(s) } }
+}
+
+priv fn package_info(s: Runtime, ns: PackageNamespace, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let spec = Value { kind: .Character, strings: [ns.name.clone(),ns.version.clone()], names: ["name","version"] }
+    let key = match name {
+        "getNamespaceName" => return string(ns.name)
+        "getNamespaceVersion" => return string(ns.version)
+        "getNamespaceExports" => return Value { kind: .Character, strings: ns.symbols.clone() }
+        "getNamespaceImports" => "imports"
+        "getNamespaceUsers" => return Value { kind: .Character, strings: package_users(s,ns.name) }
+        _ => io_string(args,names,"which",1,"")
+    }
+    match key {
+        "spec" => spec
+        "path" => string(ns.root)
+        "exports" => Value { kind: .Environment,id: ns.exports }
+        "imports" => {
+            let result = Value { kind: .List, names: ns.dependencies.clone() }
+            for _ in ns.dependencies { result.items.push(logical(true)) }
+            result
+        }
+        "S3methods" => {
+            let result = Value { kind: .List }
+            for key in ns.methods.keys_view() {
+                result.names.push(key.clone())
+                result.items.push(ns.methods.lookup(key) ?? Value {})
+            }
+            result
+        }
+        "dynlibs" | "DLLs" => Value { kind: .List }
+        _ => Value {}
+    }
+}

@@ -22,7 +22,7 @@ priv struct FileEntry {
 }
 
 priv fn initialize_files(mut fs: Files) {
-    if !fs.entries.is_empty() { return }
+    if fs.names.contains("/") { return }
     for name in ["/", "/tmp", "/home", "/home/r"] {
         fs.names.insert(name.clone(), fs.entries.len())
         fs.entries.push(FileEntry { directory: true, mode: 493 })
@@ -143,6 +143,7 @@ priv fn environment_vars(mut fs: Files, name: str, args: Vec<Value>, names: Vec<
         for i in 0..args.len() {
             if i >= names.len() || names[i].is_empty() { fail Error { message: "all arguments must be named" } }
             if args[i].len() != 1 { fail Error { message: "wrong length for argument" } }
+            if names[i].contains("=") { push_flag(mut out,false); continue }
             fs.variables.insert(names[i].clone(), args[i].text(0))
             push_flag(mut out, true)
         }
@@ -158,8 +159,13 @@ priv fn environment_vars(mut fs: Files, name: str, args: Vec<Value>, names: Vec<
     }
     if name == "Sys.unsetenv" {
         if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
-        for key in vars { let _ = fs.variables.remove(key) }
-        return Value { kind: .Logical, nums: Vec.filled(vars.len(), 1.0) }
+        let changed = Value { kind: .Logical }
+        for key in vars {
+            let valid = !key.is_empty() && !key.contains("=")
+            if valid { let _ = fs.variables.remove(key) }
+            push_flag(mut changed,valid)
+        }
+        return changed
     }
     let out = Value { kind: .Character }
     let missing_var = io_string(args, names, "unset", 1, "")

@@ -9,14 +9,7 @@ priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: s
         return Value { kind: .List, names: ["value", "visible"], items: [value, logical(visible)] }
     }
     if name == "capture.output" {
-        let saved = std.mem.take(mut s.output)
-        defer { s.output = saved.clone() }
-        for i in 1..call.args.len() {
-            let x = eval(mut s, env, call.args[i])?
-            if s.visible { s.output.push(render(x)) }
-        }
-        s.visible = true
-        return Value { kind: .Character, strings: s.output.lines() }
+        return capture_output(mut s,env,call)?
     }
     if name is "suppressMessages" | "suppressWarnings" {
         let warnings = s.quiet_warnings
@@ -87,12 +80,14 @@ priv fn output_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         "cat" => {
             let text = print_values(args, names, " ")?
             let path = io_string(args, names, "file", std.u64.MAX, "")
-            if path.is_empty() { s.output.push(text) }
+            if argument(names,"file",std.u64.MAX) is .Some(i) && args[i].classes.contains("connection") {
+                stream_write(mut s,args[i],text)?
+            } else if path.is_empty() { emit_output(mut s,text)? }
             else { file_cat(mut s.files, path, text, io_flag(args, names, "append", std.u64.MAX, false))? }
         }
-        "print" | "print.default" => {
+        "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
-            s.output.push(render_print(args, names)?)
+            emit_output(mut s,render_print(args,names)?)?
             return args[0].clone()
         }
         "invisible" => if !args.is_empty() { return args[0].clone() }
@@ -158,7 +153,6 @@ priv fn calling_handlers(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> 
 }
 
 priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
-    if (kind == "warning" && s.quiet_warnings) || (kind == "message" && s.quiet_messages) { return }
     let i = s.handlers.len()
     while i > 0 {
         i -= 1
@@ -167,7 +161,7 @@ priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
         let suspended = s.handlers.slice(i, s.handlers.len())
         s.handlers.truncate(i)
         defer restore_handlers(mut s, suspended)
-        let condition = Value { kind: .List, names: ["message", "call"], items: [string(text), Value {}],
+        let condition = Value { kind: .List, names: ["message", "call"], items: [if kind == "message" { string("$text\n") } else { string(text) }, Value {}],
             classes: [if kind == "warning" { "simpleWarning" } else { "simpleMessage" }, kind.clone(), "condition"] }
         let old = s.restart.clone()
         s.restart = if kind == "warning" { "muffleWarning" } else { "muffleMessage" }
@@ -177,12 +171,13 @@ priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
             _ => ?
         }
     }
+    if (kind == "warning" && s.quiet_warnings) || (kind == "message" && s.quiet_messages) { return }
     if kind == "warning" {
         let warn = s.options.lookup("warn") ?? integer(0)
         if warn.nums[0] < 0.0 { return }
         if warn.nums[0] >= 2.0 { fail Error { message: "(converted from warning) $text" } }
-        s.diagnostics.push("Warning message:\n$text \n")
-    } else { s.diagnostics.push("$text\n") }
+        emit_diagnostic(mut s,"Warning message:\n$text \n")?
+    } else { emit_diagnostic(mut s,"$text\n")? }
 }
 
 priv fn restore_handlers(mut s: Runtime, suspended: Vec<Handler>) {

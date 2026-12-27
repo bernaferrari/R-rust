@@ -1,0 +1,168 @@
+namespace rblood
+
+// XZ permits LZMA2 chunks containing literal bytes. This codec writes
+// ordinary XZ streams using that representation and a CRC32 integrity
+// check. It deliberately rejects compressed range-coded chunks on input.
+// A single data block consists of reset, continuation chunks, then EOF.
+priv fn xz_crc32(data: Vec<u8>, start: u64, end: u64) -> u64 {
+    let crc: u64 = 0xffffffff
+    for i in start..end {
+        crc ^= data[i].to_u64()
+        for _ in 0..8 {
+            crc = if (crc & 1) == 1 { (crc >> 1) ^ 0xedb88320 } else { crc >> 1 }
+        }
+    }
+    crc ^ 0xffffffff
+}
+
+priv fn xz_checksum(mut out: Vec<u8>, start: u64) {
+    let value = xz_crc32(out,start,out.len())
+    put_word(mut out,value,4,false)
+}
+
+priv fn xz_size(mut out: Vec<u8>, size: u64) {
+    let n = size
+    while n >= 128 {
+        out.push(((n & 127) | 128).to_u8())
+        n >>= 7
+    }
+    out.push(n.to_u8())
+}
+
+priv fn xz_pad(mut out: Vec<u8>) {
+    while out.len()%4 != 0 { out.push(0) }
+}
+
+priv fn xz_store(bytes: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [253,55,122,88,90,0,0,1]
+    xz_checksum(mut out,6)
+    let block = out.len()
+    // Three words including the CRC, one LZMA2 filter, 4 KiB dictionary.
+    put_word(mut out,0x01210002,4,false)
+    put_word(mut out,0,4,false)
+    xz_checksum(mut out,block)
+    let i: u64 = 0
+    while i < bytes.len() {
+        let size = std.num.min(65536,bytes.len()-i)
+        out.push(if i == 0 { 1 } else { 2 })
+        put_word(mut out,size-1,2,true)
+        for j in i..i+size { out.push(bytes[j]) }
+        i += size
+    }
+    out.push(0)
+    let unpadded = out.len()-block+4
+    xz_pad(mut out)
+    put_word(mut out,xz_crc32(bytes,0,bytes.len()),4,false)
+    let index = out.len()
+    out.push(0)
+    out.push(1)
+    xz_size(mut out,unpadded)
+    xz_size(mut out,bytes.len())
+    xz_pad(mut out)
+    xz_checksum(mut out,index)
+    let fields: Vec<u8> = []
+    let backward = (out.len()-index)/4-1
+    put_word(mut fields,backward,4,false)
+    fields.push(0)
+    fields.push(1)
+    put_word(mut out,xz_crc32(fields,0,fields.len()),4,false)
+    for b in fields { out.push(b) }
+    out.push(89)
+    out.push(90)
+    out
+}
+
+priv fn xz_invalid() -> Error { Error { message: "invalid or truncated XZ stream" } }
+
+priv fn xz_read_size(bytes: Vec<u8>, mut pos: u64) -> u64 fails { Error } {
+    let n: u64 = 0
+    for k in 0..9 {
+        if pos >= bytes.len() { fail xz_invalid() }
+        let b = bytes[pos].to_u64()
+        pos += 1
+        n |= (b & 127) << (k*7)
+        if b < 128 {
+            if k != 0 && b == 0 { fail xz_invalid() }
+            return n
+        }
+    }
+    fail xz_invalid()
+}
+
+priv fn xz_verify(bytes: Vec<u8>, start: u64, end: u64) fails { Error } {
+    if end+4 > bytes.len() || get_word(bytes,end,4,false) != xz_crc32(bytes,start,end) { fail xz_invalid() }
+}
+
+priv fn xz_read_block(bytes: Vec<u8>, mut pos: u64, mut out: Vec<u8>) -> u64 fails { Error } {
+    let block = pos
+    let start = out.len()
+    if block+12 > bytes.len() { fail xz_invalid() }
+    if get_word(bytes,pos,4,false) != 0x01210002 || bytes[pos+4] > 40 || bytes[pos+5] != 0 ||
+        bytes[pos+6] != 0 || bytes[pos+7] != 0 {
+        fail Error { message: "unsupported XZ filter chain" }
+    }
+    xz_verify(bytes,pos,pos+8)?
+    pos += 12
+    loop {
+        if pos >= bytes.len() { fail xz_invalid() }
+        let control = bytes[pos]
+        pos += 1
+        if control == 0 { break }
+        if control >= 128 { fail Error { message: "compressed LZMA2 chunks are not supported" } }
+        if control > 2 || (control == 2 && out.len() == start) || pos+2 > bytes.len() { fail xz_invalid() }
+        let size = get_word(bytes,pos,2,true)+1
+        pos += 2
+        if size > bytes.len()-pos || size > MAX_LENGTH-out.len() { fail xz_invalid() }
+        for j in pos..pos+size { out.push(bytes[j]) }
+        pos += size
+    }
+    let unpadded = pos-block+4
+    while pos%4 != 0 {
+        if pos >= bytes.len() || bytes[pos] != 0 { fail xz_invalid() }
+        pos += 1
+    }
+    if pos+4 > bytes.len() || get_word(bytes,pos,4,false) != xz_crc32(out,start,out.len()) { fail xz_invalid() }
+    pos += 4
+    unpadded
+}
+
+priv fn xz_unpack(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let pos: u64 = 0
+    if bytes.is_empty() { fail xz_invalid() }
+    while pos < bytes.len() {
+        if pos+24 > bytes.len() || get_word(bytes,pos,6,false) != 0x005a587a37fd { fail xz_invalid() }
+        if bytes[pos+6] != 0 || bytes[pos+7] != 1 { fail Error { message: "unsupported XZ integrity check" } }
+        xz_verify(bytes,pos+6,pos+8)?
+        pos += 12
+        let blocks: Vec<u64> = []
+        let sizes: Vec<u64> = []
+        while pos < bytes.len() && bytes[pos] != 0 {
+            let start = out.len()
+            blocks.push(xz_read_block(bytes,mut pos,mut out)?)
+            sizes.push(out.len()-start)
+        }
+        let index = pos
+        pos += 1
+        let count = xz_read_size(bytes,mut pos)?
+        if count != blocks.len() { fail xz_invalid() }
+        for j in 0..count {
+            let packed = xz_read_size(bytes,mut pos)?
+            let plain = xz_read_size(bytes,mut pos)?
+            if packed != blocks[j] || plain != sizes[j] { fail xz_invalid() }
+        }
+        while pos%4 != 0 {
+            if pos >= bytes.len() || bytes[pos] != 0 { fail xz_invalid() }
+            pos += 1
+        }
+        xz_verify(bytes,index,pos)?
+        pos += 4
+        if pos+12 > bytes.len() || get_word(bytes,pos,4,false) != xz_crc32(bytes,pos+4,pos+10) ||
+            get_word(bytes,pos+4,4,false) != (pos-index)/4-1 || get_word(bytes,pos+8,4,false) != 0x5a590100 {
+            fail xz_invalid()
+        }
+        pos += 12
+        while pos+4 <= bytes.len() && get_word(bytes,pos,4,false) == 0 { pos += 4 }
+    }
+    out
+}

@@ -1,0 +1,123 @@
+namespace rblood
+
+priv fn paired_fit(x: Vec<f64>, y: Vec<f64>) -> Value fails { Error } {
+    named_list([Value { kind: .Double, nums: x.clone() },Value { kind: .Double, nums: y.clone() }],["x","y"])?
+}
+
+priv fn smooth_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = sample_data(args[0],false)?
+    if x.is_empty() { fail Error { message: "empty input" } }
+    let y: Vec<f64> = []
+    if argument(names,"y",1) is .Some(k) && args[k].kind != .Null {
+        y = sample_data(args[k],false)?
+    } else if name is "isoreg" | "line" | "lowess" {
+        y = x.clone()
+        x = Vec.from_fn(y.len()) { i => (i+1).to_f64() }
+    } else { fail Error { message: "'y' must be supplied" } }
+    if name == "qqplot" {
+        if io_flag(args,names,"plot.it",2,true) { fail Error { message: "qqplot requires plot.it = FALSE" } }
+        let size = std.num.min(x.len(),y.len())
+        if size == 0 { fail Error { message: "empty input" } }
+        sample_sort(mut x)
+        sample_sort(mut y)
+        let p = sample_grid(0.0,1.0,size)
+        let a = Vec.from_fn(size) { i => type_seven(x,p[i]) }
+        let b = Vec.from_fn(size) { i => type_seven(y,p[i]) }
+        return paired_fit(a,b)?
+    }
+    if x.len() != y.len() { fail Error { message: "'x' and 'y' lengths differ" } }
+    if name == "line" { return resistant_line(x,y,checked_count(math_arg(args,names,"iter",2,1.0)?)?)? }
+    if name == "isoreg" { return isotonic_fit(x,y)? }
+    let pos = sample_order(x)
+    let a = Vec.from_fn(pos.len()) { i => x[pos[i]] }
+    let b = Vec.from_fn(pos.len()) { i => y[pos[i]] }
+    if name == "ksmooth" { return smooth_kernel(a,b,args,names)? }
+    let frac = math_arg(args,names,"f",2,2.0/3.0)?
+    let steps = checked_count(math_arg(args,names,"iter",3,3.0)?)?
+    let delta = math_arg(args,names,"delta",4,0.01*(a[a.len()-1]-a[0]))?
+    if !frac.is_finite() || frac <= 0.0 || !delta.is_finite() || delta < 0.0 || steps > MAX_LENGTH/a.len() {
+        fail Error { message: "invalid lowess parameters" }
+    }
+    paired_fit(a,lowess_curve(a,b,frac,steps,delta))?
+}
+
+// Pool adjacent violators with a stack of disjoint blocks. The endpoint
+// of each retained block is also a knot in the convex minorant.
+priv fn isotonic_fit(x: Vec<f64>, y: Vec<f64>) -> Value fails { Error } {
+    let n = x.len()
+    let order = sample_order(x)
+    let ordered = true
+    for j in 1..n { if x[j] <= x[j-1] { ordered = false; break } }
+    let permutation = Value {}
+    if !ordered {
+        order.sort_by { a,b =>
+            if x[a] < x[b] || x[a] == x[b] && y[a] > y[b] { .Less }
+            else if x[a] > x[b] || x[a] == x[b] && y[a] < y[b] { .Greater }
+            else { .Equal }
+        }
+        permutation.kind = .Integer
+        for i in order { permutation.nums.push((i+1).to_f64()) }
+    }
+    let cumulative: Vec<f64> = [0.0]
+    let ends: Vec<u64> = [0]
+    for i in 0..n {
+        cumulative.push(cumulative[i]+y[order[i]])
+        let j = i+1
+        while ends.len() > 1 {
+            let a = ends[ends.len()-2]
+            let b = ends[ends.len()-1]
+            if (cumulative[b]-cumulative[a])*(j-b).to_f64() < (cumulative[j]-cumulative[b])*(b-a).to_f64() { break }
+            let _ = ends.pop() ?? 0
+        }
+        ends.push(j)
+    }
+    let knots = Value { kind: .Integer }
+    let fit = Value { kind: .Double }
+    for k in 1..ends.len() {
+        let a = ends[k-1]
+        let b = ends[k]
+        let mean = (cumulative[b]-cumulative[a])/(b-a).to_f64()
+        for _ in a..b { fit.nums.push(mean) }
+        knots.nums.push(b.to_f64())
+    }
+    let result = named_list([Value { kind: .Double, nums:x.clone() },Value { kind: .Double, nums:y.clone() },
+        fit,Value { kind:.Double, nums:move cumulative },knots,logical(ordered),permutation],
+        ["x","y","yf","yc","iKnots","isOrd","ord"])?
+    result.classes = ["isoreg"]
+    result
+}
+
+priv fn smooth_kernel(x: Vec<f64>, y: Vec<f64>, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let kernel = string_arg(args,names,"kernel",2,"box")
+    let bandwidth = math_arg(args,names,"bandwidth",3,0.5)?
+    if !(kernel is "box" | "normal") || !bandwidth.is_finite() || bandwidth < 0.0 {
+        fail Error { message: "invalid smoothing kernel or bandwidth" }
+    }
+    let points: Vec<f64> = []
+    if argument(names,"x.points",6) is .Some(p) {
+        points = sample_data(args[p],false)?
+        sample_sort(mut points)
+    } else {
+        let limits: Vec<f64> = if argument(names,"range.x",4) is .Some(k) { sample_data(args[k],false)? } else { [x[0],x[x.len()-1]] }
+        if limits.len() != 2 || limits[0] > limits[1] { fail Error { message: "invalid 'range.x'" } }
+        let n = checked_count(math_arg(args,names,"n.points",5,x.len().to_f64().max(100.0))?)?
+        points = sample_grid(limits[0],limits[1],n)
+    }
+    let width = bandwidth*(if kernel == "normal" { 0.3706506 } else { 0.5 })
+    let radius = if kernel == "normal" { 4.0*width } else { width }
+    let fitted = Value { kind: .Double }
+    let left: u64 = 0
+    for t in points {
+        while left < x.len() && x[left] < t-radius { left += 1 }
+        let sum: f64 = 0.0
+        let total: f64 = 0.0
+        for j in left..x.len() {
+            if x[j] > t+radius { break }
+            let w = if kernel == "box" || width == 0.0 { 1.0 } else { (-0.5*((x[j]-t)/width).pow(2.0)).exp() }
+            sum += w*y[j]
+            total += w
+        }
+        if total == 0.0 { append_na(mut fitted) } else { fitted.nums.push(sum/total) }
+    }
+    named_list([Value { kind:.Double, nums:move points },fitted],["x","y"])?
+}

@@ -1,0 +1,226 @@
+namespace rblood
+
+priv fn sms_knots_count(n: u64) -> u64 {
+    if n < 50 { return n }
+    let x = n.to_f64()
+    let k = if n < 200 { 50.0*std.f64.pow(2.0,(x-50.0)/150.0) }
+        else if n < 800 { 100.0*std.f64.pow(1.4,(x-200.0)/600.0) }
+        else if n < 3200 { 140.0*std.f64.pow(200.0/140.0,(x-800.0)/2400.0) }
+        else { 200.0+(x-3200.0).pow(0.2) }
+    k.to_u64()
+}
+
+priv fn sms_knots(x: Vec<f64>, args: Vec<Value>, names: Vec<str>) -> Vec<f64> fails { Error } {
+    let all = learn_arg(args,names,"all.knots",7)
+    let n = x.len()
+    let inner: Vec<f64> = []
+    if all.kind is .Double | .Integer {
+        if all.len() < 4 || !finite_design(all) || all.nums[0] > 0.0 || all.nums[all.len()-1] < 1.0 {
+            fail Error { message: "numeric 'all.knots' must cover [0,1]" }
+        }
+        for i in 1..all.len() {
+            if all.nums[i] <= all.nums[i-1] { fail Error { message: "numeric 'all.knots' must be strictly increasing" } }
+        }
+        inner = all.nums.clone()
+    } else {
+        let count = sms_knots_count(n)
+        if all.kind != .Null && condition_true(all)? { count = n }
+        else if learn_arg(args,names,"nknots",8).kind != .Null {
+            count = checked_count(math_arg(args,names,"nknots",8,0.0)?)?
+        }
+        if count < 4 || count > n { fail Error { message: "invalid number of spline knots" } }
+        let range = x[n-1]-x[0]
+        for j in 0..count {
+            let i = j*(n-1)/(count-1)
+            inner.push((x[i]-x[0])/range)
+        }
+    }
+    let knots = Vec.filled<f64>(3,inner[0])
+    for value in inner { knots.push(value) }
+    for _ in 0..3 { knots.push(inner[inner.len()-1]) }
+    knots
+}
+
+// Match smspline.R's tolerance lattice around mean(x). Retain the inverse
+// permutation for fitted values and per-observation cross-validation.
+priv fn sms_collapse(x: Value, y: Value, w: Value, order: Vec<u64>, tol: f64) -> SmsData fails { Error } {
+    let center = sample_moments(x.nums).mean
+    let last = std.f64.NAN
+    let data = SmsData { x: [], y: [], w: [], index: Vec.filled(x.len(),0), within: 0.0 }
+    for i in order {
+        let code = ((x.nums[i]-center)/tol).round_ties_even()
+        if !code.is_finite() { fail Error { message: "invalid tolerance for 'x' range" } }
+        if last != code {
+            last = code
+            data.x.push(x.nums[i])
+            data.w.push(0.0)
+            data.y.push(0.0)
+        }
+        let j = data.x.len()-1
+        data.index[i] = j
+        let weighted = y.nums[i]*w.nums[i]
+        data.y[j] += weighted
+        data.w[j] += w.nums[i]
+    }
+    if data.x.len() < 4 { fail Error { message: "need at least four unique 'x' values" } }
+    for j in 0..data.x.len() {
+        if data.w[j] > 0.0 { data.y[j] /= data.w[j] }
+    }
+    for i in 0..x.len() {
+        let d = y.nums[i]-data.y[data.index[i]]
+        data.within += w.nums[i]*d*d
+    }
+    data
+}
+
+priv fn sms_xy(x: Value, y: Value) -> (Value,Value) fails { Error } {
+    if y.kind != .Null { return (x.clone(),y.clone()) }
+    if x.kind == .List {
+        if x.items.len() < 2 { fail Error { message: "invalid coordinate pair" } }
+        return (x.items[0].clone(),x.items[1].clone())
+    }
+    if x.dim.len() == 2 {
+        let (n,p) = matrix_shape(x)?
+        if p >= 2 {
+            let a = gather(x,positions(n),false)
+            let b = gather(x,Vec.from_fn<u64>(n) { i => i+n },false)
+            return (move a,move b)
+        }
+    }
+    (Value { kind: .Double, nums: Vec.from_fn<f64>(x.len()) { i => (i+1).to_f64() } },x.clone())
+}
+
+priv fn fit_smoothing_spline(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let (x,y) = sms_xy(learn_arg(args,names,"x",0),learn_arg(args,names,"y",1))?
+    let n = x.len()
+    if n < 4 || y.len() != n || !finite_design(x) || !finite_design(y) {
+        fail Error { message: "expected at least four finite observations with matching coordinates" }
+    }
+    let supplied = learn_arg(args,names,"w",2)
+    let w = model_vector(supplied,n,1.0)?
+    let sum: f64 = 0.0
+    let positive: f64 = 0.0
+    for weight in w.nums {
+        if weight < 0.0 { fail Error { message: "all weights should be non-negative" } }
+        if weight > 0.0 { positive += 1.0 }
+        sum += weight
+    }
+    if sum <= 0.0 || !sum.is_finite() { fail Error { message: "some weights should be positive" } }
+    for value in mut w.nums { value = value*positive/sum }
+    let order = sample_order(x.nums)
+    let sorted = Vec.from_fn<f64>(n) { i => x.nums[order[i]] }
+    let tol = math_arg(args,names,"tol",13,1e-6*(type_seven(sorted,0.75)-type_seven(sorted,0.25)))?
+    if tol <= 0.0 || !tol.is_finite() { fail Error { message: "'tol' must be strictly positive and finite" } }
+    let data = sms_collapse(x,y,w,order,tol)?
+    let nx = data.x.len()
+    let system = sms_prepare(data,sms_knots(data.x,args,names)?)?
+    let target = math_arg(args,names,"df",3,0.0)?
+    if target <= 1.0 || target > nx.to_f64() { target = 0.0 }
+    let rule = SmsCriterion { cv: math_arg(args,names,"cv",6,0.0)? != 0.0,
+        penalty: math_arg(args,names,"penalty",11,1.0)?, offset: math_arg(args,names,"df.offset",10,0.0)?, target }
+    if rule.offset < 0.0 || rule.penalty <= 0.0 || !rule.penalty.is_finite() || !rule.offset.is_finite() {
+        fail Error { message: "invalid df offset or penalty" }
+    }
+    let fixed = learn_arg(args,names,"lambda",5)
+    let selected = learn_arg(args,names,"spar",4)
+    if fixed.kind != .Null && selected.kind != .Null { fail Error { message: "must not specify both 'spar' and 'lambda'" } }
+    if fixed.len() > 1 || selected.len() > 1 { fail Error { message: "smoothing parameter must be scalar" } }
+    let spar = if fixed.kind != .Null { 0.0 } else if selected.kind != .Null { math_arg(args,names,"spar",4,0.0)? }
+        else { sms_optimize(system,data,rule,learn_arg(args,names,"control.spar",12))? }
+    let lambda = if fixed.kind == .Null { sms_lambda(system,spar) } else { math_arg(args,names,"lambda",5,0.0)? }
+    if !lambda.is_finite() || lambda < 0.0 { fail Error { message: "invalid smoothing parameter" } }
+    let fit = sms_solve(system,data,rule,lambda)?
+    let cv: f64 = 0.0
+    for i in 0..n {
+        let j = data.index[i]
+        if w.nums[i] == 0.0 { continue }
+        let error = y.nums[i]-fit.fitted[j]
+        if rule.cv { error /= 1.0-fit.leverage[j]*w.nums[i]/data.w[j] }
+        cv += w.nums[i]*error*error
+    }
+    cv /= positive
+    if !rule.cv { cv /= (1.0-(rule.offset+rule.penalty*fit.df)/n.to_f64()).pow(2.0) }
+    let model = Value { kind: .List, classes: ["smooth.spline.fit"], names: ["knot","nk","min","range","coef"],
+        items: [Value { kind: .Double, nums: system.knots.clone() },integer(system.rhs.len().to_i64()),number(data.x[0]),
+            number(data.x[nx-1]-data.x[0]),Value { kind: .Double, nums: fit.coefficients.clone() }] }
+    let original = if math_arg(args,names,"keep.data",9,1.0)? != 0.0 {
+        Value { kind: .List, names: ["x","y","w","index"], items: [x.clone(),y.clone(),w.clone(),
+            Value { kind: .Integer, nums: Vec.from_fn<f64>(n) { i => (data.index[i]+1).to_f64() } }] }
+    } else { Value {} }
+    Value { kind: .List, classes: ["smooth.spline"],
+        names: ["x","y","w","yin","tol","data","no.weights","n","lev","cv","cv.crit","pen.crit","crit","df","spar","ratio","lambda","fit"],
+        items: [Value { kind: .Double, nums: data.x.clone() },Value { kind: .Double, nums: fit.fitted.clone() },
+            Value { kind: .Double, nums: data.w.clone() },Value { kind: .Double, nums: data.y.clone() },number(tol),move original,
+            logical(supplied.kind == .Null),integer(n.to_i64()),Value { kind: .Double, nums: fit.leverage.clone() },
+            logical(rule.cv),number(cv),number(fit.rss),number(fit.criterion),number(fit.df),
+            if fixed.kind == .Null { number(spar) } else { missing(.Double) },
+            if fixed.kind == .Null { number(system.ratio) } else { missing(.Double) },number(fit.lambda),move model] }
+}
+
+priv fn sms_evaluate(knots: Vec<f64>, coef: Vec<f64>, t: f64, deriv: u64) -> f64 {
+    let bound = t.max(0.0).min(1.0)
+    if deriv > 3 || (bound != t && deriv > 1) { return 0.0 }
+    let first = sms_interval(knots,bound)
+    let basis = sms_basis(knots,first,bound,deriv)
+    let value: f64 = 0.0
+    for j in 0..4 { value += basis[j]*coef[first+j] }
+    if t != bound && deriv == 0 {
+        let slope = sms_basis(knots,first,bound,1)
+        for j in 0..4 { value += (t-bound)*slope[j]*coef[first+j] }
+    }
+    value
+}
+
+priv fn sms_predict(object: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let model = if object.classes.contains("smooth.spline.fit") { object.clone() } else { model_field(object,"fit")? }
+    let knot = model_field(model,"knot")?
+    let coef = model_field(model,"coef")?
+    let low = math_arg(model.items,model.names,"min",2,0.0)?
+    let range = math_arg(model.items,model.names,"range",3,1.0)?
+    if coef.len() < 6 || knot.len() != coef.len()+4 || !finite_design(knot) || !finite_design(coef) || !(range > 0.0) {
+        fail Error { message: "invalid spline fit" }
+    }
+    let x = learn_arg(args,names,"x",1)
+    let deriv = checked_count(math_arg(args,names,"deriv",2,0.0)?)?
+    if x.kind == .Null {
+        if object.classes.contains("smooth.spline.fit") {
+            let count = coef.len()-4
+            x = Value { kind: .Double, nums: Vec.from_fn<f64>(count) { j => low+range*j.to_f64()/(count-1).to_f64() } }
+        } else { x = model_field(object,"x")? }
+    }
+    if !x.is_numeric() { fail Error { message: "invalid prediction coordinates" } }
+    let y = Value { kind: .Double, names: x.names.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { append_na(mut y); continue }
+        let value = sms_evaluate(knot.nums,coef.nums,(x.nums[i]-low)/range,deriv)
+        y.nums.push(if deriv > 3 { 0.0 } else { value/range.pow(deriv.to_f64()) })
+    }
+    Value { kind: .List, names: ["x","y"], items: [move x,move y] }
+}
+
+priv fn spline_method(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let object = args[0]
+    if name is "predict" | "predict.smooth.spline" | "predict.smooth.spline.fit" { return sms_predict(object,args,names)? }
+    let original = model_field(object,"data")?
+    if original.kind != .List { fail Error { message: "need result of smooth.spline(keep.data = TRUE)" } }
+    let observed = model_field(original,"y")?
+    let weights = model_field(original,"w")?
+    let index = model_field(original,"index")?
+    let residuals = name is "resid" | "residuals" | "residuals.smooth.spline"
+    let fitted = model_field(object,if name is "hatvalues" | "hatvalues.smooth.spline" { "lev" } else { "y" })?
+    let mode = string_arg(args,names,"type",1,"working")
+    if residuals && !(mode is "working" | "response" | "deviance" | "pearson") { fail Error { message: "unsupported residual type" } }
+    let out = Value { kind: .Double, names: observed.names.clone() }
+    if index.len() != observed.nums.len() || index.len() != weights.nums.len() || !finite_design(index) { fail Error { message: "invalid model data" } }
+    for i in 0..index.len() {
+        let j = checked_count(index.nums[i])?
+        if j == 0 || j > fitted.nums.len() { fail Error { message: "invalid observation index" } }
+        let v = fitted.nums[j-1]
+        if residuals {
+            v = observed.nums[i]-v
+            if mode is "deviance" | "pearson" { v *= weights.nums[i].sqrt() }
+        }
+        out.nums.push(v)
+    }
+    out
+}
