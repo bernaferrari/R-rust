@@ -37,3 +37,33 @@ test "likelihood and sequential sums of squares share the fitted QR" {
     assert v.items[0].nums == [1.0,3.0]
     assert s.run("attr(logLik(m),'df')")?.text(0) == "3"
 }
+
+test "source tokens and references survive compilation" {
+    let s = Session.new()
+    let v = s.run("e <- parse(text=c('x <- 1','x + 2'),keep.source=TRUE); getParseData(e)")?
+    assert model_field(v,"text")?.strings == ["x","<-","1","x","+","2"]
+    assert s.run("length(getSrcref(compile(e)))")?.text(0) == "2"
+}
+
+test "callbacks see one completed expression and can unregister themselves" {
+    let s = Session.new()
+    let _ = s.run("calls <- 0; addTaskCallback(function(expr,value,ok,visible) { calls <<- calls+1; FALSE },name='once')")?
+    assert s.run("calls")?.text(0) == "1"
+    assert s.run("getTaskCallbackNames()")?.len() == 0
+}
+
+test "saved traceback is independent of later successful calls" {
+    let s = Session.new()
+    let _ = s.run("inner <- function() stop('x'); outer <- function() inner()")?
+    assert (try s.run("outer()")).is_err()
+    let _ = s.run("identity(1)")?
+    let trace = s.run(".Internal(traceback(0L))")?
+    assert trace.len() >= 2
+    assert trace.items[0].text(0).contains("inner")
+}
+
+test "split assignment leaves observations with missing groups unchanged" {
+    let s = Session.new()
+    let v = s.run("x <- 1:5; split(x,c(1,2,NA,2,1)) <- list(9L,8L); x")?
+    assert v.nums == [9.0,8.0,3.0,8.0,9.0]
+}

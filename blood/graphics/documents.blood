@@ -170,7 +170,8 @@ priv fn pdf_document(pages: Vec<str>, box: str) -> str {
     let refs = "xref\n0 ${objects.len()+1}\n0000000000 65535 f \n"
     for i in 0..objects.len() {
         let offset = std.text.show(doc.len())
-        refs.push("${"0".repeat(10-offset.len())}$offset 00000 n \n")
+        let pad = if offset.len() < 10 { "0".repeat(10-offset.len()) } else { "" }
+        refs.push("$pad$offset 00000 n \n")
         doc.push("${i+1} 0 obj\n${objects[i]}\nendobj\n")
     }
     let start = doc.len()

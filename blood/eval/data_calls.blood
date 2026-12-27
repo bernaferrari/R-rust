@@ -3,6 +3,7 @@ namespace rblood
 priv fn masked_actual(mut s: Runtime, scope: u64, a: Actual) -> Value fails { Error, Jump } {
     let p = s.promises[a.promise].clone()
     if direct_promise_value(p) is .Some(handle) { return heap_value(s.heap,handle)? }
+    if p.node >= s.code.len() { fail stale_sexp() }
     if p.absent || s.code[p.node].kind == .Missing { return Value { kind: .Missing } }
     eval(mut s,scope,p.node)?
 }

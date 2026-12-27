@@ -164,7 +164,7 @@ priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>
     while used.contains(id) { id += 1 }
     if id > 63 { fail Error { message: "too many open devices" } }
     let paper = name is "pdf" | "postscript"
-    let discard = name == "pdf" && argument(names,"file",0) is .Some(j) && args[j].kind == .Null
+    let discard = if name == "pdf" && argument(names,"file",0) is .Some(j) { args[j].kind == .Null } else { false }
     let onefile = paper && io_flag(args,names,"onefile",if name == "pdf" { 4 } else { 1 },true)
     let fallback = if name == "pdf" { if onefile { "Rplots.pdf" } else { "Rplot%03d.pdf" } }
         else if name == "postscript" { if onefile { "Rplots.ps" } else { "Rplot%03d.ps" } } else { "Rplot%03d.svg" }

@@ -30,7 +30,15 @@ priv fn tail_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
         let tail = call.clone()
         let _ = tail.args.remove(0) ?? 0
         let _ = tail.names.remove(0) ?? ""
-        s.code.push(move tail)
+        // Temporary syntax arenas can reuse indices. Confirm both edges
+        // and tags before reusing an earlier tail expression.
+        if s.current_call is .Some(site) && s.tail_sites.lookup(site) is .Some(cached) && cached < s.code.len() &&
+            s.code[cached].kind == .Call && s.code[cached].args == tail.args && s.code[cached].names == tail.names {
+            node = cached
+        } else {
+            s.code.push(move tail)
+            if s.current_call is .Some(site) { s.tail_sites.insert(site,node) }
+        }
     }
     // Cleanup and eval contexts must not be bypassed. In particular an
     // on.exit action can inspect or replace the result of an ordinary call.

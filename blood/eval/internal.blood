@@ -4,7 +4,8 @@ namespace rblood
 // before evaluating any argument, including when GETINTLBUILTIN opens
 // a frame that will be completed later by CALLBUILTIN.
 priv fn internal_value_name(name: str) -> bool {
-    if inspection_name(name) { return true }
+    if inspection_name(name) && !(name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getSrcref" |
+        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" | "browser" | ".primTrace" | ".primUntrace") { return true }
     if name is "lapply" | "vapply" | "mapply" { return true }
     if compiler_internal_name(name) || internal_condition_name(name) || lookup_internal_name(name) ||
         is_resource_builtin(name) || sexp_builtin_name(name) || is_lazy_builtin(name) { return true }

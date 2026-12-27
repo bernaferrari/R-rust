@@ -77,10 +77,16 @@ priv fn operator(source: str, mut i: u64) -> str fails { Error } {
 // Keep newlines for the parser. Their significance depends on whether an
 // expression is complete and on the innermost enclosing delimiter.
 priv fn lex(source: str) -> Vec<Token> fails { Error } {
+    let spans: Vec<SourceToken> = []
+    scan_tokens(source,false,mut spans)?
+}
+
+priv fn scan_tokens(source: str, capture: bool, mut spans: Vec<SourceToken>) -> Vec<Token> fails { Error } {
     let tokens: Vec<Token> = []
     let i: u64 = if source.starts_with("﻿") { 3 } else { 0 }
     while i < source.len() {
         let offset = i
+        let before = tokens.len()
         let b = source.byte(i)
         let next = byte(source, i + 1)
         if b == ' ' || b == '\t' || b == 12 {
@@ -112,7 +118,59 @@ priv fn lex(source: str) -> Vec<Token> fails { Error } {
         } else {
             tokens.push(Token { offset, tag: .Op, text: operator(source, mut i)? })
         }
+        if capture && b == '#' {
+            spans.push(SourceToken { start: offset,end: i,token: "COMMENT" })
+        } else if capture && tokens.len() > before && b != '\n' && b != '\r' {
+            spans.push(SourceToken { start: offset,end: i,token: source_label(tokens[before]) })
+        }
     }
     tokens.push(Token { offset: source.len(), tag: .Eof, text: "" })
     tokens
+}
+
+pub struct SourceToken {
+    pub start: u64
+    pub end: u64
+    pub token: str
+}
+
+priv fn source_label(t: Token) -> str {
+    match t.tag {
+        .String => "STR_CONST"
+        .Quoted => "SYMBOL"
+        .Integer | .Number | .Imaginary => "NUM_CONST"
+        .Name => match t.text {
+            "if" | "else" | "while" | "repeat" | "for" | "in" | "break" | "next" | "function" => std.text.upper(t.text)
+            "NULL" => "NULL_CONST"
+            "TRUE" | "FALSE" | "Inf" | "NaN" | "NA" | "NA_integer_" | "NA_character_" | "NA_complex_" | "NA_real_" => "NUM_CONST"
+            _ => "SYMBOL"
+        }
+        .Op => match t.text {
+            "<-" | "<<-" | ":=" => "LEFT_ASSIGN"
+            "->" | "->>" => "RIGHT_ASSIGN"
+            "=" => "EQ_ASSIGN"
+            "==" => "EQ"
+            "!=" => "NE"
+            "<" => "LT"
+            ">" => "GT"
+            "<=" => "LE"
+            ">=" => "GE"
+            "&&" => "AND2"
+            "||" => "OR2"
+            "::" => "NS_GET"
+            ":::" => "NS_GET_INT"
+            "|>" => "PIPE"
+            _ => if t.text.starts_with("%") { "SPECIAL" } else { "'${t.text}'" }
+        }
+        .Eof => ""
+    }
+}
+
+pub fn source_tokens(source: str) -> Vec<SourceToken> fails { Error } {
+    let spans: Vec<SourceToken> = []
+    let _ = scan_tokens(source,true,mut spans)?
+    for i in 1..spans.len() {
+        if spans[i].token == "'('" && spans[i-1].token == "SYMBOL" { spans[i-1].token = "SYMBOL_FUNCTION_CALL" }
+    }
+    spans
 }

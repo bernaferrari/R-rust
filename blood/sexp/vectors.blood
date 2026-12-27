@@ -92,7 +92,7 @@ priv fn check_compact_vector(kind: Sexptype, seq: CompactRange) fails { Error } 
     let storage: Type = match kind {
         .Integer | .String => .Integer
         .Real => .Double
-        _ => fail Error { message: "expected an integer or real range" }
+        _ => fail Error { message: "expected an integer, real or deferred string range" }
     }
     if !valid_range(storage,seq.first,seq.step,seq.count) {
         fail Error { message: "invalid compact sequence" }

@@ -105,7 +105,7 @@ priv fn color_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     let maximum = if gray || hsv { 1.0 } else { numeric_arg(args,names,"maxColorValue",5,1.0) }
     let pos: u64 = if gray { 1 } else { 3 }
     let alpha = color_component(args,names,"alpha",pos,maximum)
-    let explicit = argument(names,"alpha",pos) is .Some(k) && args[k].kind != .Null
+    let explicit = if argument(names,"alpha",pos) is .Some(k) { args[k].kind != .Null } else { false }
     let n: u64 = 0
     for part in [red.clone(),green.clone(),blue.clone(),alpha.clone()] {
         if part.len() == 0 { return Value { kind: .Character } }

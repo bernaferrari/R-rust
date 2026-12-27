@@ -1,11 +1,11 @@
 namespace rblood
 
 priv fn inspection_name(name: str) -> bool {
-    name is "getBindingType" | "delayedBindingExpression" | "delayedBindingEnvironment" |
+    name is "builtins" | "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getBindingType" | "delayedBindingExpression" | "delayedBindingEnvironment" |
         "forcedBindingExpression" | "dotsExist" | "getDotType" | "dotDelayedExpression" |
         "dotDelayedEnvironment" | "dotForcedExpression" | "dotsLength" | "dotsNames" | "dotsElt" |
         "debug" | "debugonce" | "undebug" | "isdebugged" | ".primTrace" | ".primUntrace" |
-        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines"
+        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename"
 }
 
 // Inspection must never invoke an active binding or force a promise.
@@ -60,15 +60,23 @@ priv fn debug_entry(mut s: Runtime, id: u64) fails { Error, Jump } {
 }
 
 priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "builtins" { return builtin_names(io_flag(args,names,"internal",0,false)) }
+    if name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" { return task_builtin(mut s,name,args,names)? }
     if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
     if name == "traceback" {
-        let skip = checked_count(if names.contains(".internal") && !args.is_empty() { args[0].numeric_at(0) } else { numeric_arg(args,names,"x",0,0.0) })?
+        let internal = names.contains(".internal")
+        let skip = if internal {
+            if args.len() != 1 { fail Error { message: "invalid traceback skip count" } }
+            let n = stack_index(args[0],"skip")?
+            if n < 0 { fail Error { message: "invalid traceback skip count" } }
+            n.to_u64()
+        } else { checked_count(numeric_arg(args,names,"x",0,0.0))? }
         let out = Value { kind: .List }
         for i in 0..s.traceback.len() {
             if i < skip { continue }
             let text = s.traceback[i].clone()
             out.items.push(string(text))
-            if !names.contains(".internal") { emit_output(mut s,"${s.traceback.len()-i}: $text\n")? }
+            if !internal { emit_output(mut s,"${s.traceback.len()-i}: $text\n")? }
         }
         s.visible = false
         if out.items.is_empty() { return Value {} }
@@ -87,6 +95,7 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
     if name == "getSrcLines" { return source_lines(args,names)? }
+    if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(name,args,names)? }
     if name.contains("Binding") {
         let scope = if args.len() > 1 { lookup_environment(s,args[1])? } else { env }
         let b = s.frames[scope].locals.lookup(args[0].text(0))

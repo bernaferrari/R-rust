@@ -1,5 +1,22 @@
 # Remaining R work in Blood
 
+## Implementation since the audit
+
+The TSV files below describe revision `9b477f14c`. Keep them as the baseline for a later comparison. The following changes are source milestones. Compilation, runtime behavior and numerical accuracy remain unverified.
+
+| Area | New implementation | Important limits |
+| --- | --- | --- |
+| Evaluator | [Tail transfers](../eval/tail.blood), [promise and dots inspection](../eval/inspection.blood), traceback, closure debug flags, [task callbacks](../eval/tasks.blood), [source spans and parse data](../eval/source_refs.blood) | Debugging reports entry in a noninteractive session. Parse data includes terminal tokens and comments. Nested grammar reductions and full error locations remain open. |
+| Internal functions | [Standard routes](../eval/standard.blood), active bindings, standard connections and [Bessel functions](../numeric/bessel.blood) cover the 23 previously blocked names. [Builtin enumeration](../eval/catalog.blood) filters the pinned GNU name list through the runtime registry. | The 23 names are a subset of all missing internals. Standard input currently reports EOF. Extreme orders and arguments need numerical checks. |
+| Base and models | [Data masks](../eval/data_calls.blood) support subset and transform. [Table methods](../tables/generics.blood) implement frame conversion, scaling and split replacement. [Model methods](../numeric/likelihood.blood) add likelihood, AIC, BIC, sequential and multiple-model linear ANOVA. | The single-model ANOVA path requires an lm fit. Analysis of deviance and additional S3 methods remain open. |
+| SEXP and ALTREP | [Deferred integer labels](../altrep/deferred.blood) support bounded reads, indexed selection and GNU version 3 serialization. [Attribute graphs](../sexp/attribute_graph.blood) link fresh vector handles and preserve cycles in an explicit R list archive. | Dense snapshots reject cycles. The archive requires the graph API to reconstruct edges. Other deferred and wrapped classes still have dense fallbacks. |
+| Numerical methods | [Symmetric rotations and Cholesky](../numeric/eigen.blood), [complex Schur iteration](../numeric/schur.blood), column-pivoted QR, full SVD bases, complex inverse functions, GLM standard errors and [optimizer directions](../optimization/directions.blood) | The algorithms are native Blood implementations. Pivoted QR retains the existing packed representation. Projected limited-memory BFGS shares a line search with the other gradient methods. |
+| Graphics | [Color conversion](../graphics/colors.blood), [grid and raster drawing](../graphics/grid.blood), and [multipage PDF and PostScript](../graphics/documents.blood) | The document writers translate the shapes emitted by the plotter, approximate curves and composite alpha onto white. Raster cells use nearest-neighbor drawing. Font metrics, transforms, replay and bitmap output remain incomplete. |
+
+The broader package and native routine migration stays separate. The grid registration here exposes the new drawing primitives.
+
+## Original inventory
+
 Source audit at [9b477f14c](https://github.com/bernaferrari/R-rust/tree/9b477f14c). Start with **argument and binding inspection, missing base generics, and the internal dispatch table**. These affect interpreted code, imported bytecode and package closures together. This is a source inventory. No interpreter, fixture or oracle was run.
 
 | Surface | Reference | Gap found by inspecting Blood |

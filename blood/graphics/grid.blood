@@ -7,7 +7,12 @@ priv fn grid_operation(name: str) -> bool {
 
 priv fn raster_value(x: Value, maximum: f64) -> Value fails { Error } {
     if x.classes.contains("raster") { return x.clone() }
-    if x.kind == .List { return raster_value(as_data_matrix(x)?,maximum)? }
+    if x.kind == .List {
+        if !x.classes.contains("data.frame") { fail Error { message: "invalid raster data" } }
+        let matrix = as_data_matrix(x)?
+        if matrix.kind == .List { fail Error { message: "invalid raster columns" } }
+        return raster_value(matrix,maximum)?
+    }
     let shape = if x.dim.is_empty() { [x.len(),1u64] } else { x.dim.clone() }
     if shape.len() < 2 || shape.len() > 3 || matrix_count(shape)? != x.len() { fail Error { message: "invalid raster dimensions" } }
     let layers = shape.get_cloned(2) ?? 1
@@ -55,8 +60,9 @@ priv fn raster_draw(mut d: PlotSurface, v: Viewport, image: Value, left: f64, bo
 }
 
 priv fn grid_coordinate(x: Value, span: f64, i: u64) -> f64 fails { Error } {
-    if !x.is_numeric() || x.len() == 0 { fail Error { message: "invalid unit" } }
+    if !x.is_numeric() || x.len() == 0 || x.is_na(i%x.len()) { fail Error { message: "invalid unit" } }
     let value = x.numeric_at(i%x.len())
+    if !value.is_finite() { fail Error { message: "non-finite grid coordinate" } }
     let unit = x.attrs.lookup("unit") ?? string("npc")
     match unit.text(0) {
         "npc" | "native" => value

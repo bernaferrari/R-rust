@@ -1,0 +1,70 @@
+namespace rblood
+
+priv struct TaskCallback {
+    id: u64
+    name: str
+    fun: Value
+    data: Value
+    extra: bool
+}
+
+priv fn task_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "getTaskCallbackNames" { return Value { kind: .Character,strings: s.tasks.map { t => t.name.clone() } } }
+    if args.is_empty() { fail Error { message: "missing callback argument" } }
+    if name == "removeTaskCallback" {
+        if args[0].len() != 1 { fail Error { message: "invalid callback identifier" } }
+        for i in 0..s.tasks.len() {
+            if (args[0].kind == .Character && args[0].text(0) == s.tasks[i].name) ||
+                (args[0].is_numeric() && args[0].numeric_at(0) == (i+1).to_f64()) {
+                let _ = try s.tasks.remove(i)
+                return logical(true)
+            }
+        }
+        return logical(false)
+    }
+    if !(args[0].kind is .Closure | .Builtin) { fail Error { message: "callback must be a function" } }
+    let index = s.tasks.len()+1
+    let label = string_arg(args,names,"name",2,"$index")
+    let slot = argument(names,"data",1)
+    let data = if slot is .Some(i) { args[i].clone() } else { Value {} }
+    s.next_task += 1
+    s.tasks.push(TaskCallback { id: s.next_task,name: label.clone(),fun: args[0].clone(),data,extra: slot.is_some() })
+    s.captures += 1
+    let value = integer(index.to_i64())
+    value.names = [label]
+    value
+}
+
+priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, visible: bool) -> bool fails { Error, Jump } {
+    let expr = quoted(mut s,0,node,"quote",0)?
+    let args = [expr,result.clone(),logical(true),logical(visible)]
+    if task.extra { args.push(task.data.clone()) }
+    let keep = invoke_values(mut s,0,task.fun,args,Vec.filled(args.len(),""))?
+    condition_true(keep)?
+}
+
+// Snapshot IDs, allowing a callback to remove itself or register its
+// successor without invalidating iteration or running the successor early.
+priv fn finish_tasks(mut s: Runtime, node: u64, result: Value) {
+    if s.tasks.is_empty() { return }
+    let visible = s.visible
+    let error = s.last_error.clone()
+    let binding = s.last_binding
+    defer { s.visible = visible; s.last_error = move error; s.last_binding = binding }
+    let ids = s.tasks.map { task => task.id }
+    for id in ids {
+        let i: u64 = 0
+        while i < s.tasks.len() && s.tasks[i].id != id { i += 1 }
+        if i == s.tasks.len() { continue }
+        let callback = s.tasks[i].clone()
+        let keep = call_task(mut s,callback,node,result,visible) catch {
+            Error { message,.. } => { s.diagnostics.push("callback '${callback.name}': $message\n"); false }
+            _ => { s.diagnostics.push("error in callback '${callback.name}'\n"); false }
+        }
+        if !keep {
+            for j in 0..s.tasks.len() {
+                if s.tasks[j].id == id { let _ = try s.tasks.remove(j); break }
+            }
+        }
+    }
+}

@@ -91,6 +91,11 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     for id in roots { items.push(quoted(mut s,env,id,"quote",0)?) }
     s.visible = true
     let out = as_expression(move items,[])
-    if io_flag(args,names,"keep.source",6,false) { attach_source(mut out,source,spans) }
+    let keep = s.options.lookup("keep.source") ?? logical(false)
+    if io_flag(args,names,"keep.source",6,condition_true(keep)?) {
+        let filename = io_string(args,names,"file",0,"<text>")
+        let data = s.options.lookup("keep.parse.data") ?? logical(true)
+        attach_source(mut out,source[0..consumed],spans,filename,condition_true(data)?)?
+    }
     out
 }
