@@ -68,7 +68,7 @@ pub fn Sexptype.code(t: Sexptype) -> i64 {
 }
 
 priv fn primitive_special(name: str) -> bool {
-    name is "if" | "while" | "for" | "repeat" | "break" | "next" | "return" | "function" |
+    name is "Exec" | "Tailcall" | "if" | "while" | "for" | "repeat" | "break" | "next" | "return" | "function" |
         "quote" | "substitute" | "switch" | "missing" | "call" | "declare" | "on.exit" | "forceAndCall" |
         "{" | "[" | "[[" | "$" | "@" | "[<-" | "[[<-" | "$<-" | "@<-" | "<-" | "=" |
         "<<-" | "&&" | "||" | "~" | ".Internal" | "UseMethod" | "expression"

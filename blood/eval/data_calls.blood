@@ -1,0 +1,61 @@
+namespace rblood
+
+priv fn masked_actual(mut s: Runtime, scope: u64, a: Actual) -> Value fails { Error, Jump } {
+    let p = s.promises[a.promise].clone()
+    if direct_promise_value(p) is .Some(handle) { return heap_value(s.heap,handle)? }
+    if p.absent || s.code[p.node].kind == .Missing { return Value { kind: .Missing } }
+    eval(mut s,scope,p.node)?
+}
+
+priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = collect_actuals(mut s,env,call)?
+    let transform = name.starts_with("transform")
+    let formals = if transform { ["_data","..."] } else { ["x","subset","select","drop","..."] }
+    let slots = match_formals(s,formals,actuals)?
+    let .Some(first) = slots[0] else { fail Error { message: "missing data argument" } }
+    let x = force_promise(mut s,actuals[first].promise,formals[0],env)?
+    if name is "transform" | "subset" {
+        let classes = s3_classes(s,x)
+        if s3_select(mut s,env,name,"",classes,0,true)? is .Some(method) {
+            let state = Dispatch { generic: name.clone(),classes,actuals,call_env: env,invocation: s.current_call }
+            return s3_invoke(mut s,move state,method)?
+        }
+    }
+    let frame = x.classes.contains("data.frame")
+    if transform {
+        let out = frame_conversion(x,[x.clone()],[""])?
+        let mask = data_mask(mut s,env,out)?
+        // All right-hand sides see the original columns.
+        for i in 0..actuals.len() {
+            if i == first { continue }
+            let value = masked_actual(mut s,mask,actuals[i])?
+            let key = actuals[i].name
+            if key.is_empty() { fail Error { message: "transform requires named columns" } }
+            out = replace_frame("$$<-",[out,string(key),value])?
+        }
+        s.visible = true
+        return out
+    }
+    let mask = if frame { data_mask(mut s,env,x)? } else { env }
+    let rows = if slots[1] is .Some(i) { masked_actual(mut s,mask,actuals[i])? } else { Value { kind: .Missing } }
+    if rows.kind != .Missing {
+        if rows.kind != .Logical { fail Error { message: "'subset' must be logical" } }
+        for i in 0..rows.len() { if rows.is_na(i) { rows.nums[i] = 0.0 } }
+        rows.na.clear()
+    }
+    s.visible = true
+    if !frame && x.dim.len() != 2 { return subset("[",[x,rows],["",""])? }
+    let cols = Value { kind: .Missing }
+    if slots[2] is .Some(i) {
+        let labels = if frame { x.names.clone() } else { axis_labels(x,1) }
+        let indices = Value { kind: .List,names: labels.clone(),items: Vec.from_fn<Value>(labels.len()) { k => integer((k+1).to_i64()) } }
+        let select = data_mask(mut s,env,indices)?
+        cols = masked_actual(mut s,select,actuals[i])?
+    }
+    let drop = lookup_argument(mut s,env,actuals,slots[3],"drop",logical(false))?
+    s.visible = true
+    if frame { return frame_subset([x,rows,cols],true,condition_true(drop)?)? }
+    subset("[",[x,rows,cols,drop],["","","","drop"])?
+}

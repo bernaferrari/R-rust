@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_special(name: str) -> bool {
-    name is "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+    name is "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
         "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
@@ -77,7 +77,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     let ids = call.args
     let n = ids.len() - 1
     let required: u64 = match name {
-        "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
+        "Exec" | "Tailcall" | "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
         "forceAndCall" | "if" | "::" | ":::" | "replicate" => 2
         _ => 1
     }
@@ -109,6 +109,8 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
             s.visible = true
             list
         }
+        "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" => data_call(mut s,env,call,name)?
+        "Exec" | "Tailcall" => tail_call(mut s,env,call,name)?
         "evalq" | "local" => eval_quoted(mut s,env,call,name)?
         "with" | "with.default" | "within" | "within.list" | "within.data.frame" => scoped_data(mut s,env,call,name)?
         "forceAndCall" | "declare" | "Recall" => explicit_call(mut s,env,call,name)?

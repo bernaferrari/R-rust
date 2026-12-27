@@ -21,7 +21,7 @@ pub fn parse_count(source: str, limit: u64) -> (Program,u64) fails { Error } {
         }
     }
     let next = p.current().offset
-    (Program { nodes: p.nodes, roots },next)
+    (Program { nodes: p.nodes, spans: p.spans, roots },next)
 }
 
 priv struct Parser {
@@ -30,6 +30,7 @@ priv struct Parser {
     limit: u64 = std.u64.MAX
     nodes: Vec<Node> = []
     depth: u64 = 0
+    spans: Vec<(u64,u64)> = []
     blocks: u64 = 0
     placeholders: u64 = 0
 }
@@ -84,7 +85,9 @@ priv fn Parser.statements(mut p: Parser, block: bool) -> Vec<u64> fails { Error 
     p.newlines()
     while !(p.current().tag is .Eof) && !(block && p.at("}")) {
         if !block && expressions.len() >= p.limit { break }
+        let start = p.current().offset
         expressions.push(p.expression(0, false)?)
+        if !block { p.spans.push((start,p.current().offset)) }
         if p.eat(";") || p.eat("\n") {
             p.newlines()
         } else if !(p.current().tag is .Eof) && !(block && p.at("}")) {

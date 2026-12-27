@@ -1,0 +1,51 @@
+namespace rblood
+
+// Top-level spans come from the parser, so a semicolon inside a quoted
+// string, function body or raw literal never splits a source reference.
+priv fn attach_source(mut out: Value, source: str, spans: Vec<(u64,u64)>) {
+    let file = Value { kind: .Character,strings: source.split("\n"),classes: ["srcfilecopy","srcfile"] }
+    let refs = Value { kind: .List }
+    let pos: u64 = 0
+    let row: u64 = 1
+    let line: u64 = 0
+    let col: u64 = 1
+    for i in 0..spans.len() {
+        let (start,end) = spans[i]
+        let fields = Value { kind: .Integer,classes: ["srcref"] }
+        let first_column: u64 = 1
+        let stop = end
+        while stop > start && (source.byte(stop-1) is ' ' | '\t' | '\r') { stop -= 1 }
+        for bound in [start,stop] {
+            while pos < bound {
+                let b = source.byte(pos)
+                pos += 1
+                if b == '\n' { row += 1; line = pos; col = 1 }
+                else if b == '\t' { col += 8-(col-1)%8 }
+                else if (b & 192) != 128 { col += 1 }
+            }
+            fields.nums.push(row.to_f64())
+            fields.nums.push((pos-line).to_f64()+math_truth(bound == start))
+            if bound == start { first_column = col }
+        }
+        fields.nums.push(first_column.to_f64())
+        fields.nums.push((col-1).to_f64())
+        let first = fields.nums[0]
+        let last = fields.nums[2]
+        fields.nums.push(first)
+        fields.nums.push(last)
+        refs.items.push(move fields)
+    }
+    out.attrs.insert("srcfile",move file)
+    out.attrs.insert("srcref",move refs)
+}
+
+priv fn source_lines(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let src = args[0]
+    if src.kind != .Character { fail Error { message: "invalid source file" } }
+    let first = checked_count(numeric_arg(args,names,"first",1,1.0))?
+    let last = checked_count(numeric_arg(args,names,"last",2,src.len().to_f64()))?
+    let lines = Value { kind: .Character }
+    if first == 0 || first > last || first > src.len() { return lines }
+    lines.strings = src.strings.slice(first-1,std.num.min(src.len(),last))
+    lines
+}

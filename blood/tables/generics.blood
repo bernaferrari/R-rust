@@ -1,0 +1,108 @@
+namespace rblood
+
+priv fn table_generic(name: str) -> bool {
+    name is "as.data.frame" | "as.data.frame.default" | "as.data.frame.matrix" | "as.data.frame.list" |
+        "as.data.frame.vector" | "as.data.frame.data.frame" | "scale" | "scale.default" |
+        "split<-" | "split<-.default" | "split<-.data.frame" | "anova" | "anova.lm" |
+        "logLik" | "logLik.lm" | "logLik.glm" | "AIC" | "BIC"
+}
+
+priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let out = Value {}
+    if x.classes.contains("data.frame") { out = x.clone() }
+    else if x.kind == .Null { out = data_frame([],[])? }
+    else if x.dim.len() == 2 {
+        let (n,p) = matrix_shape(x)?
+        let labels = axis_labels(x,1)
+        out = Value { kind: .List,classes: ["data.frame"] }
+        for j in 0..p {
+            let column = gather(x,Vec.from_fn<u64>(n) { i => i+j*n },false)
+            model_add(mut out,labels.get_cloned(j) ?? "V${j+1}",move column)
+        }
+        let rows = axis_labels(x,0)
+        out.attrs.insert("row.names",if rows.is_empty() { row_numbers(n) } else { Value { kind: .Character,strings: rows } })
+    } else if x.kind == .List { out = data_frame(x.items,x.names)? }
+    else {
+        let label = string_arg(args,names,"optional.name",std.u64.MAX,"x")
+        let col = x.clone()
+        col.names.clear()
+        out = data_frame([col],[label])?
+        if !x.names.is_empty() && !x.names.contains("") && !x.name_na.contains(true) {
+            let seen: Set<str> = Set.new()
+            for key in x.names { let _ = seen.insert(key.clone()) }
+            if seen.len() == x.len() { out.attrs.insert("row.names",Value { kind: .Character,strings: x.names.clone() }) }
+        }
+    }
+    if argument(names,"row.names",1) is .Some(j) && args[j].kind != .Null {
+        let rows = args[j]
+        if rows.len() != frame_rows(out) || rows.na.contains(true) { fail Error { message: "invalid 'row.names' length" } }
+        let seen: Set<str> = Set.new()
+        for i in 0..rows.len() { if !seen.insert(rows.text(i)) { fail Error { message: "duplicate 'row.names' are not allowed" } } }
+        out.attrs.insert("row.names",rows.clone())
+    }
+    out
+}
+
+priv fn scale_columns(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let out = as_data_matrix(x)?
+    let (n,p) = matrix_shape(out)?
+    if !out.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    out.kind = .Double
+    for j in 0..2 {
+        let key = if j == 0 { "center" } else { "scale" }
+        let option = if argument(names,key,j+1) is .Some(k) { args[k].clone() } else { logical(true) }
+        let automatic = option.kind == .Logical
+        if automatic && !condition_true(option)? { continue }
+        if !automatic && (!option.is_numeric() || option.len() != p) { fail Error { message: "length of '$key' must equal the number of columns of 'x'" } }
+        let constants = if automatic { Value { kind: .Double,names: axis_labels(out,1) } } else { option.clone() }
+        for col in 0..p {
+            if automatic {
+                let count = 0.0
+                let sum = 0.0
+                for row in 0..n {
+                    let i = row+col*n
+                    if out.is_na(i) || out.is_nan(i) { continue }
+                    count += 1.0
+                    let z = out.nums[i]
+                    if j == 0 { sum += z } else { sum += z*z }
+                }
+                constants.nums.push(if j == 0 { sum/count } else { (sum/(count-1.0).max(1.0)).sqrt() })
+            }
+            let a = constants.numeric_at(col)
+            for row in 0..n {
+                let i = row+col*n
+                if constants.is_na(col) { out.mark_na(i) }
+                else if j == 0 { out.nums[i] -= a }
+                else { out.nums[i] /= a }
+            }
+        }
+        out.attrs.insert("scaled:$key",move constants)
+    }
+    out
+}
+
+priv fn assign_groups(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 3 { fail Error { message: "missing split replacement" } }
+    let f = grouped_factor(args[1],io_flag(args,names,"drop",std.u64.MAX,false))?
+    let groups = group_positions(f,row_count(args[0]))?
+    let rhs = args[argument(names,"value",args.len()-1) ?? (args.len()-1)]
+    if rhs.len() == 0 && !groups.is_empty() { fail Error { message: "replacement has length zero" } }
+    let out = args[0].clone()
+    for k in 0..groups.len() {
+        if groups[k].is_empty() { continue }
+        let rows = Value { kind: .Integer,nums: groups[k].map { j => (j+1).to_f64() } }
+        let part = rhs.at(k%rhs.len())
+        if out.classes.contains("data.frame") { out = replace_frame("[<-",[out,rows,Value { kind: .Missing },part])? }
+        else { out = replace_subset("[<-",[out,rows,part])? }
+    }
+    out
+}
+
+priv fn table_method(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
+    if name.starts_with("as.data.frame") { return frame_conversion(args[0],args,names)? }
+    if name.starts_with("scale") { return scale_columns(args[0],args,names)? }
+    if name.starts_with("split") { return assign_groups(args,names)? }
+    if name.starts_with("anova") { return model_anova(args,names)? }
+    model_likelihood(name,args,names)?
+}

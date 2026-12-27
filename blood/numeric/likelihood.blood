@@ -1,0 +1,146 @@
+namespace rblood
+
+priv fn model_rss(fit: Value) -> (f64,f64,u64) fails { Error } {
+    let r = model_field(fit,"residuals")?
+    let w = model_vector(model_field(fit,"weights") ?? Value {},r.len(),1.0)?
+    let sum = 0.0
+    let adjustment = 0.0
+    let n: u64 = 0
+    for i in 0..r.len() {
+        if w.nums[i] == 0.0 { continue }
+        n += 1
+        sum += w.nums[i]*r.nums[i]*r.nums[i]
+        adjustment += w.nums[i].ln()
+    }
+    (sum,adjustment,n)
+}
+
+priv fn model_likelihood(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fit = args[0]
+    let q = decode_qr(model_field(fit,"qr")?)?
+    let family = if fit.classes.contains("glm") { model_field(model_field(fit,"family")?,"family")?.text(0) } else { "gaussian" }
+    let (rss,adjustment,count) = model_rss(fit)?
+    let n = count.to_f64()
+    let df = q.rank.to_f64()
+    let ll = 0.0
+    if family == "gaussian" {
+        if fit.classes.contains("glm") {
+            rss = model_field(fit,"deviance")?.numeric_at(0)
+            adjustment = 0.0
+            for w in model_field(fit,"prior.weights")?.nums { if w > 0.0 { adjustment += w.ln() } }
+        } else if io_flag(args,names,"REML",1,false) {
+            n -= df
+            for i in 0..q.rank { adjustment -= 2.0*q.packed.nums[i+i*q.n].abs().ln() }
+        }
+        df += 1.0
+        ll = 0.5*(adjustment-n*(1.0+(2.0*std.f64.PI).ln()+(rss/n).ln()))
+    } else if family is "poisson" | "binomial" | "Gamma" {
+        let y = model_field(fit,"y")?
+        let mu = model_field(fit,"fitted.values")?
+        let prior = model_field(fit,"prior.weights")?
+        if mu.len() != y.len() || prior.len() != y.len() { fail Error { message: "inconsistent glm fit" } }
+        let shape = if family == "Gamma" { df += 1.0; n/model_field(fit,"deviance")?.numeric_at(0) } else { 0.0 }
+        for i in 0..y.len() {
+            let w = prior.numeric_at(i)
+            if w == 0.0 { continue }
+            let v = y.numeric_at(i)
+            let m = mu.numeric_at(i)
+            if family == "poisson" { ll += w*(v*m.ln()-m-log_gamma(v+1.0)) }
+            else if family == "Gamma" { ll += w*((shape-1.0)*v.ln()-v*shape/m-log_gamma(shape)-shape*(m/shape).ln()) }
+            else {
+                let a = (w*v).round()
+                let b = w.round()-a
+                ll += log_gamma(a+b+1.0)-log_gamma(a+1.0)-log_gamma(b+1.0)
+                if a > 0.0 { ll += a*m.ln() }
+                if b > 0.0 { ll += b*(1.0-m).ln() }
+            }
+        }
+    } else { return missing(.Double) }
+    if name == "AIC" { return number(-2.0*ll+numeric_arg(args,names,"k",std.u64.MAX,2.0)*df) }
+    if name == "BIC" { return number(-2.0*ll+count.to_f64().ln()*df) }
+    let out = number(ll)
+    out.classes = ["logLik"]
+    out.attrs.insert("df",integer(df.to_i64()))
+    out.attrs.insert("nobs",integer(n.to_i64()))
+    out.attrs.insert("nall",integer(count.to_i64()))
+    out
+}
+
+// Sequential sums of squares group the estimable QR effects by term.
+// The permutation is essential when the design contains aliased columns.
+priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fit = args[0]
+    let (rss,_,n) = model_rss(fit)?
+    let q = decode_qr(model_field(fit,"qr")?)?
+    let labels: Vec<str> = []
+    let df = Value { kind: .Integer }
+    let sums = Value { kind: .Double }
+    let means = Value { kind: .Double }
+    let ratios = Value { kind: .Double }
+    let probabilities = Value { kind: .Double }
+    let residual_df = model_field(fit,"df.residual")?.numeric_at(0)
+    let variance = rss/residual_df
+    if args.len() > 1 && args[1].classes.contains("lm") {
+        let prev_df = residual_df
+        let prev_sum = rss
+        for i in 0..args.len() {
+            if !args[i].classes.contains("lm") { continue }
+            let (total,_,rows) = model_rss(args[i])?
+            if rows != n { fail Error { message: "models were not all fitted to the same size of dataset" } }
+            let d = model_field(args[i],"df.residual")?.numeric_at(0)
+            if d < residual_df { residual_df = d; variance = total/d }
+            labels.push("${i+1}")
+            means.nums.push(d)
+            ratios.nums.push(total)
+            if i == 0 { append_na(mut df); append_na(mut sums) }
+            else { df.nums.push(prev_df-d); sums.nums.push(prev_sum-total) }
+            prev_df = d
+            prev_sum = total
+        }
+        let f = Value { kind: .Double }
+        for i in 0..df.len() {
+            if df.is_na(i) || df.nums[i] == 0.0 { append_na(mut f); append_na(mut probabilities); continue }
+            let z = sums.nums[i]/df.nums[i]/variance
+            let d = df.nums[i].abs()
+            f.nums.push(z)
+            probabilities.nums.push(beta_probability(residual_df/(residual_df+d*z),0.5*residual_df,0.5*d,true))
+        }
+        let out = Value { kind: .List,classes: ["anova","data.frame"],names: ["Res.Df","RSS","Df","Sum of Sq","F","Pr(>F)"],
+            items: [means,ratios,df,sums,f,probabilities] }
+        out.attrs.insert("row.names",Value { kind: .Character,strings: labels })
+        return out
+    }
+    if fit.classes.contains("glm") { fail Error { message: "analysis of deviance requires refitting each term" } }
+    let ids = model_field(fit,"assign")?
+    let terms = model_field(fit,"terms")?
+    let titles = terms.attrs.lookup("term.labels") ?? Value {}
+    let effects = model_field(fit,"effects")?
+    if ids.len() != q.p || effects.len() < q.rank { fail Error { message: "invalid model effects" } }
+    for k in 0..titles.len() {
+        let count = 0.0
+        let sum = 0.0
+        for i in 0..q.rank {
+            if ids.numeric_at(q.pivot[i]) != (k+1).to_f64() { continue }
+            count += 1.0
+            sum += effects.nums[i]*effects.nums[i]
+        }
+        if count == 0.0 { continue }
+        let f = sum/count/variance
+        labels.push(titles.text(k))
+        df.nums.push(count)
+        sums.nums.push(sum)
+        means.nums.push(sum/count)
+        ratios.nums.push(f)
+        probabilities.nums.push(beta_probability(residual_df/(residual_df+count*f),0.5*residual_df,0.5*count,true))
+    }
+    labels.push("Residuals")
+    df.nums.push(residual_df)
+    sums.nums.push(rss)
+    means.nums.push(variance)
+    append_na(mut ratios)
+    append_na(mut probabilities)
+    let out = Value { kind: .List,classes: ["anova","data.frame"],names: ["Df","Sum Sq","Mean Sq","F value","Pr(>F)"],
+        items: [df,sums,means,ratios,probabilities] }
+    out.attrs.insert("row.names",Value { kind: .Character,strings: labels })
+    out
+}

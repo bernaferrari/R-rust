@@ -4,6 +4,24 @@ namespace rblood
 // conditions here, where an active handler can muffle or escalate them.
 priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     initialize_files(mut s.files)
+    let con_pos: u64 = if name == "writeLines" { 1 } else { 0 }
+    let target = argument(names,"con",con_pos)
+    if name == "writeLines" && (target.is_none() || (target is .Some(j) && args[j].classes.contains("terminal"))) {
+        let .Some(k) = argument(names,"text",0) else { fail Error { message: "missing text" } }
+        let sep = io_string(args,names,"sep",2,"\n")
+        for i in 0..args[k].len() {
+            let line = "${args[k].text(i)}$sep"
+            if target is .Some(j) { stream_write(mut s,args[j],line)? }
+            else { emit_output(mut s,line)? }
+        }
+        return Value {}
+    }
+    if target is .Some(j) && args[j].classes.contains("terminal") {
+        if name == "isOpen" { return logical(true) }
+        if name == "flush" { return Value {} }
+        if name == "readLines" && args[j].text(0) == "0" { return Value { kind: .Character } }
+        fail Error { message: "invalid operation on a standard connection" }
+    }
     if name == "scan" { return scan_input(mut s,args,names)? }
     if name == "readLines" {
         let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }

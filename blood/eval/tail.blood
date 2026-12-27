@@ -1,0 +1,81 @@
+namespace rblood
+
+// Resolve the callee while sys.function() still refers to the original
+// closure. Arguments remain syntax in the old lexical environment.
+priv struct TailRequest {
+    target: u64
+    scope: u64
+    node: u64
+    fun: Value
+}
+
+priv fn tail_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let scope = env
+    let node = s.code.len()
+    if name == "Exec" {
+        let slots = syntax_slots(s,call,["expr","envir"])?
+        let .Some(i) = slots[0] else { return lookup_failure(mut s,env,"expr",.Missing)? }
+        let expr = eval(mut s,env,call.args[i+1])?
+        if expr.kind == .Expression && expr.len() == 1 { expr = expr.items[0].clone() }
+        if expr.kind != .Language { fail Error { message: "\"expr\" must be a call expression" } }
+        if slots[1] is .Some(j) && s.code[call.args[j+1]].kind != .Missing {
+            let selected = eval(mut s,env,call.args[j+1])?
+            scope = lookup_environment(s,selected)?
+        }
+        node = install_language(mut s,expr,0)?
+    } else {
+        if call.args.len() < 2 || s.code[call.args[1]].kind == .Missing {
+            return lookup_failure(mut s,env,"FUN",.Missing)?
+        }
+        let tail = call.clone()
+        let _ = tail.args.remove(0) ?? 0
+        let _ = tail.names.remove(0) ?? ""
+        s.code.push(move tail)
+    }
+    // Cleanup and eval contexts must not be bypassed. In particular an
+    // on.exit action can inspect or replace the result of an ordinary call.
+    let pos = s.stack.len()
+    while pos > 0 {
+        pos -= 1
+        let frame = s.stack[pos]
+        if s.frames[frame].exits.len() > s.frames[frame].exit_cursor { break }
+        if frame != env || s.frames[frame].function_id.is_none() { continue }
+        let expr = s.code[node].clone()
+        if expr.kind != .Call || expr.args.is_empty() { break }
+        let head = s.code[expr.args[0]].clone()
+        let fun = if head.kind is .Symbol | .Quoted | .String { lookup_symbol(mut s,scope,head.text,true)? }
+            else { eval(mut s,scope,expr.args[0])? }
+        if !(fun.kind is .Closure | .Builtin) { fail Error { message: "attempt to apply non-function" } }
+        fail Jump.Tail(TailRequest { target: frame,scope,node,fun })
+    }
+    eval(mut s,scope,node)?
+}
+
+// A tail transfer unwinds the evaluator and VM before entering another
+// closure. Only the promise environments survive, never the dynamic stack.
+priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> Value fails { Error, Jump } {
+    let saved = s.current_call
+    defer { s.current_call = saved }
+    let function_id = id
+    let args = actuals.clone()
+    let dispatch = move method
+    loop {
+        let env = prepare_closure(mut s,caller,function_id,args,std.mem.replace(mut dispatch,.None))?
+        let fun = s.code[s.closures[function_id].node]
+        let body = fun.args[fun.names.len()]
+        let transfer = run_activation(mut s,env,env,.Closure { id: function_id,body }) catch {
+            Jump.Tail(request) if request.target == env => {
+                let call = s.code[request.node].clone()
+                s.current_call = .Some(request.node)
+                if request.fun.kind == .Builtin {
+                    return eval_primitive_call(mut s,request.scope,call,request.fun.strings[0])?
+                }
+                function_id = request.fun.id
+                args = collect_actuals(mut s,request.scope,call)?
+                continue
+            }
+            _ => ?
+        }
+        return transfer
+    }
+}

@@ -79,6 +79,11 @@ priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: 
 }
 
 priv fn stream_write(mut s: Runtime, con: Value, text: str) fails { Error } {
+    if con.classes.contains("terminal") {
+        if con.text(0) == "1" { emit_output(mut s,text)?; return }
+        if con.text(0) == "2" { emit_diagnostic(mut s,text)?; return }
+        fail Error { message: "cannot write to this connection" }
+    }
     write_data(mut s.files,con,std.bytes.of_str(text))?
     publish_text(mut s,con,false)?
 }

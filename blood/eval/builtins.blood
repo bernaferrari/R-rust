@@ -2,6 +2,9 @@ namespace rblood
 
 @derive(Copy)
 priv enum PrimitiveGroup {
+    TableMethod
+    Inspection
+    Standard
     Output
     Resource
     SexpTools
@@ -65,7 +68,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "body" | "formals" | "is.recursive" | "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
         "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
         "cat" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
-        "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "makeActiveBinding" => .Some(.Binding)
+        "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "activeBindingFunction" | "makeActiveBinding" => .Some(.Binding)
         "sys.frames" | "sys.calls" | "sys.parents" | "sys.status" | "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
@@ -74,6 +77,9 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "...length" | "...names" | "...elt" => .Some(.Dots)
         "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" | "restartFormals" | "print.restart" | "invokeRestartInteractively" => .Some(.Restarts)
         _ => {
+            if table_generic(name) { return .Some(.TableMethod) }
+            if inspection_name(name) { return .Some(.Inspection) }
+            if standard_name(name) { return .Some(.Standard) }
             if lookup_builtin_name(name) { return .Some(.Environment) }
             if condition_builtin_name(name) { return .Some(.Condition) }
             if is_resource_builtin(name) { return .Some(.Resource) }
@@ -148,6 +154,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if consumes_random { import_random(mut s)? }
     defer { if consumes_random { export_random(mut s) } }
     let result = match group {
+        .TableMethod => return table_method(name,args,names)?
+        .Inspection => return inspection_builtin(mut s,env,name,args,names)?
+        .Standard => return standard_builtin(mut s,env,name,args,names)?
         .Resource => return resource_builtin(mut s,env,name,args,names)?
         .SexpTools => return sexp_builtin(mut s,env,name,args,names)?
         .Series => {

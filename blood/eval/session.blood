@@ -43,6 +43,8 @@ priv struct Runtime {
     files: Files = Files {}
     memory: Memory = Memory {}
     domains: Map<str, str> = Map.new()
+    pending_trace: Vec<str> = []
+    traceback: Vec<str> = []
     last_error: str = ""
     classes: Map<str, ClassDef> = Map.new()
     methods: MethodRegistry = MethodRegistry {}
@@ -63,6 +65,9 @@ priv struct Runtime {
 
 @derive(Copy)
 priv struct Closure {
+    debug: bool = false
+    once: bool = false
+    traced: bool = false
     bytecode: Option<u64> = .None
     plan: Option<u64> = .None
     calls: u64 = 0
@@ -120,6 +125,7 @@ priv struct Promise {
 }
 
 priv enum Jump {
+    Tail(TailRequest)
     Reported(Error)
     Muffle
     Resume { id: u64, args: Vec<Value>, names: Vec<str> }
@@ -165,12 +171,13 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     let value = Value {}
     for root in roots {
         defer unwind_internal(mut s.runtime,0)
+        s.runtime.pending_trace.clear()
         value = eval_submission(mut s.runtime,root) catch {
-            Jump.Reported(e) => fail e
+            Jump.Reported(e) => { s.runtime.traceback = std.mem.take(mut s.runtime.pending_trace); fail e }
             Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
-            Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
+            Jump.Tail(_) | Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
-            Error { message, call } => fail Error { message, call }
+            Error { message, call } => { s.runtime.traceback = std.mem.take(mut s.runtime.pending_trace); fail Error { message, call } }
         }
         s.runtime.last_binding = result_binding(s.runtime,root)
         if heap_due(s.runtime.heap) { s.runtime.resources.pending = true }

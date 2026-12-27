@@ -1,0 +1,110 @@
+namespace rblood
+
+// Real-order cylindrical functions. Evaluate the scaled integrands
+// directly to keep exp(x) out of intermediate values for I and K.
+priv fn bessel_asymptotic(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
+    let a = 1.0
+    let even = 1.0
+    let odd = 0.0
+    let modified = name is "besselI" | "besselK"
+    for k in 1..25 {
+        let j = k.to_f64()
+        let b = 2.0*j-1.0
+        let term = a*(4.0*nu*nu-b*b)/(8.0*x*j)
+        if term.abs() > a.abs() { break }
+        a = term
+        if modified { even += if name == "besselI" && k%2 == 1 { -a } else { a } }
+        else if k%2 == 0 { even += if k%4 == 0 { a } else { -a } }
+        else { odd += if k%4 == 1 { a } else { -a } }
+        if a.abs() < 1.0e-17 { break }
+    }
+    if name == "besselK" { return (std.f64.PI/(2.0*x)).sqrt()*even*(if scaled { 1.0 } else { (-x).exp() }) }
+    if name == "besselI" { return even/(2.0*std.f64.PI*x).sqrt()*(if scaled { 1.0 } else { x.exp() }) }
+    let t = x-(nu+0.5)*std.f64.PI/2.0
+    let z = if name == "besselJ" { even*t.cos()-odd*t.sin() } else { even*t.sin()+odd*t.cos() }
+    (2.0/(std.f64.PI*x)).sqrt()*z
+}
+
+priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
+    if x == 0.0 {
+        if name == "besselK" { return std.f64.INFINITY }
+        if name == "besselY" { return -std.f64.INFINITY }
+        return math_truth(nu == 0.0)
+    }
+    if x > 32.0+nu*nu { return bessel_asymptotic(name,x,nu,scaled) }
+    if name == "besselI" || (name == "besselJ" && (x < 9.0 || nu > x)) {
+        let a = (nu*(0.5*x).ln()-log_gamma(nu+1.0)-(if scaled { x } else { 0.0 })).exp()
+        let sum = a
+        let ratio = (if name == "besselI" { 0.25 } else { -0.25 })*x*x
+        for k in 1..8193 {
+            let j = k.to_f64()
+            a *= ratio/(j*(nu+j))
+            sum += a
+            if a.abs() <= 1.0e-16*sum.abs() { break }
+        }
+        return sum
+    }
+    // Schlaefli representation. Simpson panels resolve the oscillatory
+    // part separately from the exponentially decaying half-line.
+    let n = 512u64+8*std.num.min(4096u64,(x+nu).to_u64())
+    let end = math_scalar("asinh",(50.0+nu*10.0)/x,0.0).max(1.0).min(708.0)
+    let phase = std.f64.PI*nu
+    let circular = 0.0
+    let tail = 0.0
+    for i in 0..(n+1) {
+        let w = if i == 0 || i == n { 1.0 } else if i%2 == 0 { 2.0 } else { 4.0 }
+        let u = i.to_f64()/n.to_f64()
+        let t = u*end
+        if name == "besselK" {
+            let v = -x*(t.cosh()-(if scaled { 1.0 } else { 0.0 }))
+            tail += w*0.5*((v+nu*t).exp()+(v-nu*t).exp())
+        } else {
+            let theta = std.f64.PI*u
+            let a = x*theta.sin()-nu*theta
+            let v = -x*t.sinh()
+            if name == "besselJ" {
+                circular += w*a.cos()
+                tail -= w*phase.sin()*(v-nu*t).exp()/std.f64.PI
+            } else {
+                circular += w*a.sin()
+                tail -= w*((v+nu*t).exp()+phase.cos()*(v-nu*t).exp())/std.f64.PI
+            }
+        }
+    }
+    (circular+tail*end)/(3.0*n.to_f64())
+}
+
+priv fn bessel_vector(name: str, args: Vec<Value>, names: Vec<str>, internal: bool) -> Value fails { Error } {
+    let .Some(i) = argument(names,"x",0) else { fail Error { message: "missing x" } }
+    let .Some(j) = argument(names,"nu",1) else { fail Error { message: "missing nu" } }
+    let x = args[i]
+    let nu = args[j]
+    if !x.is_numeric() || !nu.is_numeric() { fail Error { message: "non-numeric argument to mathematical function" } }
+    let scaled = (name is "besselI" | "besselK") && (if internal { numeric_arg(args,names,"expo",2,1.0) == 2.0 } else { io_flag(args,names,"expon.scaled",2,false) })
+    let out = Value { kind: .Double }
+    if x.len() == 0 || nu.len() == 0 { return out }
+    let count = std.num.max(x.len(),nu.len())
+    if count > MAX_LENGTH { fail Error { message: "result too large" } }
+    for k in 0..count {
+        let a = k%x.len()
+        let b = k%nu.len()
+        if x.is_na(a) || nu.is_na(b) { append_na(mut out); continue }
+        let z = x.numeric_at(a)
+        let order = nu.numeric_at(b)
+        let v = order.abs()
+        if z < 0.0 || z.is_nan() || !v.is_finite() { out.nums.push(std.f64.NAN); continue }
+        if !z.is_finite() { out.nums.push(if name == "besselI" && !scaled { std.f64.INFINITY } else { 0.0 }); continue }
+        let answer = bessel_positive(name,z,v,scaled)
+        if order < 0.0 && name != "besselK" {
+            let angle = v*std.f64.PI
+            if v == v.trunc() {
+                if name != "besselI" { answer *= angle.cos() }
+            } else if name == "besselI" {
+                answer += 2.0/std.f64.PI*angle.sin()*bessel_positive("besselK",z,v,false)*(if scaled { (-z).exp() } else { 1.0 })
+            } else if name == "besselJ" { answer = angle.cos()*answer-angle.sin()*bessel_positive("besselY",z,v,false) }
+            else { answer = angle.cos()*answer+angle.sin()*bessel_positive("besselJ",z,v,false) }
+        }
+        out.nums.push(answer)
+    }
+    out
+}

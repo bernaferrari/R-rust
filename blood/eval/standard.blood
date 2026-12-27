@@ -1,0 +1,83 @@
+namespace rblood
+
+priv fn standard_name(name: str) -> bool {
+    name is "stdin" | "stdout" | "stderr" | "getNamespaceValue" | "isNamespaceEnv" |
+        "isRegisteredNamespace" | "strtoi" | "validEnc" | "validUTF8" | "str2lang" |
+        "str2expression" | "t.default" | "bitwiseAnd" | "bitwiseNot" | "bitwiseOr" |
+        "bitwiseXor" | "bitwiseShiftL" | "bitwiseShiftR" | "besselI" | "besselK" | "besselJ" | "besselY"
+}
+
+priv fn strtoi_element(input: str, radix: u64) -> Option<f64> {
+    let text = std.text.lower(input.trim())
+    let negative = text.starts_with("-")
+    let i: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    if i >= text.len() { return .None }
+    let base = radix
+    if (base == 0 || base == 16) && text[i..].starts_with("0x") { base = 16; i += 2 }
+    if base == 0 { base = if text.byte(i) == '0' { 8 } else { 10 } }
+    if i == text.len() { return .None }
+    let result: u64 = 0
+    for c in text[i..].chars() {
+        let digit = "0123456789abcdefghijklmnopqrstuvwxyz".find(std.text.from_scalar(c)) ?? 36
+        if digit >= base || result > (2147483647-digit)/base { return .None }
+        result = result*base+digit
+    }
+    .Some(if negative { -result.to_f64() } else { result.to_f64() })
+}
+
+priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "stdin" | "stdout" | "stderr" {
+        if !args.is_empty() { fail Error { message: "unused argument to '$name'" } }
+        let con = integer(if name == "stdin" { 0 } else if name == "stdout" { 1 } else { 2 })
+        con.classes = ["terminal","connection"]
+        con.id = std.u64.MAX
+        return con
+    }
+    if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
+    if name.starts_with("bitwise") {
+        let arity: u64 = if name == "bitwiseNot" { 1 } else { 2 }
+        if args.len() != arity { fail Error { message: "wrong number of operands to '$name'" } }
+        return bitwise("bitw${name[7..]}",args)?
+    }
+    if name.starts_with("bessel") { return bessel_vector(name,args,names,false)? }
+    if name == "t.default" { return transpose_matrix(args[0])? }
+    if name == "getNamespaceValue" {
+        if args.len() < 2 { fail Error { message: "missing namespace member" } }
+        let pkg = package_name(s,args[0])?
+        return package_export(mut s,env,pkg,args[1].text(0),!io_flag(args,names,"exported",2,false))?
+    }
+    if name is "isNamespaceEnv" | "isRegisteredNamespace" {
+        let op = if name == "isNamespaceEnv" { "isNamespace" } else { "isNamespaceLoaded" }
+        return package_builtin(mut s,env,op,args,names)?
+    }
+    let x = args[0]
+    if name is "str2lang" | "str2expression" {
+        if x.kind != .Character || (name == "str2lang" && x.len() != 1) { fail Error { message: "invalid text argument" } }
+        let expr = parse_input(mut s,env,[x.clone()],["text"])?
+        if name == "str2expression" { return expr }
+        if expr.len() != 1 { fail Error { message: "parsing result not of length one" } }
+        return expr.items[0].clone()
+    }
+    if name == "strtoi" {
+        let base = checked_count(numeric_arg(args,names,"base",1,0.0))?
+        if base == 1 || base > 36 { fail Error { message: "invalid base" } }
+        let out = Value { kind: .Integer }
+        for i in 0..x.len() {
+            if !x.is_na(i) && strtoi_element(x.text(i),base) is .Some(n) { out.nums.push(n) }
+            else { append_na(mut out) }
+        }
+        return out
+    }
+    if x.kind != .Character { fail Error { message: "character vector required" } }
+    let out = Value { kind: .Logical }
+    for i in 0..x.len() {
+        let valid = x.is_na(i) || (name == "validEnc" && (x.bytes.get_cloned(i) ?? false)) || valid_text_bytes(x.strings[i])
+        out.nums.push(math_truth(valid))
+    }
+    out
+}
+
+priv fn valid_text_bytes(x: str) -> bool {
+    let _ = std.text.from_utf8(std.bytes.of_str(x)) catch { std.Malformed { .. } => return false }
+    true
+}

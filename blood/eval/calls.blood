@@ -185,7 +185,7 @@ priv fn invoke_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual
     enter_closure(mut s, caller, id, actuals, .None)?
 }
 
-priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> Value fails { Error, Jump } {
+priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> u64 fails { Error, Jump } {
     let fun = s.code[s.closures[id].node].clone()
     let frame = Frame { caller, parent: .Some(s.closures[id].env), actuals: actuals.clone(),
         first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
@@ -212,8 +212,7 @@ priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>
     formal_method_bindings(mut s,id,mut frame)?
     frame.function_id = .Some(id)
     s.frames.push(move frame)
-    let body = fun.args[fun.names.len()]
-    run_activation(mut s,env,env,.Closure { id,body })?
+    env
 }
 
 priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {

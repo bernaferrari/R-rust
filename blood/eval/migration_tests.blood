@@ -1,0 +1,39 @@
+namespace rblood
+
+test "tail calls transfer control and preserve deferred arguments" {
+    let s = Session.new()
+    assert s.run("f <- function(n,bad) if(n==0) 17 else Tailcall(f,n-1,bad); f(400,stop('forced'))")?.text(0) == "17"
+    assert s.run("g <- function() Exec(quote(sum(2,3))); g()")?.text(0) == "5"
+}
+
+test "binding and dot inspection do not evaluate arguments" {
+    let s = Session.new()
+    let v = s.run("f <- function(x,...) c(getBindingType('x',environment()), getDotType(1,environment(),FALSE)); f(stop(),stop())")?
+    assert v.strings == ["delayed","delayed"]
+    assert s.run("f <- function(x) { force(x); getBindingType('x',environment()) }; f(4)")?.text(0) == "forced"
+}
+
+test "standard internals resolve before forcing their operands" {
+    let s = Session.new()
+    assert s.run(".Internal(bitwiseXor(7L,3L))")?.text(0) == "4"
+    assert s.run("eval(.Internal(str2lang('21*2')))")?.text(0) == "42"
+    let n = s.run("strtoi(c('0xff','010','-23','2147483648'))")?
+    assert n.text(0) == "255" && n.text(1) == "8" && n.text(2) == "-23" && n.is_na(3)
+    let _ = s.run("writeLines('abc',stdout())")?
+    assert s.output() == "abc\n"
+}
+
+test "transform uses original columns and subset drops unknown rows" {
+    let s = Session.new()
+    let v = s.run("d <- data.frame(a=1:3,b=c(TRUE,NA,FALSE)); subset(transform(d,a=a+5,z=a), b, select=c(z,a))")?
+    assert v.names == ["z","a"]
+    assert v.items[0].text(0) == "1" && v.items[1].text(0) == "6"
+    assert s.run("as.numeric(scale(1:3))")?.nums == [-1.0,0.0,1.0]
+}
+
+test "likelihood and sequential sums of squares share the fitted QR" {
+    let s = Session.new()
+    let v = s.run("x <- 1:5; y <- c(2,3,5,7,9); m <- lm(y~x); anova(m)")?
+    assert v.items[0].nums == [1.0,3.0]
+    assert s.run("attr(logLik(m),'df')")?.text(0) == "3"
+}

@@ -85,9 +85,12 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     if connection is .Some(id) && consumed < source.len() {
         s.files.connections[id].pending.push("${source[consumed..]}\n")
     }
+    let spans = parsed.spans.clone()
     let roots = install_program(mut s,move parsed)
     let items: Vec<Value> = []
     for id in roots { items.push(quoted(mut s,env,id,"quote",0)?) }
     s.visible = true
-    as_expression(move items,[])
+    let out = as_expression(move items,[])
+    if io_flag(args,names,"keep.source",6,false) { attach_source(mut out,source,spans) }
+    out
 }

@@ -1,0 +1,105 @@
+namespace rblood
+
+priv fn inspection_name(name: str) -> bool {
+    name is "getBindingType" | "delayedBindingExpression" | "delayedBindingEnvironment" |
+        "forcedBindingExpression" | "dotsExist" | "getDotType" | "dotDelayedExpression" |
+        "dotDelayedEnvironment" | "dotForcedExpression" | "dotsLength" | "dotsNames" | "dotsElt" |
+        "debug" | "debugonce" | "undebug" | "isdebugged" | ".primTrace" | ".primUntrace" |
+        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines"
+}
+
+// Inspection must never invoke an active binding or force a promise.
+priv fn inspect_binding(mut s: Runtime, name: str, binding: Option<Binding>) -> Value fails { Error, Jump } {
+    let state = "unbound"
+    if binding is .Some(b) {
+        if binding_missing(s,b) { state = "missing" }
+        else if b is .Active(_) { state = "active" }
+        else if b is .Lazy(id) { state = if s.promises[id].result.is_some() { "forced" } else { "delayed" } }
+        else { state = "value" }
+    }
+    if name is "getDotType" | "getBindingType" { return string(state) }
+    let expected = if name is "dotForcedExpression" | "forcedBindingExpression" { "forced" } else { "delayed" }
+    if state != expected { fail Error { message: "not a $expected binding" } }
+    let .Some(.Lazy(p)) = binding else { fail stale_sexp() }
+    if name.ends_with("Environment") {
+        s.captures += 1
+        return Value { kind: .Environment,id: s.promises[p].env }
+    }
+    promise_expression(mut s,p)?
+}
+
+priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let indexed = !(name is "dotsExist" | "dotsNames" | "dotsLength")
+    let pos: u64 = if indexed { 1 } else { 0 }
+    let scope = if args.len() > pos { lookup_environment(s,args[pos])? } else { env }
+    let inherit = args.len() <= pos+1 || condition_true(args[pos+1])?
+    let found = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots { .Some(scope) } else { .None }
+    if name == "dotsExist" { return logical(found.is_some()) }
+    let .Some(frame) = found else { fail Error { message: "'...' used in an incorrect context" } }
+    if !indexed { return dots_builtin(mut s,frame,if name == "dotsLength" { "...length" } else { "...names" },[])? }
+    if args.is_empty() { fail Error { message: "missing dots index" } }
+    if name == "dotsElt" { return dots_builtin(mut s,frame,"...elt",[args[0].clone()])? }
+    let index = stack_index(args[0],"i")?
+    if index <= 0 || index.to_u64() > s.frames[frame].dots.len() { fail Error { message: "invalid dots index" } }
+    let id = s.frames[frame].dots[index.to_u64()-1].promise
+    inspect_binding(mut s,name,.Some(.Lazy(id)))?
+}
+
+priv fn record_trace_frame(mut s: Runtime) {
+    let call = stack_call(mut s,s.stack.len()) ?? Value {}
+    if call.kind != .Null { s.pending_trace.push(deparse_value(call)) }
+}
+
+priv fn debug_entry(mut s: Runtime, id: u64) fails { Error, Jump } {
+    let f = s.closures[id]
+    if !f.debug && !f.once && !f.traced { return }
+    s.closures[id].once = false
+    let call = stack_call(mut s,s.stack.len())?
+    let prefix = if f.traced { "trace" } else { "debugging in" }
+    emit_output(mut s,"$prefix: ${deparse_value(call)}\n")?
+}
+
+priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
+    if name == "traceback" {
+        let skip = checked_count(numeric_arg(args,names,"x",0,0.0))?
+        let out = Value { kind: .List }
+        for i in 0..s.traceback.len() {
+            if i < skip { continue }
+            let text = s.traceback[i].clone()
+            out.items.push(string(text))
+            if !names.contains(".internal") { emit_output(mut s,"${s.traceback.len()-i}: $text\n")? }
+        }
+        s.visible = false
+        if out.items.is_empty() { return Value {} }
+        return out
+    }
+    if name == "browserText" { return string("") }
+    if name == "browserCondition" { return Value {} }
+    if name == "browser" {
+        if io_flag(args,names,"expr",2,true) && !s.stack.is_empty() {
+            let call = stack_call(mut s,s.stack.len())?
+            emit_output(mut s,"Called from: ${deparse_value(call)}\n")?
+        }
+        s.visible = false
+        return Value {}
+    }
+    if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
+    if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
+    if name == "getSrcLines" { return source_lines(args,names)? }
+    if name.contains("Binding") {
+        let scope = if args.len() > 1 { lookup_environment(s,args[1])? } else { env }
+        let b = s.frames[scope].locals.lookup(args[0].text(0))
+        return inspect_binding(mut s,name,b)?
+    }
+    let f = if args[0].kind == .Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
+    if f.kind != .Closure { fail Error { message: "argument must be a function" } }
+    if name == "isdebugged" { return logical(s.closures[f.id].debug || s.closures[f.id].once) }
+    if name is ".primTrace" | ".primUntrace" { s.closures[f.id].traced = name == ".primTrace" }
+    else {
+        s.closures[f.id].debug = name == "debug"
+        s.closures[f.id].once = name == "debugonce"
+    }
+    s.visible = false
+    Value {}
+}

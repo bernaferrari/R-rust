@@ -4,6 +4,7 @@ namespace rblood.syntax
 /// Offsets refer to the original UTF-8 source, in bytes, starting at zero.
 pub struct Program {
     pub nodes: Vec<Node> = []
+    pub spans: Vec<(u64,u64)> = []
     pub roots: Vec<u64> = []
 }
 

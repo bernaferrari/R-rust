@@ -41,6 +41,10 @@ priv fn binding_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
         return Value {}
     }
     let .Some(binding) = s.frames[id].locals.lookup(key) else { fail Error { message: "no binding for \"$key\"" } }
+    if name == "activeBindingFunction" {
+        if binding is .Active(fun) { return fun.clone() }
+        fail Error { message: "no active binding for \"$key\"" }
+    }
     if name == "bindingIsLocked" { return logical(s.frames[id].locked_bindings.contains(key)) }
     if name == "bindingIsActive" { return logical(binding is .Active(_)) }
     if name == "lockBinding" { let _ = s.frames[id].locked_bindings.insert(key.clone()) }
