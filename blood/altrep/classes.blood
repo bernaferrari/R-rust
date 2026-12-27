@@ -1,0 +1,194 @@
+namespace rblood
+
+/// Scalar methods are total over 0 <= i < length(state). They receive
+/// immutable state and no host capabilities. The result type determines
+/// the SEXPTYPE, so a class cannot advertise conflicting storage.
+pub enum AltReader {
+    Logical(fn(Value,u64) -> Option<bool>)
+    Integer(fn(Value,u64) -> i32)
+    Real(fn(Value,u64) -> f64)
+    Complex(fn(Value,u64) -> RComplex)
+    Raw(fn(Value,u64) -> u8)
+    String(fn(Value,u64) -> Option<str>)
+    List(fn(Value,u64) -> Value)
+}
+
+/// Registry entries are local to a session. A stream carries only the
+/// package and class names, storage type, data and attributes. A class
+/// without a codec uses its validated state verbatim in version 3.
+pub struct AltClass {
+    pub package: str
+    pub name: str
+    pub length: fn(Value) -> Result<u64,Error>
+    pub read: AltReader
+    pub region: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
+    pub summary: Option<fn(Value,str,bool) -> Option<Value>> = .None
+    pub encode: Option<fn(Value) -> Result<Value,Error>> = .None
+    pub decode: Option<fn(Value) -> Result<Value,Error>> = .None
+    pub serialize: bool = true
+}
+
+priv fn AltClass.kind(cls: AltClass) -> Type {
+    match cls.read {
+        .Logical(_) => .Logical
+        .Integer(_) => .Integer
+        .Real(_) => .Double
+        .Complex(_) => .Complex
+        .Raw(_) => .Raw
+        .String(_) => .Character
+        .List(_) => .List
+    }
+}
+
+// Indirection keeps the size of Value independent of the captured state.
+// No hidden arena handles are allowed in this data-only tree.
+priv struct CustomVector {
+    cls: AltClass
+    count: u64
+    data: Vec<Value>
+}
+
+priv fn alt_class_key(package: str, name: str) -> str { "${package.len()}/$package$name" }
+
+priv fn valid_alt_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 10000 { return false }
+    for i in 0..name.len() { if name.byte(i) == 0 { return false } }
+    true
+}
+
+pub fn Session.register_altrep(mut s: Session, move cls: AltClass) fails { Error } {
+    if cls.package == "base" || cls.package == "rblood" || !valid_alt_name(cls.package) || !valid_alt_name(cls.name) {
+        fail Error { message: "invalid ALTREP class or package name" }
+    }
+    if cls.encode.is_some() != cls.decode.is_some() {
+        fail Error { message: "ALTREP serialization requires both encode and decode methods" }
+    }
+    let key = alt_class_key(cls.package,cls.name)
+    if s.runtime.heap.alt_classes.contains(key) { fail Error { message: "ALTREP class already registered" } }
+    s.runtime.heap.alt_classes.insert(move key,move cls)
+}
+
+priv fn registered_class(heap: SexpHeap, package: str, name: str) -> AltClass fails { Error } {
+    let .Some(cls) = heap.alt_classes.lookup(alt_class_key(package,name)) else {
+        fail Error { message: "unregistered ALTREP class '$package::$name'" }
+    }
+    cls
+}
+
+// Reject references, executable objects and embedded lazy callbacks at
+// the boundary. Only ordinary portable data may become private class state.
+priv fn check_alt_data(x: Value, depth: u64) fails { Error } {
+    if depth > 100 || x.classes.contains("connection") || x.len() > MAX_LENGTH || x.custom.is_some() || x.mapping.is_some() ||
+        x.plan.is_some() || x.bytecode.is_some() || x.id != 0 || x.formal || x.s4 ||
+        !(x.kind is .Null | .Raw | .Integer | .Logical | .Double | .Complex | .Character | .List) {
+        fail Error { message: "invalid ALTREP class data" }
+    }
+    if x.pairlist && x.kind != .List { fail Error { message: "invalid ALTREP pairlist state" } }
+    validate_import_payload(x,x.len())?
+    validate_import_metadata(x,x.len())?
+    for item in x.items { check_alt_data(item,depth+1)? }
+    for key in x.attrs.keys_view() {
+        if x.attrs.get_view(key) is .Some(child) { check_alt_data(child,depth+1)? }
+    }
+}
+
+priv fn custom_vector(cls: AltClass, move state: Value) -> Value fails { Error } {
+    check_alt_data(state,0)?
+    let length_method = cls.length
+    let n = match length_method(state) {
+        .Ok(size) => size
+        .Err(e) => fail e
+    }
+    if n > XLEN_LIMIT { fail Error { message: "invalid ALTREP length" } }
+    let custom = CustomVector { cls: cls.clone(),count: n,data: [move state] }
+    Value { kind: cls.kind(),custom: .Some(move custom) }
+}
+
+pub fn Session.make_altrep(mut s: Session, package: str, name: str, move state: Value) -> Sexp fails { Error } {
+    let cls = registered_class(s.runtime.heap,package,name)?
+    let value = custom_vector(cls,move state)?
+    heap_store(mut s.runtime.heap,move value,0)?
+}
+
+pub fn Session.altrep_state(s: Session, x: Sexp) -> Value fails { Error } {
+    let _ = s.type_of(x)?
+    if !x.is_nil() && s.runtime.heap.slots[x.slot-1].payload is .Custom(v) { return v.data[0].clone() }
+    fail Error { message: "expected a registered ALTREP instance" }
+}
+
+pub fn Session.altrep_package(s: Session, x: Sexp) -> str fails { Error } {
+    let label = s.altrep_class(x)?
+    if label.is_empty() { return "" }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) && meta.shape.wrapper.is_some() { return "base" }
+    if s.runtime.heap.slots[x.slot-1].payload is .Custom(v) { return v.cls.package.clone() }
+    "base"
+}
+
+priv fn CustomVector.list_item(v: CustomVector, i: u64) -> Value fails { Error } {
+    let .List(read) = v.cls.read else { fail Error { message: "expected an ALTREP list" } }
+    let child = read(v.data[0],i)
+    check_alt_data(child,0)?
+    child
+}
+
+priv fn CustomVector.element(v: CustomVector, i: u64) -> Value {
+    if i >= v.count { return Value {} }
+    let state = v.data[0]
+    match v.cls.read {
+        .Logical(read) => if read(state,i) is .Some(b) { logical(b) } else { missing(.Logical) }
+        .Integer(read) => {
+            let z = read(state,i)
+            if z == NA_INTEGER { missing(.Integer) } else { integer(z.to_i64()) }
+        }
+        .Real(read) => {
+            let z = read(state,i)
+            if is_na_real(z) { missing(.Double) } else { number(z) }
+        }
+        .Complex(read) => {
+            let z = read(state,i)
+            if is_na_real(z.real) || is_na_real(z.imaginary) { missing(.Complex) }
+            else { Value { kind: .Complex,nums: [z.real],imag: [z.imaginary] } }
+        }
+        .Raw(read) => Value { kind: .Raw,nums: [read(state,i).to_f64()] }
+        .String(read) => if read(state,i) is .Some(text) { string(text) } else { missing(.Character) }
+        // Infallible Value access follows at()'s NULL convention. Heap and
+        // evaluator reads go through region() and propagate invalid data.
+        .List(_) => {
+            let .Ok(item) = try v.list_item(i) else { return Value {} }
+            item
+        }
+    }
+}
+
+priv fn CustomVector.region(v: CustomVector, start: u64, count: u64) -> Value fails { Error } {
+    if start > v.count || count > v.count-start || count > MAX_LENGTH {
+        fail Error { message: "invalid ALTREP region" }
+    }
+    let kind = v.cls.kind()
+    if count == 0 { return Value { kind } }
+    if v.cls.region is .Some(read) {
+        let result = match read(v.data[0],start,count) {
+            .Ok(chunk) => chunk
+            .Err(e) => fail e
+        }
+        if result.kind != kind || result.len() != count || result.pairlist || result.wrapper.is_some() ||
+            result.sequence.is_some() || result.deferred.is_some() || !result.classes.is_empty() ||
+            !result.names.is_empty() || !result.dim.is_empty() || !result.attrs.is_empty() {
+            fail Error { message: "ALTREP region returned incompatible storage or length" }
+        }
+        check_alt_data(result,0)?
+        return result
+    }
+    let out = Value { kind }
+    for i in 0..count {
+        if kind == .List { out.items.push(v.list_item(start+i)?) }
+        else { append_element(mut out,v.element(start+i),0) }
+    }
+    out
+}
+
+pub fn Session.altrep_region(s: Session, x: Sexp, start: u64, count: u64) -> Value fails { Error } {
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    if !x.is_nil() && s.runtime.heap.slots[x.slot-1].payload is .Custom(v) { return v.region(start,count)? }
+    fail Error { message: "expected a registered ALTREP instance" }
+}

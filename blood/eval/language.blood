@@ -57,6 +57,10 @@ priv fn call_text(head: str, fields: Vec<str>) -> str {
 priv fn deparse_value(v: Value) -> str {
     if v.s4 { return deparse_instance(v) }
     if v.sequence.is_some() { return compact_deparse(v) }
+    if v.custom is .Some(c) && c.count > MAX_LENGTH {
+        if c.cls.package == "rblood" { return deparse_runs(c.data[0]) }
+        return "<${c.cls.package}::${c.cls.name} length=${c.count}>"
+    }
     if v.kind == .ExternalPtr { return "<pointer>" }
     if v.kind == .WeakRef { return "<weak reference>" }
     if v.kind is .Null { return "NULL" }
@@ -79,7 +83,7 @@ priv fn deparse_value(v: Value) -> str {
             match v.kind {
                 .Character => quote_string(v.text(i))
                 .Integer => "${v.text(i)}L"
-                .List => deparse_value(v.items[i])
+                .List => deparse_value(v.at(i))
                 _ => v.text(i)
             }
         }

@@ -49,6 +49,11 @@ priv fn range_value(kind: Type, first: f64, step: f64, n: u64) -> Value fails { 
 // Valid only for an in-bounds element of a numeric or logical vector.
 // Subscript handling and the embedding API use Value.at for bounds checks.
 pub fn Value.numeric_at(v: Value, i: u64) -> f64 {
+    if v.custom is .Some(c) {
+        let item = c.element(i)
+        if item.is_na(0) { return std.f64.from_bits(NA_REAL_BITS) }
+        return item.nums.get_cloned(0) ?? std.f64.NAN
+    }
     if v.mapping is .Some(m) { return m.number(i) }
     if v.sequence is .Some(seq) { return seq.first+seq.step*i.to_f64() }
     v.nums[i]
@@ -60,6 +65,7 @@ pub fn Value.region(v: Value, start: u64, count: u64) -> Value fails { Error } {
     if !v.is_numeric() { fail Error { message: "expected a numeric vector" } }
     if start > v.len() || count > v.len()-start { fail Error { message: "subscript out of bounds" } }
     if count > MAX_LENGTH { fail Error { message: "region too large" } }
+    if v.custom is .Some(c) { return c.region(start,count)? }
     let out = Value { kind: v.kind,nums: Vec.from_fn(count) { i => v.numeric_at(start+i) } }
     if v.mapping.is_some() {
         for i in 0..count { if is_na_real(out.nums[i]) { out.mark_na(i); out.nums[i] = 0.0 } }
@@ -105,6 +111,17 @@ priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool 
 // and coercion from modifying other names bound to the same compact range.
 priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error } {
     if depth > 160 { fail Error { message: "vector nested too deeply" } }
+    if std.mem.replace(mut x.custom,.None) is .Some(v) {
+        if v.count > budget { fail Error { message: "custom vector too large to materialize" } }
+        budget -= v.count
+        let data = v.region(0,v.count)?
+        x.nums = move data.nums
+        x.imag = move data.imag
+        x.na = move data.na
+        x.strings = move data.strings
+        x.bytes = move data.bytes
+        x.items = move data.items
+    }
     if std.mem.replace(mut x.mapping,.None) is .Some(m) {
         if m.count() > budget { fail Error { message: "mapped vector too large to materialize" } }
         budget -= m.count()
@@ -153,7 +170,7 @@ pub fn Value.materialized(v: Value) -> Value fails { Error } {
 }
 
 priv fn contains_range(x: Value, depth: u64) -> bool {
-    if x.mapping.is_some() || x.sequence.is_some() || x.deferred.is_some() || depth > 160 { return true }
+    if x.custom.is_some() || x.mapping.is_some() || x.sequence.is_some() || x.deferred.is_some() || depth > 160 { return true }
     for item in x.items { if contains_range(item,depth+1) { return true } }
     for key in x.attrs.keys_view() {
         if x.attrs.get_view(key) is .Some(attr) && contains_range(attr,depth+1) { return true }

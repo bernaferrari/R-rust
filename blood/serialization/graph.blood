@@ -145,6 +145,7 @@ priv fn stream_persistent(mut s: Runtime, mut w: RWriter, env: Value) -> bool fa
 // their high-water marks keeps the common path independent of session size.
 @derive(Copy)
 priv struct GraphMark {
+    last_mapping: u64
     namespaces: u64
     pointers: u64
     weak: u64
@@ -160,6 +161,7 @@ priv struct GraphMark {
 
 priv fn graph_mark(s: Runtime) -> GraphMark {
     GraphMark {
+        last_mapping: s.heap.last_mapping,
         pointers: s.resources.pointers.len(),weak: s.resources.weak.len(),
         namespaces: s.packages.order.len(),code: s.code.len(),closures: s.closures.len(),
         literals: s.literals.len(),frames: s.frames.len(),promises: s.promises.len(),
@@ -168,6 +170,13 @@ priv fn graph_mark(s: Runtime) -> GraphMark {
 }
 
 priv fn discard_graph(mut s: Runtime, mark: GraphMark) {
+    // A failed record may have opened a mapping before decoding a later
+    // attribute or child. Revoke those registrations without reusing IDs.
+    let id = s.heap.last_mapping
+    while id > mark.last_mapping {
+        let _ = s.heap.open_mappings.remove(id)
+        id -= 1
+    }
     while s.packages.order.len() > mark.namespaces {
         let name = s.packages.order.pop() ?? ""
         let _ = s.packages.loaded.remove(name)

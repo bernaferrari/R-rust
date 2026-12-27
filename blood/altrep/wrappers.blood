@@ -56,6 +56,7 @@ priv fn wrap_vector(name: str, args: Vec<Value>) -> Value fails { Error } {
 
 pub fn Value.altrep_class(x: Value) -> str {
     if x.wrapper.is_some() { return wrapper_name(x.kind) }
+    if x.custom is .Some(v) { return v.cls.name.clone() }
     if x.mapping is .Some(m) { return m.label() }
     if x.deferred.is_some() || (x.kind == .Character && x.sequence.is_some()) { return "deferred_string" }
     if x.sequence.is_some() { return if x.kind == .Integer { "compact_intseq" } else { "compact_realseq" } }
@@ -69,6 +70,7 @@ pub fn Session.altrep_class(s: Session, x: Sexp) -> str fails { Error } {
         return wrapper_name(object_kind(kind))
     }
     match s.runtime.heap.slots[x.slot-1].payload {
+        .Custom(v) => v.cls.name.clone()
         .Unmapped => fail Error { message: "file mapping is no longer valid" }
         .Mapped(m) => { check_mapping(s.runtime.heap,m)?; m.label() }
         .Deferred { .. } => "deferred_string"
@@ -82,7 +84,7 @@ pub fn Session.altrep_class(s: Session, x: Sexp) -> str fails { Error } {
 // allocation. Validate dense fast paths against the actual elements.
 priv fn wrapper_query(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Option<Value> {
     let .Some(meta) = x.wrapper else { return .None }
-    if x.mapping.is_some() || x.s4 || !x.classes.is_empty() || x.kind == .List { return .None }
+    if x.custom.is_some() || x.mapping.is_some() || x.s4 || !x.classes.is_empty() || x.kind == .List { return .None }
     if name == "anyNA" && meta.no_na && !x.na.contains(true) {
         if x.kind != .Character {
             for z in x.nums { if z.is_nan() { return .Some(logical(true)) } }

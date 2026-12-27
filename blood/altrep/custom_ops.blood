@@ -1,0 +1,95 @@
+namespace rblood
+
+// Contiguous selections use one region read. An arbitrary gather asks
+// only for the selected elements and preserves duplicates and missing rows.
+priv fn custom_selection(v: CustomVector, sub: Value, single: bool) -> Value fails { Error } {
+    if single && sub.len() != 1 { fail Error { message: "subscript out of bounds" } }
+    if single && sub.kind == .Logical {
+        if !condition_true(sub)? || v.count == 0 { fail Error { message: "subscript out of bounds" } }
+        return v.region(0,1)?.at(0)
+    }
+    if sub.sequence is .Some(seq) && sub.is_numeric() && seq.first >= 1.0 && seq.first == seq.first.trunc() &&
+        seq.step == 1.0 && seq.first-1.0+seq.count.to_f64() <= v.count.to_f64() {
+        let out = v.region(seq.first.to_u64()-1,seq.count)?
+        return if single { out.at(0) } else { out }
+    }
+    let indices = subscripts(sub.materialized()?,v.count,[])?
+    if single {
+        if indices.len() != 1 || indices[0] >= v.count { fail Error { message: "subscript out of bounds" } }
+        return v.region(indices[0],1)?.at(0)
+    }
+    let out = Value { kind: v.cls.kind() }
+    let i: u64 = 0
+    while i < indices.len() {
+        let first = indices[i]
+        if first >= v.count { append_na(mut out); i += 1; continue }
+        let limit = i+1
+        while limit < indices.len() && indices[limit] < v.count && indices[limit] == first+(limit-i) { limit += 1 }
+        let data = v.region(first,limit-i)?
+        if i == 0 && limit == indices.len() { return data }
+        for j in 0..data.len() { append_element(mut out,data,j) }
+        i = limit
+    }
+    out
+}
+
+priv fn custom_operation(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let x = args[0]
+    let .Some(v) = x.custom else { return .None }
+    if x.s4 || !x.classes.is_empty() || !x.dim.is_empty() { return .None }
+    if name is "length" | "NROW" { return .Some(range_position(v.count)) }
+    if v.cls.package == "rblood" && name == "rle" && args.len() == 1 { return .Some(compress_runs(v.data[0])?) }
+    if !x.names.is_empty() && !(name is "sum" | "min" | "max" | "anyNA" | "mean" | "any" | "all") { return .None }
+    if (name is "[" | ".subset") && (args.len() == 1 || (args.len() == 2 && args[1].kind == .Missing)) {
+        return .Some(x.clone())
+    }
+    if (name is "[" | "[[" | ".subset" | ".subset2") && (args.len() == 2 ||
+        (args.len() == 3 && (names[2] is "drop" | "exact"))) {
+        return .Some(custom_selection(v,args[1],name is "[[" | ".subset2")?)
+    }
+    if name is "head" | "tail" {
+        let requested = math_arg(args,names,"n",1,6.0)?
+        if !requested.is_finite() { fail Error { message: "invalid 'n' argument" } }
+        let n = requested.abs().trunc().min(v.count.to_f64()).to_u64()
+        let count = if requested < 0.0 { v.count-n } else { n }
+        let start = if name == "tail" { v.count-count } else { 0u64 }
+        return .Some(v.region(start,count)?)
+    }
+    if v.cls.summary is .Some(reduce) && (name is "sum" | "min" | "max" | "anyNA" | "mean" | "any" | "all") &&
+        (args.len() == 1 || (args.len() == 2 && names[1] == "na.rm" && name != "anyNA")) {
+        let remove = args.len() == 2 && condition_true(args[1])?
+        if reduce(v.data[0],name,remove) is .Some(result) {
+            check_alt_data(result,0)?
+            if result.len() != 1 || result.kind == .List ||
+                ((name is "any" | "all" | "anyNA") && result.kind != .Logical) {
+                fail Error { message: "invalid ALTREP summary result" }
+            }
+            return .Some(result.clone())
+        }
+    }
+    .None
+}
+
+priv fn custom_numbers(v: CustomVector, start: u64, count: u64) -> Vec<f64> fails { Error } {
+    let data = v.region(start,count)?
+    for i in 0..count {
+        if data.is_na(i) { data.nums[i] = std.f64.from_bits(NA_REAL_BITS) }
+    }
+    data.nums
+}
+
+priv fn custom_complex(v: CustomVector, start: u64, count: u64) -> Vec<RComplex> fails { Error } {
+    let data = v.region(start,count)?
+    let na = std.f64.from_bits(NA_REAL_BITS)
+    Vec.from_fn(count) { i =>
+        if data.is_na(i) { RComplex { real: na,imaginary: na } }
+        else { RComplex { real: data.nums[i],imaginary: data.imag[i] } }
+    }
+}
+
+priv fn custom_list_region(mut s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
+    let data = s.altrep_region(x,start,count)?
+    let out: Vec<Sexp> = []
+    for item in move data.items { out.push(s.sexp(move item)?) }
+    out
+}

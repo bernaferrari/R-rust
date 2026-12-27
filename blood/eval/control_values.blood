@@ -8,6 +8,7 @@ priv fn check_loop_sequence(x: Value) fails { Error } {
 
 priv fn loop_element(x: Value, i: u64) -> Value fails { Error } {
     if i >= x.len() { fail Error { message: "invalid loop index" } }
+    if x.kind == .List && x.custom is .Some(v) { return v.region(i,1)?.at(0) }
     if x.kind != .Integer || !x.classes.contains("factor") { return x.at(i) }
     if x.is_na(i) { return missing(.Character) }
     let level = x.numeric_at(i)
@@ -27,7 +28,7 @@ priv fn logic_scalar(x: Value, either: bool, first: bool) -> Value fails { Error
     }
     if x.len() > 1 { fail Error { message: "'length = ${x.len()}' in coercion to 'logical(1)'" } }
     if x.len() == 0 || x.is_na(0) || x.is_nan(0) { return missing(.Logical) }
-    if x.kind == .Complex { return logical(x.nums[0] != 0.0 || x.imag[0] != 0.0) }
+    if x.kind == .Complex { return logical(x.numeric_at(0) != 0.0 || imaginary_part(x,0) != 0.0) }
     logical(x.numeric_at(0) != 0.0)
 }
 
@@ -43,7 +44,7 @@ priv fn check_switch_key(mut s: Runtime, key: Value) fails { Error, Jump } {
 priv fn numeric_switch_case(key: Value, n: u64) -> Option<u64> {
     if key.is_na(0) || key.is_nan(0) { return .None }
     let k = if key.is_numeric() { key.numeric_at(0) }
-        else if key.kind is .Raw | .Complex { key.nums[0] }
+        else if key.kind is .Raw | .Complex { key.numeric_at(0) }
         else { return .None }
     if k < 1.0 || k >= n.to_f64()+1.0 || !fits_integer(k.trunc()) { return .None }
     .Some(k.to_u64()-1)

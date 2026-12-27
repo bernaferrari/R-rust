@@ -93,11 +93,11 @@ and export flags. The interpreter decodes this data itself. The file contains
   scientific notation penalty. String region reads intern only the requested
   atoms. Base wrappers retain their sort and missingness metadata until a
   write detaches the vector. Dense kernels request bounded expansion.
-* Guest file mappings use read-only snapshots of little-endian integer or
-  double data. Access decodes individual words. A version 3 mapping with
-  serialization enabled reopens its path in the receiving virtual filesystem
-  and checks its size. Otherwise the stream contains ordinary vector data.
-  Writable mappings and host pointers are unsupported.
+* [ALTREP extensions](altrep/README.md) include read-only and writable
+  guest file mappings, a session-local Blood class registry and lazy
+  run-length vectors for large `inverse.rle()` results. An in-bounds
+  write that preserves storage type updates the shared guest entry.
+  Type changes and extensions detach. Standalone values are snapshots.
 * `resources/` traces lexical scopes, closures, promises, code, heap
   handles and external resources. A weak value becomes reachable through
   its key. The collector queues finalizers, then traces again if a callback
@@ -304,8 +304,9 @@ can call. `.Call` resolves only routines implemented in Blood. Compiler
 optimizations, source references, error formatting, interactive restarts
 and the visible frames of callbacks can differ from GNU R. The virtual base
 environment enumerates the available export catalog and interned names.
-Live connections, custom ALTREP classes and arbitrary self-referential
-attributes are outside the supported stream format. External resources
+Custom ALTREP streams need a matching Blood class in the receiving session.
+Live connections and arbitrary self-referential attributes are outside
+the supported stream format. External resources
 need host-side reconstruction after loading. The methods package has
 partial class metadata and namespace resolution. Some ambiguous dispatch
 diagnostics differ. Object size estimates assume a 64-bit R layout.

@@ -89,6 +89,31 @@ test "mapped writes validate before commit and preserve separate map lifetimes" 
     assert (try s.integer_elt(x,1)).is_err()
 }
 
+test "a failed stream drops newly opened mappings and preserves the original" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0])?
+    let x = s.map_vector("words",.Integer,true,true)?
+    let bytes = s.serialize_sexp(x)?
+    let before = s.runtime.heap.open_mappings.len()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    assert (try s.unserialize_sexp(move bytes)).is_err()
+    assert s.runtime.heap.open_mappings.len() == before
+    assert s.integer_elt(x,0)? == 1
+}
+
+test "a snapshot cannot upgrade a coincident read-only mapping ID in another session" {
+    let a = Session.new()
+    let b = Session.new()
+    a.write_file("words",[1,0,0,0])?
+    b.write_file("words",[2,0,0,0])?
+    let src = a.map_vector("words",.Integer,true,false)?
+    let dst = b.map_vector("words",.Integer,false,false)?
+    let copy = a.value(src)?
+    assert (try b.sexp(move copy)).is_err()
+    assert b.integer_elt(dst,0)? == 2
+    assert (try b.write_mapped_region(dst,0,[3.0])).is_err()
+}
+
 test "interpreted and compiled replacements share a file and detach on promotion" {
     let s = Session.new()
     s.write_file("words",[1,0,0,0,2,0,0,0])?

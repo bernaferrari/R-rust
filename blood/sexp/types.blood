@@ -137,6 +137,7 @@ priv enum Payload {
     Real(Vec<f64>)
     Complex(Vec<RComplex>)
     Raw(Vec<u8>)
+    Custom(CustomVector)
     Mapped(FileMapping)
     Unmapped
     Sequence(CompactRange)
@@ -171,8 +172,9 @@ priv struct SexpHeap {
     // Mapped SEXPs reference guest file entries by stable index. Owning
     // the store here keeps every reader on the same version of the bytes.
     files: Files = Files {}
+    alt_classes: Map<str,AltClass> = run_classes()
     last_mapping: u64 = 0
-    unmapped: Set<u64> = Set.new()
+    open_mappings: Map<u64,FileMapping> = Map.new()
     slots: Vec<HeapCell> = []
     free: Vec<u64> = []
     metadata: Map<u64,HeapMetadata> = Map.new()

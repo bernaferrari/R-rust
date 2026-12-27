@@ -42,6 +42,7 @@ pub struct Value {
     pub compact: bool = false
     pub sequence: Option<CompactRange> = .None
     pub deferred: Option<DeferredText> = .None
+    priv custom: Option<CustomVector> = .None
     priv mapping: Option<FileMapping> = .None
     pub wrapper: Option<WrapperMeta> = .None
     pub formal: bool = false
@@ -59,6 +60,7 @@ pub struct Error {
 }
 
 pub fn Value.len(v: Value) -> u64 {
+    if v.custom is .Some(c) { return c.count }
     if v.mapping is .Some(m) { return m.count() }
     if v.sequence is .Some(seq) { return seq.count }
     if v.deferred is .Some(fmt) { return fmt.data.len() }
@@ -72,6 +74,7 @@ pub fn Value.len(v: Value) -> u64 {
 }
 
 pub fn Value.is_na(v: Value, i: u64) -> bool {
+    if v.custom is .Some(c) { return v.kind != .List && i < c.count && c.element(i).is_na(0) }
     if v.mapping is .Some(m) { return i < m.count() && is_na_real(m.number(i)) }
     i < v.na.len() && v.na[i]
 }
@@ -109,6 +112,7 @@ pub fn argument(names: Vec<str>, key: str, position: u64) -> Option<u64> {
 }
 
 pub fn Value.is_nan(v: Value, i: u64) -> bool {
+    if v.custom is .Some(c) { return v.kind != .List && i < c.count && c.element(i).is_nan(0) }
     if v.mapping is .Some(m) { return i < m.count() && !v.is_na(i) && m.number(i).is_nan() }
     !v.is_na(i) && ((i < v.nums.len() && v.nums[i].is_nan()) ||
         (i < v.imag.len() && v.imag[i].is_nan()))
@@ -117,6 +121,7 @@ pub fn Value.is_nan(v: Value, i: u64) -> bool {
 /// Extract a single element as for [[ or the iteration variable of for.
 pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
+    if v.custom is .Some(c) { return c.element(i) }
     if v.is_na(i) { return missing(v.kind) }
     if v.kind == .Character && (v.sequence.is_some() || v.deferred.is_some()) { return string(v.text(i)) }
     if v.mapping.is_some() || v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
@@ -134,6 +139,7 @@ pub fn Value.at(v: Value, i: u64) -> Value {
 }
 
 pub fn Value.text(v: Value, i: u64) -> str {
+    if v.custom is .Some(c) { return c.element(i).text(0) }
     if i >= v.len() || v.is_na(i) { return "NA" }
     if v.deferred is .Some(fmt) { return deferred_element(fmt,v.sequence,i) }
     match v.kind {
@@ -212,4 +218,9 @@ priv fn trim_fraction(s: str) -> str {
 pub fn error_text(e: Error) -> str {
     if e.call.is_empty() { return "Error: ${e.message}" }
     "Error in ${e.call} : ${e.message}"
+}
+
+priv fn imaginary_part(v: Value, i: u64) -> f64 {
+    if v.custom.is_some() { return v.at(i).imag[0] }
+    v.imag[i]
 }

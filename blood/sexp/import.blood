@@ -6,7 +6,7 @@ namespace rblood
 priv fn validate_host_value(s: Runtime, x: Value, depth: u64) fails { Error } {
     if depth > 256 { fail Error { message: "object is too deep to store" } }
     let n = x.len()
-    if x.sequence.is_none() && n > MAX_LENGTH { fail Error { message: "vector too large to materialize" } }
+    if x.sequence.is_none() && x.custom.is_none() && n > MAX_LENGTH { fail Error { message: "vector too large to materialize" } }
     if x.formal && (x.kind != .List || x.pairlist || !x.items.is_empty()) {
         fail Error { message: "an S4 object without a data part stores its slots as attributes" }
     }
@@ -32,6 +32,14 @@ priv fn validate_host_value(s: Runtime, x: Value, depth: u64) fails { Error } {
 
 priv fn validate_import_payload(x: Value, n: u64) fails { Error } {
     if x.wrapper.is_some() { validate_wrapper(x)? }
+    if x.custom is .Some(v) {
+        if v.cls.kind() != x.kind || v.count > XLEN_LIMIT || x.mapping.is_some() || x.deferred.is_some() ||
+            x.sequence.is_some() || x.formal || x.pairlist || !x.items.is_empty() || !x.strings.is_empty() ||
+            !x.nums.is_empty() || !x.imag.is_empty() || !x.na.is_empty() || !x.bytes.is_empty() {
+            fail Error { message: "invalid custom ALTREP storage" }
+        }
+        return
+    }
     if x.deferred is .Some(format) {
         if x.kind != .Character || !x.strings.is_empty() || !x.nums.is_empty() || !x.items.is_empty() ||
             !x.imag.is_empty() || !x.bytes.is_empty() || x.na.len() > n || format.mark.char_count() != 1 ||

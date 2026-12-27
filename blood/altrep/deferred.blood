@@ -100,6 +100,7 @@ priv fn deferred_operation(name: str, x: Value, args: Vec<Value>, names: Vec<str
 pub fn Value.text_region(x: Value, start: u64, count: u64) -> Value fails { Error } {
     if x.kind != .Character { fail Error { message: "expected a character vector" } }
     if start > x.len() || count > x.len()-start || count > MAX_LENGTH { fail Error { message: "invalid string region" } }
+    if x.custom is .Some(v) { return v.region(start,count)? }
     let out = Value { kind: .Character }
     for i in 0..count { append_element(mut out,x,start+i) }
     out
@@ -112,6 +113,7 @@ pub fn Session.string_region(mut s: Session, x: Sexp, start: u64, count: u64) ->
     let _ = vector_span(s.runtime.heap,x,start,count)?
     let labels = Value { kind: .Character }
     match s.runtime.heap.slots[x.slot-1].payload {
+        .Custom(v) => { labels = v.region(start,count)? }
         .Deferred { source,missing,sequence } => {
             for i in 0..count {
                 let j = start+i
@@ -130,7 +132,7 @@ pub fn Session.string_region(mut s: Session, x: Sexp, start: u64, count: u64) ->
     let result: Vec<Sexp> = []
     for i in 0..count {
         if labels.is_na(i) { result.push(s.na_string()) }
-        else { result.push(s.mk_char(labels.strings[i],false)) }
+        else { result.push(s.mk_char(labels.strings[i],byte_mark(labels,i))) }
     }
     result
 }

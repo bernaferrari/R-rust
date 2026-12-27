@@ -89,6 +89,28 @@ priv fn range_order(name: str, x: Value, args: Vec<Value>, names: Vec<str>, seq:
 // bounded, private dense copy before invoking an older numerical kernel.
 priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
+    // Plain metadata can live on the descriptor without expanding the
+    // payload. Coercion, class changes and structural edits use the
+    // regular paths because they may require dense storage.
+    if (args[0].custom.is_some() || args[0].mapping.is_some() || args[0].sequence.is_some() || args[0].deferred.is_some()) &&
+        !args[0].s4 && args[0].classes.is_empty() && (name is "comment<-" | "attr<-" | "names<-" | "setNames") {
+        let key = if name == "attr<-" && args.len() == 3 { args[1].text(0) }
+            else if name == "comment<-" { "comment" } else { "names" }
+        if !(key is "class" | "oldClass" | "dim" | "dimnames" | "row.names" | "levels" | "attributes" |
+            "mode" | "storage.mode" | "length" | "rownames" | "colnames") {
+            if key == "names" && args[0].len() > MAX_LENGTH && args[args.len()-1].kind != .Null {
+                fail Error { message: "names vector too large" }
+            }
+            if key == "names" && contains_range(args[args.len()-1],0) {
+                let fields = args.clone()
+                let last = fields.len()-1
+                fields[last] = args[last].materialized()?
+                return .Some(vector_metadata(name,fields,names)?)
+            }
+            return .Some(vector_metadata(name,args,names)?)
+        }
+    }
+    if args[0].custom.is_some() { return custom_operation(name,args,names)? }
     if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") &&
         args[1].classes.is_empty() && (args[1].kind == .Integer || args[0].kind != .Character || args[1].kind == .Character) {
         return range_match(name,args,names,table)?

@@ -230,6 +230,7 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         "class" => optional_strings(class_names(x))
         "length" => integer(x.len().to_i64())
         "lengths" => {
+            if x.len() > MAX_LENGTH { fail Error { message: "lengths result too large" } }
             let out = Value { kind: .Integer, names: x.names.clone() }
             for i in 0..x.len() { out.nums.push(x.at(i).len().to_f64()) }
             out

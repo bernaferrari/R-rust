@@ -25,6 +25,7 @@ priv fn publish_vector(mut heap: SexpHeap, source: Sexp, kind: Sexptype, move pa
         meta.shape.deferred = .None
         meta.shape.wrapper = .None
         meta.shape.mapping = .None
+        meta.shape.custom = .None
         if kind == .Expression {
             meta.shape.strings = []
             meta.shape.plan = .None
@@ -153,6 +154,9 @@ priv fn vector_span(heap: SexpHeap, x: Sexp, start: u64, count: u64) -> u64 fail
 
 pub fn Session.raw_elt(s: Session, x: Sexp, i: u64) -> u8 fails { Error } {
     let _ = vector_span(s.runtime.heap,x,i,1)?
+    if s.type_of(x)? == .Raw && s.runtime.heap.slots[x.slot-1].payload is .Custom(v) {
+        return v.element(i).nums[0].to_u8()
+    }
     let .Raw(bytes) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a raw vector" } }
     bytes[i]
 }
@@ -160,6 +164,10 @@ pub fn Session.raw_elt(s: Session, x: Sexp, i: u64) -> u8 fails { Error } {
 pub fn Session.raw_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<u8> fails { Error } {
     if s.type_of(x)? != .Raw { fail Error { message: "not a raw vector" } }
     let _ = vector_span(s.runtime.heap,x,start,count)?
+    if s.runtime.heap.slots[x.slot-1].payload is .Custom(v) {
+        let data = v.region(start,count)?
+        return data.nums.map { z => z.to_u8() }
+    }
     let .Raw(bytes) = s.runtime.heap.slots[x.slot-1].payload else { fail stale_sexp() }
     bytes.slice(start,start+count)
 }
@@ -167,12 +175,16 @@ pub fn Session.raw_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<u8
 pub fn Session.complex_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<RComplex> fails { Error } {
     if s.type_of(x)? != .Complex { fail Error { message: "not a complex vector" } }
     let _ = vector_span(s.runtime.heap,x,start,count)?
+    if s.runtime.heap.slots[x.slot-1].payload is .Custom(v) { return custom_complex(v,start,count)? }
     let .Complex(values) = s.runtime.heap.slots[x.slot-1].payload else { fail stale_sexp() }
     values.slice(start,start+count)
 }
 
 pub fn Session.vector_region(mut s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
     if s.type_of(x)? == .String { return s.string_region(x,start,count)? }
+    if s.type_of(x)? == .Vector && s.runtime.heap.slots[x.slot-1].payload is .Custom(_) {
+        return custom_list_region(mut s,x,start,count)?
+    }
     child_handles(s,x,start,count)?
 }
 
@@ -190,6 +202,10 @@ pub fn Session.integer_region(s: Session, x: Sexp, start: u64, count: u64) -> Ve
     let _ = vector_span(s.runtime.heap,x,start,count)?
     match s.runtime.heap.slots[x.slot-1].payload {
         .Logical(items) => items.slice(start,start+count)
+        .Custom(v) => {
+            let data = v.region(start,count)?
+            Vec.from_fn(count) { i => if data.is_na(i) { NA_INTEGER } else { data.nums[i].to_i32() } }
+        }
         .Mapped(m) => Vec.from_fn(count) { i =>
             let z = m.read_word_at(s.runtime.heap.files.entries[m.entry].bytes,start+i)
             if is_na_real(z) { NA_INTEGER } else { z.to_i32() }
@@ -211,6 +227,7 @@ pub fn Session.numeric_region(s: Session, x: Sexp, start: u64, count: u64) -> Ve
     let _ = vector_span(s.runtime.heap,x,start,count)?
     match s.runtime.heap.slots[x.slot-1].payload {
         .Mapped(m) => Vec.from_fn(count) { i => m.read_word_at(s.runtime.heap.files.entries[m.entry].bytes,start+i) }
+        .Custom(v) => custom_numbers(v,start,count)?
         .Real(values) => values.slice(start,start+count)
         .Sequence(seq) => {
             check_compact_vector(kind,seq)?

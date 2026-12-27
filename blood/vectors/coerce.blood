@@ -123,6 +123,7 @@ priv fn factor_label(v: Value, i: u64) -> str {
 priv fn append_element(mut out: Value, v: Value, i: u64) {
     if i >= v.len() { append_na(mut out); return }
     if out.kind is .List | .Language | .Expression { out.items.push(v.at(i)); return }
+    if v.custom.is_some() { append_element(mut out,v.at(i),0); return }
     if v.is_na(i) { append_na(mut out); return }
     if out.kind is .Character {
         let index = out.strings.len()

@@ -25,6 +25,17 @@ priv fn heap_chain(mut heap: SexpHeap, kind: Sexptype, move values: Vec<Value>, 
 }
 
 priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u64) -> Sexp fails { Error } {
+    if std.mem.replace(mut x.custom,.None) is .Some(c) {
+        // A Value can cross session boundaries. Resolve methods in the
+        // receiving registry before publishing, never transplant callbacks.
+        let cls = registered_class(heap,c.cls.package,c.cls.name)?
+        if cls.kind() != x.kind { fail Error { message: "ALTREP class type mismatch" } }
+        let length_method = cls.length
+        let .Ok(n) = length_method(c.data[0]) else { fail Error { message: "invalid ALTREP state" } }
+        if n != c.count { fail Error { message: "ALTREP class length mismatch" } }
+        let cells = value_cells(c.data[0])+8
+        return heap_alloc(mut heap,kind,.Custom(CustomVector { cls,count: n,data: move c.data }),cells)
+    }
     if std.mem.replace(mut x.mapping,.None) is .Some(m) {
         check_mapping(heap,m)?
         m.bytes = []

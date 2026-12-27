@@ -30,7 +30,7 @@ priv fn real_format(v: Value, start: u64, end: u64, imaginary: bool, digits: u64
     let exponent: i64 = 2
     for i in start..end {
         if v.is_na(i) { continue }
-        let x = if imaginary { v.imag[i].abs() } else { v.numeric_at(i) }
+        let x = if imaginary { imaginary_part(v,i).abs() } else { v.numeric_at(i) }
         if !x.is_finite() { continue }
         let negative: i64 = if x < 0.0 { 1 } else { 0 }
         let parts = std.text.fmt_f64_sci(x.abs(), digits - 1).split("e")
@@ -101,7 +101,7 @@ priv fn print_fields(v: Value, start: u64, end: u64, frame: bool, options: Print
     if v.kind is .Complex {
         let spec = real_format(v, start, end, true, options.digits)
         for i in start..end {
-            let text = if v.is_na(i) { "" } else { spec.format(v.imag[i].abs()) }
+            let text = if v.is_na(i) { "" } else { spec.format(imaginary_part(v,i).abs()) }
             imaginary_width = std.num.max(imaginary_width, text.len())
             imag.push(move text)
         }
@@ -120,7 +120,7 @@ priv fn print_fields(v: Value, start: u64, end: u64, frame: bool, options: Print
                 .Double => real.format(v.numeric_at(i)),
                 .Complex => {
                     let cell = real.format(v.numeric_at(i))
-                    cell.push(if v.imag[i] < 0.0 { "-" } else { "+" })
+                    cell.push(if imaginary_part(v,i) < 0.0 { "-" } else { "+" })
                     pad_field(mut cell, imag[i - start], imaginary_width, false)
                     cell.push("i")
                     cell
@@ -143,7 +143,7 @@ priv fn print_vector(mut out: str, v: Value, labels: Vec<str>, options: PrintOpt
         out.push("$name\n")
     } else {
         let n = options.count(v.len())
-        if v.sequence.is_some() && n > MAX_LENGTH {
+        if (v.custom.is_some() || v.sequence.is_some()) && n > MAX_LENGTH {
             n = MAX_LENGTH
         }
         let fields = print_fields(v, 0, n, false, options)
@@ -358,16 +358,17 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
             .Builtin => out.push(".Primitive(\"${v.strings.get_cloned(0) ?? ""}\")\n"),
             .Environment => out.push(if v.id == 0 { "<environment: R_GlobalEnv>\n" } else { "<environment>\n" }),
             .List => {
-                if v.items.is_empty() { out.push("list()\n") }
-                let n = options.count(v.items.len())
+                if v.len() == 0 { out.push("list()\n") }
+                let n = options.count(v.len())
                 for i in 0..n {
                     let tag = "$path${list_tag(v.names.get_cloned(i) ?? "", i)}"
                     out.push("$tag\n")
-                    print_value(mut out, v.items[i], tag, options)
+                    if v.custom.is_some() { print_value(mut out,v.at(i),tag,options) }
+                    else { print_value(mut out,v.items[i],tag,options) }
                     out.push("\n")
                 }
-                if n < v.items.len() {
-                    out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${v.items.len() - n} entries ]\n")
+                if n < v.len() {
+                    out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${v.len() - n} entries ]\n")
                 }
             },
             _ => print_vector(mut out, v, v.names, options),

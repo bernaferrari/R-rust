@@ -1,0 +1,42 @@
+namespace rblood
+
+// Never load a package or resolve a native routine in response to a
+// serialized class descriptor. Only an explicitly registered codec runs.
+priv fn restore_custom(heap: SexpHeap, info: Value, move state: Value) -> Value fails { Error } {
+    if info.items.len() != 3 || info.items[0].kind != .Symbol || info.items[1].kind != .Symbol {
+        fail stream_error()
+    }
+    let cls = registered_class(heap,info.items[1].text(0),info.items[0].text(0))?
+    let code = info.items[2]
+    let shape = Value { kind: cls.kind() }
+    if !cls.serialize || code.kind != .Integer || code.len() != 1 || code.is_na(0) ||
+        code.numeric_at(0) != shape.sexptype().code().to_f64() { fail stream_error() }
+    check_alt_data(state,0)?
+    if cls.decode is .Some(decode) {
+        let restored = match decode(state) {
+            .Ok(data) => data
+            .Err(e) => fail e
+        }
+        return custom_vector(cls,move restored)?
+    }
+    custom_vector(cls,move state)?
+}
+
+priv fn stream_custom(mut s: Runtime, mut w: RWriter, x: Value, v: CustomVector, depth: u64) fails { Error, Jump } {
+    let state = if v.cls.encode is .Some(encode) {
+        match encode(v.data[0]) {
+            .Ok(data) => data
+            .Err(e) => fail e
+        }
+    } else { v.data[0].clone() }
+    check_alt_data(state,0)?
+    let flags: i64 = 238
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    let info = Value { kind: .List,pairlist: true,
+        items: [symbol(v.cls.name),symbol(v.cls.package),integer(x.sexptype().code())] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    stream_object(mut s,mut w,state,depth+1)?
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}

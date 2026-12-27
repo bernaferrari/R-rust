@@ -33,8 +33,15 @@ priv fn FileMapping.read_word_at(m: FileMapping, bytes: Vec<u8>, index: u64) -> 
 }
 
 priv fn check_mapping(heap: SexpHeap, m: FileMapping) fails { Error } {
-    if m.id == 0 || m.id > heap.last_mapping || heap.unmapped.contains(m.id) {
+    // Mapping IDs are local. Importing a snapshot must never grant
+    // more access than the receiving session actually opened.
+    let .Some(opened) = heap.open_mappings.get_view(m.id) else {
         fail Error { message: "file mapping is no longer valid" }
+    }
+    if opened.entry != m.entry || opened.path != m.path || opened.extent != m.extent ||
+        opened.writable != m.writable || opened.real != m.real || opened.pointer != m.pointer ||
+        opened.serialize != m.serialize {
+        fail Error { message: "file mapping does not match this session" }
     }
     if m.entry >= heap.files.entries.len() || heap.files.entries[m.entry].bytes.len() < m.extent {
         fail Error { message: "mapped file was truncated" }
@@ -63,7 +70,9 @@ priv fn open_mapping(mut s: Runtime, file: Value, real: bool, pointer: bool, wri
     let size = s.heap.files.entries[id].bytes.len()
     if size == 0 || size%width != 0 || size/width > MAX_LENGTH { fail Error { message: "invalid mapped file size" } }
     s.heap.last_mapping += 1
-    FileMapping { id: s.heap.last_mapping,path,entry: id,extent: size,writable,real,pointer,serialize }
+    let m = FileMapping { id: s.heap.last_mapping,path,entry: id,extent: size,writable,real,pointer,serialize }
+    s.heap.open_mappings.insert(m.id,m.clone())
+    m
 }
 
 priv fn mapping_flag(args: Vec<Value>, i: u64, fallback: bool) -> bool fails { Error } {
@@ -89,7 +98,8 @@ priv fn internal_altrep(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
     }
     let label = args[0].altrep_class()
     if label.is_empty() { return Value {} }
-    Value { kind: .Character,strings: [label,"base"] }
+    let package = if args[0].wrapper.is_none() && args[0].custom is .Some(v) { v.cls.package.clone() } else { "base" }
+    Value { kind: .Character,strings: [label,package] }
 }
 
 priv fn mapping_select(x: Value, sub: Value, single: bool) -> Value fails { Error } {
@@ -105,7 +115,7 @@ priv fn mapping_select(x: Value, sub: Value, single: bool) -> Value fails { Erro
     gather(x,indices,false)
 }
 
-priv fn restore_mapping(mut s: Runtime, key: str, state: Value) -> Value fails { Error } {
+priv fn restore_mapping(mut s: Runtime, key: str, state: Value, remaining: u64) -> Value fails { Error } {
     if state.items.len() != 3 { fail stream_error() }
     let sizes = state.items[1]
     let flags = state.items[2]
@@ -116,9 +126,11 @@ priv fn restore_mapping(mut s: Runtime, key: str, state: Value) -> Value fails {
         flags.kind != .Integer || flags.nums.len() != 4 || flags.na.contains(true) ||
         flags.nums[0] != expected || (flags.nums[2] != 0.0 && flags.nums[2] != 1.0) || flags.nums[3] != 1.0 ||
         (flags.nums[1] != 0.0 && flags.nums[1] != 1.0) || sizes.nums[0] != sizes.nums[1]*width { fail stream_error() }
-    let x = map_file(mut s,state.items[0],real,flags.nums[1] == 1.0,flags.nums[2] == 1.0,true)?
-    if sizes.nums[1] != x.len().to_f64() { fail Error { message: "mapped file changed size" } }
-    x
+    if !sizes.nums[1].is_finite() || sizes.nums[1] < 1.0 || sizes.nums[1] > remaining.to_f64() ||
+        sizes.nums[1] != sizes.nums[1].trunc() { fail stream_error() }
+    let m = open_mapping(mut s,state.items[0],real,flags.nums[1] == 1.0,flags.nums[2] == 1.0,true)?
+    if sizes.nums[1] != m.count().to_f64() { fail Error { message: "mapped file changed size" } }
+    Value { kind: if real { .Double } else { .Integer },mapping: .Some(mapped_snapshot(s.heap,m)?) }
 }
 
 priv fn stream_mapping(mut s: Runtime, mut w: RWriter, x: Value, m: FileMapping, depth: u64) fails { Error, Jump } {

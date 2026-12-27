@@ -43,9 +43,10 @@ pub fn Session.map_vector(mut s: Session, path: str, kind: Sexptype, writable: b
 }
 
 priv fn close_mapping(mut heap: SexpHeap, id: u64) fails { Error } {
-    if id == 0 || id > heap.last_mapping || !heap.unmapped.insert(id) {
+    if !heap.open_mappings.contains(id) {
         fail Error { message: "file mapping is no longer valid" }
     }
+    let _ = heap.open_mappings.remove(id)
     for cell in mut heap.slots {
         if cell.payload is .Mapped(m) && m.id == id { cell.payload = .Unmapped }
     }
@@ -63,10 +64,14 @@ pub fn Session.unmap_vector(mut s: Session, x: Sexp) fails { Error } {
 // let the regular replacement kernel build a detached result. Only assignments
 // representable at the original offsets are eligible for write-through.
 priv fn mapped_assignment(mut s: Runtime, name: str, args: Vec<Value>) -> Option<Value> fails { Error } {
-    if args.len() < 2 || !(name is "[<-" | "[[<-") { return .None }
+    if args.len() < 2 || !(name is "[<-" | "[[<-" | "is.na<-") { return .None }
     let x = args[0]
     let .Some(m) = x.mapping else { return .None }
     if !m.writable || x.wrapper.is_some() || x.s4 || !x.classes.is_empty() { return .None }
+    if name == "is.na<-" {
+        if args.len() != 2 { return .None }
+        return mapped_assignment(mut s,"[<-",[x.clone(),args[1].clone(),missing(.Logical)])?
+    }
     check_mapping(s.heap,m)?
     let single = name == "[[<-"
     let rhs = args[args.len()-1]

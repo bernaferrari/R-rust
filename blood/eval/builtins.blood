@@ -112,10 +112,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if args[0].kind == .Missing { fail Error { message: "argument 1 is empty" } }
         return args[0].clone()
     }
-    if name == "as.character" && args.len() == 1 && args[0].mapping.is_none() && (args[0].kind is .Integer | .Double) &&
+    if name == "as.character" && args.len() == 1 && args[0].custom.is_none() && args[0].mapping.is_none() && (args[0].kind is .Integer | .Double) &&
         args[0].len() >= COMPACT_MIN && args[0].classes.is_empty() && !args[0].s4 {
         return defer_text(args[0],text_format(s,args[0].kind == .Double))
     }
+    if name == "inverse.rle" && args.len() == 1 && inverse_runs(s,args[0]) is .Some(runs) { return runs.clone() }
     if mapped_assignment(mut s,name,args) is .Some(result) { return result.clone() }
     if altrep_builtin(name,args,names)? is .Some(x) { return x.clone() }
     if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }

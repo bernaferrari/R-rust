@@ -260,7 +260,7 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
     // Attributes may arrive in any order. Shape constraints precede labels.
     for i in 0..attrs.items.len() {
         if attrs.names[i] == "dim" {
-            if attrs.items[i].sequence.is_some() { set_attribute(mut x,"dim",attrs.items[i].materialized()?)? }
+            if contains_range(attrs.items[i],0) { set_attribute(mut x,"dim",attrs.items[i].materialized()?)? }
             else { set_attribute(mut x,"dim",attrs.items[i])? }
         }
     }
@@ -289,19 +289,23 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
     }
 }
 
-// Decode the built-in ALTREP classes without calling user code. A
-// descriptor costs three numbers regardless of the length it represents.
+// Only base classes use the special dotted state representation. A
+// registered class receives ordinary stream data through its own codec.
 priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
     let info = read_object(mut s,mut r,depth+1)?
+    if info.items.len() < 2 || info.items[0].kind != .Symbol || info.items[1].kind != .Symbol { fail stream_error() }
+    let base = info.items[1].text(0) == "base"
+    if !base && !r.session { fail Error { message: "custom ALTREP classes require a session" } }
     let state_flags = read_int(mut r)?
     let state = if (state_flags & 255) == 2 {
-        read_pairs(mut s,mut r,state_flags,depth+1,true)?
+        read_pairs(mut s,mut r,state_flags,depth+1,base)?
     } else { read_body(mut s,mut r,state_flags,depth+1)? }
     let attrs = read_object(mut s,mut r,depth+1)?
-    if info.items.len() < 2 || info.items[1].text(0) != "base" { fail stream_error() }
     let key = info.items[0].text(0)
     let x = Value {}
-    if key is "compact_intseq" | "compact_realseq" {
+    if !base {
+        x = restore_custom(s.heap,info,move state)?
+    } else if key is "compact_intseq" | "compact_realseq" {
         if !(state.kind is .Double | .Integer) || state.nums.len() != 3 || state.is_na(0) || state.is_na(1) ||
             state.is_na(2) || !state.nums[0].is_finite() || state.nums[0].trunc() != state.nums[0] ||
             !state.nums[1].is_finite() || state.nums[2].abs() != 1.0 { fail stream_error() }
@@ -310,8 +314,7 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         x = range_value(kind,state.nums[1],state.nums[2],n)?
     } else if key is "mmap_integer" | "mmap_real" {
         if !r.session { fail Error { message: "mapped vectors require a session" } }
-        x = restore_mapping(mut s,key,state)?
-        if x.len() > r.remaining { fail stream_error() }
+        x = restore_mapping(mut s,key,state,r.remaining)?
         r.remaining -= x.len()
     } else if key.starts_with("wrap_") {
         if state.items.len() != 2 { fail stream_error() }
@@ -329,7 +332,7 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         let mark = options.attrs.lookup("OutDec") ?? string(".")
         if mark.kind != .Character || mark.len() != 1 || mark.is_na(0) || mark.text(0).char_count() != 1 { fail stream_error() }
         let format = DeferredText { real: input.kind == .Double,mark: mark.text(0),scipen: options.numeric_at(0).to_i32() }
-        x = if input.mapping.is_some() { defer_text(input.materialized()?,format) } else { defer_text(input,format) }
+        x = if input.mapping.is_some() || input.custom.is_some() { defer_text(input.materialized()?,format) } else { defer_text(input,format) }
     } else { fail Error { message: "unsupported ALTREP class '$key'" } }
     if info.items.len() >= 3 {
         let type_id = info.items[2]

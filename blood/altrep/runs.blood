@@ -1,0 +1,243 @@
+namespace rblood
+
+// The in-tree extension uses the same registry and checked callbacks as an
+// embedder. End offsets are exclusive, so one binary search finds the run
+// for an element or the first run of a requested window.
+priv fn run_classes() -> Map<str,AltClass> {
+    let registry: Map<str,AltClass> = Map.new()
+    for cls in [
+        AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),region: .Some(run_region),summary: .Some(run_summary) },
+        AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),region: .Some(run_region),summary: .Some(run_summary) },
+        AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),region: .Some(run_region),summary: .Some(run_summary) },
+        AltClass { package: "rblood",name: "runs_string",length: string_run_count,read: .String(string_run),region: .Some(run_region),summary: .Some(run_summary) },
+        AltClass { package: "rblood",name: "runs_raw",length: raw_run_count,read: .Raw(raw_run),region: .Some(run_region),summary: .Some(run_summary) },
+        AltClass { package: "rblood",name: "runs_complex",length: complex_run_count,read: .Complex(complex_run),region: .Some(run_region),summary: .Some(run_summary) }
+    ] {
+        registry.insert(alt_class_key(cls.package,cls.name),cls.clone())
+    }
+    registry
+}
+
+priv fn checked_runs(state: Value, kind: Type) -> Result<u64,Error> {
+    if state.kind != .List || state.items.len() != 2 || state.items[0].kind != .Double ||
+        state.items[1].kind != kind || state.items[0].len() != state.items[1].len() ||
+        !state.items[1].classes.is_empty() {
+        return .Err(Error { message: "invalid run-length state" })
+    }
+    let ends = state.items[0]
+    let total = 0.0
+    for i in 0..ends.len() {
+        let end = ends.numeric_at(i)
+        if ends.is_na(i) || !end.is_finite() || end != end.trunc() || end <= total || end > XLEN_LIMIT.to_f64() {
+            return .Err(Error { message: "invalid run endpoint" })
+        }
+        total = end
+    }
+    .Ok(total.to_u64())
+}
+
+priv fn integer_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Integer) }
+priv fn real_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Double) }
+priv fn logical_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Logical) }
+priv fn string_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Character) }
+priv fn raw_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Raw) }
+priv fn complex_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.Complex) }
+
+priv fn run_index(state: Value, i: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = state.items[0].len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if state.items[0].numeric_at(mid) <= i.to_f64() { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn integer_run(x: Value, i: u64) -> i32 {
+    let j = run_index(x,i)
+    if x.items[1].is_na(j) { NA_INTEGER } else { x.items[1].numeric_at(j).to_i32() }
+}
+
+priv fn real_run(x: Value, i: u64) -> f64 {
+    let j = run_index(x,i)
+    if x.items[1].is_na(j) { std.f64.from_bits(NA_REAL_BITS) } else { x.items[1].numeric_at(j) }
+}
+
+priv fn logical_run(x: Value, i: u64) -> Option<bool> {
+    let j = run_index(x,i)
+    if x.items[1].is_na(j) { .None } else { .Some(x.items[1].numeric_at(j) != 0.0) }
+}
+
+priv fn string_run(x: Value, i: u64) -> Option<str> {
+    let j = run_index(x,i)
+    if x.items[1].is_na(j) { .None } else { .Some(x.items[1].text(j)) }
+}
+
+priv fn raw_run(x: Value, i: u64) -> u8 { x.items[1].numeric_at(run_index(x,i)).to_u8() }
+
+priv fn complex_run(x: Value, i: u64) -> RComplex {
+    let j = run_index(x,i)
+    if x.items[1].is_na(j) {
+        let na = std.f64.from_bits(NA_REAL_BITS)
+        return RComplex { real: na,imaginary: na }
+    }
+    RComplex { real: x.items[1].nums[j],imaginary: x.items[1].imag[j] }
+}
+
+priv fn run_region(state: Value, start: u64, count: u64) -> Result<Value,Error> {
+    let values = state.items[1]
+    let out = Value { kind: values.kind }
+    let run = run_index(state,start)
+    let position = start
+    while position < start+count {
+        let end = std.num.min(start+count,state.items[0].numeric_at(run).to_u64())
+        for _ in position..end { append_element(mut out,values,run) }
+        position = end
+        run += 1
+    }
+    .Ok(move out)
+}
+
+priv fn run_summary(state: Value, name: str, remove: bool) -> Option<Value> {
+    let values = state.items[1]
+    if name == "anyNA" {
+        for j in 0..values.len() { if values.is_na(j) || values.is_nan(j) { return .Some(logical(true)) } }
+        return .Some(logical(false))
+    }
+    if !values.is_numeric() { return .None }
+    let total = 0.0
+    let n = 0.0
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    let previous = 0.0
+    let na = false
+    let nan = false
+    let truth = false
+    let falsity = false
+    for j in 0..values.len() {
+        let end = state.items[0].numeric_at(j)
+        let length = end-previous
+        previous = end
+        if values.is_na(j) { na = true; continue }
+        if values.is_nan(j) { nan = true; continue }
+        let z = values.numeric_at(j)
+        n += length
+        total += length*z
+        low = low.min(z)
+        high = high.max(z)
+        if z == 0.0 { falsity = true } else { truth = true }
+    }
+    if name == "any" && truth { return .Some(logical(true)) }
+    if name == "all" && falsity { return .Some(logical(false)) }
+    if (na || nan) && !remove {
+        if name is "all" | "any" { return .Some(missing(.Logical)) }
+        if !na { return .Some(number(std.f64.NAN)) }
+        return .Some(missing(if values.kind == .Double || name == "mean" { .Double } else { .Integer }))
+    }
+    if name is "all" | "any" { return .Some(logical(name == "all")) }
+    if name == "mean" { return .Some(number(if n == 0.0 { std.f64.NAN } else { total/n })) }
+    let result = if name == "min" { low } else if name == "max" { high } else { total }
+    if values.kind != .Double && fits_integer(result) { return .Some(integer(result.to_i64())) }
+    .Some(number(result))
+}
+
+// Preserve ordinary dense results and their standard GNU stream format
+// whenever rep.int can represent them. Large results use compact runs.
+priv fn inverse_runs(s: Runtime, x: Value) -> Option<Value> fails { Error } {
+    if x.kind != .List || x.custom.is_some() || x.s4 { return .None }
+    let a = name_index(x.names,"lengths",false)
+    let b = name_index(x.names,"values",false)
+    if a >= x.items.len() || b >= x.items.len() { return .None }
+    let lengths = x.items[a]
+    let values = x.items[b]
+    if !lengths.is_numeric() || lengths.len() != values.len() || lengths.len() > MAX_LENGTH ||
+        !values.classes.is_empty() || values.s4 || values.bytes.contains(true) { return .None }
+    let label = match values.kind {
+        .Integer => "runs_integer"
+        .Double => "runs_real"
+        .Logical => "runs_logical"
+        .Complex => "runs_complex"
+        .Character => "runs_string"
+        .Raw => "runs_raw"
+        _ => return .None
+    }
+    let total: u64 = 0
+    for i in 0..lengths.len() {
+        let n = lengths.numeric_at(i).trunc()
+        if lengths.is_na(i) || !n.is_finite() || n < 0.0 || n > (XLEN_LIMIT-total).to_f64() {
+            fail Error { message: "invalid 'times' argument" }
+        }
+        total += n.to_u64()
+    }
+    if total <= MAX_LENGTH { return .None }
+    let ends = Value { kind: .Double }
+    let items = Value { kind: values.kind }
+    let next = 0.0
+    for i in 0..lengths.len() {
+        let n = lengths.numeric_at(i).trunc()
+        if n == 0.0 { continue }
+        next += n
+        ends.nums.push(next)
+        append_element(mut items,values,i)
+    }
+    let cls = registered_class(s.heap,"rblood",label)?
+    let state = Value { kind: .List,items: [move ends,move items] }
+    .Some(custom_vector(cls,move state)?)
+}
+
+priv fn deparse_runs(state: Value) -> str {
+    let lengths = Value { kind: .Double }
+    let previous = 0.0
+    for i in 0..state.items[0].len() {
+        let end = state.items[0].numeric_at(i)
+        lengths.nums.push(end-previous)
+        previous = end
+    }
+    "inverse.rle(list(lengths = ${deparse_value(lengths)}, values = ${deparse_value(state.items[1])}))"
+}
+
+// Endpoint partitions can differ even when the expanded vectors agree.
+priv fn same_runs(a: Value, b: Value, options: IdentityOptions) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.items[0].len() && j < b.items[0].len() {
+        if !identical_value(a.items[1].at(i),b.items[1].at(j),options) { return false }
+        let left = a.items[0].numeric_at(i)
+        let right = b.items[0].numeric_at(j)
+        if left <= right { i += 1 }
+        if right <= left { j += 1 }
+    }
+    i == a.items[0].len() && j == b.items[0].len()
+}
+
+// rle treats adjacent missing values as distinct runs. Bound their output
+// before constructing it, even when the source is a single very long run.
+priv fn compress_runs(state: Value) -> Value fails { Error } {
+    let values = state.items[1]
+    let lengths = Value { kind: .Integer }
+    let items = Value { kind: values.kind }
+    let previous = 0.0
+    for i in 0..values.len() {
+        let end = state.items[0].numeric_at(i)
+        let n = end-previous
+        previous = end
+        if values.is_na(i) || values.is_nan(i) {
+            if n > (MAX_LENGTH-lengths.len()).to_f64() { fail Error { message: "run-length result too large" } }
+            for _ in 0..n.to_u64() {
+                lengths.nums.push(1.0)
+                append_element(mut items,values,i)
+            }
+        } else if i > 0 && !values.is_na(i-1) && !values.is_nan(i-1) &&
+            same_value(values.at(i-1),values.at(i)) {
+            let j = lengths.len()-1
+            lengths.nums[j] += n
+            if !fits_integer(lengths.nums[j]) { lengths.kind = .Double }
+        } else {
+            if lengths.len() == MAX_LENGTH { fail Error { message: "run-length result too large" } }
+            if !fits_integer(n) { lengths.kind = .Double }
+            lengths.nums.push(n)
+            append_element(mut items,values,i)
+        }
+    }
+    Value { kind: .List,names: ["lengths","values"],classes: ["rle"],items: [move lengths,move items] }
+}

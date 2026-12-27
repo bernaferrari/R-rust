@@ -58,6 +58,15 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
         let .Some(y) = b.attrs.get_view(key) else { return false }
         if !identical_with(x,y,options,same_function) { return false }
     }
+    if a.custom.is_some() || b.custom.is_some() {
+        if a.custom is .Some(left) && b.custom is .Some(right) && left.cls.package == "rblood" && right.cls.package == "rblood" {
+            return same_runs(left.data[0],right.data[0],options)
+        }
+        for i in 0..a.len() {
+            if !identical_with(a.at(i),b.at(i),options,same_function) { return false }
+        }
+        return true
+    }
     if a.mapping.is_some() || b.mapping.is_some() || a.sequence.is_some() || b.sequence.is_some() { return compact_identical(a,b,options) }
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) { return false }

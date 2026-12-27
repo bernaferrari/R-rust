@@ -1,0 +1,135 @@
+namespace rblood
+
+priv fn fixture_length(state: Value) -> Result<u64,Error> {
+    if state.kind != .Double || state.len() != 1 || state.is_na(0) { return .Err(Error { message: "invalid fixture state" }) }
+    let n = state.numeric_at(0)
+    if !n.is_finite() || n < 0.0 || n > XLEN_LIMIT.to_f64() || n != n.trunc() {
+        return .Err(Error { message: "invalid fixture count" })
+    }
+    .Ok(n.to_u64())
+}
+
+priv fn fixture_integer(state: Value, i: u64) -> i32 {
+    if i == 1 { return NA_INTEGER }
+    (i%100).to_i32()
+}
+
+priv fn fixture_list(state: Value, i: u64) -> Value {
+    if i == 0 { return string("first") }
+    number(state.numeric_at(0)-i.to_f64())
+}
+
+priv fn fixture_encode(state: Value) -> Result<Value,Error> {
+    .Ok(Value { kind: .List,items: [integer(1),state.clone()] })
+}
+
+priv fn fixture_decode(data: Value) -> Result<Value,Error> {
+    if data.kind != .List || data.items.len() != 2 || data.items[0].text(0) != "1" {
+        return .Err(Error { message: "invalid fixture codec version" })
+    }
+    .Ok(data.items[1].clone())
+}
+
+priv fn fixture_class() -> AltClass {
+    AltClass { package: "example",name: "counter",length: fixture_length,read: .Integer(fixture_integer),
+        encode: .Some(fixture_encode),decode: .Some(fixture_decode) }
+}
+
+priv fn wrong_region(state: Value, start: u64, count: u64) -> Result<Value,Error> {
+    .Ok(Value { kind: .Integer,nums: [1.5] })
+}
+
+test "a registered class exposes long vectors to expressions and bytecode" {
+    let s = Session.new()
+    s.register_altrep(fixture_class())?
+    let x = s.make_altrep("example","counter",number(4000000000.0))?
+    assert s.altrep_package(x)? == "example" && s.altrep_class(x)? == "counter"
+    assert s.xlength(x)? == 4000000000
+    assert s.integer_region(x,0,3)? == [0,NA_INTEGER,2]
+    assert s.integer_elt(x,3999999999)? == 99
+    assert (try s.integer_region(x,3999999999,2)).is_err()
+    let global = s.global_env()
+    let sym = s.install("x")?
+    s.define_var(sym,x,global)?
+    assert s.run(".Internal(altrep_class(x))")?.strings == ["counter","example"]
+    let result = s.run("f <- compiler::cmpfun(function(v) v[c(4000000000,2,3)]); f(x)")?
+    assert result.len() == 3 && result.is_na(1) && result.text(0) == "99" && result.text(2) == "2"
+    assert (try s.run("as.double(x)")).is_err()
+}
+
+test "wire state is portable but callbacks stay in the receiving registry" {
+    let source = Session.new()
+    source.register_altrep(fixture_class())?
+    let h = source.make_altrep("example","counter",number(200.0))?
+    let bytes = source.serialize_sexp(h)?
+    let dest = Session.new()
+    assert (try dest.unserialize_sexp(bytes.clone())).is_err()
+    dest.register_altrep(fixture_class())?
+    assert (try dest.register_altrep(fixture_class())).is_err()
+    let x = dest.unserialize_sexp(move bytes)?
+    assert dest.altrep_state(x)?.nums == [200.0] && dest.integer_elt(x,106)? == 6
+    let copy = dest.with_integer_elt(x,1,17)?
+    assert dest.altrep_class(copy)?.is_empty() && dest.integer_elt(x,1)? == NA_INTEGER
+    let v2 = source.serialize_sexp_as(h,2,.Xdr)?
+    let dense = dest.unserialize_sexp(move v2)?
+    assert dest.altrep_class(dense)?.is_empty() && dest.integer_elt(dense,199)? == 99
+}
+
+test "bad count, invalid storage and duplicate or reserved classes fail before publication" {
+    let s = Session.new()
+    let cls = fixture_class()
+    cls.region = .Some(wrong_region)
+    s.register_altrep(move cls)?
+    assert (try s.make_altrep("example","counter",number(-1.0))).is_err()
+    let h = s.make_altrep("example","counter",number(5.0))?
+    assert (try s.integer_region(h,0,1)).is_err()
+    assert (try s.integer_region(h,0,2)).is_err()
+    let reserved = fixture_class()
+    reserved.package = "base"
+    assert (try s.register_altrep(move reserved)).is_err()
+}
+
+priv fn malformed_list_item(state: Value, i: u64) -> Value {
+    Value { kind: .Integer,nums: [1.5] }
+}
+
+test "a malformed list element cannot escape into the heap or a loop binding" {
+    let s = Session.new()
+    s.register_altrep(AltClass { package: "example",name: "bad",length: fixture_length,read: .List(malformed_list_item) })?
+    let h = s.make_altrep("example","bad",number(1.0))?
+    assert (try s.vector_elt(h,0)).is_err()
+    let env = s.global_env()
+    let symbol = s.install("bad")?
+    s.define_var(symbol,h,env)?
+    assert (try s.run("for (item in bad) item")).is_err()
+}
+
+test "list methods publish selected child handles and keep the parent lazy" {
+    let s = Session.new()
+    s.register_altrep(AltClass { package: "example",name: "labels",length: fixture_length,read: .List(fixture_list) })?
+    let h = s.make_altrep("example","labels",number(1000000000.0))?
+    let one = s.vector_elt(h,0)?
+    let last = s.vector_region(h,999999998,2)?
+    assert s.value(one)?.text(0) == "first" && s.value(last[0])?.nums == [2.0]
+    assert s.altrep_class(h)? == "labels"
+}
+
+test "long inverse.rle slices, summaries and serialization stay proportional to run count" {
+    let s = Session.new()
+    let _ = s.run("x <- inverse.rle(list(lengths=c(1e9,0,1e9,1e9),values=c(2L,99L,3L,3L))); invisible(x)")?
+    assert s.run("x[c(1,1e9,1e9+1,3e9)]")?.nums == [2.0,2.0,3.0,3.0]
+    assert s.run("sum(x)")?.nums == [8000000000.0]
+    assert s.run("rle(x)$$lengths")?.nums == [1000000000.0,2000000000.0]
+    assert s.run("b <- serialize(x,NULL); length(b) < 1000")?.text(0) == "TRUE"
+    assert s.run("identical(unserialize(b),x)")?.text(0) == "TRUE"
+    let labels = s.run("z <- inverse.rle(list(lengths=c(1e9,1),values=c('a',NA_character_))); tail(z,2)")?
+    assert labels.text(0) == "a" && labels.is_na(1)
+    assert s.run("anyNA(z)")?.text(0) == "TRUE"
+}
+
+test "the remaining typed run readers preserve logical, real, raw and complex elements" {
+    let s = Session.new()
+    for src in ["TRUE","1.25","as.raw(42)","1+2i"] {
+        assert s.run("z <- inverse.rle(list(lengths=1e9,values=$src)); identical(z[[1e9]],$src)")?.text(0) == "TRUE"
+    }
+}
