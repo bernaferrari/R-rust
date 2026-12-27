@@ -257,6 +257,10 @@ fixture reads and comparison overhead.
 
 ## Known limits
 
+The [migration inventory](migration/README.md) maps outstanding evaluator,
+package and numerical work to the GNU and Rust source registries. It includes
+searchable tables of entry points, exported names and registered routines.
+
 Compatibility and numerical accuracy remain unverified. The interpreter
 implements a subset of base R, its standard packages and S4 dispatch.
 Packages that depend on native extensions require corresponding Blood

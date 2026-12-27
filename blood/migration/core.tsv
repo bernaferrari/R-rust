@@ -1,0 +1,474 @@
+route	name	blood	names.c_line	GNU_handler	arity	rust_resolver	rlevel_files	rlevel_example	fixture_files	fixture_example
+primitive	.External2	no route found	653	do_External	-1	id_lookup.rs:718	7	recording.R	0	-
+primitive	.Fortran	no route found	651	do_dotCode	-1	id_lookup.rs:716	6	kappa.part03.R	0	-
+primitive	.isMethodsDispatchOn	no route found	960	do_S4on	-1	id_lookup.rs:10	4	dataframe.R	0	-
+primitive	.External	no route found	652	do_External	-1	id_lookup.rs:717	3	deriv.R	0	-
+primitive	interactive	no route found	631	do_interactive	0	id_lookup.rs:712	2	conditions.R	1	1241_runtime.R
+primitive	.C	no route found	650	do_dotCode	-1	id_lookup.rs:715	2	kmeans.R	0	-
+primitive	unCfillPOSIXlt	no route found	847	do_balancePOSIXlt	1	id_lookup.rs:186	2	aslist.R	0	-
+primitive	enc2utf8	no route found	642	do_enc2	1	id_lookup.rs:56	1	New-Internal.R	4	1228_strings_fuzz.R
+primitive	proc.time	no route found	627	do_proctime	0	id_lookup.rs:578	1	time.R	3	144_proc_time_length.R
+primitive	.primTrace	no route found	116	do_trace	1	id_lookup.rs:112	1	trace.R	1	423_existing_primitive_handlers.R
+primitive	.primUntrace	no route found	117	do_trace	1	id_lookup.rs:113	1	trace.R	1	423_existing_primitive_handlers.R
+primitive	enc2native	no route found	641	do_enc2	1	id_lookup.rs:55	0	-	3	1228_strings_fuzz.R
+primitive	.External.graphics	no route found	655	do_Externalgr	-1	id_lookup.rs:275	0	-	1	427_external_graphics_unknown.R
+primitive	.cache_class	no route found	213	R_do_data_class	2	id_lookup.rs:234	0	-	1	424_xtfrm_cache_class.R
+primitive	browser	no route found	115	do_browser	-1	id_lookup.rs:94	0	-	1	428_browser_headless.R
+primitive	is.single	no route found	615	do_is	1	id_lookup.rs:711	0	-	1	025_is_single_unimplemented.R
+primitive	.Call.graphics	no route found	656	do_dotcallgr	-1	id_lookup.rs:9	0	-	0	-
+primitive	Exec	no route found	716	do_tailcall	-1	id_lookup.rs:11	0	-	0	-
+primitive	Tailcall	no route found	717	do_tailcall	-1	id_lookup.rs:12	0	-	0	-
+primitive	cumvar	no route found	511	do_cum	1	id_lookup.rs:77	0	-	0	-
+internal	La_dgecon	no route found	996	do_lapack	2	direct_internal.rs:203	2	kappa.R	0	-
+internal	La_dtrcon3	no route found	998	do_lapack	3	direct_internal.rs:206	2	kappa.R	0	-
+internal	La_zgecon	no route found	1000	do_lapack	2	direct_internal.rs:204	2	kappa.R	0	-
+internal	La_ztrcon3	no route found	1002	do_lapack	3	direct_internal.rs:208	2	kappa.R	0	-
+internal	psort	no route found	736	do_psort	2	id_lookup.rs:663	2	sort.R	0	-
+internal	setS4Object	no route found	983	do_setS4Object	3	direct_internal.rs:144	2	lazyload.R	0	-
+internal	traceback	no route found	728	do_traceback	1	id_lookup.rs:767	2	namespace.R	0	-
+internal	debug	no route found	151	do_debug	3	direct_internal.rs:215	1	New-Internal.R	1	399_internal_debug_dispatch.R
+internal	debugonce	no route found	154	do_debug	3	direct_internal.rs:215	1	New-Internal.R	1	399_internal_debug_dispatch.R
+internal	file.show	no route found	787	do_fileshow	5	direct_internal.rs:218	1	utils.R	1	411_file_show_internal.R
+internal	isdebugged	no route found	153	do_debug	1	direct_internal.rs:209	1	New-Internal.R	1	399_internal_debug_dispatch.R
+internal	load	public name only	688	do_load	2	id_lookup.rs:555	1	load.R	1	434_internal_save_load_basic.R
+internal	radixsort	no route found	738	do_radixsort	-1	id_lookup.rs:664	1	sort.R	1	433_radixsort_character_internal.R
+internal	save	public name only	686	do_save	6	id_lookup.rs:554	1	load.R	1	434_internal_save_load_basic.R
+internal	undebug	no route found	152	do_debug	1	direct_internal.rs:215	1	New-Internal.R	1	399_internal_debug_dispatch.R
+internal	Cstack_info	no route found	778	do_Cstack_info	0	id_lookup.rs:135	1	New-Internal.R	0	-
+internal	Date2POSIXlt	no route found	844	do_D2POSIXlt	2	-	1	datetime.R	0	-
+internal	La_chol	no route found	1006	do_lapack	3	direct_internal.rs:202	1	chol.R	0	-
+internal	La_chol2inv	no route found	1007	do_lapack	2	direct_internal.rs:202	1	chol.R	0	-
+internal	La_dtrcon	no route found	997	do_lapack	2	direct_internal.rs:205	1	kappa.R	0	-
+internal	La_rs	no route found	993	do_lapack	2	direct_internal.rs:202	1	eigen.R	0	-
+internal	La_version	no route found	1017	do_lapack	0	direct_internal.rs:231	1	utils.R	0	-
+internal	La_ztrcon	no route found	1001	do_lapack	2	direct_internal.rs:207	1	kappa.R	0	-
+internal	NextMethod	public name only	835	do_nextmethod	-1	id_lookup.rs:676	1	New-Internal.part03.R	0	-
+internal	RNGkind	public name only	492	do_RNGkind	4	id_lookup.rs:468	1	save.image.R	0	-
+internal	Sys.glob	no route found	825	do_glob	2	direct_internal.rs:224	1	New-Internal.R	0	-
+internal	Sys.readlink	public name only	816	do_readlink	1	id_lookup.rs:122	1	funprog.R	0	-
+internal	Sys.sleep	no route found	818	do_syssleep	1	direct_internal.rs:223	1	New-Internal.R	0	-
+internal	Sys.umask	public name only	815	do_sysumask	1	id_lookup.rs:148	1	octhex.R	0	-
+internal	abbreviate	no route found	547	do_abbrev	3	id_lookup.rs:374	1	character.R	0	-
+internal	agrep	public name only	558	do_agrep	8	id_lookup.rs:50	1	grep.R	0	-
+internal	agrepl	public name only	559	do_agrep	8	id_lookup.rs:51	1	grep.R	0	-
+internal	as.POSIXct	public name only	840	do_asPOSIXct	2	id_lookup.rs:577	1	datetime.R	0	-
+internal	as.POSIXlt	public name only	841	do_asPOSIXlt	2	id_lookup.rs:185	1	datetime.R	0	-
+internal	asCharacterFactor	no route found	525	do_asCharacterFactor	1	direct_internal.rs:141	1	character.R	0	-
+internal	assign	public name only	252	do_assign	4	id_lookup.rs:510	1	New-Internal.R	0	-
+internal	backsolve	public name only	237	do_backsolve	5	id_lookup.rs:71	1	backsolve.R	0	-
+internal	besselI	blocked by is_builtin	437	do_math3	3	id_lookup.rs:350	1	Bessel.R	0	-
+internal	besselJ	blocked by is_builtin	363	do_math2	2	id_lookup.rs:351	1	Bessel.R	0	-
+internal	besselK	blocked by is_builtin	438	do_math3	3	id_lookup.rs:352	1	Bessel.R	0	-
+internal	besselY	blocked by is_builtin	364	do_math2	2	id_lookup.rs:353	1	Bessel.R	0	-
+internal	bincode	no route found	965	do_bincode	4	id_lookup.rs:697	1	cut.R	0	-
+internal	browserCondition	no route found	730	do_sysbrowser	1	direct_internal.rs:240	1	New-Internal.R	0	-
+internal	browserSetDebug	no route found	731	do_sysbrowser	1	direct_internal.rs:241	1	New-Internal.R	0	-
+internal	browserText	no route found	729	do_sysbrowser	1	direct_internal.rs:239	1	New-Internal.R	0	-
+internal	bzfile	public name only	889	do_gzfile	4	id_lookup.rs:418	1	New-Internal.R	0	-
+internal	cat	public name only	533	do_cat	6	id_lookup.rs:507	1	New-Internal.R	0	-
+internal	clearPushBack	public name only	896	do_clearpushback	1	direct_internal.rs:154	1	New-Internal.R	0	-
+internal	close	public name only	882	do_close	2	id_lookup.rs:728	1	New-Internal.R	0	-
+internal	colMeans	public name only	760	do_colsum	4	id_lookup.rs:86	1	colSums.R	0	-
+internal	colSums	public name only	759	do_colsum	4	id_lookup.rs:84	1	colSums.R	0	-
+internal	commandArgs	no route found	666	do_commandArgs	0	direct_internal.rs:135	1	New-Internal.R	0	-
+internal	compilerVersion	no route found	1028	do_compilerVersion	0	direct_internal.rs:232	1	utils.R	0	-
+internal	copyDFattr	no route found	956	do_copyDFattr	2	direct_internal.rs:161	1	dataframe.R	0	-
+internal	curlVersion	no route found	1025	do_curlVersion	0	direct_internal.rs:243	1	New-Internal.R	0	-
+internal	debugOnOff	no route found	985	do_traceOnOff	1	direct_internal.rs:242	1	New-Internal.R	0	-
+internal	deparse	public name only	694	do_deparse	5	id_lookup.rs:608	1	dput.R	0	-
+internal	det_ge_real	no route found	1011	do_lapack	2	direct_internal.rs:202	1	det.R	0	-
+internal	detach	public name only	277	do_detach	1	id_lookup.rs:66	1	New-Internal.R	0	-
+internal	dput	public name only	695	do_dput	3	id_lookup.rs:609	1	dput.R	0	-
+internal	env.profile	no route found	946	do_envprofile	1	direct_internal.rs:210	1	New-Internal.R	0	-
+internal	file	public name only	884	do_url	6	id_lookup.rs:701	1	New-Internal.R	0	-
+internal	file.access	public name only	800	do_fileaccess	2	id_lookup.rs:108	1	funprog.R	0	-
+internal	file.choose	no route found	798	do_filechoose	1	id_lookup.rs:483	1	match.fun.R	0	-
+internal	file.create	public name only	788	do_filecreate	2	id_lookup.rs:107	1	funprog.R	0	-
+internal	flush	public name only	883	do_flush	1	id_lookup.rs:729	1	New-Internal.R	0	-
+internal	format	public name only	531	do_format	9	id_lookup.rs:570	1	format.part01.R	0	-
+internal	format.info	public name only	532	do_formatinfo	3	id_lookup.rs:172	1	New-Internal.R	0	-
+internal	formatC	public name only	969	do_formatC	7	id_lookup.rs:375	1	format.part01.R	0	-
+internal	getAllConnections	no route found	908	do_getallconnections	0	id_lookup.rs:725	1	New-Internal.R	0	-
+internal	getLoadedDLLs	no route found	958	do_getDllTable	0	direct_internal.rs:136	1	dynload.R	0	-
+internal	getNamespaceValue	blocked by is_builtin	160	do_getNSValue	3	direct_internal.rs:143	1	namespace.R	0	-
+internal	getRegisteredRoutines	no route found	957	do_getRegisteredRoutines	1	direct_internal.rs:138	1	dynload.R	0	-
+internal	getSymbolInfo	no route found	959	do_getSymbolInfo	3	direct_internal.rs:137	1	dynload.R	0	-
+internal	gregexpr	public name only	556	do_regexpr	6	id_lookup.rs:613	1	grep.R	0	-
+internal	grep	public name only	550	do_grep	8	id_lookup.rs:632	1	grep.R	0	-
+internal	grepRaw	no route found	552	do_grepraw	8	id_lookup.rs:633	1	grepraw.R	0	-
+internal	grepl	public name only	551	do_grep	8	id_lookup.rs:631	1	grep.R	0	-
+internal	gsub	public name only	554	do_gsub	7	id_lookup.rs:614	1	grep.R	0	-
+internal	gzcon	no route found	910	do_gzcon	4	id_lookup.rs:421	1	New-Internal.R	0	-
+internal	gzfile	public name only	888	do_gzfile	4	id_lookup.rs:419	1	New-Internal.R	0	-
+internal	iconv	public name only	580	do_iconv	6	id_lookup.rs:75	1	New-Internal.part04.R	0	-
+internal	icuGetCollate	no route found	953	do_ICUget	1	direct_internal.rs:237	1	New-Internal.R	0	-
+internal	icuSetCollate	no route found	952	do_ICUset	-1	direct_internal.rs:238	1	New-Internal.R	0	-
+internal	is.loaded	public name only	709	do_isloaded	-1	id_lookup.rs:133,direct_internal.rs:214	1	is.R	0	-
+internal	isIncomplete	public name only	880	do_isincomplete	1	direct_internal.rs:227	1	New-Internal.R	0	-
+internal	isNamespaceEnv	blocked by is_builtin	939	do_isNSEnv	1	direct_internal.rs:175	1	namespace.R	0	-
+internal	isOpen	public name only	879	do_isopen	2	id_lookup.rs:722	1	New-Internal.R	0	-
+internal	isSeekable	public name only	881	do_isseekable	1	id_lookup.rs:724	1	New-Internal.R	0	-
+internal	isatty	no route found	871	do_isatty	1	direct_internal.rs:226	1	New-Internal.R	0	-
+internal	islistfactor	no route found	758	do_islistfactor	2	id_lookup.rs:481	1	New-Internal.R	0	-
+internal	load.from.file	no route found	856	do_loadfile	1	direct_internal.rs:180	1	compiler.R	0	-
+internal	loadFromConn2	no route found	689	do_loadFromConn2	3	id_lookup.rs:555	1	load.R	0	-
+internal	make.names	public name only	548	do_makenames	2	id_lookup.rs:326	1	character.part06.R	0	-
+internal	max.col	no route found	238	do_maxcol	2	id_lookup.rs:760	1	max.col.R	0	-
+internal	mem.maxNSize	no route found	707	do_maxNSize	1	direct_internal.rs:235	1	New-Internal.R	0	-
+internal	mem.maxVSize	no route found	706	do_maxVSize	1	direct_internal.rs:236	1	New-Internal.R	0	-
+internal	memCompress	no route found	911	do_memCompress	2	id_lookup.rs:422	1	New-Internal.R	0	-
+internal	memDecompress	no route found	912	do_memDecompress	2	id_lookup.rs:423	1	New-Internal.R	0	-
+internal	numToInts	public name only	572	do_numToInts	1	direct_internal.rs:166	1	raw.R	0	-
+internal	open	public name only	878	do_open	3	direct_internal.rs:152	1	New-Internal.R	0	-
+internal	order	public name only	739	do_order	-1	id_lookup.rs:659	1	sort.R	0	-
+internal	pipe	no route found	886	do_pipe	3	id_lookup.rs:705	1	New-Internal.R	0	-
+internal	pmax	public name only	262	do_pmin	-1	id_lookup.rs:203	1	pmax.R	0	-
+internal	pmin	public name only	261	do_pmin	-1	id_lookup.rs:202	1	pmax.R	0	-
+internal	pretty	public name only	968	do_pretty	8	id_lookup.rs:287	1	pretty.R	0	-
+internal	print.default	public name only	699	do_printdefault	3	id_lookup.rs:700	1	print.R	0	-
+internal	prmatrix	no route found	700	do_prmatrix	6	direct_internal.rs:163	1	New-Internal.R	0	-
+internal	pushBack	public name only	895	do_pushback	4	direct_internal.rs:153	1	New-Internal.R	0	-
+internal	qsort	no route found	737	do_qsort	2	id_lookup.rs:662	1	sort.R	0	-
+internal	quit	no route found	697	do_quit	3	direct_internal.rs:133	1	find_package.R	0	-
+internal	rank	public name only	740	do_rank	3	id_lookup.rs:660	1	rank.R	0	-
+internal	readBin	public name only	874	do_readbin	6	id_lookup.rs:749	1	New-Internal.R	0	-
+internal	readChar	public name only	876	do_readchar	3	id_lookup.rs:731	1	New-Internal.R	0	-
+internal	readDCF	no route found	915	do_readDCF	3	direct_internal.rs:142	1	dcf.R	0	-
+internal	readRenviron	no route found	954	do_readEnviron	1	direct_internal.rs:229	1	New-Internal.R	0	-
+internal	readline	no route found	698	do_readln	1	direct_internal.rs:225	1	New-Internal.R	0	-
+internal	regexec	public name only	557	do_regexec	5	id_lookup.rs:691	1	grep.R	0	-
+internal	regexpr	public name only	555	do_regexpr	6	id_lookup.rs:634	1	grep.R	0	-
+internal	remove	public name only	254	do_remove	3	id_lookup.rs:556	1	rm.R	0	-
+internal	rowMeans	public name only	762	do_colsum	4	id_lookup.rs:87	1	colSums.R	0	-
+internal	rowSums	public name only	761	do_colsum	4	id_lookup.rs:85	1	colSums.R	0	-
+internal	rowsum_df	no route found	981	do_rowsum	5	id_lookup.rs:699	1	rowsum.R	0	-
+internal	rowsum_matrix	no route found	980	do_rowsum	5	id_lookup.rs:698	1	rowsum.R	0	-
+internal	sample	public name only	489	do_sample	4	id_lookup.rs:688,direct_internal.rs:219	1	sample.R	0	-
+internal	sample2	no route found	490	do_sample2	2	direct_internal.rs:219	1	sample.R	0	-
+internal	save.to.file	no route found	857	do_savefile	4	direct_internal.rs:181	1	compiler.R	0	-
+internal	saveToConn	no route found	687	do_saveToConn	6	id_lookup.rs:554	1	load.R	0	-
+internal	seek	public name only	893	do_seek	4	id_lookup.rs:723	1	New-Internal.R	0	-
+internal	sequence	public name only	272	do_sequence	4	id_lookup.rs:682	1	sequence.R	0	-
+internal	serializeInfoFromConn	no route found	693	do_unserializeFromConn	1	direct_internal.rs:216	1	serialize.R	0	-
+internal	setFileTime	no route found	279	do_setFileTime	2	direct_internal.rs:134	1	funprog.R	0	-
+internal	setSessionTimeLimit	no route found	951	do_setSessionTimeLimit	2	direct_internal.rs:234	1	New-Internal.R	0	-
+internal	setTimeLimit	no route found	950	do_setTimeLimit	3	direct_internal.rs:233	1	New-Internal.R	0	-
+internal	shortRowNames	no route found	955	do_shortRowNames	2	direct_internal.rs:162	1	dataframe.R	0	-
+internal	sorted_fpass	no route found	735	do_sorted_fpass	3	id_lookup.rs:661	1	sort.R	0	-
+internal	stderr	blocked by is_builtin	870	do_stderr	0	id_lookup.rs:704	1	New-Internal.R	0	-
+internal	stdin	blocked by is_builtin	868	do_stdin	0	id_lookup.rs:702	1	New-Internal.R	0	-
+internal	stdout	blocked by is_builtin	869	do_stdout	0	id_lookup.rs:703	1	New-Internal.R	0	-
+internal	strptime	public name only	843	do_strptime	3	id_lookup.rs:176	1	datetime.R	0	-
+internal	sub	public name only	553	do_gsub	7	id_lookup.rs:615	1	grep.R	0	-
+internal	summary.connection	no route found	909	do_sumconnection	1	id_lookup.rs:727	1	New-Internal.R	0	-
+internal	textConnection	public name only	900	do_textconnection	5	direct_internal.rs:155	1	New-Internal.R	0	-
+internal	textConnectionValue	public name only	901	do_textconvalue	1	direct_internal.rs:156	1	New-Internal.R	0	-
+internal	topenv	no route found	776	do_topenv	2	direct_internal.rs:176	1	namespace.R	0	-
+internal	truncate	public name only	894	do_truncate	1	direct_internal.rs:228	1	New-Internal.R	0	-
+internal	unregisterNamespace	no route found	941	do_unregNS	1	direct_internal.rs:172	1	namespace.R	0	-
+internal	unz	no route found	892	do_unz	3	direct_internal.rs:244	1	New-Internal.R	0	-
+internal	withVisible	public name only	629	do_withVisible	1	id_lookup.rs:746	1	eval.R	0	-
+internal	wrap_meta	no route found	781	do_wrap_meta	3	id_lookup.rs:665	1	sort.R	0	-
+internal	writeBin	public name only	875	do_writebin	5	id_lookup.rs:748	1	New-Internal.R	0	-
+internal	writeChar	public name only	877	do_writechar	5	id_lookup.rs:730	1	New-Internal.R	0	-
+internal	xzfile	public name only	890	do_gzfile	4	id_lookup.rs:420	1	New-Internal.R	0	-
+internal	builtins	no route found	744	do_builtins	1	id_lookup.rs:690	0	-	2	410_internal_builtins.R
+internal	address	no route found	767	do_address	1	id_lookup.rs:762,direct_internal.rs:149	0	-	1	420_class2_gc_time.R
+internal	mkjunction	no route found	678	do_mkjunction	2 (Win32)	-	0	-	1	412_mkjunction_absent.R
+internal	C_tryCatchHelper	no route found	159	do_tryCatchHelper	-1	-	0	-	0	-
+internal	La_dlange	no route found	995	do_lapack	2	-	0	-	0	-
+internal	La_library	no route found	1018	do_lapack	0	-	0	-	0	-
+internal	La_qr	no route found	1005	do_lapack	1	-	0	-	0	-
+internal	La_qr_cmplx	no route found	988	do_lapack	1	-	0	-	0	-
+internal	La_rg	no route found	991	do_lapack	2	-	0	-	0	-
+internal	La_rg_cmplx	no route found	992	do_lapack	2	-	0	-	0	-
+internal	La_rs_cmplx	no route found	994	do_lapack	2	-	0	-	0	-
+internal	La_solve	no route found	1004	do_lapack	3	-	0	-	0	-
+internal	La_solve_cmplx	no route found	1003	do_lapack	3	-	0	-	0	-
+internal	La_svd	no route found	1015	do_lapack	5	-	0	-	0	-
+internal	La_svd_cmplx	no route found	1016	do_lapack	5	-	0	-	0	-
+internal	La_zlange	no route found	999	do_lapack	2	-	0	-	0	-
+internal	POSIXlt2Date	no route found	845	do_POSIXlt2D	1	-	0	-	0	-
+internal	R.home	no route found	805	do_Rhome	0	-	0	-	0	-
+internal	Sys.chmod	public name only	814	do_syschmod	3	id_lookup.rs:24	0	-	0	-
+internal	Sys.getenv	public name only	807	do_getenv	2	id_lookup.rs:537	0	-	0	-
+internal	Sys.getlocale	public name only	819	do_getlocale	1	id_lookup.rs:26	0	-	0	-
+internal	Sys.getpid	no route found	823	do_sysgetpid	0	id_lookup.rs:21	0	-	0	-
+internal	Sys.info	no route found	817	do_sysinfo	0	id_lookup.rs:31	0	-	0	-
+internal	Sys.localeconv	no route found	821	do_localeconv	0	id_lookup.rs:49	0	-	0	-
+internal	Sys.setenv	public name only	808	do_setenv	2	id_lookup.rs:536	0	-	0	-
+internal	Sys.setlocale	public name only	820	do_setlocale	2	id_lookup.rs:27	0	-	0	-
+internal	Sys.unsetenv	public name only	809	do_unsetenv	1	id_lookup.rs:538	0	-	0	-
+internal	Sys.which	no route found	677	do_syswhich	1 (Win32)	id_lookup.rs:34	0	-	0	-
+internal	Version	no route found	664	do_version	0	-	0	-	0	-
+internal	activeBindingFunction	blocked by is_builtin	925	do_activeBndFun	2	id_lookup.rs:147	0	-	0	-
+internal	adist	public name only	560	do_adist	8	-	0	-	0	-
+internal	altrep_class	no route found	783	do_altrep_class	1	-	0	-	0	-
+internal	aregexec	public name only	561	do_aregexec	7	-	0	-	0	-
+internal	asplit	public name only	270	do_asplit	8	id_lookup.rs:64	0	-	0	-
+internal	attach	public name only	276	do_attach	3	id_lookup.rs:65	0	-	0	-
+internal	balancePOSIXlt	no route found	846	do_balancePOSIXlt	3	-	0	-	0	-
+internal	bcprofcounts	no route found	1020	do_bcprofcounts	0	-	0	-	0	-
+internal	bcprofstart	no route found	1021	do_bcprofstart	0	-	0	-	0	-
+internal	bcprofstop	no route found	1022	do_bcprofstop	0	-	0	-	0	-
+internal	bitwiseAnd	blocked by is_builtin	971	do_bitwise	2	-	0	-	0	-
+internal	bitwiseNot	blocked by is_builtin	972	do_bitwise	1	-	0	-	0	-
+internal	bitwiseOr	blocked by is_builtin	973	do_bitwise	2	-	0	-	0	-
+internal	bitwiseShiftL	blocked by is_builtin	975	do_bitwise	2	-	0	-	0	-
+internal	bitwiseShiftR	blocked by is_builtin	976	do_bitwise	2	-	0	-	0	-
+internal	bitwiseXor	blocked by is_builtin	974	do_bitwise	2	-	0	-	0	-
+internal	capabilities	no route found	771	do_capabilities	0	id_lookup.rs:93	0	-	0	-
+internal	capabilitiesX11	no route found	772	do_capabilitiesX11	0	-	0	-	0	-
+internal	col	public name only	240	do_rowscols	1	id_lookup.rs:207	0	-	0	-
+internal	compareNumericVersion	no route found	849	do_compareNumericVersion	2	-	0	-	0	-
+internal	crc64	no route found	970	do_crc64	1	-	0	-	0	-
+internal	curlDownload	no route found	1027	do_curlDownload	6	-	0	-	0	-
+internal	curlGetHeaders	no route found	1026	do_curlGetHeaders	5	-	0	-	0	-
+internal	dbeta	public name only	381	do_math3	3	id_lookup.rs:672	0	-	0	-
+internal	dbinom	public name only	385	do_math3	3	id_lookup.rs:654	0	-	0	-
+internal	dcauchy	public name only	389	do_math3	3	id_lookup.rs:88	0	-	0	-
+internal	dchisq	public name only	339	do_math2	2	id_lookup.rs:89	0	-	0	-
+internal	delayedBindingEnvironment	no route found	928	do_delayedBindingEnv	2	direct_internal.rs:249	0	-	0	-
+internal	delayedBindingExpression	no route found	927	do_delayedBindingExpr	2	direct_internal.rs:248	0	-	0	-
+internal	dexp	public name only	343	do_math2	2	id_lookup.rs:90	0	-	0	-
+internal	df	public name only	393	do_math3	3	id_lookup.rs:692	0	-	0	-
+internal	dgamma	public name only	397	do_math3	3	id_lookup.rs:95	0	-	0	-
+internal	dgeom	public name only	347	do_math2	2	id_lookup.rs:96	0	-	0	-
+internal	dhyper	public name only	447	do_math4	4	-	0	-	0	-
+internal	diag	public name only	236	do_diag	3	id_lookup.rs:99	0	-	0	-
+internal	dir.create	public name only	802	do_dircreate	4	id_lookup.rs:540	0	-	0	-
+internal	dlnorm	public name only	401	do_math3	3	-	0	-	0	-
+internal	dlogis	public name only	405	do_math3	3	-	0	-	0	-
+internal	dnbeta	no route found	451	do_math4	4	-	0	-	0	-
+internal	dnbinom	public name only	409	do_math3	3	id_lookup.rs:97	0	-	0	-
+internal	dnbinom_mu	no route found	440	do_math3	3	-	0	-	0	-
+internal	dnchisq	no route found	425	do_math3	3	-	0	-	0	-
+internal	dnf	no route found	455	do_math4	4	-	0	-	0	-
+internal	dnorm	public name only	413	do_math3	3	id_lookup.rs:649	0	-	0	-
+internal	dnt	no route found	429	do_math3	3	-	0	-	0	-
+internal	dotDelayedEnvironment	no route found	933	do_dotDelayedEnv	3	direct_internal.rs:253	0	-	0	-
+internal	dotDelayedExpression	no route found	932	do_dotDelayedExpr	3	direct_internal.rs:252	0	-	0	-
+internal	dotForcedExpression	no route found	934	do_dotForcedExpr	3	direct_internal.rs:254	0	-	0	-
+internal	dotsElt	no route found	937	do_CDotsElt	3	direct_internal.rs:258	0	-	0	-
+internal	dotsExist	no route found	930	do_dotsExist	2	direct_internal.rs:255	0	-	0	-
+internal	dotsLength	no route found	935	do_CDotsLength	2	direct_internal.rs:256	0	-	0	-
+internal	dotsNames	no route found	936	do_CDotsNames	2	direct_internal.rs:257	0	-	0	-
+internal	dpois	public name only	351	do_math2	2	id_lookup.rs:652	0	-	0	-
+internal	dsignrank	public name only	359	do_math2	2	-	0	-	0	-
+internal	dt	public name only	355	do_math2	2	id_lookup.rs:685	0	-	0	-
+internal	dtukey	no route found	459	do_math4	4	-	0	-	0	-
+internal	dump	no route found	696	do_dump	5	-	0	-	0	-
+internal	dunif	public name only	417	do_math3	3	id_lookup.rs:216	0	-	0	-
+internal	dweibull	public name only	421	do_math3	3	id_lookup.rs:101	0	-	0	-
+internal	dwilcox	public name only	433	do_math3	3	-	0	-	0	-
+internal	dyn.load	no route found	711	do_dynload	4	-	0	-	0	-
+internal	dyn.unload	no route found	712	do_dynunload	1	-	0	-	0	-
+internal	eSoftVersion	no route found	1024	do_eSoftVersion	0	-	0	-	0	-
+internal	encodeString	public name only	579	do_encodeString	5	-	0	-	0	-
+internal	fifo	no route found	887	do_fifo	4	-	0	-	0	-
+internal	file.append	public name only	791	do_fileappend	2	id_lookup.rs:119	0	-	0	-
+internal	file.copy	public name only	794	do_filecopy	6	id_lookup.rs:518	0	-	0	-
+internal	file.info	public name only	799	do_fileinfo	2	id_lookup.rs:25	0	-	0	-
+internal	file.link	public name only	793	do_filelink	2	id_lookup.rs:120	0	-	0	-
+internal	file.path	public name only	530	do_filepath	2	id_lookup.rs:528	0	-	0	-
+internal	file.remove	public name only	789	do_fileremove	1	id_lookup.rs:517	0	-	0	-
+internal	file.rename	public name only	790	do_filerename	2	id_lookup.rs:519	0	-	0	-
+internal	file.symlink	public name only	792	do_filesymlink	2	id_lookup.rs:121	0	-	0	-
+internal	findInterval	public name only	967	do_findinterval	6	id_lookup.rs:325	0	-	0	-
+internal	forcedBindingExpression	no route found	929	do_forcedBindingExpr	2	direct_internal.rs:250	0	-	0	-
+internal	format.POSIXlt	public name only	842	do_formatPOSIXlt	4	-	0	-	0	-
+internal	getBindingType	no route found	926	do_bindingType	2	direct_internal.rs:247	0	-	0	-
+internal	getConnection	public name only	907	do_getconnection	1	id_lookup.rs:726	0	-	0	-
+internal	getDotType	no route found	931	do_dotType	3	direct_internal.rs:251	0	-	0	-
+internal	getVarsFromFrame	no route found	963	do_getVarsFromFrame	3	-	0	-	0	-
+internal	getconst	no route found	860	do_getconst	2	-	0	-	0	-
+internal	growconst	no route found	858	do_growconst	1	-	0	-	0	-
+internal	internalsID	no route found	667	do_internalsID	0	-	0	-	0	-
+internal	isRegisteredNamespace	blocked by is_builtin	943	do_getRegNS	1	-	0	-	0	-
+internal	l10n_info	no route found	777	do_l10n_info	0	id_lookup.rs:134	0	-	0	-
+internal	list.dirs	public name only	796	do_listdirs	3	id_lookup.rs:541	0	-	0	-
+internal	list.files	public name only	795	do_listfiles	9	id_lookup.rs:137	0	-	0	-
+internal	loadInfoFromConn2	no route found	690	do_loadFromConn2	1	-	0	-	0	-
+internal	ls	public name only	713	do_ls	3	id_lookup.rs:505	0	-	0	-
+internal	machine	no route found	665	do_machine	0	-	0	-	0	-
+internal	makeLazy	no route found	157	do_makelazy	5	-	0	-	0	-
+internal	match.call	public name only	267	do_matchcall	4	id_lookup.rs:174	0	-	0	-
+internal	matrix	public name only	234	do_matrix	7	id_lookup.rs:645	0	-	0	-
+internal	memory.profile	no route found	705	do_memoryprofile	0	id_lookup.rs:139	0	-	0	-
+internal	merge	public name only	770	do_merge	4	id_lookup.rs:373	0	-	0	-
+internal	mkUnbound	no route found	938	do_mkUnbound	1	-	0	-	0	-
+internal	mmap_file	no route found	779	do_mmap_file	-1	-	0	-	0	-
+internal	munmap_file	no route found	780	do_munmap_file	1	-	0	-	0	-
+internal	named	no route found	768	do_named	1	id_lookup.rs:763,direct_internal.rs:149	0	-	0	-
+internal	normalizePath	public name only	824	do_normalizepath	3	id_lookup.rs:149	0	-	0	-
+internal	objsxp	no route found	982	do_objsxp	0	-	0	-	0	-
+internal	options	public name only	753	do_options	-1	id_lookup.rs:618	0	-	0	-
+internal	parse	public name only	682	do_parse	6	id_lookup.rs:605	0	-	0	-
+internal	pbeta	public name only	382	do_math3	3	id_lookup.rs:671	0	-	0	-
+internal	pbinom	public name only	386	do_math3	3	id_lookup.rs:655	0	-	0	-
+internal	pcauchy	public name only	390	do_math3	3	id_lookup.rs:187	0	-	0	-
+internal	pchisq	public name only	340	do_math2	2	id_lookup.rs:189	0	-	0	-
+internal	pcre_config	no route found	549	do_pcre_config	0	id_lookup.rs:211	0	-	0	-
+internal	pexp	public name only	344	do_math2	2	id_lookup.rs:191	0	-	0	-
+internal	pf	public name only	394	do_math3	3	id_lookup.rs:693	0	-	0	-
+internal	pgamma	public name only	398	do_math3	3	id_lookup.rs:193	0	-	0	-
+internal	pgeom	public name only	348	do_math2	2	id_lookup.rs:195	0	-	0	-
+internal	phyper	public name only	448	do_math4	4	-	0	-	0	-
+internal	plnorm	public name only	402	do_math3	3	-	0	-	0	-
+internal	plogis	public name only	406	do_math3	3	-	0	-	0	-
+internal	pnbeta	no route found	452	do_math4	4	-	0	-	0	-
+internal	pnbinom	public name only	410	do_math3	3	id_lookup.rs:197	0	-	0	-
+internal	pnbinom_mu	no route found	441	do_math3	3	-	0	-	0	-
+internal	pnchisq	no route found	426	do_math3	3	-	0	-	0	-
+internal	pnf	no route found	456	do_math4	4	-	0	-	0	-
+internal	pnorm	public name only	414	do_math3	3	id_lookup.rs:650	0	-	0	-
+internal	pnt	no route found	430	do_math3	3	-	0	-	0	-
+internal	polyroot	public name only	829	do_polyroot	1	id_lookup.rs:257	0	-	0	-
+internal	ppois	public name only	352	do_math2	2	id_lookup.rs:653	0	-	0	-
+internal	psignrank	public name only	360	do_math2	2	-	0	-	0	-
+internal	pt	public name only	356	do_math2	2	id_lookup.rs:686	0	-	0	-
+internal	ptukey	public name only	460	do_math4	4	id_lookup.rs:213	0	-	0	-
+internal	punif	public name only	418	do_math3	3	id_lookup.rs:217	0	-	0	-
+internal	pushBackLength	public name only	897	do_pushbacklength	1	id_lookup.rs:277	0	-	0	-
+internal	putconst	no route found	859	do_putconst	3	-	0	-	0	-
+internal	pweibull	public name only	422	do_math3	3	id_lookup.rs:199	0	-	0	-
+internal	pwilcox	public name only	434	do_math3	3	-	0	-	0	-
+internal	qbeta	public name only	383	do_math3	3	id_lookup.rs:673	0	-	0	-
+internal	qbinom	public name only	387	do_math3	3	id_lookup.rs:215	0	-	0	-
+internal	qcauchy	public name only	391	do_math3	3	id_lookup.rs:188	0	-	0	-
+internal	qchisq	public name only	341	do_math2	2	id_lookup.rs:190	0	-	0	-
+internal	qexp	public name only	345	do_math2	2	id_lookup.rs:192	0	-	0	-
+internal	qf	public name only	395	do_math3	3	id_lookup.rs:694	0	-	0	-
+internal	qgamma	public name only	399	do_math3	3	id_lookup.rs:194	0	-	0	-
+internal	qgeom	public name only	349	do_math2	2	id_lookup.rs:196	0	-	0	-
+internal	qhyper	public name only	449	do_math4	4	-	0	-	0	-
+internal	qlnorm	public name only	403	do_math3	3	-	0	-	0	-
+internal	qlogis	public name only	407	do_math3	3	-	0	-	0	-
+internal	qnbeta	no route found	453	do_math4	4	-	0	-	0	-
+internal	qnbinom	public name only	411	do_math3	3	id_lookup.rs:198	0	-	0	-
+internal	qnbinom_mu	no route found	442	do_math3	3	-	0	-	0	-
+internal	qnchisq	no route found	427	do_math3	3	-	0	-	0	-
+internal	qnf	no route found	457	do_math4	4	-	0	-	0	-
+internal	qnorm	public name only	415	do_math3	3	id_lookup.rs:651	0	-	0	-
+internal	qnt	no route found	431	do_math3	3	-	0	-	0	-
+internal	qpois	public name only	353	do_math2	2	id_lookup.rs:214	0	-	0	-
+internal	qr_coef_cmplx	no route found	1012	do_lapack	2	-	0	-	0	-
+internal	qr_coef_real	no route found	1009	do_lapack	2	-	0	-	0	-
+internal	qr_qy_cmplx	no route found	1013	do_lapack	3	-	0	-	0	-
+internal	qr_qy_real	no route found	1010	do_lapack	3	-	0	-	0	-
+internal	qsignrank	public name only	361	do_math2	2	-	0	-	0	-
+internal	qt	public name only	357	do_math2	2	id_lookup.rs:687	0	-	0	-
+internal	qtukey	public name only	461	do_math4	4	-	0	-	0	-
+internal	qunif	public name only	419	do_math3	3	id_lookup.rs:218	0	-	0	-
+internal	qweibull	public name only	423	do_math3	3	id_lookup.rs:200	0	-	0	-
+internal	qwilcox	public name only	435	do_math3	3	-	0	-	0	-
+internal	rapply	no route found	757	do_rapply	5	-	0	-	0	-
+internal	rbeta	public name only	472	do_random2	3	id_lookup.rs:332	0	-	0	-
+internal	rbinom	public name only	473	do_random2	3	id_lookup.rs:328	0	-	0	-
+internal	rcauchy	public name only	474	do_random2	3	id_lookup.rs:365	0	-	0	-
+internal	rchisq	public name only	465	do_random1	2	id_lookup.rs:333	0	-	0	-
+internal	recordGraphics	no route found	710	do_recordGraphics	3	-	0	-	0	-
+internal	refcnt	no route found	769	do_refcnt	1	id_lookup.rs:761,direct_internal.rs:149	0	-	0	-
+internal	registerNamespace	no route found	940	do_regNS	2	-	0	-	0	-
+internal	rexp	public name only	466	do_random1	2	id_lookup.rs:331	0	-	0	-
+internal	rf	public name only	475	do_random2	3	id_lookup.rs:335	0	-	0	-
+internal	rgamma	public name only	476	do_random2	3	id_lookup.rs:330	0	-	0	-
+internal	rgeom	public name only	467	do_random1	2	id_lookup.rs:366	0	-	0	-
+internal	rhyper	public name only	487	do_random3	4	id_lookup.rs:369	0	-	0	-
+internal	rlnorm	public name only	477	do_random2	3	id_lookup.rs:336	0	-	0	-
+internal	rlogis	public name only	478	do_random2	3	id_lookup.rs:337	0	-	0	-
+internal	rnbinom	public name only	479	do_random2	3	id_lookup.rs:368	0	-	0	-
+internal	rnbinom_mu	no route found	480	do_random2	3	-	0	-	0	-
+internal	rnchisq	no route found	481	do_random2	3	-	0	-	0	-
+internal	rnorm	public name only	482	do_random2	3	id_lookup.rs:316	0	-	0	-
+internal	row	public name only	239	do_rowscols	1	id_lookup.rs:206	0	-	0	-
+internal	rpois	public name only	468	do_random1	2	id_lookup.rs:329	0	-	0	-
+internal	rsignrank	no route found	470	do_random1	2	-	0	-	0	-
+internal	rt	public name only	469	do_random1	2	id_lookup.rs:334	0	-	0	-
+internal	runif	public name only	483	do_random2	3	id_lookup.rs:315	0	-	0	-
+internal	rweibull	public name only	484	do_random2	3	id_lookup.rs:367	0	-	0	-
+internal	rwilcox	no route found	485	do_random2	3	-	0	-	0	-
+internal	scan	public name only	741	do_scan	19	id_lookup.rs:222	0	-	0	-
+internal	serialize	public name only	977	do_serialize	5	-	0	-	0	-
+internal	serializeToConn	no route found	691	do_serializeToConn	5	-	0	-	0	-
+internal	serializeb	no route found	978	do_serialize	5	-	0	-	0	-
+internal	serverSocket	no route found	905	do_serversocket	1	-	0	-	0	-
+internal	set.seed	public name only	493	do_setseed	5	id_lookup.rs:314	0	-	0	-
+internal	setEncoding	no route found	949	do_setencoding	2	-	0	-	0	-
+internal	setMaxNumMathThreads	no route found	865	do_setmaxnumthreads	1	-	0	-	0	-
+internal	setNumMathThreads	no route found	864	do_setnumthreads	1	-	0	-	0	-
+internal	shell.exec	no route found	676	do_shellexec	1 (Win32)	-	0	-	0	-
+internal	sink	public name only	755	do_sink	4	id_lookup.rs:224	0	-	0	-
+internal	sink.number	public name only	756	do_sinknumber	1	id_lookup.rs:225	0	-	0	-
+internal	sockSelect	no route found	904	do_sockselect	3	-	0	-	0	-
+internal	socketAccept	no route found	903	do_sockconn	6	-	0	-	0	-
+internal	socketConnection	no route found	902	do_sockconn	8	-	0	-	0	-
+internal	socketTimeout	no route found	906	do_socktimeout	2	-	0	-	0	-
+internal	str2expression	blocked by is_builtin	536	do_str2lang	1	-	0	-	0	-
+internal	str2lang	blocked by is_builtin	535	do_str2lang	1	-	0	-	0	-
+internal	strtoi	blocked by is_builtin	582	do_strtoi	2	-	0	-	0	-
+internal	system	no route found	672,670	do_system	4 (Win32 7)	id_lookup.rs:747	0	-	0	-
+internal	t.default	blocked by is_builtin	742	do_transpose	1	-	0	-	0	-
+internal	tempdir	public name only	804	do_tempdir	1	id_lookup.rs:635	0	-	0	-
+internal	tempfile	public name only	803	do_tempfile	3	id_lookup.rs:513	0	-	0	-
+internal	traceOnOff	no route found	984	do_traceOnOff	1	-	0	-	0	-
+internal	tryWrap	no route found	782	do_tryWrap	1	-	0	-	0	-
+internal	tzone_name	no route found	679	do_tzone_name	0 (Win32)	-	0	-	0	-
+internal	unlink	public name only	826	do_unlink	4	id_lookup.rs:539	0	-	0	-
+internal	unserialize	public name only	979	do_serialize	2	-	0	-	0	-
+internal	unserializeFromConn	no route found	692	do_unserializeFromConn	2	-	0	-	0	-
+internal	url	public name only	885	do_url	6	id_lookup.rs:750	0	-	0	-
+internal	validEnc	blocked by is_builtin	578	do_validEnc	1	id_lookup.rs:357	0	-	0	-
+internal	validUTF8	blocked by is_builtin	577	do_validUTF8	1	id_lookup.rs:356	0	-	0	-
+internal	vhash	no route found	274	do_vhash	-1	-	0	-	0	-
+internal	zstdfile	no route found	891	do_gzfile	4	-	0	-	0	-
+Rust name	as.data.frame	S3 list only	-	-	-	id_lookup.rs:372	25	base-methods.R	2	1078_simple_true_rest.R
+Rust name	.svd	no route found	-	-	-	id_lookup.rs:343	2	LAPACK.R	0	-
+Rust name	data.matrix	no route found	-	-	-	id_lookup.rs:260	2	xyz.coords.R	0	-
+Rust name	.arima0_eval	no route found	-	-	-	id_lookup.rs:347	1	arma0.R	0	-
+Rust name	.eigen_general	no route found	-	-	-	id_lookup.rs:340	1	eigen.R	0	-
+Rust name	.loglin_fit	no route found	-	-	-	id_lookup.rs:344	1	loglin.R	0	-
+Rust name	.qr_apply	no route found	-	-	-	id_lookup.rs:342	1	qr.R	0	-
+Rust name	.qr_factor	no route found	-	-	-	id_lookup.rs:341	1	qr.R	0	-
+Rust name	.rbg_serialize	no route found	-	-	-	id_lookup.rs:246	1	serialize.R	0	-
+Rust name	.rbg_unserialize	no route found	-	-	-	id_lookup.rs:247	1	serialize.R	0	-
+Rust name	.spline_eval	no route found	-	-	-	id_lookup.rs:349	1	smspline.R	0	-
+Rust name	.spline_fit	no route found	-	-	-	id_lookup.rs:348	1	smspline.R	0	-
+Rust name	pansari	no route found	-	-	-	id_lookup.rs:177	1	ansari.test.R	0	-
+Rust name	rgb	no route found	-	-	-	id_lookup.rs:376	1	convertColor.R	0	-
+Rust name	R.Version	no route found	-	-	-	id_lookup.rs:565	0	-	2	1221_review_language.R
+Rust name	system2	no route found	-	-	-	id_lookup.rs:243	0	-	2	160_system_status.R
+Rust name	Sys.which	no route found	-	-	-	id_lookup.rs:34	0	-	1	409_sys_which_missing.R
+Rust name	extSoftVersion	no route found	-	-	-	id_lookup.rs:136	0	-	1	242_runtime_introspection_shapes.R
+Rust name	stem	no route found	-	-	-	id_lookup.rs:392	0	-	1	597_stem.R
+Rust name	.arima_like	no route found	-	-	-	id_lookup.rs:178	0	-	0	-
+Rust name	.fft_c	no route found	-	-	-	id_lookup.rs:184	0	-	0	-
+Rust name	.getQ0	no route found	-	-	-	id_lookup.rs:179	0	-	0	-
+Rust name	.kalman_fore	no route found	-	-	-	id_lookup.rs:181	0	-	0	-
+Rust name	.kalman_like	no route found	-	-	-	id_lookup.rs:180	0	-	0	-
+Rust name	.kalman_smooth	no route found	-	-	-	id_lookup.rs:182	0	-	0	-
+Rust name	.lbfgsb_fit	no route found	-	-	-	id_lookup.rs:346	0	-	0	-
+Rust name	.nlm_fit	no route found	-	-	-	id_lookup.rs:345	0	-	0	-
+Rust name	.r2dtable	no route found	-	-	-	id_lookup.rs:339	0	-	0	-
+Rust name	.stl_fit	no route found	-	-	-	id_lookup.rs:183	0	-	0	-
+Rust name	C_package_dependencies_scan	.Call key only	-	-	-	id_lookup.rs:362	0	-	0	-
+Rust name	cm.colors	no route found	-	-	-	id_lookup.rs:383	0	-	0	-
+Rust name	colors	no route found	-	-	-	id_lookup.rs:386	0	-	0	-
+Rust name	colours	no route found	-	-	-	id_lookup.rs:387	0	-	0	-
+Rust name	curve	no route found	-	-	-	id_lookup.rs:397	0	-	0	-
+Rust name	dotchart	no route found	-	-	-	id_lookup.rs:412	0	-	0	-
+Rust name	gray	no route found	-	-	-	id_lookup.rs:384	0	-	0	-
+Rust name	grey	no route found	-	-	-	id_lookup.rs:385	0	-	0	-
+Rust name	heat.colors	no route found	-	-	-	id_lookup.rs:380	0	-	0	-
+Rust name	hsv	no route found	-	-	-	id_lookup.rs:378	0	-	0	-
+Rust name	palette	no route found	-	-	-	id_lookup.rs:388	0	-	0	-
+Rust name	png	no route found	-	-	-	id_lookup.rs:400	0	-	0	-
+Rust name	postscript	no route found	-	-	-	id_lookup.rs:402	0	-	0	-
+Rust name	rainbow	no route found	-	-	-	id_lookup.rs:379	0	-	0	-
+Rust name	rasterImage	no route found	-	-	-	id_lookup.rs:403	0	-	0	-
+Rust name	rgb2hsv	no route found	-	-	-	id_lookup.rs:390	0	-	0	-
+Rust name	stripchart	no route found	-	-	-	id_lookup.rs:411	0	-	0	-
+Rust name	system.time	no route found	-	-	-	id_lookup.rs:414	0	-	0	-
+Rust name	terrain.colors	no route found	-	-	-	id_lookup.rs:381	0	-	0	-
+Rust name	topo.colors	no route found	-	-	-	id_lookup.rs:382	0	-	0	-
+Rust name	transform	S3 list only	-	-	-	id_lookup.rs:370	0	-	0	-

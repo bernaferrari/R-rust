@@ -1,0 +1,82 @@
+# Remaining R work in Blood
+
+Source audit at [9b477f14c](https://github.com/bernaferrari/R-rust/tree/9b477f14c). Start with **argument and binding inspection, missing base generics, and the internal dispatch table**. These affect interpreted code, imported bytecode and package closures together. This is a source inventory. No interpreter, fixture or oracle was run.
+
+| Surface | Reference | Gap found by inspecting Blood |
+| --- | ---: | --- |
+| GNU public primitives | 211 names | 20 absent from the evaluator entry points |
+| GNU internal functions | 561 names | 403 without an internal route, including 281 names with a Rust resolver |
+| Rust bootstrap names outside its GNU internal list | 431 names | 70 absent, including all 20 missing GNU public primitives |
+| Native registrations mirrored by Rust | 445 entries | 442 without an explicit Blood adapter |
+| Exports from seven packaged namespaces | 1,463 package and name pairs | 982 without a same-name Blood entry point |
+
+The rows overlap. A missing adapter can affect many exported closures. A function implemented directly in Blood may work without the corresponding native entry point. Counts include conditional platform entries, package metadata and helpers. They cannot be added into a remaining function count or used as a conformance percentage.
+
+## Recommended order
+
+### 1. Repair evaluator and bytecode entry points
+
+[Core inventory](core.tsv) · Beads `rport-baesn.2`
+
+* **23 internal names fail the final builtin check.** [internal_value_name](../eval/internal.blood#L6) lists them but delegates to [is_builtin](../eval/builtins.blood#L100). The same gate affects [compiled calls](../compiler/emit_calls.blood#L13). Start with `activeBindingFunction`, `str2lang`, `str2expression`, `strtoi`, `validUTF8`, `validEnc` and the standard connections. Map internal `bitwise*` names to the existing `bitw*` operations with the correct argument rules. The four Bessel functions need actual numerical implementations.
+* **190 of the 403 missing internal routes have a same-name public entry point.** Examples include `sample`, `order`, `save`, `load` and `readBin`. For each internal, compare argument counts, promise forcing, visibility and return shape before reusing a public implementation. The [Rust registry](../../crates/r-base/src/primitives/registry/) resolves 168 of these 190 names and another 113 with no same-name Blood public route.
+* **Binding inspection and stack behavior** need `getBindingType`, `getDotType`, `delayedBindingExpression`, `delayedBindingEnvironment`, `forcedBindingExpression`, `dotsExist`, `dotsLength`, `dotsNames`, `dotsElt` and the dot expression accessors. Read [promise state](../eval/session.blood) without forcing. Add `builtins`, saved error traceback, debug flags, task callbacks, `Exec` and `Tailcall`. The [Rust control handlers](../../crates/r-base/src/primitives/evaluation/control.rs) and [traceback state](../../crates/r-core/src/eval/traceback.rs) provide starting points. Preserve handler and cleanup ordering across tail transfers.
+* **Source references and compiler behavior** need a shared representation. [Syntax nodes](../syntax/ast.blood) carry byte offsets. [parse_input](../eval/expressions.blood#L68) builds expressions without a parse-data table. [compiler_apply](../compiler/interface.blood#L72) matches `srcref` and checks `env` but passes just the expression on to compilation. [The emitter](../compiler/gnu_encode.blood#L158) reduces optimization levels to a boolean. Carry source spans through parsing, bytecode and errors, including `getParseData`, and honor the compiler options.
+
+The 20 missing GNU public names group as follows.
+
+| Area | Names |
+| --- | --- |
+| Evaluation and tracing | `Exec`, `Tailcall`, `browser`, `.primTrace`, `.primUntrace` |
+| Method machinery | `.cache_class`, `.isMethodsDispatchOn` |
+| Base values | `cumvar`, `is.single`, `enc2native`, `enc2utf8`, `unCfillPOSIXlt` |
+| Session | `interactive`, `proc.time` |
+| Registered routines | `.C`, `.Fortran`, `.External`, `.External2`, `.Call.graphics`, `.External.graphics` |
+
+### 2. Complete common base and model operations
+
+[Binding inventory](bindings.tsv) · Beads `rport-baesn.3` and `rport-baesn.4`
+
+* [S3 dispatch](../methods/groups.blood#L11) lists seven generics missing from ordinary builtin lookup. Implement `as.data.frame`, `subset`, `transform`, `scale`, `split<-`, `anova` and `logLik`, including default methods. Reuse [data masks](../eval/scopes.blood), [frame replacement](../vectors/frame.blood) and [method forwarding](../methods/forward.blood). Preserve unevaluated column expressions for `subset` and `transform`.
+* Shared R sources point to high-use dependencies. Calls to `gettextf` occur in 82 files, `sQuote` in 32, `as.data.frame` in 25, `dQuote` in eight and `sweep` in seven. Also cover `data.matrix`, `simplify2array`, `sort.int`, `str`, formula updates, contrasts, `naresid` and `napredict`.
+* Fixture references suggest a useful order for statistics. `aov` appears in seven files, `D` and `StructTS` in six each, `lsfit` in four and `eigen` in three. Follow with `stl`, `poly`, `dmultinom`, `ftable`, `cmdscale` and model comparison methods. See [Rust statistics](../../crates/r-stats/src/) and [the bundled R definitions](../../crates/r-base/src/assets/rlevel/).
+
+### 3. Make installed package code usable
+
+[Native inventory](native.tsv) · Beads `rport-baesn.3`
+
+[Blood's .Call handler](../eval/packages.blood#L36) recognizes three routine families, for external pointer prototypes, object size and dependency scanning. The [Rust metadata](../../crates/r-base/src/native_inventory.rs) records 292 Call, 125 External, 14 C and 14 Fortran registrations. The metadata includes routines without working Rust handlers. Of the 442 entries without Blood adapters, 105 have a literal binding reference in the sampled R sources.
+
+Use a pure Blood registry keyed by package, interface and symbol, with arity, argument conversion and result construction. Connect it to [useDynLib registration](../packages/manifest.blood#L53), namespace lookup and the VM. Start with `C_Cdqrls`, `C_KalmanLike`, `C_ARIMA_transPars`, `C_SplineCoef` and `C_SplineEval` where Blood already has related numerical code. Keep host library loading out of the interpreter.
+
+| Package | Bundled exports | Same name in Blood | In Blood's package catalog | No matching name |
+| --- | ---: | ---: | ---: | ---: |
+| stats | 465 | 328 | 39 | 137 |
+| methods | 365 | 59 | 6 | 306 |
+| utils | 238 | 34 | 13 | 204 |
+| tools | 142 | 3 | 1 | 139 |
+| grDevices | 137 | 15 | 5 | 122 |
+| graphics | 88 | 35 | 10 | 53 |
+| stats4 | 28 | 7 | 0 | 21 |
+
+[Standard package lookup](../packages/registry.blood#L86) can resolve any recognized base symbol through a standard namespace, even if that package does not export it. [Export listing](../packages/attachment.blood#L129) and wildcard imports use the smaller catalog. Use package-specific export sets consistently for lookup, enumeration and imports. The [standard package list](../packages/description.blood#L9) also lacks `stats4`, `splines`, `grid` and `parallel`. Some exports are data or generated S4 metadata. For example, 153 of the methods entries begin with `.__`.
+
+The Rust package assets use [RBG1 graphs](../../crates/r-core/src/rbg1.rs) inside files named `exports.rds` and in other package data. Blood's [lazy loader](../packages/lazy.blood#L84) expects GNU serialization and conventional database indexes. Choose a portable asset path before importing whole namespaces. Regenerating standard R streams from the pinned sources would keep Rust's private format out of the runtime. If exact reuse of the bundled graphs is required, isolate an RBG1 reader at the import boundary.
+
+### 4. Finish partial implementations
+
+| Area | Source evidence and remaining work |
+| --- | --- |
+| SEXP and ALTREP | [Compact ranges](../altrep/range.blood) and [stream decoding](../serialization/reader.blood#L292) cover selected base classes. Preserve deferred and wrapped vectors beyond decoding, add class-specific operations, and address improper pairlists, binding metadata, promise attributes and cyclic attributes. |
+| Linear algebra | [Cholesky](../numeric/algebra.blood#L16) rejects pivoting. [QR](../numeric/fit.blood#L117) rejects LAPACK mode. [SVD](../numeric/spectral.blood#L98) limits vector counts. Cover `chol2inv`, eigensystems, complex data and the `La_*` internal calling conventions. |
+| Optimization | [Method selection](../optimization/opt_minimize.blood#L39) excludes CG and SANN. L-BFGS-B, `nlm` and `nlminb` share a [quasi-Newton path](../optimization/search.blood#L23). Compare against the separate [Rust kernels](../../crates/r-stats/src/), including constrained steps and termination codes. |
+| Models | [GLM](../numeric/glm.blood#L212) restricts prediction types and rejects prediction standard errors. [Nonlinear fitting](../optimization/opt_nls.blood#L64) restricts algorithms and subsets. [ARIMA](../timeseries/arima.blood#L34) accepts only BFGS. |
+| Text and I/O | [Encoding](../vectors/encoding.blood) restricts Latin-1 and conversion targets. [Connections](../io/session.blood#L160) reject network URLs. Complete portable text, compression and connection behavior first. Specify host access separately for clocks, process calls, networking and interactive input. |
+| Graphics | [Device code](../graphics/device.blood) writes SVG. Add palette and color conversion APIs, raster drawing, display lists, grid viewports and device backends. [Rust graphics engine](../../crates/r-graphics-engine/src/) and [grid sources](../../crates/r-base/src/assets/grid/) provide references. Track under `rport-baesn.5`. |
+
+## How to read the snapshot
+
+* **Reference versions.** Rust and Blood use the same main-branch commit above. GNU names come from [the package-pinned names.c](https://github.com/wch/r-source/blob/bac583951b728e97b9786804d3b4081f0fe18df5/src/main/names.c). The local GNU checkout at `d4cc5d9` removes `objsxp` and changes the internal arities of `RNGkind` and `set.seed`. The table includes both platform branches, counting `system` once and flagging Windows-only entries.
+* **Core.** Classify distinct GNU table names by the tens digit of the evaluation field. Compare public names with literal selectors reachable from [family](../eval/builtins.blood#L45) and [is_special](../eval/control.blood#L3), including generated distribution names, function syntax and `callCC`. Compare internal names with `internal_value_name` and its callees plus direct `Recall` and `eapply` handling. Rust references point into `id_lookup.rs` and `direct_internal.rs`. Additional Rust names come from `names.rs` minus `GNU_INTERNAL_ONLY_NAMES`. Some are private helpers. The Windows internal `Sys.which` also appears as a Rust bootstrap name.
+* **Bindings.** Union names from unindented function assignments in 423 [R source files](../../crates/r-base/src/assets/rlevel/) with the seven packaged export vectors. Read each gzip-compressed RBG1 string vector through its character-node references. Compare with the public selectors and `package_standard_keys`. Rows with an existing name but absent catalog entry are flagged separately. A missing same-name function may be implemented through class dispatch or supplied by guest code.
+* **Usage.** Counts show distinct source files with a literal call after masking comments and quoted strings. Internal rows count `.Internal(name(...))` sites. Native rows count literal binding arguments. Fixture columns use 1,309 success and expected-error scripts in [tests/conformance](../../tests/conformance/). They indicate where to look during validation. Local definitions, conditional calls and intentional errors can inflate counts, and indirect calls can be missed. A dash indicates no matching source entry. No behavior is inferred from a name match.

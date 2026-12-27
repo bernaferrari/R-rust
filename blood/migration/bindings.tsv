@@ -1,0 +1,2238 @@
+name	gap	missing_from_catalog	rlevel_definitions	rlevel_files	rlevel_example	fixture_files	fixture_example
+gettextf	no route found	-	base/stop.part02.R	82	Defunct.R	0	-
+sQuote	no route found	-	base/character.part01.R	32	New-Internal.R	0	-
+terms	name found, catalog incomplete	stats	stats/models.R	22	split.R	6	677_weights_formula.R
+setNames	name found, catalog incomplete	stats	-	16	acf.R	6	071_setNames_names.R
+complete.cases	name found, catalog incomplete	stats	-	13	aggregate.R	2	1239_statistics_edges.R
+pchisq	name found, catalog incomplete	stats	-	13	table.R	2	113_pchisq_numeric.R
+summary	name found, catalog incomplete	stats4	-	12	load.R	10	1092_table_labels.R
+coef	name found, catalog incomplete	stats4	stats/models.part13.R	11	arima.R	17	1073_rweibull_tagged.R
+as.ts	name found, catalog incomplete	stats	stats/ts.R	10	StructTS.R	2	1010_plot_ts.R
+ts	name found, catalog incomplete	stats	-	9	StructTS.R	26	1015_struct_ts_trend.R
+pf	name found, catalog incomplete	stats	-	9	add.part02.R	5	119_pf_numeric.R
+.Deprecated	no route found	-	base/conditions.R	8	all.equal.R	0	-
+dQuote	no route found	-	base/character.part01.R	8	all.equal.part03.R	0	-
+model.frame	name found, catalog incomplete	stats	stats/models.part02.R	7	add.R	4	823_model_frame.R
+frequency	name found, catalog incomplete	stats	stats/ts.R	7	StructTS.R	1	669_frequency_start.R
+plot	name found, catalog incomplete	stats4	-	7	acf.R	1	1010_plot_ts.R
+sweep	no route found	-	base/sweep.R	7	scale.R	1	1225_base_stats_fuzz.R
+.row_names_info	no route found	-	base/dataframe.R	7	base-methods.R	0	-
+xy.coords	no route found	grDevices	grDevices/xyz.coords.R	7	isoreg.R	0	-
+tsp	name found, catalog incomplete	stats	-	6	aggregate.R	5	1215_everyday_seasonal_forecast.R
+pt	name found, catalog incomplete	stats	-	6	cor.test.R	3	110_pt_numeric.R
+as.formula	name found, catalog incomplete	stats	stats/models.part20.R	6	add.R	2	825_as_formula.R
+qr.lm	no route found	-	stats/lm.part10.R	6	glm.part02.R	0	-
+na.omit	name found, catalog incomplete	stats	stats/nafns.R	5	AIC.R	4	1078_simple_true_rest.R
+qt	name found, catalog incomplete	stats	-	5	confint.R	4	111_qt_numeric.R
+str	no route found	utils	utils.R	5	rle.R	3	1102_str_atomic_preview.R
+delete.response	name found, catalog incomplete	stats	stats/models.part04.R	5	dummy.coef.R	1	830_delete_response.R
+deviance	name found, catalog incomplete	stats	stats/models.part07.R,stats/models.part24.R	5	add.R	1	676_nobs_deviance.R
+napredict	no route found	stats	stats/nafns.part01.R,stats/nafns.part06.R	5	factanal.R	1	673_na_fail.R
+naresid	no route found	stats	stats/nafns.part06.R	5	glm.part03.R	1	674_naresid.R
+.difftime	no route found	-	base/datetime.part03.R	5	aslist.R	0	-
+as	name found, catalog incomplete	methods	-	5	dataframe.R	0	-
+chkDots	no route found	-	base/warnings.part01.R,stats/lm.part16.R	5	frametools.part01.R	0	-
+sort.int	no route found	-	base/sort.R	5	New-Internal.part04.R	0	-
+stdout	blocked by is_builtin	-	base/New-Internal.R	5	New-Internal.R	0	-
+nobs	name found, catalog incomplete	stats,stats4	stats/logLik.part02.R,stats/logLik.part03.R	4	AIC.R	5	1209_everyday_model_persistence.R
+eigen	no route found	-	base/eigen.R	4	cmdscale.R	3	1225_base_stats_fuzz.R
+par	name found, catalog incomplete	graphics	-	4	isoreg.R	3	1010_plot_ts.R
+is.ts	name found, catalog incomplete	stats	-	4	aggregate.R	1	671_is_ts.R
+model.response	name found, catalog incomplete	stats	stats/models.part03.R	4	add.R	1	824_model_response.R
+.formula2varlist	no route found	-	base/split.R	4	print.R	0	-
+.set_row_names	no route found	-	base/dataframe.part02.R	4	dataframe.R	0	-
+dev.flush	no route found	grDevices	-	4	isoreg.R	0	-
+dev.hold	no route found	grDevices	-	4	isoreg.R	0	-
+str2lang	blocked by is_builtin	-	base/parse.R	4	add.R	0	-
+ecdf	name found, catalog incomplete	stats	stats/ecdf.R	3	free1way.R	5	1003_plot_stepfun.R
+chol2inv	no route found	-	base/chol.R	3	glm.part02.R	2	1088_chol2inv_extreme.R
+update	no route found	stats,stats4	stats/models.part23.R	3	add.R	2	811_update_lm.R
+abbreviate	no route found	-	base/character.R	3	lm.influence.part07.R	1	690_abbreviate.R
+df.residual	name found, catalog incomplete	stats	stats/models.part08.R,stats/models.part24.R	3	lm.influence.part07.R	1	676_nobs_deviance.R
+filter	name found, catalog incomplete	stats	stats/filter.R	3	lazyload.R	1	615_filter.R
+kronecker	name found, catalog incomplete	methods	base/kronecker.R	3	kronecker.R	1	585_kronecker.R
+model.offset	name found, catalog incomplete	stats	stats/models.part20.R	3	add.R	1	810_getcall_lm.R
+model.weights	name found, catalog incomplete	stats	stats/models.part05.R,stats/models.part20.R	3	add.R	1	817_model_weights.R
+na.action	no route found	stats	stats/nafns.part04.R	3	ar.R	1	816_labels_na_action.R
+scale	S3 list only	-	base/scale.R	3	factanal.R	1	1220_review_statistics.R
+start	name found, catalog incomplete	stats	stats/ts.R	3	smooth.R	1	669_frequency_start.R
+.NotYetUsed	no route found	-	base/New-Internal.R	3	row-deduplication.R	0	-
+.rangeNum	no route found	-	base/base-methods.R	3	base-methods.R	0	-
+as.array	no route found	-	base/as.part01.R	3	apply.R	0	-
+attr.all.equal	no route found	-	base/all.equal.part03.R	3	all.equal.R	0	-
+balancePOSIXlt	no route found	-	base/datetime.R	3	dates.R	0	-
+data.class	no route found	-	base/New-Internal.part03.R	3	all.equal.R	0	-
+lower.tri	no route found	-	base/triangular.R	3	kappa.part03.R	0	-
+mtext	name found, catalog incomplete	graphics	-	3	isoreg.R	0	-
+noquote	no route found	-	base/print.part01.R	3	print.part01.R	0	-
+qr.solve	no route found	-	base/solve.R	3	lm.R	0	-
+regularize.values	no route found	-	stats/splinefun.R	3	approx.R	0	-
+simplify2array	no route found	-	base/replicate.R	3	array.part01.R	0	-
+topenv	no route found	-	base/namespace.R	3	trace.R	0	-
+capture.output	name found, catalog incomplete	utils	-	2	tools.R	10	1106_factor_exclude_empty.R
+knots	name found, catalog incomplete	stats	stats/stepfun.R	2	ecdf.R	5	931_knots.R
+makeARIMA	name found, catalog incomplete	stats	stats/arima.R	2	arima.R	4	859_kalman_like.R
+getCall	name found, catalog incomplete	stats	stats/update.part01.R	2	expand.model.frame.R	3	679_getcall.R
+stepfun	name found, catalog incomplete	stats	stats/stepfun.R	2	free1way.R	3	1231_print_fuzz.R
+contrasts	no route found	stats	stats/contrast.R	2	C.R	2	683_contrasts.R
+fft	name found, catalog incomplete	stats	stats/fft.part01.R	2	density.R	2	1083_quantile_fft.R
+poly	no route found	stats	stats/contr.poly.part02.R	2	contr.poly.part02.R	2	1225_base_stats_fuzz.R
+qf	name found, catalog incomplete	stats	-	2	power.anova.test.R	2	120_qf_numeric.R
+.checkMFClasses	no route found	stats	stats/models.part03.R	2	lm.R	1	925_check_mf_classes.R
+KalmanForecast	name found, catalog incomplete	stats	stats/Kalman.R	2	arima.R	1	861_kalman_forecast.R
+KalmanRun	name found, catalog incomplete	stats	stats/Kalman.R	2	StructTS.R	1	860_kalman_run.R
+NLSstRtAsymptote	name found, catalog incomplete	stats	stats/selfStart.R,stats/selfStart.part04.R	2	selfStart.R	1	881_nls_asymptotes.R
+acf	name found, catalog incomplete	stats	-	2	acf.R	1	616_acf.R
+approxfun	name found, catalog incomplete	stats	stats/approx.R	2	ecdf.R	1	647_approxfun.R
+axis	name found, catalog incomplete	graphics	-	2	stl.R	1	1010_plot_ts.R
+cov.wt	name found, catalog incomplete	stats	stats/cov.wt.R	2	factanal.R	1	895_cov_wt.R
+deltat	name found, catalog incomplete	stats	stats/ts.R	2	arima.R	1	669_frequency_start.R
+extractAIC	no route found	stats	stats/add.part02.R	2	add.R	1	783_extract_aic.R
+factor.scope	name found, catalog incomplete	stats	stats/add.part01.R	2	add.part01.R	1	957_factor_scope.R
+getInitial	no route found	stats	stats/selfStart.R	2	nls.R	1	977_get_initial.R
+is.leaf	no route found	stats	stats/dendrogram.R,stats/dendrogram.part04.R	2	dendrogram.R	1	914_is_leaf.R
+lm.fit	name found, catalog incomplete	stats	stats/lm.part16.R	2	add.R	1	868_lm_fit.R
+make.link	no route found	stats	-	2	family.R	1	807_make_link.R
+printCoefmat	no route found	stats	stats/anova.part01.R	2	anova.part01.R	1	980_print_coefmat.R
+rapply	no route found	-	base/replicate.R	2	New-Internal.R	1	1230_attributes_fuzz.R
+symnum	no route found	stats	stats/symnum.R	2	anova.part01.R	1	910_symnum.R
+time	name found, catalog incomplete	stats	stats/ts.R	2	xyz.coords.R	1	667_cycle_time.R
+ts.intersect	name found, catalog incomplete	stats	-	2	acf.R	1	855_ts_union.R
+update.formula	no route found	stats	stats/update.R	2	add.R	1	946_update_formula.R
+wilcox.test	name found, catalog incomplete	stats	stats/wilcox.test.R	2	pairwise.R	1	620_wilcox_test.R
+.Defunct	no route found	-	base/Defunct.R	2	Defunct.R	0	-
+.as.data.frame.vector.method	no route found	-	base/dataframe.R	2	dataframe.R	0	-
+.binomial_dev_resids	no route found	-	stats/family.part01.R	2	family.R	0	-
+.check_vars_numeric	no route found	-	stats/prcomp.part02.R	2	factanal.R	0	-
+.col	no route found	-	base/New-Internal.R	2	diffinv.part03.R	0	-
+.row	no route found	-	base/New-Internal.R	2	diffinv.part03.R	0	-
+.rportDaysFromCivil	Rust asset helper	-	base/datetime.R	2	dates.R	0	-
+.traceback	no route found	-	base/namespace.R,base/traceback.R	2	namespace.R	0	-
+all.equal.character	no route found	-	base/all.equal.R	2	all.equal.R	0	-
+all.equal.list	no route found	-	base/all.equal.part03.R	2	all.equal.R	0	-
+as.data.frame.list	no route found	-	base/dataframe.R	2	format.part01.R	0	-
+as.data.frame.matrix	no route found	-	base/dataframe.R	2	dataframe.R	0	-
+as.data.frame.vector	no route found	-	base/dataframe.R	2	dataframe.R	0	-
+as.numeric_version	no route found	-	base/version.R	2	New-Internal.R	0	-
+box	name found, catalog incomplete	graphics	-	2	stl.R	0	-
+data.matrix	no route found	-	base/dataframe.R	2	xyz.coords.R	0	-
+devAskNewPage	no route found	grDevices	-	2	ppr.R	0	-
+deviance.lm	no route found	-	stats/lm.part07.R	2	add.R	0	-
+flush.console	no route found	utils	utils/widgets.R	2	add.R	0	-
+format.pval	no route found	-	base/format.part01.R	2	table.R	0	-
+formatDL	no route found	-	base/strwrap.R	2	dcf.R	0	-
+getFunction	no route found	methods	-	2	namespace.R	0	-
+getPackageName	name found, catalog incomplete	methods	-	2	namespace.R	0	-
+gzcon	no route found	-	base/New-Internal.R	2	load.R	0	-
+hyman_filter	no route found	-	stats/spline.R	2	spline.R	0	-
+is.qr	no route found	-	base/qr.R	2	qr.R	0	-
+is.table	no route found	-	base/table.R	2	table.R	0	-
+list2DF	no route found	-	base/dataframe.R	2	array.part01.R	0	-
+mle	no route found	stats4	-	2	fisher.test.R	0	-
+pmax.int	no route found	-	base/pmax.R	2	density.R	0	-
+provideDimnames	no route found	-	base/array.part01.R	2	array.part01.R	0	-
+spl_coef_conv	no route found	-	stats/spline.R	2	spline.R	0	-
+stderr	blocked by is_builtin	-	base/New-Internal.R	2	New-Internal.part02.R	0	-
+str2expression	blocked by is_builtin	-	base/parse.R	2	models.part19.R	0	-
+strtoi	blocked by is_builtin	-	base/character.part04.R	2	octhex.R	0	-
+upper.tri	no route found	-	base/triangular.R	2	eigen.R	0	-
+arima	name found, catalog incomplete	stats	stats/arima.R	1	ar.R	53	1017_arima_ml.R
+dbinom	name found, catalog incomplete	stats	-	1	family.part01.R	6	091_dbinom_numeric.R
+dpois	name found, catalog incomplete	stats	-	1	family.part01.R	5	089_dpois_numeric.R
+dhyper	name found, catalog incomplete	stats	stats/distn.R	1	fisher.test.R	4	1222_distribution_edges.R
+ptukey	name found, catalog incomplete	stats	stats/distn.part01.R	1	TukeyHSD.R	4	1222_distribution_edges.R
+ansari.test	name found, catalog incomplete	stats	stats/ansari.test.R	1	ansari.test.R	3	1225_base_stats_fuzz.R
+ftable	no route found	stats	stats/ftable.R	1	ftable.R	3	459_ftable_one_dim_table.R
+glm.control	name found, catalog incomplete	stats	-	1	glm.part04.R	3	1225_base_stats_fuzz.R
+kruskal.test	name found, catalog incomplete	stats	stats/kruskal.test.R	1	kruskal.test.R	3	1231_print_fuzz.R
+qtukey	name found, catalog incomplete	stats	stats/distn.part01.R	1	TukeyHSD.R	3	1222_distribution_edges.R
+shQuote	no route found	-	base/utils.R	1	New-Internal.R	3	1228_strings_fuzz.R
+sortedXyData	name found, catalog incomplete	stats	stats/selfStart.R	1	zzModels.R	3	881_nls_asymptotes.R
+as.dist	name found, catalog incomplete	stats	-	1	hclust.part02.R	2	836_as_dist.R
+pdf	name found, catalog incomplete	grDevices	-	1	recording.R	2	1010_plot_ts.R
+phyper	name found, catalog incomplete	stats	stats/distn.R	1	fisher.test.R	2	1222_distribution_edges.R
+prop.test	name found, catalog incomplete	stats	stats/prop.test.R	1	pairwise.R	2	1231_print_fuzz.R
+psignrank	name found, catalog incomplete	stats	stats/distn.part05.R	1	wilcox.test.R	2	519_dpq_named_args.R
+qsignrank	name found, catalog incomplete	stats	stats/distn.R	1	wilcox.test.R	2	549_nmath_warning_conditions_parity.R
+selfStart	no route found	stats	stats/selfStart.R	1	zzModels.R	2	973_self_start.R
+variable.names	name found, catalog incomplete	stats	stats/models.part16.R	1	lm.influence.part07.R	2	784_case_variable_names.R
+vcov	name found, catalog incomplete	stats,stats4	stats/vcov.R,stats/vcov.part03.R	1	confint.R	2	786_vcov.R
+weights	name found, catalog incomplete	stats	-	1	lm.influence.part07.R	2	1220_review_statistics.R
+write.ftable	no route found	stats	stats/ftable.R	1	ftable.R	2	981_write_ftable.R
+.getXlevels	name found, catalog incomplete	stats	stats/models.part03.R	1	ppr.R	1	941_get_xlevels.R
+.nknots.smspl	name found, catalog incomplete	stats	stats/smspline.part01.R	1	smspline.R	1	921_nknots_smspl.R
+.vcov.aliased	no route found	stats	stats/vcov.R	1	vcov.R	1	926_vcov_aliased.R
+ARMAtoMA	name found, catalog incomplete	stats	stats/ARMAtheory.R	1	ARMAtheory.R	1	660_armaacf.R
+KalmanSmooth	name found, catalog incomplete	stats	stats/Kalman.R	1	StructTS.R	1	862_kalman_smooth.R
+NLSstAsymptotic	name found, catalog incomplete	stats	stats/selfStart.R	1	zzModels.R	1	989_nls_asymptotic.R
+NLSstLfAsymptote	name found, catalog incomplete	stats	stats/selfStart.R,stats/selfStart.part04.R	1	zzModels.R	1	881_nls_asymptotes.R
+add.scope	name found, catalog incomplete	stats	stats/add.part01.R	1	add.R	1	832_add_drop_scope.R
+add1	no route found	stats	stats/add.R	1	add.part04.R	1	833_add1_drop1.R
+aggregate.data.frame	name found, catalog incomplete	stats	stats/aggregate.R	1	aggregate.R	1	942_aggregate_df.R
+aggregate.ts	no route found	stats	stats/aggregate.R	1	aggregate.R	1	940_aggregate_ts.R
+as.hclust	name found, catalog incomplete	stats	stats/hclust.part02.R	1	hclust.part02.R	1	970_as_hclust.R
+asOneSidedFormula	name found, catalog incomplete	stats	stats/nlsFunc.R	1	selfStart.R	1	827_as_one_sided_formula.R
+bindtextdomain	no route found	-	base/stop.R	1	utils.R	1	697_bindtextdomain.R
+bw.SJ	name found, catalog incomplete	stats	stats/bandwidths.R	1	density.R	1	869_bw_sj.R
+bw.bcv	name found, catalog incomplete	stats	stats/bandwidths.R	1	density.R	1	890_bw_bcv.R
+bw.nrd	name found, catalog incomplete	stats	stats/bandwidths.R	1	density.R	1	701_bw_nrd0.R
+bw.nrd0	name found, catalog incomplete	stats	stats/bandwidths.R	1	density.R	1	701_bw_nrd0.R
+bw.ucv	name found, catalog incomplete	stats	stats/bandwidths.R	1	density.R	1	889_bw_ucv.R
+cycle	name found, catalog incomplete	stats	stats/ts.R	1	stl.R	1	667_cycle_time.R
+dendrapply	no route found	stats	stats/dendrogram.part02.R	1	dendrogram.R	1	982_dendrapply.R
+deriv	no route found	stats	stats/deriv.R	1	selfStart.R	1	649_deriv.R
+determinant	no route found	-	base/det.R	1	det.R	1	1239_statistics_edges.R
+dfbeta	name found, catalog incomplete	stats	stats/lm.influence.R,stats/lm.influence.part07.R	1	lm.influence.part07.R	1	866_dfbeta.R
+diffinv	name found, catalog incomplete	stats	-	1	ts.part04.R	1	637_diffinv.R
+drop.scope	name found, catalog incomplete	stats	stats/add.part01.R	1	add.R	1	832_add_drop_scope.R
+drop1	no route found	stats	stats/add.R	1	add.part04.R	1	833_add1_drop1.R
+dsignrank	name found, catalog incomplete	stats	stats/distn.part05.R	1	wilcox.test.R	1	531_dpq_vector_recycling.R
+dwilcox	name found, catalog incomplete	stats	stats/distn.part05.R	1	wilcox.test.R	1	531_dpq_vector_recycling.R
+family	name found, catalog incomplete	stats	stats/family.R	1	predict.glm.R	1	808_family_glm.R
+gaussian	name found, catalog incomplete	stats	stats/family.R	1	glm.part04.R	1	801_family.R
+hasTsp	name found, catalog incomplete	stats	-	1	ts.R	1	905_hastsp.R
+hat	no route found	stats	stats/lm.influence.part05.R,stats/lm.influence.part07.R	1	ppr.R	1	787_hat.R
+is.stepfun	name found, catalog incomplete	stats	stats/stepfun.R	1	stepfun.R	1	915_is_stepfun.R
+lm.influence	name found, catalog incomplete	stats	stats/lm.influence.part07.R	1	lm.influence.part07.R	1	809_lm_influence.R
+lm.wfit	name found, catalog incomplete	stats	stats/lm.part16.R	1	add.R	1	871_lm_wfit.R
+loess.control	name found, catalog incomplete	stats	stats/loess.R,stats/loess.part02.R	1	loess.part02.R	1	570_loess_contracts.R
+loess.smooth	name found, catalog incomplete	stats	stats/loess.part02.R	1	loess.part02.R	1	983_loess_smooth.R
+makepredictcall	no route found	stats	stats/models.part21.R	1	models.part02.R	1	928_makepredictcall.R
+max.col	no route found	-	base/max.col.R	1	factanal.R	1	272_matrix_products.R
+mood.test	name found, catalog incomplete	stats	stats/mood.test.R	1	mood.test.R	1	756_mood_test.R
+naprint	no route found	stats	stats/nafns.part05.R	1	glm.part02.R	1	918_naprint.R
+nls.control	name found, catalog incomplete	stats	stats/nls.part01.R	1	nls.R	1	886_nls_control.R
+numericDeriv	no route found	stats	stats/nls.R	1	nls.R	1	958_numeric_deriv.R
+p.adjust	name found, catalog incomplete	stats	stats/p.adjust.R	1	pairwise.R	1	746_p_adjust.R
+pairwise.table	no route found	stats	stats/pairwise.R	1	pairwise.R	1	969_pairwise_table.R
+plogis	name found, catalog incomplete	stats	stats/distn.part02.R	1	free1way.R	1	1239_statistics_edges.R
+plot.stepfun	no route found	stats	stats/stepfun.R	1	ecdf.R	1	1003_plot_stepfun.R
+polym	no route found	stats	stats/contr.poly.part03.R	1	contr.poly.part02.R	1	922_polym.R
+psmirnov	no route found	stats	stats/ks.test.R	1	ks.test.R	1	929_psmirnov.R
+pwilcox	name found, catalog incomplete	stats	stats/distn.part04.R	1	wilcox.test.R	1	519_dpq_named_args.R
+qlogis	name found, catalog incomplete	stats	stats/distn.part02.R	1	free1way.R	1	519_dpq_named_args.R
+qr.X	no route found	-	base/qr.R	1	lm.influence.part04.R	1	574_complex_qr_parity.R
+qr.influence	name found, catalog incomplete	stats	stats/lm.influence.part04.R,stats/lm.influence.part07.R	1	lm.influence.part07.R	1	993_qr_influence.R
+qsmirnov	no route found	stats	stats/ks.test.R	1	qqplot.R	1	930_qsmirnov.R
+reformulate	no route found	stats	stats/models.part20.R	1	models.part04.R	1	819_reformulate.R
+rmultinom	name found, catalog incomplete	stats	stats/distn.part03.R	1	chisq.test.R	1	897_rmultinom.R
+rstandard	name found, catalog incomplete	stats	stats/lm.influence.part05.R,stats/lm.influence.part07.R	1	lm.influence.part07.R	1	788_rstandard.R
+sigma	name found, catalog incomplete	stats	stats/vcov.part01.R	1	lm.influence.part07.R	1	782_sigma.R
+smooth	name found, catalog incomplete	stats	stats/smooth.R	1	smooth.R	1	600_smooth.R
+stat.anova	no route found	stats	stats/anova.R	1	glm.part02.R	1	974_stat_anova.R
+subset	S3 list only	-	base/frametools.part01.R	1	free1way.R	1	1224_base_vectors.R
+type.convert	no route found	utils	utils/readtable.part02.R	1	readtable.R	1	526_hex_numeric_constants_and_dhyper_nonint.R
+varimax	no route found	stats	stats/factanal.R	1	factanal.R	1	770_varimax.R
+weighted.mean	name found, catalog incomplete	stats	-	1	smspline.R	1	937_weighted_mean.R
+weighted.residuals	name found, catalog incomplete	stats	stats/lm.influence.part01.R,stats/lm.influence.part07.R	1	lm.influence.part07.R	1	938_weighted_residuals.R
+.Diag	no route found	-	stats/contrast.R	1	contrast.R	0	-
+.amatch_bounds	no route found	-	base/grep.R	1	grep.R	0	-
+.amatch_costs	no route found	-	base/grep.R	1	grep.R	0	-
+.approxfun	no route found	-	stats/approx.R	1	approx.R	0	-
+.arima0_dotrans	no route found	-	stats/arma0.R	1	arma0.R	0	-
+.arima0_gradtrans	no route found	-	stats/arma0.R	1	arma0.R	0	-
+.arima0_invpartrans	no route found	-	stats/arma0.R	1	arma0.R	0	-
+.arima0_invtrans	no route found	-	stats/arma0.R	1	arma0.R	0	-
+.arima0_partrans	no route found	-	stats/arma0.R	1	arma0.R	0	-
+.arima_ma_invert	no route found	-	stats/arima.R	1	arima.R	0	-
+.arima_partrans	no route found	-	stats/arima.R	1	arima.R	0	-
+.bincode	no route found	-	base/cut.R	1	cut.R	0	-
+.bitw_binary	no route found	-	base/bitwise.R	1	bitwise.R	0	-
+.bitw_prepare_binary	no route found	-	base/bitwise.R	1	bitwise.R	0	-
+.bitw_prepare_shift	no route found	-	base/bitwise.R	1	bitwise.R	0	-
+.bitw_signed_values	no route found	-	base/bitwise.R	1	bitwise.R	0	-
+.bitw_unsigned_values	no route found	-	base/bitwise.R	1	bitwise.R	0	-
+.checkHT	no route found	utils	utils/head.R	1	head.R	0	-
+.check_tzones	no route found	-	base/datetime.R	1	datetime.R	0	-
+.classEnv	no route found	methods	-	1	SClasses.R	0	-
+.compare_numeric_version	no route found	-	base/version.R	1	version.R	0	-
+.dataFrameRows	no route found	-	base/row-deduplication.R	1	row-deduplication.R	0	-
+.deparseOpts	no route found	-	base/dput.R	1	dput.R	0	-
+.deparseTrim	no route found	-	tools.R	1	tools.R	0	-
+.drop_unused_frame_levels	no route found	-	stats/models.part02.R	1	models.part02.R	0	-
+.dsignrank	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.dwilcox	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.enc2utf8_sub	no route found	-	base/New-Internal.R	1	dcf.R	0	-
+.encode_numeric_version	no route found	-	base/version.R	1	version.R	0	-
+.expand_dependency_types	no route found	-	tools.R	1	tools.R	0	-
+.format.zeros	no route found	-	base/format.part01.R	1	format.part01.R	0	-
+.format_marked	no route found	-	base/format.part01.R	1	format.part01.R	0	-
+.format_perc	no route found	-	stats/confint.part02.R	1	confint.R	0	-
+.getRequiredPackages2	no route found	-	base/New-Internal.R	1	New-Internal.R	0	-
+.isOpen	no route found	-	base/srcfile.R	1	srcfile.R	0	-
+.kappa_tri	no route found	-	base/kappa.part03.R	1	kappa.part03.R	0	-
+.kronecker	no route found	-	base/kronecker.R	1	kronecker.R	0	-
+.lazyLoadBindings	no route found	-	base/lazyload.R	1	lazyload.R	0	-
+.make_numeric_version	no route found	-	base/version.R	1	version.R	0	-
+.manova_HL	no route found	-	stats/manova.R	1	manova.R	0	-
+.manova_Pillai	no route found	-	stats/manova.R	1	manova.R	0	-
+.manova_Roy	no route found	-	stats/manova.R	1	manova.R	0	-
+.manova_Wilks	no route found	-	stats/manova.R	1	manova.R	0	-
+.memberDend	no route found	-	stats/dendrogram.R	1	dendrogram.R	0	-
+.mergeExportMethods	no route found	-	base/namespace.R	1	namespace.R	0	-
+.mergeImportMethods	no route found	-	base/namespace.R	1	namespace.R	0	-
+.naresid.pad	no route found	-	stats/nafns.part03.R	1	lm.part05.R	0	-
+.primname	no route found	-	methods/SClasses.R	1	SClasses.R	0	-
+.psignrank	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.pwilcox	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.rfree1way	no route found	-	stats/free1way.R	1	free1way.R	0	-
+.rmpkg	no route found	-	base/namespace.R	1	namespace.R	0	-
+.rowNamesDF<-	no route found	-	base/dataframe.R	1	dataframe.R	0	-
+.rportCdiv	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportCrem	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportFormatPOSIXltInternal	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportIsLeap	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportIsLeapSum	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportIsoWeek	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportNaiveCivil	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportStrftimeScan	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportValidateTm	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportYconv	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.rportZoneOffset	Rust asset helper	-	base/datetime.R	1	datetime.R	0	-
+.set_ops_need_as_vector	no route found	-	base/sets.R	1	sets.R	0	-
+.slotNames	no route found	methods	-	1	utils.R	0	-
+.sm_3	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_3R	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_3RS3R	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_3RSR	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_3RSS	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_endrule	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_imed3	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_med3	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_split3	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.sm_sptest	no route found	-	stats/smooth.R	1	smooth.R	0	-
+.splinefun	no route found	-	stats/splinefun.R	1	splinefun.R	0	-
+.strtoi_digit	no route found	-	base/character.part04.R	1	character.part04.R	0	-
+.strtoi_one	no route found	-	base/character.part04.R	1	character.part04.R	0	-
+.valid.factor	no route found	-	base/factor.R	1	factor.R	0	-
+.validity.hclust	no route found	-	stats/dendrogram.R	1	dendrogram.R	0	-
+.wilcox_test_one_cint_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_one_cint_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_one_pval_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_one_pval_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_one_stat_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_one_stat_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_cint_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_cint_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_pval_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_pval_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_stat_asymp	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.wilcox_test_two_stat_exact	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+.zapsmall.r	no route found	-	stats/wilcox.test.R	1	wilcox.test.R	0	-
+La.svd	no route found	-	base/LAPACK.R	1	factanal.R	0	-
+R	no route found	tools	-	1	constrOptim.R	0	-
+R.home	no route found	-	base/utils.R	1	New-Internal.R	0	-
+Rd2HTML	no route found	tools	-	1	tools.R	0	-
+Rd2txt	no route found	tools	-	1	tools.R	0	-
+S3Class	no route found	methods	-	1	SClasses.R	0	-
+Sys.timezone	no route found	-	base/datetime.R	1	dates.R	0	-
+addTaskCallback	no route found	-	base/namespace.R,base/taskCallback.R	1	taskCallback.R	0	-
+all.equal.environment	no route found	-	base/all.equal.R	1	all.equal.R	0	-
+all.equal.function	no route found	-	base/all.equal.R	1	all.equal.R	0	-
+all.equal.language	no route found	-	base/all.equal.part02.R	1	all.equal.R	0	-
+all.equal.raw	no route found	-	base/all.equal.part03.R	1	all.equal.R	0	-
+allNames	no route found	methods	-	1	SClasses.R	0	-
+anova.glm	no route found	-	stats/glm.part02.R	1	glm.part02.R	0	-
+anova.glmlist	no route found	-	stats/glm.part02.R	1	glm.part02.R	0	-
+anyDuplicated.default	no route found	-	base/row-deduplication.R	1	row-deduplication.R	0	-
+aperm.default	no route found	-	base/aperm.R	1	aperm.R	0	-
+arrayInd	no route found	-	base/which.R	1	which.R	0	-
+as.POSIXct.default	no route found	-	base/datetime.R	1	datetime.R	0	-
+as.data.frame.model.matrix	no route found	-	base/dataframe.R	1	dataframe.R	0	-
+as.list.data.frame	no route found	-	base/aslist.R	1	as.R	0	-
+as.table	no route found	-	base/table.R	1	ftable.R	0	-
+assertCondition	no route found	tools	tools.R	1	tools.R	0	-
+assert_NULL_or_prob	no route found	-	stats/power.R	1	power.R	0	-
+assignClassDef	no route found	methods	-	1	SClasses.R	0	-
+autoload	no route found	-	base/namespace.R	1	namespace.R	0	-
+bcDecode	no route found	-	compiler.R	1	compiler.R	0	-
+bibstyle	no route found	tools	-	1	tools.R	0	-
+bw_pair_cnts	no route found	-	stats/bandwidths.R	1	bandwidths.R	0	-
+checkCompilerOptions	no route found	-	compiler.R	1	compiler.R	0	-
+check_exact	no route found	-	stats/add.part02.R	1	add.R	0	-
+classMetaName	no route found	methods	-	1	namespace.R	0	-
+closeAllConnections	no route found	-	base/New-Internal.R	1	save.image.R	0	-
+col2rgb	no route found	grDevices	grDevices/colorstuff.R	1	convertColor.R	0	-
+completeClassDefinition	no route found	methods	-	1	SClasses.R	0	-
+count.fields	no route found	utils	-	1	ftable.R	0	-
+dev.interactive	no route found	grDevices	-	1	example.R	0	-
+duplicated.default	no route found	-	base/row-deduplication.R	1	row-deduplication.R	0	-
+estDisp	no route found	-	stats/lm.influence.part07.R	1	lm.influence.part07.R	0	-
+extends	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+factanal.fit.mle	no route found	-	stats/factanal.R	1	factanal.R	0	-
+file.show	no route found	-	base/utils.R	1	print.R	0	-
+file_path_as_absolute	no route found	tools	-	1	tools.R	0	-
+file_test	no route found	utils	-	1	tools.R	0	-
+finalDefaultMethod	no route found	methods	-	1	namespace.R	0	-
+fix	no route found	utils	-	1	princomp.R	0	-
+formalArgs	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+format.ftable	no route found	-	stats/ftable.R	1	ftable.R	0	-
+format_perc	no route found	-	stats/quantile.R	1	quantile.R	0	-
+getAllConnections	no route found	-	base/New-Internal.R	1	New-Internal.R	0	-
+getClass	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+getClassDef	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+getDLLRegisteredRoutines	no route found	-	base/dynload.R	1	dynload.R	0	-
+getDataPart	name found, catalog incomplete	methods	-	1	utils.R	0	-
+getGeneric	name found, catalog incomplete	methods	-	1	namespace.R	0	-
+getLoadedDLLs	no route found	-	base/dynload.R	1	dynload.R	0	-
+getNativeSymbolInfo	no route found	-	base/dynload.R	1	dynload.R	0	-
+getSrcLines	no route found	-	base/srcfile.R	1	srcfile.R	0	-
+graphics.off	name found, catalog incomplete	grDevices	-	1	find_package.R	0	-
+gregexec	no route found	-	base/gregexec.R	1	gregexec.R	0	-
+grid	name found, catalog incomplete	graphics	-	1	isoreg.R	0	-
+head.array	no route found	-	utils/head.R	1	head.R	0	-
+head.matrix	no route found	utils	-	1	head.R	0	-
+influence	name found, catalog incomplete	stats	stats/lm.influence.part07.R	1	lm.influence.part07.R	0	-
+initialize	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+is.numeric_version	no route found	-	base/version.R	1	version.R	0	-
+is.package_version	no route found	-	base/version.R	1	version.R	0	-
+isClassUnion	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+isGeneric	name found, catalog incomplete	methods	methods/SClasses.R	1	namespace.R	0	-
+isSymmetric.matrix	no route found	-	base/eigen.part01.R	1	eigen.R	0	-
+isa	no route found	-	base/summary-dates.R	1	sets.R	0	-
+kappa.qr	no route found	-	base/kappa.part03.R	1	kappa.part03.R	0	-
+lines.default	no route found	graphics	-	1	ts.R	0	-
+makeClassRepresentation	no route found	methods	-	1	SClasses.R	0	-
+makeRweaveLatexCodeRunner	no route found	utils	-	1	utils.R	0	-
+memDecompress	no route found	-	base/New-Internal.R	1	example.R	0	-
+mergeMethods	no route found	methods	-	1	namespace.R	0	-
+midcache.dendrogram	no route found	-	stats/dendrogram.R	1	dendrogram.R	0	-
+modifyList	name found, catalog incomplete	utils	utils.R	1	utils.R	0	-
+naresid.exclude	no route found	-	stats/nafns.part06.R	1	nafns.part06.R	0	-
+nleaves	no route found	-	stats/dendrogram.R	1	dendrogram.R	0	-
+nobs.default	no route found	-	stats/logLik.part02.R,stats/logLik.part03.R	1	logLik.part03.R	0	-
+packageSlot	no route found	methods	-	1	SClasses.R	0	-
+pipe	no route found	-	base/New-Internal.R	1	New-Internal.R	0	-
+pkolmogorov	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+pkolmogorov_one_asymp	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+pkolmogorov_one_exact	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+pkolmogorov_two_asymp	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+pkolmogorov_two_exact	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+plot.default	name found, catalog incomplete	graphics	-	1	ts.R	0	-
+plot.new	name found, catalog incomplete	graphics	-	1	ts.R	0	-
+plot.window	name found, catalog incomplete	graphics	-	1	ts.R	0	-
+polygon	name found, catalog incomplete	graphics	-	1	qqplot.R	0	-
+port_msg	no route found	-	stats/nlminb.R	1	nlminb.R	0	-
+possibleExtends	no route found	methods	-	1	SClasses.R	0	-
+ppr.default	no route found	-	stats/ppr.R	1	ppr.R	0	-
+predLoess	no route found	-	stats/loess.part02.R	1	loess.part02.R	0	-
+predict.lm	name found, catalog incomplete	stats	stats/lm.R	1	predict.glm.R	0	-
+princomp.default	no route found	-	stats/princomp.R	1	princomp.R	0	-
+print.anova	no route found	-	stats/anova.part01.R	1	manova.R	0	-
+print.dummy_coef	no route found	-	stats/dummy.coef.R	1	dummy.coef.R	0	-
+print.loess	no route found	-	stats/loess.part02.R	1	loess.part02.R	0	-
+print.noquote	no route found	-	base/print.part01.R	1	summary.R	0	-
+print.ppr	no route found	-	stats/ppr.R	1	ppr.R	0	-
+psmirnov_asymp	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+psmirnov_exact	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+psmirnov_simul	no route found	-	stats/ks.test.R	1	ks.test.R	0	-
+qwilcox	name found, catalog incomplete	stats	stats/distn.R	1	wilcox.test.R	0	-
+removeClass	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+rev.default	no route found	-	base/rev.R	1	rank.R	0	-
+rgb	no route found	grDevices	-	1	convertColor.R	0	-
+safe_pchisq	no route found	-	stats/add.part02.R	1	add.R	0	-
+safe_pf	no route found	-	stats/add.part02.R	1	add.R	0	-
+setIs	name found, catalog incomplete	methods	-	1	SClasses.R	0	-
+simpleLoess	no route found	-	stats/loess.part02.R	1	loess.part02.R	0	-
+splinefunH0	no route found	-	stats/splinefun.R	1	splinefun.R	0	-
+split.default	no route found	-	base/split.R	1	split.R	0	-
+split<-.data.frame	no route found	-	base/split.R	1	split.R	0	-
+split<-.default	no route found	-	base/split.R	1	split.R	0	-
+srcfilecopy	no route found	-	base/srcfile.R	1	parse.R	0	-
+stdin	blocked by is_builtin	-	base/New-Internal.R	1	New-Internal.R	0	-
+str.default	no route found	-	utils.R	1	utils.R	0	-
+strOptions	no route found	utils	-	1	utils.R	0	-
+summary.connection	no route found	-	base/New-Internal.R	1	New-Internal.R	0	-
+summary.data.frame	no route found	-	base/summary.R	1	summary.R	0	-
+summary.factor	no route found	-	base/summary.R	1	summary.R	0	-
+summary.lm	name found, catalog incomplete	stats	stats/lm.part11.R	1	vcov.R	0	-
+summary.matrix	no route found	-	base/summary.R	1	summary.R	0	-
+tail.array	no route found	-	utils/head.R	1	head.R	0	-
+tail.matrix	no route found	utils	-	1	head.R	0	-
+transform.data.frame	no route found	-	base/frametools.part01.R	1	frametools.part01.R	0	-
+unique.default	no route found	-	base/row-deduplication.R	1	dataframe.part01.R	0	-
+vcov.summary.lm	no route found	-	stats/vcov.R	1	vcov.R	0	-
+warnLogCoords	no route found	-	grDevices/xyz.coords.R	1	xyz.coords.R	0	-
+weights.default	no route found	-	stats/models.part03.R	1	lm.R	0	-
+xpdrows.data.frame	no route found	-	base/dataframe.R	1	dataframe.R	0	-
+dist	name found, catalog incomplete	stats	-	0	-	14	1006_rect_hclust.R
+pbeta	name found, catalog incomplete	stats	-	0	-	10	107_pbeta_numeric.R
+HoltWinters	name found, catalog incomplete	stats	-	0	-	8	1067_holtwinters.R
+aov	no route found	stats	-	0	-	7	1231_print_fuzz.R
+hclust	name found, catalog incomplete	stats	stats/hclust.R	0	-	7	1006_rect_hclust.R
+show	name found, catalog incomplete	methods,stats4	-	0	-	7	1231_print_fuzz.R
+D	no route found	stats	stats/deriv.R	0	-	6	640_D.R
+StructTS	no route found	stats	stats/StructTS.R	0	-	6	1015_struct_ts_trend.R
+dt	name found, catalog incomplete	stats	-	0	-	6	109_dt_numeric.R
+dgamma	name found, catalog incomplete	stats	-	0	-	5	093_dgamma_numeric.R
+dnbinom	name found, catalog incomplete	stats	-	0	-	5	121_dnbinom_numeric.R
+pbinom	name found, catalog incomplete	stats	-	0	-	5	092_pbinom_numeric.R
+resid	name found, catalog incomplete	stats	-	0	-	5	1224_base_vectors.R
+xtabs	name found, catalog incomplete	stats	-	0	-	5	1210_everyday_categorical_analysis.R
+binomial	name found, catalog incomplete	stats	stats/family.part01.R	0	-	4	1213_everyday_binomial_model.R
+dexp	name found, catalog incomplete	stats	-	0	-	4	104_dexp_numeric.R
+kernel	name found, catalog incomplete	stats	-	0	-	4	664_kernapply.R
+line	name found, catalog incomplete	stats	stats/tukeyline.R	0	-	4	1073_rweibull_tagged.R
+lsfit	no route found	stats	-	0	-	4	1239_statistics_edges.R
+ppois	name found, catalog incomplete	stats	-	0	-	4	090_ppois_numeric.R
+ARMAacf	name found, catalog incomplete	stats	stats/ARMAtheory.R	0	-	3	660_armaacf.R
+SSlogis	name found, catalog incomplete	stats	-	0	-	3	873_sslogis.R
+convolve	name found, catalog incomplete	stats	stats/fft.R	0	-	3	638_convolve.R
+decompose	name found, catalog incomplete	stats	-	0	-	3	1239_statistics_edges.R
+df	name found, catalog incomplete	stats	-	0	-	3	118_df_numeric.R
+dmultinom	no route found	stats	stats/distn.R	0	-	3	362_dmultinom_validation.R
+dummy.coef	no route found	stats	stats/dummy.coef.R	0	-	3	820_dummy_coef.R
+find	name found, catalog incomplete	utils	-	0	-	3	402_find_search_path.R
+kmeans	name found, catalog incomplete	stats	stats/kmeans.R	0	-	3	1239_statistics_edges.R
+ksmooth	name found, catalog incomplete	stats	stats/ksmooth.R	0	-	3	1071_ksmooth_normal.R
+pgamma	name found, catalog incomplete	stats	-	0	-	3	094_pgamma_numeric.R
+punif	name found, catalog incomplete	stats	-	0	-	3	414_distribution_wrappers.R
+qbeta	name found, catalog incomplete	stats	-	0	-	3	108_qbeta_numeric.R
+qbinom	name found, catalog incomplete	stats	-	0	-	3	1222_distribution_edges.R
+qgamma	name found, catalog incomplete	stats	-	0	-	3	095_qgamma_numeric.R
+window	name found, catalog incomplete	stats	-	0	-	3	1215_everyday_seasonal_forecast.R
+anova	S3 list only	stats	stats/models.part10.R	0	-	2	796_anova_lm.R
+arima.sim	name found, catalog incomplete	stats	stats/ts.part04.R	0	-	2	853_arima_sim.R
+as.dendrogram	no route found	stats	stats/dendrogram.R	0	-	2	971_order_dendrogram.R
+ave	name found, catalog incomplete	stats	stats/ave.R	0	-	2	431_ave_numeric_grouping.R
+bartlett.test	name found, catalog incomplete	stats	-	0	-	2	1239_statistics_edges.R
+case.names	name found, catalog incomplete	stats	stats/models.part16.R	0	-	2	784_case_variable_names.R
+chisq.test	name found, catalog incomplete	stats	stats/chisq.test.R	0	-	2	1239_statistics_edges.R
+cmdscale	no route found	stats	stats/cmdscale.R	0	-	2	1239_statistics_edges.R
+constrOptim	name found, catalog incomplete	stats	stats/constrOptim.R	0	-	2	990_constr_optim.R
+contr.sum	no route found	stats	stats/contrast.R	0	-	2	681_contr_sum.R
+cooks.distance	name found, catalog incomplete	stats	stats/lm.influence.part05.R,stats/lm.influence.part07.R	0	-	2	1244_model_diagnostics.R
+covratio	name found, catalog incomplete	stats	stats/lm.influence.part07.R	0	-	2	1199_covratio_digits.R
+dbeta	name found, catalog incomplete	stats	-	0	-	2	106_dbeta_numeric.R
+dgeom	name found, catalog incomplete	stats	-	0	-	2	124_dgeom_numeric.R
+dunif	name found, catalog incomplete	stats	-	0	-	2	414_distribution_wrappers.R
+fligner.test	name found, catalog incomplete	stats	-	0	-	2	1239_statistics_edges.R
+getParseData	no route found	utils	-	0	-	2	1237_print_parser.R
+getS3method	name found, catalog incomplete	utils	-	0	-	2	209_s3_dispatch_basic.R
+loess	name found, catalog incomplete	stats	stats/loess.part02.R	0	-	2	570_loess_contracts.R
+lowess	name found, catalog incomplete	stats	stats/lowess.R	0	-	2	1085_zapsmall_lowess.R
+ls.diag	no route found	stats	-	0	-	2	1239_statistics_edges.R
+manova	no route found	stats	-	0	-	2	865_manova.R
+mauchly.test	no route found	stats	stats/mlm.R	0	-	2	991_mauchly_test.R
+na.exclude	name found, catalog incomplete	stats	stats/nafns.R	0	-	2	349_na_omit_exclude_atomic_attrs.R
+nlm	name found, catalog incomplete	stats	stats/nlm.part04.R	0	-	2	655_nlm.R
+nlminb	name found, catalog incomplete	stats	stats/nlminb.R	0	-	2	1242_nlminb_drivers.R
+offset	no route found	stats	stats/models.part03.R	0	-	2	678_offset.R
+oneway.test	no route found	stats	-	0	-	2	1239_statistics_edges.R
+pexp	name found, catalog incomplete	stats	-	0	-	2	105_pexp_numeric.R
+pnbinom	name found, catalog incomplete	stats	-	0	-	2	122_pnbinom_numeric.R
+poisson	name found, catalog incomplete	stats	stats/family.part01.R	0	-	2	802_poisson_family.R
+prcomp	name found, catalog incomplete	stats	-	0	-	2	1225_base_stats_fuzz.R
+pweibull	name found, catalog incomplete	stats	-	0	-	2	116_pweibull_numeric.R
+qcauchy	name found, catalog incomplete	stats	-	0	-	2	085_qcauchy_half.R
+qchisq	name found, catalog incomplete	stats	-	0	-	2	114_qchisq_numeric.R
+qexp	name found, catalog incomplete	stats	-	0	-	2	1222_distribution_edges.R
+qhyper	name found, catalog incomplete	stats	stats/distn.R	0	-	2	1222_distribution_edges.R
+qpois	name found, catalog incomplete	stats	-	0	-	2	1222_distribution_edges.R
+read.fwf	name found, catalog incomplete	utils	-	0	-	2	373_read_fwf_width_edges.R
+relevel	name found, catalog incomplete	stats	stats/relevel.R	0	-	2	480_relevel_factor_ref.R
+rexp	name found, catalog incomplete	stats	-	0	-	2	1075_rnorm_matchargs.R
+rgamma	name found, catalog incomplete	stats	-	0	-	2	1075_rnorm_matchargs.R
+rt	name found, catalog incomplete	stats	-	0	-	2	1073_rweibull_tagged.R
+runmed	name found, catalog incomplete	stats	-	0	-	2	1239_statistics_edges.R
+rweibull	name found, catalog incomplete	stats	-	0	-	2	1073_rweibull_tagged.R
+spec.pgram	no route found	stats	-	0	-	2	625_spec_pgram.R
+spectrum	no route found	stats	-	0	-	2	639_spectrum.R
+stack	name found, catalog incomplete	utils	utils/frametools.R	0	-	2	588_stack.R
+stl	no route found	stats	stats/stl.R	0	-	2	1070_stl.R
+.MFclass	no route found	stats	stats/models.part03.R	0	-	1	924_mfclass.R
+.lm.fit	name found, catalog incomplete	stats	stats/lm.part01.R	0	-	1	935_lm_fit.R
+AIC	no route found	stats,stats4	stats/AIC.R	0	-	1	781_aic_bic.R
+BIC	no route found	stats,stats4	stats/AIC.R	0	-	1	781_aic_bic.R
+Box.test	name found, catalog incomplete	stats	stats/ts-tests.part01.R	0	-	1	622_box_test.R
+C	no route found	stats	stats/C.R	0	-	1	684_C.R
+Cstack_info	no route found	-	base/New-Internal.R	0	-	1	242_runtime_introspection_shapes.R
+DF2formula	no route found	stats	stats/models.part05.R	0	-	1	919_df2formula.R
+Gamma	name found, catalog incomplete	stats	stats/family.part01.R	0	-	1	803_gamma_family.R
+KalmanLike	name found, catalog incomplete	stats	stats/Kalman.R	0	-	1	859_kalman_like.R
+NLSstClosestX	name found, catalog incomplete	stats	stats/selfStart.R,stats/selfStart.part04.R	0	-	1	882_nls_closest_x.R
+PP.test	no route found	stats	-	0	-	1	769_pp_test.R
+Pair	no route found	stats	stats/Pair.R	0	-	1	912_pair.R
+SSD	no route found	stats	stats/mlm.part03.R	0	-	1	987_ssd.R
+SSasymp	name found, catalog incomplete	stats	-	0	-	1	874_ssasymp.R
+SSasympOff	name found, catalog incomplete	stats	-	0	-	1	878_ssasymp_off.R
+SSasympOrig	name found, catalog incomplete	stats	-	0	-	1	879_ssasymp_orig.R
+SSbiexp	name found, catalog incomplete	stats	-	0	-	1	877_ssbiexp.R
+SSfol	name found, catalog incomplete	stats	stats/zzModels.part02.R	0	-	1	880_ssfol.R
+SSfpl	name found, catalog incomplete	stats	-	0	-	1	884_ssfpl.R
+SSgompertz	name found, catalog incomplete	stats	-	0	-	1	876_ssgompertz.R
+SSmicmen	name found, catalog incomplete	stats	-	0	-	1	875_ssmicmen.R
+SSweibull	name found, catalog incomplete	stats	-	0	-	1	883_ssweibull.R
+TukeyHSD	no route found	stats	stats/TukeyHSD.R	0	-	1	848_tukey_hsd.R
+acf2AR	name found, catalog incomplete	stats	stats/ARMAtheory.part02.R	0	-	1	663_acf2ar.R
+addmargins	name found, catalog incomplete	stats	stats/addmargins.R	0	-	1	430_addmargins_matrix.R
+adist	name found, catalog incomplete	utils	utils/adist.R	0	-	1	689_adist.R
+alias	no route found	stats	-	0	-	1	822_alias_lm.R
+ar	name found, catalog incomplete	stats	-	0	-	1	624_ar.R
+ar.burg	name found, catalog incomplete	stats	-	0	-	1	901_ar_burg.R
+ar.mle	name found, catalog incomplete	stats	stats/ar.R	0	-	1	1014_ar_mle.R
+ar.ols	name found, catalog incomplete	stats	-	0	-	1	902_ar_ols.R
+ar.yw	name found, catalog incomplete	stats	-	0	-	1	900_ar_yw.R
+aregexec	name found, catalog incomplete	utils	utils/adist.R	0	-	1	774_aregexec.R
+arima0	name found, catalog incomplete	stats	stats/arma0.R	0	-	1	891_arima0.R
+arima0.diag	no route found	stats	stats/arma0.R	0	-	1	999_arima0_diag.R
+as.stepfun	name found, catalog incomplete	stats	stats/stepfun.R	0	-	1	932_as_stepfun.R
+bandwidth.kernel	name found, catalog incomplete	stats	-	0	-	1	917_bandwidth_kernel.R
+besselJ	blocked by is_builtin	-	base/Bessel.R	0	-	1	549_nmath_warning_conditions_parity.R
+binom.test	name found, catalog incomplete	stats	-	0	-	1	748_binom_test.R
+biplot	no route found	stats	stats/biplot.R	0	-	1	1002_biplot_screeplot.R
+boxplot	name found, catalog incomplete	graphics	-	0	-	1	572_graphics_statistics.R
+boxplot.stats	name found, catalog incomplete	grDevices	-	0	-	1	745_boxplot_stats.R
+cancor	no route found	stats	stats/cancor.R	0	-	1	603_cancor.R
+ccf	name found, catalog incomplete	stats	stats/acf.R	0	-	1	623_ccf.R
+confint	name found, catalog incomplete	stats,stats4	stats/confint.R	0	-	1	785_confint.R
+confint.default	name found, catalog incomplete	stats	stats/confint.R	0	-	1	963_confint_default.R
+confint.lm	name found, catalog incomplete	stats	stats/confint.R	0	-	1	947_confint_lm.R
+contr.SAS	no route found	stats	stats/contrast.part01.R	0	-	1	682_contr_helmert.R
+contr.helmert	no route found	stats	stats/contrast.R,stats/contrast.part01.R	0	-	1	682_contr_helmert.R
+contr.poly	no route found	stats	stats/contr.poly.R	0	-	1	856_contr_poly.R
+contr.treatment	no route found	stats	stats/contrast.R	0	-	1	680_contr_treatment.R
+cophenetic	no route found	stats	stats/hclust.part02.R	0	-	1	835_cophenetic.R
+cov2cor	name found, catalog incomplete	stats	stats/cor.R	0	-	1	896_cov2cor.R
+cpgram	no route found	stats	stats/cpgram.R	0	-	1	1009_cpgram.R
+cutree	name found, catalog incomplete	stats	stats/cutree.R	0	-	1	763_cutree.R
+dcauchy	name found, catalog incomplete	stats	-	0	-	1	096_dcauchy_zero.R
+dchisq	name found, catalog incomplete	stats	-	0	-	1	112_dchisq_numeric.R
+density	name found, catalog incomplete	stats	stats/density.R	0	-	1	599_density.R
+density.default	name found, catalog incomplete	stats	stats/density.R	0	-	1	961_density_default.R
+deriv3	no route found	stats	stats/deriv.R	0	-	1	653_deriv3.R
+df.kernel	name found, catalog incomplete	stats	-	0	-	1	916_df_kernel.R
+dfbetas	name found, catalog incomplete	stats	stats/lm.influence.R,stats/lm.influence.part07.R	0	-	1	858_dfbetas.R
+dffits	name found, catalog incomplete	stats	stats/lm.influence.part05.R,stats/lm.influence.part07.R	0	-	1	790_dffits.R
+dlnorm	name found, catalog incomplete	stats	-	0	-	1	1239_statistics_edges.R
+dlogis	name found, catalog incomplete	stats	stats/distn.part02.R	0	-	1	1239_statistics_edges.R
+drop.terms	name found, catalog incomplete	stats	stats/models.part04.R	0	-	1	831_drop_terms.R
+dweibull	name found, catalog incomplete	stats	-	0	-	1	115_dweibull_numeric.R
+eff.aovlist	no route found	stats	-	0	-	1	1013_interaction_lag_eff.R
+effects	name found, catalog incomplete	stats	stats/models.part11.R	0	-	1	956_effects.R
+embed	name found, catalog incomplete	stats	stats/embed.R	0	-	1	635_embed.R
+end	name found, catalog incomplete	stats	stats/ts.R	0	-	1	669_frequency_start.R
+estVar	no route found	stats	stats/mlm.part01.R,stats/mlm.part03.R	0	-	1	986_est_var.R
+expand.model.frame	name found, catalog incomplete	stats	stats/expand.model.frame.R	0	-	1	954_expand_model_frame.R
+factanal	no route found	stats	stats/factanal.R	0	-	1	864_factanal.R
+file.choose	no route found	-	base/match.fun.R	0	-	1	078_file_choose_cancelled.R
+file_ext	name found, catalog incomplete	tools	tools.R	0	-	1	743_file_ext.R
+file_path_sans_ext	name found, catalog incomplete	tools	tools.R	0	-	1	743_file_ext.R
+fivenum	name found, catalog incomplete	stats	-	0	-	1	596_fivenum.R
+free1way	no route found	stats	stats/free1way.part01.R	0	-	1	1011_free1way.R
+friedman.test	name found, catalog incomplete	stats	stats/friedman.test.R	0	-	1	765_friedman_test.R
+get_all_vars	name found, catalog incomplete	stats	stats/models.part04.R	0	-	1	828_get_all_vars.R
+glm.fit	name found, catalog incomplete	stats	stats/glm.part04.R	0	-	1	872_glm_fit_poisson.R
+glob2rx	name found, catalog incomplete	utils	utils/glob2rx.R	0	-	1	688_glob2rx.R
+hatvalues	name found, catalog incomplete	stats	stats/lm.influence.part07.R	0	-	1	1244_model_diagnostics.R
+heatmap	no route found	stats	-	0	-	1	1005_heatmap.R
+influence.measures	no route found	stats	stats/lm.influence.part07.R	0	-	1	955_influence_measures.R
+interaction.plot	no route found	stats	stats/interaction.plot.R	0	-	1	1013_interaction_lag_eff.R
+inverse.gaussian	no route found	stats	stats/family.part01.R	0	-	1	804_inverse_gaussian_family.R
+is.empty.model	no route found	stats	stats/models.part20.R	0	-	1	821_is_empty_model.R
+is.mts	name found, catalog incomplete	stats	stats/ts.part07.R	0	-	1	913_is_mts.R
+is.tskernel	no route found	stats	-	0	-	1	665_spectrum_ar.R
+isoreg	name found, catalog incomplete	stats	stats/isoreg.R	0	-	1	604_isoreg.R
+kernapply	name found, catalog incomplete	stats	-	0	-	1	664_kernapply.R
+lag	name found, catalog incomplete	stats	stats/lag.R	0	-	1	668_as_ts_window_lag.R
+lag.plot	no route found	stats	stats/lag.plot.R	0	-	1	1013_interaction_lag_eff.R
+layout	name found, catalog incomplete	graphics	-	0	-	1	313_graphics_layout_state.R
+loadings	no route found	stats	stats/princomp-add.part02.R	0	-	1	775_loadings.R
+localeToCharset	no route found	utils	utils/iconv.R	0	-	1	705_localeToCharset.R
+logLik	S3 list only	stats,stats4	stats/logLik.R	0	-	1	781_aic_bic.R
+loglin	no route found	stats	stats/loglin.R	0	-	1	927_loglin.R
+ls.print	no route found	stats	-	0	-	1	978_ls_print.R
+mahalanobis	name found, catalog incomplete	stats	stats/mahalanobis.R	0	-	1	894_mahalanobis.R
+mantelhaen.test	name found, catalog incomplete	stats	stats/mantelhaen.test.R	0	-	1	767_mantelhaen_test.R
+mcnemar.test	name found, catalog incomplete	stats	stats/mcnemar.test.R	0	-	1	758_mcnemar_test.R
+median.default	name found, catalog incomplete	stats	stats/median.R	0	-	1	923_median_default.R
+medpolish	name found, catalog incomplete	stats	stats/medpolish.R	0	-	1	867_medpolish.R
+methods	name found, catalog incomplete	utils	-	0	-	1	284_methods_runtime_registry.R
+model.extract	name found, catalog incomplete	stats	stats/models.part04.R	0	-	1	826_model_extract.R
+model.frame.default	name found, catalog incomplete	stats	stats/models.part02.R	0	-	1	952_model_frame_default.R
+model.matrix.default	name found, catalog incomplete	stats	stats/models.part01.R	0	-	1	944_model_matrix_default.R
+model.matrix.lm	name found, catalog incomplete	stats	-	0	-	1	945_model_matrix_lm.R
+model.tables	no route found	stats	-	0	-	1	979_model_tables.R
+monthplot	no route found	stats	stats/monthplot.R	0	-	1	1012_monthplot_scatter.R
+na.contiguous	no route found	stats	stats/na.ts.R	0	-	1	672_na_contiguous.R
+na.fail	no route found	stats	stats/nafns.R,stats/nafns.part01.R	0	-	1	673_na_fail.R
+na.pass	no route found	stats	stats/nafns.part01.R	0	-	1	673_na_fail.R
+nclass.FD	name found, catalog incomplete	grDevices	grDevices/calc.R	0	-	1	700_nclass_scott.R
+nclass.Sturges	name found, catalog incomplete	grDevices	grDevices/calc.R	0	-	1	699_nclass_sturges.R
+nclass.scott	name found, catalog incomplete	grDevices	grDevices/calc.R	0	-	1	700_nclass_scott.R
+nextn	name found, catalog incomplete	stats	stats/fft.part02.R	0	-	1	634_nextn.R
+optimHess	name found, catalog incomplete	stats	stats/optim.R	0	-	1	962_optim_hess.R
+optimise	name found, catalog incomplete	stats	-	0	-	1	631_optimize.R
+order.dendrogram	no route found	stats	stats/dendrogram.R	0	-	1	971_order_dendrogram.R
+pacf	name found, catalog incomplete	stats	-	0	-	1	618_pacf.R
+pairwise.prop.test	name found, catalog incomplete	stats	stats/pairwise.R	0	-	1	772_pairwise_prop_test.R
+pairwise.t.test	name found, catalog incomplete	stats	stats/pairwise.R	0	-	1	768_pairwise_t_test.R
+pairwise.wilcox.test	name found, catalog incomplete	stats	stats/pairwise.R	0	-	1	773_pairwise_wilcox_test.R
+pbirthday	no route found	stats	-	0	-	1	903_pbirthday.R
+pcauchy	name found, catalog incomplete	stats	-	0	-	1	084_pcauchy_zero.R
+pgeom	name found, catalog incomplete	stats	-	0	-	1	125_pgeom_numeric.R
+plclust	no route found	stats	stats/stats-defunct.R	0	-	1	1000_plclust.R
+plnorm	name found, catalog incomplete	stats	-	0	-	1	1239_statistics_edges.R
+plot.spec.coherency	no route found	stats	stats/spectrum.part04.R	0	-	1	1004_plot_spec.R
+plot.spec.phase	no route found	stats	stats/spectrum.part04.R	0	-	1	1004_plot_spec.R
+plot.ts	name found, catalog incomplete	stats	stats/ts.R	0	-	1	1010_plot_ts.R
+power	no route found	stats	stats/family.part02.R	0	-	1	911_power.R
+power.anova.test	no route found	stats	stats/power.anova.test.R	0	-	1	764_power_anova_test.R
+power.free1way.test	no route found	stats	stats/free1way.part01.R	0	-	1	1011_free1way.R
+ppoints	name found, catalog incomplete	stats	stats/ppoints.R	0	-	1	892_ppoints.R
+ppplot	no route found	stats	stats/free1way.R	0	-	1	996_ppplot.R
+ppr	no route found	stats	stats/ppr.R	0	-	1	988_ppr.R
+predict.glm	name found, catalog incomplete	stats	stats/predict.glm.R	0	-	1	964_predict_glm.R
+preplot	no route found	stats	stats/models.part12.R	0	-	1	1001_s3_generics.R
+princomp	no route found	stats	stats/princomp.R	0	-	1	611_princomp.R
+profile	no route found	stats,stats4	stats/profile.R	0	-	1	1001_s3_generics.R
+proj	no route found	stats	-	0	-	1	965_proj.R
+promax	no route found	stats	stats/factanal.R	0	-	1	771_promax.R
+prop.trend.test	name found, catalog incomplete	stats	stats/prop.trend.test.R	0	-	1	857_prop_trend_test.R
+qbirthday	no route found	stats	-	0	-	1	904_qbirthday.R
+qgeom	name found, catalog incomplete	stats	-	0	-	1	126_qgeom_numeric.R
+qlnorm	name found, catalog incomplete	stats	-	0	-	1	1239_statistics_edges.R
+qnbinom	name found, catalog incomplete	stats	-	0	-	1	123_qnbinom_numeric.R
+qqline	no route found	stats	-	0	-	1	1007_qqline.R
+qqnorm	name found, catalog incomplete	stats	-	0	-	1	893_qqnorm.R
+qqplot	name found, catalog incomplete	stats	stats/qqplot.R	0	-	1	967_qqplot.R
+quade.test	name found, catalog incomplete	stats	stats/quade.test.R	0	-	1	766_quade_test.R
+quasi	no route found	stats	stats/family.part01.R	0	-	1	805_quasi_family.R
+quasibinomial	name found, catalog incomplete	stats	stats/family.R	0	-	1	806_quasi_star_families.R
+quasipoisson	name found, catalog incomplete	stats	stats/family.R	0	-	1	806_quasi_star_families.R
+qunif	name found, catalog incomplete	stats	-	0	-	1	414_distribution_wrappers.R
+qweibull	name found, catalog incomplete	stats	-	0	-	1	117_qweibull_numeric.R
+rWishart	no route found	stats	stats/distn.part07.R	0	-	1	899_rwishart.R
+rcauchy	name found, catalog incomplete	stats	-	0	-	1	1239_statistics_edges.R
+read.ftable	no route found	stats	stats/ftable.R	0	-	1	984_read_ftable.R
+rect.hclust	no route found	stats	stats/identify.hclust.R	0	-	1	1006_rect_hclust.R
+removeSource	name found, catalog incomplete	utils	utils/sourceutils.R	0	-	1	1111_remove_source.R
+reorder	name found, catalog incomplete	stats	stats/dendrogram.part03.R	0	-	1	776_reorder.R
+replications	no route found	stats	-	0	-	1	920_replications.R
+representation	name found, catalog incomplete	methods	methods/SClasses.R	0	-	1	525_pipebind_and_slot_messages.R
+residuals.glm	name found, catalog incomplete	stats	stats/glm.part03.R	0	-	1	966_residuals_glm.R
+residuals.lm	name found, catalog incomplete	stats	stats/lm.part04.R	0	-	1	939_residuals_lm.R
+rf	name found, catalog incomplete	stats	-	0	-	1	1074_ksmooth_range_rf.R
+rfree1way	no route found	stats	stats/free1way.R	0	-	1	997_rfree1way.R
+rlnorm	name found, catalog incomplete	stats	-	0	-	1	1223_random_kinds.R
+rnbinom	name found, catalog incomplete	stats	-	0	-	1	1075_rnorm_matchargs.R
+rstudent	name found, catalog incomplete	stats	stats/lm.influence.part05.R,stats/lm.influence.part07.R	0	-	1	791_rstudent.R
+scatter.smooth	no route found	stats	stats/loess.part02.R	0	-	1	1012_monthplot_scatter.R
+screeplot	no route found	stats	stats/princomp-add.R	0	-	1	1002_biplot_screeplot.R
+se.contrast	no route found	stats	-	0	-	1	994_se_contrast.R
+simulate	no route found	stats	stats/models.part09.R	0	-	1	972_simulate.R
+smooth.spline	name found, catalog incomplete	stats	stats/smspline.R	0	-	1	612_smooth_spline.R
+smoothEnds	name found, catalog incomplete	stats	-	0	-	1	909_smoothends.R
+spec.ar	no route found	stats	-	0	-	1	659_spec_ar.R
+spec.taper	name found, catalog incomplete	stats	-	0	-	1	850_spec_taper.R
+splinefun	name found, catalog incomplete	stats	stats/splinefun.R	0	-	1	648_splinefun.R
+splinefunH	name found, catalog incomplete	stats	stats/splinefun.R	0	-	1	934_splinefunh.R
+stem	no route found	graphics	-	0	-	1	597_stem.R
+step	no route found	stats	stats/add.part04.R	0	-	1	834_step_lm.R
+summary.aov	no route found	stats	-	0	-	1	976_summary_aov.R
+summary.glm	name found, catalog incomplete	stats	stats/glm.part02.R	0	-	1	975_summary_glm.R
+summary.stepfun	name found, catalog incomplete	stats	stats/stepfun.R	0	-	1	985_summary_stepfun.R
+supsmu	no route found	stats	-	0	-	1	602_supsmu.R
+termplot	no route found	stats	stats/termplot.R	0	-	1	1008_termplot.R
+terms.formula	name found, catalog incomplete	stats	stats/models.R	0	-	1	943_terms_formula.R
+toeplitz	name found, catalog incomplete	stats	stats/diffinv.part03.R	0	-	1	636_toeplitz.R
+toeplitz2	name found, catalog incomplete	stats	stats/diffinv.part02.R	0	-	1	906_toeplitz2.R
+ts.plot	name found, catalog incomplete	stats	stats/ts.R	0	-	1	1010_plot_ts.R
+ts.union	name found, catalog incomplete	stats	-	0	-	1	855_ts_union.R
+tsSmooth	no route found	stats	stats/StructTS.R	0	-	1	888_ts_smooth.R
+tsdiag	no route found	stats	stats/arma0.part01.R	0	-	1	1001_s3_generics.R
+unstack	name found, catalog incomplete	utils	utils/frametools.R	0	-	1	589_unstack.R
+update.default	no route found	stats	stats/update.part03.R	0	-	1	951_update_default.R
+var.test	name found, catalog incomplete	stats	stats/var.test.R	0	-	1	752_var_test.R
+withAutoprint	no route found	-	base/source.R	0	-	1	1107_with_autoprint.R
+write.csv2	name found, catalog incomplete	utils	utils/write.table.R	0	-	1	370_empty_dataframe_writes.R
+!.hexmode	no route found	-	base/octhex.R	0	-	0	-
+!.octmode	no route found	-	base/octhex.R	0	-	0	-
+$.DLLInfo	no route found	-	base/dynload.R	0	-	0	-
+$.package_version	no route found	-	base/version.R	0	-	0	-
+$<-.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+$<-.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+%notin%	no route found	-	base/notin.R	0	-	0	-
+%||%	no route found	-	base/utils.part02.R,stats/glm.part04.R	0	-	0	-
+&.hexmode	no route found	-	base/octhex.R	0	-	0	-
+&.octmode	no route found	-	base/octhex.R	0	-	0	-
+*.difftime	no route found	-	base/datetime.R	0	-	0	-
++.Date	no route found	-	base/dates.part04.R	0	-	0	-
++.POSIXt	no route found	-	base/datetime.R	0	-	0	-
+-.Date	no route found	-	base/dates.part04.R	0	-	0	-
+-.POSIXt	no route found	-	base/datetime.R	0	-	0	-
+..getNamespace	no route found	-	base/New-Internal.R	0	-	0	-
+.AtNames	no route found	utils	-	0	-	0	-
+.DollarNames	no route found	utils	-	0	-	0	-
+.EmptyPrimitiveSkeletons	no route found	methods	-	0	-	0	-
+.First.sys	no route found	-	base/New-Internal.R	0	-	0	-
+.Last.sys	no route found	-	base/find_package.R	0	-	0	-
+.NotYetImplemented	no route found	-	base/New-Internal.R	0	-	0	-
+.OBJSXP	no route found	-	base/New-Internal.R	0	-	0	-
+.OldClassesList	no route found	methods	-	0	-	0	-
+.OptRequireMethods	no route found	-	base/New-Internal.R	0	-	0	-
+.RtangleCodeLabel	no route found	utils	-	0	-	0	-
+.S3method	no route found	-	base/namespace.R	0	-	0	-
+.S3methods	name found, catalog incomplete	utils	-	0	-	0	-
+.S4methods	no route found	methods	-	0	-	0	-
+.Script	no route found	-	base/New-Internal.R	0	-	0	-
+.ShortPrimitiveSkeletons	no route found	methods	-	0	-	0	-
+.__C__(	generated metadata	methods	-	0	-	0	-
+.__C__.NULL	generated metadata	methods	-	0	-	0	-
+.__C__.Other	generated metadata	methods	-	0	-	0	-
+.__C__.environment	generated metadata	methods	-	0	-	0	-
+.__C__.externalptr	generated metadata	methods	-	0	-	0	-
+.__C__.name	generated metadata	methods	-	0	-	0	-
+.__C__<-	generated metadata	methods	-	0	-	0	-
+.__C__ANY	generated metadata	methods	-	0	-	0	-
+.__C__ClassUnionRepresentation	generated metadata	methods	-	0	-	0	-
+.__C__Date	generated metadata	methods	-	0	-	0	-
+.__C__LinearMethodsList	generated metadata	methods	-	0	-	0	-
+.__C__MethodDefinition	generated metadata	methods	-	0	-	0	-
+.__C__MethodDefinitionWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__MethodSelectionReport	generated metadata	methods	-	0	-	0	-
+.__C__MethodWithNext	generated metadata	methods	-	0	-	0	-
+.__C__MethodWithNextWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__NULL	generated metadata	methods	-	0	-	0	-
+.__C__ObjectsWithPackage	generated metadata	methods	-	0	-	0	-
+.__C__OptionalFunction	generated metadata	methods	-	0	-	0	-
+.__C__POSIXct	generated metadata	methods	-	0	-	0	-
+.__C__POSIXlt	generated metadata	methods	-	0	-	0	-
+.__C__POSIXt	generated metadata	methods	-	0	-	0	-
+.__C__PossibleMethod	generated metadata	methods	-	0	-	0	-
+.__C__S3	generated metadata	methods	-	0	-	0	-
+.__C__S4	generated metadata	methods	-	0	-	0	-
+.__C__SClassExtension	generated metadata	methods	-	0	-	0	-
+.__C__SealedMethodDefinition	generated metadata	methods	-	0	-	0	-
+.__C__SuperClassMethod	generated metadata	methods	-	0	-	0	-
+.__C__VIRTUAL	generated metadata	methods	-	0	-	0	-
+.__C__activeBindingFunction	generated metadata	methods	-	0	-	0	-
+.__C__anova	generated metadata	methods	-	0	-	0	-
+.__C__anova.glm	generated metadata	methods	-	0	-	0	-
+.__C__anova.glm.null	generated metadata	methods	-	0	-	0	-
+.__C__aov	generated metadata	methods	-	0	-	0	-
+.__C__array	generated metadata	methods	-	0	-	0	-
+.__C__builtin	generated metadata	methods	-	0	-	0	-
+.__C__call	generated metadata	methods	-	0	-	0	-
+.__C__character	generated metadata	methods	-	0	-	0	-
+.__C__classGeneratorFunction	generated metadata	methods	-	0	-	0	-
+.__C__className	generated metadata	methods	-	0	-	0	-
+.__C__classPrototypeDef	generated metadata	methods	-	0	-	0	-
+.__C__classRepresentation	generated metadata	methods	-	0	-	0	-
+.__C__complex	generated metadata	methods	-	0	-	0	-
+.__C__conditionalExtension	generated metadata	methods	-	0	-	0	-
+.__C__data.frame	generated metadata	methods	-	0	-	0	-
+.__C__data.frameRowLabels	generated metadata	methods	-	0	-	0	-
+.__C__defaultBindingFunction	generated metadata	methods	-	0	-	0	-
+.__C__density	generated metadata	methods	-	0	-	0	-
+.__C__derivedDefaultMethod	generated metadata	methods	-	0	-	0	-
+.__C__derivedDefaultMethodWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__difftime	generated metadata	methods	-	0	-	0	-
+.__C__double	generated metadata	methods	-	0	-	0	-
+.__C__dump.frames	generated metadata	methods	-	0	-	0	-
+.__C__envRefClass	generated metadata	methods	-	0	-	0	-
+.__C__environment	generated metadata	methods	-	0	-	0	-
+.__C__expression	generated metadata	methods	-	0	-	0	-
+.__C__externalRefMethod	generated metadata	methods	-	0	-	0	-
+.__C__externalptr	generated metadata	methods	-	0	-	0	-
+.__C__factor	generated metadata	methods	-	0	-	0	-
+.__C__for	generated metadata	methods	-	0	-	0	-
+.__C__formula	generated metadata	methods	-	0	-	0	-
+.__C__function	generated metadata	methods	-	0	-	0	-
+.__C__functionWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__genericFunction	generated metadata	methods	-	0	-	0	-
+.__C__genericFunctionWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__glm	generated metadata	methods	-	0	-	0	-
+.__C__glm.null	generated metadata	methods	-	0	-	0	-
+.__C__groupGenericFunction	generated metadata	methods	-	0	-	0	-
+.__C__groupGenericFunctionWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__hsearch	generated metadata	methods	-	0	-	0	-
+.__C__if	generated metadata	methods	-	0	-	0	-
+.__C__integer	generated metadata	methods	-	0	-	0	-
+.__C__integrate	generated metadata	methods	-	0	-	0	-
+.__C__internalDispatchMethod	generated metadata	methods	-	0	-	0	-
+.__C__language	generated metadata	methods	-	0	-	0	-
+.__C__libraryIQR	generated metadata	methods	-	0	-	0	-
+.__C__list	generated metadata	methods	-	0	-	0	-
+.__C__listOfMethods	generated metadata	methods	-	0	-	0	-
+.__C__lm	generated metadata	methods	-	0	-	0	-
+.__C__localRefClass	generated metadata	methods	-	0	-	0	-
+.__C__logLik	generated metadata	methods	-	0	-	0	-
+.__C__logical	generated metadata	methods	-	0	-	0	-
+.__C__maov	generated metadata	methods	-	0	-	0	-
+.__C__matrix	generated metadata	methods	-	0	-	0	-
+.__C__missing	generated metadata	methods	-	0	-	0	-
+.__C__mle	generated metadata	stats4	-	0	-	0	-
+.__C__mlm	generated metadata	methods	-	0	-	0	-
+.__C__mtable	generated metadata	methods	-	0	-	0	-
+.__C__mts	generated metadata	methods	-	0	-	0	-
+.__C__name	generated metadata	methods	-	0	-	0	-
+.__C__namedList	generated metadata	methods	-	0	-	0	-
+.__C__nonStructure	generated metadata	methods	-	0	-	0	-
+.__C__nonstandardGeneric	generated metadata	methods	-	0	-	0	-
+.__C__nonstandardGenericFunction	generated metadata	methods	-	0	-	0	-
+.__C__nonstandardGenericWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__nonstandardGroupGenericFunction	generated metadata	methods	-	0	-	0	-
+.__C__numeric	generated metadata	methods	-	0	-	0	-
+.__C__oldClass	generated metadata	methods	-	0	-	0	-
+.__C__optionalMethod	generated metadata	methods	-	0	-	0	-
+.__C__ordered	generated metadata	methods	-	0	-	0	-
+.__C__packageIQR	generated metadata	methods	-	0	-	0	-
+.__C__packageInfo	generated metadata	methods	-	0	-	0	-
+.__C__profile.mle	generated metadata	stats4	-	0	-	0	-
+.__C__raw	generated metadata	methods	-	0	-	0	-
+.__C__recordedplot	generated metadata	methods	-	0	-	0	-
+.__C__refClass	generated metadata	methods	-	0	-	0	-
+.__C__refClassRepresentation	generated metadata	methods	-	0	-	0	-
+.__C__refGeneratorSlot	generated metadata	methods	-	0	-	0	-
+.__C__refMethodDef	generated metadata	methods	-	0	-	0	-
+.__C__refMethodDefWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__refObject	generated metadata	methods	-	0	-	0	-
+.__C__refObjectGenerator	generated metadata	methods	-	0	-	0	-
+.__C__repeat	generated metadata	methods	-	0	-	0	-
+.__C__rle	generated metadata	methods	-	0	-	0	-
+.__C__signature	generated metadata	methods	-	0	-	0	-
+.__C__socket	generated metadata	methods	-	0	-	0	-
+.__C__sourceEnvironment	generated metadata	methods	-	0	-	0	-
+.__C__special	generated metadata	methods	-	0	-	0	-
+.__C__standardGeneric	generated metadata	methods	-	0	-	0	-
+.__C__standardGenericWithTrace	generated metadata	methods	-	0	-	0	-
+.__C__structure	generated metadata	methods	-	0	-	0	-
+.__C__summary.mle	generated metadata	stats4	-	0	-	0	-
+.__C__summary.table	generated metadata	methods	-	0	-	0	-
+.__C__summaryDefault	generated metadata	methods	-	0	-	0	-
+.__C__table	generated metadata	methods	-	0	-	0	-
+.__C__traceable	generated metadata	methods	-	0	-	0	-
+.__C__ts	generated metadata	methods	-	0	-	0	-
+.__C__uninitializedField	generated metadata	methods	-	0	-	0	-
+.__C__vector	generated metadata	methods	-	0	-	0	-
+.__C__while	generated metadata	methods	-	0	-	0	-
+.__C__{	generated metadata	methods	-	0	-	0	-
+.__H__.cbind	generated metadata	-	base/New-Internal.R	0	-	0	-
+.__H__.rbind	generated metadata	-	base/New-Internal.R	0	-	0	-
+.__T__$:base	generated metadata	methods	-	0	-	0	-
+.__T__$<-:base	generated metadata	methods	-	0	-	0	-
+.__T__AIC:stats	generated metadata	stats4	-	0	-	0	-
+.__T__Arith:base	generated metadata	methods	-	0	-	0	-
+.__T__BIC:stats	generated metadata	stats4	-	0	-	0	-
+.__T__Compare:methods	generated metadata	methods	-	0	-	0	-
+.__T__Complex:base	generated metadata	methods	-	0	-	0	-
+.__T__Logic:base	generated metadata	methods	-	0	-	0	-
+.__T__Math2:methods	generated metadata	methods	-	0	-	0	-
+.__T__Math:base	generated metadata	methods	-	0	-	0	-
+.__T__Ops:base	generated metadata	methods	-	0	-	0	-
+.__T__Summary:base	generated metadata	methods	-	0	-	0	-
+.__T__[:base	generated metadata	methods	-	0	-	0	-
+.__T__[<-:base	generated metadata	methods	-	0	-	0	-
+.__T__[[<-:base	generated metadata	methods	-	0	-	0	-
+.__T__addNextMethod:methods	generated metadata	methods	-	0	-	0	-
+.__T__body<-:base	generated metadata	methods	-	0	-	0	-
+.__T__cbind2:methods	generated metadata	methods	-	0	-	0	-
+.__T__coef:stats	generated metadata	stats4	-	0	-	0	-
+.__T__coerce:methods	generated metadata	methods	-	0	-	0	-
+.__T__coerce<-:methods	generated metadata	methods	-	0	-	0	-
+.__T__confint:stats	generated metadata	stats4	-	0	-	0	-
+.__T__initialize:methods	generated metadata	methods	-	0	-	0	-
+.__T__kronecker:base	generated metadata	methods	-	0	-	0	-
+.__T__loadMethod:methods	generated metadata	methods	-	0	-	0	-
+.__T__logLik:stats	generated metadata	stats4	-	0	-	0	-
+.__T__matrixOps:base	generated metadata	methods	-	0	-	0	-
+.__T__nobs:stats	generated metadata	stats4	-	0	-	0	-
+.__T__plot:base	generated metadata	stats4	-	0	-	0	-
+.__T__profile:stats	generated metadata	stats4	-	0	-	0	-
+.__T__rbind2:methods	generated metadata	methods	-	0	-	0	-
+.__T__show:methods	generated metadata	methods,stats4	-	0	-	0	-
+.__T__slotsFromS3:methods	generated metadata	methods	-	0	-	0	-
+.__T__summary:base	generated metadata	stats4	-	0	-	0	-
+.__T__update:stats	generated metadata	stats4	-	0	-	0	-
+.__T__vcov:stats	generated metadata	stats4	-	0	-	0	-
+.arima_invpartrans	no route found	-	stats/arima.R	0	-	0	-
+.arima_transpars	no route found	-	stats/arima.R	0	-	0	-
+.arima_tsconv	no route found	-	stats/arima.R	0	-	0	-
+.arima_undopars	no route found	-	stats/arima.R	0	-	0	-
+.axisPars	no route found	grDevices	-	0	-	0	-
+.balancePOSIXlt	no route found	-	base/datetime.R	0	-	0	-
+.binomialVariance	no route found	-	stats/family.part01.R	0	-	0	-
+.clipPath	no route found	grDevices	-	0	-	0	-
+.colMeans	no route found	-	base/colSums.R	0	-	0	-
+.colSums	no route found	-	base/colSums.R	0	-	0	-
+.decode_numeric_version	no route found	-	base/version.R	0	-	0	-
+.defineGroup	no route found	grDevices	-	0	-	0	-
+.design.build	no route found	-	stats/models.part01.R	0	-	0	-
+.detach	no route found	-	base/New-Internal.R	0	-	0	-
+.devUp	no route found	grDevices	-	0	-	0	-
+.doSubNextCall	no route found	-	methods/SClasses.R	0	-	0	-
+.doTrace	no route found	-	base/trace.R	0	-	0	-
+.doTracePrint	no route found	methods	-	0	-	0	-
+.expand_R_libs_env_var	no route found	-	base/New-Internal.R	0	-	0	-
+.factorFrame	no route found	-	base/factor.R	0	-	0	-
+.family_link_stats	no route found	-	stats/family.R	0	-	0	-
+.filled.contour	no route found	graphics	-	0	-	0	-
+.getRequiredPackages	no route found	-	base/New-Internal.R	0	-	0	-
+.gt	no route found	-	base/sort.R	0	-	0	-
+.gtn	no route found	-	base/sort.R	0	-	0	-
+.handleSimpleError	no route found	-	base/conditions.R	0	-	0	-
+.hasSlot	name found, catalog incomplete	methods	-	0	-	0	-
+.linearGradientPattern	no route found	grDevices	-	0	-	0	-
+.makeMessage	no route found	-	base/New-Internal.R	0	-	0	-
+.mask	no route found	grDevices	-	0	-	0	-
+.maskedMsg	no route found	-	base/New-Internal.R	0	-	0	-
+.midDend	no route found	-	stats/dendrogram.R	0	-	0	-
+.mm.build	no route found	-	stats/models.part01.R	0	-	0	-
+.newDirectSuperclass<-	no route found	-	methods/SClasses.R	0	-	0	-
+.opIndex	no route found	grDevices	-	0	-	0	-
+.preformat.ts	no route found	stats	-	0	-	0	-
+.pretty	no route found	-	base/pretty.R	0	-	0	-
+.print.via.format	no route found	tools	-	0	-	0	-
+.qr_decompose	no route found	-	base/qr.part02.R	0	-	0	-
+.qsignrank	no route found	-	stats/wilcox.test.R	0	-	0	-
+.qwilcox	no route found	-	stats/wilcox.test.R	0	-	0	-
+.radialGradientPattern	no route found	grDevices	-	0	-	0	-
+.romans	no route found	utils	-	0	-	0	-
+.rowMeans	no route found	-	base/colSums.R	0	-	0	-
+.rowSums	no route found	-	base/colSums.R	0	-	0	-
+.rportClassDefinition	Rust asset helper	-	methods/SClasses.R	0	-	0	-
+.rportDefaultDevice	Rust asset helper	-	grDevices/recording.R	0	-	0	-
+.rportNew	Rust asset helper	-	methods/SClasses.R	0	-	0	-
+.rportSetClass	Rust asset helper	-	methods/SClasses.R	0	-	0	-
+.rportSlotNames	Rust asset helper	-	methods/SClasses.R	0	-	0	-
+.rportValidObject	Rust asset helper	-	methods/SClasses.R	0	-	0	-
+.ruleIndex	no route found	grDevices	-	0	-	0	-
+.scan_dependency_names	no route found	-	tools.R	0	-	0	-
+.selectSuperClasses	no route found	methods	-	0	-	0	-
+.setClipPath	no route found	grDevices	-	0	-	0	-
+.setMask	no route found	grDevices	-	0	-	0	-
+.setPattern	no route found	grDevices	-	0	-	0	-
+.signalSimpleWarning	no route found	-	base/New-Internal.R	0	-	0	-
+.standard_regexps	no route found	-	base/utils.R	0	-	0	-
+.tilingPattern	no route found	grDevices	-	0	-	0	-
+.tryResumeInterrupt	no route found	-	base/New-Internal.R	0	-	0	-
+.untracedFunction	no route found	methods	-	0	-	0	-
+.useGroup	no route found	grDevices	-	0	-	0	-
+.valueClassTest	no route found	methods	-	0	-	0	-
+/.difftime	no route found	-	base/datetime.R	0	-	0	-
+?	no route found	utils	-	0	-	0	-
+AIC.default	no route found	-	stats/AIC.R	0	-	0	-
+AIC.logLik	no route found	-	stats/AIC.R	0	-	0	-
+Adobe_glyphs	no route found	tools	-	0	-	0	-
+Arith	no route found	methods	-	0	-	0	-
+Axis	no route found	graphics	-	0	-	0	-
+BIC.default	no route found	-	stats/AIC.R	0	-	0	-
+BIC.logLik	no route found	-	stats/AIC.R	0	-	0	-
+CIDFont	no route found	grDevices	-	0	-	0	-
+CRAN_aliases_db	no route found	tools	-	0	-	0	-
+CRAN_archive_db	no route found	tools	-	0	-	0	-
+CRAN_authors_db	no route found	tools	-	0	-	0	-
+CRAN_check_details	no route found	tools	-	0	-	0	-
+CRAN_check_issues	no route found	tools	-	0	-	0	-
+CRAN_check_results	no route found	tools	-	0	-	0	-
+CRAN_current_db	no route found	tools	-	0	-	0	-
+CRAN_package_db	no route found	tools	-	0	-	0	-
+CRAN_rdxrefs_db	no route found	tools	-	0	-	0	-
+Compare	no route found	methods	-	0	-	0	-
+Complex	no route found	methods	-	0	-	0	-
+Compose	no route found	-	base/funprog.R	0	-	0	-
+Funcall	no route found	-	base/funprog.R	0	-	0	-
+HTMLheader	no route found	tools	-	0	-	0	-
+Hershey	no route found	grDevices	-	0	-	0	-
+La_library	no route found	-	base/LAPACK.part01.R	0	-	0	-
+La_version	no route found	-	base/utils.R	0	-	0	-
+Logic	no route found	methods	-	0	-	0	-
+Math	no route found	methods	-	0	-	0	-
+Math.Date	no route found	-	base/dates.part04.R	0	-	0	-
+Math.POSIXt	no route found	-	base/datetime.part01.R	0	-	0	-
+Math.data.frame	no route found	-	base/dataframe.part02.R	0	-	0	-
+Math.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+Math.factor	no route found	-	base/factor.R	0	-	0	-
+Math2	no route found	methods	-	0	-	0	-
+MethodAddCoerce	no route found	methods	-	0	-	0	-
+MethodsList	no route found	methods	-	0	-	0	-
+MethodsListSelect	no route found	methods	-	0	-	0	-
+NLSstAsymptotic.sortedXyData	no route found	-	stats/selfStart.R	0	-	0	-
+NLSstClosestX.sortedXyData	no route found	-	stats/selfStart.R	0	-	0	-
+NLSstLfAsymptote.sortedXyData	no route found	-	stats/selfStart.R	0	-	0	-
+NLSstRtAsymptote.sortedXyData	no route found	-	stats/selfStart.R	0	-	0	-
+Ops	no route found	methods	-	0	-	0	-
+Ops.Date	no route found	-	base/dates.part04.R	0	-	0	-
+Ops.POSIXt	no route found	-	base/datetime.R	0	-	0	-
+Ops.data.frame	no route found	-	base/dataframe.part02.R	0	-	0	-
+Ops.difftime	no route found	-	base/datetime.R	0	-	0	-
+Ops.factor	no route found	-	base/factor.R	0	-	0	-
+Ops.numeric_version	no route found	-	base/version.R	0	-	0	-
+Ops.ordered	no route found	-	base/factor.R	0	-	0	-
+Partial	no route found	-	base/funprog.R	0	-	0	-
+Quote	no route found	methods	-	0	-	0	-
+RNGversion	no route found	-	base/New-Internal.part02.R	0	-	0	-
+RShowDoc	no route found	utils	-	0	-	0	-
+RSiteSearch	no route found	utils	-	0	-	0	-
+R_compiled_by	no route found	-	base/utils.R	0	-	0	-
+R_user_dir	no route found	tools	-	0	-	0	-
+Rcmd	no route found	tools	-	0	-	0	-
+Rd2ex	no route found	tools	-	0	-	0	-
+Rd2latex	no route found	tools	-	0	-	0	-
+Rd2txt_options	no route found	tools	-	0	-	0	-
+RdTextFilter	no route found	tools	-	0	-	0	-
+Rd_db	no route found	tools	tools.R	0	-	0	-
+Rdiff	no route found	tools	-	0	-	0	-
+Rdindex	no route found	tools	-	0	-	0	-
+Rprof	no route found	utils	-	0	-	0	-
+Rprofmem	no route found	utils	-	0	-	0	-
+Rtangle	no route found	utils	-	0	-	0	-
+RtangleFinish	no route found	utils	-	0	-	0	-
+RtangleOptions	no route found	utils	-	0	-	0	-
+RtangleRuncode	no route found	utils	-	0	-	0	-
+RtangleSetup	no route found	utils	-	0	-	0	-
+RtangleWritedoc	no route found	utils	-	0	-	0	-
+RweaveChunkPrefix	no route found	utils	-	0	-	0	-
+RweaveEvalWithOpt	no route found	utils	-	0	-	0	-
+RweaveLatex	no route found	utils	-	0	-	0	-
+RweaveLatexFinish	no route found	utils	-	0	-	0	-
+RweaveLatexOptions	no route found	utils	-	0	-	0	-
+RweaveLatexSetup	no route found	utils	-	0	-	0	-
+RweaveLatexWritedoc	no route found	utils	-	0	-	0	-
+RweaveTryStop	no route found	utils	-	0	-	0	-
+S3Class<-	no route found	methods	-	0	-	0	-
+S3Part	no route found	methods	-	0	-	0	-
+S3Part<-	no route found	methods	-	0	-	0	-
+SIGCHLD	no route found	tools	-	0	-	0	-
+SIGCONT	no route found	tools	-	0	-	0	-
+SIGHUP	no route found	tools	-	0	-	0	-
+SIGINT	no route found	tools	-	0	-	0	-
+SIGKILL	no route found	tools	-	0	-	0	-
+SIGQUIT	no route found	tools	-	0	-	0	-
+SIGSTOP	no route found	tools	-	0	-	0	-
+SIGTERM	no route found	tools	-	0	-	0	-
+SIGTSTP	no route found	tools	-	0	-	0	-
+SIGUSR1	no route found	tools	-	0	-	0	-
+SIGUSR2	no route found	tools	-	0	-	0	-
+SSD.mlm	no route found	-	stats/mlm.part03.R	0	-	0	-
+SignatureMethod	no route found	methods	-	0	-	0	-
+Stangle	no route found	utils	-	0	-	0	-
+Summary	no route found	methods	-	0	-	0	-
+Summary.Date	no route found	-	base/dates.R	0	-	0	-
+Summary.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+Summary.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+Summary.data.frame	no route found	-	base/dataframe.part02.R	0	-	0	-
+Summary.difftime	no route found	-	base/datetime.R	0	-	0	-
+Summary.factor	no route found	-	base/factor.R	0	-	0	-
+Summary.numeric_version	no route found	-	base/version.R	0	-	0	-
+Summary.ordered	no route found	-	base/factor.R	0	-	0	-
+Sweave	no route found	utils	-	0	-	0	-
+SweaveGetSourceName	no route found	utils	-	0	-	0	-
+SweaveHooks	no route found	utils	-	0	-	0	-
+SweaveSyntConv	no route found	utils	-	0	-	0	-
+SweaveSyntaxLatex	no route found	utils	-	0	-	0	-
+SweaveSyntaxNoweb	no route found	utils	-	0	-	0	-
+SweaveTeXFilter	no route found	tools	-	0	-	0	-
+Sys.glob	no route found	-	base/New-Internal.R	0	-	0	-
+Sys.setLanguage	no route found	-	base/utils.R	0	-	0	-
+Sys.sleep	no route found	-	base/New-Internal.R	0	-	0	-
+Type1Font	no route found	grDevices	-	0	-	0	-
+URLdecode	no route found	utils	-	0	-	0	-
+URLencode	no route found	utils	-	0	-	0	-
+View	no route found	utils	-	0	-	0	-
+X11	no route found	grDevices	-	0	-	0	-
+X11.options	no route found	grDevices	-	0	-	0	-
+X11Font	no route found	grDevices	-	0	-	0	-
+X11Fonts	no route found	grDevices	-	0	-	0	-
+[.AsIs	no route found	-	base/dataframe.R	0	-	0	-
+[.DLLInfoList	no route found	-	base/dynload.R	0	-	0	-
+[.Date	no route found	-	base/dates.part04.R	0	-	0	-
+[.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+[.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+[.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+[.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+[.factor	no route found	-	base/factor.R	0	-	0	-
+[.hexmode	no route found	-	base/octhex.R	0	-	0	-
+[.listof	no route found	-	base/print.part01.R	0	-	0	-
+[.noquote	no route found	-	base/print.part01.R	0	-	0	-
+[.numeric_version	no route found	-	base/version.R	0	-	0	-
+[.octmode	no route found	-	base/octhex.R	0	-	0	-
+[.table	no route found	-	base/table.part02.R	0	-	0	-
+[.terms	no route found	-	stats/models.part04.R	0	-	0	-
+[.ts	no route found	-	stats/ts-subset.R	0	-	0	-
+[.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+[<-.Date	no route found	-	base/dates.part04.R	0	-	0	-
+[<-.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+[<-.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+[<-.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+[<-.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+[<-.factor	no route found	-	base/factor.part01.R	0	-	0	-
+[<-.numeric_version	no route found	-	base/version.R	0	-	0	-
+[<-.ts	no route found	-	stats/ts-subset.R	0	-	0	-
+[[.Date	no route found	-	base/dates.part04.R	0	-	0	-
+[[.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+[[.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+[[.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+[[.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+[[.factor	no route found	-	base/factor.R	0	-	0	-
+[[.numeric_version	no route found	-	base/version.R	0	-	0	-
+[[<-.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+[[<-.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+[[<-.factor	no route found	-	base/factor.part01.R	0	-	0	-
+[[<-.numeric_version	no route found	-	base/version.R	0	-	0	-
+add1.default	no route found	-	stats/add.R	0	-	0	-
+add1.lm	no route found	-	stats/add.R	0	-	0	-
+add1.mlm	no route found	-	stats/add.R	0	-	0	-
+addNextMethod	no route found	methods	-	0	-	0	-
+add_datalist	no route found	tools	-	0	-	0	-
+adjustcolor	no route found	grDevices	grDevices/convertColor.R	0	-	0	-
+aggregate.default	no route found	-	stats/aggregate.R	0	-	0	-
+aggregate.formula	no route found	-	stats/aggregate.R	0	-	0	-
+alarm	no route found	utils	-	0	-	0	-
+all.equal.POSIXt	no route found	-	base/all.equal.part03.R	0	-	0	-
+all.equal.default	no route found	-	base/all.equal.R	0	-	0	-
+all.equal.envRefClass	no route found	-	base/all.equal.R	0	-	0	-
+all.equal.factor	no route found	-	base/all.equal.part02.R	0	-	0	-
+all.equal.formula	no route found	-	base/all.equal.part02.R	0	-	0	-
+analyze_license	no route found	tools	-	0	-	0	-
+anova.lm	no route found	-	stats/lm.part10.R	0	-	0	-
+anova.loess	no route found	-	stats/loess.part02.R	0	-	0	-
+ansari.test.default	no route found	-	stats/ansari.test.R	0	-	0	-
+ansari.test.formula	no route found	-	stats/ansari.test.R	0	-	0	-
+anyDuplicated.data.frame	no route found	-	base/row-deduplication.R	0	-	0	-
+anyNA.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+anyNA.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+anyNA.numeric_version	no route found	-	base/version.R	0	-	0	-
+aperm.table	no route found	-	base/aperm.R	0	-	0	-
+append	no route found	-	base/append.R	0	-	0	-
+apropos	no route found	utils	-	0	-	0	-
+argsAnywhere	no route found	utils	-	0	-	0	-
+array2DF	no route found	-	base/array.part01.R	0	-	0	-
+arrows	name found, catalog incomplete	graphics	-	0	-	0	-
+as.Date.default	no route found	-	base/dates.R	0	-	0	-
+as.POSIXlt.default	no route found	-	base/datetime.R	0	-	0	-
+as.POSIXlt.factor	no route found	-	base/datetime.R	0	-	0	-
+as.POSIXlt.numeric	no route found	-	base/datetime.R	0	-	0	-
+as.Rconcordance	no route found	tools	-	0	-	0	-
+as.array.default	no route found	-	base/as.part01.R	0	-	0	-
+as.character.default	no route found	-	base/character.R	0	-	0	-
+as.character.factor	no route found	-	base/character.R	0	-	0	-
+as.character.numeric_version	no route found	-	base/version.R	0	-	0	-
+as.character.srcref	no route found	-	base/srcfile.R	0	-	0	-
+as.data.frame.AsIs	no route found	-	base/dataframe.R	0	-	0	-
+as.data.frame.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+as.data.frame.array	no route found	-	base/dataframe.R	0	-	0	-
+as.data.frame.character	no route found	-	base/dataframe.R	0	-	0	-
+as.data.frame.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+as.data.frame.default	no route found	-	base/dataframe.R	0	-	0	-
+as.data.frame.ftable	no route found	-	stats/ftable.R	0	-	0	-
+as.data.frame.table	no route found	-	base/table.R	0	-	0	-
+as.data.frame.ts	no route found	-	base/dataframe.R	0	-	0	-
+as.dendrogram.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+as.dendrogram.hclust	no route found	-	stats/dendrogram.R	0	-	0	-
+as.double.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+as.expression.default	no route found	-	base/as.R	0	-	0	-
+as.graphicsAnnot	no route found	grDevices	-	0	-	0	-
+as.hclust.default	no route found	-	stats/hclust.part02.R	0	-	0	-
+as.hclust.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+as.list.POSIXlt	no route found	-	base/aslist.R	0	-	0	-
+as.list.default	no route found	-	base/aslist.R	0	-	0	-
+as.list.difftime	no route found	-	base/aslist.R	0	-	0	-
+as.list.factor	no route found	-	base/aslist.R	0	-	0	-
+as.list.numeric_version	no route found	-	base/version.R	0	-	0	-
+as.logical.factor	no route found	-	base/factor.R	0	-	0	-
+as.matrix.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+as.matrix.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+as.matrix.default	no route found	-	base/dataframe.R	0	-	0	-
+as.matrix.ftable	no route found	-	stats/ftable.R	0	-	0	-
+as.matrix.noquote	no route found	-	base/print.part01.R	0	-	0	-
+as.null	no route found	-	base/as.R	0	-	0	-
+as.null.default	no route found	-	base/as.R	0	-	0	-
+as.package_version	no route found	-	base/version.R	0	-	0	-
+as.person	no route found	utils	-	0	-	0	-
+as.personList	no route found	utils	-	0	-	0	-
+as.qr	no route found	-	base/qr.R	0	-	0	-
+as.raster	no route found	grDevices	-	0	-	0	-
+as.relistable	no route found	utils	-	0	-	0	-
+as.roman	no route found	utils	-	0	-	0	-
+as.single	no route found	-	base/as.R	0	-	0	-
+as.single.default	no route found	-	base/as.R	0	-	0	-
+as.stepfun.default	no route found	-	stats/stepfun.R	0	-	0	-
+as.stepfun.isoreg	no route found	-	stats/stepfun.R	0	-	0	-
+as.table.default	no route found	-	base/table.R	0	-	0	-
+as.table.ftable	no route found	-	stats/ftable.R	0	-	0	-
+as.ts.default	no route found	-	stats/ts.R	0	-	0	-
+as.vector.POSIXlt	no route found	-	base/aslist.R	0	-	0	-
+as.vector.data.frame	no route found	-	base/as.R	0	-	0	-
+as.vector.factor	no route found	-	base/factor.R	0	-	0	-
+as<-	name found, catalog incomplete	methods	-	0	-	0	-
+asDateBuilt	no route found	utils	-	0	-	0	-
+asMethodDefinition	no route found	methods	-	0	-	0	-
+askYesNo	no route found	utils	-	0	-	0	-
+aspell	no route found	utils	-	0	-	0	-
+aspell_filter_db	no route found	utils	-	0	-	0	-
+aspell_package_C_files	no route found	utils	-	0	-	0	-
+aspell_package_R_files	no route found	utils	-	0	-	0	-
+aspell_package_Rd_files	no route found	utils	-	0	-	0	-
+aspell_package_vignettes	no route found	utils	-	0	-	0	-
+aspell_write_personal_dictionary_file	no route found	utils	-	0	-	0	-
+assertError	no route found	tools	tools.R	0	-	0	-
+assertWarning	no route found	tools	tools.R	0	-	0	-
+assignInMyNamespace	no route found	utils	-	0	-	0	-
+assignInNamespace	name found, catalog incomplete	utils	-	0	-	0	-
+assignMethodsMetaData	no route found	methods	-	0	-	0	-
+assocplot	no route found	graphics	-	0	-	0	-
+autoloader	no route found	-	base/namespace.R	0	-	0	-
+available.packages	no route found	utils	-	0	-	0	-
+axTicks	name found, catalog incomplete	graphics	-	0	-	0	-
+axis.Date	no route found	graphics	-	0	-	0	-
+axis.POSIXct	no route found	graphics	-	0	-	0	-
+axisTicks	no route found	grDevices	-	0	-	0	-
+balanceMethodsList	no route found	methods	-	0	-	0	-
+barplot.default	name found, catalog incomplete	graphics	-	0	-	0	-
+base_aliases_db	no route found	tools	-	0	-	0	-
+base_rdxrefs_db	no route found	tools	-	0	-	0	-
+besselI	blocked by is_builtin	-	base/Bessel.R	0	-	0	-
+besselK	blocked by is_builtin	-	base/Bessel.R	0	-	0	-
+besselY	blocked by is_builtin	-	base/Bessel.R	0	-	0	-
+bibentry	no route found	utils	-	0	-	0	-
+biplot.default	no route found	-	stats/biplot.R	0	-	0	-
+bitmap	no route found	grDevices	-	0	-	0	-
+bitstring	no route found	utils	-	0	-	0	-
+blues9	no route found	grDevices	-	0	-	0	-
+bmp	no route found	grDevices	-	0	-	0	-
+body<-	name found, catalog incomplete	methods	base/formals.R	0	-	0	-
+boxplot.default	name found, catalog incomplete	graphics	-	0	-	0	-
+boxplot.matrix	no route found	graphics	-	0	-	0	-
+browseEnv	no route found	utils	-	0	-	0	-
+browseURL	no route found	utils	-	0	-	0	-
+browseVignettes	no route found	utils	-	0	-	0	-
+browserCondition	no route found	-	base/New-Internal.R	0	-	0	-
+browserSetDebug	no route found	-	base/New-Internal.R	0	-	0	-
+browserText	no route found	-	base/New-Internal.R	0	-	0	-
+bug.report	no route found	utils	-	0	-	0	-
+buildVignette	no route found	tools	-	0	-	0	-
+buildVignettes	no route found	tools	-	0	-	0	-
+bxp	no route found	graphics	-	0	-	0	-
+by.data.frame	no route found	-	base/print.R	0	-	0	-
+by.default	no route found	-	base/print.R	0	-	0	-
+c.factor	no route found	-	base/factor.R	0	-	0	-
+c.hexmode	no route found	-	base/octhex.R	0	-	0	-
+c.noquote	no route found	-	base/print.part01.R	0	-	0	-
+c.numeric_version	no route found	-	base/version.R	0	-	0	-
+c.octmode	no route found	-	base/octhex.R	0	-	0	-
+c.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+cacheGenericsMetaData	no route found	methods	-	0	-	0	-
+cacheMetaData	no route found	methods	-	0	-	0	-
+cacheMethod	no route found	methods	-	0	-	0	-
+cairoSymbolFont	no route found	grDevices	-	0	-	0	-
+cairo_pdf	no route found	grDevices	-	0	-	0	-
+cairo_ps	no route found	grDevices	-	0	-	0	-
+callGeneric	name found, catalog incomplete	methods	-	0	-	0	-
+callNextMethod	name found, catalog incomplete	methods	-	0	-	0	-
+canCoerce	no route found	methods	-	0	-	0	-
+case.names.default	no route found	-	stats/models.part16.R	0	-	0	-
+case.names.lm	no route found	-	stats/lm.part14.R	0	-	0	-
+cbind.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+cbind2	no route found	methods	-	0	-	0	-
+cdplot	no route found	graphics	-	0	-	0	-
+changedFiles	no route found	utils	-	0	-	0	-
+charClass	no route found	utils	-	0	-	0	-
+charset_to_Unicode	no route found	tools	-	0	-	0	-
+check.options	no route found	grDevices	-	0	-	0	-
+checkAtAssignment	no route found	methods	-	0	-	0	-
+checkCRAN	no route found	utils	-	0	-	0	-
+checkDocFiles	no route found	tools	-	0	-	0	-
+checkDocStyle	no route found	tools	-	0	-	0	-
+checkFF	no route found	tools	-	0	-	0	-
+checkMD5sums	no route found	tools	-	0	-	0	-
+checkPoFile	no route found	tools	-	0	-	0	-
+checkPoFiles	no route found	tools	-	0	-	0	-
+checkRd	no route found	tools	-	0	-	0	-
+checkRdContents	no route found	tools	-	0	-	0	-
+checkRdaFiles	no route found	tools	-	0	-	0	-
+checkReplaceFuns	no route found	tools	-	0	-	0	-
+checkS3methods	no route found	tools	-	0	-	0	-
+checkSHA256sums	no route found	tools	-	0	-	0	-
+checkSlotAssignment	no route found	methods	-	0	-	0	-
+checkTnF	no route found	tools	-	0	-	0	-
+checkVignettes	no route found	tools	-	0	-	0	-
+check_package_dois	no route found	tools	-	0	-	0	-
+check_package_urls	no route found	tools	-	0	-	0	-
+check_packages_in_dir	no route found	tools	-	0	-	0	-
+check_packages_in_dir_changes	no route found	tools	-	0	-	0	-
+check_packages_in_dir_details	no route found	tools	-	0	-	0	-
+chol.default	no route found	-	base/chol.R	0	-	0	-
+chooseBioCmirror	no route found	utils	-	0	-	0	-
+chooseCRANmirror	no route found	utils	-	0	-	0	-
+chooseOpsMethod.default	no route found	-	base/base-methods.R	0	-	0	-
+chull	no route found	grDevices	-	0	-	0	-
+citEntry	no route found	utils	-	0	-	0	-
+citFooter	no route found	utils	-	0	-	0	-
+citHeader	no route found	utils	-	0	-	0	-
+citation	no route found	utils	-	0	-	0	-
+cite	no route found	utils	-	0	-	0	-
+citeNatbib	no route found	utils	-	0	-	0	-
+classLabel	no route found	methods	-	0	-	0	-
+className	no route found	methods	-	0	-	0	-
+classesToAM	no route found	methods	-	0	-	0	-
+clip	no route found	graphics	-	0	-	0	-
+close.connection	no route found	-	base/New-Internal.R	0	-	0	-
+close.screen	no route found	graphics	-	0	-	0	-
+close.socket	no route found	utils	-	0	-	0	-
+close.srcfile	no route found	-	base/srcfile.R	0	-	0	-
+close.srcfilealias	no route found	-	base/srcfile.R	0	-	0	-
+clrhash	no route found	utils	-	0	-	0	-
+cm	no route found	grDevices	-	0	-	0	-
+cm.colors	no route found	grDevices	-	0	-	0	-
+cmpprim	no route found	-	compiler.R	0	-	0	-
+co.intervals	no route found	graphics	-	0	-	0	-
+codoc	no route found	tools	-	0	-	0	-
+codocClasses	no route found	tools	-	0	-	0	-
+codocData	no route found	tools	-	0	-	0	-
+coef.Arima	no route found	-	stats/arima.part02.R	0	-	0	-
+coef.default	no route found	-	stats/models.part03.R,stats/models.part17.R	0	-	0	-
+coef.lm	no route found	-	stats/lm.part13.R	0	-	0	-
+coef.nls	no route found	-	stats/nls.R	0	-	0	-
+coefficients	name found, catalog incomplete	stats	-	0	-	0	-
+coerce	no route found	methods	-	0	-	0	-
+coerce<-	no route found	methods	-	0	-	0	-
+colorConverter	no route found	grDevices	-	0	-	0	-
+colorRamp	no route found	grDevices	-	0	-	0	-
+colorRampPalette	no route found	grDevices	-	0	-	0	-
+colors	no route found	grDevices	-	0	-	0	-
+colorspaces	no route found	grDevices	-	0	-	0	-
+colours	no route found	grDevices	-	0	-	0	-
+combn	no route found	utils	utils/combn.R	0	-	0	-
+commandArgs	no route found	-	base/New-Internal.R	0	-	0	-
+compactPDF	no route found	tools	-	0	-	0	-
+compareVersion	name found, catalog incomplete	utils	-	0	-	0	-
+completeExtends	no route found	methods	-	0	-	0	-
+completeSubclasses	no route found	methods	-	0	-	0	-
+conflicts	no route found	-	base/utils.R	0	-	0	-
+conformMethod	no route found	methods	-	0	-	0	-
+contour	no route found	graphics	-	0	-	0	-
+contour.default	no route found	graphics	-	0	-	0	-
+contourLines	no route found	grDevices	-	0	-	0	-
+contrasts<-	no route found	stats	-	0	-	0	-
+contrib.url	no route found	utils	-	0	-	0	-
+contributors	no route found	-	base/utils.R	0	-	0	-
+convertColor	no route found	grDevices	-	0	-	0	-
+cooks.distance.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+cooks.distance.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+cophenetic.default	no route found	-	stats/hclust.part02.R	0	-	0	-
+coplot	no route found	graphics	-	0	-	0	-
+cor.test.default	no route found	-	stats/cor.test.R	0	-	0	-
+cor.test.formula	no route found	-	stats/cor.test.R	0	-	0	-
+create.post	no route found	utils	-	0	-	0	-
+curve	no route found	graphics	-	0	-	0	-
+cut.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+data.entry	no route found	utils	-	0	-	0	-
+dataentry	no route found	utils	-	0	-	0	-
+de	no route found	utils	-	0	-	0	-
+de.ncols	no route found	utils	-	0	-	0	-
+de.restore	no route found	utils	-	0	-	0	-
+de.setup	no route found	utils	-	0	-	0	-
+debug	no route found	-	base/New-Internal.R	0	-	0	-
+debugcall	no route found	utils	-	0	-	0	-
+debugger	no route found	utils	-	0	-	0	-
+debuggingState	no route found	-	base/New-Internal.R	0	-	0	-
+debugonce	no route found	-	base/New-Internal.R	0	-	0	-
+default.stringsAsFactors	no route found	-	base/Defunct.R	0	-	0	-
+defaultDumpName	no route found	methods	-	0	-	0	-
+defaultPrototype	no route found	methods	methods/SClasses.R	0	-	0	-
+delimMatch	no route found	tools	-	0	-	0	-
+deltat.default	no route found	-	stats/ts.R	0	-	0	-
+demo	no route found	utils	-	0	-	0	-
+densCols	no route found	grDevices	-	0	-	0	-
+deparseLatex	no route found	tools	-	0	-	0	-
+dependsOnPkgs	no route found	tools	-	0	-	0	-
+deriv.default	no route found	-	stats/deriv.R	0	-	0	-
+deriv.formula	no route found	-	stats/deriv.R	0	-	0	-
+deriv3.default	no route found	-	stats/deriv.R	0	-	0	-
+deriv3.formula	no route found	-	stats/deriv.R	0	-	0	-
+determinant.matrix	no route found	-	base/det.R	0	-	0	-
+dev.capabilities	no route found	grDevices	-	0	-	0	-
+dev.capture	no route found	grDevices	-	0	-	0	-
+dev.control	no route found	grDevices	-	0	-	0	-
+dev.copy	no route found	grDevices	-	0	-	0	-
+dev.copy2eps	no route found	grDevices	-	0	-	0	-
+dev.copy2pdf	no route found	grDevices	-	0	-	0	-
+dev.new	name found, catalog incomplete	grDevices	-	0	-	0	-
+dev.next	name found, catalog incomplete	grDevices	-	0	-	0	-
+dev.prev	name found, catalog incomplete	grDevices	-	0	-	0	-
+dev.print	no route found	grDevices	-	0	-	0	-
+dev.set	name found, catalog incomplete	grDevices	-	0	-	0	-
+dev2bitmap	no route found	grDevices	-	0	-	0	-
+deviance.default	no route found	-	stats/models.part24.R	0	-	0	-
+deviance.glm	no route found	-	stats/glm.part03.R	0	-	0	-
+deviceIsInteractive	no route found	grDevices	-	0	-	0	-
+df.residual.default	no route found	-	stats/models.part24.R	0	-	0	-
+df.residual.lm	no route found	-	stats/lm.part08.R	0	-	0	-
+dfbeta.lm	no route found	-	stats/lm.influence.R,stats/lm.influence.part07.R	0	-	0	-
+dfbetas.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+dfbetas.lm	no route found	-	stats/lm.influence.R,stats/lm.influence.part07.R	0	-	0	-
+dffits.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+dffits.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+diag<-	no route found	-	base/namespace.R	0	-	0	-
+diff.default	no route found	-	base/diff.R	0	-	0	-
+diff.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+dim.data.frame	no route found	-	base/base-methods.R	0	-	0	-
+dimnames.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+dimnames<-.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+doPrimitiveMethod	no route found	methods	-	0	-	0	-
+dotchart	no route found	graphics	-	0	-	0	-
+download.file	no route found	utils	-	0	-	0	-
+download.packages	no route found	utils	-	0	-	0	-
+drop1.default	no route found	-	stats/add.R	0	-	0	-
+drop1.lm	no route found	-	stats/add.R	0	-	0	-
+drop1.mlm	no route found	-	stats/add.R	0	-	0	-
+droplevels.data.frame	no route found	-	base/factor.R	0	-	0	-
+droplevels.factor	no route found	-	base/factor.R	0	-	0	-
+dummy.coef.aovlist	no route found	-	stats/dummy.coef.R	0	-	0	-
+dummy.coef.lm	no route found	stats	stats/dummy.coef.R	0	-	0	-
+dump	no route found	-	base/dump.R	0	-	0	-
+dump.frames	no route found	utils	-	0	-	0	-
+dumpMethod	no route found	methods	-	0	-	0	-
+dumpMethods	no route found	methods	-	0	-	0	-
+duplicated.POSIXlt	no route found	-	base/base-methods.R	0	-	0	-
+duplicated.data.frame	no route found	-	base/row-deduplication.R	0	-	0	-
+duplicated.numeric_version	no route found	-	base/version.R	0	-	0	-
+duplicated.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+edit	no route found	utils	-	0	-	0	-
+effects.glm	no route found	-	stats/glm.part03.R	0	-	0	-
+effects.lm	no route found	-	stats/lm.part12.R	0	-	0	-
+el	no route found	methods	-	0	-	0	-
+el<-	no route found	methods	-	0	-	0	-
+elNamed	no route found	methods	-	0	-	0	-
+elNamed<-	no route found	methods	-	0	-	0	-
+emacs	no route found	utils	-	0	-	0	-
+embedFonts	no route found	grDevices	-	0	-	0	-
+embedGlyphs	no route found	grDevices	-	0	-	0	-
+empty.dump	no route found	methods	-	0	-	0	-
+emptyMethodsList	no route found	methods	-	0	-	0	-
+encoded_text_to_latex	no route found	tools	-	0	-	0	-
+end.default	no route found	-	stats/ts.R	0	-	0	-
+env.profile	no route found	-	base/New-Internal.R	0	-	0	-
+erase.screen	no route found	graphics	-	0	-	0	-
+estVar.SSD	no route found	-	stats/mlm.part01.R,stats/mlm.part03.R	0	-	0	-
+evalOnLoad	no route found	methods	-	0	-	0	-
+evalSource	no route found	methods	-	0	-	0	-
+evalqOnLoad	no route found	methods	-	0	-	0	-
+example	no route found	utils	utils/example.R	0	-	0	-
+existsFunction	no route found	methods	-	0	-	0	-
+existsMethod	no route found	methods	-	0	-	0	-
+extendrange	no route found	grDevices	-	0	-	0	-
+externalRefMethod	no route found	methods	-	0	-	0	-
+extractAIC.glm	no route found	-	stats/add.part02.R	0	-	0	-
+extractAIC.lm	no route found	-	stats/add.part02.R	0	-	0	-
+family.default	no route found	-	stats/family.R	0	-	0	-
+file.edit	no route found	utils	-	0	-	0	-
+fileSnapshot	no route found	utils	-	0	-	0	-
+filled.contour	no route found	graphics	-	0	-	0	-
+findCRANmirror	no route found	utils	-	0	-	0	-
+findClass	no route found	methods	-	0	-	0	-
+findFunction	no route found	methods	-	0	-	0	-
+findHTMLlinks	no route found	tools	-	0	-	0	-
+findLineNum	no route found	utils	-	0	-	0	-
+findMatches	no route found	utils	-	0	-	0	-
+findMethod	no route found	methods	-	0	-	0	-
+findMethodSignatures	no route found	methods	-	0	-	0	-
+findMethods	name found, catalog incomplete	methods	-	0	-	0	-
+findPackageEnv	no route found	-	base/namespace.R	0	-	0	-
+findUnique	no route found	methods	-	0	-	0	-
+find_calls	no route found	tools	-	0	-	0	-
+find_calls_in_package_code	no route found	tools	-	0	-	0	-
+find_gs_cmd	no route found	tools	-	0	-	0	-
+fitted.default	no route found	-	stats/models.part03.R	0	-	0	-
+fitted.isoreg	no route found	-	stats/isoreg.R	0	-	0	-
+fitted.lm	no route found	-	stats/lm.part05.R	0	-	0	-
+fitted.values	name found, catalog incomplete	stats	-	0	-	0	-
+fixInNamespace	no route found	utils	-	0	-	0	-
+fixPre1.8	no route found	methods	-	0	-	0	-
+flush.connection	no route found	-	base/New-Internal.R	0	-	0	-
+followConcordance	no route found	tools	-	0	-	0	-
+format.AsIs	no route found	-	base/format.part01.R	0	-	0	-
+format.factor	no route found	-	base/format.part01.R	0	-	0	-
+format.numeric_version	no route found	-	base/version.R	0	-	0	-
+format.packageInfo	no route found	-	base/print.R	0	-	0	-
+format.summaryDefault	no route found	-	base/summary.R	0	-	0	-
+formatOL	no route found	utils	-	0	-	0	-
+formatUL	no route found	utils	-	0	-	0	-
+formula.character	no route found	-	stats/models.part20.R	0	-	0	-
+formula.default	no route found	-	stats/models.part03.R,stats/models.part19.R	0	-	0	-
+formula.terms	no route found	-	stats/models.part15.R	0	-	0	-
+fourfoldplot	no route found	graphics	-	0	-	0	-
+frame	name found, catalog incomplete	graphics	-	0	-	0	-
+frequency.default	no route found	-	stats/ts.R	0	-	0	-
+friedman.test.default	no route found	-	stats/friedman.test.R	0	-	0	-
+ftable.default	no route found	-	stats/ftable.R	0	-	0	-
+ftable.formula	no route found	-	stats/ftable.R	0	-	0	-
+functionBody	no route found	methods	-	0	-	0	-
+functionBody<-	no route found	methods	-	0	-	0	-
+generic.skeleton	no route found	methods	-	0	-	0	-
+getAllSuperClasses	no route found	methods	-	0	-	0	-
+getAnywhere	no route found	utils	-	0	-	0	-
+getBibstyle	no route found	tools	-	0	-	0	-
+getCRANmirrors	no route found	utils	-	0	-	0	-
+getCall.default	no route found	-	stats/update.part01.R	0	-	0	-
+getClasses	name found, catalog incomplete	methods	-	0	-	0	-
+getDLLRegisteredRoutines.DLLInfo	no route found	-	base/dynload.R	0	-	0	-
+getDLLRegisteredRoutines.character	no route found	-	base/dynload.R	0	-	0	-
+getDepList	no route found	tools	-	0	-	0	-
+getElement	no route found	-	base/get.R	0	-	0	-
+getGenerics	name found, catalog incomplete	methods	-	0	-	0	-
+getGraphicsEvent	no route found	grDevices	-	0	-	0	-
+getGraphicsEventEnv	no route found	grDevices	-	0	-	0	-
+getGroup	name found, catalog incomplete	methods	-	0	-	0	-
+getGroupMembers	name found, catalog incomplete	methods	-	0	-	0	-
+getInitial.default	no route found	-	stats/selfStart.R	0	-	0	-
+getInitial.formula	no route found	-	stats/selfStart.R	0	-	0	-
+getInitial.selfStart	no route found	-	stats/selfStart.R	0	-	0	-
+getLoadActions	no route found	methods	-	0	-	0	-
+getMethod	name found, catalog incomplete	methods	-	0	-	0	-
+getMethods	no route found	methods	-	0	-	0	-
+getMethodsForDispatch	no route found	methods	-	0	-	0	-
+getMethodsMetaData	no route found	methods	-	0	-	0	-
+getParseText	no route found	utils	-	0	-	0	-
+getRefClass	no route found	methods	-	0	-	0	-
+getSlots	name found, catalog incomplete	methods	-	0	-	0	-
+getSrcDirectory	no route found	utils	-	0	-	0	-
+getSrcFilename	no route found	utils	-	0	-	0	-
+getSrcLocation	no route found	utils	-	0	-	0	-
+getSrcref	no route found	utils	-	0	-	0	-
+getTaskCallbackNames	no route found	-	base/namespace.R,base/taskCallback.R	0	-	0	-
+getTxtProgressBar	no route found	utils	-	0	-	0	-
+getValidity	name found, catalog incomplete	methods	-	0	-	0	-
+getVignetteInfo	no route found	tools	-	0	-	0	-
+gethash	no route found	utils	-	0	-	0	-
+globalVariables	no route found	utils	-	0	-	0	-
+glyphAnchor	no route found	grDevices	-	0	-	0	-
+glyphFont	no route found	grDevices	-	0	-	0	-
+glyphFontList	no route found	grDevices	-	0	-	0	-
+glyphFontVariation	no route found	grDevices	-	0	-	0	-
+glyphHeight	no route found	grDevices	-	0	-	0	-
+glyphHeightBottom	no route found	grDevices	-	0	-	0	-
+glyphInfo	no route found	grDevices	-	0	-	0	-
+glyphJust	no route found	grDevices	-	0	-	0	-
+glyphWidth	no route found	grDevices	-	0	-	0	-
+glyphWidthLeft	no route found	grDevices	-	0	-	0	-
+grSoftVersion	no route found	grDevices	-	0	-	0	-
+gray	no route found	grDevices	-	0	-	0	-
+gray.colors	no route found	grDevices	-	0	-	0	-
+grconvertX	name found, catalog incomplete	graphics	-	0	-	0	-
+grconvertY	name found, catalog incomplete	graphics	-	0	-	0	-
+grepRaw	no route found	-	base/grepraw.R	0	-	0	-
+grepv	no route found	-	base/grep.R	0	-	0	-
+grey	no route found	grDevices	-	0	-	0	-
+grey.colors	no route found	grDevices	-	0	-	0	-
+grouping	no route found	-	base/sort.R	0	-	0	-
+gsub_with_transformed_matches	no route found	tools	-	0	-	0	-
+hasArg	no route found	methods	-	0	-	0	-
+hasLoadAction	no route found	methods	-	0	-	0	-
+hasMethod	name found, catalog incomplete	methods	-	0	-	0	-
+hasMethods	no route found	methods	-	0	-	0	-
+hasName	no route found	utils	-	0	-	0	-
+hashtab	no route found	utils	-	0	-	0	-
+hatvalues.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+hcl	no route found	grDevices	grDevices/colorstuff.R	0	-	0	-
+hcl.colors	no route found	grDevices	-	0	-	0	-
+hcl.pals	no route found	grDevices	-	0	-	0	-
+head.default	no route found	-	utils/head.R	0	-	0	-
+head.ftable	no route found	-	utils/head.R	0	-	0	-
+head.function	no route found	-	utils/head.R	0	-	0	-
+heat.colors	no route found	grDevices	-	0	-	0	-
+help	no route found	utils	-	0	-	0	-
+help.request	no route found	utils	-	0	-	0	-
+help.search	no route found	utils	-	0	-	0	-
+help.start	no route found	utils	-	0	-	0	-
+hist.default	name found, catalog incomplete	graphics	-	0	-	0	-
+history	no route found	utils	-	0	-	0	-
+hsearch_db	no route found	utils	-	0	-	0	-
+hsearch_db_concepts	no route found	utils	-	0	-	0	-
+hsearch_db_keywords	no route found	utils	-	0	-	0	-
+hsv	no route found	grDevices	-	0	-	0	-
+icuGetCollate	no route found	-	base/New-Internal.R	0	-	0	-
+icuSetCollate	no route found	-	base/New-Internal.R	0	-	0	-
+identify	no route found	graphics	-	0	-	0	-
+image	no route found	graphics	-	0	-	0	-
+image.default	no route found	graphics	-	0	-	0	-
+implicitGeneric	no route found	methods	-	0	-	0	-
+influence.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+influence.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+inheritedSlotNames	no route found	methods	-	0	-	0	-
+initFieldArgs	no route found	methods	-	0	-	0	-
+initRefFields	no route found	methods	-	0	-	0	-
+insertClassMethods	no route found	methods	-	0	-	0	-
+insertMethod	no route found	methods	-	0	-	0	-
+insertSource	no route found	methods	-	0	-	0	-
+install.packages	no route found	utils	-	0	-	0	-
+installFoundDepends	no route found	tools	-	0	-	0	-
+is.R	no route found	-	base/Defunct.R	0	-	0	-
+is.element	no route found	-	base/sets.R	0	-	0	-
+is.finite.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+is.hashtab	no route found	utils	-	0	-	0	-
+is.infinite.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+is.na.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+is.na.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+is.na.numeric_version	no route found	-	base/version.R	0	-	0	-
+is.na<-.default	no route found	-	base/is.R	0	-	0	-
+is.na<-.factor	no route found	-	base/factor.R	0	-	0	-
+is.na<-.numeric_version	no route found	-	base/version.R	0	-	0	-
+is.nan.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+is.numeric.difftime	no route found	-	base/datetime.part10.R	0	-	0	-
+is.raster	no route found	grDevices	-	0	-	0	-
+is.relistable	no route found	utils	-	0	-	0	-
+isClass	name found, catalog incomplete	methods	-	0	-	0	-
+isClassDef	name found, catalog incomplete	methods	-	0	-	0	-
+isGrammarSymbol	no route found	methods	-	0	-	0	-
+isGroup	name found, catalog incomplete	methods	-	0	-	0	-
+isRematched	no route found	methods	-	0	-	0	-
+isS3method	no route found	utils	-	0	-	0	-
+isS3stdGeneric	name found, catalog incomplete	utils	-	0	-	0	-
+isSealedClass	name found, catalog incomplete	methods	-	0	-	0	-
+isSealedMethod	no route found	methods	-	0	-	0	-
+isVirtualClass	name found, catalog incomplete	methods	-	0	-	0	-
+isXS3Class	no route found	methods	-	0	-	0	-
+isatty	no route found	-	base/New-Internal.R	0	-	0	-
+isdebugged	no route found	-	base/New-Internal.R	0	-	0	-
+jpeg	no route found	grDevices	-	0	-	0	-
+julian.default	no route found	-	base/datetime.R	0	-	0	-
+kappa.default	no route found	-	base/kappa.part03.R	0	-	0	-
+kappa.lm	no route found	-	base/kappa.part03.R	0	-	0	-
+kruskal.test.default	no route found	-	stats/kruskal.test.R	0	-	0	-
+kruskal.test.formula	no route found	-	stats/kruskal.test.R	0	-	0	-
+ks.test.default	no route found	-	stats/ks.test.R	0	-	0	-
+ks.test.formula	no route found	-	stats/ks.test.R	0	-	0	-
+labels.default	no route found	-	base/labels.R	0	-	0	-
+labels.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+labels.terms	no route found	-	stats/models.part03.R	0	-	0	-
+lag.default	no route found	-	stats/lag.R	0	-	0	-
+langElts	no route found	tools	-	0	-	0	-
+languageEl	no route found	methods	-	0	-	0	-
+languageEl<-	no route found	methods	-	0	-	0	-
+latexToUtf8	no route found	tools	-	0	-	0	-
+layout.show	no route found	graphics	-	0	-	0	-
+lcm	no route found	graphics	-	0	-	0	-
+legend	name found, catalog incomplete	graphics	-	0	-	0	-
+length<-.Date	no route found	-	base/dates.R	0	-	0	-
+length<-.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+length<-.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+length<-.difftime	no route found	-	base/datetime.R	0	-	0	-
+length<-.factor	no route found	-	base/factor.R	0	-	0	-
+levels.default	no route found	-	base/base-methods.R	0	-	0	-
+levels<-.factor	no route found	-	base/factor.R	0	-	0	-
+libcurlVersion	no route found	-	base/New-Internal.R	0	-	0	-
+limitedLabels	no route found	utils	-	0	-	0	-
+lines.isoreg	no route found	-	stats/isoreg.R	0	-	0	-
+lines.stepfun	no route found	-	stats/stepfun.R	0	-	0	-
+listFromMethods	no route found	methods	-	0	-	0	-
+list_files_with_exts	no route found	tools	-	0	-	0	-
+list_files_with_type	no route found	tools	-	0	-	0	-
+loadMethod	no route found	methods	-	0	-	0	-
+loadPkgRdMacros	no route found	tools	-	0	-	0	-
+loadRdMacros	no route found	tools	-	0	-	0	-
+loadhistory	no route found	utils	-	0	-	0	-
+loadingNamespaceInfo	no route found	-	base/namespace.R	0	-	0	-
+locator	no route found	graphics	-	0	-	0	-
+logLik.Arima	no route found	-	stats/arima.R	0	-	0	-
+logLik.lm	no route found	-	stats/logLik.R	0	-	0	-
+logLik.logLik	no route found	-	stats/logLik.R	0	-	0	-
+logb	no route found	-	base/vector-helpers.R	0	-	0	-
+ls.str	no route found	utils	-	0	-	0	-
+lsf.str	no route found	utils	-	0	-	0	-
+maintainer	no route found	utils	-	0	-	0	-
+make.packages.html	no route found	utils	-	0	-	0	-
+make.rgb	no route found	grDevices	-	0	-	0	-
+make.socket	no route found	utils	-	0	-	0	-
+makeExtends	no route found	methods	-	0	-	0	-
+makeGeneric	no route found	methods	-	0	-	0	-
+makeMethodsList	no route found	methods	-	0	-	0	-
+makePrototypeFromClassDef	no route found	methods	-	0	-	0	-
+makeStandardGeneric	no route found	methods	-	0	-	0	-
+make_translations_pkg	no route found	tools	-	0	-	0	-
+makepredictcall.default	no route found	-	stats/models.part21.R	0	-	0	-
+makepredictcall.poly	no route found	-	stats/contr.poly.part02.R	0	-	0	-
+makevars_site	no route found	tools	-	0	-	0	-
+makevars_user	no route found	tools	-	0	-	0	-
+maphash	no route found	utils	-	0	-	0	-
+mat.or.vec	no route found	-	base/vector-helpers.R	0	-	0	-
+matchConcordance	no route found	tools	-	0	-	0	-
+matchSignature	no route found	methods	-	0	-	0	-
+matlines	name found, catalog incomplete	graphics	-	0	-	0	-
+matplot	name found, catalog incomplete	graphics	-	0	-	0	-
+matpoints	name found, catalog incomplete	graphics	-	0	-	0	-
+matrixOps	no route found	methods	-	0	-	0	-
+mauchly.test.SSD	no route found	-	stats/mlm.R	0	-	0	-
+md5sum	no route found	tools	tools.R	0	-	0	-
+mem.maxNSize	no route found	-	base/New-Internal.R	0	-	0	-
+mem.maxVSize	no route found	-	base/New-Internal.R	0	-	0	-
+memCompress	no route found	-	base/New-Internal.R	0	-	0	-
+memory.limit	no route found	utils	-	0	-	0	-
+memory.size	no route found	utils	-	0	-	0	-
+menu	no route found	utils	-	0	-	0	-
+merge.default	no route found	-	base/base-methods.R	0	-	0	-
+merge.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+metaNameUndo	no route found	methods	-	0	-	0	-
+method.skeleton	no route found	methods	-	0	-	0	-
+methodSignatureMatrix	no route found	methods	-	0	-	0	-
+methodsPackageMetaName	no route found	methods	-	0	-	0	-
+mirror2html	no route found	utils	-	0	-	0	-
+missingArg	no route found	methods	-	0	-	0	-
+model.frame.glm	no route found	-	stats/glm.part03.R	0	-	0	-
+model.frame.lm	no route found	-	stats/lm.part03.R	0	-	0	-
+mood.test.default	no route found	-	stats/mood.test.R	0	-	0	-
+mood.test.formula	no route found	-	stats/mood.test.R	0	-	0	-
+mosaicplot	no route found	graphics	-	0	-	0	-
+mostattributes<-	no route found	-	base/attr.R	0	-	0	-
+mtfrm	no route found	-	base/funprog.R	0	-	0	-
+mtfrm.POSIXlt	no route found	-	base/funprog.R	0	-	0	-
+mtfrm.default	no route found	-	base/funprog.R	0	-	0	-
+multipleClasses	no route found	methods	-	0	-	0	-
+mvfft	name found, catalog incomplete	stats	stats/fft.part02.R	0	-	0	-
+n2mfrow	no route found	grDevices	-	0	-	0	-
+na.action.default	no route found	-	stats/nafns.part04.R	0	-	0	-
+na.exclude.data.frame	no route found	-	stats/nafns.R	0	-	0	-
+na.exclude.default	no route found	-	stats/nafns.R	0	-	0	-
+na.fail.data.frame	no route found	-	stats/nafns.R	0	-	0	-
+na.fail.default	no route found	-	stats/nafns.R	0	-	0	-
+na.omit.data.frame	no route found	-	stats/nafns.R	0	-	0	-
+na.omit.default	no route found	-	stats/nafns.R	0	-	0	-
+nameOfClass	no route found	-	base/s3extensions.R	0	-	0	-
+nameOfClass.default	no route found	-	base/s3extensions.R	0	-	0	-
+names.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+names<-.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+namespaceImportClasses	no route found	-	base/namespace.R	0	-	0	-
+namespaceImportMethods	no route found	-	base/namespace.R	0	-	0	-
+napredict.default	no route found	-	stats/nafns.part06.R	0	-	0	-
+napredict.exclude	no route found	-	stats/nafns.part06.R	0	-	0	-
+naresid.default	no route found	-	stats/nafns.part06.R	0	-	0	-
+new.packages	no route found	utils	-	0	-	0	-
+newBasic	no route found	methods	-	0	-	0	-
+newClassRepresentation	no route found	methods	-	0	-	0	-
+newEmptyObject	no route found	methods	-	0	-	0	-
+news	no route found	utils	-	0	-	0	-
+nobs.Arima	no route found	-	stats/arima.R	0	-	0	-
+nobs.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+nobs.lm	no route found	-	stats/logLik.part03.R	0	-	0	-
+nonS3methods	no route found	tools	-	0	-	0	-
+nsl	no route found	utils	-	0	-	0	-
+nullfile	no route found	-	base/funprog.R	0	-	0	-
+numhash	no route found	utils	-	0	-	0	-
+old.packages	no route found	utils	-	0	-	0	-
+open.connection	no route found	-	base/New-Internal.R	0	-	0	-
+open.srcfile	no route found	-	base/srcfile.R	0	-	0	-
+open.srcfilealias	no route found	-	base/srcfile.R	0	-	0	-
+open.srcfilecopy	no route found	-	base/srcfile.R	0	-	0	-
+osVersion	no route found	utils	-	0	-	0	-
+p.adjust.methods	no route found	stats	-	0	-	0	-
+package.dependencies	no route found	tools	-	0	-	0	-
+package.skeleton	no route found	utils	-	0	-	0	-
+packageDate	name found, catalog incomplete	utils	-	0	-	0	-
+packageName	name found, catalog incomplete	utils	-	0	-	0	-
+packageNotFoundError	no route found	-	base/conditions.R	0	-	0	-
+packageSlot<-	no route found	methods	-	0	-	0	-
+packageStatus	no route found	utils	-	0	-	0	-
+package_native_routine_registration_skeleton	no route found	tools	-	0	-	0	-
+page	no route found	utils	-	0	-	0	-
+pairs	no route found	graphics	-	0	-	0	-
+pairs.default	no route found	graphics	-	0	-	0	-
+palette	no route found	grDevices	grDevices/palette.R	0	-	0	-
+palette.colors	no route found	grDevices	-	0	-	0	-
+palette.pals	no route found	grDevices	-	0	-	0	-
+panel.smooth	no route found	graphics	-	0	-	0	-
+parseLatex	no route found	tools	-	0	-	0	-
+parse_Rd	no route found	tools	-	0	-	0	-
+parse_URI_reference	no route found	tools	-	0	-	0	-
+pdf.options	no route found	grDevices	-	0	-	0	-
+pdfFonts	no route found	grDevices	-	0	-	0	-
+person	no route found	utils	-	0	-	0	-
+personList	no route found	utils	-	0	-	0	-
+persp	no route found	graphics	-	0	-	0	-
+pico	no route found	utils	-	0	-	0	-
+pictex	no route found	grDevices	-	0	-	0	-
+pie	name found, catalog incomplete	graphics	-	0	-	0	-
+pkg2HTML	no route found	tools	-	0	-	0	-
+pkgDepends	no route found	tools	-	0	-	0	-
+pkgVignettes	no route found	tools	-	0	-	0	-
+plot.acf	no route found	-	stats/acf.R	0	-	0	-
+plot.design	no route found	graphics	-	0	-	0	-
+plot.ecdf	no route found	stats	stats/ecdf.R	0	-	0	-
+plot.function	no route found	graphics	-	0	-	0	-
+plot.isoreg	no route found	-	stats/isoreg.R	0	-	0	-
+plot.ppr	no route found	-	stats/ppr.R	0	-	0	-
+plot.stl	no route found	-	stats/stl.R	0	-	0	-
+plot.xy	no route found	graphics	-	0	-	0	-
+pmin.int	no route found	-	base/pmax.R	0	-	0	-
+png	no route found	grDevices	-	0	-	0	-
+points.default	no route found	graphics	-	0	-	0	-
+pointwise	no route found	-	stats/loess.part02.R	0	-	0	-
+polypath	no route found	graphics	-	0	-	0	-
+port_get_named_v	no route found	-	stats/nlminb.R	0	-	0	-
+postscript	no route found	grDevices	-	0	-	0	-
+postscriptFonts	no route found	grDevices	-	0	-	0	-
+ppr.formula	no route found	-	stats/ppr.R	0	-	0	-
+predict.arima0	no route found	-	stats/arma0.R	0	-	0	-
+predict.poly	no route found	-	stats/contr.poly.part02.R	0	-	0	-
+predict.ppr	no route found	-	stats/ppr.R	0	-	0	-
+predict.princomp	no route found	-	stats/princomp.R	0	-	0	-
+princomp.formula	no route found	-	stats/princomp.R	0	-	0	-
+print.DLLInfo	no route found	-	base/print.R	0	-	0	-
+print.DLLInfoList	no route found	-	base/print.R	0	-	0	-
+print.DLLRegisteredRoutines	no route found	-	base/print.R	0	-	0	-
+print.Date	no route found	-	base/dates.part02.R	0	-	0	-
+print.Dlist	no route found	-	base/print.R	0	-	0	-
+print.NativeRoutineList	no route found	-	base/print.R	0	-	0	-
+print.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+print.TukeyHSD	no route found	-	stats/TukeyHSD.R	0	-	0	-
+print.acf	no route found	-	stats/acf.R	0	-	0	-
+print.arima0	no route found	-	stats/arma0.R	0	-	0	-
+print.by	no route found	-	base/print.R	0	-	0	-
+print.connection	no route found	-	base/print.R	0	-	0	-
+print.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+print.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+print.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+print.dummy_coef_list	no route found	-	stats/dummy.coef.R	0	-	0	-
+print.ecdf	no route found	-	stats/ecdf.R	0	-	0	-
+print.eigen	no route found	-	base/eigen.R	0	-	0	-
+print.factanal	no route found	-	stats/factanal.R	0	-	0	-
+print.factor	no route found	-	base/factor.R	0	-	0	-
+print.ftable	no route found	-	stats/ftable.R	0	-	0	-
+print.hexmode	no route found	-	base/octhex.R	0	-	0	-
+print.infl	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+print.integrate	no route found	-	stats/integrate.R	0	-	0	-
+print.isoreg	no route found	-	stats/isoreg.R	0	-	0	-
+print.kmeans	no route found	-	stats/kmeans.R	0	-	0	-
+print.listof	no route found	-	base/print.R	0	-	0	-
+print.loadings	no route found	-	stats/factanal.R	0	-	0	-
+print.numeric_version	no route found	-	base/version.R	0	-	0	-
+print.octmode	no route found	-	base/octhex.R	0	-	0	-
+print.packageInfo	no route found	-	base/print.R	0	-	0	-
+print.power.htest	no route found	-	stats/power.R	0	-	0	-
+print.proc_time	no route found	-	base/time.R	0	-	0	-
+print.rle	no route found	-	base/rle.R	0	-	0	-
+print.sessionInfo	no route found	-	utils.R	0	-	0	-
+print.simple.list	no route found	-	base/print.part01.R	0	-	0	-
+print.smooth.spline	no route found	-	stats/smspline.R	0	-	0	-
+print.srcfile	no route found	-	base/srcfile.R	0	-	0	-
+print.srcref	no route found	-	base/srcfile.R	0	-	0	-
+print.stepfun	no route found	-	stats/stepfun.R	0	-	0	-
+print.stl	no route found	-	stats/stl.R	0	-	0	-
+print.summary.ecdf	no route found	-	stats/ecdf.R	0	-	0	-
+print.summary.glm	no route found	-	stats/glm.part02.R	0	-	0	-
+print.summary.loess	no route found	-	stats/loess.part02.R	0	-	0	-
+print.summary.manova	no route found	-	stats/manova.R	0	-	0	-
+print.summary.ppr	no route found	-	stats/ppr.R	0	-	0	-
+print.summary.table	no route found	-	base/table.R	0	-	0	-
+print.summary.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+print.summaryDefault	no route found	-	base/summary.R	0	-	0	-
+print.table	no route found	-	base/table.R	0	-	0	-
+print.terms	no route found	-	stats/models.part03.R	0	-	0	-
+prmatrix	no route found	-	base/New-Internal.R	0	-	0	-
+process.events	no route found	utils	-	0	-	0	-
+prohibitGeneric	no route found	methods	-	0	-	0	-
+prompt	no route found	utils	-	0	-	0	-
+promptClass	no route found	methods	-	0	-	0	-
+promptData	no route found	utils	-	0	-	0	-
+promptImport	no route found	utils	-	0	-	0	-
+promptMethods	no route found	methods	-	0	-	0	-
+promptPackage	no route found	utils	-	0	-	0	-
+prototype	name found, catalog incomplete	methods	-	0	-	0	-
+ps.options	no route found	grDevices	-	0	-	0	-
+pskill	no route found	tools	-	0	-	0	-
+psnice	no route found	tools	-	0	-	0	-
+quade.test.default	no route found	-	stats/quade.test.R	0	-	0	-
+quantile.POSIXt	no route found	-	stats/quantile.R	0	-	0	-
+quantile.default	no route found	-	stats/quantile.R	0	-	0	-
+quantile.ecdf	no route found	-	stats/ecdf.R	0	-	0	-
+quartz	no route found	grDevices	-	0	-	0	-
+quartz.options	no route found	grDevices	-	0	-	0	-
+quartz.save	no route found	grDevices	-	0	-	0	-
+quartzFont	no route found	grDevices	-	0	-	0	-
+quartzFonts	no route found	grDevices	-	0	-	0	-
+quit	no route found	-	base/find_package.R	0	-	0	-
+rainbow	no route found	grDevices	-	0	-	0	-
+range.Date	no route found	-	base/dates.R	0	-	0	-
+range.POSIXct	no route found	-	base/datetime.R	0	-	0	-
+range.default	no route found	-	base/base-methods.R	0	-	0	-
+rasterImage	no route found	graphics	-	0	-	0	-
+rbeta	name found, catalog incomplete	stats	-	0	-	0	-
+rbind.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+rbind2	no route found	methods	-	0	-	0	-
+rbinom	name found, catalog incomplete	stats	-	0	-	0	-
+rc.getOption	no route found	utils	-	0	-	0	-
+rc.options	no route found	utils	-	0	-	0	-
+rc.settings	no route found	utils	-	0	-	0	-
+rc.status	no route found	utils	-	0	-	0	-
+rchisq	name found, catalog incomplete	stats	-	0	-	0	-
+rdfragment2text	no route found	-	tools.R	0	-	0	-
+read.00Index	no route found	tools	-	0	-	0	-
+read.DIF	no route found	utils	-	0	-	0	-
+read.csv2	name found, catalog incomplete	utils	-	0	-	0	-
+read.delim2	name found, catalog incomplete	utils	-	0	-	0	-
+read.fortran	no route found	utils	-	0	-	0	-
+read.socket	no route found	utils	-	0	-	0	-
+readCitationFile	no route found	utils	-	0	-	0	-
+readRenviron	no route found	-	base/New-Internal.R	0	-	0	-
+readline	no route found	-	base/New-Internal.R	0	-	0	-
+reconcilePropertiesAndPrototype	no route found	methods	-	0	-	0	-
+recordGraphics	no route found	grDevices	grDevices/recording.R	0	-	0	-
+recordPlot	no route found	grDevices	grDevices/recording.R	0	-	0	-
+recover	no route found	utils	-	0	-	0	-
+registerImplicitGenerics	no route found	methods	-	0	-	0	-
+regmatches<-	no route found	-	base/grep.R	0	-	0	-
+relevel.default	no route found	-	stats/relevel.R	0	-	0	-
+relevel.factor	no route found	-	stats/relevel.R	0	-	0	-
+relevel.ordered	no route found	-	stats/relevel.R	0	-	0	-
+relist	no route found	utils	-	0	-	0	-
+rematchDefinition	no route found	methods	-	0	-	0	-
+remhash	no route found	utils	-	0	-	0	-
+remove.packages	no route found	utils	-	0	-	0	-
+removeGeneric	name found, catalog incomplete	methods	-	0	-	0	-
+removeMethod	name found, catalog incomplete	methods	-	0	-	0	-
+removeMethods	no route found	methods	-	0	-	0	-
+removeTaskCallback	no route found	-	base/namespace.R,base/taskCallback.R	0	-	0	-
+reorder.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+reorder.factor	no route found	-	stats/reorder.factor.R	0	-	0	-
+rep.factor	no route found	-	base/rep.R	0	-	0	-
+rep.numeric_version	no route found	-	base/version.R	0	-	0	-
+replace	no route found	-	base/replace.R	0	-	0	-
+replayPlot	no route found	grDevices	grDevices/recording.R	0	-	0	-
+requireMethods	no route found	methods	-	0	-	0	-
+resaveRdaFiles	no route found	tools	-	0	-	0	-
+resetClass	no route found	methods	-	0	-	0	-
+resetGeneric	no route found	methods	-	0	-	0	-
+reshape	no route found	stats	-	0	-	0	-
+residuals.default	no route found	-	stats/models.part03.R	0	-	0	-
+residuals.isoreg	no route found	-	stats/isoreg.R	0	-	0	-
+residuals.mlm	no route found	-	stats/mlm.part04.R	0	-	0	-
+rev.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+rgb2hsv	no route found	grDevices	-	0	-	0	-
+rgeom	name found, catalog incomplete	stats	-	0	-	0	-
+rhyper	name found, catalog incomplete	stats	-	0	-	0	-
+rlogis	name found, catalog incomplete	stats	-	0	-	0	-
+row.names.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+row.names.default	no route found	-	base/dataframe.R	0	-	0	-
+row.names<-.data.frame	no route found	-	base/dataframe.R	0	-	0	-
+row.names<-.default	no route found	-	base/dataframe.R	0	-	0	-
+rowsum.data.frame	no route found	-	base/rowsum.R	0	-	0	-
+rowsum.default	no route found	-	base/rowsum.R	0	-	0	-
+rpois	name found, catalog incomplete	stats	-	0	-	0	-
+rsignrank	no route found	stats	-	0	-	0	-
+rstandard.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+rstandard.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+rstudent.glm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+rstudent.lm	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+rtags	no route found	utils	-	0	-	0	-
+rug	name found, catalog incomplete	graphics	-	0	-	0	-
+rwilcox	no route found	stats	-	0	-	0	-
+savePlot	no route found	grDevices	-	0	-	0	-
+savehistory	no route found	utils	-	0	-	0	-
+scale.default	no route found	-	base/scale.R	0	-	0	-
+screen	no route found	graphics	-	0	-	0	-
+screeplot.default	no route found	-	stats/princomp-add.R	0	-	0	-
+sealClass	no route found	methods	-	0	-	0	-
+seek.connection	no route found	-	base/New-Internal.R	0	-	0	-
+select.list	no route found	utils	-	0	-	0	-
+selectMethod	name found, catalog incomplete	methods	-	0	-	0	-
+selectSuperClasses	name found, catalog incomplete	methods	-	0	-	0	-
+selfStart.default	no route found	-	stats/selfStart.R	0	-	0	-
+selfStart.formula	no route found	-	stats/selfStart.R	0	-	0	-
+sequence.default	no route found	-	base/sequence.R	0	-	0	-
+sessionInfo	no route found	utils	utils.R	0	-	0	-
+setAs	name found, catalog incomplete	methods	-	0	-	0	-
+setBreakpoint	no route found	utils	-	0	-	0	-
+setClassUnion	name found, catalog incomplete	methods	-	0	-	0	-
+setDataPart	name found, catalog incomplete	methods	-	0	-	0	-
+setEPS	no route found	grDevices	-	0	-	0	-
+setGeneric	name found, catalog incomplete	methods	-	0	-	0	-
+setGenericImplicit	no route found	methods	-	0	-	0	-
+setGraphicsEventEnv	no route found	grDevices	-	0	-	0	-
+setGraphicsEventHandlers	no route found	grDevices	-	0	-	0	-
+setGroupGeneric	name found, catalog incomplete	methods	-	0	-	0	-
+setLoadAction	no route found	methods	-	0	-	0	-
+setLoadActions	no route found	methods	-	0	-	0	-
+setMethod	name found, catalog incomplete	methods	-	0	-	0	-
+setOldClass	name found, catalog incomplete	methods	-	0	-	0	-
+setPS	no route found	grDevices	-	0	-	0	-
+setPackageName	no route found	methods	-	0	-	0	-
+setPrimitiveMethods	no route found	methods	-	0	-	0	-
+setRefClass	no route found	methods	-	0	-	0	-
+setReplaceMethod	name found, catalog incomplete	methods	-	0	-	0	-
+setRepositories	no route found	utils	-	0	-	0	-
+setSessionTimeLimit	no route found	-	base/New-Internal.R	0	-	0	-
+setTimeLimit	no route found	-	base/New-Internal.R	0	-	0	-
+setTxtProgressBar	no route found	utils	-	0	-	0	-
+setValidity	name found, catalog incomplete	methods	-	0	-	0	-
+sethash	no route found	utils	-	0	-	0	-
+sha256sum	no route found	tools	tools.R	0	-	0	-
+showClass	name found, catalog incomplete	methods	-	0	-	0	-
+showConnections	no route found	-	base/New-Internal.R	0	-	0	-
+showDefault	no route found	methods	-	0	-	0	-
+showExtends	no route found	methods	-	0	-	0	-
+showMethods	name found, catalog incomplete	methods	-	0	-	0	-
+showNonASCII	no route found	tools	-	0	-	0	-
+showNonASCIIfile	no route found	tools	-	0	-	0	-
+sigToEnv	no route found	methods	-	0	-	0	-
+sigma.default	no route found	-	stats/vcov.part02.R	0	-	0	-
+sigma.glm	no route found	-	stats/vcov.part02.R	0	-	0	-
+sigma.mlm	no route found	-	stats/vcov.part02.R	0	-	0	-
+signature	name found, catalog incomplete	methods	-	0	-	0	-
+simulate.lm	no route found	-	stats/lm.part09.R	0	-	0	-
+slice.index	no route found	-	base/array.part01.R	0	-	0	-
+slot<-	name found, catalog incomplete	methods	-	0	-	0	-
+slotsFromS3	no route found	methods	-	0	-	0	-
+smoothScatter	no route found	graphics	-	0	-	0	-
+solve.qr	no route found	-	base/base-methods.R	0	-	0	-
+sort.POSIXlt	no route found	-	base/datetime.R	0	-	0	-
+sort.default	no route found	-	base/sort.R	0	-	0	-
+sort_by	no route found	-	base/sort.R	0	-	0	-
+sort_by.data.frame	no route found	-	base/sort.R	0	-	0	-
+sort_by.default	no route found	-	base/sort.R	0	-	0	-
+sortedXyData.default	no route found	-	stats/selfStart.R	0	-	0	-
+spineplot	no route found	graphics	-	0	-	0	-
+split.Date	no route found	-	base/split.R	0	-	0	-
+split.POSIXct	no route found	-	base/split.R	0	-	0	-
+split.data.frame	no route found	-	base/split.R	0	-	0	-
+split.screen	no route found	graphics	-	0	-	0	-
+split<-	S3 list only	-	base/split.R	0	-	0	-
+srcfile	no route found	-	base/srcfile.R	0	-	0	-
+srcfilealias	no route found	-	base/srcfile.R	0	-	0	-
+srcref	no route found	-	base/srcfile.R	0	-	0	-
+stack.data.frame	no route found	-	utils/frametools.R	0	-	0	-
+stack.default	no route found	-	utils/frametools.R	0	-	0	-
+standard_package_names	no route found	tools	-	0	-	0	-
+stars	no route found	graphics	-	0	-	0	-
+start.default	no route found	-	stats/ts.R	0	-	0	-
+startDynamicHelp	no route found	tools	-	0	-	0	-
+str.dendrogram	no route found	-	stats/dendrogram.R	0	-	0	-
+strcapture	no route found	utils	-	0	-	0	-
+strheight	no route found	graphics	-	0	-	0	-
+stripchart	no route found	graphics	-	0	-	0	-
+strwidth	no route found	graphics	-	0	-	0	-
+subset.data.frame	no route found	-	base/frametools.part01.R	0	-	0	-
+subset.default	no route found	-	base/frametools.part01.R	0	-	0	-
+subset.matrix	no route found	-	base/frametools.part01.R	0	-	0	-
+substituteDirect	no route found	methods	-	0	-	0	-
+substituteFunctionArgs	no route found	methods	-	0	-	0	-
+summarize_CRAN_check_status	no route found	tools	-	0	-	0	-
+summarize_check_packages_in_dir_depends	no route found	tools	-	0	-	0	-
+summarize_check_packages_in_dir_results	no route found	tools	-	0	-	0	-
+summarize_check_packages_in_dir_timings	no route found	tools	-	0	-	0	-
+summary.Date	no route found	-	base/summary-dates.R	0	-	0	-
+summary.POSIXct	no route found	-	base/summary-dates.R	0	-	0	-
+summary.POSIXlt	no route found	-	base/summary-dates.R	0	-	0	-
+summary.difftime	no route found	-	base/summary-dates.R	0	-	0	-
+summary.ecdf	no route found	-	stats/ecdf.R	0	-	0	-
+summary.infl	no route found	-	stats/lm.influence.part07.R	0	-	0	-
+summary.loess	no route found	-	stats/loess.part02.R	0	-	0	-
+summary.manova	no route found	stats	stats/manova.R	0	-	0	-
+summary.ppr	no route found	-	stats/ppr.R	0	-	0	-
+summary.proc_time	no route found	-	base/time.R	0	-	0	-
+summary.srcfile	no route found	-	base/srcfile.R	0	-	0	-
+summary.srcref	no route found	-	base/srcfile.R	0	-	0	-
+summary.stl	no route found	-	stats/stl.R	0	-	0	-
+summary.table	no route found	-	base/table.R	0	-	0	-
+summary.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+summaryRprof	no route found	utils	-	0	-	0	-
+sunflowerplot	no route found	graphics	-	0	-	0	-
+superClassDepth	no route found	methods	-	0	-	0	-
+suppressForeignCheck	no route found	utils	-	0	-	0	-
+symbols	no route found	graphics	-	0	-	0	-
+sys.load.image	no route found	-	base/save.image.R	0	-	0	-
+sys.save.image	no route found	-	base/save.image.R	0	-	0	-
+system.time	no route found	-	base/time.R	0	-	0	-
+system_with_capture	no route found	tools	-	0	-	0	-
+t.data.frame	no route found	-	base/base-methods.R	0	-	0	-
+t.test.default	no route found	-	stats/t.test.R	0	-	0	-
+t.test.formula	no route found	-	stats/t.test.R	0	-	0	-
+tail.default	no route found	-	utils/head.R	0	-	0	-
+tail.ftable	no route found	-	utils/head.R	0	-	0	-
+tail.function	no route found	-	utils/head.R	0	-	0	-
+tar	no route found	utils	-	0	-	0	-
+taskCallbackManager	no route found	-	base/taskCallback.R	0	-	0	-
+terms.default	no route found	-	stats/models.part03.R	0	-	0	-
+terms.terms	no route found	-	stats/models.part03.R	0	-	0	-
+terrain.colors	no route found	grDevices	-	0	-	0	-
+testInheritedMethods	no route found	methods	-	0	-	0	-
+testInstalledBasic	no route found	tools	-	0	-	0	-
+testInstalledPackage	no route found	tools	-	0	-	0	-
+testInstalledPackages	no route found	tools	-	0	-	0	-
+testVirtual	no route found	methods	-	0	-	0	-
+texi2dvi	no route found	tools	-	0	-	0	-
+texi2pdf	no route found	tools	-	0	-	0	-
+text.default	no route found	graphics	-	0	-	0	-
+tiff	no route found	grDevices	-	0	-	0	-
+timestamp	no route found	utils	-	0	-	0	-
+toBibtex	no route found	utils	-	0	-	0	-
+toHTML	no route found	tools	-	0	-	0	-
+toLatex	no route found	utils	-	0	-	0	-
+toRd	no route found	tools	-	0	-	0	-
+toString.default	no route found	-	base/format.part01.R	0	-	0	-
+toTitleCase	no route found	tools	-	0	-	0	-
+topo.colors	no route found	grDevices	-	0	-	0	-
+trace	no route found	-	base/trace.R	0	-	0	-
+traceback	no route found	-	base/namespace.R,base/traceback.R	0	-	0	-
+trans3d	no route found	grDevices	-	0	-	0	-
+transform	S3 list only	-	base/frametools.part01.R	0	-	0	-
+transform.default	no route found	-	base/frametools.part01.R	0	-	0	-
+truncate.connection	no route found	-	base/New-Internal.R	0	-	0	-
+tryNew	no route found	methods	-	0	-	0	-
+tsSmooth.StructTS	no route found	-	stats/StructTS.R	0	-	0	-
+tsp<-	name found, catalog incomplete	stats	-	0	-	0	-
+txtProgressBar	no route found	utils	-	0	-	0	-
+type.convert.default	no route found	-	utils/readtable.part02.R	0	-	0	-
+typhash	no route found	utils	-	0	-	0	-
+unRematchDefinition	no route found	methods	-	0	-	0	-
+undebug	no route found	-	base/New-Internal.R	0	-	0	-
+undebugcall	no route found	utils	-	0	-	0	-
+undoc	no route found	tools	-	0	-	0	-
+unique.POSIXlt	no route found	-	base/base-methods.R	0	-	0	-
+unique.data.frame	no route found	-	base/row-deduplication.R	0	-	0	-
+unique.numeric_version	no route found	-	base/version.R	0	-	0	-
+unique.warnings	no route found	-	base/warnings.part01.R	0	-	0	-
+units<-.difftime	no route found	-	base/datetime.part03.R	0	-	0	-
+unix.time	no route found	-	base/Defunct.R	0	-	0	-
+unstack.data.frame	no route found	-	utils/frametools.R	0	-	0	-
+unstack.default	no route found	-	utils/frametools.R	0	-	0	-
+untar	no route found	utils	-	0	-	0	-
+untrace	no route found	-	base/trace.R	0	-	0	-
+unz	no route found	-	base/New-Internal.R	0	-	0	-
+unzip	no route found	utils	-	0	-	0	-
+update.packages	no route found	utils	-	0	-	0	-
+update_PACKAGES	no route found	tools	-	0	-	0	-
+update_pkg_po	no route found	tools	-	0	-	0	-
+upgrade	no route found	utils	-	0	-	0	-
+url.show	no route found	utils	-	0	-	0	-
+use	no route found	-	base/namespace.R	0	-	0	-
+validSlotNames	no route found	methods	-	0	-	0	-
+var.test.default	no route found	-	stats/var.test.R	0	-	0	-
+variable.names.default	no route found	-	stats/models.part16.R	0	-	0	-
+variable.names.lm	no route found	-	stats/lm.part14.R	0	-	0	-
+verifySHA256signature	no route found	tools	-	0	-	0	-
+vi	no route found	utils	-	0	-	0	-
+vignette	no route found	utils	-	0	-	0	-
+vignetteDepends	no route found	tools	-	0	-	0	-
+vignetteEngine	no route found	tools	-	0	-	0	-
+vignetteInfo	no route found	tools	-	0	-	0	-
+warnErrList	no route found	utils	-	0	-	0	-
+weights.glm	no route found	-	stats/glm.part03.R	0	-	0	-
+wilcox.test.default	no route found	-	stats/wilcox.test.R	0	-	0	-
+wilcox.test.formula	no route found	-	stats/wilcox.test.R	0	-	0	-
+window<-	name found, catalog incomplete	stats	-	0	-	0	-
+write	no route found	-	base/replicate.R	0	-	0	-
+write.socket	no route found	utils	-	0	-	0	-
+write_PACKAGES	no route found	tools	-	0	-	0	-
+x11	no route found	grDevices	-	0	-	0	-
+xedit	no route found	utils	-	0	-	0	-
+xemacs	no route found	utils	-	0	-	0	-
+xfig	no route found	grDevices	-	0	-	0	-
+xgettext	no route found	tools	-	0	-	0	-
+xgettext2pot	no route found	tools	-	0	-	0	-
+xinch	no route found	graphics	-	0	-	0	-
+xngettext	no route found	tools	-	0	-	0	-
+xspline	no route found	graphics	-	0	-	0	-
+xtfrm.AsIs	no route found	-	base/sort.R	0	-	0	-
+xtfrm.data.frame	no route found	-	base/base-methods.R	0	-	0	-
+xtfrm.default	no route found	-	base/sort.R	0	-	0	-
+xtfrm.difftime	no route found	-	base/datetime.part10.R	0	-	0	-
+xtfrm.factor	no route found	-	base/sort.R	0	-	0	-
+xtfrm.numeric_version	no route found	-	base/version.R	0	-	0	-
+xyTable	no route found	grDevices	-	0	-	0	-
+xyinch	no route found	graphics	-	0	-	0	-
+xyz.coords	no route found	grDevices	-	0	-	0	-
+yinch	no route found	graphics	-	0	-	0	-
+zip	no route found	utils	-	0	-	0	-
+|.hexmode	no route found	-	base/octhex.R	0	-	0	-
+|.octmode	no route found	-	base/octhex.R	0	-	0	-
