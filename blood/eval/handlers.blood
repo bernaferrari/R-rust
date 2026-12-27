@@ -251,7 +251,7 @@ priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
             if !silent && (condition_true(show) ?? false) {
                 if argument(call.names,"outFile",2) is .Some(i) {
                     let file = eval(mut s,env,call.args[i+1])?
-                    if file.kind == .Character { file_cat(mut s.files,file.text(0),text,false)? }
+                    if file.kind == .Character { file_cat(mut s.heap.files,file.text(0),text,false)? }
                     else if file.classes.contains("connection") { stream_write(mut s,file,text)? }
                     else { fail Error { message: "invalid 'outFile' argument" } }
                 } else { emit_diagnostic(mut s,text)? }

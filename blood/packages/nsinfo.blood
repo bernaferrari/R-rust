@@ -5,8 +5,8 @@ namespace rblood
 // validation and S3 registration follow a single path.
 priv fn package_namespace_manifest(mut s: Runtime, root: str) -> PackageManifest fails { Error } {
     let metadata = "$root/Meta/nsInfo.rds"
-    if entry_id(s.files,"$root/NAMESPACE").is_some() || entry_id(s.files,metadata).is_none() {
-        return package_manifest(s.files,root)?
+    if entry_id(s.heap.files,"$root/NAMESPACE").is_some() || entry_id(s.heap.files,metadata).is_none() {
+        return package_manifest(s.heap.files,root)?
     }
     let info = package_read_rds(mut s,metadata)?
     if info.kind != .List || info.names.len() != info.items.len() { fail Error { message: "invalid namespace metadata in '$metadata'" } }

@@ -6,9 +6,9 @@ priv const USAGE: str = "Usage: rblood [--datasets FILE] [--debug] [--import HOS
 // A package's symlinks and special files do not grant extra host access.
 priv fn import_directory(mut session: Session, host: str, guest: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
     if depth > 100 { fail Error { message: "import directory nested too deeply" } }
-    initialize_files(mut session.runtime.files)
-    let root = canonical(session.runtime.files,guest)
-    if !directory_exists(session.runtime.files,root) && !create_dir(mut session.runtime.files,root,true,493) {
+    initialize_files(mut session.runtime.heap.files)
+    let root = canonical(session.runtime.heap.files,guest)
+    if !directory_exists(session.runtime.heap.files,root) && !create_dir(mut session.runtime.heap.files,root,true,493) {
         fail Error { message: "cannot create guest directory '$root'" }
     }
     for entry in std.sys.Fs.list(host)? {

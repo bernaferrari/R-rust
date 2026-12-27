@@ -236,19 +236,19 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
         "deparse1" | "deparse" => string(deparse_value(x))
         "source" | "sys.source" | "dget" => {
-            let path = canonical(s.files, x.text(0))
-            let text = file_text(s.files, path)?
+            let path = canonical(s.heap.files, x.text(0))
+            let text = file_text(s.heap.files, path)?
             if name == "dget" { return eval_text(mut s, env, text)? }
             let scope: u64 = 0
             if argument(names, if name == "sys.source" { "envir" } else { "local" }, 1) is .Some(j) {
                 if args[j].kind is .Environment { scope = args[j].id }
                 else if condition_true(args[j])? { scope = env }
             }
-            let saved = s.files.cwd.clone()
+            let saved = s.heap.files.cwd.clone()
             let chdir = io_flag(args, names, "chdir", std.u64.MAX, false)
-            defer { if chdir { s.files.cwd = saved.clone() } }
+            defer { if chdir { s.heap.files.cwd = saved.clone() } }
             if chdir {
-                s.files.cwd = std.path.parent(path) ?? saved.clone()
+                s.heap.files.cwd = std.path.parent(path) ?? saved.clone()
             }
             let value = eval_text(mut s, scope, text)?
             let show = s.visible
@@ -262,7 +262,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             if argument(names,"file",1) is .Some(i) && args[i].classes.contains("connection") {
                 stream_write(mut s,args[i],text)?
             } else if path.is_empty() { emit_output(mut s,text)? }
-            else { file_cat(mut s.files, path, text, false)? }
+            else { file_cat(mut s.heap.files, path, text, false)? }
             s.visible = false
             x.clone()
         }

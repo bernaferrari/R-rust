@@ -165,12 +165,12 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     let paths = package_paths(s,args,names,1)
     if name is "parseNamespaceFile" | "packageHasNamespace" | "packageTitle" | "packageDate" {
         let root = if name == "parseNamespaceFile" && args.len() > 1 && args[1].kind == .Character {
-            std.path.join(canonical(s.files,args[1].text(0)),pkg)
+            std.path.join(canonical(s.heap.files,args[1].text(0)),pkg)
         } else { package_root(s,pkg,paths) ?? "" }
-        if name == "packageHasNamespace" { return logical(!root.is_empty() && entry_id(s.files,"$root/NAMESPACE").is_some()) }
+        if name == "packageHasNamespace" { return logical(!root.is_empty() && entry_id(s.heap.files,"$root/NAMESPACE").is_some()) }
         if root.is_empty() { fail Error { message: "there is no package called '$pkg'" } }
         if name == "parseNamespaceFile" { return package_export_spec(package_namespace_manifest(mut s,root)?) }
-        let fields = package_description(s.files,root)?
+        let fields = package_description(s.heap.files,root)?
         if name == "packageTitle" { return string(fields.lookup("Title") ?? "") }
         let date = fields.lookup("Date") ?? (fields.lookup("Date/Publication") ?? "")
         if date.is_empty() { return missing(.Character) }

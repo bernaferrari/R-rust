@@ -1,0 +1,104 @@
+namespace rblood
+
+// Convert the entire RHS before committing any bytes. Integer NA is a
+// reserved word. Other NaNs and signed zero keep their original real bits.
+priv fn mapping_word(real: bool, z: f64) -> u64 fails { Error } {
+    if real { return z.to_bits() }
+    if is_na_real(z) { return 2147483648 }
+    if !fits_integer(z) { fail Error { message: "not representable as an integer" } }
+    if z < 0.0 { return (4294967296.0+z).to_u64() }
+    z.to_u64()
+}
+
+priv fn store_mapping_word(mut bytes: Vec<u8>, offset: u64, width: u64, word: u64) {
+    for k in 0..width { bytes[offset+k] = (word >> (k*8)).to_u8() }
+}
+
+priv fn writable_mapping(heap: SexpHeap, x: Sexp, start: u64, count: u64) -> FileMapping fails { Error } {
+    let _ = vector_span(heap,x,start,count)?
+    if x.is_nil() { fail Error { message: "expected a mapped vector" } }
+    let .Mapped(m) = heap.slots[x.slot-1].payload else { fail Error { message: "expected a mapped vector" } }
+    if !m.writable { fail Error { message: "file mapping is read-only" } }
+    m.clone()
+}
+
+/// Explicit write-through for numeric maps. with_numeric_region and other
+/// with_* methods keep their functional copy-on-write contract.
+pub fn Session.write_mapped_region(mut s: Session, x: Sexp, start: u64, values: Vec<f64>) fails { Error } {
+    let m = writable_mapping(s.runtime.heap,x,start,values.len())?
+    let words = Vec.with_capacity<u64>(values.len())
+    for z in values { words.push(mapping_word(m.real,z)?) }
+    for i in 0..words.len() {
+        store_mapping_word(mut s.runtime.heap.files.entries[m.entry].bytes,(start+i)*m.width(),m.width(),words[i])
+    }
+    if !words.is_empty() { s.runtime.heap.files.entries[m.entry].modified = s.runtime.unix_time }
+}
+
+/// Open a guest file with a fixed extent. The file store is shared with
+/// R connections and never resolves a host path.
+pub fn Session.map_vector(mut s: Session, path: str, kind: Sexptype, writable: bool, serialize: bool) -> Sexp fails { Error } {
+    if !(kind is .Integer | .Real) { fail Error { message: "expected integer or real mapping" } }
+    let m = open_mapping(mut s.runtime,string(path),kind == .Real,true,writable,serialize)?
+    heap_alloc(mut s.runtime.heap,kind,.Mapped(move m),6)
+}
+
+priv fn close_mapping(mut heap: SexpHeap, id: u64) fails { Error } {
+    if id == 0 || id > heap.last_mapping || !heap.unmapped.insert(id) {
+        fail Error { message: "file mapping is no longer valid" }
+    }
+    for cell in mut heap.slots {
+        if cell.payload is .Mapped(m) && m.id == id { cell.payload = .Unmapped }
+    }
+}
+
+pub fn Session.unmap_vector(mut s: Session, x: Sexp) fails { Error } {
+    let _ = s.type_of(x)?
+    if x.is_nil() { fail Error { message: "not a memory-mapped object" } }
+    let .Mapped(m) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a memory-mapped object" } }
+    let id = m.id
+    close_mapping(mut s.runtime.heap,id)?
+}
+
+// R replacement can change storage type or extend a vector. In those cases
+// let the regular replacement kernel build a detached result. Only assignments
+// representable at the original offsets are eligible for write-through.
+priv fn mapped_assignment(mut s: Runtime, name: str, args: Vec<Value>) -> Option<Value> fails { Error } {
+    if args.len() < 2 || !(name is "[<-" | "[[<-") { return .None }
+    let x = args[0]
+    let .Some(m) = x.mapping else { return .None }
+    if !m.writable || x.wrapper.is_some() || x.s4 || !x.classes.is_empty() { return .None }
+    check_mapping(s.heap,m)?
+    let single = name == "[[<-"
+    let rhs = args[args.len()-1]
+    if !rhs.is_numeric() || common_type(x.kind,rhs.kind) != x.kind { return .None }
+    let selectors: Vec<Value> = [Value { kind: x.kind }]
+    if args.len() == 2 && !single { selectors.push(Value { kind: .Missing }) }
+    for i in 1..(args.len()-1) { selectors.push(args[i].materialized()?) }
+    selectors.push(Value {})
+    let labels = if x.dim.len() == 1 { axis_labels(x,0) } else { x.names.clone() }
+    let idx = replacement_indices(x,selectors,mut labels,single)?
+    if single && (idx.len() != 1 || rhs.len() != 1 || (args.len() == 3 && args[1].len() != 1)) { return .None }
+    if idx.is_empty() { return .Some(x.clone()) }
+    if rhs.len() == 0 || (args.len() > 3 && idx.len()%rhs.len() != 0) { return .None }
+    let words = Vec.with_capacity<u64>(std.num.min(idx.len(),rhs.len()))
+    for j in 0..idx.len() {
+        if idx[j] == NA_INDEX {
+            if single || rhs.len() != 1 { fail Error { message: "NAs are not allowed in subscripted assignments" } }
+        } else if idx[j] >= m.count() { return .None }
+        if j < rhs.len() {
+            let z = if rhs.is_na(j) { std.f64.from_bits(NA_REAL_BITS) } else { rhs.numeric_at(j) }
+            words.push(mapping_word(m.real,z)?)
+        }
+    }
+    // Repeated indices apply in order. The RHS was read before any writes.
+    let changed = false
+    for j in 0..idx.len() {
+        if idx[j] == NA_INDEX { continue }
+        store_mapping_word(mut s.heap.files.entries[m.entry].bytes,idx[j]*m.width(),m.width(),words[j%words.len()])
+        changed = true
+    }
+    if changed { s.heap.files.entries[m.entry].modified = s.unix_time }
+    let out = x.clone()
+    out.mapping = .Some(mapped_snapshot(s.heap,m)?)
+    .Some(move out)
+}

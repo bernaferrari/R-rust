@@ -3,7 +3,7 @@ namespace rblood
 // File operations have no evaluator dependency. The adapter emits R
 // conditions here, where an active handler can muffle or escalate them.
 priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    initialize_files(mut s.files)
+    initialize_files(mut s.heap.files)
     let con_pos: u64 = if name == "writeLines" { 1 } else { 0 }
     let target = argument(names,"con",con_pos)
     if name == "writeLines" && target is .Some(j) && args[j].classes.contains("terminal") {
@@ -27,8 +27,8 @@ priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
         let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
         let con = args[index]
         let label = if con.kind == .Character { con.text(0) }
-            else { let id = handle(s.files,con)?; s.files.connections[id].path.clone() }
-        let report = read_line_report(mut s.files,args,names,index) catch {
+            else { let id = handle(s.heap.files,con)?; s.heap.files.connections[id].path.clone() }
+        let report = read_line_report(mut s.heap.files,args,names,index) catch {
             Error { message,call } => {
                 if message == "cannot open the connection" {
                     signal(mut s,"warning","cannot open file '$label': No such file or directory")?
@@ -43,7 +43,7 @@ priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
         s.visible = true
         return report.value
     }
-    let result = file_builtin(mut s.files,name,args,names) catch {
+    let result = file_builtin(mut s.heap.files,name,args,names) catch {
         Error { message,call } => {
             if message == "cannot open the connection" {
                 let path = io_string(args,names,"description",0,"")
@@ -62,7 +62,7 @@ priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
     }
     if name == "dir.create" && result.nums[0] == 0.0 && io_flag(args,names,"showWarnings",1,true) {
         let path = io_string(args,names,"path",0,"")
-        let reason = if entry_id(s.files,path).is_some() { "already exists" } else { "cannot be created" }
+        let reason = if entry_id(s.heap.files,path).is_some() { "already exists" } else { "cannot be created" }
         signal(mut s,"warning","'$path' $reason")?
     }
     if name is "pushBack" | "clearPushBack" | "truncate" { s.visible = false }

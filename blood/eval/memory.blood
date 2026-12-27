@@ -24,20 +24,22 @@ priv fn value_cells(x: Value) -> u64 {
     cells
 }
 
-// An unlinked file remains readable while a connection references its entry.
-// Reclaim only payloads unreachable through both names and open handles.
-priv fn reclaim_files(mut fs: Files) {
-    let live = Vec.filled(fs.entries.len(),false)
-    for key in fs.names.keys_view() {
-        if fs.names.lookup(key) is .Some(i) { live[i] = true }
+// Unlink removes a name. A connection or mapping can keep the entry alive.
+priv fn reclaim_files(mut heap: SexpHeap) {
+    let live = Vec.filled(heap.files.entries.len(),false)
+    for key in heap.files.names.keys_view() {
+        if heap.files.names.lookup(key) is .Some(i) { live[i] = true }
     }
-    for con in fs.connections {
+    for con in heap.files.connections {
         if con.closed { continue }
         if con.entry is .Some(i) { live[i] = true }
         if con.backing is .Some(i) { live[i] = true }
     }
+    for cell in heap.slots {
+        if cell.payload is .Mapped(m) { live[m.entry] = true }
+    }
     for i in 0..live.len() {
-        if !live[i] { fs.entries[i].bytes = [] }
+        if !live[i] { heap.files.entries[i].bytes = [] }
     }
 }
 
@@ -60,7 +62,7 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     // Request reclamation at the next statement boundary. The usage
     // snapshot can trace reachable state while a call is still active.
     s.resources.pending = true
-    reclaim_files(mut s.files)
+    reclaim_files(mut s.heap)
     let live = trace_runtime(s,Value {})
     let (heap_nodes,heap_cells) = heap_usage(s.heap)
     let cells = heap_cells+value_cells(s.datasets)+s.random.words.len()
@@ -105,7 +107,7 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         let w = s.resources.weak[id]
         cells += value_cells(w.key)+value_cells(w.payload)+value_cells(w.finalizer)
     }
-    for entry in s.files.entries { cells += (entry.bytes.len()+7)/8 }
+    for entry in s.heap.files.entries { cells += (entry.bytes.len()+7)/8 }
     if io_flag(args,names,"reset",1,false) {
         s.memory.peak_nodes = 0
         s.memory.peak_cells = 0

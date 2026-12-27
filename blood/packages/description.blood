@@ -21,18 +21,18 @@ priv fn package_identifier(pkg: str) -> bool {
 
 priv fn package_library_setup(mut s: Runtime) fails { Error } {
     if s.packages.initialized { return }
-    initialize_files(mut s.files)
+    initialize_files(mut s.heap.files)
     for dir in ["/rport",PACKAGE_LIBRARY] {
-        if entry_id(s.files,dir).is_none() {
-            let _ = add_entry(mut s.files,dir,FileEntry { directory: true, mode: 493 })
+        if entry_id(s.heap.files,dir).is_none() {
+            let _ = add_entry(mut s.heap.files,dir,FileEntry { directory: true, mode: 493 })
         }
     }
     for pkg in standard_packages() {
         let root = std.path.join(PACKAGE_LIBRARY,pkg)
-        if entry_id(s.files,root).is_some() { continue }
-        let _ = add_entry(mut s.files,root,FileEntry { directory: true, mode: 493 })
+        if entry_id(s.heap.files,root).is_some() { continue }
+        let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 })
         let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
-        file_cat(mut s.files,std.path.join(root,"DESCRIPTION"),description,false)?
+        file_cat(mut s.heap.files,std.path.join(root,"DESCRIPTION"),description,false)?
     }
     if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY) }
     s.packages.initialized = true
@@ -42,7 +42,7 @@ priv fn package_paths(s: Runtime, args: Vec<Value>, names: Vec<str>, pos: u64) -
     if argument(names,"lib.loc",pos) is .Some(k) && args[k].kind != .Null {
         let paths: Vec<str> = []
         for path in args[k].strings {
-            let dir = canonical(s.files,path)
+            let dir = canonical(s.heap.files,path)
             if !paths.contains(dir) { paths.push(move dir) }
         }
         return paths
@@ -54,7 +54,7 @@ priv fn package_root(s: Runtime, pkg: str, paths: Vec<str>) -> Option<str> {
     if !package_identifier(pkg) { return .None }
     for dir in paths {
         let root = std.path.join(dir,pkg)
-        if entry_id(s.files,std.path.join(root,"DESCRIPTION")) is .Some(id) && !s.files.entries[id].directory {
+        if entry_id(s.heap.files,std.path.join(root,"DESCRIPTION")) is .Some(id) && !s.heap.files.entries[id].directory {
             return .Some(move root)
         }
     }

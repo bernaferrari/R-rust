@@ -28,7 +28,7 @@ priv fn package_database(s: Runtime, db: Value) -> PackageDatabase fails { Error
         for pkg in package_inventory(s,s.lib_paths) {
             let .Some(root) = package_root(s,pkg,s.lib_paths) else { continue }
             result.order.push(pkg.clone())
-            result.rows.insert(pkg.clone(),package_description(s.files,root)?)
+            result.rows.insert(pkg.clone(),package_description(s.heap.files,root)?)
         }
         return result
     }

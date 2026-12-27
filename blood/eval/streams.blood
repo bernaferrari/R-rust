@@ -31,9 +31,9 @@ priv fn text_lines(fs: Files, id: u64, closing: bool) -> Value fails { Error } {
 
 priv fn publish_text(mut s: Runtime, con: Value, closing: bool) fails { Error } {
     if !con.classes.contains("textConnection") { return }
-    let id = handle(s.files,con)?
+    let id = handle(s.heap.files,con)?
     let .Some(target) = s.streams.bindings.lookup(id) else { return }
-    let lines = text_lines(s.files,id,closing)?
+    let lines = text_lines(s.heap.files,id,closing)?
     store_local(mut s,target.env,target.key,move lines)?
     if closing {
         let _ = s.frames[target.env].locked_bindings.remove(target.key)
@@ -46,7 +46,7 @@ priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: 
     if !(mode is "" | "r" | "w" | "a") { fail Error { message: "invalid 'open' argument" } }
     let object = if argument(names,"object",0) is .Some(i) { args[i].clone() } else { Value {} }
     let reading = mode is "r" | ""
-    let id = s.files.connections.len()
+    let id = s.heap.files.connections.len()
     let target: u64 = if io_flag(args,names,"local",2,false) { env } else { 0 }
     let key = if object.kind == .Character && object.len() == 1 { object.text(0) } else { "" }
     let initial = Value { kind: .Character }
@@ -63,12 +63,12 @@ priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: 
     }
     let bytes = std.bytes.Bytes.new()
     for i in 0..initial.len() { bytes.push_str(initial.text(i)); bytes.push_byte('\n') }
-    let entry = s.files.entries.len()
+    let entry = s.heap.files.entries.len()
     let position = if reading { 0 } else { bytes.len() }
-    s.files.entries.push(FileEntry { bytes: std.bytes.Bytes.into_vec(move bytes) })
+    s.heap.files.entries.push(FileEntry { bytes: std.bytes.Bytes.into_vec(move bytes) })
     let description = if reading || key.is_empty() { "<textConnection>" } else { key.clone() }
     let actual_mode = if reading { "r" } else { mode.clone() }
-    s.files.connections.push(Connection { path: description, mode: actual_mode, entry: .Some(entry), position, text: true })
+    s.heap.files.connections.push(Connection { path: description, mode: actual_mode, entry: .Some(entry), position, text: true })
     if !reading && !key.is_empty() {
         bind_value(mut s,target,key,move initial)?
         let _ = s.frames[target].locked_bindings.insert(key.clone())
@@ -84,7 +84,7 @@ priv fn stream_write(mut s: Runtime, con: Value, text: str) fails { Error } {
         if con.text(0) == "2" { emit_diagnostic(mut s,text)?; return }
         fail Error { message: "cannot write to this connection" }
     }
-    write_data(mut s.files,con,std.bytes.of_str(text))?
+    write_data(mut s.heap.files,con,std.bytes.of_str(text))?
     publish_text(mut s,con,false)?
 }
 
@@ -108,9 +108,9 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     if name == "textConnection" { return make_text_connection(mut s,env,args,names)? }
     if name == "textConnectionValue" {
         if args.is_empty() || !args[0].classes.contains("textConnection") { fail Error { message: "not a text connection" } }
-        let id = handle(s.files,args[0])?
-        if s.files.connections[id].mode == "r" { fail Error { message: "not an output text connection" } }
-        return text_lines(s.files,id,false)?
+        let id = handle(s.heap.files,args[0])?
+        if s.heap.files.connections[id].mode == "r" { fail Error { message: "not an output text connection" } }
+        return text_lines(s.heap.files,id,false)?
     }
     let channel = io_string(args,names,"type",if name == "sink" { 2 } else { 0 },"output")
     if !(channel is "output" | "message") { fail Error { message: "invalid sink type" } }
@@ -123,8 +123,8 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     let file = if argument(names,"file",0) is .Some(i) { args[i].clone() } else { Value {} }
     if channel == "message" {
         if file.kind == .Null { s.streams.messages = .None; return Value {} }
-        let id = handle(s.files,file)?
-        if s.files.connections[id].entry.is_none() { fail Error { message: "'file' must be an open connection" } }
+        let id = handle(s.heap.files,file)?
+        if s.heap.files.connections[id].entry.is_none() { fail Error { message: "'file' must be an open connection" } }
         s.streams.messages = .Some(move file)
         return Value {}
     }
@@ -133,7 +133,7 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             signal(mut s,"warning","no sink to remove")?
             return Value {}
         }
-        if last.owned { let _ = connection_op(mut s.files,"close",[last.con],[""])? }
+        if last.owned { let _ = connection_op(mut s.heap.files,"close",[last.con],[""])? }
         return Value {}
     }
     if s.streams.output.len() >= 20 { fail Error { message: "sink stack is full" } }
@@ -141,11 +141,11 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     let owned = file.kind == .Character
     if owned {
         let mode = if io_flag(args,names,"append",1,false) { "a" } else { "w" }
-        file = connection_op(mut s.files,"file",[file.clone(),string(mode)],["",""])?
+        file = connection_op(mut s.heap.files,"file",[file.clone(),string(mode)],["",""])?
     } else {
-        let id = handle(s.files,file)?
-        if s.files.connections[id].entry.is_none() { open_connection(mut s.files,id,"w")? }
-        let mode = s.files.connections[id].mode
+        let id = handle(s.heap.files,file)?
+        if s.heap.files.connections[id].entry.is_none() { open_connection(mut s.heap.files,id,"w")? }
+        let mode = s.heap.files.connections[id].mode
         if mode.starts_with("r") && !mode.contains("+") { fail Error { message: "cannot write to this connection" } }
     }
     s.streams.output.push(Diversion { con: file, owned, split })
@@ -154,7 +154,7 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 
 priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "close" && !args.is_empty() && args[0].classes.contains("connection") {
-        let id = handle(s.files,args[0])?
+        let id = handle(s.heap.files,args[0])?
         for sink in s.streams.output {
             if sink.con.id == id { fail Error { message: "cannot close 'output' sink connection" } }
         }
@@ -200,7 +200,7 @@ priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
         s.visible = true
         return Value { kind: .Character, strings: captured.lines() }
     }
-    if destination.kind == .Character { file_cat(mut s.files,destination.text(0),captured,append)? }
+    if destination.kind == .Character { file_cat(mut s.heap.files,destination.text(0),captured,append)? }
     else { stream_write(mut s,destination,captured)? }
     s.visible = false
     Value {}

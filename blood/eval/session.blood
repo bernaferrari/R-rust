@@ -44,7 +44,6 @@ priv struct Runtime {
     tail_sites: Map<u64,u64> = Map.new()
     current_call: Option<u64> = .None
     options: Map<str, Value> = option_defaults()
-    files: Files = Files {}
     memory: Memory = Memory {}
     domains: Map<str, str> = Map.new()
     pending_trace: Vec<str> = []
@@ -160,7 +159,7 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         s.runtime.frames[0].stepping = false
         s.runtime.frames[0].finish_depth = 0
     }
-    initialize_files(mut s.runtime.files)
+    initialize_files(mut s.runtime.heap.files)
     s.runtime.visible = false
     // A submission with no escaping promise or function can release its
     // syntax immediately. Program indices held by older closures stay stable.
@@ -375,7 +374,7 @@ priv fn evaluation_step(mut s: Runtime) fails { Error } {
     if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
     if s.memory.interval > 0 {
         if s.memory.until <= 1 {
-            reclaim_files(mut s.files)
+            reclaim_files(mut s.heap)
             s.resources.pending = true
             s.memory.until = s.memory.interval
         } else { s.memory.until -= 1 }
@@ -433,20 +432,20 @@ priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Ju
 /// Exchange bytes with the guest filesystem without granting an R script
 /// permission to access host paths. Each session starts with a fresh store.
 pub fn Session.write_file(mut s: Session, path: str, move bytes: Vec<u8>) fails { Error } {
-    initialize_files(mut s.runtime.files)
+    initialize_files(mut s.runtime.heap.files)
     // A host import may populate a nested package tree in one pass.
     // Ordinary guest file writes still require existing parent directories.
-    let key = canonical(s.runtime.files,path)
+    let key = canonical(s.runtime.heap.files,path)
     let parent = std.path.parent(key) ?? "/"
-    if !directory_exists(s.runtime.files,parent) && !create_dir(mut s.runtime.files,parent,true,493) {
+    if !directory_exists(s.runtime.heap.files,parent) && !create_dir(mut s.runtime.heap.files,parent,true,493) {
         fail Error { message: "cannot create guest directory '$parent'" }
     }
-    let id = write_target(mut s.runtime.files, key, false)?
-    s.runtime.files.entries[id].bytes = move bytes
+    let id = write_target(mut s.runtime.heap.files, key, false)?
+    s.runtime.heap.files.entries[id].bytes = move bytes
 }
 
 pub fn Session.read_file(s: Session, path: str) -> Vec<u8> fails { Error } {
-    let .Some(id) = entry_id(s.runtime.files, path) else { fail Error { message: "file '$path' not found" } }
-    if s.runtime.files.entries[id].directory { fail Error { message: "'$path' is a directory" } }
-    s.runtime.files.entries[id].bytes.clone()
+    let .Some(id) = entry_id(s.runtime.heap.files, path) else { fail Error { message: "file '$path' not found" } }
+    if s.runtime.heap.files.entries[id].directory { fail Error { message: "'$path' is a directory" } }
+    s.runtime.heap.files.entries[id].bytes.clone()
 }

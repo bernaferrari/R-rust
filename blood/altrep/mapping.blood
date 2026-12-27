@@ -1,25 +1,32 @@
 namespace rblood
 
-// The guest file store has no host descriptors. Freeze the bytes at open
-// time and decode only the words requested by the caller. The ID is local
-// to the heap and is never serialized. Aliases share the unmap decision.
+// A heap node holds an entry ID and a fixed byte extent. A detached Value
+// also owns a read snapshot, so pure kernels never borrow through a mutable
+// session. Only the path and mapping options go into a version 3 stream.
 priv struct FileMapping {
     id: u64
     path: str
-    bytes: Vec<u8>
+    entry: u64
+    extent: u64
+    writable: bool
+    bytes: Vec<u8> = []
     real: bool
     pointer: bool
     serialize: bool
 }
 
 priv fn FileMapping.width(m: FileMapping) -> u64 { if m.real { 8 } else { 4 } }
-priv fn FileMapping.count(m: FileMapping) -> u64 { m.bytes.len()/m.width() }
+priv fn FileMapping.count(m: FileMapping) -> u64 { m.extent/m.width() }
 priv fn FileMapping.label(m: FileMapping) -> str { if m.real { "mmap_real" } else { "mmap_integer" } }
 
 priv fn FileMapping.number(m: FileMapping, index: u64) -> f64 {
-    if index >= m.count() { return std.f64.from_bits(NA_REAL_BITS) }
+    m.read_word_at(m.bytes,index)
+}
+
+priv fn FileMapping.read_word_at(m: FileMapping, bytes: Vec<u8>, index: u64) -> f64 {
+    if index >= m.count() || bytes.len() < m.extent { return std.f64.from_bits(NA_REAL_BITS) }
     let width = m.width()
-    let word = get_word(m.bytes,index*width,width,false)
+    let word = get_word(bytes,index*width,width,false)
     if m.real { return std.f64.from_bits(word) }
     if word == 2147483648 { return std.f64.from_bits(NA_REAL_BITS) }
     if word > 2147483648 { word.to_f64()-4294967296.0 } else { word.to_f64() }
@@ -29,19 +36,34 @@ priv fn check_mapping(heap: SexpHeap, m: FileMapping) fails { Error } {
     if m.id == 0 || m.id > heap.last_mapping || heap.unmapped.contains(m.id) {
         fail Error { message: "file mapping is no longer valid" }
     }
+    if m.entry >= heap.files.entries.len() || heap.files.entries[m.entry].bytes.len() < m.extent {
+        fail Error { message: "mapped file was truncated" }
+    }
 }
 
-priv fn map_file(mut s: Runtime, file: Value, real: bool, pointer: bool, serialize: bool) -> Value fails { Error } {
+priv fn mapped_snapshot(heap: SexpHeap, m: FileMapping) -> FileMapping fails { Error } {
+    check_mapping(heap,m)?
+    FileMapping { id: m.id,path: m.path.clone(),entry: m.entry,extent: m.extent,real: m.real,pointer: m.pointer,
+        writable: m.writable,serialize: m.serialize,bytes: heap.files.entries[m.entry].bytes.slice(0,m.extent) }
+}
+
+priv fn map_file(mut s: Runtime, file: Value, real: bool, pointer: bool, writable: bool, serialize: bool) -> Value fails { Error } {
+    let m = open_mapping(mut s,file,real,pointer,writable,serialize)?
+    Value { kind: if real { .Double } else { .Integer },mapping: .Some(mapped_snapshot(s.heap,m)?) }
+}
+
+priv fn open_mapping(mut s: Runtime, file: Value, real: bool, pointer: bool, writable: bool, serialize: bool) -> FileMapping fails { Error } {
     if file.kind != .Character || file.len() != 1 || file.is_na(0) { fail Error { message: "invalid 'file' argument" } }
     let path = file.text(0)
-    let .Some(id) = entry_id(s.files,path) else { fail Error { message: "cannot map '$path'" } }
-    if s.files.entries[id].directory { fail Error { message: "cannot map a directory" } }
+    let .Some(id) = entry_id(s.heap.files,path) else { fail Error { message: "cannot map '$path'" } }
+    if s.heap.files.entries[id].directory { fail Error { message: "cannot map a directory" } }
+    if (s.heap.files.entries[id].mode & 256) == 0 { fail Error { message: "file is not readable" } }
+    if writable && (s.heap.files.entries[id].mode & 128) == 0 { fail Error { message: "file is not writable" } }
     let width: u64 = if real { 8 } else { 4 }
-    let size = s.files.entries[id].bytes.len()
+    let size = s.heap.files.entries[id].bytes.len()
     if size == 0 || size%width != 0 || size/width > MAX_LENGTH { fail Error { message: "invalid mapped file size" } }
     s.heap.last_mapping += 1
-    let m = FileMapping { id: s.heap.last_mapping,path,bytes: s.files.entries[id].bytes.clone(),real,pointer,serialize }
-    Value { kind: if real { .Double } else { .Integer },mapping: .Some(move m) }
+    FileMapping { id: s.heap.last_mapping,path,entry: id,extent: size,writable,real,pointer,serialize }
 }
 
 priv fn mapping_flag(args: Vec<Value>, i: u64, fallback: bool) -> bool fails { Error } {
@@ -56,19 +78,12 @@ priv fn internal_altrep(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
         if args.is_empty() || args.len() > 5 { fail Error { message: "invalid arguments to mmap_file" } }
         let kind = if args.len() > 1 && args[1].kind != .Null { args[1].text(0) } else { "double" }
         if !(kind is "integer" | "int" | "double") { fail Error { message: "type '$kind' is not supported" } }
-        if mapping_flag(args,3,false)? { fail Error { message: "writable file mappings are not supported" } }
-        return map_file(mut s,args[0],kind == "double",mapping_flag(args,2,true)?,mapping_flag(args,4,false)?)?
+        return map_file(mut s,args[0],kind == "double",mapping_flag(args,2,true)?,mapping_flag(args,3,false)?,mapping_flag(args,4,false)?)?
     }
     if args.len() != 1 { fail Error { message: "invalid arguments to '$name'" } }
     if name == "munmap_file" {
         let .Some(m) = args[0].mapping else { fail Error { message: "not a memory-mapped object" } }
-        check_mapping(s.heap,m)?
-        let _ = s.heap.unmapped.insert(m.id)
-        // Release the backing data even if a binding still holds a handle.
-        // The tombstone also covers promises and snapshots re-published later.
-        for cell in mut s.heap.slots {
-            if cell.payload is .Mapped(other) && other.id == m.id { cell.payload = .Unmapped }
-        }
+        close_mapping(mut s.heap,m.id)?
         s.visible = false
         return Value {}
     }
@@ -99,9 +114,9 @@ priv fn restore_mapping(mut s: Runtime, key: str, state: Value) -> Value fails {
     let expected = if real { 14.0 } else { 13.0 }
     if sizes.kind != .Double || sizes.nums.len() != 2 || sizes.na.contains(true) ||
         flags.kind != .Integer || flags.nums.len() != 4 || flags.na.contains(true) ||
-        flags.nums[0] != expected || flags.nums[2] != 0.0 || flags.nums[3] != 1.0 ||
+        flags.nums[0] != expected || (flags.nums[2] != 0.0 && flags.nums[2] != 1.0) || flags.nums[3] != 1.0 ||
         (flags.nums[1] != 0.0 && flags.nums[1] != 1.0) || sizes.nums[0] != sizes.nums[1]*width { fail stream_error() }
-    let x = map_file(mut s,state.items[0],real,flags.nums[1] == 1.0,true)?
+    let x = map_file(mut s,state.items[0],real,flags.nums[1] == 1.0,flags.nums[2] == 1.0,true)?
     if sizes.nums[1] != x.len().to_f64() { fail Error { message: "mapped file changed size" } }
     x
 }
@@ -113,8 +128,8 @@ priv fn stream_mapping(mut s: Runtime, mut w: RWriter, x: Value, m: FileMapping,
     if x.s4 { flags += 65536 }
     stream_int(mut w,flags)
     let info = Value { kind: .List,pairlist: true,items: [symbol(m.label()),symbol("base"),integer(code)] }
-    let sizes = Value { kind: .Double,nums: [m.bytes.len().to_f64(),m.count().to_f64()] }
-    let options = Value { kind: .Integer,nums: [code.to_f64(),math_truth(m.pointer),0.0,1.0] }
+    let sizes = Value { kind: .Double,nums: [m.extent.to_f64(),m.count().to_f64()] }
+    let options = Value { kind: .Integer,nums: [code.to_f64(),math_truth(m.pointer),math_truth(m.writable),1.0] }
     let state = Value { kind: .List,pairlist: true,items: [string(m.path),sizes,options] }
     stream_pairs(mut s,mut w,info,false,depth+1)?
     stream_pairs(mut s,mut w,state,false,depth+1)?

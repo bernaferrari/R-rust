@@ -168,6 +168,9 @@ priv struct Retained {
 }
 
 priv struct SexpHeap {
+    // Mapped SEXPs reference guest file entries by stable index. Owning
+    // the store here keeps every reader on the same version of the bytes.
+    files: Files = Files {}
     last_mapping: u64 = 0
     unmapped: Set<u64> = Set.new()
     slots: Vec<HeapCell> = []

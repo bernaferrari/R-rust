@@ -5,7 +5,7 @@ priv fn package_inventory(s: Runtime, paths: Vec<str>) -> Vec<str> {
     for dir in paths {
         let prefix = if dir == "/" { "/" } else { "$dir/" }
         let names: Vec<str> = []
-        for path in s.files.names.keys_view() {
+        for path in s.heap.files.names.keys_view() {
             if !path.starts_with(prefix) || !path.ends_with("/DESCRIPTION") { continue }
             let suffix = path[prefix.len()..]
             if suffix.len() <= 12 { continue }
@@ -32,7 +32,7 @@ priv fn package_catalog(s: Runtime, paths: Vec<str>) -> Value fails { Error } {
     let titles = Value { kind: .Character }
     for pkg in package_inventory(s,paths) {
         let .Some(root) = package_root(s,pkg,paths) else { continue }
-        let fields = package_description(s.files,root)?
+        let fields = package_description(s.heap.files,root)?
         pkgs.strings.push(pkg.clone())
         libs.strings.push(std.path.parent(root) ?? "")
         titles.strings.push(fields.lookup("Title") ?? "")
@@ -102,10 +102,10 @@ priv fn package_system_file(s: Runtime, paths: Vec<str>, args: Vec<Value>, names
         }
         let path = std.path.normalize("$root/$relative")
         if path != root && !path.starts_with("$root/") { continue }
-        if entry_id(s.files,path).is_some() { out.strings.push(move path); continue }
+        if entry_id(s.heap.files,path).is_some() { out.strings.push(move path); continue }
         // In a source tree the files installed at the package root reside in inst/.
         let source = std.path.normalize("$root/inst/$relative")
-        if source.starts_with("$root/inst/") && entry_id(s.files,source).is_some() { out.strings.push(move source) }
+        if source.starts_with("$root/inst/") && entry_id(s.heap.files,source).is_some() { out.strings.push(move source) }
     }
     if out.len() > 0 { return out }
     if must { fail Error { message: "no file found" } }
@@ -147,7 +147,7 @@ priv fn package_files(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) 
             fail Error { message: "there is no package called '$pkg'" }
         }
         if name is "packageDescription" | "packageVersion" {
-            let fields = package_description(s.files,root)?
+            let fields = package_description(s.heap.files,root)?
             if name == "packageVersion" {
                 let version = fields.lookup("Version") ?? ""
                 let parts = package_version_parts(version)?
@@ -196,7 +196,7 @@ priv fn package_installed(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Valu
         let path = [lib.clone()]
         for pkg in package_inventory(s,path) {
             let .Some(root) = package_root(s,pkg,path) else { continue }
-            let fields = package_description(s.files,root)?
+            let fields = package_description(s.heap.files,root)?
             fields.insert("LibPath",lib.clone())
             records.push(move fields)
             packages.strings.push(pkg.clone())

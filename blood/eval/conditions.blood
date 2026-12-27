@@ -126,7 +126,7 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             if argument(names,"file",std.u64.MAX) is .Some(i) && args[i].classes.contains("connection") {
                 stream_write(mut s,args[i],text)?
             } else if path.is_empty() { emit_output(mut s,text)? }
-            else { file_cat(mut s.files,path,text,io_flag(args,names,"append",std.u64.MAX,false))? }
+            else { file_cat(mut s.heap.files,path,text,io_flag(args,names,"append",std.u64.MAX,false))? }
         }
         "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }

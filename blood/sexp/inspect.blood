@@ -62,7 +62,7 @@ priv fn inspect_node(heap: SexpHeap, x: Sexp, indent: str, level: u64, mut out: 
     }
     let cell = heap.slots[x.slot-1]
     match cell.payload {
-        .Mapped(m) => out.text.push(" ${m.label()} (len=$n)")
+        .Mapped(m) => out.text.push(" ${m.label()} (len=$n, writable=${m.writable})")
         .Deferred { source,.. } => {
             let kind = if source.real { "real" } else { "integer" }
             out.text.push(" (deferred string conversion) $kind (len=$n, scipen=${source.scipen})")

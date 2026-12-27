@@ -6,7 +6,7 @@ priv fn package_data_catalog(s: Runtime, root: str, pkg: str, aliases: Value, la
         for key in s.frames[scope].locals.keys_view() { keys.push(key.clone()) }
     }
     let prefix = "$root/data/"
-    for file in s.files.names.keys_view() {
+    for file in s.heap.files.names.keys_view() {
         if !file.starts_with(prefix) { continue }
         let label = file[prefix.len()..]
         if label.contains("/") { continue }
@@ -29,16 +29,16 @@ priv fn package_load_data_file(mut s: Runtime, scope: u64, root: str, key: str) 
     if key.is_empty() || key.contains("/") || key == ".." { return false }
     for suffix in [".rda",".RData",".rdata",".R",".r",".csv",".tab",".txt"] {
         let path = "$root/data/$key$suffix"
-        if entry_id(s.files,path).is_none() { continue }
+        if entry_id(s.heap.files,path).is_none() { continue }
         if suffix is ".rda" | ".RData" | ".rdata" {
             let value = read_snapshot(mut s,string(path),true,false)?
             let _ = load_workspace(mut s,scope,value,[],[])?
         } else if suffix is ".R" | ".r" {
-            let source = file_text(s.files,path)?
+            let source = file_text(s.heap.files,path)?
             let _ = eval_text(mut s,scope,source)?
         } else {
             let name = if suffix == ".csv" { "read.csv" } else if suffix == ".tab" { "read.delim" } else { "read.table" }
-            let value = table_builtin(mut s.files,name,[string(path),logical(true)],["file","header"])?
+            let value = table_builtin(mut s.heap.files,name,[string(path),logical(true)],["file","header"])?
             bind_value(mut s,scope,key,move value)?
         }
         return true
@@ -50,10 +50,10 @@ priv fn package_external_data(mut s: Runtime, pkg: str, scope: u64, keys: Vec<st
     let paths = package_paths(s,args,names,std.u64.MAX)
     let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
     let base = "$root/data/Rdata"
-    let aliases = if entry_id(s.files,"$base.rds").is_some() { package_read_rds(mut s,"$base.rds")? } else { Value {} }
+    let aliases = if entry_id(s.heap.files,"$base.rds").is_some() { package_read_rds(mut s,"$base.rds")? } else { Value {} }
     let lazy: Option<u64> = .None
     if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.root == root { lazy = ns.lazy_data }
-    if lazy.is_none() && entry_id(s.files,"$base.rdx").is_some() {
+    if lazy.is_none() && entry_id(s.heap.files,"$base.rdx").is_some() {
         let data = package_frame(mut s,"lazydata:$pkg",1)
         package_install_database(mut s,base,"",data)?
         lazy = .Some(data)

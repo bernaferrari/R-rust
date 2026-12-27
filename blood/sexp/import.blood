@@ -204,7 +204,7 @@ priv fn validate_import_references(s: Runtime, x: Value) fails { Error } {
             }
         }
         _ => {
-            if x.classes.contains("connection") && x.id >= s.files.connections.len() {
+            if x.classes.contains("connection") && x.id >= s.heap.files.connections.len() {
                 fail Error { message: "invalid connection reference" }
             }
         }

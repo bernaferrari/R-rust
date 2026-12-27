@@ -44,11 +44,11 @@ priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: boo
     if x.kind == .Raw {
         bytes = Vec.from_fn(x.len()) { i => x.nums[i].to_u8() }
     } else {
-        let cursor = read_cursor(mut s.files,x)?
-        let end = s.files.entries[cursor.entry].bytes.len()
+        let cursor = read_cursor(mut s.heap.files,x)?
+        let end = s.heap.files.entries[cursor.entry].bytes.len()
         handle_id = cursor.handle_id
         start = cursor.offset
-        bytes = s.files.entries[cursor.entry].bytes.slice(start,end)
+        bytes = s.heap.files.entries[cursor.entry].bytes.slice(start,end)
     }
     let compressed = (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
         (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd)
@@ -62,7 +62,7 @@ priv fn read_snapshot_context(mut s: Runtime, env: u64, x: Value, workspace: boo
     let result = if header_only { snapshot_info(reader) } else { decode_snapshot(mut s,mut reader)? }
     namespace_state = move reader.before_packages
     if handle_id is .Some(id) {
-        s.files.connections[id].position = start + if compressed || bzip { encoded } else { reader.pos }
+        s.heap.files.connections[id].position = start + if compressed || bzip { encoded } else { reader.pos }
     }
     for warning in reader.warnings { signal(mut s,"warning",warning)? }
     RestoredSnapshot { value: result,promises: reader.workspace_promises }
@@ -199,7 +199,7 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         else if codec == "bzip2" { encoded = bzip2_store(encoded)? }
         else if codec != "none" { fail Error { message: "unsupported compression format '$codec'" } }
     }
-    write_data(mut s.files,args[j],encoded)?
+    write_data(mut s.heap.files,args[j],encoded)?
     if text_connection { publish_text(mut s,args[j],false)? }
     s.visible = false
     Value {}
@@ -219,12 +219,12 @@ priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     let ascii = snapshot_option(args,names,options,"ascii",2,logical(false))
     let compress = snapshot_option(args,names,options,"compress",3,logical(!condition_true(ascii)?))
     let safe = condition_true(snapshot_option(args,names,options,"safe",4,logical(true)))?
-    let path = canonical(s.files,file.strings[0])
+    let path = canonical(s.heap.files,file.strings[0])
     let target = path.clone()
     if safe {
         target = "${path}Tmp"
         let n: u64 = 0
-        while entry_id(s.files,target).is_some() || s.files.links.contains(target) {
+        while entry_id(s.heap.files,target).is_some() || s.heap.files.links.contains(target) {
             n += 1
             target = "${path}Tmp$n"
         }
@@ -233,13 +233,13 @@ priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     for key in s.frames[0].locals.keys_view() { keys.strings.push(key.clone()) }
     keys.strings.sort()
     let remove_temp = safe
-    defer { if remove_temp { let _ = remove_entry(mut s.files,target,false) } }
+    defer { if remove_temp { let _ = remove_entry(mut s.heap.files,target,false) } }
     let values = [keys,string(target),version,ascii,compress,Value { kind: .Environment,id: 0 }]
     let tags = ["list","file","version","ascii","compress","envir"]
     let _ = persistence(mut s,0,"save",values,tags)?
     if safe {
         remove_temp = false
-        let result = transfer(mut s.files,"file.rename",[string(target),string(path)],["",""])?
+        let result = transfer(mut s.heap.files,"file.rename",[string(target),string(path)],["",""])?
         if result.len() != 1 || result.nums[0] == 0.0 {
             fail Error { message: "image could not be renamed and is left in $target" }
         }

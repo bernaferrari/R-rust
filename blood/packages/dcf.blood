@@ -104,7 +104,7 @@ priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width:
 
 priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "read.dcf" {
-        let source = table_text(mut s.files,args,names)?
+        let source = table_text(mut s.heap.files,args,names)?
         return read_package_dcf(source,args,names)?
     }
     let .Some(k) = argument(names,"x",0) else { fail Error { message: "missing DCF data" } }
@@ -134,8 +134,8 @@ priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         }
     }
     if argument(names,"file",1) is .Some(i) {
-        if args[i].kind == .Character && io_flag(args,names,"append",2,false) { file_cat(mut s.files,args[i].text(0),text,true)? }
-        else { write_data(mut s.files,args[i],std.bytes.of_str(text))? }
+        if args[i].kind == .Character && io_flag(args,names,"append",2,false) { file_cat(mut s.heap.files,args[i].text(0),text,true)? }
+        else { write_data(mut s.heap.files,args[i],std.bytes.of_str(text))? }
     } else { emit_output(mut s,text)? }
     s.visible = false
     Value {}

@@ -64,6 +64,7 @@ priv fn snapshot_cost(heap: SexpHeap, x: Sexp, depth: u64, mut known: Map<u64,u6
                 cursor = node.cdr
             }
         }
+        .Mapped(m) => expansion_add(mut words,(m.extent+7)/8+6)?
         .Raw(items) => expansion_add(mut words,items.len())?
         .Integer(items) => expansion_add(mut words,items.len()+items.len()/8)?
         .Logical(items) => expansion_add(mut words,items.len()+items.len()/8)?

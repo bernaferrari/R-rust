@@ -74,10 +74,10 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
         std.text.join(args[j].strings,"\n")
     } else if argument(names,"file",0) is .Some(j) {
         if args[j].classes.contains("connection") {
-            connection = .Some(handle(s.files,args[j])?)
-            let lines = read_text_data(mut s.files,true,[args[j].clone()],[""])?
+            connection = .Some(handle(s.heap.files,args[j])?)
+            let lines = read_text_data(mut s.heap.files,true,[args[j].clone()],[""])?
             std.text.join(lines.strings,"\n")
-        } else { file_text(s.files,args[j].text(0))? }
+        } else { file_text(s.heap.files,args[j].text(0))? }
     } else { fail Error { message: "parse requires text or a file" } }
     let keep = s.options.lookup("keep.source") ?? logical(false)
     let retain = io_flag(args,names,"keep.source",6,condition_true(keep)?)
@@ -87,7 +87,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
         rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
     }
     if connection is .Some(id) && consumed < source.len() {
-        s.files.connections[id].pending.push("${source[consumed..]}\n")
+        s.heap.files.connections[id].pending.push("${source[consumed..]}\n")
     }
     let spans = std.mem.take(mut parsed.spans)
     let tokens = std.mem.take(mut parsed.tokens)

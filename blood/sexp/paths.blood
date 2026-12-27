@@ -63,9 +63,21 @@ priv fn replace_list_path(mut s: Runtime, env: u64, target: u64, key: str, objec
 // The callee has already resolved to a primitive. Only bypass argument
 // expansion for ordinary unclassed vectors with a direct, non-lazy binding.
 priv fn stored_primitive(s: Runtime, env: u64, name: str, call: rblood.syntax.Node) -> Option<Value> fails { Error } {
-    if !(name is "length" | "typeof" | "$" | "[[") || call.args.len() < 2 { return .None }
+    if !(name is "length" | "typeof" | "$" | "[[" | "[") || call.args.len() < 2 { return .None }
     let .Some(x) = stored_symbol(s,env,call.args[1]) else { return .None }
     let kind = heap_type(s.heap,x)?
+    if (name is "[" | "[[") && call.args.len() == 3 && !x.is_nil() && s.heap.slots[x.slot-1].payload is .Mapped(_) {
+        if s.heap.metadata.contains(x.slot) || call.names.len() != 2 || !call.names[0].is_empty() || !call.names[1].is_empty() { return .None }
+        let sub = s.code[call.args[2]]
+        if !(sub.kind is .Integer | .Number) { return .None }
+        let .Ok(k) = try std.num.parse_f64(sub.text) else { return .None }
+        if !k.is_finite() || k != k.trunc() || k < 1.0 || k > heap_length(s.heap,x)?.to_f64() { return .None }
+        let value = heap_number(s.heap,x,k.to_u64()-1)?
+        let storage: Type = if kind == .Integer { .Integer } else { .Double }
+        if is_na_real(value) { return .Some(missing(storage)) }
+        return .Some(Value { kind: storage,nums: [value] })
+    }
+    if name == "[" { return .None }
     if name is "$" | "[[" {
         let .Some(i) = list_path_index(s,env,x,call,false) else { return .None }
         let .Children(items) = s.heap.slots[x.slot-1].payload else { return .None }

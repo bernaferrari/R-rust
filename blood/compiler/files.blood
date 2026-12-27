@@ -49,7 +49,7 @@ priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value
     if src.is_empty() { fail Error { message: "missing 'infile'" } }
     let stem = if src.len() > 2 && src.byte(src.len()-2) == '.' { src[0..src.len()-2].clone() } else { src.clone() }
     let output = io_string(args,names,"outfile",1,"$stem.Rc")
-    if canonical(s.files,src) == canonical(s.files,output) { fail Error { message: "input and output file names are the same" } }
+    if canonical(s.heap.files,src) == canonical(s.heap.files,output) { fail Error { message: "input and output file names are the same" } }
     let env: u64 = 0
     if argument(names,"env",3) is .Some(i) {
         if args[i].kind != .Environment { fail Error { message: "'env' must be a top level environment" } }
@@ -72,7 +72,7 @@ priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value
     let writer = RWriter { ascii: io_flag(args,names,"ascii",2,false),big: true }
     stream_header(mut writer,version.to_i64(),true)?
     stream_object(mut s,mut writer,compiled,0)?
-    write_data(mut s.files,string(output),writer.bytes)?
+    write_data(mut s.heap.files,string(output),writer.bytes)?
     emit_output(mut s,"saving to file \"$output\" ... done\n")?
     s.visible = false
     Value {}
@@ -80,8 +80,8 @@ priv fn compile_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value
 
 priv fn load_compiled_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let file = io_string(args,names,"file",0,"")
-    let path = canonical(s.files,file)
-    if entry_id(s.files,path).is_none() { fail Error { message: "file '$file' does not exist" } }
+    let path = canonical(s.heap.files,file)
+    if entry_id(s.heap.files,path).is_none() { fail Error { message: "file '$file' does not exist" } }
     let env: u64 = 0
     if argument(names,"envir",1) is .Some(i) {
         if args[i].kind != .Environment { fail Error { message: "invalid 'envir' argument" } }
@@ -90,9 +90,9 @@ priv fn load_compiled_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) ->
     let snapshot = read_snapshot(mut s,string(path),true,false)?
     if snapshot.value.kind != .List { fail Error { message: "invalid compiled file" } }
     let change = io_flag(args,names,"chdir",2,false)
-    let previous = s.files.cwd.clone()
-    defer { if change { s.files.cwd = previous.clone() } }
-    if change { s.files.cwd = std.path.parent(path) ?? previous.clone() }
+    let previous = s.heap.files.cwd.clone()
+    defer { if change { s.heap.files.cwd = previous.clone() } }
+    if change { s.heap.files.cwd = std.path.parent(path) ?? previous.clone() }
     for item in snapshot.value.items {
         if item.kind == .Expression && item.plan is .Some(id) { let _ = execute_plan(mut s,env,id)? }
         else { let _ = eval_language(mut s,env,item)? }

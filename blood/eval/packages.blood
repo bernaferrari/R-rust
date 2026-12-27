@@ -60,8 +60,8 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             if !args.is_empty() {
                 let paths: Vec<str> = []
                 for path in args[0].strings {
-                    let dir = canonical(s.files,path)
-                    if directory_exists(s.files,dir) && !paths.contains(dir) { paths.push(move dir) }
+                    let dir = canonical(s.heap.files,path)
+                    if directory_exists(s.heap.files,dir) && !paths.contains(dir) { paths.push(move dir) }
                 }
                 if !paths.contains(PACKAGE_LIBRARY) { paths.push(PACKAGE_LIBRARY) }
                 s.lib_paths = move paths

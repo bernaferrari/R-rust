@@ -320,14 +320,14 @@ priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
         scan_stream(std.bytes.Bytes.into_vec(move data),mut input,mut state,syntax,skip,count)?
         nul = input.saw_nul
     } else if argument(names,"file",0) is .Some(f) {
-        let cursor = read_cursor(mut s.files,args[f])?
-        let input = start_input(s.files,cursor,skip_nul,latin)
-        if input_compressed(s.files,cursor) {
-            let plain = decompress_input(s.files.entries[cursor.entry].bytes)?
+        let cursor = read_cursor(mut s.heap.files,args[f])?
+        let input = start_input(s.heap.files,cursor,skip_nul,latin)
+        if input_compressed(s.heap.files,cursor) {
+            let plain = decompress_input(s.heap.files.entries[cursor.entry].bytes)?
             scan_stream(plain,mut input,mut state,syntax,skip,count)?
-        } else { scan_stream(s.files.entries[cursor.entry].bytes,mut input,mut state,syntax,skip,count)? }
+        } else { scan_stream(s.heap.files.entries[cursor.entry].bytes,mut input,mut state,syntax,skip,count)? }
         nul = input.saw_nul
-        commit_input(mut s.files,cursor,move input)
+        commit_input(mut s.heap.files,cursor,move input)
     } else { fail Error { message: "interactive scan requires 'file' or 'text'" } }
     if nul { signal(mut s,"warning","embedded nul(s) found in input")? }
     if !io_flag(args,names,"quiet",13,false) {

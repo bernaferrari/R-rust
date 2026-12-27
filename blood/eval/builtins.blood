@@ -116,6 +116,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         args[0].len() >= COMPACT_MIN && args[0].classes.is_empty() && !args[0].s4 {
         return defer_text(args[0],text_format(s,args[0].kind == .Double))
     }
+    if mapped_assignment(mut s,name,args) is .Some(result) { return result.clone() }
     if altrep_builtin(name,args,names)? is .Some(x) { return x.clone() }
     if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }
     if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {
@@ -170,13 +171,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Optimization => return optimizer_builtin(mut s,env,name,args,names)?
         .Descriptive => return descriptive_builtin(mut s,env,name,args,names)?
         .Calendar => {
-            let zone = s.files.variables.lookup("TZ") ?? "UTC"
+            let zone = s.heap.files.variables.lookup("TZ") ?? "UTC"
             if zone.is_empty() { zone = "UTC" }
             if !cal_finite(s.unix_time) { fail Error { message: "clock out of range" } }
             return cal_call(name,args,names,zone,s.unix_time)?
         }
         .Table => {
-            let result = table_builtin(mut s.files, name, args, names)?
+            let result = table_builtin(mut s.heap.files, name, args, names)?
             if name.starts_with("write.") {
                 if result.kind is .Character { emit_output(mut s,result.text(0))? }
                 s.visible = false
@@ -189,11 +190,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 let .Some(x) = argument(names,"x",0) else { fail Error { message: "missing histogram data" } }
                 let resolved = args.clone()
                 resolved[i] = invoke_values(mut s,env,args[i],[args[x].clone()],[""])?
-                let result = graphics_builtin(mut s.device,mut s.files,name,resolved,names)?
+                let result = graphics_builtin(mut s.device,mut s.heap.files,name,resolved,names)?
                 s.visible = graphics_visible(name,resolved,names)
                 return result
             }
-            let result = graphics_builtin(mut s.device, mut s.files, name, args, names)?
+            let result = graphics_builtin(mut s.device, mut s.heap.files, name, args, names)?
             s.visible = graphics_visible(name,args,names)
             return result
         }

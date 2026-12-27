@@ -204,12 +204,12 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
         store_local(mut s,ns.scope,key,move descriptor)?
     }
     let base = "${ns.root}/R/${ns.name}"
-    let installed = entry_id(s.files,"$base.rdx").is_some()
+    let installed = entry_id(s.heap.files,"$base.rdx").is_some()
     if installed { package_install_database(mut s,base,ns.name,ns.scope)? }
     let sysdata = "${ns.root}/R/sysdata"
-    if entry_id(s.files,"$sysdata.rdx").is_some() { package_install_database(mut s,sysdata,ns.name,ns.scope)? }
+    if entry_id(s.heap.files,"$sysdata.rdx").is_some() { package_install_database(mut s,sysdata,ns.name,ns.scope)? }
     let data = "${ns.root}/data/Rdata"
-    if entry_id(s.files,"$data.rdx").is_some() {
+    if entry_id(s.heap.files,"$data.rdx").is_some() {
         let scope = package_frame(mut s,"lazydata:${ns.name}",1)
         let id = package_open_database(mut s,data,ns.name,ns.scope)?
         let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
@@ -217,10 +217,10 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
         package_seal(mut s,scope)
         ns.lazy_data = .Some(scope)
     }
-    let files: Vec<str> = if installed { [] } else { package_sources(s.files,ns.root,fields)? }
+    let files: Vec<str> = if installed { [] } else { package_sources(s.heap.files,ns.root,fields)? }
     for name in files {
         let path = std.path.join(std.path.join(ns.root,"R"),name)
-        let source = file_text(s.files,path)?
+        let source = file_text(s.heap.files,path)?
         let _ = eval_text(mut s,ns.scope,source) catch {
             Error { message,.. } => fail Error { message: "error loading '$path': $message" }
             _ => ?
@@ -245,7 +245,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     if s.packages.loading.contains(pkg) { fail Error { message: "cyclic namespace dependency involving '$pkg'" } }
     if s.packages.loading.len() >= 128 { fail Error { message: "namespace dependency nesting limit reached" } }
     let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
-    let fields = package_description(s.files,root)?
+    let fields = package_description(s.heap.files,root)?
     if fields.lookup("Package") != .Some(pkg.clone()) { fail Error { message: "invalid DESCRIPTION for package '$pkg'" } }
     let version = fields.lookup("Version") ?? ""
     let _ = package_version_parts(version)?

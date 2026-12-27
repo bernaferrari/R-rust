@@ -56,13 +56,61 @@ test "virtual integer maps share invalidation but detach replacement and seriali
     assert s.run("c(y[1],z[1],y[3])")?.nums == [1.0,7.0,-1.0]
 }
 
-test "mapped doubles are snapshots and ordinary serialization needs no file" {
+test "mapped doubles reflect guest writes while ordinary serialization preserves the old value" {
     let s = Session.new()
     s.write_file("d",[0,0,0,0,0,0,248,63])?
     let _ = s.run("x <- .Internal(mmap_file('d')); raw <- serialize(x,NULL)")?
     s.write_file("d",[0,0,0,0,0,0,0,0])?
-    assert s.run("x[[1]]")?.text(0) == "1.5"
+    assert s.run("x[[1]]")?.text(0) == "0"
     let restored = s.run("unserialize(raw)")?
     assert restored.altrep_class().is_empty() && restored.nums == [1.5]
-    assert (try s.run(".Internal(mmap_file('d','double',TRUE,TRUE))")).is_err()
+    let _ = s.run("y <- .Internal(mmap_file('d','double',TRUE,TRUE)); y[1] <- 1.5")?
+    assert s.run("x[[1]]")?.text(0) == "1.5"
+}
+
+test "mapped writes validate before commit and preserve separate map lifetimes" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    let x = s.map_vector("words",.Integer,true,true)?
+    let other = s.map_vector("words",.Integer,false,false)?
+    assert (try s.write_mapped_region(x,0,[17.0,1.25])).is_err()
+    assert (try s.write_mapped_region(other,0,[3.0])).is_err()
+    assert s.integer_region(other,0,2)? == [1,2]
+    let copy = s.with_integer_elt(x,0,99)?
+    s.write_mapped_region(x,0,[-1.0,std.f64.from_bits(NA_REAL_BITS)])?
+    assert s.read_file("words")? == [255,255,255,255,0,0,0,128]
+    assert s.integer_region(other,0,2)? == [-1,NA_INTEGER]
+    assert s.integer_region(copy,0,2)? == [99,2]
+    let bytes = s.serialize_sexp(x)?
+    let reopened = s.unserialize_sexp(move bytes)?
+    s.unmap_vector(x)?
+    s.write_mapped_region(reopened,1,[8.0])?
+    assert s.integer_elt(other,1)? == 8
+    assert (try s.integer_elt(x,1)).is_err()
+}
+
+test "interpreted and compiled replacements share a file and detach on promotion" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,2,0,0,0])?
+    let _ = s.run("x <- .Internal(mmap_file('words','integer',TRUE,TRUE)); y <- x; x[c(2,1)] <- x")?
+    assert s.run("y[1:2]")?.nums == [2.0,1.0]
+    let _ = s.run("f <- compiler::cmpfun(function(v) { v[[1]] <- -4L; v }); z <- f(x); z[1] <- 3.25")?
+    assert s.run("c(x[[1]],z[[1]])")?.nums == [-4.0,3.25]
+    assert (try s.run("x[c(1,NA)] <- c(8L,9L)")).is_err()
+    assert s.run("x[[1]]")?.text(0) == "-4"
+}
+
+test "mappings survive unlink and detect truncation" {
+    let s = Session.new()
+    s.write_file("a",[1,0,0,0])?
+    let _ = s.run("x <- .Internal(mmap_file('a','int',TRUE,TRUE)); file.rename('a','b'); x[1] <- 7L")?
+    assert s.read_file("b")? == [7,0,0,0]
+    let _ = s.run("unlink('b'); gc(); x[1] <- 9L")?
+    assert s.run("x[1]")?.nums == [9.0]
+    s.write_file("b",[1,0,0,0])?
+    let other = s.map_vector("b",.Integer,true,false)?
+    s.write_file("b",[1])?
+    assert (try s.numeric_elt(other,0)).is_err()
+    assert (try s.write_mapped_region(other,0,[5.0])).is_err()
+    assert s.read_file("b")? == [1]
 }

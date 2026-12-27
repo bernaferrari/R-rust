@@ -104,6 +104,10 @@ priv fn dispatch_subset_actuals(mut s: Runtime, env: u64, node: u64, name: str, 
 priv fn replacement_receiver(mut s: Runtime, env: u64, name: str, outer: bool) -> Value fails { Error, Jump } {
     let search = if outer { s.frames[env].parent ?? 0 } else { env }
     let x = lookup_symbol(mut s,search,name,false)?
+    if x.mapping is .Some(m) && m.writable {
+        let target = if outer { locate_binding(s,search,name) ?? 0 } else { env }
+        check_binding(s,target,name)?
+    }
     if !outer && !s.frames[env].locals.contains(name) { bind_value(mut s,env,name,x.clone())? }
     x
 }

@@ -76,8 +76,8 @@ priv fn package_unpack_record(move bytes: Vec<u8>, mode: u64) -> Vec<u8> fails {
 }
 
 priv fn package_read_rds(mut s: Runtime, path: str) -> Value fails { Error } {
-    let .Some(file) = entry_id(s.files,path) else { fail Error { message: "cannot open file '$path'" } }
-    let bytes = s.files.entries[file].bytes.clone()
+    let .Some(file) = entry_id(s.heap.files,path) else { fail Error { message: "cannot open file '$path'" } }
+    let bytes = s.heap.files.entries[file].bytes.clone()
     if bytes.len() >= 3 && bytes[0] == 66 && bytes[1] == 90 && bytes[2] == 104 {
         bytes = decompress_bzip2(bytes,MAX_LENGTH)?
     } else if (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
@@ -148,8 +148,8 @@ priv fn package_install_database(mut s: Runtime, base: str, pkg: str, scope: u64
 
 priv fn package_record_bytes(s: Runtime, id: u64, extent: PackageExtent) -> Vec<u8> fails { Error } {
     let db = s.packages.databases[id]
-    let .Some(file) = entry_id(s.files,db.path) else { fail Error { message: "cannot open lazy-load database '${db.path}'" } }
-    let bytes = s.files.entries[file].bytes
+    let .Some(file) = entry_id(s.heap.files,db.path) else { fail Error { message: "cannot open lazy-load database '${db.path}'" } }
+    let bytes = s.heap.files.entries[file].bytes
     let end = extent.offset + extent.length
     if end > bytes.len() || extent.length > MAX_LENGTH {
         fail Error { message: "invalid extent in lazy-load database '${db.path}' at offset ${extent.offset}" }

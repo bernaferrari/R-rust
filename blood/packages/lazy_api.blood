@@ -60,8 +60,8 @@ priv fn lazy_insert(mut s: Runtime, env: u64, variable: bool, args: Vec<Value>, 
     let hook: Option<Value> = .None
     if argument(names,"hook",index+3) is .Some(i) && args[i].kind != .Null { hook = .Some(args[i].clone()) }
     let data = lazy_encode(mut s,env,x,mode,ascii,hook)?
-    let file = write_target(mut s.files,path,true)?
-    lazy_append(mut s.files.entries[file].bytes,data)?
+    let file = write_target(mut s.heap.files,path,true)?
+    lazy_append(mut s.heap.files.entries[file].bytes,data)?
 }
 
 priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -121,11 +121,11 @@ priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
     let bytes = encode_snapshot(mut s,index,3,false,true,false)?
     let encoded = std.compress.gzip.compress(bytes)
     // Do not truncate an existing database before both paths are resolved.
-    let payload = write_target(mut s.files,"$base.rdb",true)?
-    let map = write_target(mut s.files,"$base.rdx",true)?
+    let payload = write_target(mut s.heap.files,"$base.rdb",true)?
+    let map = write_target(mut s.heap.files,"$base.rdx",true)?
     if payload == map { fail Error { message: "lazy-load database and index refer to the same file" } }
-    s.files.entries[payload].bytes = move data
-    s.files.entries[map].bytes = move encoded
+    s.heap.files.entries[payload].bytes = move data
+    s.heap.files.entries[map].bytes = move encoded
     s.visible = false
     Value {}
 }
@@ -133,7 +133,7 @@ priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
 priv fn lazy_fetch(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let .Some(i) = argument(names,"key",0) else { fail Error { message: "missing lazy-load database key" } }
     let extent = package_extent(args[i])?
-    let path = canonical(s.files,io_string(args,names,"file",1,""))
+    let path = canonical(s.heap.files,io_string(args,names,"file",1,""))
     let mode = lazy_codec(args,names,2)?
     let hook: Option<Value> = .None
     let existing: Option<u64> = .None
@@ -197,7 +197,7 @@ priv fn lazy_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
         "lazyLoadDBflush" => { s.visible = false; return Value {} }
         _ => {}
     }
-    let base = canonical(s.files,io_string(args,names,"filebase",0,""))
+    let base = canonical(s.heap.files,io_string(args,names,"filebase",0,""))
     if base.is_empty() { fail Error { message: "missing lazy-load file base" } }
     let target = env
     if name == "lazyLoad" && argument(names,"envir",1) is .Some(k) {
