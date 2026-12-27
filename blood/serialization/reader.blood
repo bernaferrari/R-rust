@@ -266,7 +266,9 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
     }
     for i in 0..attrs.items.len() {
         let key = attrs.names[i]
-        let a = attrs.items[i]
+        let a = if (key is "levels" | "class" | "dimnames" | "names") && contains_range(attrs.items[i],0) {
+            attrs.items[i].materialized()?
+        } else { attrs.items[i].clone() }
         if key == "class" && a.strings.contains("connection") {
             fail Error { message: "cannot restore a live connection from a serialized value" }
         }
@@ -306,40 +308,35 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         let n = compact_count(state.nums[0])?
         let kind: Type = if key == "compact_intseq" { .Integer } else { .Double }
         x = range_value(kind,state.nums[1],state.nums[2],n)?
-    } else if key.starts_with("wrap_") && !state.items.is_empty() {
+    } else if key.starts_with("wrap_") {
+        if state.items.len() != 2 { fail stream_error() }
+        let words = state.items[1]
         x = state.items[0].clone()
-    } else if key == "deferred_string" && state.items.len() >= 2 {
+        if wrapper_name(x.kind) != key || x.formal || x.pairlist || words.kind != .Integer || words.len() != 2 { fail stream_error() }
+        x.wrapper = .Some(wrapper_meta(words.at(0),words.at(1))?)
+    } else if key == "deferred_string" {
+        if state.items.len() != 2 { fail stream_error() }
         let input = state.items[0]
-        if input.kind == .Integer && input.sequence.is_some() {
-            x = deferred_integer_text(input)
-        } else {
-            if input.sequence.is_some() {
-                if input.len() > r.remaining { fail stream_error() }
-                r.remaining -= input.len()
-            }
-            let options = state.items[1]
-            let mark = options.attrs.lookup("OutDec") ?? string(".")
-            let scipen = options.nums.get_cloned(0) ?? 0.0
-            x.kind = .Character
-            for i in 0..input.len() {
-                if input.is_na(i) { append_na(mut x); continue }
-                let text = input.text(i)
-                if scipen > 0.0 && text.contains("e") && (i < input.nums.len() || input.sequence.is_some()) {
-                    let fixed = trim_fraction(std.text.fmt_f64_fixed_ties_even(input.numeric_at(i),15))
-                    if fixed.len().to_f64() <= scipen + text.len().to_f64() { text = move fixed }
-                }
-                x.strings.push(text.replace(".",mark.text(0)))
-            }
+        let options = state.items[1]
+        if !(input.kind is .Integer | .Double) || options.kind != .Integer || options.len() != 1 || options.is_na(0) {
+            fail stream_error()
         }
+        let mark = options.attrs.lookup("OutDec") ?? string(".")
+        if mark.kind != .Character || mark.len() != 1 || mark.is_na(0) || mark.text(0).char_count() != 1 { fail stream_error() }
+        let format = DeferredText { real: input.kind == .Double,mark: mark.text(0),scipen: options.numeric_at(0).to_i32() }
+        x = defer_text(input,format)
     } else { fail Error { message: "unsupported ALTREP class '$key'" } }
-    // Matrix and class-specific code can directly access its dense payload.
-    // Expand attributed ranges at this boundary, including compact dim data.
-    if attrs.kind != .Null {
-        if x.sequence.is_some() {
-            if x.len() > r.remaining { fail stream_error() }
-            r.remaining -= x.len()
-            x = x.materialized()?
-        }
+    if info.items.len() >= 3 {
+        let type_id = info.items[2]
+        if type_id.kind != .Integer || type_id.len() != 1 || type_id.is_na(0) ||
+            type_id.numeric_at(0) != x.sexptype().code().to_f64() { fail stream_error() }
+    }
+    // Existing matrix and class kernels expect dense storage. Harmless
+    // metadata such as comments does not force a long descriptor.
+    if (x.sequence.is_some() || x.deferred.is_some()) && (attrs.names.contains("dim") || attrs.names.contains("class")) {
+        if x.len() > r.remaining { fail stream_error() }
+        r.remaining -= x.len()
+        x = x.materialized()?
     }
     apply_stream_attrs(mut x,attrs)?
     x

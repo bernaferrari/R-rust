@@ -22,6 +22,8 @@ priv fn publish_vector(mut heap: SexpHeap, source: Sexp, kind: Sexptype, move pa
         // expression rendering. Keep names, dimensions and attribute edges.
         meta.shape.sequence = .None
         meta.shape.compact = false
+        meta.shape.deferred = .None
+        meta.shape.wrapper = .None
         if kind == .Expression {
             meta.shape.strings = []
             meta.shape.plan = .None

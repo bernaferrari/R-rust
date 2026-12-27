@@ -45,8 +45,42 @@ priv fn stream_deferred_text(mut s: Runtime, mut w: RWriter, x: Value, depth: u6
     let info = Value { kind: .List,pairlist: true,items: [symbol("deferred_string"),symbol("base"),integer(16)] }
     stream_pairs(mut s,mut w,info,false,depth+1)?
     stream_int(mut w,2)
-    let source = Value { kind: .Integer,compact: true,sequence: x.sequence }
+    let source = deferred_source(x)
     stream_object(mut s,mut w,source,depth+2)?
-    stream_object(mut s,mut w,integer(0),depth+2)?
+    let options = integer(0)
+    if x.deferred is .Some(format) {
+        options = integer(format.scipen.to_i64())
+        if format.mark != "." { options.attrs.insert("OutDec",string(format.mark)) }
+    }
+    stream_object(mut s,mut w,options,depth+2)?
+    stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
+}
+
+priv fn stream_wrapper(mut s: Runtime, mut w: RWriter, x: Value, meta: WrapperMeta, depth: u64) fails { Error, Jump } {
+    validate_wrapper(x)?
+    let flags: i64 = 238
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    let info = Value { kind: .List,pairlist: true,items: [symbol(wrapper_name(x.kind)),symbol("base"),integer(x.sexptype().code())] }
+    stream_pairs(mut s,mut w,info,false,depth+1)?
+    stream_int(mut w,2)
+    let data = x.clone()
+    data.wrapper = .None
+    // Attributes belong on the outer object. Sending them twice would
+    // duplicate subgraphs and change the stream reference numbering.
+    data.names.clear()
+    data.name_na.clear()
+    data.name_bytes.clear()
+    data.attrs.clear()
+    data.dim.clear()
+    data.classes.clear()
+    data.levels.clear()
+    data.missing_level = .None
+    data.s4 = false
+    stream_object(mut s,mut w,data,depth+2)?
+    let words = Value { kind: .Integer,nums: [meta.sorted.to_f64(),math_truth(meta.no_na)] }
+    if meta.sorted == NA_INTEGER { words.mark_na(0) }
+    stream_object(mut s,mut w,words,depth+2)?
     stream_pairs(mut s,mut w,attributes(x),false,depth+1)?
 }

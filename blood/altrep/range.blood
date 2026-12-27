@@ -67,16 +67,31 @@ pub fn Value.region(v: Value, start: u64, count: u64) -> Value fails { Error } {
 priv fn compact_deparse(v: Value) -> str {
     if v.len() == 0 { return if v.kind == .Double { "numeric(0)" } else { "integer(0)" } }
     let range = "${v.text(0)}:${v.text(v.len()-1)}"
-    if v.kind == .Character { return "as.character($range)" }
+    if v.kind == .Character {
+        let source = deferred_source(v)
+        return "as.character(${compact_deparse(source)})"
+    }
     if v.kind == .Double { "as.double($range)" } else { range }
 }
 
 priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool {
     if a.sequence is .Some(left) && b.sequence is .Some(right) {
+        if a.kind == .Character {
+            let f = a.deferred ?? DeferredText {}
+            let g = b.deferred ?? DeferredText {}
+            if f.real != g.real || (f.real && (f.scipen != g.scipen || f.mark != g.mark)) {
+                if a.len() > MAX_LENGTH { return false }
+                for i in 0..a.len() { if a.text(i) != b.text(i) { return false } }
+                return true
+            }
+        }
         return left.count == right.count && same_number(left.first,right.first,options) && left.step == right.step
     }
     for i in 0..a.len() {
-        if a.kind == .Character { if a.is_na(i) || b.is_na(i) || a.text(i) != b.text(i) { return false }; continue }
+        if a.kind == .Character {
+            if a.is_na(i) != b.is_na(i) || a.text(i) != b.text(i) || byte_mark(a,i) != byte_mark(b,i) { return false }
+            continue
+        }
         if a.is_na(i) || b.is_na(i) || !same_number(a.numeric_at(i),b.numeric_at(i),options) { return false }
     }
     true
@@ -86,7 +101,16 @@ priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool 
 // and coercion from modifying other names bound to the same compact range.
 priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error } {
     if depth > 160 { fail Error { message: "vector nested too deeply" } }
-    if x.sequence is .Some(seq) {
+    if x.deferred.is_some() {
+        if x.len() > budget { fail Error { message: "deferred vector too large to materialize" } }
+        budget -= x.len()
+        let labels = x.text_region(0,x.len())?
+        x.strings = move labels.strings
+        x.na = move labels.na
+        x.deferred = .None
+        x.sequence = .None
+        x.compact = false
+    } else if x.sequence is .Some(seq) {
         if seq.count > budget { fail Error { message: "compact vector too large to materialize" } }
         budget -= seq.count
         if x.kind == .Character {
@@ -117,7 +141,7 @@ pub fn Value.materialized(v: Value) -> Value fails { Error } {
 }
 
 priv fn contains_range(x: Value, depth: u64) -> bool {
-    if x.sequence.is_some() || depth > 160 { return true }
+    if x.sequence.is_some() || x.deferred.is_some() || depth > 160 { return true }
     for item in x.items { if contains_range(item,depth+1) { return true } }
     for key in x.attrs.keys_view() {
         if x.attrs.get_view(key) is .Some(attr) && contains_range(attr,depth+1) { return true }

@@ -138,6 +138,7 @@ priv enum Payload {
     Complex(Vec<RComplex>)
     Raw(Vec<u8>)
     Sequence(CompactRange)
+    Deferred { source: DeferredText, missing: Vec<bool>, sequence: Option<CompactRange> }
     Children(Vec<Sexp>)
     Reference(u64)
     Primitive(str)

@@ -67,7 +67,7 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
         } else if a.kind is .Symbol | .Builtin {
             if a.strings!=b.strings { return false }
         } else if a.kind==.Character {
-            if a.strings[i]!=b.strings[i] || byte_mark(a,i)!=byte_mark(b,i) { return false }
+            if a.text(i)!=b.text(i) || byte_mark(a,i)!=byte_mark(b,i) { return false }
         } else if i<a.nums.len() && i<b.nums.len() {
             if !same_number(a.nums[i],b.nums[i],options) { return false }
             if a.kind==.Complex && !same_number(a.imag.get_cloned(i) ?? 0.0,b.imag.get_cloned(i) ?? 0.0,options) { return false }
@@ -145,6 +145,7 @@ priv fn missing_predicate(name: str, x: Value) -> Value {
             _ => absent || (i < x.items.len() && x.items[i].len() == 1 && (x.items[i].is_na(0) || x.items[i].is_nan(0)))
         }
         if name == "anyNA" && yes { return logical(true) }
+        if name == "anyNA" { continue }
         out.nums.push(if yes { 1.0 } else { 0.0 })
     }
     if name == "anyNA" { return logical(false) }

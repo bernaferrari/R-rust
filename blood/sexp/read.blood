@@ -12,6 +12,7 @@ priv fn heap_length(heap: SexpHeap, x: Sexp) -> u64 fails { Error } {
         .Raw(v) => v.len()
         .Children(v) => v.len()
         .Sequence(r) => r.count
+        .Deferred { source,sequence,.. } => if sequence is .Some(seq) { seq.count } else { source.data.len() }
         .Cons(node) => node.length
         .Char(c) => c.text.len()
         .Vacant => fail stale_sexp()
@@ -121,6 +122,13 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
             }
         }
         .Raw(values) => { out.kind = .Raw; out.nums = values.map { b => b.to_f64() } }
+        .Deferred { source,missing,sequence } => {
+            out.kind = .Character
+            out.deferred = .Some(source.clone())
+            out.na = missing.clone()
+            out.sequence = sequence
+            out.compact = sequence.is_some()
+        }
         .Sequence(range) => {
             out.kind = if kind == .String { .Character } else if kind == .Integer { .Integer } else { .Double }
             out.sequence = .Some(range)

@@ -52,12 +52,20 @@ priv fn inspect_node(heap: SexpHeap, x: Sexp, indent: str, level: u64, mut out: 
     if !out.visited.insert(x.serial) { out.text.push(" (shared)\n"); return }
     if heap.traced.contains(x.serial) { out.text.push(" [TR]") }
     if heap.metadata.get_view(x.slot) is .Some(meta) {
+        if meta.shape.wrapper is .Some(meta_data) {
+            let label = wrapper_name(object_kind(kind))
+            out.text.push(" $label (srt=${meta_data.sorted}, no_na=${meta_data.no_na})")
+        }
         if meta.shape.s4 { out.text.push(" [S4]") }
         if !meta.shape.classes.is_empty() { out.text.push(" [OBJ]") }
         if !meta.attrs.is_empty() || !meta.shape.names.is_empty() || !meta.shape.dim.is_empty() { out.text.push(" [ATT]") }
     }
     let cell = heap.slots[x.slot-1]
     match cell.payload {
+        .Deferred { source,.. } => {
+            let kind = if source.real { "real" } else { "integer" }
+            out.text.push(" (deferred string conversion) $kind (len=$n, scipen=${source.scipen})")
+        }
         .Sequence(r) => {
             let last = if n == 0 { r.first } else { r.first+r.step*(n-1).to_f64() }
             if kind == .String { out.text.push(" (deferred string conversion)") }

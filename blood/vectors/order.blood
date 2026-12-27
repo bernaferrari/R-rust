@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn vector_order(x: Value, i: u64, j: u64) -> Ordering {
-    if x.kind is .Character { return x.strings[i].cmp(x.strings[j]) }
+    if x.kind is .Character { return x.text(i).cmp(x.text(j)) }
     if i >= x.nums.len() || j >= x.nums.len() { return .Equal }
     if x.nums[i] < x.nums[j] { return .Less }
     if x.nums[i] > x.nums[j] { return .Greater }

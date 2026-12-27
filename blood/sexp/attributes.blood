@@ -210,6 +210,7 @@ priv fn edit_levels(s: Session, mut draft: AttributeEdit, data: Sexp, labels: Va
             draft.codes = .Some(move codes)
             draft.meta.shape.compact = false
             draft.meta.shape.sequence = .None
+            draft.meta.shape.wrapper = .None
         }
         draft.meta.shape.levels = move mapping.levels
         draft.meta.shape.missing_level = .None

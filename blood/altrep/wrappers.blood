@@ -1,0 +1,109 @@
+namespace rblood
+
+// The vector still owns its typed payload. The base wrapper contributes
+// only the two metadata words, never a second list of SEXP children.
+@derive(Copy, Eq)
+pub struct WrapperMeta {
+    pub sorted: i32 = NA_INTEGER
+    pub no_na: bool = false
+}
+
+priv fn wrapper_name(kind: Type) -> str {
+    match kind {
+        .Integer => "wrap_integer"
+        .Double => "wrap_real"
+        .Logical => "wrap_logical"
+        .Complex => "wrap_complex"
+        .Raw => "wrap_raw"
+        .Character => "wrap_string"
+        .List => "wrap_list"
+        _ => ""
+    }
+}
+
+priv fn wrapper_meta(order: Value, absent: Value) -> WrapperMeta fails { Error } {
+    if !order.is_numeric() || !absent.is_numeric() || order.len() != 1 || absent.len() != 1 || absent.is_na(0) {
+        fail Error { message: "invalid wrapper metadata" }
+    }
+    let sorted = NA_INTEGER
+    if !order.is_na(0) {
+        let k = order.numeric_at(0)
+        if !k.is_finite() || k != k.trunc() || k.abs() > 2.0 { fail Error { message: "srt must be -2, -1, 0, 1, 2 or NA" } }
+        sorted = k.to_i32()
+    }
+    let flag = absent.numeric_at(0)
+    if flag != 0.0 && flag != 1.0 { fail Error { message: "no_na must be 0 or 1" } }
+    WrapperMeta { sorted,no_na: flag == 1.0 }
+}
+
+priv fn validate_wrapper(x: Value) fails { Error } {
+    let .Some(meta) = x.wrapper else { return }
+    if wrapper_name(x.kind).is_empty() || x.formal || x.pairlist ||
+        (meta.sorted != NA_INTEGER && (meta.sorted < -2 || meta.sorted > 2)) {
+        fail Error { message: "invalid ALTREP wrapper" }
+    }
+}
+
+priv fn wrap_vector(name: str, args: Vec<Value>) -> Value fails { Error } {
+    let arity: u64 = if name == "tryWrap" { 1 } else { 3 }
+    if args.len() != arity { fail Error { message: "invalid number of arguments to '$name'" } }
+    let out = args[0].clone()
+    if wrapper_name(out.kind).is_empty() || out.pairlist || out.formal { return out }
+    let meta = if arity == 3 { wrapper_meta(args[1],args[2])? } else { WrapperMeta {} }
+    if out.wrapper.is_none() || meta.sorted != NA_INTEGER || meta.no_na { out.wrapper = .Some(meta) }
+    out
+}
+
+pub fn Value.altrep_class(x: Value) -> str {
+    if x.wrapper.is_some() { return wrapper_name(x.kind) }
+    if x.deferred.is_some() || (x.kind == .Character && x.sequence.is_some()) { return "deferred_string" }
+    if x.sequence.is_some() { return if x.kind == .Integer { "compact_intseq" } else { "compact_realseq" } }
+    ""
+}
+
+pub fn Session.altrep_class(s: Session, x: Sexp) -> str fails { Error } {
+    let kind = s.type_of(x)?
+    if x.is_nil() { return "" }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) && meta.shape.wrapper.is_some() {
+        return wrapper_name(object_kind(kind))
+    }
+    match s.runtime.heap.slots[x.slot-1].payload {
+        .Deferred { .. } => "deferred_string"
+        .Sequence(_) => if kind == .Integer { "compact_intseq" } else if kind == .String { "deferred_string" } else { "compact_realseq" }
+        _ => ""
+    }
+}
+
+// Unknown ordering and a false no-NA flag are absence of information.
+// Metadata from an untrusted stream must never authorize indexing or
+// allocation. Validate dense fast paths against the actual elements.
+priv fn wrapper_query(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Option<Value> {
+    let .Some(meta) = x.wrapper else { return .None }
+    if x.s4 || !x.classes.is_empty() || x.kind == .List { return .None }
+    if name == "anyNA" && meta.no_na && !x.na.contains(true) {
+        if x.kind != .Character {
+            for z in x.nums { if z.is_nan() { return .Some(logical(true)) } }
+            for z in x.imag { if z.is_nan() { return .Some(logical(true)) } }
+        }
+        return .Some(logical(false))
+    }
+    if name != "is.unsorted" || meta.sorted == NA_INTEGER || !(x.is_numeric() || x.kind == .Character) { return .None }
+    if x.sequence.is_some() && x.is_numeric() { return .Some(logical(x.len() > 1 && x.numeric_at(0) > x.numeric_at(x.len()-1))) }
+    if x.len() > MAX_LENGTH { return .None }
+    let strict = io_flag(args,names,"strictly",2,false)
+    let remove = io_flag(args,names,"na.rm",1,false)
+    let previous: Option<u64> = .None
+    let unsorted = false
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) {
+            if !remove { return .Some(missing(.Logical)) }
+            continue
+        }
+        if previous is .Some(j) {
+            let cmp = vector_order(x,j,i)
+            if cmp is .Greater || (strict && cmp is .Equal) { unsorted = true }
+        }
+        previous = .Some(i)
+    }
+    .Some(logical(unsorted))
+}

@@ -224,6 +224,12 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
     if v.len() > MAX_LENGTH { fail Error { message: "vector too large" } }
+    if v.wrapper.is_some() || v.deferred.is_some() || v.sequence.is_some() {
+        let detached = args.clone()
+        detached[0] = v.materialized()?
+        detached[0].wrapper = .None
+        return replace_subset(name,detached)?
+    }
     if v.classes.contains("data.frame") { return replace_frame(name, args)? }
     if name=="[[<-" && args.len()==3 && args[1].len()>1 && recursive_value(v) {
         return replace_nested(v,args[1],args[2])?

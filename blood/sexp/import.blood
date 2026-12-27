@@ -23,6 +23,21 @@ priv fn validate_host_value(s: Runtime, x: Value, depth: u64) fails { Error } {
 }
 
 priv fn validate_import_payload(x: Value, n: u64) fails { Error } {
+    if x.wrapper.is_some() { validate_wrapper(x)? }
+    if x.deferred is .Some(format) {
+        if x.kind != .Character || !x.strings.is_empty() || !x.nums.is_empty() || !x.items.is_empty() ||
+            !x.imag.is_empty() || !x.bytes.is_empty() || x.na.len() > n || format.mark.char_count() != 1 ||
+            format.scipen == NA_INTEGER { fail Error { message: "invalid deferred string storage" } }
+        if x.sequence is .Some(seq) {
+            if !format.data.is_empty() || !x.na.is_empty() { fail Error { message: "conflicting deferred string sources" } }
+            check_compact_vector(if format.real { .Real } else { .Integer },seq)?
+        } else if !format.real {
+            for i in 0..format.data.len() {
+                if !x.is_na(i) && !fits_integer(format.data[i]) { fail Error { message: "invalid deferred integer" } }
+            }
+        }
+        return
+    }
     if !x.items.is_empty() && !(x.kind is .Expression | .Language | .List) {
         fail Error { message: "unexpected list elements on a scalar or atomic vector" }
     }

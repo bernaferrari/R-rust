@@ -77,7 +77,7 @@ priv fn deparse_value(v: Value) -> str {
             }
         } else {
             match v.kind {
-                .Character => quote_string(v.strings[i])
+                .Character => quote_string(v.text(i))
                 .Integer => "${v.text(i)}L"
                 .List => deparse_value(v.items[i])
                 _ => v.text(i)

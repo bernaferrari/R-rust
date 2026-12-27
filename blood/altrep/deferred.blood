@@ -1,41 +1,132 @@
 namespace rblood
 
-// Integer formatting has no locale, rounding or scipen dependency. Keep
-// the descriptor through consecutive selections and format only on demand.
-priv fn deferred_integer_text(x: Value) -> Value {
-    if x.sequence is .Some(seq) { return Value { kind: .Character,compact: true,sequence: .Some(seq) } }
-    coerce_vector(x,.Character)
+/// Numeric source and the conversion options in force at coercion time.
+/// Compact inputs keep their descriptor in Value.sequence instead of data.
+pub struct DeferredText {
+    pub real: bool = false
+    pub data: Vec<f64> = []
+    pub scipen: i32 = 0
+    pub mark: str = "."
+}
+
+priv fn text_format(s: Runtime, real: bool) -> DeferredText {
+    let penalty = s.options.lookup("scipen") ?? integer(0)
+    let value = penalty.nums.get_cloned(0) ?? 0.0
+    let mark = (s.options.lookup("OutDec") ?? string(".")).text(0)
+    DeferredText { real,scipen: if fits_integer(value) { value.to_i32() } else { 0 },
+        mark: if mark.char_count() == 1 { mark } else { "." } }
+}
+
+priv fn deferred_element(format: DeferredText, sequence: Option<CompactRange>, index: u64) -> str {
+    let x = if sequence is .Some(seq) { seq.first+seq.step*index.to_f64() } else { format.data[index] }
+    if !format.real { return std.text.show(x.to_i64()) }
+    let text = decimal_penalty(x,15,format.scipen)
+    if format.mark == "." { text } else { text.replace(".",format.mark) }
+}
+
+priv fn defer_text(x: Value, format: DeferredText) -> Value {
+    let source = DeferredText { real: x.kind == .Double,scipen: format.scipen,mark: format.mark.clone(),data: x.nums.clone() }
+    Value { kind: .Character,compact: x.sequence.is_some(),sequence: x.sequence,na: x.na.clone(),deferred: .Some(move source) }
+}
+
+priv fn deferred_source(x: Value) -> Value {
+    let source = Value { kind: .Integer,na: x.na.clone(),compact: x.sequence.is_some(),sequence: x.sequence }
+    if x.deferred is .Some(fmt) {
+        if fmt.real { source.kind = .Double }
+        source.nums = fmt.data.clone()
+    }
+    source
+}
+
+priv fn deferred_selection(x: Value, selected: Value) -> Value fails { Error } {
+    let format = if x.deferred is .Some(fmt) {
+        DeferredText { real: fmt.real,scipen: fmt.scipen,mark: fmt.mark.clone() }
+    } else { DeferredText {} }
+    let labels = defer_text(selected,format)
+    if selected.len() < COMPACT_MIN { return labels.materialized()? }
+    labels
 }
 
 priv fn deferred_operation(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
-    let base = Value { kind: .Integer,sequence: x.sequence,compact: true }
-    match name {
-        "length" | "NROW" => .Some(range_position(x.len()))
-        "anyNA" | "is.numeric" | "is.integer" | "is.double" => .Some(logical(false))
-        "is.character" => .Some(logical(true))
-        "as.character" | "as.vector" if args.len() == 1 => .Some(x.clone())
-        "as.integer" => .Some(base)
-        "as.double" | "as.numeric" => .Some(Value { kind: .Double,sequence: x.sequence,compact: true })
-        "head" | "tail" => .Some(deferred_integer_text(range_ends(base,name == "tail",args,names)?))
-        "rev" => .Some(deferred_integer_text(range_slice(base,0,x.len(),true)?))
-        "[" | ".subset" if args.len() == 1 => .Some(x.clone())
-        "[" | "[[" | ".subset" | ".subset2" if args.len() == 2 || (args.len() == 3 && (names[2] is "drop" | "exact")) =>
-            .Some(deferred_integer_text(range_subset(base,args[1],name is "[[" | ".subset2")?))
-        _ => .None
+    if name is "length" | "NROW" { return .Some(range_position(x.len())) }
+    if name == "anyNA" { return .Some(logical(x.na.contains(true))) }
+    if name is "is.numeric" | "is.integer" | "is.double" { return .Some(logical(false)) }
+    if name == "is.character" { return .Some(logical(true)) }
+    if args.len() == 1 && (name is "as.character" | "as.vector" | "[" | ".subset") { return .Some(x.clone()) }
+    let real = if x.deferred is .Some(fmt) { fmt.real } else { false }
+    if !real && x.sequence.is_some() && name == "anyDuplicated" { return .Some(integer(0)) }
+    if !real && (name is "as.integer" | "as.double" | "as.numeric") {
+        let base = deferred_source(x)
+        if name != "as.integer" { base.kind = .Double }
+        return .Some(base)
     }
+    if name is "head" | "tail" | "rev" {
+        if x.sequence.is_some() {
+            let base = deferred_source(x)
+            let selected = if name == "rev" { range_slice(base,0,x.len(),true)? } else { range_ends(base,name == "tail",args,names)? }
+            return .Some(deferred_selection(x,selected)?)
+        }
+        let requested = if name == "rev" { x.len().to_f64() } else { math_arg(args,names,"n",1,6.0)? }
+        if !requested.is_finite() { fail Error { message: "invalid 'n' argument" } }
+        let amount = requested.abs().trunc().min(x.len().to_f64()).to_u64()
+        let n = if requested < 0.0 { x.len()-amount } else { amount }
+        let start = if name == "tail" { x.len()-n } else { 0u64 }
+        let indices = Vec.from_fn<u64>(n) { i => if name == "rev" { n-i-1 } else { start+i } }
+        return .Some(gather(x,indices,false))
+    }
+    if (name is "[" | "[[" | ".subset" | ".subset2") && (args.len() == 2 ||
+        (args.len() == 3 && (names[2] is "drop" | "exact"))) {
+        let single = name is "[[" | ".subset2"
+        if x.sequence.is_none() {
+            let sub = args[1].materialized()?
+            let indices = subscripts(sub,x.len(),[])?
+            if single && (sub.len() != 1 || indices.len() != 1 || indices[0] >= x.len()) {
+                fail Error { message: "subscript out of bounds" }
+            }
+            return .Some(gather(x,indices,false))
+        }
+        let selected = range_subset(deferred_source(x),args[1],single)?
+        return .Some(deferred_selection(x,selected)?)
+    }
+    .None
 }
 
-// Allocating an interned CHARSXP requires a mutable session. The original
-// read-only vector_region remains available for already stored handles.
+/// Materialize only the requested text, without interning every string
+/// or forcing the source. Returned NA and byte flags are region-relative.
+pub fn Value.text_region(x: Value, start: u64, count: u64) -> Value fails { Error } {
+    if x.kind != .Character { fail Error { message: "expected a character vector" } }
+    if start > x.len() || count > x.len()-start || count > MAX_LENGTH { fail Error { message: "invalid string region" } }
+    let out = Value { kind: .Character }
+    for i in 0..count { append_element(mut out,x,start+i) }
+    out
+}
+
+// Intern only the requested CHARSXPs. Build the requested slice before
+// mutating the heap so arena growth cannot invalidate a borrowed payload.
 pub fn Session.string_region(mut s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
     if s.type_of(x)? != .String { fail Error { message: "expected a STRSXP" } }
     let _ = vector_span(s.runtime.heap,x,start,count)?
-    let .Sequence(seq) = s.runtime.heap.slots[x.slot-1].payload else { return s.vector_region(x,start,count)? }
-    let range = seq
+    let labels = Value { kind: .Character }
+    match s.runtime.heap.slots[x.slot-1].payload {
+        .Deferred { source,missing,sequence } => {
+            for i in 0..count {
+                let j = start+i
+                if missing.get_cloned(j) ?? false { append_na(mut labels) }
+                else { labels.strings.push(deferred_element(source,sequence,j)) }
+            }
+        }
+        .Sequence(seq) => {
+            for i in 0..count {
+                let number = seq.first+seq.step*(start+i).to_f64()
+                labels.strings.push(std.text.show(number.to_i64()))
+            }
+        }
+        _ => return s.vector_region(x,start,count)?
+    }
     let result: Vec<Sexp> = []
     for i in 0..count {
-        let number = range.first+range.step*(start+i).to_f64()
-        result.push(s.mk_char(std.text.show(number.to_i64()),false))
+        if labels.is_na(i) { result.push(s.na_string()) }
+        else { result.push(s.mk_char(labels.strings[i],false)) }
     }
     result
 }

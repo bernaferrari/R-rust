@@ -2,14 +2,23 @@ namespace rblood
 
 priv fn range_match(name: str, args: Vec<Value>, names: Vec<str>, table: CompactRange) -> Option<Value> fails { Error } {
     let query = args[0]
-    if !query.is_numeric() || !query.classes.is_empty() || query.len() > MAX_LENGTH ||
+    let text_table = args[1].kind == .Character
+    if text_table && args[1].deferred is .Some(fmt) && fmt.real { return .None }
+    if (!query.is_numeric() && query.kind != .Character) || !query.classes.is_empty() || query.len() > MAX_LENGTH ||
         table.first != table.first.trunc() || argument(names,"incomparables",3).is_some() { return .None }
     let member = name == "%in%"
     let absent = argument(names,"nomatch",2)
     let out = Value { kind: if member { .Logical } else if table.count > 2147483647 { .Double } else { .Integer } }
     for i in 0..query.len() {
-        let offset = (query.numeric_at(i)-table.first)*table.step
-        let matchable = !query.is_na(i) && offset >= 0.0 && offset < table.count.to_f64() && offset.trunc() == offset
+        let canonical = !query.is_na(i)
+        let value = 0.0
+        if text_table || query.kind == .Character {
+            let label = query.text(i)
+            if std.num.parse_i64(label) is .Some(n) && std.text.show(n) == label { value = n.to_f64() }
+            else { canonical = false }
+        } else { value = query.numeric_at(i) }
+        let offset = (value-table.first)*table.step
+        let matchable = canonical && offset >= 0.0 && offset < table.count.to_f64() && offset.trunc() == offset
         if member { out.nums.push(math_truth(matchable)) }
         else if matchable { out.nums.push(offset+1.0) }
         else if absent is .Some(j) && args[j].is_numeric() && args[j].len() != 0 && !args[j].is_na(0) {
@@ -80,16 +89,18 @@ priv fn range_order(name: str, x: Value, args: Vec<Value>, names: Vec<str>, seq:
 // bounded, private dense copy before invoking an older numerical kernel.
 priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
+    if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") &&
+        args[1].classes.is_empty() && (args[1].kind == .Integer || args[0].kind != .Character || args[1].kind == .Character) {
+        return range_match(name,args,names,table)?
+    }
+    if wrapper_query(name,args[0],args,names) is .Some(result) { return .Some(result.clone()) }
     for x in args {
-        if x.kind == .Character && x.sequence.is_some() {
+        if x.kind == .Character && (x.sequence.is_some() || x.deferred.is_some()) {
             let first = args[0]
-            if first.kind != .Character || first.sequence.is_none() || first.s4 || !first.classes.is_empty() ||
+            if first.kind != .Character || (first.sequence.is_none() && first.deferred.is_none()) || first.s4 || !first.classes.is_empty() ||
                 !first.dim.is_empty() || !first.names.is_empty() { return .None }
             return deferred_operation(name,first,args,names)?
         }
-    }
-    if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") {
-        return range_match(name,args,names,table)?
     }
     if name is "+" | "-" | "*" | "/" | "abs" { return range_linear(name,args)? }
     let x = args[0]
@@ -106,7 +117,7 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
         "head" | "tail" => .Some(range_ends(x,name == "tail",args,names)?)
         "rev" => .Some(range_slice(x,0,seq.count,true)?)
         "sort" | "sort.list" | "order" | "rank" => range_order(name,x,args,names,seq)?
-        "as.character" if x.kind == .Integer => .Some(deferred_integer_text(x))
+        "as.character" => .Some(defer_text(x,DeferredText {}))
         "as.double" | "as.numeric" => .Some(range_value(.Double,seq.first,seq.step,seq.count)?)
         "as.integer" if valid_range(.Integer,seq.first,seq.step,seq.count) =>
             .Some(range_value(.Integer,seq.first,seq.step,seq.count)?)

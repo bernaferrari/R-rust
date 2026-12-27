@@ -47,7 +47,7 @@ priv fn range_interval_index(x: Value, seq: CompactRange) -> Option<Value> fails
 priv fn range_subset(x: Value, sub: Value, single: bool) -> Value fails { Error } {
     if sub.kind == .Missing && !single { return x.clone() }
     if single && sub.len() != 1 { fail Error { message: "attempt to select more or less than one element" } }
-    if sub.sequence is .Some(index) && range_interval_index(x,index)? is .Some(result) { return result.clone() }
+    if sub.is_numeric() && sub.sequence is .Some(index) && range_interval_index(x,index)? is .Some(result) { return result.clone() }
     let out = Value { kind: x.kind }
     if sub.len() == 0 { return out }
     if sub.len() > MAX_LENGTH { fail Error { message: "subscript too large" } }
