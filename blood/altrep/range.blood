@@ -1,0 +1,156 @@
+namespace rblood
+
+// Compact integer and real ranges use R's ALTREP state. The length is
+// independent of the dense allocation cap. Short ranges stay inline so
+// common scalar arguments never need a materialization pass.
+@derive(Copy, Show)
+pub struct CompactRange {
+    pub first: f64
+    pub step: f64
+    pub count: u64
+}
+
+priv const COMPACT_MIN: u64 = 64
+priv const XLEN_LIMIT: u64 = 4503599627370496
+
+priv fn compact_count(x: f64) -> u64 fails { Error } {
+    if !x.is_finite() || x < 0.0 || x > XLEN_LIMIT.to_f64() {
+        fail Error { message: "invalid length or too large a vector" }
+    }
+    x.trunc().to_u64()
+}
+
+priv fn range_kind(first: f64, last: f64) -> Type {
+    if fits_integer(first) && fits_integer(last) { .Integer } else { .Double }
+}
+
+priv fn range_position(position: u64) -> Value {
+    if position > 2147483647 { number(position.to_f64()) } else { integer(position.to_i64()) }
+}
+
+// Exact integral endpoints keep unit increments distinguishable. A real
+// range can also start at a fractional value for the colon operator.
+priv fn valid_range(kind: Type, first: f64, step: f64, n: u64) -> bool {
+    if n > XLEN_LIMIT || !first.is_finite() || step.abs() != 1.0 { return false }
+    let last = if n == 0 { first } else { first + step*(n-1).to_f64() }
+    if kind == .Integer { return fits_integer(first) && fits_integer(last) }
+    kind == .Double && first.abs() <= XLEN_LIMIT.to_f64() && last.abs() <= XLEN_LIMIT.to_f64()
+}
+
+priv fn range_value(kind: Type, first: f64, step: f64, n: u64) -> Value fails { Error } {
+    if !valid_range(kind,first,step,n) { fail Error { message: "invalid compact sequence" } }
+    if n < COMPACT_MIN {
+        return Value { kind,nums: Vec.from_fn(n) { i => first+step*i.to_f64() },
+            compact: n > 1 && first == first.trunc() }
+    }
+    Value { kind,compact: true,sequence: .Some(CompactRange { first,step,count: n }) }
+}
+
+// Valid only for an in-bounds element of a numeric or logical vector.
+// Subscript handling and the embedding API use Value.at for bounds checks.
+pub fn Value.numeric_at(v: Value, i: u64) -> f64 {
+    if v.sequence is .Some(seq) { return seq.first+seq.step*i.to_f64() }
+    v.nums[i]
+}
+
+// Extract a dense numeric region without forcing or changing the source.
+// Retain the missingness bitmap and the storage type on ordinary vectors.
+pub fn Value.region(v: Value, start: u64, count: u64) -> Value fails { Error } {
+    if !v.is_numeric() { fail Error { message: "expected a numeric vector" } }
+    if start > v.len() || count > v.len()-start { fail Error { message: "subscript out of bounds" } }
+    if count > MAX_LENGTH { fail Error { message: "region too large" } }
+    let out = Value { kind: v.kind,nums: Vec.from_fn(count) { i => v.numeric_at(start+i) } }
+    if start < v.na.len() { out.na = v.na.slice(start,std.num.min(start+count,v.na.len())) }
+    out
+}
+
+priv fn compact_deparse(v: Value) -> str {
+    if v.len() == 0 { return if v.kind == .Double { "numeric(0)" } else { "integer(0)" } }
+    let range = "${v.text(0)}:${v.text(v.len()-1)}"
+    if v.kind == .Double { "as.double($range)" } else { range }
+}
+
+priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool {
+    if a.sequence is .Some(left) && b.sequence is .Some(right) {
+        return left.count == right.count && same_number(left.first,right.first,options) && left.step == right.step
+    }
+    for i in 0..a.len() {
+        if a.is_na(i) || b.is_na(i) || !same_number(a.numeric_at(i),b.numeric_at(i),options) { return false }
+    }
+    true
+}
+
+// Fallback operations receive a private dense copy. This keeps replacement
+// and coercion from modifying other names bound to the same compact range.
+priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error } {
+    if depth > 160 { fail Error { message: "vector nested too deeply" } }
+    if x.sequence is .Some(seq) {
+        if seq.count > budget { fail Error { message: "compact vector too large to materialize" } }
+        budget -= seq.count
+        x.nums = Vec.from_fn(seq.count) { i => seq.first + seq.step*i.to_f64() }
+        x.sequence = .None
+    }
+    for child in mut x.items { expand_ranges(mut child,mut budget,depth+1)? }
+    if !x.attrs.is_empty() {
+        let pending: Vec<str> = []
+        for key in x.attrs.keys_view() {
+            if x.attrs.get_view(key) is .Some(attr) && contains_range(attr,depth+1) { pending.push(key.clone()) }
+        }
+        for key in pending {
+            let attr = x.attrs.lookup(key) ?? Value {}
+            expand_ranges(mut attr,mut budget,depth+1)?
+            x.attrs.insert(key.clone(),move attr)
+        }
+    }
+}
+
+pub fn Value.materialized(v: Value) -> Value fails { Error } {
+    let result = v.clone()
+    let budget = MAX_LENGTH
+    expand_ranges(mut result,mut budget,0)?
+    result
+}
+
+priv fn contains_range(x: Value, depth: u64) -> bool {
+    if x.sequence.is_some() || depth > 160 { return true }
+    for item in x.items { if contains_range(item,depth+1) { return true } }
+    for key in x.attrs.keys_view() {
+        if x.attrs.get_view(key) is .Some(attr) && contains_range(attr,depth+1) { return true }
+    }
+    false
+}
+
+priv fn dense_arguments(args: Vec<Value>) -> Vec<Value> fails { Error } {
+    let result = args.clone()
+    for arg in mut result {
+        let budget = MAX_LENGTH
+        expand_ranges(mut arg,mut budget,0)?
+    }
+    result
+}
+
+priv fn altrep_needs_dense(name: str, args: Vec<Value>) -> bool {
+    // These operations only inspect metadata, preserve the value verbatim,
+    // or read through Value.at / Value.text / the serialization layer.
+    if name is "list" | "pairlist" | "identity" | "invisible" | "force" | "length" | "lengths" |
+        "storage.mode" | "mode" | "typeof" | "class" | "oldClass" | "names" | "dim" | "dimnames" |
+        "attributes" | "attr" | "comment" | "nrow" | "ncol" | "NROW" | "NCOL" |
+        "seq_along" | "seq_len" | "seq" | "seq.int" | ":" |
+        "serialize" | "save" | "saveRDS" | "save.image" | "makeLazyLoadDB" | "lazyLoadDBinsertValue" |
+        "print" | "print.default" | "identical" | "deparse" | "deparse1" | "dput" | "assign" |
+        "is.recursive" | "is.language" | "is.name" | "is.expression" | "is.call" | "is.symbol" { return false }
+    for x in args {
+        if !contains_range(x,0) { continue }
+        // A trace or a weak reference must see the original object. Formula
+        // data stays lazy until the selected rows enter a numerical kernel.
+        if family(name) is .Some(group) && (group is .SexpTools | .Resource | .Formula) { return false }
+        if vector_op(name) is .Some(.Predicate) { return false }
+        if args[0].kind == .List && args[0].classes.is_empty() &&
+            (name is "[" | "[[" | "$" | ".subset" | ".subset2") {
+            for i in 1..args.len() { if contains_range(args[i],0) { return true } }
+            return false
+        }
+        return true
+    }
+    false
+}

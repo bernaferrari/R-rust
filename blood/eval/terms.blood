@@ -44,8 +44,8 @@ priv fn cross_terms(mut result: Vec<Vec<u64>>, left: Vec<Vec<u64>>, right: Vec<V
 
 priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec<u64>> fails { Error } {
     if expr.is_numeric() && expr.len() == 1 {
-        if expr.nums[0] == 1.0 { terms.intercept = positive; return [] }
-        if expr.nums[0] == 0.0 { terms.intercept = !positive; return [] }
+        if expr.numeric_at(0) == 1.0 { terms.intercept = positive; return [] }
+        if expr.numeric_at(0) == 0.0 { terms.intercept = !positive; return [] }
         fail Error { message: "invalid model formula in ExtractVars" }
     }
     let groups: Vec<Vec<u64>> = []
@@ -68,7 +68,8 @@ priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec
         if expr.items.len() == 3 && op is "+" | "-" | "*" | ":" | "/" | "^" | "%in%" {
             let left = expand_formula(mut terms,expr.items[1],positive)?
             if op == "^" {
-                let power = expr.items[2].nums.get_cloned(0) ?? 0.0
+                let exponent = expr.items[2]
+                let power = if exponent.is_numeric() && exponent.len() == 1 { exponent.numeric_at(0) } else { 0.0 }
                 if power < 2.0 || power > 160.0 || power != power.trunc() { fail Error { message: "invalid power in formula" } }
                 groups = left.clone()
                 for _ in 1..power.to_u64() {
@@ -204,10 +205,16 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
         }
         return scope_candidates(current,other,name == "add.scope")
     }
-    let drop = if name == "drop.terms" && args.len() > 1 { args[1].nums.clone() } else { [] }
+    let dropping = name == "drop.terms" && args.len() > 1
     let rhs = Value {}
     for i in 0..terms.groups.len() {
-        if drop.contains((i+1).to_f64()) { continue }
+        if dropping {
+            let target = (i+1).to_f64()
+            if args[1].sequence is .Some(seq) {
+                let at = (target-seq.first)*seq.step
+                if at >= 0.0 && at < seq.count.to_f64() && at.trunc() == at { continue }
+            } else if args[1].nums.contains(target) { continue }
+        }
         let item = Value {}
         for j in terms.groups[i] {
             if item.kind == .Null { item = terms.predictors[j].clone() }

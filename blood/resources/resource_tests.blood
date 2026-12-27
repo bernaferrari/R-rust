@@ -1,0 +1,65 @@
+namespace rblood
+
+test "external pointer identity and edges survive a stream without a host token" {
+    let s = Session.new()
+    let pointer = s.new_external_pointer(0,string("cache"),Value {})?
+    s.set_external_pointer_protected(pointer,pointer)?
+    assert s.external_pointer_token(pointer)? == .Some(0)
+    assert same_value(s.external_pointer_protected(pointer)?,pointer)
+    s.clear_external_pointer(pointer)?
+    assert s.external_pointer_token(pointer)? == .None
+    assert same_value(s.external_pointer_tag(pointer)?,string("cache"))
+    let same = s.run("p <- new.externalptr(tag='db'); externalptr.protected(p) <- p; y <- unserialize(serialize(list(p,p),NULL)); a <- y[[1]]; identical(a,y[[2]]) && identical(externalptr.protected(a),a) && identical(externalptr.tag(a),'db') && !identical(p,a)")?
+    assert same_value(same,logical(true))
+}
+
+test "weak values only retain other keys after the first key becomes reachable" {
+    let s = Session.new()
+    let value = s.run("a <- new.env(); b <- new.env(); w <- new.weakref(a,b); v <- new.weakref(b,42L); rm(b); invisible(gc()); weakref.value(v)")?
+    assert same_value(value,integer(42))
+    let dead = s.run("rm(a); invisible(gc()); is.null(weakref.key(w)) && is.null(weakref.value(v))")?
+    assert same_value(dead,logical(true))
+}
+
+test "forced promises release their evaluation environment" {
+    let s = Session.new()
+    let x = s.run("done <- FALSE; d <- new.env(); e <- new.env(); invisible(reg.finalizer(e,function(x) done <<- TRUE)); delayedAssign('value',42,eval.env=e,assign.env=d); rm(e); invisible(gc()); before <- done; invisible(d[['value']]); invisible(gc()); !before && done")?
+    assert same_value(x,logical(true))
+}
+
+test "automatic finalizers disarm before callbacks and can resurrect their argument" {
+    let s = Session.new()
+    let x = s.run("out <- NULL; n <- 0L; e <- new.env(); e[['x']] <- 9L; invisible(reg.finalizer(e,function(obj) { n <<- n+1L; out <<- obj; invisible(gc()) })); rm(e); invisible(gc()); invisible(gc()); c(out[['x']],n)")?
+    assert x.nums == [9.0,1.0]
+}
+
+test "manual weak finalization is idempotent even from inside a callback" {
+    let s = Session.new()
+    let result = s.run("e <- new.env(); n <- 0L; w <- new.weakref(e,1L,function(x) { n <<- n+1L; run.weakref.finalizer(w) }); run.weakref.finalizer(w); run.weakref.finalizer(w); is.null(weakref.key(w)) && n == 1L")?
+    assert same_value(result,logical(true))
+}
+
+test "shutdown drains on-exit registrations once and contains callback errors" {
+    let s = Session.new()
+    let _ = s.run("x <- new.env(); invisible(reg.finalizer(x,function(x) cat('A'),TRUE)); invisible(reg.finalizer(x,function(x) stop('boom'),TRUE)); invisible(reg.finalizer(x,function(x) cat('B'),TRUE)); invisible(reg.finalizer(x,function(x) cat('C')))")?
+    s.finish()?
+    s.finish()?
+    assert s.output() == "BA"
+    assert s.diagnostics().contains("boom")
+}
+
+test "size accounting rounds vector cells and counts shared character payloads once" {
+    let s = Session.new()
+    let x = s.run("c(as.numeric(object.size(NULL)),as.numeric(object.size(1L)),as.numeric(object.size(c('x','x'))))")?
+    assert x.nums == [0.0,56.0,120.0]
+}
+
+test "collection timing accumulates host samples only while enabled" {
+    let s = Session.new()
+    let _ = s.run("gc.time()")?
+    s.record_collection_time([1.0,2.0,3.0,0.0,0.0])?
+    let elapsed = s.run("gc.time(FALSE)")?
+    s.record_collection_time([0.0,0.0,3.0,0.0,0.0])?
+    assert elapsed.nums == [1.0,2.0,3.0,0.0,0.0]
+    assert same_value(s.run("gc.time(FALSE)")?,elapsed)
+}

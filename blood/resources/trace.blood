@@ -1,0 +1,319 @@
+namespace rblood
+
+// Arena indices are stable but are not roots. Follow the graph starting
+// at the current evaluation, retained host handles and installed registries.
+// Queued arena edges keep cyclic or very deep lexical scopes off the stack.
+priv struct ResourceMarks {
+    frames: Set<u64> = Set.new()
+    closures: Set<u64> = Set.new()
+    promises: Set<u64> = Set.new()
+    code: Set<u64> = Set.new()
+    literals: Set<u64> = Set.new()
+    plans: Set<u64> = Set.new()
+    gnu_code: Set<u64> = Set.new()
+    databases: Set<u64> = Set.new()
+    records: Set<u64> = Set.new()
+    pointers: Set<u64> = Set.new()
+    weak: Set<u64> = Set.new()
+    slots: Set<u64> = Set.new()
+}
+
+@derive(Copy)
+priv enum ResourceEdge {
+    Frame(u64)
+    Closure(u64)
+    Promise(u64)
+    Node(u64)
+    Plan(u64)
+    Bytecode(u64)
+    Database(u64)
+    Pointer(u64)
+}
+
+priv struct ResourceTrace {
+    live: ResourceMarks = ResourceMarks {}
+    work: Vec<ResourceEdge> = []
+    code_waiters: Map<u64,u64> = Map.new()
+    frame_waiters: Map<u64,u64> = Map.new()
+    pointer_waiters: Map<u64,u64> = Map.new()
+    next: Vec<u64> = []
+}
+
+priv fn trace_edge(mut t: ResourceTrace, edge: ResourceEdge) {
+    let fresh = match edge {
+        .Frame(id) => t.live.frames.insert(id)
+        .Closure(id) => t.live.closures.insert(id)
+        .Promise(id) => t.live.promises.insert(id)
+        .Node(id) => t.live.code.insert(id)
+        .Plan(id) => t.live.plans.insert(id)
+        .Bytecode(id) => t.live.gnu_code.insert(id)
+        .Database(id) => t.live.databases.insert(id)
+        .Pointer(id) => t.live.pointers.insert(id)
+    }
+    if fresh { t.work.push(edge) }
+}
+
+priv fn trace_value_map(mut t: ResourceTrace, values: Map<str,Value>) {
+    for key in values.keys_view() {
+        if values.get_view(key) is .Some(value) { trace_value(mut t,value) }
+    }
+}
+
+priv fn trace_value(mut t: ResourceTrace, x: Value) {
+    match x.kind {
+        .Environment => trace_edge(mut t,.Frame(x.id))
+        .Closure => trace_edge(mut t,.Closure(x.id))
+        .ExternalPtr => trace_edge(mut t,.Pointer(x.id))
+        .WeakRef => { let _ = t.live.weak.insert(x.id) }
+        _ => {}
+    }
+    if x.plan is .Some(id) { trace_edge(mut t,.Plan(id)) }
+    if x.bytecode is .Some(id) { trace_edge(mut t,.Bytecode(id)) }
+    for child in x.items { trace_value(mut t,child) }
+    if !x.attrs.is_empty() { trace_value_map(mut t,x.attrs) }
+}
+
+priv fn trace_actuals(mut t: ResourceTrace, values: Vec<Actual>) {
+    for arg in values { trace_edge(mut t,.Promise(arg.promise)) }
+}
+
+priv fn trace_handles(s: Runtime, mut t: ResourceTrace, move handles: Vec<Sexp>) {
+    let refs: Vec<Value> = []
+    let promises: Vec<u64> = []
+    heap_trace(s.heap,move handles,mut t.live.slots,mut refs,mut promises)
+    for value in refs { trace_value(mut t,value) }
+    for id in promises { trace_edge(mut t,.Promise(id)) }
+}
+
+priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
+    if frame.parent is .Some(parent) { trace_edge(mut t,.Frame(parent)) }
+    if frame.function_id is .Some(id) { trace_edge(mut t,.Closure(id)) }
+    if frame.invocation is .Some(node) { trace_edge(mut t,.Node(node)) }
+    for node in frame.exits { trace_edge(mut t,.Node(node)) }
+    trace_actuals(mut t,frame.actuals)
+    trace_actuals(mut t,frame.dots)
+    if frame.method is .Some(state) {
+        trace_edge(mut t,.Frame(state.call_env))
+        trace_edge(mut t,.Frame(state.def_env))
+        if state.invocation is .Some(node) { trace_edge(mut t,.Node(node)) }
+        trace_actuals(mut t,state.actuals)
+    }
+    for name in frame.locals.keys_view() {
+        let .Some(binding) = frame.locals.get_view(name) else { continue }
+        match binding {
+            .Active(fun) => trace_value(mut t,fun)
+            .Lazy(id) => trace_edge(mut t,.Promise(id))
+            .Stored(handle) => trace_handles(s,mut t,[handle])
+        }
+    }
+}
+
+priv fn trace_promise(s: Runtime, mut t: ResourceTrace, p: Promise) {
+    // substitute() can still read the expression after forcing. Forcing
+    // releases the evaluation environment, even if the result is NULL.
+    if p.result is .Some(handle) {
+        trace_handles(s,mut t,[handle])
+    }
+    else { trace_edge(mut t,.Frame(p.env)) }
+    if p.lazy_record is .Some(id) {
+        if p.result.is_none() && id < s.packages.records.len() && t.live.records.insert(id) {
+            trace_edge(mut t,.Database(s.packages.records[id].database))
+        }
+    } else if p.result.is_none() || p.env != 0 || p.node != 0 {
+        trace_edge(mut t,.Node(p.node))
+    }
+}
+
+priv fn trace_registry(s: Runtime, mut t: ResourceTrace) {
+    for name in s.packages.loaded.keys_view() {
+        let .Some(ns) = s.packages.loaded.get_view(name) else { continue }
+        trace_edge(mut t,.Frame(ns.scope))
+        trace_edge(mut t,.Frame(ns.imports))
+        trace_edge(mut t,.Frame(ns.exports))
+        if ns.metadata is .Some(id) { trace_edge(mut t,.Frame(id)) }
+        if ns.method_table is .Some(id) { trace_edge(mut t,.Frame(id)) }
+        if ns.lazy_data is .Some(id) { trace_edge(mut t,.Frame(id)) }
+        trace_value_map(mut t,ns.methods)
+        trace_value_map(mut t,ns.imported)
+    }
+    trace_value_map(mut t,s.packages.methods)
+    for key in s.packages.callbacks.keys_view() {
+        if s.packages.callbacks.get_view(key) is .Some(hooks) {
+            for hook in hooks { trace_value(mut t,hook) }
+        }
+    }
+    for id in s.packages.exec_hooks.keys_view() {
+        trace_edge(mut t,.Closure(id))
+        if s.packages.exec_hooks.lookup(id) is .Some(db) { trace_edge(mut t,.Database(db)) }
+    }
+    for name in s.classes.keys_view() {
+        if s.classes.get_view(name) is .Some(def) {
+            trace_value_map(mut t,def.prototype)
+            trace_value(mut t,def.validity)
+        }
+    }
+    for name in s.methods.generics.keys_view() {
+        let .Some(generic) = s.methods.generics.get_view(name) else { continue }
+        trace_edge(mut t,.Frame(generic.owner))
+        trace_value(mut t,generic.definition)
+        trace_value(mut t,generic.fallback)
+        for method in generic.entries { trace_value(mut t,method.definition) }
+    }
+    for name in s.methods.coercions.keys_view() {
+        if s.methods.coercions.get_view(name) is .Some(entry) { trace_value_map(mut t,entry) }
+    }
+    for name in s.methods.replacements.keys_view() {
+        if s.methods.replacements.get_view(name) is .Some(entry) { trace_value_map(mut t,entry) }
+    }
+    for active in s.methods.active {
+        trace_value(mut t,active.method)
+        trace_actuals(mut t,active.actuals)
+        for method in active.remaining { trace_value(mut t,method.definition) }
+    }
+}
+
+priv fn trace_roots(s: Runtime, mut t: ResourceTrace, result: Value) {
+    for i in 0..3 { trace_edge(mut t,.Frame(i)) }
+    for id in s.search { trace_edge(mut t,.Frame(id)) }
+    for id in s.stack { trace_edge(mut t,.Frame(id)) }
+    for node in s.program_roots { trace_edge(mut t,.Node(node)) }
+    if s.current_call is .Some(node) { trace_edge(mut t,.Node(node)) }
+    trace_value(mut t,result)
+    trace_handles(s,mut t,heap_handles(s.heap))
+    trace_value(mut t,s.datasets)
+    trace_value_map(mut t,s.options)
+    trace_value_map(mut t,s.compiler_options)
+    for handler in s.handlers {
+        trace_edge(mut t,.Frame(handler.env))
+        trace_value(mut t,handler.fun)
+    }
+    for restart in s.restarts { trace_value(mut t,restart.handler) }
+    for sink in s.streams.output { trace_value(mut t,sink.con) }
+    if s.streams.messages is .Some(con) { trace_value(mut t,con) }
+    for id in s.streams.bindings.keys_view() {
+        if s.streams.bindings.get_view(id) is .Some(binding) { trace_edge(mut t,.Frame(binding.env)) }
+    }
+    trace_value_map(mut t,s.device.current.parameters)
+    for surface in s.device.idle { trace_value_map(mut t,surface.parameters) }
+    trace_registry(s,mut t)
+}
+
+// Weak values and finalizers become strong only after a live key is
+// discovered. Index registrations by key so a chain of weak values
+// exposing other keys reaches its fixed point in a single worklist pass.
+priv fn trace_waiters(s: Runtime, mut t: ResourceTrace, first: u64) {
+    let i = first
+    while i < s.resources.weak.len() {
+        let w = s.resources.weak[i]
+        let _ = t.live.weak.insert(i)
+        trace_value(mut t,w.key)
+        trace_value(mut t,w.payload)
+        trace_value(mut t,w.finalizer)
+        i = t.next[i]
+    }
+}
+
+priv fn trace_runtime(s: Runtime, result: Value) -> ResourceMarks {
+    trace_for_sweep(s,result,false)
+}
+
+priv fn trace_for_sweep(s: Runtime, result: Value, hold_registered: bool) -> ResourceMarks {
+    let t = ResourceTrace {}
+    for i in 0..s.resources.weak.len() {
+        let key = s.resources.weak[i].key
+        if hold_registered && key.kind != .Null { trace_value(mut t,key) }
+        let next = std.u64.MAX
+        if key.kind == .Environment {
+            next = t.frame_waiters.lookup(key.id) ?? std.u64.MAX
+            t.frame_waiters.insert(key.id,i)
+        } else if key.kind == .ExternalPtr {
+            next = t.pointer_waiters.lookup(key.id) ?? std.u64.MAX
+            t.pointer_waiters.insert(key.id,i)
+        } else if key.kind == .Expression && key.bytecode is .Some(id) {
+            next = t.code_waiters.lookup(id) ?? std.u64.MAX
+            t.code_waiters.insert(id,i)
+        }
+        t.next.push(next)
+    }
+    trace_roots(s,mut t,result)
+    while (try t.work.pop()) is .Ok(edge) {
+        match edge {
+            .Frame(id) => {
+                if id >= s.frames.len() { continue }
+                trace_frame(s,mut t,s.frames[id])
+                if t.frame_waiters.lookup(id) is .Some(first) { trace_waiters(s,mut t,first) }
+            }
+            .Pointer(id) => {
+                if !pointer_live(s,id) { continue }
+                trace_value(mut t,s.resources.pointers[id].protected)
+                trace_value(mut t,s.resources.pointers[id].tag)
+                if t.pointer_waiters.lookup(id) is .Some(first) { trace_waiters(s,mut t,first) }
+            }
+            .Closure(id) => {
+                if id >= s.closures.len() { continue }
+                let fun = s.closures[id]
+                trace_edge(mut t,.Frame(fun.env))
+                trace_edge(mut t,.Node(fun.node))
+                if fun.plan is .Some(plan) { trace_edge(mut t,.Plan(plan)) }
+                if fun.bytecode is .Some(bc) { trace_edge(mut t,.Bytecode(bc)) }
+            }
+            .Promise(id) => {
+                if id < s.promises.len() { trace_promise(s,mut t,s.promises[id]) }
+            }
+            .Node(id) => {
+                if id >= s.code.len() { continue }
+                let node = s.code[id]
+                if node.kind == .Constant && node.literal < s.literals.len() && t.live.literals.insert(node.literal) {
+                    trace_value(mut t,s.literals[node.literal])
+                }
+                for child in node.args { trace_edge(mut t,.Node(child)) }
+            }
+            .Plan(id) => {
+                if id >= s.plans.len() { continue }
+                let plan = s.plans[id]
+                for x in plan.constants { trace_value(mut t,x) }
+                for inst in plan.code {
+                    // The branch destination and argument count operands
+                    // are instruction metadata. Store's operand is an AST.
+                    if inst.op is .Lookup | .Store | .Guard | .Invoke | .Bind | .Interpret {
+                        trace_edge(mut t,.Node(inst.node))
+                    }
+                    if inst.op is .Store { trace_edge(mut t,.Node(inst.operand)) }
+                }
+            }
+            .Bytecode(id) => {
+                if id >= s.gnu_code.len() { continue }
+                if t.code_waiters.lookup(id) is .Some(first) { trace_waiters(s,mut t,first) }
+                trace_value(mut t,s.gnu_code[id].words)
+                for constant in s.gnu_code[id].constants { trace_value(mut t,constant) }
+            }
+            .Database(id) => {
+                if id >= s.packages.databases.len() { continue }
+                let db = s.packages.databases[id]
+                trace_edge(mut t,.Frame(db.scope))
+                if db.hook is .Some(hook) { trace_value(mut t,hook) }
+                if db.root_promise is .Some(p) { trace_edge(mut t,.Promise(p)) }
+                trace_value(mut t,db.variables)
+                trace_value_map(mut t,db.references)
+                trace_value_map(mut t,db.restored)
+            }
+        }
+    }
+    // Canonical wrappers remain valid while their backing arenas are
+    // reachable. The weak table never makes a frame or promise reachable.
+    for key in s.heap.references.keys_view() {
+        let .Some(x) = s.heap.references.lookup(key) else { continue }
+        if !heap_valid(s.heap,x) { continue }
+        let cell = s.heap.slots[x.slot-1]
+        let .Reference(id) = cell.payload else { continue }
+        let live = match cell.kind {
+            .Environment => t.live.frames.contains(id)
+            .Promise => t.live.promises.contains(id)
+            .ExternalPtr => t.live.pointers.contains(id)
+            .WeakRef => t.live.weak.contains(id)
+            _ => false
+        }
+        if live { let _ = t.live.slots.insert(x.slot) }
+    }
+    t.live
+}

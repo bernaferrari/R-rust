@@ -1,0 +1,95 @@
+namespace rblood
+
+// A literal subscript has no effects and cannot invoke a user callback.
+// Reject partial matching, classed objects, deletion, extensions and custom
+// accessors here, before allocating anything or evaluating any index twice.
+priv fn list_path_index(s: Runtime, env: u64, x: Sexp, node: rblood.syntax.Node, writing: bool) -> Option<u64> {
+    if node.args.len() != 3 || x.is_nil() || s.heap.slots[x.slot-1].kind != .Vector { return .None }
+    let op = s.code[node.args[0]].text
+    if !(op is "$" | "[[") || locate_binding(s,env,op).is_some() { return .None }
+    if writing && locate_binding(s,env,"${op}<-").is_some() { return .None }
+    if node.names.len() != 2 || !node.names[0].is_empty() || !node.names[1].is_empty() { return .None }
+    let sub = s.code[node.args[2]]
+    let keyed = op == "$" || sub.kind == .String
+    if op == "$" && !(sub.kind is .String | .Symbol | .Quoted) { return .None }
+    if s.heap.metadata.get_view(x.slot) is .Some(meta) {
+        if !meta.shape.classes.is_empty() || meta.shape.s4 || !meta.shape.dim.is_empty() { return .None }
+        if keyed {
+            if sub.text.is_empty() { return .None }
+            let .Ok(i) = try meta.shape.names.index_of(sub.text) else { return .None }
+            if meta.shape.name_na.get_cloned(i) ?? false { return .None }
+            return .Some(i)
+        }
+    }
+    if keyed || !(sub.kind is .Number | .Integer) { return .None }
+    let .Ok(k) = try std.num.parse_f64(sub.text) else { return .None }
+    if !k.is_finite() || k != k.trunc() || k < 1.0 || k > MAX_LENGTH.to_f64() { return .None }
+    .Some(k.to_u64()-1)
+}
+
+priv fn replace_list_path(mut s: Runtime, env: u64, target: u64, key: str, object: Sexp,
+        path: Vec<u64>, rhs: Value) -> bool fails { Error } {
+    if rhs.kind is .Null | .Missing || !heap_valid(s.heap,object) { return false }
+    let parents: Vec<Sexp> = []
+    let indices: Vec<u64> = []
+    let current = object
+    let j = path.len()
+    while j > 0 {
+        j -= 1
+        let .Some(i) = list_path_index(s,env,current,s.code[path[j]],true) else { return false }
+        let .Children(items) = s.heap.slots[current.slot-1].payload else { return false }
+        if i >= items.len() { return false }
+        parents.push(current)
+        indices.push(i)
+        current = items[i]
+    }
+    check_binding(s,target,key)?
+    let result = heap_store(mut s.heap,rhs.clone(),0)?
+    j = parents.len()
+    while j > 0 {
+        j -= 1
+        let parent = parents[j]
+        let .Children(old) = s.heap.slots[parent.slot-1].payload else { fail stale_sexp() }
+        let links = old.clone()
+        links[indices[j]] = result
+        let n = links.len()
+        result = publish_vector(mut s.heap,parent,.Vector,.Children(move links),n)?
+    }
+    if target == 0 && key == ".Random.seed" { s.seed_changed = true }
+    s.frames[target].locals.insert(key.clone(),.Stored(result))
+    true
+}
+
+// The callee has already resolved to a primitive. Only bypass argument
+// expansion for ordinary unclassed vectors with a direct, non-lazy binding.
+priv fn stored_primitive(s: Runtime, env: u64, name: str, call: rblood.syntax.Node) -> Option<Value> fails { Error } {
+    if !(name is "length" | "typeof" | "$" | "[[") || call.args.len() < 2 { return .None }
+    let .Some(x) = stored_symbol(s,env,call.args[1]) else { return .None }
+    let kind = heap_type(s.heap,x)?
+    if name is "$" | "[[" {
+        let .Some(i) = list_path_index(s,env,x,call,false) else { return .None }
+        let .Children(items) = s.heap.slots[x.slot-1].payload else { return .None }
+        if i >= items.len() { return .None }
+        return .Some(heap_value(s.heap,items[i])?)
+    }
+    if call.args.len() != 2 || !call.names[0].is_empty() { return .None }
+    if s.heap.metadata.get_view(x.slot) is .Some(meta) && (meta.shape.s4 || !meta.shape.classes.is_empty()) {
+        return .None
+    }
+    let mode = match kind {
+        .Nil => "NULL"
+        .Logical => "logical"
+        .Integer => "integer"
+        .Real => "double"
+        .Complex => "complex"
+        .String => "character"
+        .Raw => "raw"
+        .Vector => "list"
+        .Expression => "expression"
+        .Pairlist => "pairlist"
+        .Language => "language"
+        _ => return .None
+    }
+    if name == "typeof" { return .Some(string(mode)) }
+    .Some(range_position(heap_length(s.heap,x)?))
+}

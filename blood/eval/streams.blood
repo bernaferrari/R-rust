@@ -34,7 +34,7 @@ priv fn publish_text(mut s: Runtime, con: Value, closing: bool) fails { Error } 
     let id = handle(s.files,con)?
     let .Some(target) = s.streams.bindings.lookup(id) else { return }
     let lines = text_lines(s.files,id,closing)?
-    s.frames[target.env].locals.insert(target.key.clone(),.Bound(move lines))
+    store_local(mut s,target.env,target.key,move lines)?
     if closing {
         let _ = s.frames[target.env].locked_bindings.remove(target.key)
         let _ = s.streams.bindings.remove(id)

@@ -245,6 +245,8 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         }
         "typeof" | "storage.mode" | "mode" => {
             if x.kind == .Expression && x.bytecode.is_some() { return string("bytecode") }
+            if x.formal { return string("S4") }
+            if x.kind == .Builtin && primitive_special(x.strings.get_cloned(0) ?? "") { return string(if name == "typeof" { "special" } else { "function" }) }
             if x.pairlist { return string("pairlist") }
             if name == "mode" && x.kind is .Integer | .Double { return string("numeric") }
             if name != "typeof" && x.kind is .Closure | .Builtin { return string("function") }

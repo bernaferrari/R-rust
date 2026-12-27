@@ -1,0 +1,203 @@
+namespace rblood
+
+priv fn stored_symbol(s: Runtime, env: u64, node: u64) -> Option<Sexp> {
+    if node >= s.code.len() { return .None }
+    let symbol = s.code[node]
+    if !(symbol.kind is .Symbol | .Quoted) || named_constant(symbol).is_some() { return .None }
+    let .Some(scope) = locate_binding(s,env,symbol.text) else { return .None }
+    let .Some(binding) = s.frames[scope].locals.get_view(symbol.text) else { return .None }
+    match binding {
+        .Stored(handle) => .Some(handle)
+        .Lazy(id) => s.promises[id].result
+        .Active(_) => .None
+    }
+}
+
+priv fn share_assignment(mut s: Runtime, env: u64, lhs: u64, rhs: u64, outer: bool) -> bool fails { Error } {
+    let node = s.code[lhs]
+    if !(node.kind is .Symbol | .Quoted) { return false }
+    let .Some(handle) = stored_symbol(s,env,rhs) else { return false }
+    let target = if outer { locate_binding(s,s.frames[env].parent ?? 0,node.text) ?? 0 } else { env }
+    if s.frames[target].locals.get_view(node.text) is .Some(.Active(_)) { return false }
+    check_binding(s,target,node.text)?
+    if target == 0 && node.text == ".Random.seed" { s.seed_changed = true }
+    let _ = heap_symbol(mut s.heap,node.text)
+    s.frames[target].locals.insert(node.text.clone(),.Stored(handle))
+    true
+}
+
+// Allocation-heavy loops can temporarily retain many discarded versions
+// of a binding. Here all frames, including transient ones, are roots. This
+// pass only releases immutable vector storage and never runs guest code.
+priv fn trim_binding_heap(mut s: Runtime) {
+    if s.heap.allocations < std.num.max(65536,s.heap.threshold*2) { return }
+    let handles: Vec<Sexp> = []
+    for frame in s.frames {
+        for key in frame.locals.keys_view() {
+            if frame.locals.get_view(key) is .Some(.Stored(h)) { handles.push(h) }
+        }
+    }
+    for p in s.promises {
+        if p.result is .Some(handle) { handles.push(handle) }
+    }
+    sweep_slots(mut s.heap,handles)
+    s.resources.pending = true
+}
+
+priv fn sexp_index(heap: SexpHeap, x: Sexp, expected: Sexptype) -> u64 fails { Error } {
+    if heap_type(heap,x)? != expected || x.is_nil() { fail Error { message: "unexpected SEXP type" } }
+    let .Reference(id) = heap.slots[x.slot-1].payload else { fail stale_sexp() }
+    id
+}
+
+pub fn Session.global_env(mut s: Session) -> Sexp { heap_reference(mut s.runtime.heap,.Environment,0) }
+pub fn Session.empty_env(mut s: Session) -> Sexp { heap_reference(mut s.runtime.heap,.Environment,1) }
+pub fn Session.base_env(mut s: Session) -> Sexp { heap_reference(mut s.runtime.heap,.Environment,2) }
+
+pub fn Session.new_env(mut s: Session, parent: Sexp) -> Sexp fails { Error } {
+    let outer = sexp_index(s.runtime.heap,parent,.Environment)?
+    let id = s.runtime.frames.len()
+    s.runtime.frames.push(Frame { parent: .Some(outer) })
+    s.runtime.captures += 1
+    heap_reference(mut s.runtime.heap,.Environment,id)
+}
+
+pub fn Session.enclos(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = sexp_index(s.runtime.heap,x,.Environment)?
+    if id >= s.runtime.frames.len() { fail stale_sexp() }
+    let .Some(outer) = s.runtime.frames[id].parent else { return Sexp {} }
+    heap_reference(mut s.runtime.heap,.Environment,outer)
+}
+
+pub fn Session.closure_env(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = sexp_index(s.runtime.heap,x,.Closure)?
+    if id >= s.runtime.closures.len() { fail stale_sexp() }
+    let env = s.runtime.closures[id].env
+    heap_reference(mut s.runtime.heap,.Environment,env)
+}
+
+priv fn dots_handle(mut s: Runtime, env: u64) -> Sexp fails { Error } {
+    let tail = Sexp {}
+    let i = s.frames[env].dots.len()
+    while i > 0 {
+        i -= 1
+        let item = s.frames[env].dots[i]
+        let promise = heap_reference(mut s.heap,.Promise,item.promise)
+        let tag = if item.name.is_empty() { Sexp {} } else { heap_symbol(mut s.heap,item.name) }
+        tail = heap_cons(mut s.heap,.Dots,promise,tail,tag)?
+    }
+    tail
+}
+
+// Return an unevaluated promise handle when a binding is lazy, including
+// lazy-load records. Active bindings retain their ordinary getter behavior.
+pub fn Session.find_var(mut s: Session, symbol: Sexp, environment: Sexp, inherits: bool) -> Sexp fails { Error } {
+    let name = symbol_name(s.runtime.heap,symbol)?
+    let env = sexp_index(s.runtime.heap,environment,.Environment)?
+    if env >= s.runtime.frames.len() { fail stale_sexp() }
+    let scope = env
+    loop {
+        if name == "..." && s.runtime.frames[scope].has_dots { return dots_handle(mut s.runtime,scope)? }
+        if s.runtime.frames[scope].locals.lookup(name) is .Some(binding) {
+            match binding {
+                .Stored(h) => return h
+                .Lazy(id) => return heap_reference(mut s.runtime.heap,.Promise,id)
+                .Active(_) => break
+            }
+        }
+        if scope == 2 && base_symbol(name) { break }
+        if !inherits { return s.unbound_value() }
+        let .Some(parent) = s.runtime.frames[scope].parent else { return s.unbound_value() }
+        scope = parent
+    }
+    let value = lookup_symbol(mut s.runtime,scope,name,false) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid transfer from an active binding" }
+    }
+    s.sexp(move value)?
+}
+
+pub fn Session.define_var(mut s: Session, symbol: Sexp, value: Sexp, environment: Sexp) fails { Error } {
+    let name = symbol_name(s.runtime.heap,symbol)?
+    let env = sexp_index(s.runtime.heap,environment,.Environment)?
+    if !s.alive(value) || env >= s.runtime.frames.len() { fail stale_sexp() }
+    if name.is_empty() { fail Error { message: "invalid variable name" } }
+    check_binding(s.runtime,env,name)?
+    if s.runtime.frames[env].locals.get_view(name) is .Some(.Active(_)) {
+        let buffer = s.value(value)?
+        bind_value(mut s.runtime,env,name,move buffer) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid transfer from an active binding" }
+        }
+        return
+    }
+    if env == 0 && name == ".Random.seed" { s.runtime.seed_changed = true }
+    let binding: Binding = if s.type_of(value)? == .Promise {
+        .Lazy(sexp_index(s.runtime.heap,value,.Promise)?)
+    } else { .Stored(value) }
+    s.runtime.frames[env].locals.insert(move name,move binding)
+}
+
+pub fn Session.promise(mut s: Session, expression: Sexp, environment: Sexp) -> Sexp fails { Error } {
+    let env = sexp_index(s.runtime.heap,environment,.Environment)?
+    let expr = s.value(expression)?
+    // Zero is reserved for the synthetic node of an already evaluated argument.
+    if s.runtime.code.is_empty() {
+        s.runtime.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 })
+    }
+    let node = install_language(mut s.runtime,expr,0)?
+    let id = s.runtime.promises.len()
+    s.runtime.promises.push(Promise { node,env })
+    heap_reference(mut s.runtime.heap,.Promise,id)
+}
+
+pub fn Session.promise_value(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = sexp_index(s.runtime.heap,x,.Promise)?
+    if id >= s.runtime.promises.len() { fail stale_sexp() }
+    let .Some(value) = s.runtime.promises[id].result else { return s.unbound_value() }
+    if !s.alive(value) { fail stale_sexp() }
+    value
+}
+
+pub fn Session.force(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    if s.type_of(x)? != .Promise { return x }
+    let id = sexp_index(s.runtime.heap,x,.Promise)?
+    if id >= s.runtime.promises.len() { fail stale_sexp() }
+    if s.runtime.promises[id].result.is_some() { return s.promise_value(x)? }
+    let base = s.protect_depth()
+    let _ = s.protect(x)?
+    defer { s.runtime.heap.protected.truncate(base) }
+    s.runtime.steps = 0
+    let _ = force_promise(mut s.runtime,id,"",0) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer from a promise" }
+    }
+    s.promise_value(x)?
+}
+
+pub fn Session.eval_sexp(mut s: Session, x: Sexp, environment: Sexp) -> Sexp fails { Error } {
+    let env = sexp_index(s.runtime.heap,environment,.Environment)?
+    let kind = s.type_of(x)?
+    if kind == .Promise { return s.force(x)? }
+    if !(kind is .Symbol | .Language | .Expression | .Bytecode) { return x }
+    let expr = s.value(x)?
+    s.runtime.steps = 0
+    let value = language_builtin(mut s.runtime,env,"eval",[expr],[""]) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid non-local control transfer" }
+    }
+    s.sexp(move value)?
+}
+
+// Preserve the identity of a direct top-level lookup or simple assignment.
+// A replacement expression returns its right-hand side, not its container.
+priv fn result_binding(s: Runtime, root: u64) -> Option<Sexp> {
+    let node = s.code[root]
+    if node.kind == .Call && node.args.len() == 3 {
+        let op = s.code[node.args[0]]
+        if (op.kind is .Symbol | .Quoted) && (op.text is "<-" | "=" | "<<-") {
+            return stored_symbol(s,0,node.args[1])
+        }
+    }
+    stored_symbol(s,0,root)
+}

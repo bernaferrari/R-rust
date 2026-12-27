@@ -131,7 +131,7 @@ priv fn package_info(s: Runtime, ns: PackageNamespace, name: str, args: Vec<Valu
         "getNamespaceUsers" => return Value { kind: .Character, strings: package_users(s,ns.name) }
         _ => io_string(args,names,"which",1,"")
     }
-    if ns.metadata is .Some(frame) && s.frames[frame].locals.lookup(key) is .Some(.Bound(value)) {
+    if ns.metadata is .Some(frame) && plain_binding(s,frame,key) is .Some(value) {
         return value.clone()
     }
     match key {

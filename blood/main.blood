@@ -82,6 +82,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     session.set_time(std.time.wall_ns().to_f64() / 1e9)
     let result = try session.run(source)
+    let finished = try session.finish()
     std.sys.Stdio.write_out(session.output())?
     let diagnostics = session.diagnostics()
     if !diagnostics.is_empty() { std.sys.Stdio.eprintln(diagnostics[0..diagnostics.len()-1]) }
@@ -89,6 +90,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         std.sys.Stdio.eprintln(error_text(e))
         return 1
     }
+    if finished is .Err(e) { std.sys.Stdio.eprintln(error_text(e)); return 1 }
     for j in exports {
         let bytes = session.read_file(args[j+1]) catch {
             Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }

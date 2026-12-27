@@ -265,7 +265,7 @@ priv fn restore_package_reference(mut s: Runtime, database: u64, key: Vec<str>) 
         fail Error { message: "invalid lazy-load environment bindings" }
     }
     for i in 0..bindings.names.len() {
-        s.frames[scope].locals.insert(bindings.names[i].clone(),.Bound(bindings.items[i].clone()))
+        store_local(mut s,scope,bindings.names[i],bindings.items[i].clone())?
     }
     if spec.kind == .List { package_install_keys(mut s,database,scope,package_field(spec,"lazyKeys"))? }
     lazy_restore_controls(mut s,database,scope,data)?
@@ -285,7 +285,7 @@ priv fn restore_package_reference(mut s: Runtime, database: u64, key: Vec<str>) 
 priv fn lazy_restore_controls(mut s: Runtime, database: u64, scope: u64, data: Value) fails { Error } {
     let active = package_field(data,".rblood.active")
     for name in active.strings {
-        let .Some(.Bound(fun)) = s.frames[scope].locals.lookup(name) else { fail stream_error() }
+        let .Some(fun) = plain_binding(s,scope,name) else { fail stream_error() }
         if !(fun.kind is .Builtin | .Closure) { fail stream_error() }
         s.frames[scope].locals.insert(name.clone(),.Active(fun.clone()))
     }

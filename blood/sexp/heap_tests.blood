@@ -1,0 +1,125 @@
+namespace rblood
+
+test "handles cannot cross sessions or revive after slot reuse" {
+    let left = Session.new()
+    let right = Session.new()
+    let x = left.integer_vector([1,2])?
+    let y = right.integer_vector([1,2])?
+    assert x != y && !left.alive(y) && !right.alive(x)
+    assert (try left.protect(y)).is_err()
+    assert (try right.type_of(x)).is_err()
+    assert (try right.handle_vector(.Vector,[x])).is_err()
+    left.collect_garbage()
+    let z = left.integer_vector([3,4])?
+    assert left.alive(z) && !left.alive(x)
+    assert (try left.integer_elt(x,0)).is_err()
+    assert left.integer_elt(z,1)? == 4
+}
+
+test "a protection index cannot replace a different occupant of its slot" {
+    let s = Session.new()
+    let x = s.sexp(number(1.0))?
+    let y = s.sexp(number(2.0))?
+    let old = s.protect_with_index(x)?
+    s.unprotect(1)?
+    let fresh = s.protect_with_index(x)?
+    assert (try s.reprotect(old,y)).is_err()
+    s.reprotect(fresh,y)?
+    s.collect_garbage()
+    assert !s.alive(x) && s.alive(y)
+    assert (try s.unprotect(2)).is_err()
+    assert s.protect_depth() == 1
+    s.unprotect(1)?
+}
+
+priv fn failing_root_scope(mut s: Session) -> Sexp fails { Error } {
+    assert (try s.unprotect(1)).is_err()
+    let _ = s.pin(integer(42))?
+    fail Error { message: "scope aborted" }
+}
+
+test "scoped roots unwind on failure and a preserved object is counted" {
+    let s = Session.new()
+    let x = s.pin(string("survivor"))?
+    assert (try s.with_roots(failing_root_scope)).is_err()
+    assert s.protect_depth() == 1
+    s.preserve_object(x)?
+    s.preserve_object(x)?
+    s.unprotect(1)?
+    s.release_object(x)?
+    s.collect_garbage()
+    assert s.alive(x)
+    s.release_object(x)?
+    s.collect_garbage()
+    assert !s.alive(x)
+}
+
+test "a nested replacement copies the changed path and retains untouched children" {
+    let s = Session.new()
+    let original = s.run_sexp("a <- list(left=list(11L,12L), right=1:100); b <- a")?
+    let global = s.global_env()
+    let a = s.install("a")?
+    let b = s.install("b")?
+    assert s.find_var(a,global,false)? == original
+    assert s.find_var(b,global,false)? == original
+    let old_left = s.vector_elt(original,0)?
+    let right = s.vector_elt(original,1)?
+    let _ = s.run("b$left[[2L]] <- 55L; invisible(gc())")?
+    let changed = s.find_var(b,global,false)?
+    assert changed != original
+    let new_left = s.vector_elt(changed,0)?
+    assert new_left != old_left
+    assert s.vector_elt(changed,1)? == right
+    assert s.vector_elt(old_left,0)? == s.vector_elt(new_left,0)?
+    assert s.integer_elt(s.vector_elt(old_left,1)?,0)? == 12
+    assert s.integer_elt(s.vector_elt(new_left,1)?,0)? == 55
+    s.unprotect(1)?
+}
+
+test "deep and shallow duplication preserve the correct identities" {
+    let s = Session.new()
+    let env = s.global_env()
+    let atom = s.mk_char("name",false)
+    let text = s.handle_vector(.String,[atom])?
+    let key = s.install("name")?
+    assert s.print_name(key)? == atom
+    let arg = s.promise(text,env)?
+    let children = s.handle_vector(.Vector,[text,text,env,arg])?
+    let shallow = s.shallow_duplicate(children)?
+    let deep = s.duplicate(children)?
+    assert shallow != children && deep != children
+    assert s.vector_elt(shallow,0)? == text
+    let copy = s.vector_elt(deep,0)?
+    assert copy != text && s.vector_elt(deep,1)? == copy
+    assert s.vector_elt(copy,0)? == atom
+    assert s.vector_elt(deep,2)? == env
+    assert s.vector_elt(deep,3)? == arg && !s.promise_forced(arg)?
+    let _ = s.protect(deep)?
+    s.collect_garbage()
+    let result = s.force(arg)?
+    s.collect_garbage()
+    assert result == s.force(arg)? && result == s.promise_value(arg)?
+    assert s.value(result)?.strings == ["name"]
+    s.unprotect(1)?
+}
+
+test "deep sharing is cheap until a bounded snapshot is needed" {
+    let s = Session.new()
+    let x = s.sexp(integer(3))?
+    for _ in 0..48 { x = s.handle_vector(.Vector,[x,x])? }
+    let clone = s.duplicate(x)?
+    assert s.vector_elt(clone,0)? == s.vector_elt(clone,1)?
+    assert (try s.value(clone)).is_err()
+    assert s.inspect(clone,4,2)?.contains("(shared)")
+    assert s.xlength(clone)? == 2
+}
+
+test "inspecting and tracing a compact vector leaves its alias unchanged" {
+    let s = Session.new()
+    let x = s.run_sexp("x <- 1:1000; y <- x; id <- tracemem(x); .Internal(inspect(x)); y[1] <- 99L; untracemem(y); x")?
+    assert s.output().contains("INTSXP")
+    assert s.output().contains("(compact)")
+    assert s.output().contains("tracemem[")
+    assert s.integer_elt(x,0)? == 1
+    s.unprotect(1)?
+}

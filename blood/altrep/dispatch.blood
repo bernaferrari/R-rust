@@ -1,0 +1,111 @@
+namespace rblood
+
+priv fn range_match(name: str, args: Vec<Value>, names: Vec<str>, table: CompactRange) -> Option<Value> fails { Error } {
+    let query = args[0]
+    if !query.is_numeric() || !query.classes.is_empty() || query.len() > MAX_LENGTH ||
+        table.first != table.first.trunc() || argument(names,"incomparables",3).is_some() { return .None }
+    let member = name == "%in%"
+    let absent = argument(names,"nomatch",2)
+    let out = Value { kind: if member { .Logical } else if table.count > 2147483647 { .Double } else { .Integer } }
+    for i in 0..query.len() {
+        let offset = (query.numeric_at(i)-table.first)*table.step
+        let matchable = !query.is_na(i) && offset >= 0.0 && offset < table.count.to_f64() && offset.trunc() == offset
+        if member { out.nums.push(math_truth(matchable)) }
+        else if matchable { out.nums.push(offset+1.0) }
+        else if absent is .Some(j) && args[j].is_numeric() && args[j].len() != 0 && !args[j].is_na(0) {
+            out.nums.push(args[j].numeric_at(0).trunc())
+        } else { append_na(mut out) }
+    }
+    .Some(out)
+}
+
+// Translation and reflection preserve the descriptor for exact unit
+// steps. Other arithmetic falls through to the ordinary vector kernel.
+priv fn range_linear(name: str, args: Vec<Value>) -> Option<Value> fails { Error } {
+    if args.len() == 0 || args.len() > 2 { return .None }
+    let index: u64 = if args[0].sequence.is_some() { 0 } else { 1 }
+    if index >= args.len() { return .None }
+    let x = args[index]
+    let .Some(seq) = x.sequence else { return .None }
+    if !x.classes.is_empty() || !x.names.is_empty() || !x.dim.is_empty() || x.s4 { return .None }
+    let first = seq.first
+    let step = seq.step
+    let kind = x.kind
+    if args.len() == 1 {
+        if name == "-" { first = -first; step = -step }
+        else if name == "abs" {
+            let last = x.numeric_at(seq.count-1)
+            if std.num.max(first,last) <= 0.0 { first = -first; step = -step }
+            else if std.num.min(first,last) < 0.0 { return .None }
+        } else if name != "+" { return .None }
+    } else {
+        let scalar = args[1-index]
+        if !scalar.is_numeric() || scalar.len() != 1 || scalar.is_na(0) || !scalar.classes.is_empty() ||
+            !scalar.dim.is_empty() || scalar.s4 { return .None }
+        let value = scalar.numeric_at(0)
+        if !value.is_finite() || value != value.trunc() || first != first.trunc() { return .None }
+        if scalar.kind == .Double || name == "/" { kind = .Double }
+        if name == "+" { first += value }
+        else if name == "-" {
+            if index == 0 { first -= value }
+            else { first = value-first; step = -step }
+        } else if (name == "*" || (name == "/" && index == 0)) && value.abs() == 1.0 {
+            first *= value
+            step *= value
+        } else { return .None }
+    }
+    if !valid_range(kind,first,step,seq.count) { return .None }
+    .Some(range_value(kind,first,step,seq.count)?)
+}
+
+priv fn range_order(name: str, x: Value, args: Vec<Value>, names: Vec<str>, seq: CompactRange) -> Option<Value> fails { Error } {
+    if name == "rank" {
+        let average = io_string(args,names,"ties.method",2,"average") == "average"
+        let kind: Type = if average || seq.count > 2147483647 { .Double } else { .Integer }
+        return .Some(range_value(kind,if seq.step > 0.0 { 1.0 } else { seq.count.to_f64() },seq.step,seq.count)?)
+    }
+    let decreasing = io_flag(args,names,"decreasing",if name == "sort" { 1 } else { std.u64.MAX },false)
+    let reverse = decreasing != (seq.step < 0.0)
+    if name == "sort" {
+        if io_flag(args,names,"index.return",std.u64.MAX,false) || names.contains("partial") { return .None }
+        return .Some(range_slice(x,0,seq.count,reverse)?)
+    }
+    let kind = range_kind(1.0,seq.count.to_f64())
+    let first = if reverse { seq.count.to_f64() } else { 1.0 }
+    .Some(range_value(kind,first,if reverse { -1.0 } else { 1.0 },seq.count)?)
+}
+
+// Return None whenever a regular method needs to handle the operation.
+// The caller then either preserves the compact argument or prepares a
+// bounded, private dense copy before invoking an older numerical kernel.
+priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    if args.is_empty() || args.len() != names.len() { return .None }
+    if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") {
+        return range_match(name,args,names,table)?
+    }
+    if name is "+" | "-" | "*" | "/" | "abs" { return range_linear(name,args)? }
+    let x = args[0]
+    let .Some(seq) = x.sequence else { return .None }
+    if x.s4 || !x.classes.is_empty() || !x.dim.is_empty() || !x.names.is_empty() { return .None }
+    match name {
+        "length" | "NROW" => .Some(range_position(seq.count))
+        "lengths" => {
+            if seq.count > MAX_LENGTH { fail Error { message: "too large a vector" } }
+            .Some(Value { kind: .Integer,nums: Vec.filled(seq.count,1.0) })
+        }
+        "seq" | "seq.int" if args.len() == 1 && names[0].is_empty() =>
+            .Some(range_value(range_kind(1.0,seq.count.to_f64()),1.0,1.0,seq.count)?)
+        "head" | "tail" => .Some(range_ends(x,name == "tail",args,names)?)
+        "rev" => .Some(range_slice(x,0,seq.count,true)?)
+        "sort" | "sort.list" | "order" | "rank" => range_order(name,x,args,names,seq)?
+        "as.double" | "as.numeric" => .Some(range_value(.Double,seq.first,seq.step,seq.count)?)
+        "as.integer" if valid_range(.Integer,seq.first,seq.step,seq.count) =>
+            .Some(range_value(.Integer,seq.first,seq.step,seq.count)?)
+        "as.vector" if args.len() == 1 => .Some(x.clone())
+        "[" | ".subset" if args.len() == 1 => .Some(x.clone())
+        "[" | "[[" | ".subset" | ".subset2" if args.len() == 2 ||
+            (args.len() == 3 && (names[2] is "drop" | "exact")) =>
+            .Some(range_subset(x,args[1],name is "[[" | ".subset2")?)
+        _ => range_summary(name,args,names,seq)?
+    }
+}

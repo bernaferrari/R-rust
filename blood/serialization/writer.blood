@@ -10,6 +10,8 @@ priv struct RWriter {
     big: bool
     symbols: Map<str, u64> = Map.new()
     environments: Map<u64,u64> = Map.new()
+    pointers: Map<u64,u64> = Map.new()
+    weak: Map<u64,u64> = Map.new()
     references: u64 = 0
     // Only the multi-record lazy-load writer enables this queue. Ordinary
     // RDS streams have a single object graph and use environments above.
@@ -149,7 +151,9 @@ priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fail
     if x.classes.contains("connection") { fail Error { message: "cannot serialize a live connection" } }
     if x.kind != .Closure && x.bytecode.is_some() { stream_gnu_bytecode(mut s,mut w,x,depth)?; return }
     if w.version == 3 && compact_stream_sequence(x) { stream_sequence(mut s,mut w,x,depth)?; return }
-    if x.s4 && x.kind == .List && x.items.is_empty() && !x.pairlist && x.dim.is_empty() {
+    if x.sequence.is_some() { stream_object(mut s,mut w,x.materialized()?,depth)?; return }
+    if x.kind is .ExternalPtr | .WeakRef { stream_resource(mut s,mut w,x,depth)?; return }
+    if x.formal {
         // S4 objects without a data part are encoded solely by their slots.
         let attrs = attributes(x)
         let flags: i64 = 25+65536
@@ -172,7 +176,7 @@ priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fail
             if !x.attrs.is_empty() || !x.classes.is_empty() { fail Error { message: "cannot serialize attributed primitive" } }
             // Some primitives use a dedicated evaluator path in GNU R
             // even when this interpreter implements their calls directly.
-            let special = is_special(key) || (key is "[" | "[[" | "$" | "@" | "[<-" | "[[<-" | "$<-" | "@<-")
+            let special = primitive_special(key)
             stream_int(mut w,if special { 7 } else { 8 })
             stream_string(mut w,key)
             return

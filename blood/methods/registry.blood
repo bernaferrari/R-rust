@@ -3,6 +3,8 @@ namespace rblood
 priv struct MethodRegistry {
     generics: Map<str,FormalGeneric> = Map.new()
     coercions: Map<str,Map<str,Value>> = Map.new()
+    replacements: Map<str,Map<str,Value>> = Map.new()
+    s3_bypass: str = ""
     active: Vec<FormalInvocation> = []
     bypass: str = ""
 }
@@ -14,6 +16,8 @@ priv struct FormalGeneric {
     signature: Vec<str> = []
     definition: Value = Value {}
     fallback: Value = Value {}
+    groups: Vec<str> = []
+    group_members: Vec<str> = []
     primitive: bool = false
     entries: Vec<FormalMethod> = []
 }
@@ -36,14 +40,18 @@ priv fn is_formal_operation(name: str) -> bool {
     name is "signature" | "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" | "getGenerics" |
         "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "findMethods" |
         "showMethods" | "standardGeneric" | "callNextMethod" | "callGeneric" | "setReplaceMethod" |
-        "getReplaceMethod" | "removeReplaceMethod"
+        "getReplaceMethod" | "removeReplaceMethod" | "setGroupGeneric" | "getGroup" | "getGroupMembers" |
+        "isGroup" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric"
 }
 
 priv fn primitive_signature(name: str) -> Vec<str> {
     match name {
         "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "%*%" | "==" | "!=" | "<" | ">" | "<=" | ">=" |
         "&" | "|" | "Ops" | "Compare" | "Arith" | "Logic" => ["e1","e2"]
-        "show" | "initialize" | "summary" => ["object"]
+        "show" | "summary" => ["object"]
+        "initialize" => [".Object"]
+        "!" => ["e1","e2"]
+        "signif" | "round" | "Math2" => ["x","digits"]
         "[" => ["x","i","j","drop"]
         "[[" => ["x","i","j"]
         "[<-" | "[[<-" => ["x","i","j","value"]
@@ -61,7 +69,9 @@ priv fn formal_group(name: str) -> str {
         "&" | "|" | "!" => "Logic"
         "sum" | "prod" | "max" | "min" | "all" | "any" | "range" => "Summary"
         "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "log" | "log10" | "log2" | "exp" |
-        "sin" | "cos" | "tan" | "acos" | "asin" | "atan" | "sinh" | "cosh" | "tanh" | "cumsum" | "cumprod" => "Math"
+        "sin" | "cos" | "tan" | "acos" | "asin" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" |
+        "atanh" | "cospi" | "sinpi" | "tanpi" | "log1p" | "expm1" | "gamma" | "lgamma" | "digamma" |
+        "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" => "Math"
         "round" | "signif" => "Math2"
         "Re" | "Im" | "Mod" | "Arg" | "Conj" => "Complex"
         _ => ""
@@ -93,11 +103,14 @@ priv fn normalize_signature(g: FormalGeneric, spec: Value) -> Vec<str> fails { E
     for k in 0..spec.len() {
         let field = spec.names.get_cloned(k) ?? ""
         let position = k
-        if !field.is_empty() {
+        if field.is_empty() {
+            position = 0
+            while position<used.len() && used[position] { position+=1 }
+        } else {
             position = g.signature.len()
             for j in 0..g.signature.len() { if g.signature[j]==field { position=j; break } }
         }
-        if position>=classes.len() || used[position] || spec.is_na(k) {
+        if position>=classes.len() || used[position] || spec.is_na(k) || spec.text(k).is_empty() {
             fail Error { message:"invalid argument '$field' in method signature" }
         }
         classes[position]=spec.text(k)
@@ -128,7 +141,7 @@ priv fn generic_wrapper(mut s: Runtime, env: u64, g: FormalGeneric, source: Valu
 
 // Recognize a dispatch call structurally. A string, quoted expression,
 // or nested function that mentions standardGeneric is not a dispatcher.
-priv fn dispatches_formally(s: Runtime, function: u64) -> bool {
+priv fn has_dispatch_call(s: Runtime, function: u64, generic: str) -> bool {
     let node = s.code[s.closures[function].node]
     let pending: Vec<u64> = [node.args[node.names.len()]]
     while !pending.is_empty() {
@@ -137,7 +150,7 @@ priv fn dispatches_formally(s: Runtime, function: u64) -> bool {
         if expr.kind!=.Call || expr.args.is_empty() { continue }
         let head = s.code[expr.args[0]]
         if head.kind is .Symbol | .Quoted {
-            if head.text=="standardGeneric" { return true }
+            if head.text==generic { return true }
             if head.text is "quote" | "expression" | "substitute" { continue }
         }
         for j in 1..expr.args.len() { pending.push(expr.args[j]) }
@@ -151,6 +164,14 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         else { Value {} }
     let implicit = is_builtin(key) || key is "Arith" | "Compare" | "Logic" | "Ops" | "Math" | "Math2" | "Summary" | "Complex"
     let g = FormalGeneric { key:key.clone(),owner:env,primitive:implicit }
+    if argument(names,"group",2) is .Some(i) {
+        for parent in args[i].strings {
+            if parent==key || formal_relatives(s,parent,true,true).contains(key) {
+                fail Error { message:"circular generic group '$key'" }
+            }
+            if !parent.is_empty() && !g.groups.contains(parent) { g.groups.push(parent.clone()) }
+        }
+    }
     if implicit && found.kind!=.Closure {
         g.formals = primitive_signature(key)
         g.signature = g.formals.clone()
@@ -174,7 +195,7 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         for field in g.formals { if field!="..." { g.signature.push(field.clone()) } }
     }
     if g.signature.is_empty() { fail Error { message:"a generic must have at least one formal dispatch argument" } }
-    let already = dispatches_formally(s,found.id)
+    let already = has_dispatch_call(s,found.id,"standardGeneric")
     if already { g.definition=found.clone() }
     else {
         g.fallback=found.clone()
@@ -188,6 +209,7 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
     g.definition.attrs.insert("generic",string(key))
     g.definition.attrs.insert("signature",Value { kind:.Character,strings:g.signature.clone() })
     g.definition.attrs.insert("default",g.fallback.clone())
+    g.definition.attrs.insert("group",Value { kind:.Character,strings:g.groups.clone() })
     bind_value(mut s,env,key,g.definition.clone())?
     g
 }
@@ -206,9 +228,15 @@ priv fn method_value(g: FormalGeneric, classes: Vec<str>, fun: Value) -> Value {
 
 priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let g = if s.methods.generics.lookup(key) is .Some(value) { value.clone() } else { install_generic(mut s,env,key,[],[])? }
-    let .Some(k) = argument(names,"definition",2) else { fail Error { message:"missing method definition" } }
+    let signature = argument(names,"signature",1)
+    let definition_index = argument(names,"definition",2)
+    if definition_index.is_none() && signature is .Some(i) && args[i].kind is .Closure | .Builtin {
+        definition_index = .Some(i)
+        signature = .None
+    }
+    let .Some(k) = definition_index else { fail Error { message:"missing method definition" } }
     if !(args[k].kind is .Closure | .Builtin) { fail Error { message:"invalid method definition" } }
-    let spec = if argument(names,"signature",1) is .Some(i) { args[i].clone() } else { Value {} }
+    let spec = if signature is .Some(i) { args[i].clone() } else { Value {} }
     let classes = normalize_signature(g,spec)?
     let definition = method_value(g,classes,args[k])
     let entry = FormalMethod { classes:classes.clone(),definition,sealed:io_flag(args,names,"sealed",std.u64.MAX,false) }

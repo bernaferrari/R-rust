@@ -47,8 +47,8 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
             let id = s.search[i]
             let hit = if id == 2 {
                 base_symbol(key) && (mode == "any" || ((is_builtin(key) || is_special(key)) && mode == "function"))
-            } else if s.frames[id].locals.lookup(key) is .Some(binding) {
-                if binding is .Bound(x) { mode == "any" || storage_name(x.kind) == mode || class_names(x).contains(mode) }
+            } else if s.frames[id].locals.contains(key) {
+                if plain_binding(s,id,key) is .Some(x) { mode == "any" || storage_name(x.kind) == mode || class_names(x).contains(mode) }
                 else { mode == "any" }
             } else { false }
             if !hit { continue }
@@ -81,7 +81,7 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     let frame = Frame { label,parent: .Some(s.search[pos]) }
     if x.kind == .Environment { frame.locals = s.frames[x.id].locals.clone() }
     else if x.kind == .List && x.items.len() == x.names.len() {
-        for i in 0..x.len() { frame.locals.insert(x.names[i].clone(),.Bound(x.items[i].clone())) }
+        for i in 0..x.len() { frame.locals.insert(x.names[i].clone(),stored_binding(mut s.heap,x.items[i].clone())?) }
     } else { fail Error { message: "'attach' only works for lists, data frames and environments" } }
     let id = s.frames.len()
     let prev = s.search[pos-1]

@@ -1,0 +1,143 @@
+namespace rblood
+
+// Import from the evaluator's dense work buffers once, on publication.
+// Stored nodes are immutable. Assignments can share a root, and replacement
+// operations publish a new path without changing aliases.
+priv fn heap_cons(mut heap: SexpHeap, kind: Sexptype, car: Sexp, cdr: Sexp, tag: Sexp) -> Sexp fails { Error } {
+    if !heap_valid(heap,car) || !heap_valid(heap,cdr) || !heap_valid(heap,tag) { fail stale_sexp() }
+    if !tag.is_nil() && heap_type(heap,tag)? != .Symbol { fail Error { message: "pairlist tag must be a symbol" } }
+    let length: u64 = 1
+    if !cdr.is_nil() && heap.slots[cdr.slot-1].payload is .Cons(tail) { length += tail.length }
+    heap_alloc(mut heap,kind,.Cons(Cons { car,cdr,tag,length }),0)
+}
+
+priv fn heap_chain(mut heap: SexpHeap, kind: Sexptype, move values: Vec<Value>, tags: Vec<str>, depth: u64) -> Sexp fails { Error } {
+    let tail = Sexp {}
+    while !values.is_empty() {
+        let item = values.pop() ?? Value {}
+        let i = values.len()
+        let tag = if i < tags.len() && !tags[i].is_empty() { heap_symbol(mut heap,tags[i]) } else { Sexp {} }
+        let value = heap_store(mut heap,move item,depth+1)?
+        let t: Sexptype = if i == 0 { kind } else { .Pairlist }
+        tail = heap_cons(mut heap,t,value,tail,tag)?
+    }
+    tail
+}
+
+priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u64) -> Sexp fails { Error } {
+    if x.sequence is .Some(range) { return heap_alloc(mut heap,kind,.Sequence(range),3) }
+    let n = x.len()
+    match kind {
+        .Nil => Sexp {}
+        .Symbol => if x.kind == .Missing { heap_marker(mut heap,true) } else { heap_symbol(mut heap,x.text(0)) }
+        .Pairlist | .Language => {
+            let items = std.mem.take(mut x.items)
+            let names = std.mem.take(mut x.names)
+            heap_chain(mut heap,kind,move items,names,depth)?
+        }
+        .Closure | .Environment | .ExternalPtr | .WeakRef => heap_alloc(mut heap,kind,.Reference(x.id),0)
+        .Special | .Builtin => heap_alloc(mut heap,kind,.Primitive(x.strings.get_cloned(0) ?? ""),0)
+        .Integer | .Logical => {
+            let values = Vec.with_capacity<i32>(n)
+            for i in 0..n {
+                let item = x.nums[i]
+                if x.is_na(i) || !item.is_finite() || item < -2147483647.0 || item > 2147483647.0 { values.push(NA_INTEGER) }
+                else { values.push(item.to_i32()) }
+            }
+            let payload: Payload = if kind == .Integer { .Integer(move values) } else { .Logical(move values) }
+            heap_alloc(mut heap,kind,move payload,(n+1)/2)
+        }
+        .Real => {
+            for i in 0..x.na.len() {
+                if i < n && x.na[i] { x.nums[i] = std.f64.from_bits(NA_REAL_BITS) }
+            }
+            let values = std.mem.take(mut x.nums)
+            heap_alloc(mut heap,.Real,.Real(move values),n)
+        }
+        .Complex => {
+            let values = Vec.with_capacity<RComplex>(n)
+            for i in 0..n {
+                let real = if x.is_na(i) { std.f64.from_bits(NA_REAL_BITS) } else { x.nums[i] }
+                let imaginary = if x.is_na(i) { std.f64.from_bits(NA_REAL_BITS) } else { x.imag.get_cloned(i) ?? 0.0 }
+                values.push(RComplex { real,imaginary })
+            }
+            heap_alloc(mut heap,.Complex,.Complex(move values),n*2)
+        }
+        .Raw => {
+            let bytes = x.nums.map { b => b.to_u8() }
+            heap_alloc(mut heap,.Raw,.Raw(move bytes),(n+7)/8)
+        }
+        .String => {
+            let atoms = Vec.with_capacity<Sexp>(n)
+            for i in 0..n {
+                atoms.push(heap_char(mut heap,x.strings[i],x.bytes.get_cloned(i) ?? false,x.is_na(i)))
+            }
+            heap_alloc(mut heap,.String,.Children(move atoms),n)
+        }
+        .Vector | .Expression | .Bytecode | .S4 => {
+            let children = Vec.with_capacity<Sexp>(n)
+            let items = std.mem.take(mut x.items)
+            for item in move items { children.push(heap_store(mut heap,move item,depth+1)?) }
+            heap_alloc(mut heap,kind,.Children(move children),n)
+        }
+        .Dots | .Promise | .Char => fail Error { message: "invalid direct SEXP import" }
+    }
+}
+
+priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails { Error } {
+    if depth > 256 { fail Error { message: "object is too deep to store" } }
+    if x.sequence is .Some(range) && range.count == 0 {
+        x.sequence = .None
+        x.compact = false
+    }
+    let kind = x.sexptype()
+    let plain = x.classes.is_empty() && x.names.is_empty() && x.name_na.is_empty() &&
+        x.name_bytes.is_empty() && x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
+        !x.s4 && !x.formal && !x.compact && x.missing_level.is_none() &&
+        x.plan.is_none() && x.bytecode.is_none()
+    if plain && (kind is .Environment | .ExternalPtr | .WeakRef) && x.strings.is_empty() {
+        return heap_reference(mut heap,kind,x.id)
+    }
+    let handle = heap_payload(mut heap,mut x,kind,depth)?
+    if handle.is_nil() || kind == .Symbol { return handle }
+    let syntax = kind is .Language | .Closure | .Expression | .Bytecode
+    if !syntax && plain && x.id == 0 && (x.strings.is_empty() || kind is .String | .Special | .Builtin) { return handle }
+    let attrs = std.mem.replace(mut x.attrs,Map.new())
+    let edges: Map<str,Sexp> = Map.new()
+    for key in attrs.keys_view() {
+        let .Some(child) = attrs.lookup(key) else { continue }
+        let target = heap_store(mut heap,move child,depth+1)?
+        edges.insert(key.clone(),target)
+    }
+    x.nums = []
+    x.imag = []
+    x.items = []
+    x.bytes = []
+    x.na = []
+    if kind is .String | .Special | .Builtin { x.strings = [] }
+    heap.metadata.insert(handle.slot,HeapMetadata { shape: move x,attrs: move edges })
+    handle
+}
+
+priv fn plain_binding(s: Runtime, env: u64, name: str) -> Option<Value> {
+    let .Some(binding) = s.frames[env].locals.get_view(name) else { return .None }
+    match binding {
+        .Stored(handle) => {
+            let .Ok(value) = try heap_value(s.heap,handle) else { return .None }
+            .Some(move value)
+        }
+        _ => .None
+    }
+}
+
+priv fn stored_binding(mut heap: SexpHeap, move value: Value) -> Binding fails { Error } {
+    .Stored(heap_store(mut heap,move value,0)?)
+}
+
+// Used when the runtime initializes a frame or publishes an internal
+// binding. Language-level writes check active and locked bindings first.
+priv fn store_local(mut s: Runtime, env: u64, name: str, move value: Value) fails { Error } {
+    let _ = heap_symbol(mut s.heap,name)
+    let binding = stored_binding(mut s.heap,move value)?
+    s.frames[env].locals.insert(name.clone(),move binding)
+}

@@ -55,6 +55,8 @@ pub fn numeric(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
     if args.len() != names.len() { fail Error { message: "missing argument names" } }
     let group = math_group(name)
     if group is .Unknown { return .None }
+    if altrep_builtin(name,args,names)? is .Some(value) { return .Some(value.clone()) }
+    if altrep_needs_dense(name,args) { return numeric(name,dense_arguments(args)?,names)? }
     if args.is_empty() && !(group is .Summary | .Matrix | .Glm) {
         fail Error { message: "argument \"x\" is missing, with no default" }
     }
@@ -90,7 +92,7 @@ priv fn math_arg(args: Vec<Value>, names: Vec<str>, key: str, position: u64, fal
     if !args[i].is_numeric() || args[i].len() == 0 || args[i].is_na(0) || args[i].is_nan(0) {
         fail Error { message: "invalid '$key' argument" }
     }
-    args[i].nums[0]
+    args[i].numeric_at(0)
 }
 
 priv fn math_flag(args: Vec<Value>, names: Vec<str>, key: str, default_value: bool) -> bool fails { Error } {

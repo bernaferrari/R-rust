@@ -13,6 +13,8 @@ pub enum Type {
     Closure
     Builtin
     Environment
+    ExternalPtr
+    WeakRef
     Symbol
     Language
     Expression
@@ -38,6 +40,8 @@ pub struct Value {
     pub s4: bool = false
     pub pairlist: bool = false
     pub compact: bool = false
+    pub sequence: Option<CompactRange> = .None
+    pub formal: bool = false
     pub missing_level: Option<u64> = .None
     pub attrs: Map<str, Value> = Map.new()
     pub id: u64 = 0
@@ -52,11 +56,12 @@ pub struct Error {
 }
 
 pub fn Value.len(v: Value) -> u64 {
+    if v.sequence is .Some(seq) { return seq.count }
     match v.kind {
         .Null | .Missing => 0
         .List | .Expression | .Language => v.items.len()
         .Character => v.strings.len()
-        .Closure | .Environment | .Builtin | .Symbol => 1
+        .ExternalPtr | .WeakRef | .Closure | .Environment | .Builtin | .Symbol => 1
         _ => v.nums.len()
     }
 }
@@ -64,7 +69,7 @@ pub fn Value.len(v: Value) -> u64 {
 pub fn Value.is_na(v: Value, i: u64) -> bool { i < v.na.len() && v.na[i] }
 pub fn Value.is_numeric(v: Value) -> bool { v.kind is .Logical | .Integer | .Double }
 // These scalar objects carry identity or a name, not a vector payload.
-pub fn Value.is_reference(v: Value) -> bool { v.kind is .Closure | .Builtin | .Environment | .Symbol }
+pub fn Value.is_reference(v: Value) -> bool { v.kind is .ExternalPtr | .WeakRef | .Closure | .Builtin | .Environment | .Symbol }
 pub fn Value.mark_na(mut v: Value, i: u64) {
     if v.na.len() <= i {
         v.na.reserve(i + 1 - v.na.len())
@@ -103,6 +108,7 @@ pub fn Value.is_nan(v: Value, i: u64) -> bool {
 /// Extract a single element as for [[ or the iteration variable of for.
 pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
+    if v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
     if v.is_na(i) { return missing(v.kind) }
     match v.kind {
         .List | .Expression | .Language => v.items[i].clone()
@@ -111,7 +117,7 @@ pub fn Value.at(v: Value, i: u64) -> Value {
             if v.bytes.get_cloned(i) ?? false { x.bytes = [true] }
             x
         }
-        .Closure | .Environment | .Builtin | .Symbol => v.clone()
+        .ExternalPtr | .WeakRef | .Closure | .Environment | .Builtin | .Symbol => v.clone()
         .Complex => Value { kind: .Complex, nums: [v.nums[i]], imag: [v.imag[i]] }
         _ => Value { kind: v.kind, nums: [v.nums[i]] }
     }
@@ -123,8 +129,8 @@ pub fn Value.text(v: Value, i: u64) -> str {
         .Symbol | .Language | .Expression => v.strings.get_cloned(0) ?? ""
         .Character => v.strings[i].clone()
         .Logical => if v.nums[i] == 0.0 { "FALSE" } else { "TRUE" }
-        .Integer => if v.classes.contains("octmode") && v.nums[i] >= 0.0 { octal_mode(v.nums[i].to_u64()) } else { std.text.show(v.nums[i].to_i64()) }
-        .Double => decimal(v.nums[i], 15)
+        .Integer => if v.classes.contains("octmode") && v.numeric_at(i) >= 0.0 { octal_mode(v.numeric_at(i).to_u64()) } else { std.text.show(v.numeric_at(i).to_i64()) }
+        .Double => decimal(v.numeric_at(i), 15)
         .Complex => {
             let sign = if v.imag[i] < 0.0 { "" } else { "+" }
             "${decimal(v.nums[i], 15)}$sign${decimal(v.imag[i], 15)}i"

@@ -1,0 +1,45 @@
+namespace rblood
+
+// EXTPTRSXP and WEAKREFSXP share R's stream-wide reference numbering
+// with symbols and environments. Reserve a slot before traversing edges.
+// A process token and weak registration are never written to the stream.
+priv fn stream_resource(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    if x.kind == .ExternalPtr { let _ = pointer_index(s,x)? }
+    else { let _ = weak_index(s,x)? }
+    if w.hook.is_some() && stream_persistent(mut s,mut w,x)? { return }
+    let existing = if x.kind == .ExternalPtr { w.pointers.lookup(x.id) } else { w.weak.lookup(x.id) }
+    if existing is .Some(index) { stream_reference(mut w,index); return }
+    w.references += 1
+    if x.kind == .ExternalPtr { w.pointers.insert(x.id,w.references) }
+    else { w.weak.insert(x.id,w.references) }
+    let flags: i64 = if x.kind == .ExternalPtr { 22 } else { 23 }
+    let attrs = attributes(x)
+    if !attrs.items.is_empty() { flags += 512 }
+    if !x.classes.is_empty() { flags += 256 }
+    if x.s4 { flags += 65536 }
+    stream_int(mut w,flags)
+    if x.kind == .ExternalPtr {
+        let (protected,tag) = pointer_fields(s,x.id)?
+        stream_object(mut s,mut w,protected,depth+1)?
+        stream_object(mut s,mut w,tag,depth+1)?
+    }
+    if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
+}
+
+priv fn read_resource(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+    if !r.session || r.remaining == 0 { fail stream_error() }
+    r.remaining -= 1
+    let kind: Type = if (flags & 255) == 22 { .ExternalPtr } else { .WeakRef }
+    let value = resource_shell(mut s,kind)?
+    value.s4 = (flags & 65536) != 0
+    let index = r.references.len()
+    r.references.push(value.clone())
+    if kind == .ExternalPtr {
+        let protected = read_object(mut s,mut r,depth+1)?
+        let tag = read_object(mut s,mut r,depth+1)?
+        restore_pointer(mut s,value.id,protected,tag)?
+    }
+    if (flags & 512) != 0 { apply_stream_attrs(mut value,read_object(mut s,mut r,depth+1)?)? }
+    r.references[index] = value.clone()
+    value
+}

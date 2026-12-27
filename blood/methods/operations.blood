@@ -53,17 +53,30 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
 }
 
 priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="chooseOpsMethod" { return logical(false) }
+    if name is "methods" | ".S3methods" { return list_methods(s,env,name,args,names)? }
     if name=="signature" { return formal_signature(args,names)? }
     if name is "getGenerics" | "showMethods" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
     if name is "callNextMethod" | "callGeneric" { return next_formal_method(mut s,env,name=="callGeneric",args,names)? }
     if args.is_empty() { fail Error { message:"missing generic name" } }
-    let key = generic_name(args[0])?
+    if name==".class2" { return Value { kind:.Character,strings:s3_classes(s,args[0]) } }
+    if name=="isS3stdGeneric" {
+        let fun = if args[0].kind==.Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
+        return logical(fun.kind==.Closure && fun.id<s.closures.len() && has_dispatch_call(s,fun.id,"UseMethod"))
+    }
+    let key = method_name(s,env,args[0])?
+    if name is "setGroupGeneric" | "getGroup" | "getGroupMembers" | "isGroup" {
+        return group_operation(mut s,env,name,key,args,names)?
+    }
     if name is "setReplaceMethod" | "getReplaceMethod" | "removeReplaceMethod" { key.push("<-") }
     match name {
         "standardGeneric" => return standard_dispatch(mut s,env,key)?
         "setGeneric" => {
             if !s.methods.generics.contains(key) || argument(names,"def",1).is_some() {
                 let g = install_generic(mut s,env,key,args,names)?
+                if s.methods.generics.get_view(key) is .Some(old) && old.signature==g.signature {
+                    g.entries=old.entries.clone()
+                }
                 s.methods.generics.insert(key.clone(),move g)
             }
             s.visible=true
@@ -83,7 +96,11 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         _ => {}
     }
     let optional = io_flag(args,names,"optional",std.u64.MAX,false)
-    let .Some(g) = s.methods.generics.lookup(key) else {
+    let registered = s.methods.generics.lookup(key)
+    if registered.is_none() && !formal_group(key).is_empty() && name is "selectMethod" | "hasMethod" {
+        registered = .Some(effective_primitive(s,key))
+    }
+    let .Some(g) = registered else {
         if name is "hasMethod" | "removeMethod" | "removeReplaceMethod" { return logical(false) }
         if optional || name=="getGeneric" { return Value {} }
         fail Error { message:"no generic function found for '$key'" }
@@ -103,7 +120,7 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         return logical(false)
     }
     let inherited = (name=="selectMethod" || name=="hasMethod") && io_flag(args,names,"useInherited",std.u64.MAX,true)
-    let methods = rank_formal_methods(s,g,target,inherited)
+    let methods = inherited_methods(s,g,target,inherited)
     if name=="hasMethod" { return logical(!methods.is_empty()) }
     if methods.is_empty() {
         if inherited && g.fallback.kind is .Closure | .Builtin { return g.fallback.clone() }

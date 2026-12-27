@@ -134,7 +134,9 @@ priv fn stream_persistent(mut s: Runtime, mut w: RWriter, env: Value) -> bool fa
     // Persistent hooks run for every encounter. A later ordinary reference
     // to this object addresses its most recent wire occurrence.
     w.references += 1
-    w.environments.insert(env.id,w.references)
+    if env.kind == .ExternalPtr { w.pointers.insert(env.id,w.references) }
+    else if env.kind == .WeakRef { w.weak.insert(env.id,w.references) }
+    else { w.environments.insert(env.id,w.references) }
     stream_key(mut w,247,key.strings)
     true
 }
@@ -144,6 +146,8 @@ priv fn stream_persistent(mut s: Runtime, mut w: RWriter, env: Value) -> bool fa
 @derive(Copy)
 priv struct GraphMark {
     namespaces: u64
+    pointers: u64
+    weak: u64
     code: u64
     closures: u64
     literals: u64
@@ -156,6 +160,7 @@ priv struct GraphMark {
 
 priv fn graph_mark(s: Runtime) -> GraphMark {
     GraphMark {
+        pointers: s.resources.pointers.len(),weak: s.resources.weak.len(),
         namespaces: s.packages.order.len(),code: s.code.len(),closures: s.closures.len(),
         literals: s.literals.len(),frames: s.frames.len(),promises: s.promises.len(),
         plans: s.plans.len(),bytecode: s.gnu_code.len(),captures: s.captures
@@ -167,6 +172,8 @@ priv fn discard_graph(mut s: Runtime, mark: GraphMark) {
         let name = s.packages.order.pop() ?? ""
         let _ = s.packages.loaded.remove(name)
     }
+    s.resources.pointers.truncate(mark.pointers)
+    s.resources.weak.truncate(mark.weak)
     s.code.truncate(mark.code)
     s.closures.truncate(mark.closures)
     s.literals.truncate(mark.literals)

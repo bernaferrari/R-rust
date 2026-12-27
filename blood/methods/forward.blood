@@ -1,0 +1,107 @@
+namespace rblood
+
+// Forward the method frame's bindings, including a reassigned supplied
+// argument. Never manufacture promises for omitted formals. An untouched
+// default belongs to the receiving method, and ... keeps the caller's tags.
+priv fn forward_method_arguments(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Vec<Actual> fails { Error } {
+    let result = actuals.clone()
+    let .Some(id) = s.frames[env].function_id else { return result }
+    let formals = s.code[s.closures[id].node].names.clone()
+    let slots = match_positions(formals,actuals)?
+    for j in 0..slots.len() {
+        let .Some(index) = slots[j] else { continue }
+        let name = formals[j]
+        let .Some(binding) = s.frames[env].locals.lookup(name) else { continue }
+        if binding is .Lazy(p) {
+            if !s.promises[p].absent { result[index].promise = p }
+        } else {
+            let node = s.code.len()
+            s.code.push(rblood.syntax.Node { kind: .Symbol,text: name.clone(),offset: 0 })
+            let p = s.promises.len()
+            s.promises.push(Promise { node,env })
+            result[index].promise = p
+        }
+    }
+    result
+}
+
+// Explicit named overrides can replace a positional actual, a named
+// actual, or an existing ... element. The forwarded value remains lazy.
+priv fn override_method_arguments(s: Runtime, env: u64, mut actuals: Vec<Actual>, changes: Vec<Actual>) fails { Error } {
+    let .Some(id) = s.frames[env].function_id else { fail Error { message: "missing calling method" } }
+    let formals = s.code[s.closures[id].node].names
+    let slots = match_positions(formals,actuals)?
+    let seen: Set<str> = Set.new()
+    for item in changes {
+        if item.name.is_empty() { actuals.push(item.clone()); continue }
+        if !seen.insert(item.name.clone()) { fail Error { message: "formal argument \"${item.name}\" matched by multiple actual arguments" } }
+        let matched: Option<u64> = .None
+        for j in 0..formals.len() {
+            if formals[j] == item.name { matched = slots[j]; break }
+        }
+        if matched.is_none() {
+            for i in 0..actuals.len() {
+                if actuals[i].name == item.name { matched = .Some(i); break }
+            }
+        }
+        if matched is .Some(i) { actuals[i].promise = item.promise }
+        else { actuals.push(item.clone()) }
+    }
+}
+
+priv fn next_s3_method(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let .Some(method) = s.frames[env].method.clone() else { fail Error { message: "'NextMethod' called from outside a function" } }
+    let state = method.clone()
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = forward_method_arguments(mut s,env,state.actuals)?
+    let extra = collect_actuals(mut s,env,call)?
+    let slots = match_positions(["generic","object","..."],extra)?
+    let changes: Vec<Actual> = []
+    for i in 0..extra.len() {
+        if !slots.contains(.Some(i)) { changes.push(extra[i].clone()) }
+    }
+    override_method_arguments(s,env,mut actuals,changes)?
+    state.actuals = move actuals
+    let selected = s3_select(mut s,state.call_env,state.generic,state.group,state.classes,state.next,true)?
+    if selected is .Some(hit) { return s3_invoke(mut s,move state,hit)? }
+    if state.primitive || is_builtin(state.generic) {
+        let (values,labels) = force_method_values(mut s,env,state.actuals)?
+        return default_primitive(mut s,state.call_env,state.generic,values,labels)?
+    }
+    fail Error { message: "no method to invoke" }
+}
+
+priv fn active_method_frame(s: Runtime, env: u64, method: Value) -> u64 {
+    if method.kind != .Closure { return env }
+    let i = s.stack.len()
+    while i > 0 {
+        i -= 1
+        let id = s.stack[i]
+        if s.frames[id].function_id == .Some(method.id) { return id }
+    }
+    env
+}
+
+priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, supplied: Vec<Actual>) -> Value fails { Error, Jump } {
+    let depth = s.methods.active.len()
+    if depth == 0 { fail Error { message: "a method must be active to call the next method" } }
+    let state = s.methods.active[depth-1].clone()
+    let frame = active_method_frame(s,env,state.method)
+    let actuals = if supplied.is_empty() { forward_method_arguments(mut s,frame,state.actuals)? }
+        else { supplied.clone() }
+    if repeat_generic {
+        let function = lookup_symbol(mut s,env,state.generic,true)?
+        if function.kind == .Closure { return invoke_closure(mut s,function.id,actuals)? }
+        let (values,tags) = force_method_values(mut s,env,actuals)?
+        return invoke_values(mut s,env,function,values,tags)?
+    }
+    invoke_formal_method(mut s,env,state.generic,state.target,actuals,move state.remaining)?
+}
+
+priv fn formal_continuation(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let supplied = collect_actuals(mut s,env,call)?
+    resume_formal_method(mut s,env,name == "callGeneric",supplied)?
+}

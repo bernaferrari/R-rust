@@ -1,0 +1,79 @@
+namespace rblood
+
+// Keep duplication entirely in handle space. Scope and promise identity
+// survive, repeated references share one copy, and the worklist can follow
+// a long pairlist without building a recursive Value or using the call stack.
+priv struct CopyWork {
+    known: Map<u64,Sexp> = Map.new()
+    queue: Vec<Sexp> = []
+}
+
+priv fn copy_link(mut s: Runtime, mut work: CopyWork, x: Sexp) -> Sexp fails { Error } {
+    let kind = heap_type(s.heap,x)?
+    if kind is .Nil | .Symbol | .Char | .Environment | .Promise | .ExternalPtr |
+        .WeakRef | .Builtin | .Special | .Bytecode { return x }
+    if work.known.lookup(x.slot) is .Some(previous) { return previous }
+    let cells = s.heap.slots[x.slot-1].cells
+    let payload = s.heap.slots[x.slot-1].payload.clone()
+    if kind == .Closure {
+        let id = sexp_index(s.heap,x,.Closure)?
+        if id >= s.closures.len() { fail stale_sexp() }
+        let closure = s.closures[id]
+        payload = .Reference(s.closures.len())
+        s.closures.push(closure)
+        s.captures += 1
+    }
+    let result = heap_alloc(mut s.heap,kind,move payload,cells)
+    work.known.insert(x.slot,result)
+    work.queue.push(result)
+    if s.heap.metadata.lookup(x.slot) is .Some(meta) { s.heap.metadata.insert(result.slot,move meta) }
+    result
+}
+
+priv fn copy_attributes(mut s: Runtime, mut work: CopyWork, edges: Map<str,Sexp>) -> Map<str,Sexp> fails { Error } {
+    let result: Map<str,Sexp> = Map.new()
+    for key in edges.keys_view() {
+        let .Some(value) = edges.lookup(key) else { continue }
+        result.insert(key.clone(),copy_link(mut s,mut work,value)?)
+    }
+    result
+}
+
+priv fn duplicate_object(mut s: Runtime, x: Sexp, deep: bool) -> Sexp fails { Error } {
+    let work = CopyWork {}
+    let result = copy_link(mut s,mut work,x)?
+    while (try work.queue.pop()) is .Ok(out) {
+        let slot = out.slot-1
+        let kind = s.heap.slots[slot].kind
+        if kind is .Pairlist | .Language | .Dots {
+            let pair = heap_pair(s.heap,out)?
+            if deep { pair.car = copy_link(mut s,mut work,pair.car)? }
+            if !pair.cdr.is_nil() && (heap_type(s.heap,pair.cdr)? is .Pairlist | .Language | .Dots) {
+                pair.cdr = copy_link(mut s,mut work,pair.cdr)?
+            } else if deep { pair.cdr = copy_link(mut s,mut work,pair.cdr)? }
+            s.heap.slots[slot].payload = .Cons(pair)
+        } else if deep && (kind is .Vector | .Expression | .S4) {
+            let data = std.mem.replace(mut s.heap.slots[slot].payload,.Vacant)
+            let .Children(items) = data else { fail stale_sexp() }
+            for i in 0..items.len() {
+                let child = items[i]
+                items[i] = copy_link(mut s,mut work,child)?
+            }
+            s.heap.slots[slot].payload = .Children(move items)
+        }
+        if deep && s.heap.metadata.remove(out.slot) is .Some(meta) {
+            meta.attrs = copy_attributes(mut s,mut work,meta.attrs)?
+            meta.fields = copy_attributes(mut s,mut work,meta.fields)?
+            s.heap.metadata.insert(out.slot,move meta)
+        }
+    }
+    result
+}
+
+pub fn Session.duplicate(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    duplicate_object(mut s.runtime,x,true)?
+}
+
+pub fn Session.shallow_duplicate(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    duplicate_object(mut s.runtime,x,false)?
+}

@@ -6,15 +6,15 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     if integer_range {
         if args.len() != 1 { fail Error { message: "'$name' requires one argument" } }
         let n = if name == "seq_len" {
-            checked_count(math_arg(args, names, "length.out", 0, -1.0)?)?
+            compact_count(math_arg(args, names, "length.out", 0, -1.0)?)?
         } else { args[0].len() }
-        return make_sequence(1.0, 1.0, n, .Integer, .None)
+        return range_value(range_kind(1.0,n.to_f64()),1.0,1.0,n)?
     }
     if name == ":" && args.len() != 2 { fail Error { message: "':' requires two arguments" } }
     if args.len() == 1 && names[0].is_empty() {
         let x = args[0]
         if x.len() != 1 || x.kind == .Logical {
-            return make_sequence(1.0, 1.0, x.len(), .Integer, .None)
+            return range_value(range_kind(1.0,x.len().to_f64()),1.0,1.0,x.len())?
         }
         let to = math_arg(args, names, "to", 0, 1.0)?
         return unit_sequence(1.0, to)?
@@ -36,7 +36,7 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let count = argument(names, "length.out", 3)
     if along.is_some() || count.is_some() {
         let n = if along is .Some(i) { args[i].len() }
-            else { checked_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
+            else { compact_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
         if n == 0 { return Value { kind: .Integer } }
         let intervals = (n - 1).to_f64()
         let has_start = argument(names, "from", 0).is_some()
@@ -45,32 +45,37 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         if has_start && has_end {
             let delta = if n == 1 { 0.0 } else { (end - start) / intervals }
             let kind: Type = if integer_args && fits_integer(start) && fits_integer(end) && fits_integer(delta) { .Integer } else { .Double }
-            return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })
+            return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })?
         }
         let delta = if by.is_some() { step } else { 1.0 }
         let from = if has_end { end - intervals * delta } else { start }
         let kind: Type = if integer_args && fits_integer(from) && fits_integer(delta) && fits_integer(from + intervals * delta) { .Integer } else { .Double }
-        return make_sequence(from, delta, n, kind, .None)
+        return make_sequence(from, delta, n, kind, .None)?
     }
     if by.is_none() { return unit_sequence(start, end)? }
     if start == end { return if integer_args { integer(start.to_i64()) } else { number(start) } }
     if step == 0.0 { fail Error { message: "invalid '(to - from)/by'" } }
     let width = (end - start) / step
     if width < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
-    let n = checked_count((width + 1e-10).floor() + 1.0)?
+    let n = compact_count((width + 1e-10).floor() + 1.0)?
     let last = start + (n - 1).to_f64() * step
     let snap: Option<f64> = if (last - end) * step > 0.0 { Option.Some(end) } else { .None }
     let kind: Type = if integer_args && fits_integer(start) && fits_integer(step) && fits_integer(last) { .Integer } else { .Double }
-    make_sequence(start, step, n, kind, snap)
+    make_sequence(start, step, n, kind, snap)?
 }
 
 priv fn unit_sequence(start: f64, end: f64) -> Value fails { Error } {
-    let n = checked_count(((end - start).abs() + 1e-7).floor() + 1.0)?
+    let n = compact_count(((end - start).abs() + 1e-7).floor() + 1.0)?
     let kind: Type = if fits_integer(start) && end.abs() <= 2147483647.0 { .Integer } else { .Double }
-    make_sequence(start, if start <= end { 1.0 } else { -1.0 }, n, kind, .None)
+    make_sequence(start, if start <= end { 1.0 } else { -1.0 }, n, kind, .None)?
 }
 
-priv fn make_sequence(start: f64, delta: f64, n: u64, kind: Type, last: Option<f64>) -> Value {
+priv fn make_sequence(start: f64, delta: f64, n: u64, kind: Type, last: Option<f64>) -> Value fails { Error } {
+    if n >= COMPACT_MIN && valid_range(kind,start,delta,n) &&
+        (last.is_none() || (last is .Some(snap) && snap == start + delta*(n-1).to_f64())) {
+        return range_value(kind,start,delta,n)?
+    }
+    if n > MAX_LENGTH { fail Error { message: "too large a vector" } }
     let nums = Vec.with_capacity<f64>(n)
     for i in 0..n { nums.push(start + i.to_f64() * delta) }
     if last is .Some(x) && n > 0 { nums[n - 1] = x }

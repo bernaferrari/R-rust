@@ -1,0 +1,124 @@
+namespace rblood
+
+priv struct FinalizerCall {
+    key: Value
+    fun: Value
+}
+
+priv fn weak_key_alive(marks: ResourceMarks, key: Value) -> bool {
+    if key.kind == .Expression && key.bytecode is .Some(id) { return marks.gnu_code.contains(id) }
+    if key.kind == .Environment { return marks.frames.contains(key.id) }
+    if key.kind == .ExternalPtr { return marks.pointers.contains(key.id) }
+    false
+}
+
+// Freeze the entire batch before the first callback. New registrations
+// belong to a later collection. Explicit finalization or a nested gc()
+// cannot rediscover a callback that is already scheduled in this batch.
+priv fn take_finalizers(mut s: Runtime, marks: ResourceMarks, shutdown: bool) -> Vec<FinalizerCall> {
+    let queue: Vec<FinalizerCall> = []
+    let i = s.resources.weak.len()
+    while i > 0 {
+        i -= 1
+        if s.resources.weak[i].key.kind == .Null { continue }
+        if shutdown {
+            if !s.resources.weak[i].on_exit { continue }
+        } else if weak_key_alive(marks,s.resources.weak[i].key) { continue }
+        let ref = std.mem.replace(mut s.resources.weak[i],WeakResource {})
+        if ref.finalizer.kind != .Null {
+            queue.push(FinalizerCall { key: move ref.key,fun: move ref.finalizer })
+        }
+    }
+    queue
+}
+
+priv fn run_resource_callback(mut s: Runtime, env: u64, key: Value, fun: Value) fails { Error, Jump } {
+    if fun.kind == .Null { return }
+    let running = s.resources.running
+    let visible = s.visible
+    let call = s.current_call
+    s.resources.running = true
+    s.current_call = .None
+    defer {
+        s.resources.running = running
+        s.visible = visible
+        s.current_call = call
+    }
+    let _ = invoke_values(mut s,env,fun,[key.clone()],[""])?
+}
+
+priv fn drain_resource_callbacks(mut s: Runtime, queue: Vec<FinalizerCall>) {
+    // Errors from an automatic finalizer are diagnostics. An ordinary
+    // non-local return must not escape into a different evaluation.
+    let saved = s.last_error.clone()
+    for item in queue {
+        run_resource_callback(mut s,0,item.key,item.fun) catch {
+            Error { message, call } => {
+                let text = error_text(Error { message,call })
+                s.diagnostics.push("$text\n")
+            }
+            _ => { s.diagnostics.push("Error: invalid control transfer from finalizer\n") }
+        }
+    }
+    s.last_error = move saved
+}
+
+priv fn run_weak_now(mut s: Runtime, env: u64, reference: Value) fails { Error, Jump } {
+    let id = weak_index(s,reference)?
+    let ref = std.mem.replace(mut s.resources.weak[id],WeakResource {})
+    run_resource_callback(mut s,env,ref.key,ref.finalizer)?
+}
+
+// The evaluator and the bytecode interpreter have unboxed temporaries
+// outside the arena. Reclamation therefore runs at statement boundaries,
+// after evaluation has unwound, with the result protected through printing.
+priv fn resource_safepoint(mut s: Runtime, result: Value) {
+    if !s.resources.pending || s.resources.running || s.depth != 0 || !s.stack.is_empty() { return }
+    s.resources.pending = false
+    let marks = trace_runtime(s,result)
+    let queue = take_finalizers(mut s,marks,false)
+    if !queue.is_empty() {
+        drain_resource_callbacks(mut s,queue)
+        // A callback can resurrect its argument, replace roots or arm a
+        // new finalizer. Hold outstanding registrations through this sweep
+        // and re-evaluate their eligibility at the next safe point.
+        marks = trace_for_sweep(s,result,true)
+    }
+    for id in 0..s.resources.pointers.len() {
+        if !marks.pointers.contains(id) && s.resources.pointers[id].allocated {
+            s.resources.pointers[id] = ExternalResource { allocated: false }
+        }
+    }
+    reclaim_heap(mut s,marks)
+}
+
+pub fn Session.run_weak_finalizer(mut session: Session, reference: Value) fails { Error } {
+    run_weak_now(mut session.runtime,0,reference) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer from finalizer" }
+    }
+}
+
+/// Drain on-exit registrations in reverse creation order. Applications
+/// should read the output and diagnostics after this call. A second call
+/// is harmless. No host callback or native address is needed.
+pub fn Session.finish(mut session: Session) fails { Error } {
+    if session.runtime.resources.finished { return }
+    if session.runtime.resources.running || session.runtime.depth != 0 {
+        fail Error { message: "cannot finish a session during evaluation" }
+    }
+    session.runtime.resources.finished = true
+    let queue = take_finalizers(mut session.runtime,ResourceMarks {},true)
+    let steps = session.runtime.steps
+    session.runtime.steps = 0
+    drain_resource_callbacks(mut session.runtime,queue)
+    session.runtime.steps = steps
+}
+
+/// Embedders can request a full pass between submissions. Preserve SEXP
+/// handles that will be used by the host again before calling this method.
+pub fn Session.collect_garbage(mut session: Session) {
+    session.runtime.resources.pending = true
+    reclaim_files(mut session.runtime.files)
+    resource_safepoint(mut session.runtime,Value {})
+}

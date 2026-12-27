@@ -1,0 +1,74 @@
+namespace rblood
+
+// Reflection must not execute active bindings or force unrelated promises.
+priv fn method_binding(s: Runtime, item: Binding) -> Value fails { Error } {
+    match item {
+        .Stored(handle) => heap_value(s.heap,handle)?
+        .Lazy(p) => if s.promises[p].result is .Some(handle) { heap_value(s.heap,handle)? } else { Value {} }
+        .Active(_) => Value {}
+    }
+}
+
+priv fn method_name(s: Runtime, env: u64, fun: Value) -> str fails { Error } {
+    if fun.kind==.Closure && !fun.attrs.contains("generic") {
+        let scope=env
+        while scope<s.frames.len() {
+            let frame=s.frames[scope]
+            for key in frame.locals.keys_view() {
+                let .Some(item) = frame.locals.get_view(key) else { continue }
+                let f=method_binding(s,item)?
+                if f.kind==.Closure && f.id==fun.id { return key.clone() }
+            }
+            let .Some(parent)=frame.parent else { break }
+            scope=parent
+        }
+    }
+    generic_name(fun)?
+}
+
+priv fn matches_s3_name(key: str, generic: str, class: str) -> bool {
+    if !generic.is_empty() && !key.starts_with("$generic.") { return false }
+    if !class.is_empty() && !key.ends_with(".$class") { return false }
+    key.len()>generic.len()+class.len()
+}
+
+priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = if argument(names,"generic.function",0) is .Some(i) && args[i].kind!=.Null { method_name(s,env,args[i])? } else { "" }
+    let class = if argument(names,"class",1) is .Some(i) && args[i].kind!=.Null { class_key(args[i]) } else { "" }
+    if key.is_empty() && class.is_empty() { fail Error { message:"must supply 'generic.function' or 'class'" } }
+    let result = Value { kind:.Character,classes:["MethodsFunction"] }
+    let scope=env
+    while scope<s.frames.len() {
+        let frame=s.frames[scope]
+        for label in frame.locals.keys_view() {
+            if !matches_s3_name(label,key,class) || result.strings.contains(label) { continue }
+            let .Some(binding) = frame.locals.get_view(label) else { continue }
+            if method_binding(s,binding)?.kind is .Closure | .Builtin { result.strings.push(label.clone()) }
+        }
+        let .Some(parent)=frame.parent else { break }
+        scope=parent
+    }
+    for label in s.packages.methods.keys_view() {
+        if matches_s3_name(label,key,class) && !result.strings.contains(label) { result.strings.push(label.clone()) }
+    }
+    for package in s.packages.order {
+        let .Some(ns) = s.packages.loaded.get_view(package) else { continue }
+        for label in ns.methods.keys_view() {
+            if matches_s3_name(label,key,class) && !result.strings.contains(label) && package_method(s,label).is_some() {
+                result.strings.push(label.clone())
+            }
+        }
+    }
+    if name=="methods" {
+        for generic in s.methods.generics.keys_view() {
+            if !key.is_empty() && key!=generic { continue }
+            let .Some(g)=s.methods.generics.get_view(generic) else { continue }
+            for method in g.entries {
+                if !class.is_empty() && !method.classes.contains(class) { continue }
+                result.strings.push("$generic,${std.text.join(method.classes,",")}-method")
+            }
+        }
+    }
+    result.strings.sort()
+    result
+}

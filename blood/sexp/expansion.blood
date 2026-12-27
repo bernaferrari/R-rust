@@ -1,0 +1,71 @@
+namespace rblood
+
+// A shared list can represent an exponentially larger tree. Compute the
+// cost of a dense snapshot before allocating it, reusing each nested node's
+// cost on every incoming edge. These units estimate eight-byte words, not
+// exact allocator usage. A compact range costs its descriptor only.
+priv const SNAPSHOT_LIMIT: u64 = 64 * 1024 * 1024
+priv const VALUE_WORDS: u64 = 64
+
+priv fn expansion_add(mut total: u64, words: u64) fails { Error } {
+    if words > SNAPSHOT_LIMIT-total { fail Error { message: "object too large to unpack" } }
+    total += words
+}
+
+priv fn snapshot_text(mut total: u64, values: Vec<str>) fails { Error } {
+    expansion_add(mut total,values.len()*3)?
+    for text in values { expansion_add(mut total,text.len()/8+1)? }
+}
+
+priv fn snapshot_cost(heap: SexpHeap, x: Sexp, depth: u64, mut known: Map<u64,u64>) -> u64 fails { Error } {
+    if depth > 256 { fail Error { message: "object is too deep to unpack" } }
+    if x.is_nil() { return VALUE_WORDS }
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    if known.lookup(x.slot) is .Some(size) { return size }
+    let words = VALUE_WORDS
+    let recursive = false
+    if heap.metadata.get_view(x.slot) is .Some(meta) {
+        recursive = true
+        snapshot_text(mut words,meta.shape.names)?
+        snapshot_text(mut words,meta.shape.classes)?
+        snapshot_text(mut words,meta.shape.levels)?
+        snapshot_text(mut words,meta.shape.strings)?
+        for key in meta.attrs.keys_view() {
+            if meta.attrs.lookup(key) is .Some(child) {
+                expansion_add(mut words,snapshot_cost(heap,child,depth+1,mut known)?)?
+            }
+        }
+    }
+    let cell = heap.slots[x.slot-1]
+    match cell.payload {
+        .Children(children) => {
+            recursive = true
+            if cell.kind == .String {
+                expansion_add(mut words,children.len()*4)?
+                for child in children {
+                    if child.is_nil() || !heap_valid(heap,child) { fail stale_sexp() }
+                    expansion_add(mut words,heap.slots[child.slot-1].cells)?
+                }
+            } else {
+                for child in children { expansion_add(mut words,snapshot_cost(heap,child,depth+1,mut known)?)? }
+            }
+        }
+        .Cons(_) => {
+            recursive = true
+            let cursor = x
+            while !cursor.is_nil() {
+                let node = heap_pair(heap,cursor)?
+                expansion_add(mut words,snapshot_cost(heap,node.car,depth+1,mut known)?)?
+                expansion_add(mut words,3)?
+                cursor = node.cdr
+            }
+        }
+        .Raw(items) => expansion_add(mut words,items.len())?
+        .Integer(items) => expansion_add(mut words,items.len()+items.len()/8)?
+        .Logical(items) => expansion_add(mut words,items.len()+items.len()/8)?
+        .Symbol(atom) => expansion_add(mut words,heap.slots[atom.slot-1].cells)?
+        _ => expansion_add(mut words,cell.cells)?
+    }
+    if recursive { known.insert(x.slot,words) }
+    words
+}

@@ -1,0 +1,118 @@
+namespace rblood
+
+test "long ranges preserve storage and attribute identity through class and dimension changes" {
+    let s = Session.new()
+    let x = s.compact_vector(.Real,CompactRange { first: 1.0,step: 1.0,count: 1000000000 })?
+    let dims = s.integer_vector([1000,1000000])?
+    let matrix = s.with_attrib(x,"dim",dims)?
+    assert s.is_matrix(matrix)? && s.is_array(matrix)?
+    assert !s.is_object(matrix)?
+    let implicit = s.class_of(matrix)?
+    assert s.value(implicit)?.strings == ["matrix","array"]
+    let cls = s.sexp(string("series"))?
+    let obj = s.with_class(matrix,cls)?
+    assert s.is_object(obj)? && s.inherits(obj,"series")?
+    assert !s.is_s4(obj)?
+    assert s.class_of(obj)? == cls
+    assert s.get_attrib(obj,"dim")? == dims
+    assert s.value(obj)?.sequence.is_some()
+    assert s.numeric_elt(obj,999999999)? == 1000000000.0
+    assert s.get_attrib(x,"dim")?.is_nil()
+    let _ = s.protect(obj)?
+    s.collect_garbage()
+    assert s.alive(cls) && s.alive(dims)
+    assert s.class_of(obj)? == cls
+}
+
+test "ordinary attributes and vector children preserve unforced promises" {
+    let s = Session.new()
+    let env = s.global_env()
+    let input = s.sexp(integer(17))?
+    let promise = s.promise(input,env)?
+    let x = s.handle_vector(.Vector,[promise])?
+    let y = s.with_attrib(x,"delayed",promise)?
+    let name = s.sexp(string("field"))?
+    let z = s.with_attrib(y,"names",name)?
+    assert s.get_attrib(z,"delayed")? == promise
+    assert s.get_attrib(z,"names")? == name
+    assert s.vector_elt(z,0)? == promise
+    let list = s.attributes(z)?
+    assert s.type_of(list)? == .Pairlist
+    let rebuilt = s.with_attributes(x,list)?
+    assert s.get_attrib(rebuilt,"delayed")? == promise
+    assert s.vector_elt(rebuilt,0)? == promise
+    let absent = s.unbound_value()
+    assert s.promise_value(promise)? == absent
+    let plain = s.with_attributes(rebuilt,Sexp {})?
+    assert s.attributes(plain)?.is_nil()
+    assert s.vector_elt(plain,0)? == promise
+    assert s.get_attrib(z,"names")? == name
+}
+
+test "retagging a pairlist copies its changed prefix and preserves its unmodified tail" {
+    let s = Session.new()
+    let a = s.install("a")?
+    let b = s.install("b")?
+    let v = s.integer_vector([1,2])?
+    let tail = s.cons(v,Sexp {},b)?
+    let head = s.cons(v,tail,a)?
+    let labels = s.sexp(Value { kind: .Character,strings: ["first","b"] })?
+    let renamed = s.with_attrib(head,"names",labels)?
+    assert s.cdr(renamed)? == tail
+    assert s.car(renamed)? == v
+    assert s.tag(head)? == a
+    let first = s.install("first")?
+    assert s.tag(renamed)? == first
+    let names = s.get_attrib(renamed,"names")?
+    assert s.value(names)?.strings == ["first","b"]
+}
+
+test "named attribute vectors resolve dimensions before dimnames and validate replacements" {
+    let s = Session.new()
+    let x = s.integer_vector([4,5,6,7])?
+    let names = s.sexp(Value { kind: .Character,strings: ["r1","r2"] })?
+    let labels = s.handle_vector(.Vector,[names,Sexp {}])?
+    let dims = s.integer_vector([2,2])?
+    let attrs = s.handle_vector(.Vector,[labels,dims])?
+    let keys = s.sexp(Value { kind: .Character,strings: ["dimnames","dim"] })?
+    let named = s.with_attrib(attrs,"names",keys)?
+    let result = s.with_attributes(x,named)?
+    assert s.get_attrib(result,"dimnames")? == labels
+    assert s.get_attrib(result,"dim")? == dims
+    let bad = s.integer_vector([3,2])?
+    assert (try s.with_attrib(result,"dim",bad)).is_err()
+    assert (try s.with_attributes(result,attrs)).is_err()
+    assert s.get_attrib(result,"dim")? == dims
+    let cleared = s.with_attrib(result,"dim",Sexp {})?
+    assert s.get_attrib(cleared,"dimnames")?.is_nil()
+    assert !s.is_array(cleared)?
+}
+
+test "factor labels recode duplicates and missing codes without modifying aliases" {
+    let s = Session.new()
+    let x = s.sexp(Value { kind: .Integer,nums: [1.0,2.0,3.0,0.0],na: [false,false,false,true],
+        classes: ["factor"],levels: ["a","b","c"] })?
+    let next = s.sexp(Value { kind: .Character,strings: ["a","a","b"] })?
+    let y = s.with_attrib(x,"levels",next)?
+    assert s.integer_region(y,0,4)? == [1,1,2,NA_INTEGER]
+    assert s.value(y)?.levels == ["a","b"]
+    assert s.integer_region(x,0,4)? == [1,2,3,NA_INTEGER]
+    let real = s.real_vector([1.0])?
+    let factor = s.sexp(string("factor"))?
+    assert (try s.with_class(real,factor)).is_err()
+}
+
+test "single-axis names occupy dimnames and support removal" {
+    let s = Session.new()
+    let x = s.raw_vector([7,8])?
+    let dims = s.integer_vector([2])?
+    let array = s.with_attrib(x,"dim",dims)?
+    let labels = s.sexp(Value { kind: .Character,strings: ["left","right"] })?
+    let y = s.with_attrib(array,"names",labels)?
+    let dn = s.get_attrib(y,"dimnames")?
+    assert s.vector_elt(dn,0)? == labels
+    assert s.get_attrib(y,"names")? == labels
+    let stripped = s.with_attrib(y,"names",Sexp {})?
+    assert s.get_attrib(stripped,"dimnames")?.is_nil()
+    assert s.get_attrib(stripped,"dim")? == dims
+}

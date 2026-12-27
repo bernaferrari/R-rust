@@ -1,9 +1,11 @@
 namespace rblood
 
-// ALTREP is a wire representation only. Keep the interpreter's dense
-// vector, and only emit a compact sequence if its provenance and present
-// payload agree. Subassignment may already have changed a member.
+// A live range has an immutable descriptor. A materialized descendant
+// retains provenance only, so check every element before compacting it.
 priv fn compact_stream_sequence(x: Value) -> bool {
+    if x.sequence is .Some(seq) {
+        return valid_range(x.kind,seq.first,seq.step,seq.count)
+    }
     if !x.compact || !(x.kind is .Integer | .Double) || x.nums.len() < 2 { return false }
     let first = x.nums[0]
     let step = x.nums[1]-first
@@ -25,7 +27,9 @@ priv fn stream_sequence(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fa
     let label = if x.kind == .Integer { "compact_intseq" } else { "compact_realseq" }
     let info = Value { kind: .List,pairlist: true,items: [symbol(label),symbol("base"),integer(kind)] }
     stream_pairs(mut s,mut w,info,false,depth+1)?
-    let state = Value { kind: .Double,nums: [x.len().to_f64(),x.nums[0],x.nums[1]-x.nums[0]] }
+    let first = x.numeric_at(0)
+    let step = if x.sequence is .Some(seq) { seq.step } else { x.numeric_at(1)-first }
+    let state = Value { kind: .Double,nums: [x.len().to_f64(),first,step] }
     stream_object(mut s,mut w,state,depth+1)?
     // GNU always writes an attribute item for ALTREP, including nil.
     stream_pairs(mut s,mut w,attributes(x),false,depth+1)?

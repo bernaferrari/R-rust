@@ -1,0 +1,79 @@
+namespace rblood
+
+priv fn is_resource_builtin(name: str) -> bool {
+    name is "object.size" | "print.object_size" | "format.object_size" | "gc.time" |
+        "reg.finalizer" | "new.externalptr" | "externalptr.tag" | "externalptr.tag<-" |
+        "externalptr.protected" | "externalptr.protected<-" | "clear.externalptr" |
+        "new.weakref" | "weakref.key" | "weakref.value" | "run.weakref.finalizer"
+}
+
+priv fn finalizer_option(value: Value) -> bool fails { Error } {
+    if value.len() != 1 || value.is_na(0) || value.is_nan(0) {
+        fail Error { message: "third argument must be 'TRUE' or 'FALSE'" }
+    }
+    condition_true(value) catch {
+        Error { .. } => fail Error { message: "third argument must be 'TRUE' or 'FALSE'" }
+    }
+}
+
+priv fn resource_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "object.size" | "format.object_size" | "print.object_size" {
+        return size_builtin(mut s,name,args,names)?
+    }
+    if name == "gc.time" { return gc_timing(mut s.memory,args,names)? }
+    if name == "new.externalptr" {
+        let slots = match_evaluated(["tag","protected"],args,names)?
+        let tag = if slots[0] is .Some(i) { args[i].clone() } else { Value {} }
+        let saved = if slots[1] is .Some(i) { args[i].clone() } else { Value {} }
+        return make_external_pointer(mut s,.None,tag,saved)?
+    }
+    if name == "reg.finalizer" {
+        let slots = match_evaluated(["e","f","onexit"],args,names)?
+        let .Some(k) = slots[0] else { fail Error { message: "argument \"e\" is missing, with no default" } }
+        let .Some(f) = slots[1] else { fail Error { message: "argument \"f\" is missing, with no default" } }
+        if !(args[k].kind is .Environment | .ExternalPtr) {
+            fail Error { message: "first argument must be environment or external pointer" }
+        }
+        if args[f].kind != .Closure { fail Error { message: "second argument must be a function" } }
+        let exit = if slots[2] is .Some(i) { finalizer_option(args[i])? } else { false }
+        let _ = make_weak_reference(mut s,args[k],Value {},args[f],exit)?
+        return Value {}
+    }
+    if name == "new.weakref" {
+        let slots = match_evaluated(["key","value","finalizer","onexit"],args,names)?
+        let .Some(k) = slots[0] else { fail Error { message: "missing weak reference key" } }
+        let payload = if slots[1] is .Some(i) { args[i].clone() } else { Value {} }
+        let fun = if slots[2] is .Some(i) { args[i].clone() } else { Value {} }
+        let exit = if slots[3] is .Some(i) { finalizer_option(args[i])? } else { false }
+        return make_weak_reference(mut s,args[k],payload,fun,exit)?
+    }
+    if args.is_empty() { fail Error { message: "missing reference object" } }
+    let x = args[0]
+    if name is "weakref.key" | "weakref.value" {
+        let id = weak_index(s,x)?
+        if name == "weakref.key" { return s.resources.weak[id].key.clone() }
+        return s.resources.weak[id].payload.clone()
+    }
+    if name == "run.weakref.finalizer" {
+        run_weak_now(mut s,env,x)?
+        s.visible = false
+        return Value {}
+    }
+    let id = pointer_index(s,x)?
+    match name {
+        "clear.externalptr" => {
+            s.resources.pointers[id].token = .None
+            s.visible = false
+            Value {}
+        }
+        "externalptr.tag" => s.resources.pointers[id].tag.clone()
+        "externalptr.protected" => s.resources.pointers[id].protected.clone()
+        "externalptr.tag<-" | "externalptr.protected<-" => {
+            if args.len() != 2 { fail Error { message: "missing replacement value" } }
+            if name == "externalptr.tag<-" { s.resources.pointers[id].tag = args[1].clone() }
+            else { s.resources.pointers[id].protected = args[1].clone() }
+            x.clone()
+        }
+        _ => fail Error { message: "unknown resource function '$name'" }
+    }
+}

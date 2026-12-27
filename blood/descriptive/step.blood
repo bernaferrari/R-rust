@@ -6,9 +6,9 @@ namespace rblood
 priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, right: bool, empirical: bool) -> Value fails { Error, Jump } {
     let scope = s.frames.len()
     let frame = Frame {}
-    frame.locals.insert("x", .Bound(move knots))
-    frame.locals.insert("y", .Bound(move levels))
-    frame.locals.insert("right", .Bound(logical(right)))
+    frame.locals.insert("x", stored_binding(mut s.heap,move knots)?)
+    frame.locals.insert("y", stored_binding(mut s.heap,move levels)?)
+    frame.locals.insert("right", stored_binding(mut s.heap,logical(right))?)
     s.frames.push(move frame)
     let k = s.code.len()
     for label in ["[", "y", "+", "findInterval", "v", "x", "right"] {

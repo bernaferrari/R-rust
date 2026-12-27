@@ -1,0 +1,269 @@
+namespace rblood
+
+// A handle belongs to one session. Slot zero is the permanent nil object.
+// Each allocation gets a new serial, including when it reuses a dead slot.
+@derive(Copy, Eq, Show)
+pub struct Sexp {
+    priv slot: u64 = 0
+    priv serial: u64 = 0
+}
+
+pub fn Sexp.is_nil(x: Sexp) -> bool { x.slot == 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Sexptype {
+    Nil
+    Symbol
+    Pairlist
+    Closure
+    Environment
+    Promise
+    Language
+    Special
+    Builtin
+    Char
+    Logical
+    Integer
+    Real
+    Complex
+    String
+    Dots
+    Vector
+    Expression
+    Bytecode
+    ExternalPtr
+    WeakRef
+    Raw
+    S4
+}
+
+// SEXPTYPE values are part of the R wire format. Never rely on the
+// compiler's internal numbering of Blood enum cases.
+pub fn Sexptype.code(t: Sexptype) -> i64 {
+    match t {
+        .Nil => 0
+        .Symbol => 1
+        .Pairlist => 2
+        .Closure => 3
+        .Environment => 4
+        .Promise => 5
+        .Language => 6
+        .Special => 7
+        .Builtin => 8
+        .Char => 9
+        .Logical => 10
+        .Integer => 13
+        .Real => 14
+        .Complex => 15
+        .String => 16
+        .Dots => 17
+        .Vector => 19
+        .Expression => 20
+        .Bytecode => 21
+        .ExternalPtr => 22
+        .WeakRef => 23
+        .Raw => 24
+        .S4 => 25
+    }
+}
+
+priv fn primitive_special(name: str) -> bool {
+    name is "if" | "while" | "for" | "repeat" | "break" | "next" | "return" | "function" |
+        "quote" | "substitute" | "switch" | "missing" | "nargs" | "on.exit" | "forceAndCall" |
+        "{" | "(" | "[" | "[[" | "$" | "@" | "[<-" | "[[<-" | "$<-" | "@<-" | "<-" | "=" |
+        "<<-" | "&&" | "||" | "~" | ".Internal" | "UseMethod" | "standardGeneric" | "expression"
+}
+
+pub fn Value.sexptype(v: Value) -> Sexptype {
+    if v.formal { return .S4 }
+    match v.kind {
+        .Null => .Nil
+        .Missing | .Symbol => .Symbol
+        .Language => .Language
+        .Closure => .Closure
+        .Environment => .Environment
+        .Builtin => if primitive_special(v.strings.get_cloned(0) ?? "") { .Special } else { .Builtin }
+        .Logical => .Logical
+        .Integer => .Integer
+        .Double => .Real
+        .Complex => .Complex
+        .Character => .String
+        .Raw => .Raw
+        .List => if v.pairlist { .Pairlist } else { .Vector }
+        .Expression => if v.bytecode.is_some() { .Bytecode } else { .Expression }
+        .ExternalPtr => .ExternalPtr
+        .WeakRef => .WeakRef
+    }
+}
+
+pub const NA_INTEGER: i32 = -2147483648
+pub const NA_REAL_BITS: u64 = 0x7ff00000000007a2
+
+pub fn is_na_real(x: f64) -> bool {
+    x.is_nan() && (x.to_bits() & 0xffffffff) == (NA_REAL_BITS & 0xffffffff)
+}
+
+@derive(Copy)
+pub struct RComplex {
+    pub real: f64
+    pub imaginary: f64
+}
+
+@derive(Copy)
+priv struct Cons {
+    car: Sexp
+    cdr: Sexp
+    tag: Sexp
+    length: u64
+}
+
+priv struct CharAtom {
+    text: str
+    bytes: bool
+    missing: bool
+}
+
+// Atomic payloads use their R storage widths. All recursive payloads use
+// handles. Code, scopes and resources retain their owning arena indices.
+priv enum Payload {
+    Vacant
+    Symbol(Sexp)
+    Missing
+    Unbound
+    Char(CharAtom)
+    Cons(Cons)
+    Logical(Vec<i32>)
+    Integer(Vec<i32>)
+    Real(Vec<f64>)
+    Complex(Vec<RComplex>)
+    Raw(Vec<u8>)
+    Sequence(CompactRange)
+    Children(Vec<Sexp>)
+    Reference(u64)
+    Primitive(str)
+}
+
+priv struct HeapCell {
+    serial: u64
+    kind: Sexptype
+    payload: Payload
+    cells: u64
+}
+
+// Most objects have no attributes. Keep their node small and give only
+// decorated values an entry in the metadata table. Named attributes are
+// graph edges, including references to lexical scopes and closures.
+priv struct HeapMetadata {
+    shape: Value
+    fields: Map<str,Sexp> = Map.new()
+    attrs: Map<str,Sexp> = Map.new()
+}
+
+priv struct Retained {
+    object: Sexp
+    count: u64
+}
+
+priv struct SexpHeap {
+    slots: Vec<HeapCell> = []
+    free: Vec<u64> = []
+    metadata: Map<u64,HeapMetadata> = Map.new()
+    symbols: Map<str,Sexp> = Map.new()
+    text: Map<str,Sexp> = Map.new()
+    bytes: Map<str,Sexp> = Map.new()
+    missing_char: Sexp = Sexp {}
+    missing_arg: Sexp = Sexp {}
+    unbound: Sexp = Sexp {}
+    references: Map<str,Sexp> = Map.new()
+    traced: Set<u64> = Set.new()
+    protected: Vec<RootSlot> = []
+    protection_floor: u64 = 0
+    preserved: Map<u64,Retained> = Map.new()
+    cells: u64 = 0
+    allocations: u64 = 0
+    threshold: u64 = 4096
+}
+
+priv fn stale_sexp() -> Error { Error { message: "expired or invalid SEXP handle" } }
+
+priv fn heap_valid(heap: SexpHeap, x: Sexp) -> bool {
+    if x.slot == 0 { return x.serial == 0 }
+    x.slot <= heap.slots.len() && x.serial != 0 && heap.slots[x.slot-1].serial == x.serial
+}
+
+priv fn heap_type(heap: SexpHeap, x: Sexp) -> Sexptype fails { Error } {
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    if x.is_nil() { return .Nil }
+    heap.slots[x.slot-1].kind
+}
+
+priv fn heap_alloc(mut heap: SexpHeap, kind: Sexptype, move payload: Payload, cells: u64) -> Sexp {
+    // Process-wide allocation tokens also distinguish sessions that
+    // allocate the same slot, and allocations after a snapshot rollback.
+    let serial = std.sync.next_unique_id()
+    if serial == 0 { serial = std.sync.next_unique_id() }
+    let cell = HeapCell { serial,kind,payload,cells }
+    let slot = if (try heap.free.pop()) is .Ok(index) {
+        heap.slots[index-1] = move cell
+        index
+    } else {
+        heap.slots.push(move cell)
+        heap.slots.len()
+    }
+    heap.allocations += 1+cells
+    heap.cells += cells
+    Sexp { slot,serial }
+}
+
+// Reference nodes share one handle while it is live. This table is weak.
+// Decorated wrappers are distinct and retain the same underlying arena ID.
+priv fn heap_reference(mut heap: SexpHeap, kind: Sexptype, id: u64) -> Sexp {
+    let key = "${kind.code()}/$id"
+    if heap.references.lookup(key) is .Some(handle) { return handle }
+    let value = heap_alloc(mut heap,kind,.Reference(id),0)
+    heap.references.insert(move key,value)
+    value
+}
+
+priv fn heap_usage(heap: SexpHeap) -> (u64,u64) {
+    (heap.slots.len()-heap.free.len(),heap.cells)
+}
+
+priv fn heap_due(heap: SexpHeap) -> bool { heap.allocations >= heap.threshold }
+
+priv fn heap_char(mut heap: SexpHeap, text: str, bytes: bool, missing: bool) -> Sexp {
+    if missing && !heap.missing_char.is_nil() { return heap.missing_char }
+    if !missing {
+        if bytes && heap.bytes.lookup(text) is .Some(x) { return x }
+        if !bytes && heap.text.lookup(text) is .Some(x) { return x }
+    }
+    let data = CharAtom { text: text.clone(),bytes,missing }
+    let id = heap_alloc(mut heap,.Char,.Char(move data),(text.len()+8)/8)
+    if missing { heap.missing_char = id }
+    else if bytes { heap.bytes.insert(text.clone(),id) }
+    else { heap.text.insert(text.clone(),id) }
+    id
+}
+
+priv fn heap_symbol(mut heap: SexpHeap, name: str) -> Sexp {
+    if heap.symbols.lookup(name) is .Some(x) { return x }
+    let atom = heap_char(mut heap,name,false,false)
+    let handle = heap_alloc(mut heap,.Symbol,.Symbol(atom),0)
+    heap.symbols.insert(name.clone(),handle)
+    handle
+}
+
+priv fn heap_marker(mut heap: SexpHeap, absent: bool) -> Sexp {
+    if absent {
+        if heap.missing_arg.is_nil() {
+            let arg = heap_alloc(mut heap,.Symbol,.Missing,0)
+            heap.missing_arg = arg
+        }
+        return heap.missing_arg
+    }
+    if heap.unbound.is_nil() {
+        let unbound = heap_alloc(mut heap,.Symbol,.Unbound,0)
+        heap.unbound = unbound
+    }
+    heap.unbound
+}

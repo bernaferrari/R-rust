@@ -1,0 +1,184 @@
+namespace rblood
+
+// Public Value buffers can be constructed without the evaluator. Check
+// their complete shape before interning symbols or allocating any nodes.
+// Runtime references are leaves here, including cyclic environments.
+priv fn validate_host_value(s: Runtime, x: Value, depth: u64) fails { Error } {
+    if depth > 256 { fail Error { message: "object is too deep to store" } }
+    let n = x.len()
+    if x.sequence.is_none() && n > MAX_LENGTH { fail Error { message: "vector too large to materialize" } }
+    if x.formal && (x.kind != .List || x.pairlist || !x.items.is_empty()) {
+        fail Error { message: "an S4 object without a data part stores its slots as attributes" }
+    }
+    if x.pairlist && x.kind != .List { fail Error { message: "invalid pairlist storage" } }
+    if x.kind == .Language && x.items.is_empty() { fail Error { message: "invalid empty call" } }
+    validate_import_payload(x,n)?
+    validate_import_metadata(x,n)?
+    validate_import_references(s,x)?
+    for child in x.items { validate_host_value(s,child,depth+1)? }
+    for key in x.attrs.keys_view() {
+        if key.is_empty() || key.len() > 10000 { fail Error { message: "invalid attribute name" } }
+        if x.attrs.get_view(key) is .Some(attr) { validate_host_value(s,attr,depth+1)? }
+    }
+}
+
+priv fn validate_import_payload(x: Value, n: u64) fails { Error } {
+    if !x.items.is_empty() && !(x.kind is .Expression | .Language | .List) {
+        fail Error { message: "unexpected list elements on a scalar or atomic vector" }
+    }
+    if !x.nums.is_empty() && !(x.kind is .Raw | .Logical | .Integer | .Double | .Complex) {
+        fail Error { message: "unexpected numeric payload" }
+    }
+    if x.kind == .Complex {
+        if x.imag.len() != n { fail Error { message: "real and imaginary vectors have different lengths" } }
+    } else if !x.imag.is_empty() { fail Error { message: "unexpected imaginary payload" } }
+    if x.kind != .Character && !x.strings.is_empty() {
+        if x.strings.len() != 1 || !(x.kind is .Closure | .Language | .Expression | .Builtin | .Symbol) {
+            fail Error { message: "unexpected character payload" }
+        }
+    }
+    if x.na.len() > n || x.bytes.len() > x.strings.len() {
+        fail Error { message: "element metadata exceeds vector length" }
+    }
+    if x.kind != .Character && !x.bytes.is_empty() { fail Error { message: "byte flags require character storage" } }
+    if !x.na.is_empty() && !(x.kind is .Integer | .Logical | .Double | .Complex | .Character) && x.na.contains(true) {
+        fail Error { message: "missing values are invalid for this storage type" }
+    }
+    let factor = x.classes.contains("factor")
+    if factor && x.kind != .Integer { fail Error { message: "invalid class \"factor\" for non-integer object" } }
+    if x.sequence is .Some(seq) {
+        check_compact_vector(x.sexptype(),seq)?
+        if !x.nums.is_empty() || x.na.contains(true) { fail Error { message: "compact range has conflicting dense data" } }
+        // A valid range is monotone with unit stride. Only its endpoints
+        // can determine whether a factor code falls outside the levels.
+        if factor && n > 0 {
+            check_import_code(seq.first,x.levels.len())?
+            check_import_code(seq.first+seq.step*(n-1).to_f64(),x.levels.len())?
+        }
+        return
+    }
+    // Dense, previously materialized ranges can still carry the compact
+    // provenance flag. Validate them as ordinary dense vectors.
+    if !(x.kind is .Raw | .Logical | .Integer) { return }
+    for i in 0..n {
+        if x.is_na(i) { continue }
+        let value = x.nums[i]
+        if x.kind == .Raw {
+            if !value.is_finite() || value < 0.0 || value > 255.0 || value != value.trunc() {
+                fail Error { message: "raw element is not a byte" }
+            }
+        } else if x.kind == .Logical {
+            if value != 0.0 && value != 1.0 { fail Error { message: "logical value must be FALSE, TRUE or NA" } }
+        } else {
+            if !fits_integer(value) { fail Error { message: "invalid integer element" } }
+            if factor { check_import_code(value,x.levels.len())? }
+        }
+    }
+}
+
+priv fn check_import_code(code: f64, levels: u64) fails { Error } {
+    if code < 1.0 || code > levels.to_f64() { fail Error { message: "malformed factor" } }
+}
+
+priv fn validate_import_metadata(x: Value, n: u64) fails { Error } {
+    // Tags may be omitted on trailing call or pairlist cells. Vector names
+    // include explicit blanks for unnamed elements and use their own masks.
+    let short_names = !x.names.is_empty() && x.names.len() < n && !recursive_value(x)
+    if short_names || x.names.len() > n || x.name_na.len() > x.names.len() || x.name_bytes.len() > x.names.len() {
+        fail Error { message: "invalid names vector" }
+    }
+    if x.pairlist || x.kind == .Language {
+        for tag in x.names {
+            if tag.len() > 10000 { fail Error { message: "variable names are limited to 10000 bytes" } }
+        }
+    }
+    if x.missing_level is .Some(i) && i >= x.levels.len() { fail Error { message: "invalid missing factor level" } }
+    if x.classes.contains("data.frame") && x.kind != .List { fail Error { message: "invalid data frame" } }
+    if x.dim.is_empty() {
+        if !x.s4 && x.attrs.get_view("dimnames") is .Some(labels) && labels.kind != .Null {
+            fail Error { message: "'dimnames' applied to non-array" }
+        }
+        return
+    }
+    if x.is_reference() || x.formal || x.kind is .Null | .Missing | .Language {
+        fail Error { message: "invalid dimensions on a non-vector" }
+    }
+    // Bound the product of nonzero axes too. A zero-length leading axis
+    // must not hide overflowing strides in later dimensions.
+    let product: u64 = 1
+    let empty = false
+    for axis in x.dim {
+        if axis == 0 { empty = true; continue }
+        if axis > 2147483647 || product > XLEN_LIMIT / axis { fail Error { message: "dimension too large" } }
+        product *= axis
+    }
+    if empty { product = 0 }
+    if product != n { fail Error { message: "dimensions do not match vector length" } }
+    let .Some(labels) = x.attrs.get_view("dimnames") else { return }
+    if labels.kind == .Null { return }
+    if labels.kind != .List || labels.items.len() > x.dim.len() { fail Error { message: "invalid 'dimnames' given for array" } }
+    for i in 0..labels.items.len() {
+        let names = labels.items[i]
+        if names.kind == .Null { continue }
+        if names.kind != .Character || (!names.strings.is_empty() && names.strings.len() != x.dim[i]) {
+            fail Error { message: "length of 'dimnames' not equal to array extent" }
+        }
+    }
+}
+
+priv fn validate_import_env(s: Runtime, id: u64) fails { Error } {
+    // Reclamation clears a frame in place to keep other arena IDs stable.
+    // Only the distinguished empty environment has no lexical parent.
+    if id >= s.frames.len() || (id != 1 && s.frames[id].parent.is_none()) {
+        fail Error { message: "invalid environment reference" }
+    }
+}
+
+priv fn validate_import_code(s: Runtime, plan: Option<u64>, bytecode: Option<u64>) fails { Error } {
+    if plan is .Some(id) && (id >= s.plans.len() || s.plans[id].code.is_empty()) {
+        fail Error { message: "invalid compiled expression reference" }
+    }
+    if bytecode is .Some(id) && (id >= s.gnu_code.len() || s.gnu_code[id].constants.is_empty()) {
+        fail Error { message: "invalid bytecode reference" }
+    }
+}
+
+priv fn validate_import_references(s: Runtime, x: Value) fails { Error } {
+    if x.plan.is_some() || x.bytecode.is_some() {
+        if !(x.kind is .Closure | .Expression) { fail Error { message: "compiled code on an invalid object" } }
+        validate_import_code(s,x.plan,x.bytecode)?
+    }
+    match x.kind {
+        .Closure => {
+            if x.id >= s.closures.len() { fail Error { message: "invalid closure reference" } }
+            let fn_ref = s.closures[x.id]
+            validate_import_env(s,fn_ref.env)?
+            if fn_ref.node >= s.code.len() { fail Error { message: "invalid closure body" } }
+            let node = s.code[fn_ref.node]
+            if node.kind != .Function || node.args.len() != node.names.len()+1 {
+                fail Error { message: "invalid closure body" }
+            }
+            validate_import_code(s,fn_ref.plan,fn_ref.bytecode)?
+            if (x.plan.is_some() && x.plan != fn_ref.plan) || (x.bytecode.is_some() && x.bytecode != fn_ref.bytecode) {
+                fail Error { message: "compiled code does not belong to this closure" }
+            }
+        }
+        .Environment => validate_import_env(s,x.id)?
+        .ExternalPtr => { let _ = pointer_index(s,x)? }
+        .WeakRef => { let _ = weak_index(s,x)? }
+        .Symbol | .Builtin => {
+            if x.strings.len() != 1 || x.strings[0].is_empty() || x.strings[0].len() > 10000 {
+                fail Error { message: "invalid symbol or primitive name" }
+            }
+            let key = x.strings[0]
+            if x.kind == .Builtin && !is_builtin(key) && !is_special(key) && !s.methods.generics.contains(key) {
+                fail Error { message: "unknown primitive '$key'" }
+            }
+        }
+        _ => {
+            if x.classes.contains("connection") && x.id >= s.files.connections.len() {
+                fail Error { message: "invalid connection reference" }
+            }
+        }
+    }
+}

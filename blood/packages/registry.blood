@@ -91,7 +91,7 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "graphics" => ["plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
         "grDevices" => ["svg","dev.cur","dev.size","dev.off","dev.list"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
-        "utils" => ["head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
+        "utils" => ["object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
         "tools" => ["package_dependencies"]
         _ => []
     }
@@ -103,14 +103,14 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         for i in 0..s.datasets.names.len() {
             let key = s.datasets.names[i].clone()
             let x = s.datasets.items[i].clone()
-            s.frames[ns.scope].locals.insert(key.clone(),.Bound(move x))
+            store_local(mut s,ns.scope,key,move x)?
             ns.symbols.push(move key)
         }
     } else {
         for key in package_standard_keys(ns.name) {
             if !base_symbol(key) { continue }
             let x = lookup_symbol(mut s,2,key,false)?
-            s.frames[ns.scope].locals.insert(key.clone(),.Bound(move x))
+            store_local(mut s,ns.scope,key,move x)?
             ns.symbols.push(key.clone())
         }
     }
@@ -118,6 +118,12 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
 }
 
 priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value fails { Error, Jump } {
+    if ns.standard && ns.name == "utils" && internal && key == "C_objectSize" {
+        return Value { kind: .Character,strings: [key.clone()],classes: ["NativeSymbolInfo"] }
+    }
+    if ns.standard && ns.name == "methods" && internal && key == "C_R_externalptr_prototype_object" {
+        return Value { kind: .Character, strings: [key.clone()], classes: ["NativeSymbolInfo"] }
+    }
     if ns.standard && ns.name == "tools" && internal && key == "C_package_dependencies_scan" {
         return Value { kind: .Character, strings: [key.clone()], classes: ["NativeSymbolInfo"] }
     }
@@ -143,7 +149,8 @@ priv fn package_binding(mut s: Runtime, ns: PackageNamespace, key: str) -> Bindi
         if s.frames[ns.imports].locals.lookup(key) is .Some(binding) { return binding.clone() }
     }
     if ns.lazy_data is .Some(data) && s.frames[data].locals.lookup(key) is .Some(binding) { return binding.clone() }
-    .Bound(package_member(mut s,ns,key,false)?)
+    let value = package_member(mut s,ns,key,false)?
+    stored_binding(mut s.heap,move value)?
 }
 
 priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageImport, paths: Vec<str>) fails { Error, Jump } {
@@ -193,7 +200,7 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
     // calls are still restricted to the pure Blood routine registry.
     for key in manifest.native_symbols.keys_view() {
         let descriptor = Value { kind: .Character, strings: [manifest.native_symbols.lookup(key) ?? ""],classes: ["NativeSymbolInfo"] }
-        s.frames[ns.scope].locals.insert(key.clone(),.Bound(move descriptor))
+        store_local(mut s,ns.scope,key,move descriptor)?
     }
     let base = "${ns.root}/R/${ns.name}"
     let installed = entry_id(s.files,"$base.rdx").is_some()
@@ -248,7 +255,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
         exports: package_frame(mut s,"exports:$pkg",1),
         standard: (std.path.parent(root) ?? "") == PACKAGE_LIBRARY && standard_packages().contains(pkg) }
     ns.scope = package_frame(mut s,pkg,ns.imports)
-    s.frames[ns.scope].locals.insert(".packageName",.Bound(string(pkg)))
+    store_local(mut s,ns.scope,".packageName",string(pkg))?
     package_metadata_frame(mut s,mut ns)
     if ns.standard { package_standard(mut s,mut ns)?; package_seal(mut s,ns.imports) }
     else {
@@ -256,7 +263,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
         for dir in s.lib_paths { if !locations.contains(dir) { locations.push(dir.clone()) } }
         package_evaluate(mut s,mut ns,fields,locations)?
     }
-    for key in ns.symbols { s.frames[ns.exports].locals.insert(key.clone(),.Bound(string(key))) }
+    for key in ns.symbols { store_local(mut s,ns.exports,key,string(key))? }
     package_seal(mut s,ns.exports)
     package_publish_metadata(mut s,ns)?
     // The load hook can query its own namespace. Roll back publication

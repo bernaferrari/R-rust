@@ -34,7 +34,7 @@ priv fn loess_matrix(frame: Value, labels: Vec<str>) -> Value fails { Error } {
     for key in labels {
         let col = model_field(frame,key)?
         if !col.is_numeric() || col.classes.contains("factor") || col.len() != n { fail Error { message: "invalid loess predictor '$key'" } }
-        for i in 0..n { math_push(mut x,col.nums[i],col.is_na(i)) }
+        for i in 0..n { math_push(mut x,col.numeric_at(i),col.is_na(i)) }
     }
     label_matrix(mut x,coerce_vector(attribute(frame,"row.names"),.Character).strings,labels.clone())
     x

@@ -1,0 +1,114 @@
+namespace rblood
+
+priv fn range_quantile(seq: CompactRange, kind: u64, p: f64) -> f64 {
+    let n = seq.count.to_f64()
+    let low = if seq.step > 0.0 { seq.first } else { seq.first-n+1.0 }
+    if p <= 0.0 { return low }
+    if p >= 1.0 { return low+n-1.0 }
+    // Hyndman and Fan's order statistics have unit separation here.
+    let h = match kind {
+        1 | 2 => n*p
+        3 => n*p-0.5
+        4 => n*p
+        5 => n*p+0.5
+        6 => (n+1.0)*p
+        7 => (n-1.0)*p+1.0
+        8 => (n+1.0/3.0)*p+1.0/3.0
+        _ => (n+0.25)*p+0.375
+    }
+    let j = h.floor()
+    let index = match kind {
+        1 => h.ceil()
+        2 => if h == j { j+0.5 } else { j+1.0 }
+        3 => if h == j && (j*0.5).floor()*2.0 == j { j } else { j+1.0 }
+        _ => h
+    }
+    low+(std.num.clamp(index,1.0,n)-1.0)
+}
+
+priv fn range_quantiles(name: str, seq: CompactRange, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let kind = math_arg(args,names,"type",if name == "IQR" { 2 } else { 4 },7.0)?
+    if !(kind >= 1.0 && kind <= 9.0 && kind == kind.trunc()) { fail Error { message: "invalid quantile type" } }
+    if name == "IQR" {
+        return number(range_quantile(seq,kind.to_u64(),0.75)-range_quantile(seq,kind.to_u64(),0.25))
+    }
+    let probs = if argument(names,"probs",1) is .Some(k) { args[k].clone() }
+        else { Value { kind: .Double,nums: [0.0,0.25,0.5,0.75,1.0] } }
+    if !probs.is_numeric() || probs.len() > MAX_LENGTH { fail Error { message: "invalid 'probs' argument" } }
+    let named = io_flag(args,names,"names",3,true)
+    let out = Value { kind: .Double }
+    for i in 0..probs.len() {
+        let p = probs.numeric_at(i)
+        if probs.is_na(i) || p.is_nan() { append_na(mut out) }
+        else {
+            if p < 0.0 || p > 1.0 { fail Error { message: "'probs' outside [0,1]" } }
+            out.nums.push(range_quantile(seq,kind.to_u64(),p))
+        }
+        if named { out.names.push(if probs.is_na(i) { "NA" } else { "${number(p*100.0).text(0)}%" }) }
+    }
+    out
+}
+
+// A unit-step progression has sample variance n(n+1)/12. Reversing
+// either input reverses the sign of its covariance with another range.
+priv fn range_summary(name: str, args: Vec<Value>, names: Vec<str>, seq: CompactRange) -> Option<Value> fails { Error } {
+    let x = args[0]
+    let n = seq.count.to_f64()
+    let last = x.numeric_at(seq.count-1)
+    let low = std.num.min(seq.first,last)
+    let high = std.num.max(seq.first,last)
+    let center = (seq.first+last)*0.5
+    if name is "sum" | "min" | "max" | "range" | "any" | "all" | "prod" {
+        for k in 1..args.len() {
+            if names[k] != "na.rm" && !(name == "range" && names[k] == "finite") { return .None }
+        }
+    }
+    match name {
+        "sum" => {
+            let result = center*n
+            if x.kind == .Integer && fits_integer(result) { return .Some(integer(result.to_i64())) }
+            .Some(number(result))
+        }
+        "mean" | "mean.default" => {
+            let _ = math_arg(args,names,"trim",1,0.0)?
+            .Some(number(center))
+        }
+        "median" | "median.default" => .Some(Value {
+            kind: if seq.count % 2 == 1 { x.kind } else { .Double },nums: [center]
+        })
+        "var" | "cov" | "cor" | "sd" => {
+            let variance = n*(n+1.0)/12.0
+            if name == "sd" { return .Some(number(variance.sqrt())) }
+            if argument(names,"y",1) is .Some(k) && args[k].kind != .Null {
+                let .Some(other) = args[k].sequence else { return .None }
+                if seq.count != other.count { fail Error { message: "incompatible dimensions" } }
+                let sign = seq.step*other.step
+                if name == "cor" { return .Some(number(sign)) }
+                if io_string(args,names,"method",3,"pearson") != "pearson" { return .None }
+                return .Some(number(sign*variance))
+            }
+            if name == "var" { return .Some(number(variance)) }
+            .None
+        }
+        "range" => .Some(Value { kind: x.kind,nums: [low,high] })
+        "summary" | "summary.default" if args.len() == 1 => .Some(Value {
+            kind: .Double,classes: ["summaryDefault","table"],
+            names: ["Min.","1st Qu.","Median","Mean","3rd Qu.","Max."],
+            nums: [low,range_quantile(seq,7,0.25),center,center,range_quantile(seq,7,0.75),high]
+        })
+        "min" => .Some(Value { kind: x.kind,nums: [low] })
+        "max" => .Some(Value { kind: x.kind,nums: [high] })
+        "which.min" => .Some(range_position(if seq.step > 0.0 { 1 } else { seq.count }))
+        "which.max" => .Some(range_position(if seq.step < 0.0 { 1 } else { seq.count }))
+        "any" => .Some(logical(true))
+        "all" => .Some(logical(!(low <= 0.0 && high >= 0.0 && seq.first.trunc() == seq.first)))
+        "anyNA" => .Some(logical(false))
+        "quantile" | "IQR" => .Some(range_quantiles(name,seq,args,names)?)
+        "anyDuplicated" => .Some(integer(0))
+        "unique" => .Some(x.clone())
+        "is.unsorted" => .Some(logical(seq.step < 0.0))
+        "cummin" if seq.step < 0.0 => .Some(x.clone())
+        "cummax" if seq.step > 0.0 => .Some(x.clone())
+        _ => .None
+    }
+}

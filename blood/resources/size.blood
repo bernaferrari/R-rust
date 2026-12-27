@@ -1,0 +1,201 @@
+namespace rblood
+
+// Model the 64-bit R object layout used by utils::object.size. The vector
+// allocator rounds small payloads up to the next node class. This is a
+// measure of the represented R object, independent of Blood's allocator.
+priv const R_NODE_BYTES: u64 = 56
+priv const R_VECTOR_BYTES: u64 = 48
+
+priv fn size_of_vector(bytes: u64) -> u64 {
+    let cells = (bytes+7)/8
+    let classes: Vec<u64> = [0,1,2,4,6,8,16]
+    for n in classes {
+        if cells <= n { return R_VECTOR_BYTES+8*n }
+    }
+    R_VECTOR_BYTES+8*cells
+}
+
+priv struct SizePath {
+    pointers: Set<u64> = Set.new()
+    weak: Set<u64> = Set.new()
+    closures: Set<u64> = Set.new()
+    code: Set<u64> = Set.new()
+    remaining: u64 = MAX_LENGTH
+}
+
+priv fn size_syntax(s: Runtime, id: u64, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if depth >= 160 || id >= s.code.len() { fail Error { message: "invalid or deeply nested expression" } }
+    let node = s.code[id]
+    if node.kind == .Constant { return size_value(s,s.literals[node.literal],mut path,depth+1)? }
+    if node.kind == .Call {
+        let total = R_NODE_BYTES*node.args.len()
+        for tag in node.names { if !tag.is_empty() { total += R_NODE_BYTES } }
+        for arg in node.args { total += size_syntax(s,arg,mut path,depth+1)? }
+        return total
+    }
+    if node.kind == .Function {
+        // Three cells and a function symbol wrap formals and body.
+        let total = 4*R_NODE_BYTES+2*R_NODE_BYTES*node.names.len()
+        for arg in node.args { total += size_syntax(s,arg,mut path,depth+1)? }
+        return total
+    }
+    if named_constant(node) is .Some(value) { return size_value(s,value,mut path,depth+1)? }
+    if node.kind is .Symbol | .Quoted | .Missing { return R_NODE_BYTES }
+    size_value(s,literal_value(node)?,mut path,depth+1)?
+}
+
+priv fn size_code(s: Runtime, id: u64, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if id >= s.gnu_code.len() || !path.code.insert(id) { return 0 }
+    defer { let _ = path.code.remove(id) }
+    let code = s.gnu_code[id]
+    let bytes = R_NODE_BYTES+size_of_vector(code.constants.len()*8)
+    bytes += size_value(s,code.words,mut path,depth+1)?
+    for x in code.constants { bytes += size_value(s,x,mut path,depth+1)? }
+    bytes
+}
+
+priv fn size_closure(s: Runtime, id: u64, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if id >= s.closures.len() || !path.closures.insert(id) { return 0 }
+    defer { let _ = path.closures.remove(id) }
+    let fun = s.closures[id]
+    let node = s.code[fun.node]
+    let bytes = R_NODE_BYTES+2*R_NODE_BYTES*node.names.len()
+    for i in 0..node.names.len() { bytes += size_syntax(s,node.args[i],mut path,depth+1)? }
+    if fun.bytecode is .Some(code) { bytes += size_code(s,code,mut path,depth+1)? }
+    else { bytes += size_syntax(s,node.args[node.names.len()],mut path,depth+1)? }
+    bytes
+}
+
+priv fn size_pointer(s: Runtime, id: u64, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if !pointer_live(s,id) || !path.pointers.insert(id) { return 0 }
+    defer { let _ = path.pointers.remove(id) }
+    let ptr = s.resources.pointers[id]
+    let bytes = R_NODE_BYTES+8
+    bytes += size_value(s,ptr.protected,mut path,depth+1)?
+    bytes += size_value(s,ptr.tag,mut path,depth+1)?
+    bytes
+}
+
+priv fn size_weak(s: Runtime, id: u64, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if id >= s.resources.weak.len() || !path.weak.insert(id) { return 0 }
+    defer { let _ = path.weak.remove(id) }
+    let ref = s.resources.weak[id]
+    let bytes = size_of_vector(32)
+    bytes += size_value(s,ref.key,mut path,depth+1)?
+    bytes += size_value(s,ref.payload,mut path,depth+1)?
+    bytes += size_value(s,ref.finalizer,mut path,depth+1)?
+    bytes
+}
+
+priv fn size_strings(x: Value) -> u64 {
+    let seen: Set<str> = Set.new()
+    let marked: Set<str> = Set.new()
+    let size = size_of_vector(x.len()*8)
+    for i in 0..x.len() {
+        if x.is_na(i) { continue }
+        let text = x.strings[i]
+        let fresh = if byte_mark(x,i) { marked.insert(text.clone()) } else { seen.insert(text.clone()) }
+        if fresh { size += size_of_vector(text.len()+1) }
+    }
+    size
+}
+
+priv fn size_value(s: Runtime, x: Value, mut path: SizePath, depth: u64) -> u64 fails { Error } {
+    if x.kind == .Null { return 0 }
+    if depth >= 160 || path.remaining == 0 { fail Error { message: "object too large or deeply nested" } }
+    path.remaining -= 1
+    if x.kind == .Expression && x.bytecode is .Some(id) { return size_code(s,id,mut path,depth)? }
+    let pair = x.kind == .Language || x.pairlist
+    let bytes: u64 = if x.formal { R_NODE_BYTES } else {
+        match x.kind {
+            .Raw => size_of_vector(x.len())
+            .Integer | .Logical => size_of_vector(4*x.len())
+            .Double => size_of_vector(8*x.len())
+            .Complex => size_of_vector(16*x.len())
+            .Character => size_strings(x)
+            .Closure => size_closure(s,x.id,mut path,depth)?
+            .ExternalPtr => size_pointer(s,x.id,mut path,depth)?
+            .WeakRef => size_weak(s,x.id,mut path,depth)?
+            .List | .Expression | .Language => {
+                let total = if pair { R_NODE_BYTES*x.items.len() } else { size_of_vector(8*x.items.len()) }
+                if pair { for key in x.names { if !key.is_empty() { total += R_NODE_BYTES } } }
+                for child in x.items { total += size_value(s,child,mut path,depth+1)? }
+                total
+            }
+            // Enclosing environments are never charged to their closures.
+            _ => R_NODE_BYTES
+        }
+    }
+    let attrs = attributes(x)
+    for i in 0..attrs.items.len() {
+        if pair && attrs.names[i] == "names" { continue }
+        bytes += 2*R_NODE_BYTES
+        bytes += size_value(s,attrs.items[i],mut path,depth+1)?
+    }
+    bytes
+}
+
+priv fn object_size_bytes(s: Runtime, x: Value) -> u64 fails { Error } {
+    let path = SizePath {}
+    size_value(s,x,mut path,0)?
+}
+
+priv fn size_unit_eq(left: str, right: str) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a >= 'A' && a <= 'Z' { a += 32 }
+        if b >= 'A' && b <= 'Z' { b += 32 }
+        if a != b { return false }
+    }
+    true
+}
+
+priv fn size_format(x: Value, args: Vec<Value>, names: Vec<str>, printing: bool) -> str fails { Error } {
+    if !x.is_numeric() || x.len() != 1 || x.is_na(0) { fail Error { message: "invalid object size" } }
+    let first: u64 = if printing { 2 } else { 1 }
+    let units = io_string(args,names,"units",first,"b")
+    let standard = io_string(args,names,"standard",first+1,"auto")
+    if standard == "auto" {
+        if units == "kB" { fail Error { message: "For SI units, specify 'standard = \"SI\"'" } }
+        standard = if units.ends_with("iB") { "IEC" } else { "legacy" }
+    }
+    let labels: Vec<str> = match standard {
+        "SI" => ["B","kB","MB","GB","TB","PB","EB","ZB","YB","RB","QB"]
+        "IEC" => ["B","KiB","MiB","GiB","TiB","PiB","EiB","ZiB","YiB"]
+        "legacy" => ["b","Kb","Mb","Gb","Tb","Pb"]
+        _ => fail Error { message: "unknown size standard '$standard'" }
+    }
+    let base: f64 = if standard == "SI" { 1000.0 } else { 1024.0 }
+    let n = x.nums[0]
+    let level: u64 = 0
+    if units == "auto" {
+        while level+1 < labels.len() && n >= base { n /= base; level += 1 }
+    } else {
+        while level < labels.len() && !size_unit_eq(labels[level],units) {
+            n /= base
+            level += 1
+        }
+        if level >= labels.len() { fail Error { message: "invalid unit '$units' for '$standard'" } }
+    }
+    let digits = std.num.clamp(io_number(args,names,"digits",first+2,1.0),0.0,15.0).to_u64()
+    let number = trim_fraction(std.text.fmt_f64_fixed_ties_even(n,digits))
+    let suffix = if level == 0 && standard == "legacy" { "bytes" } else { labels[level].clone() }
+    "$number $suffix"
+}
+
+priv fn size_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing 'x'" } }
+    if name == "object.size" {
+        let bytes = object_size_bytes(s,args[0])?
+        return Value { kind: .Double,nums: [bytes.to_f64()],classes: ["object_size"] }
+    }
+    let printing = name == "print.object_size"
+    let text = size_format(args[0],args,names,printing)?
+    if !printing { return string(text) }
+    let line = if io_flag(args,names,"quote",1,false) { render(string(text)) } else { "$text\n" }
+    emit_output(mut s,line)?
+    s.visible = false
+    args[0].clone()
+}

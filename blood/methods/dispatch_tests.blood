@@ -1,0 +1,71 @@
+namespace rblood
+
+test "NextMethod follows the original class chain and forwards changed formals lazily" {
+    let s = Session.new()
+    let _ = s.run("step <- function(x, n, ...) UseMethod('step'); step.outer <- function(x, n, ...) { n <- n + 1; NextMethod(k=2) }; step.inner <- function(x, n, k, ...) n*k")?
+    assert s.run("step(structure(0, class=c('outer','inner')), 20, stop('unused'), k=5)")?.text(0) == "42"
+    assert s.run("step.inner <- function(x,n,...) .Class[1]; step(structure(0,class=c('outer','inner')), 1)")?.text(0) == "inner"
+}
+
+test "Ops resolves a method on either operand and records the chosen side" {
+    let s = Session.new()
+    let _ = s.run("Ops.token <- function(e1, e2) c(.Generic, .Group, .Method); x <- structure(2, class='token')")?
+    assert s.run("1 + x")?.strings == ["+","Ops","","Ops.token"]
+    assert s.run("x < 1")?.strings == ["<","Ops","Ops.token",""]
+    assert s.run("x == x")?.strings == ["==","Ops","Ops.token","Ops.token"]
+}
+
+test "default primitive fallback cannot redispatch into its own S3 method" {
+    let s = Session.new()
+    let _ = s.run("length.parcel <- function(x) NextMethod() + 1; x <- structure(1:5, class='parcel')")?
+    assert s.run("length(x)")?.text(0) == "6"
+    assert s.run("length(x)")?.text(0) == "6"
+    assert s.run(".class2(1L)")?.strings == ["integer","numeric"]
+}
+
+test "formal class constructors retain pure S4 identity and checked inherited slots" {
+    let s = Session.new()
+    let _ = s.run("A <- setClass('A', slots=c(n='integer')); B <- setClass('B', contains='A', slots=c(label='character')); x <- B(n=2L, label='b')")?
+    assert s.run("typeof(x)")?.text(0) == "S4"
+    assert s.run("is(x,'A')")?.text(0) == "TRUE"
+    assert s.run("new(A, n=4L)@n")?.text(0) == "4"
+    assert (try s.run("x@n <- 'bad'")).is_err()
+    assert s.run("x@n")?.text(0) == "2"
+    assert s.run("x@n <- 3L; slot(x,'n')")?.text(0) == "3"
+}
+
+test "formal inherited methods and callNextMethod preserve laziness" {
+    let s = Session.new()
+    let _ = s.run("setClass('Parent', slots=c(n='integer')); setClass('Child', contains='Parent'); obj <- new('Child', n=5L)")?
+    let _ = s.run("setGeneric('readN', function(x, k, unused) standardGeneric('readN'), signature='x'); setMethod('readN','Parent',function(x,k,unused) x@n+k); setMethod('readN','Child',function(x,k,unused) { k <- k + 2; callNextMethod() })")?
+    assert s.run("readN(obj, 1, stop('unused'))")?.text(0) == "8"
+    assert s.run("selectMethod('readN','Child')@defined")?.strings == ["Child"]
+    assert s.run("removeMethod('readN','Child'); readN(obj,1,stop('unused'))")?.text(0) == "6"
+}
+
+test "formal group dispatch considers both operands and inherited class unions" {
+    let s = Session.new()
+    let _ = s.run("setClass('Unit', slots=c(n='integer')); setClassUnion('Qty', c('Unit','NULL')); x <- new('Unit', n=40L)")?
+    let _ = s.run("setMethod('Arith', c('numeric','Qty'), function(e1,e2) e1+e2@n)")?
+    assert s.run("2 + x")?.text(0) == "42"
+    assert s.run("hasMethod('+', c('numeric','Unit'))")?.text(0) == "TRUE"
+    assert s.run("is(x, 'Qty')")?.text(0) == "TRUE"
+    assert s.run("getGroup('+', recursive=TRUE)")?.strings == ["Arith","Ops"]
+}
+
+test "show dispatch and replacement coercions use registered class methods" {
+    let s = Session.new()
+    let _ = s.run("setClass('Ticket', slots=c(n='integer')); a <- new('Ticket', n=7L); setMethod('show', 'Ticket', function(object) cat('ticket', object@n))")?
+    let _ = s.run("a")?
+    assert s.output() == "ticket 7"
+    let _ = s.run("setAs('Ticket', 'integer', function(from) from@n, replace=function(from,value) { from@n <- value; from })")?
+    assert s.run("as(a,'integer') <- 10L; as(a,'integer')")?.text(0) == "10"
+}
+
+test "data-bearing S4 values retain the vector under slot replacement" {
+    let s = Session.new()
+    let _ = s.run("setClass('Span', contains='numeric', slots=c(unit='character')); z <- new('Span', c(1,2,3), unit='s')")?
+    assert s.run("typeof(z)")?.text(0) == "double"
+    assert s.run("getDataPart(z)")?.nums == [1.0,2.0,3.0]
+    assert s.run("z@.Data <- c(2,4); z@unit")?.text(0) == "s"
+}

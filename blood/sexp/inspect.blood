@@ -1,0 +1,182 @@
+namespace rblood
+
+priv fn sexp_builtin_name(name: str) -> bool {
+    name is "inspect" | "tracemem" | "untracemem" | "retracemem"
+}
+
+pub fn Sexptype.label(t: Sexptype) -> str {
+    match t {
+        .Nil => "NILSXP"
+        .Symbol => "SYMSXP"
+        .Pairlist => "LISTSXP"
+        .Closure => "CLOSXP"
+        .Environment => "ENVSXP"
+        .Promise => "PROMSXP"
+        .Language => "LANGSXP"
+        .Special => "SPECIALSXP"
+        .Builtin => "BUILTINSXP"
+        .Char => "CHARSXP"
+        .Logical => "LGLSXP"
+        .Integer => "INTSXP"
+        .Real => "REALSXP"
+        .Complex => "CPLXSXP"
+        .String => "STRSXP"
+        .Dots => "DOTSXP"
+        .Vector => "VECSXP"
+        .Expression => "EXPRSXP"
+        .Bytecode => "BCODESXP"
+        .ExternalPtr => "EXTPTRSXP"
+        .WeakRef => "WEAKREFSXP"
+        .Raw => "RAWSXP"
+        .S4 => "S4SXP"
+    }
+}
+
+// Session-local serials describe sharing without exposing native addresses.
+// Bound both the depth and total number of nodes, including attribute edges.
+priv struct Inspection {
+    text: str = ""
+    budget: u64 = 2048
+    depth: u64
+    width: u64
+    visited: Set<u64> = Set.new()
+}
+
+priv fn inspect_node(heap: SexpHeap, x: Sexp, indent: str, level: u64, mut out: Inspection) fails { Error } {
+    if out.budget == 0 { return }
+    out.budget -= 1
+    let kind = heap_type(heap,x)?
+    let n = heap_length(heap,x)?
+    out.text.push("$indent@${plan_label(x.serial)} ${kind.code()} ${kind.label()}")
+    if x.is_nil() { out.text.push(" NULL\n"); return }
+    if !out.visited.insert(x.serial) { out.text.push(" (shared)\n"); return }
+    if heap.traced.contains(x.serial) { out.text.push(" [TR]") }
+    if heap.metadata.get_view(x.slot) is .Some(meta) {
+        if meta.shape.s4 { out.text.push(" [S4]") }
+        if !meta.shape.classes.is_empty() { out.text.push(" [OBJ]") }
+        if !meta.attrs.is_empty() || !meta.shape.names.is_empty() || !meta.shape.dim.is_empty() { out.text.push(" [ATT]") }
+    }
+    let cell = heap.slots[x.slot-1]
+    match cell.payload {
+        .Sequence(r) => {
+            let last = if n == 0 { r.first } else { r.first+r.step*(n-1).to_f64() }
+            out.text.push(" ${r.first} : $last (compact)")
+        }
+        .Char(atom) => {
+            if atom.missing { out.text.push(" NA") }
+            else {
+                let end = atom.text.floor_char_boundary(std.num.min(atom.text.len(),200))
+                out.text.push(" \"${atom.text[0..end]}\"")
+                if end < atom.text.len() { out.text.push("...") }
+            }
+        }
+        .Symbol(_) => out.text.push(" \"${symbol_name(heap,x)?}\"")
+        .Missing => out.text.push(" <missing>")
+        .Unbound => out.text.push(" <unbound>")
+        .Primitive(name) => out.text.push(" $name")
+        .Reference(id) => out.text.push(" #$id")
+        .Logical(_) | .Integer(_) | .Real(_) | .Raw(_) => {
+            out.text.push(" (len=$n) ")
+            for i in 0..std.num.min(n,out.width) {
+                if i > 0 { out.text.push(",") }
+                let value = heap_number(heap,x,i)?
+                if is_na_real(value) { out.text.push("NA") }
+                else { out.text.push("$value") }
+            }
+            if n > out.width { out.text.push("...") }
+        }
+        _ => out.text.push(" (len=$n)")
+    }
+    out.text.push("\n")
+    if level >= out.depth || out.budget == 0 { return }
+    let pad = "$indent  "
+    match cell.payload {
+        .Children(items) => {
+            for i in 0..std.num.min(n,out.width) {
+                if out.budget == 0 { break }
+                inspect_node(heap,items[i],pad,level+1,mut out)?
+            }
+        }
+        .Cons(pair) => {
+            if !pair.tag.is_nil() { inspect_node(heap,pair.tag,pad,level+1,mut out)? }
+            inspect_node(heap,pair.car,pad,level+1,mut out)?
+            if !pair.cdr.is_nil() { inspect_node(heap,pair.cdr,pad,level+1,mut out)? }
+        }
+        _ => {}
+    }
+    if heap.metadata.get_view(x.slot) is .Some(meta) {
+        for key in meta.attrs.keys_view() {
+            if out.budget == 0 { break }
+            if meta.attrs.lookup(key) is .Some(attr) {
+                out.text.push("$pad ATTR $key\n")
+                inspect_node(heap,attr,pad,level+1,mut out)?
+            }
+        }
+    }
+}
+
+priv fn inspect_handle(heap: SexpHeap, x: Sexp, depth: u64, width: u64) -> str fails { Error } {
+    let out = Inspection { depth: std.num.min(depth,64),width: std.num.min(width,1024) }
+    inspect_node(heap,x,"",0,mut out)?
+    if out.budget == 0 { out.text.push("...\n") }
+    out.text
+}
+
+pub fn Session.inspect(s: Session, x: Sexp, depth: u64, width: u64) -> str fails { Error } {
+    inspect_handle(s.runtime.heap,x,depth,width)?
+}
+
+priv fn inspected_argument(s: Runtime, env: u64, name: str) -> Option<Sexp> {
+    let .Some(node) = s.current_call else { return .None }
+    let call = s.code[node]
+    if call.args.len() < 2 { return .None }
+    if s.code[call.args[0]].text == ".Internal" { call = s.code[call.args[1]] }
+    if call.args.len() < 2 || s.code[call.args[0]].text != name { return .None }
+    stored_symbol(s,env,call.args[1])
+}
+
+priv fn trace_replacement(mut s: Runtime, before: Option<Sexp>, scope: u64, key: str) fails { Error } {
+    let .Some(old) = before else { return }
+    if !s.heap.traced.contains(old.serial) { return }
+    let .Some(.Stored(next)) = s.frames[scope].locals.get_view(key) else { return }
+    if next == old || next.is_nil() { return }
+    let _ = s.heap.traced.insert(next.serial)
+    emit_output(mut s,"tracemem[0x${plan_label(old.serial)} -> 0x${plan_label(next.serial)}]: \n")?
+}
+
+priv fn sexp_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing object argument" } }
+    let x = if inspected_argument(s,env,name) is .Some(handle) { handle }
+        else { heap_store(mut s.heap,args[0].clone(),0)? }
+    s.visible = false
+    if name == "inspect" {
+        let deep = numeric_arg(args,names,"deep",1,-1.0)
+        let count = numeric_arg(args,names,"pvec",2,5.0)
+        let depth = if deep >= 0.0 && deep < 64.0 { deep.trunc().to_u64() } else { 64u64 }
+        let width = if count >= 0.0 && count < 1024.0 { count.trunc().to_u64() } else { 1024u64 }
+        let text = inspect_handle(s.heap,x,depth,width)?
+        emit_output(mut s,text)?
+        return args[0].clone()
+    }
+    if name == "untracemem" {
+        let _ = s.heap.traced.remove(x.serial)
+        return Value {}
+    }
+    if x.is_nil() || args[0].is_reference() {
+        fail Error { message: "'$name' is not useful for this object" }
+    }
+    let id = "0x${plan_label(x.serial)}"
+    if name == "retracemem" {
+        let prior = s.heap.traced.contains(x.serial)
+        if argument(names,"previous",1) is .Some(i) && args[i].kind != .Null {
+            let from = args[i].text(0)
+            let _ = s.heap.traced.insert(x.serial)
+            emit_output(mut s,"tracemem[$from -> $id]: \n")?
+        }
+        if !prior { return Value {} }
+    } else {
+        let _ = s.heap.traced.insert(x.serial)
+        s.visible = true
+    }
+    string("<$id>")
+}

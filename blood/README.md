@@ -58,6 +58,20 @@ and export flags. The interpreter decodes this data itself. The file contains
 
 ## Interpreter boundaries
 
+* `sexp/` owns the typed object heap. Ordinary bindings and forced
+  promises store handles. Pairlists, calls, expression vectors, lists,
+  strings and attributes carry edges to other nodes. A symbol table interns
+  names. Character atoms have separate caches for text and byte strings.
+  Integer and logical payloads use 32-bit storage. Real and complex
+  payloads retain R's NA representation separately from ordinary NaNs.
+* `altrep/` stores long integer and real unit-step ranges as a start,
+  step and count. Ranges of 64 or more elements can stay compact through
+  indexing, contiguous slices, selected arithmetic, summaries and version
+  3 serialization. Dense kernels request bounded expansion when needed.
+* `resources/` traces lexical scopes, closures, promises, code, heap
+  handles and external resources. A weak value becomes reachable through
+  its key. The collector queues finalizers, then traces again if a callback
+  may have restored reachability. External pointer tokens are opaque.
 * `syntax/` turns UTF-8 source into an arena of nodes with byte offsets.
   Roots and child links are indices. The parser has no runtime dependencies.
 * `eval/` owns each session's code, lexical frames, lazy promises, closures,
@@ -83,9 +97,11 @@ and export flags. The interpreter decodes this data itself. The file contains
   imports, exports, methods and hooks. Bindings imported or attached from
   the same database share promises. Persistent references carry shared
   enclosures across database entries. `methods/` owns S4 class definitions,
-  inheritance, coercions and generic method selection.
-* `value.blood` defines the common values, typed missingness, attributes and
-  identity handles. `vectors/` handles coercion, indexing, replacement,
+  inheritance, coercions and generic method selection. S3 and S4 group
+  dispatch share the evaluator's argument promises.
+* `value.blood` defines evaluator work buffers. A dense snapshot can
+  carry reference IDs, so it belongs to the session that produced it.
+  `vectors/` handles coercion, indexing, replacement,
   recycling and grouping. `print.blood` formats values independently of the CLI.
 * `numeric/`, `probability/`, `distributions.blood` and `tukey.blood` implement
   numerical operations on those values. Noncentral chi-square, beta and
@@ -108,7 +124,9 @@ and export flags. The interpreter decodes this data itself. The file contains
   hexadecimal ASCII, XDR and native little-endian binary. It registers each
   environment before reading its bindings so closures, parents and cycles
   can refer to the same frame. It handles promises, active and locked
-  bindings, S4 slots, pairlists and common compact vectors. The file layer
+  bindings, S4 slots, pairlists and common compact vectors. It preserves
+  external pointer tags and protected objects, clears native tokens on
+  restore and decodes weak references as empty registrations. The file layer
   supports gzip, bzip2 and XZ. Raw LZMA2 records share the XZ decoder.
   `infoRDS` exposes stream version and encoding. Use `set_datasets(bytes)`
   to supply a named list from a shared RDS archive.
@@ -123,6 +141,45 @@ run, inspect `output()`, `diagnostics()` and `visible()`. These are per-run
 observations. Bindings, files and the random stream persist. Use `write_file`
 and `read_file` to exchange bytes. A parse failure runs no expressions. An
 evaluation error leaves changes from earlier expressions in the session.
+
+## Working with SEXP handles
+
+Use `Session.run_sexp`, `parse_sexp` or `unserialize_sexp` when the host
+needs to retain an R object. Each successful call protects its result once.
+The following example reads a small window without allocating a billion
+integers. Host element and region indices start at zero. R subscripts retain
+their ordinary one-based semantics.
+
+```blood
+let session = rblood.Session.new()
+let x = session.run_sexp("x <- 1:1000000000")?
+let last = session.integer_region(x,999999997,3)?
+assert last == [999999998,999999999,1000000000]
+session.unprotect(1)?
+```
+
+* `Sexp` is an opaque slot and allocation token. A recycled slot cannot
+  validate the previous handle. Each allocation receives a process-wide
+  unique token, so unrelated sessions reject each other's handles. Transfer
+  portable objects through `serialize_sexp` and `unserialize_sexp`.
+* Constructors and accessors return unprotected handles by default. Use
+  `protect` or `pin` before retaining one across a collection. `with_roots`
+  restores the caller's stack depth on success and failure. Its return
+  value is unprotected. `protect_with_index` returns a token for
+  `reprotect` that expires when that stack entry is popped.
+  `preserve_object` and `release_object` count long-lived host references.
+* `find_var` returns a lazy promise without forcing it. `force` caches
+  its result. `promise_expr` retains the original expression. Inspect the
+  formal pairlist, body and lexical scope with `closure_formals`,
+  `closure_body` and `closure_env`. `eval_sexp` takes an explicit environment.
+* Simple assignments share the original object. For ordinary nested lists,
+  replacing an existing literal `$` or `[[` selection copies the changed
+  path. Untouched children stay shared. Class methods, computed subscripts
+  and resizing use the general replacement machinery. `inspect` and
+  `tracemem` report allocation labels without exposing addresses.
+* `collect_garbage` requests a full pass between calls. Automatic collection
+  and callbacks run at top-level statement boundaries. `finish` drains
+  on-exit finalizers. Read the final output and diagnostics afterwards.
 
 ## Evaluation modes
 
@@ -196,9 +253,12 @@ and omitted arguments that other readers may ignore.
 
 GNU bytecode versions 9 through 12 share an instruction table. Some
 operations rely on the original R expression and its supported primitives.
-External pointers, weak references, live connections, custom ALTREP classes
-and arbitrary self-referential attributes are outside the supported stream
-format. The bzip2 reader excludes legacy randomized blocks. XZ decoding
+Live connections, custom ALTREP classes and arbitrary self-referential
+attributes are outside the supported stream format. External resources
+need host-side reconstruction after loading. The methods package has
+partial class metadata and namespace resolution. Some ambiguous dispatch
+diagnostics differ. Object size estimates assume a 64-bit R layout.
+Collection timing defaults to zero without host measurements. The bzip2 reader excludes legacy randomized blocks. XZ decoding
 requires a single LZMA2 filter per block.
 
 The default unseeded stream starts from seed 1. Use explicit seeds for
@@ -213,6 +273,9 @@ File operations are in memory. Multiple graphics devices can retain separate
 plot state. SVG is the file output format and `pdf(NULL)` discards output.
 
 The evaluator limits nesting to 160 and steps to five million per submission.
-Many vector operations cap lengths at ten million. These checks do not bound
-total memory or CPU consumption. A long-lived session can retain parsed code
-and captured frames. Run untrusted scripts in a separately restricted process.
+Many vector operations cap dense lengths at ten million. Conversion from a
+shared SEXP graph to a tree of evaluator buffers has a separate estimated
+512 MiB expansion budget. The collector reuses heap slots and releases dead
+arena payloads while preserving stable indices. Long-lived sessions can
+retain arena capacity and interned symbols. These limits do not bound total
+memory or CPU consumption. Run untrusted scripts in a restricted process.

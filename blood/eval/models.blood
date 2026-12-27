@@ -12,7 +12,7 @@ priv fn model_option(mut s: Runtime, scope: u64, args: Vec<Value>, names: Vec<st
 }
 
 priv fn incomplete_row(x: Value, i: u64, n: u64) -> bool {
-    if x.kind is .Null { return false }
+    if x.kind is .Null || x.sequence.is_some() { return false }
     let pos = i
     while pos < x.len() {
         if x.is_na(pos) || x.is_nan(pos) { return true }
@@ -30,7 +30,13 @@ priv fn selected_rows(x: Value, rows: Vec<u64>, labels: Vec<str>) -> Value fails
         if x.attrs.lookup("assign") is .Some(ids) { reduced.attrs.insert("assign", move ids) }
         return reduced
     }
-    let reduced = gather(x, rows, false)
+    // Regression kernels use dense columns. Expand only the rows surviving
+    // subset and missing-value filtering, including repeated row indices.
+    let reduced = if x.sequence.is_some() {
+        if rows.len() > MAX_LENGTH { fail Error { message: "model frame too large" } }
+        for i in rows { if i >= x.len() { fail Error { message: "invalid model subset" } } }
+        Value { kind: x.kind,nums: Vec.from_fn(rows.len()) { j => x.numeric_at(rows[j]) } }
+    } else { gather(x, rows, false) }
     reduced.names = labels.clone()
     reduced
 }
@@ -156,7 +162,10 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if name is "model.frame" | "model.frame.default" {
         for key in ["weights","offset"] {
             if argument(names,key,std.u64.MAX).is_some() {
-                model_add(mut frame,"($key)",model_option(mut s,scope,args,names,key)?)
+                let option = model_option(mut s,scope,args,names,key)?
+                if option.kind == .Null { continue }
+                if option.len() != frame_rows(frame) { fail Error { message: "variable lengths differ" } }
+                model_add(mut frame,"($key)",move option)
             }
         }
         if argument(names,"subset",std.u64.MAX).is_some() {

@@ -54,7 +54,7 @@ priv fn package_import_env(mut s: Runtime, args: Vec<Value>) -> Value fails { Er
             bindings.push(binding.clone())
         } else {
             let value = lookup_symbol(mut s,args[2].id,key,false)?
-            bindings.push(.Bound(move value))
+            bindings.push(stored_binding(mut s.heap,move value)?)
         }
     }
     for i in 0..bindings.len() { s.frames[args[0].id].locals.insert(args[1].strings[i].clone(),bindings[i].clone()) }
@@ -67,11 +67,11 @@ priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, 
         let key = io_string(args,names,"x",0,"")
         let .Some(k) = argument(names,"value",1) else { fail Error { message: "missing value" } }
         if !s.frames[ns.scope].locals.contains(key) { fail Error { message: "no binding for '$key'" } }
-        s.frames[ns.scope].locals.insert(key.clone(),.Bound(args[k].clone()))
+        store_local(mut s,ns.scope,key,args[k].clone())?
         if ns.methods.contains(key) {
             let update = ns.clone()
             update.methods.insert(key.clone(),args[k].clone())
-            if ns.method_table is .Some(table) { s.frames[table].locals.insert(key.clone(),.Bound(args[k].clone())) }
+            if ns.method_table is .Some(table) { store_local(mut s,table,key,args[k].clone())? }
             s.packages.loaded.insert(ns.name.clone(),move update)
         }
         s.visible = false
@@ -94,7 +94,7 @@ priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, 
                 fail Error { message: "undefined exports: $key" }
             }
             if !update.symbols.contains(key) { update.symbols.push(key.clone()) }
-            s.frames[ns.exports].locals.insert(key.clone(),.Bound(string(key)))
+            store_local(mut s,ns.exports,key,string(key))?
         }
         update.symbols.sort()
     } else {
@@ -117,7 +117,7 @@ priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, 
         if ns.metadata is .Some(frame) {
             let _ = s.frames[frame].locals.remove("imports")
             let imports = package_info(s,update,"getNamespaceImports",[],[])?
-            s.frames[frame].locals.insert("imports",.Bound(move imports))
+            store_local(mut s,frame,"imports",move imports)?
         }
     }
     s.packages.loaded.insert(ns.name.clone(),move update)
@@ -132,7 +132,8 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         let registry = package_frame(mut s,"",1)
         for key in s.packages.order {
             if s.packages.loaded.get_view(key) is .Some(ns) {
-                s.frames[registry].locals.insert(key.clone(),.Bound(Value { kind: .Environment,id: ns.scope }))
+                let handle = heap_reference(mut s.heap,.Environment,ns.scope)
+                s.frames[registry].locals.insert(key.clone(),.Stored(handle))
             }
         }
         package_seal(mut s,registry)

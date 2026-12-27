@@ -88,7 +88,10 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
             .Store => {
                 let rhs = take_operand(mut stack)?
                 let outer = s.code[s.code[inst.node].args[0]].text == "<<-"
-                assign(mut s,env,inst.operand,outer,rhs)?
+                let source = s.code[inst.node].args[2]
+                if !share_assignment(mut s,env,inst.operand,source,outer)? {
+                    assign(mut s,env,inst.operand,outer,rhs)?
+                }
                 stack.push(move rhs)
                 s.visible = false
             }

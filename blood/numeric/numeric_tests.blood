@@ -30,8 +30,10 @@ test "sequence inference, endpoints, and invalid sizes" {
     assert step.nums == [1.0, 1.25, 1.5, 1.75, 2.0]
     let bad = try math_sequence("seq_len", [number(-1.0)], [""])
     assert bad.is_err()
-    let big = try math_sequence(":", [number(1.0), number(1e12)], ["",""])
-    assert big.is_err()
+    let big = math_sequence(":", [number(1.0), number(1e12)], ["",""])?
+    assert big.kind == .Double && big.len() == 1000000000000 && big.nums.is_empty()
+    let impossible = try math_sequence(":", [number(1.0), number(1e18)], ["",""])
+    assert impossible.is_err()
 }
 
 test "round and signif use banker's rounding at ties" {

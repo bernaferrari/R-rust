@@ -103,7 +103,7 @@ priv fn lazy_make_database(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
             let .Some(binding) = s.frames[from.id].locals.lookup(key) else { fail Error { message: "object '$key' not found" } }
             match binding {
                 .Lazy(id) => { promise = .Some(id); Value {} }
-                .Bound(x) => x.clone()
+                .Stored(handle) => heap_value(s.heap,handle)?
                 .Active(_) => lookup_symbol(mut s,from.id,key,false)?
             }
         } else {
@@ -175,14 +175,15 @@ priv fn lazy_exec(mut s: Runtime, env: u64, id: u64, keys: Value, fun: Value) ->
         s.promises.push(Promise { env: refs,lazy_record: .Some(record) })
         s.frames[refs].locals.insert(key.clone(),.Lazy(promise))
     }
-    s.frames[scope].locals.insert("envenv",.Bound(Value { kind: .Environment,id: refs }))
-    s.frames[scope].locals.insert("vars",.Bound(Value { kind: .Character,strings: keys.names.clone() }))
-    s.frames[scope].locals.insert("vals",.Bound(keys.clone()))
-    s.frames[scope].locals.insert("datafile",.Bound(string(path)))
-    s.frames[scope].locals.insert("compressed",.Bound(integer(mode.to_i64())))
+    let refenv = heap_reference(mut s.heap,.Environment,refs)
+    s.frames[scope].locals.insert("envenv",.Stored(refenv))
+    store_local(mut s,scope,"vars",Value { kind: .Character,strings: keys.names.clone() })?
+    store_local(mut s,scope,"vals",keys.clone())?
+    store_local(mut s,scope,"datafile",string(path))?
+    store_local(mut s,scope,"compressed",integer(mode.to_i64()))?
     let hook = eval_text(mut s,scope,"function(n) get(n, envir = envenv, inherits = FALSE)")?
     s.packages.exec_hooks.insert(hook.id,id)
-    s.frames[scope].locals.insert("envhook",.Bound(move hook))
+    store_local(mut s,scope,"envhook",move hook)?
     invoke_values(mut s,env,fun,[Value { kind: .Environment,id: scope }],[""])?
 }
 

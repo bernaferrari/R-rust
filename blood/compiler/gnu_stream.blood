@@ -155,13 +155,15 @@ priv fn bc_constant_tag(x: Value) -> i64 {
         .Symbol | .Missing => 1
         .Closure => 3
         .Environment => 4
+        .ExternalPtr => 22
+        .WeakRef => 23
         .Builtin => if is_special(x.text(0)) { 7 } else { 8 }
         .Logical => 10
         .Integer => 13
         .Double => 14
         .Complex => 15
         .Character => 16
-        .List => if x.s4 && x.items.is_empty() { 25 } else { 19 }
+        .List => if x.formal { 25 } else { 19 }
         .Expression => 20
         .Raw => 24
         .Language => 6

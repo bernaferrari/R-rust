@@ -20,17 +20,18 @@ priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fail
     let p = s.promises[id].clone()
     let forced = p.result.is_some()
     if !forced && (p.env >= s.frames.len() || p.node >= s.code.len()) { fail stream_error() }
-    let direct = forced && (p.lazy_record.is_some() || (p.node == 0 && p.env == 0))
-    let expression = if direct {
-        p.result.clone() ?? Value {}
-    } else {
-        if p.node >= s.code.len() { fail stream_error() }
-        quoted(mut s,p.env,p.node,"quote",0)?
-    }
     stream_int(mut w,if forced { 5 } else { 1029 })
     if !forced { stream_environment(mut s,mut w,Value { kind: .Environment,id: p.env },depth+1)? }
-    if p.result is .Some(value) { stream_object(mut s,mut w,value,depth+1)? }
-    else { stream_int(mut w,252) }
+    if p.result is .Some(handle) {
+        let value = heap_value(s.heap,handle)?
+        stream_object(mut s,mut w,value,depth+1)?
+        if direct_promise_value(p).is_some() {
+            stream_object(mut s,mut w,value,depth+1)?
+            return
+        }
+    } else { stream_int(mut w,252) }
+    if p.node >= s.code.len() { fail stream_error() }
+    let expression = quoted(mut s,p.env,p.node,"quote",0)?
     stream_object(mut s,mut w,expression,depth+1)?
 }
 
@@ -69,7 +70,10 @@ priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) f
         stream_symbol(mut w,key)
         match binding {
             .Active(value) => stream_object(mut s,mut w,value,depth+1)?
-            .Bound(value) => stream_object(mut s,mut w,value,depth+1)?
+            .Stored(handle) => {
+                let value = heap_value(s.heap,handle)?
+                stream_object(mut s,mut w,value,depth+1)?
+            }
             .Lazy(id) => {
                 if (flags & STREAM_ABSENT) != 0 { stream_int(mut w,251) }
                 else { stream_promise(mut s,mut w,id,depth+1)? }

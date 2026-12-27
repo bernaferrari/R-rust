@@ -1,0 +1,161 @@
+namespace rblood
+
+test "host parse leaves symbols untouched and protects only the result" {
+    let s = Session.new()
+    let syntax = s.parse_sexp("answer <- 40L; answer + 2L")?
+    assert s.type_of(syntax)? == .Expression
+    assert s.xlength(syntax)? == 2
+    let env = s.global_env()
+    let name = s.install("answer")?
+    let unknown = s.unbound_value()
+    assert s.find_var(name,env,false)? == unknown
+    assert s.protect_depth() == 1
+    s.collect_garbage()
+    let global = s.global_env()
+    let first = s.vector_elt(syntax,0)?
+    let second = s.vector_elt(syntax,1)?
+    let _ = s.eval_sexp(first,global)?
+    let result = s.eval_sexp(second,global)?
+    assert s.integer_elt(result,0)? == 42
+    s.unprotect(1)?
+    assert (try s.parse_sexp("bad <- (")).is_err()
+    assert (try s.run_sexp("stop('bad')")).is_err()
+    assert s.protect_depth() == 0
+}
+
+test "formal pairlists preserve missing arguments, defaults and enclosure" {
+    let s = Session.new()
+    let original = s.run_sexp("factory <- function(z) function(x, y=x+z, ...) y; factory(40)")?
+    assert s.type_of(original)? == .Closure
+    let formals = s.formals(original)?
+    assert s.type_of(formals)? == .Pairlist
+    let x = s.install("x")?
+    let missing = s.missing_arg()
+    assert s.tag(formals)? == x
+    assert s.car(formals)? == missing
+    let second = s.cdr(formals)?
+    let y = s.install("y")?
+    assert s.tag(second)? == y
+    assert s.type_of(s.car(second)?)? == .Language
+    let body = s.closure_body(original)?
+    assert body == y
+    let env = s.closure_env(original)?
+    let copy = s.make_closure(formals,body,env)?
+    let global = s.global_env()
+    let f = s.install("f")?
+    s.define_var(f,copy,global)?
+    s.collect_garbage()
+    assert s.run("f(2, unused=stop('unused'))")?.text(0) == "42"
+    assert s.protect_depth() == 1
+    assert (try s.make_closure(body,body,env)).is_err()
+    assert (try s.closure_formals(y)).is_err()
+    s.unprotect(1)?
+}
+
+test "promise accessors inspect code without running it and expose a cached value" {
+    let s = Session.new()
+    let expr = s.run_sexp("count <- 0L; quote({count <- count + 1L; count})")?
+    let global = s.global_env()
+    let promise = s.promise(expr,global)?
+    let _ = s.protect(promise)?
+    assert !s.promise_forced(promise)?
+    let unbound = s.unbound_value()
+    assert s.promise_value(promise)? == unbound
+    assert s.promise_env(promise)? == global
+    let pending = s.promise_expr(promise)?
+    assert s.type_of(pending)? == .Language
+    assert s.run("count")?.text(0) == "0"
+    let first = s.force(promise)?
+    assert s.promise_forced(promise)?
+    assert s.promise_env(promise)?.is_nil()
+    assert s.integer_elt(first,0)? == 1
+    let second = s.force(promise)?
+    assert s.integer_elt(second,0)? == 1
+    let code = s.promise_expr(promise)?
+    assert s.type_of(code)? == .Language
+    assert s.run("count")?.text(0) == "1"
+    s.unprotect(2)?
+}
+
+test "host streams restore a closure with its nested lexical environment" {
+    let origin = Session.new()
+    let f = origin.run_sexp("make <- function(n) function(x) x+n; make(32)")?
+    let formats: Vec<SexpFormat> = [.Xdr,.Binary,.Ascii,.Hexadecimal]
+    let versions: Vec<i64> = [2,3]
+    for format in formats {
+        for version in versions {
+            let bytes = origin.serialize_sexp_as(f,version,format)?
+            let target = Session.new()
+            let restored = target.unserialize_sexp(move bytes)?
+            assert target.protect_depth() == 1
+            assert target.type_of(restored)? == .Closure
+            let env = target.global_env()
+            let name = target.install("f")?
+            target.define_var(name,restored,env)?
+            target.unprotect(1)?
+            target.collect_garbage()
+            assert target.run("f(10)")?.text(0) == "42"
+        }
+    }
+    assert origin.protect_depth() == 1
+    origin.unprotect(1)?
+}
+
+test "PROMSXP roots round trip both suspended and already evaluated" {
+    let origin = Session.new()
+    let syntax = origin.run_sexp("quote(n+2L)")?
+    let global = origin.global_env()
+    let private_env = origin.new_env(global)?
+    let name = origin.install("n")?
+    let value = origin.sexp(integer(40))?
+    origin.define_var(name,value,private_env)?
+    let promise = origin.promise(syntax,private_env)?
+    let _ = origin.protect(promise)?
+    let bytes = origin.serialize_sexp(promise)?
+    assert !origin.promise_forced(promise)?
+    let target = Session.new()
+    let suspended = target.unserialize_sexp(move bytes)?
+    assert target.type_of(suspended)? == .Promise
+    target.collect_garbage()
+    assert !target.promise_forced(suspended)?
+    let result = target.force(suspended)?
+    assert target.integer_elt(result,0)? == 42
+    let forced = target.serialize_sexp(suspended)?
+    let cached = origin.unserialize_sexp(move forced)?
+    assert origin.promise_forced(cached)?
+    assert origin.promise_env(cached)?.is_nil()
+    let answer = origin.promise_value(cached)?
+    assert origin.integer_elt(answer,0)? == 42
+    origin.unprotect(3)?
+    target.unprotect(1)?
+}
+
+test "host wire format preserves individual atoms and distinguished markers" {
+    let s = Session.new()
+    let atom = s.mk_char("café",false)
+    let na = s.na_string()
+    let missing = s.missing_arg()
+    let unbound = s.unbound_value()
+    for handle in [atom,na,missing,unbound,Sexp {}] {
+        let bytes = s.serialize_sexp(handle)?
+        let restored = s.unserialize_sexp(move bytes)?
+        assert restored == handle
+        s.unprotect(1)?
+    }
+    assert s.protect_depth() == 0
+}
+
+test "failed host graph decode leaves unrelated pinned objects alive" {
+    let s = Session.new()
+    let closure = s.run_sexp("factory <- function(n) function() n+1; factory(41)")?
+    let bytes = s.serialize_sexp(closure)?
+    assert bytes[0] == 88
+    assert (try s.serialize_sexp_as(closure,1,.Xdr)).is_err()
+    assert (try s.unserialize_sexp(bytes.slice(0,bytes.len()-1))).is_err()
+    assert s.protect_depth() == 1
+    s.collect_garbage()
+    assert s.alive(closure)
+    let copy = s.unserialize_sexp(move bytes)?
+    assert s.type_of(copy)? == .Closure
+    s.unprotect(2)?
+}

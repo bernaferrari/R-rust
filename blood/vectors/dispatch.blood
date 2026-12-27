@@ -95,6 +95,8 @@ pub fn is_vector_builtin(name: str) -> bool { vector_op(name).is_some() }
 
 pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
     let .Some(op) = vector_op(name) else { return .None }
+    if altrep_builtin(name,args,names)? is .Some(value) { return .Some(value.clone()) }
+    if altrep_needs_dense(name,args) { return vectors(name,dense_arguments(args)?,names)? }
     if args.is_empty() {
         match op {
             .Construct | .Factor | .Frame | .Paste | .Transcode => {}

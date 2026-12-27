@@ -10,7 +10,7 @@ priv fn condition_true(x: Value) -> bool fails { Error } {
     if x.len() == 0 { fail Error { message: "argument is of length zero" } }
     if x.len() > 1 { fail Error { message: "the condition has length > 1" } }
     if x.is_na(0) || x.is_nan(0) { fail Error { message: "missing value where TRUE/FALSE needed" } }
-    if x.is_numeric() { return x.nums[0] != 0.0 }
+    if x.is_numeric() { return x.numeric_at(0) != 0.0 }
     if x.kind is .Character {
         if x.strings[0] is "TRUE" | "T" | "True" | "true" { return true }
         if x.strings[0] is "FALSE" | "F" | "False" | "false" { return false }
@@ -39,6 +39,7 @@ priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fa
     }
     let i: u64 = 0
     loop {
+        trim_binding_heap(mut s)
         if name == "for" {
             if i >= seq.len() { break }
             bind_value(mut s, env, variable, seq.at(i))?
@@ -75,6 +76,11 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         bind_value(mut s, target, name, rhs.clone())?
         return
     }
+    let before = stored_symbol(s,target,root)
+    if before is .Some(handle) && replace_list_path(mut s,env,target,name,handle,path,rhs)? {
+        trace_replacement(mut s,before,target,name)?
+        return
+    }
     let value = lookup_symbol(mut s, target, name, false)?
     let parents: Vec<Vec<Value>> = []
     let j = path.len()
@@ -101,6 +107,7 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         value = replacement_call(mut s,env,"${op}<-",args,names)?
     }
     bind_value(mut s, target, name, move value)?
+    trace_replacement(mut s,before,target,name)?
 }
 
 priv fn replacement_call(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -155,7 +162,9 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
         }
         "<-" | "=" | "<<-" => {
             let rhs = eval(mut s, env, ids[2])?
-            assign(mut s, env, ids[1], name == "<<-", rhs)?
+            if !share_assignment(mut s,env,ids[1],ids[2],name == "<<-")? {
+                assign(mut s, env, ids[1], name == "<<-", rhs)?
+            }
             s.visible = false
             rhs
         }
@@ -213,7 +222,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
                 if key.kind is .Character {
                     if call.names[i-1].is_empty() { fallback = ids[i] }
                     if key.strings[0] == call.names[i-1] { matched = true }
-                } else if key.is_numeric() && key.nums[0].trunc() == (i - 1).to_f64() { matched = true }
+                } else if key.is_numeric() && key.numeric_at(0).trunc() == (i - 1).to_f64() { matched = true }
                 if matched && !(key.kind is .Character) && s.code[ids[i]].kind is .Missing {
                     fail Error { message: "empty alternative in numeric switch" }
                 }

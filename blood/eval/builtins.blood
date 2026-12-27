@@ -3,6 +3,8 @@ namespace rblood
 @derive(Copy)
 priv enum PrimitiveGroup {
     Output
+    Resource
+    SexpTools
     Environment
     Apply
     Numeric
@@ -73,6 +75,8 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" => .Some(.Restarts)
         "conditionMessage" | "conditionCall" => .Some(.Condition)
         _ => {
+            if is_resource_builtin(name) { return .Some(.Resource) }
+            if sexp_builtin_name(name) { return .Some(.SexpTools) }
             if is_reflection_builtin(name) { return .Some(.Reflection) }
             if is_class_builtin(name) { return .Some(.Classes) }
             if is_learning_builtin(name) { return .Some(.Learning) }
@@ -96,6 +100,8 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if altrep_builtin(name,args,names)? is .Some(x) { return x.clone() }
+    if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }
     if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {
         let scope = args[0].id
         if args.len() < 2 || !(args[1].kind is .Character) || args[1].len() != 1 || args[1].is_na(0) {
@@ -114,6 +120,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
+        return size_builtin(mut s,"$name.object_size",args,names)?
+    }
     if name == "c" && !args.is_empty() && args[0].s4 { return named_list(args,names)? }
     let group = if is_package_version_dispatch(name,args) { PrimitiveGroup.Packages }
         else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
@@ -127,6 +136,8 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if consumes_random { import_random(mut s)? }
     defer { if consumes_random { export_random(mut s) } }
     let result = match group {
+        .Resource => return resource_builtin(mut s,env,name,args,names)?
+        .SexpTools => return sexp_builtin(mut s,env,name,args,names)?
         .Series => {
             if name == "arima.sim" { return simulate_arima(mut s,args,names)? }
             return series_builtin(name,args,names)?

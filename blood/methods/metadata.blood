@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = class_key(args[0])
     let known = s.classes.contains(key) || builtin_class(key)
     if name=="isClass" { return logical(known) }
@@ -11,9 +11,9 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         if chain.is_empty() { fail Error { message:"empty class specification" } }
         for i in 0..chain.len() {
             let j = chain.len()-1-i
-            let def = ClassDef { old_class:true,abstract_class:true }
+            let def = ClassDef { old_class:true,abstract_class:true,package:package_caller(s,env) ?? ".GlobalEnv" }
             if j+1<chain.len() { def.parents.push(chain[j+1].clone()) }
-            s.classes.insert(chain[j].clone(),move def)
+            publish_class(mut s,env,chain[j],move def)?
         }
         s.visible = false
         return Value {}
@@ -24,19 +24,24 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
             if !s.classes.contains(member) && !builtin_class(member) { fail Error { message:"undefined member '$member'" } }
             if extends_class(s,key,member) { fail Error { message:"circular class union" } }
         }
-        let def = ClassDef { abstract_class:true,union_members:move members }
-        s.classes.insert(key.clone(),move def)
+        let def = ClassDef { abstract_class:true,is_union:true,union_members:move members,package:package_caller(s,env) ?? ".GlobalEnv" }
+        publish_class(mut s,env,key,move def)?
         s.visible = false
         return string(key)
     }
     if name=="removeClass" {
         if s.classes.get_view(key) is .Some(def) && def.sealed { fail Error { message:"class '$key' is sealed" } }
+        let binding = ".__C__$key"
+        if s.frames[env].locals.contains(binding) {
+            check_binding(s,env,binding)?
+            let _ = s.frames[env].locals.remove(binding)
+        }
         let removed = s.classes.remove(key).is_some()
         s.visible = false
         return logical(removed)
     }
     if name=="extends" {
-        if args.len()>1 { return logical(extends_class(s,key,args[1].text(0))) }
+        if args.len()>1 { return logical(extends_class(s,key,class_key(args[1]))) }
         return Value { kind:.Character,strings:class_path(s,key).keys.clone() }
     }
     if !known {
@@ -47,8 +52,8 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
     match name {
         "setIs" => {
             if args.len()<2 { fail Error { message:"missing superclass" } }
-            add_superclass(s,mut def,key,args[1].text(0))?
-            s.classes.insert(key.clone(),move def)
+            add_superclass(s,mut def,key,class_key(args[1]))?
+            publish_class(mut s,env,key,move def)?
             s.visible=false
             logical(true)
         }
@@ -56,7 +61,7 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
             if args.len()<2 || !(args[1].kind is .Closure | .Builtin | .Null) { fail Error { message:"invalid validity method" } }
             def.validity = args[1].clone()
             let meta = class_metadata(key,def)
-            s.classes.insert(key.clone(),move def)
+            publish_class(mut s,env,key,move def)?
             s.visible=false
             meta
         }
@@ -67,7 +72,7 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         }
         "getValidity" => def.validity.clone()
         "getClassPackage" => string(def.package)
-        "isClassUnion" => logical(!def.union_members.is_empty())
+        "isClassUnion" => logical(def.is_union)
         "selectSuperClasses" => {
             let direct = io_flag(args,names,"directOnly",1,true)
             let drop_virtual = io_flag(args,names,"dropVirtual",2,false)
@@ -101,18 +106,30 @@ priv fn class_query(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
 
 priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len()<2 { fail Error { message:"missing target class" } }
-    let to = args[1].text(0)
+    let to = class_key(args[1])
     if name=="setAs" {
-        let from = args[0].text(0)
-        if args.len()<3 || !(args[2].kind is .Closure | .Builtin) { fail Error { message:"invalid coercion function" } }
+        let from = class_key(args[0])
+        let .Some(k) = argument(names,"def",2) else { fail Error { message:"missing coercion function" } }
+        if !(args[k].kind is .Closure | .Builtin) { fail Error { message:"invalid coercion function" } }
+        if argument(names,"replace",3) is .Some(i) && args[i].kind!=.Null {
+            if !(args[i].kind is .Closure | .Builtin) { fail Error { message:"invalid replacement function" } }
+            let replacements: Map<str,Value> = s.methods.replacements.lookup(from) ?? Map.new()
+            replacements.insert(to.clone(),args[i].clone())
+            s.methods.replacements.insert(from.clone(),move replacements)
+        }
         let methods: Map<str,Value> = s.methods.coercions.lookup(from) ?? Map.new()
-        methods.insert(to.clone(),args[2].clone())
+        methods.insert(to.clone(),args[k].clone())
         s.methods.coercions.insert(from.clone(),move methods)
         s.visible=false
         return string(from)
     }
     let x = args[0]
     let key = class_names(x).get_cloned(0) ?? ""
+    if name=="as<-" {
+        if args.len()<3 { fail Error { message:"missing replacement value" } }
+        let value = args[argument(names,"value",std.u64.MAX) ?? (args.len()-1)]
+        return replace_coercion(mut s,env,x,key,to,value)?
+    }
     if key==to || to=="ANY" { return x.clone() }
     for parent in class_path(s,key).keys {
         if s.methods.coercions.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
@@ -142,4 +159,27 @@ priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         return coerce_vector(data,vector_type(to)?)
     }
     fail Error { message:"no method for coercing this S4 class to a vector of class \"$to\"" }
+}
+
+// Replacement coercions update the superclass view of an instance while
+// keeping slots introduced by its concrete class.
+priv fn replace_coercion(mut s: Runtime, env: u64, x: Value, key: str, to: str, value: Value) -> Value fails { Error, Jump } {
+    for parent in class_path(s,key).keys {
+        if s.methods.replacements.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
+            return invoke_values(mut s,env,fun,[x.clone(),value.clone()],["",""])?
+        }
+    }
+    if !class_accepts(s,value,to) { fail Error { message:"replacement is not of class '$to'" } }
+    if key==to || to=="ANY" { return value.clone() }
+    if !extends_class(s,key,to) { fail Error { message:"no replacement coercion from '$key' to '$to'" } }
+    let .Some(def) = s.classes.lookup(key) else { fail Error { message:"no class definition for '$key'" } }
+    let result = x.clone()
+    if s.classes.lookup(to) is .Some(base) {
+        for field in base.slots {
+            if value.attrs.lookup(field) is .Some(slot) { result.attrs.insert(field.clone(),move slot) }
+        }
+        if !base.data_class.is_empty() { assign_data(mut result,instance_data(value,base),def)? }
+    } else { assign_data(mut result,value,def)? }
+    validate_class(mut s,env,result,def)?
+    result
 }

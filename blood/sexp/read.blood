@@ -1,0 +1,169 @@
+namespace rblood
+
+priv fn heap_length(heap: SexpHeap, x: Sexp) -> u64 fails { Error } {
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    if x.is_nil() { return 0 }
+    let cell = heap.slots[x.slot-1]
+    match cell.payload {
+        .Logical(v) => v.len()
+        .Integer(v) => v.len()
+        .Real(v) => v.len()
+        .Complex(v) => v.len()
+        .Raw(v) => v.len()
+        .Children(v) => v.len()
+        .Sequence(r) => r.count
+        .Cons(node) => node.length
+        .Char(c) => c.text.len()
+        .Vacant => fail stale_sexp()
+        _ => 1
+    }
+}
+
+priv fn heap_pair(heap: SexpHeap, x: Sexp) -> Cons fails { Error } {
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    if x.is_nil() { return Cons { car: x,cdr: x,tag: x,length: 0 } }
+    let .Cons(node) = heap.slots[x.slot-1].payload else { fail Error { message: "expected a pairlist cell" } }
+    node
+}
+
+priv fn heap_atom(heap: SexpHeap, x: Sexp) -> CharAtom fails { Error } {
+    if x.is_nil() || !heap_valid(heap,x) { fail stale_sexp() }
+    let .Char(data) = heap.slots[x.slot-1].payload else { fail Error { message: "expected a CHARSXP" } }
+    data.clone()
+}
+
+priv fn symbol_name(heap: SexpHeap, x: Sexp) -> str fails { Error } {
+    if x.is_nil() { return "" }
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    let .Symbol(atom) = heap.slots[x.slot-1].payload else { fail Error { message: "expected a symbol" } }
+    let data = heap_atom(heap,atom)?
+    data.text
+}
+
+priv fn heap_read_chain(heap: SexpHeap, x: Sexp, mut value: Value, depth: u64) fails { Error } {
+    let node = x
+    let has_tag = false
+    while !node.is_nil() {
+        let pair = heap_pair(heap,node)?
+        if !pair.tag.is_nil() { has_tag = true }
+        value.names.push(symbol_name(heap,pair.tag)?)
+        value.items.push(heap_read(heap,pair.car,depth+1)?)
+        node = pair.cdr
+    }
+    if !has_tag { value.names.clear() }
+    if value.kind == .Language && value.strings.is_empty() { refresh_syntax(mut value) }
+}
+
+priv fn unpack_integer(mut out: Value, data: Vec<i32>) {
+    out.nums = Vec.with_capacity(data.len())
+    for item in data {
+        if item == NA_INTEGER { append_na(mut out) }
+        else { out.nums.push(item.to_f64()) }
+    }
+}
+
+priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } {
+    if depth > 256 { fail Error { message: "object is too deep to unpack" } }
+    let kind = heap_type(heap,x)?
+    if kind == .Nil { return Value {} }
+    let out = Value {}
+    if heap.metadata.get_view(x.slot) is .Some(meta) {
+        out = meta.shape.clone()
+        for key in meta.attrs.keys_view() {
+            let .Some(target) = meta.attrs.lookup(key) else { fail stale_sexp() }
+            out.attrs.insert(key.clone(),heap_read(heap,target,depth+1)?)
+        }
+    }
+    let cell = heap.slots[x.slot-1]
+    match cell.payload {
+        .Vacant => fail stale_sexp()
+        .Missing => return Value { kind: .Missing }
+        .Unbound => fail Error { message: "attempt to use an unbound value" }
+        .Symbol(_) => return symbol(symbol_name(heap,x)?)
+        .Char(data) => {
+            out = if data.missing { missing(.Character) } else { string(data.text) }
+            if data.bytes { out.bytes = [true] }
+        }
+        .Cons(_) => {
+            out.kind = if kind == .Language { .Language } else { .List }
+            out.pairlist = kind != .Language
+            heap_read_chain(heap,x,mut out,depth)?
+        }
+        .Primitive(name) => {
+            out.kind = .Builtin
+            out.strings = [name.clone()]
+        }
+        .Reference(id) => {
+            out.id = id
+            out.kind = match kind {
+                .Closure => .Closure
+                .Environment => .Environment
+                .ExternalPtr => .ExternalPtr
+                .WeakRef => .WeakRef
+                .Promise => fail Error { message: "force a promise before reading its value" }
+                _ => fail stale_sexp()
+            }
+        }
+        .Logical(values) => { out.kind = .Logical; unpack_integer(mut out,values) }
+        .Integer(values) => { out.kind = .Integer; unpack_integer(mut out,values) }
+        .Real(values) => {
+            out.kind = .Double
+            out.nums = values.clone()
+            for i in 0..values.len() {
+                if is_na_real(values[i]) { out.mark_na(i); out.nums[i] = 0.0 }
+            }
+        }
+        .Complex(values) => {
+            out.kind = .Complex
+            for z in values {
+                if is_na_real(z.real) || is_na_real(z.imaginary) { append_na(mut out) }
+                else { out.nums.push(z.real); out.imag.push(z.imaginary) }
+            }
+        }
+        .Raw(values) => { out.kind = .Raw; out.nums = values.map { b => b.to_f64() } }
+        .Sequence(range) => {
+            out.kind = if kind == .Integer { .Integer } else { .Double }
+            out.sequence = .Some(range)
+            out.compact = true
+        }
+        .Children(children) => {
+            if kind == .String {
+                out.kind = .Character
+                for item in children {
+                    let data = heap_atom(heap,item)?
+                    if data.missing { out.mark_na(out.strings.len()) }
+                    if data.bytes {
+                        while out.bytes.len() < out.strings.len() { out.bytes.push(false) }
+                        out.bytes.push(true)
+                    }
+                    out.strings.push(move data.text)
+                }
+            } else {
+                out.kind = if kind is .Bytecode | .Expression { .Expression } else { .List }
+                for item in children { out.items.push(heap_read(heap,item,depth+1)?) }
+                if kind == .Expression && out.strings.is_empty() { refresh_syntax(mut out) }
+            }
+        }
+    }
+    out
+}
+
+priv fn heap_value(heap: SexpHeap, x: Sexp) -> Value fails { Error } {
+    let known: Map<u64,u64> = Map.new()
+    let _ = snapshot_cost(heap,x,0,mut known)?
+    heap_read(heap,x,0)?
+}
+
+// Direct element access also works on a long range that cannot fit in a
+// dense evaluation buffer. Integer and real missing values retain R bits.
+priv fn heap_number(heap: SexpHeap, x: Sexp, i: u64) -> f64 fails { Error } {
+    if i >= heap_length(heap,x)? { fail Error { message: "subscript out of bounds" } }
+    match heap.slots[x.slot-1].payload {
+        .Sequence(range) => range.first + range.step*i.to_f64()
+        .Real(values) => values[i]
+        .Logical(values) => if values[i] == NA_INTEGER { std.f64.from_bits(NA_REAL_BITS) } else { values[i].to_f64() }
+        .Integer(values) => if values[i] == NA_INTEGER { std.f64.from_bits(NA_REAL_BITS) } else { values[i].to_f64() }
+        .Raw(values) => values[i].to_f64()
+        _ => fail Error { message: "expected a numeric SEXP" }
+    }
+}

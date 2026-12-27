@@ -1,0 +1,448 @@
+namespace rblood
+
+// Common attributes are stored inline for evaluation. The fields map
+// retains their SEXP identities, while ordinary attributes are graph edges
+// in attrs. No attribute operation needs to unpack the target's children.
+priv fn object_kind(kind: Sexptype) -> Type {
+    match kind {
+        .Nil => .Null
+        .Symbol => .Symbol
+        .Pairlist | .Dots | .Vector | .S4 => .List
+        .Language => .Language
+        .Expression | .Bytecode => .Expression
+        .Closure => .Closure
+        .Environment => .Environment
+        .Special | .Builtin => .Builtin
+        .Promise => .Missing
+        .Logical => .Logical
+        .Integer => .Integer
+        .Real => .Double
+        .Raw => .Raw
+        .Complex => .Complex
+        .String | .Char => .Character
+        .WeakRef => .WeakRef
+        .ExternalPtr => .ExternalPtr
+    }
+}
+
+priv fn object_metadata(heap: SexpHeap, x: Sexp, kind: Sexptype) -> HeapMetadata {
+    let meta = heap.metadata.lookup(x.slot) ?? HeapMetadata { shape: Value {} }
+    meta.shape.kind = object_kind(kind)
+    meta.shape.pairlist = kind is .Pairlist | .Dots
+    meta.shape.formal = kind == .S4
+    meta
+}
+
+priv fn tag_names(heap: SexpHeap, x: Sexp) -> Vec<str> fails { Error } {
+    let labels: Vec<str> = []
+    let next = x
+    while !next.is_nil() {
+        let node = heap_pair(heap,next)?
+        labels.push(symbol_name(heap,node.tag)?)
+        next = node.cdr
+    }
+    cell_tags(labels)
+}
+
+priv fn field_value(heap: SexpHeap, x: Sexp, kind: Sexptype, shape: Value, key: str) -> Value fails { Error } {
+    match key {
+        "names" => {
+            if kind is .Pairlist | .Dots | .Language { return optional_strings(tag_names(heap,x)?) }
+            vector_names(shape)
+        }
+        "dim" => if shape.dim.is_empty() { Value {} } else {
+            Value { kind: .Integer,nums: shape.dim.map { d => d.to_f64() } }
+        }
+        "class" | "levels" => attribute(shape,key)
+        _ => Value {}
+    }
+}
+
+/// A missing attribute is R_NilValue. Repeated access to an inline field
+/// returns the same handle for the lifetime of its owning node.
+pub fn Session.get_attrib(mut s: Session, x: Sexp, name: str) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    let key = if name == "oldClass" { "class" } else { name.clone() }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) {
+        if meta.attrs.lookup(key) is .Some(edge) { return edge }
+        if meta.fields.lookup(key) is .Some(edge) { return edge }
+        if (key == "names" && meta.shape.dim.len() == 1) || key is "rownames" | "colnames" {
+            if meta.attrs.lookup("dimnames") is .Some(labels) {
+                let axis: u64 = if key == "colnames" { 1 } else { 0 }
+                if s.xlength(labels)? > axis { return s.vector_elt(labels,axis)? }
+            }
+            if meta.shape.classes.contains("data.frame") {
+                if key == "rownames" { return meta.attrs.lookup("row.names") ?? Sexp {} }
+                if key == "colnames" { return s.get_attrib(x,"names")? }
+            }
+        }
+    }
+    if !(key is "class" | "names" | "dim" | "levels") { return Sexp {} }
+    let meta = object_metadata(s.runtime.heap,x,kind)
+    let field = field_value(s.runtime.heap,x,kind,meta.shape,key)?
+    if field.kind == .Null { return Sexp {} }
+    let edge = s.sexp(move field)?
+    // Pairlist names live on individual tags. A new CDR changes names
+    // even when the metadata on the first cell is otherwise unchanged.
+    if key != "names" || !(kind is .Pairlist | .Language | .Dots) {
+        meta.fields.insert(key.clone(),edge)
+        s.runtime.heap.metadata.insert(x.slot,move meta)
+    }
+    edge
+}
+
+priv struct AttributeEntry {
+    key: str
+    value: Sexp
+}
+
+priv fn attribute_entries(s: Session, data: Sexp) -> Vec<AttributeEntry> fails { Error } {
+    let entries: Vec<AttributeEntry> = []
+    let kind = s.type_of(data)?
+    if kind == .Nil { return entries }
+    if kind == .Vector {
+        let n = s.xlength(data)?
+        let meta = object_metadata(s.runtime.heap,data,kind)
+        if meta.shape.names.len() != n { fail Error { message: "attributes must be named" } }
+        for i in 0..n {
+            let key = meta.shape.names[i]
+            if key.is_empty() || (meta.shape.name_na.get_cloned(i) ?? false) {
+                fail Error { message: "all attributes must be named" }
+            }
+            entries.push(AttributeEntry { key: key.clone(),value: s.vector_elt(data,i)? })
+        }
+        return entries
+    }
+    let cell = data
+    while !cell.is_nil() {
+        if s.type_of(cell)? != .Pairlist { fail Error { message: "attributes must be a list or NULL" } }
+        let pair = heap_pair(s.runtime.heap,cell)?
+        let key = symbol_name(s.runtime.heap,pair.tag)?
+        if key.is_empty() { fail Error { message: "all attributes must be named" } }
+        entries.push(AttributeEntry { key: move key,value: pair.car })
+        cell = pair.cdr
+    }
+    entries
+}
+
+/// Return the named attribute pairlist without decoding any attribute
+/// values. Its CARs are the original graph edges.
+pub fn Session.attributes(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    let meta = object_metadata(s.runtime.heap,x,kind)
+    let keys: Vec<str> = []
+    let frame = meta.shape.classes.contains("data.frame")
+    if frame { keys.push("names") }
+    for key in ["dim","levels","class"] { keys.push(key.clone()) }
+    for key in meta.attrs.keys_view() { keys.push(key.clone()) }
+    if !frame && meta.shape.dim.len() != 1 { keys.push("names") }
+    let result = Sexp {}
+    while (try keys.pop()) is .Ok(key) {
+        let value = s.get_attrib(x,key)?
+        if value.is_nil() { continue }
+        let tag = s.install(key)?
+        result = s.cons(value,result,tag)?
+    }
+    result
+}
+
+// Stage changes in one metadata record. No partially updated node becomes
+// visible if a later field fails validation. Recode factor data only when
+// a level merge or missing level actually changes the code mapping.
+priv struct AttributeEdit {
+    source: Sexp
+    kind: Sexptype
+    count: u64
+    meta: HeapMetadata
+    tags: Option<Vec<str>> = .None
+    codes: Option<Vec<i32>> = .None
+}
+
+priv fn attribute_edit(s: Session, x: Sexp) -> AttributeEdit fails { Error } {
+    let kind = s.type_of(x)?
+    if kind == .Nil { fail Error { message: "attempt to set an attribute on NULL" } }
+    if kind is .Char | .Symbol { fail Error { message: "cannot set attributes on an interned object" } }
+    let meta = object_metadata(s.runtime.heap,x,kind)
+    AttributeEdit { source: x,kind,count: s.xlength(x)?,meta: move meta }
+}
+
+priv fn attribute_edge(mut edges: Map<str,Sexp>, key: str, value: Sexp) {
+    if value.is_nil() { let _ = edges.shift_remove(key) }
+    else { edges.insert(key.clone(),value) }
+}
+
+priv fn attribute_data(s: Session, data: Sexp) -> Value fails { Error } {
+    let value = s.value(data)?
+    if contains_range(value,0) { return value.materialized()? }
+    value
+}
+
+// Preserve an input field's handle if validation did not normalize it.
+// When normalization was necessary, its canonical handle is interned on
+// the first get_attrib call.
+priv fn retain_field(mut draft: AttributeEdit, key: str, data: Sexp, input: Value, output: Value) {
+    // A class vector can itself carry a package attribute. Retain that
+    // decoration together with the handle when the class names are unchanged.
+    let unchanged = key == "class" && input.kind == .Character && input.strings == output.strings
+    let edge = if output.kind != .Null && (unchanged || same_value(input,output)) { data } else { Sexp {} }
+    attribute_edge(mut draft.meta.fields,key,edge)
+}
+
+priv fn edit_levels(s: Session, mut draft: AttributeEdit, data: Sexp, labels: Value) fails { Error } {
+    if draft.meta.shape.classes.contains("factor") {
+        let old = draft.meta.shape.levels.len()
+        let mapping = Value { kind: .Integer,classes: ["factor"],levels: draft.meta.shape.levels.clone(),
+            nums: Vec.from_fn(old) { i => (i+1).to_f64() } }
+        replace_levels(mut mapping,labels)?
+        let changed = false
+        for i in 0..old {
+            if mapping.is_na(i) || mapping.nums[i] != (i+1).to_f64() { changed = true; break }
+        }
+        if changed {
+            let codes = if draft.codes is .Some(existing) { existing.clone() }
+                else { s.integer_region(draft.source,0,draft.count)? }
+            for i in 0..codes.len() {
+                if codes[i] == NA_INTEGER { continue }
+                if codes[i] <= 0 || codes[i].to_u64() > old { fail Error { message: "malformed factor" } }
+                let j = codes[i].to_u64()-1
+                codes[i] = if mapping.is_na(j) { NA_INTEGER } else { mapping.nums[j].to_i32() }
+            }
+            draft.codes = .Some(move codes)
+            draft.meta.shape.compact = false
+            draft.meta.shape.sequence = .None
+        }
+        draft.meta.shape.levels = move mapping.levels
+        draft.meta.shape.missing_level = .None
+    } else { replace_levels(mut draft.meta.shape,labels)? }
+    let output = attribute(draft.meta.shape,"levels")
+    retain_field(mut draft,"levels",data,labels,output)
+}
+
+// Existing vector validators need the target length but never inspect its
+// elements. Give them a length-only projection. The projection is local
+// to validation and is never stored on the edited node.
+priv fn validation_shape(draft: AttributeEdit) -> Value {
+    Value { kind: draft.meta.shape.kind,pairlist: draft.meta.shape.pairlist,
+        sequence: .Some(CompactRange { first: 1.0,step: 1.0,count: draft.count }) }
+}
+
+priv fn edit_dimensions(mut draft: AttributeEdit, data: Sexp, dims: Value) fails { Error } {
+    let shape = validation_shape(draft)
+    set_dim(mut shape,dims)?
+    if !shape.pairlist {
+        reset_vector_names(mut draft.meta.shape)
+        let _ = draft.meta.fields.shift_remove("names")
+    }
+    let _ = draft.meta.attrs.shift_remove("dimnames")
+    draft.meta.shape.dim = move shape.dim
+    let output = Value { kind: .Integer,nums: draft.meta.shape.dim.map { d => d.to_f64() } }
+    retain_field(mut draft,"dim",data,dims,output)
+}
+
+priv fn edit_names(mut s: Session, mut draft: AttributeEdit, data: Sexp) fails { Error } {
+    if !data.is_nil() && draft.count > MAX_LENGTH {
+        fail Error { message: "names vector too large to materialize" }
+    }
+    let input = attribute_data(s,data)?
+    let labels = validation_shape(draft)
+    // Pairlist validators use tag semantics. A single placeholder keeps
+    // refresh_syntax from treating the projection as an empty pairlist.
+    let tags = draft.kind is .Language | .Pairlist | .Dots
+    labels.kind = if tags { .List } else { .Integer }
+    labels.pairlist = tags
+    if tags && draft.count > 0 { labels.items = [Value {}] }
+    labels.dim = draft.meta.shape.dim.clone()
+    set_vector_names(mut labels,input,false)?
+    let _ = draft.meta.fields.shift_remove("names")
+    reset_vector_names(mut draft.meta.shape)
+    if tags && !(draft.meta.shape.pairlist && draft.meta.shape.dim.len() == 1 && data.is_nil()) {
+        draft.tags = .Some(std.mem.take(mut labels.names))
+    }
+    if draft.meta.shape.dim.len() == 1 {
+        if labels.attrs.lookup("dimnames") is .Some(dn) {
+            let axis = if same_value(input,dn.items[0]) { data } else { s.sexp(dn.items[0].clone())? }
+            let list = s.handle_vector(.Vector,[axis])?
+            draft.meta.attrs.insert("dimnames",list)
+        } else { let _ = draft.meta.attrs.shift_remove("dimnames") }
+    } else if !tags {
+        draft.meta.shape.names = move labels.names
+        draft.meta.shape.name_na = move labels.name_na
+        draft.meta.shape.name_bytes = move labels.name_bytes
+        let output = vector_names(draft.meta.shape)
+        retain_field(mut draft,"names",data,input,output)
+    }
+    if draft.kind == .Expression { draft.meta.shape.strings.clear() }
+}
+
+priv fn edit_dimnames(mut s: Session, mut draft: AttributeEdit, key: str, data: Sexp) fails { Error } {
+    let input = attribute_data(s,data)?
+    if key != "dimnames" && draft.meta.attrs.lookup("dimnames") is .Some(old) {
+        draft.meta.shape.attrs.insert("dimnames",attribute_data(s,old)?)
+    }
+    set_attribute(mut draft.meta.shape,key,input)?
+    let normalized = draft.meta.shape.attrs.shift_remove("dimnames") ?? Value {}
+    if draft.meta.shape.dim.len() == 1 {
+        let _ = draft.meta.fields.shift_remove("names")
+        if draft.meta.shape.pairlist && normalized.kind != .Null {
+            draft.tags = .Some(std.mem.take(mut draft.meta.shape.names))
+        }
+    }
+    let edge = if key == "dimnames" && same_value(input,normalized) { data } else { s.sexp(move normalized)? }
+    attribute_edge(mut draft.meta.attrs,"dimnames",edge)
+}
+
+priv fn edit_row_names(s: Session, mut draft: AttributeEdit, data: Sexp) fails { Error } {
+    let count = if draft.meta.attrs.lookup("row.names") is .Some(old) { s.xlength(old)? }
+        else if draft.count == 0 { 0 }
+        else if draft.kind == .Pairlist { s.xlength(s.car(draft.source)?)? }
+        else { s.xlength(s.vector_elt(draft.source,0)?)? }
+    if !data.is_nil() && s.xlength(data)? != count { fail Error { message: "invalid 'row.names' length" } }
+    attribute_edge(mut draft.meta.attrs,"row.names",data)
+}
+
+priv fn apply_field(mut s: Session, mut draft: AttributeEdit, key: str, data: Sexp) fails { Error } {
+    if !s.alive(data) { fail stale_sexp() }
+    if key.is_empty() { fail Error { message: "attempt to use zero-length variable name" } }
+    match key {
+        "class" | "oldClass" => {
+            let classes = attribute_data(s,data)?
+            set_attribute(mut draft.meta.shape,key,classes)?
+            let output = optional_strings(draft.meta.shape.classes)
+            retain_field(mut draft,"class",data,classes,output)
+        }
+        "dim" => {
+            let dims = attribute_data(s,data)?
+            edit_dimensions(mut draft,data,dims)?
+        }
+        "levels" => edit_levels(s,mut draft,data,attribute_data(s,data)?)?
+        "names" => edit_names(mut s,mut draft,data)?
+        "colnames" if draft.meta.shape.classes.contains("data.frame") => edit_names(mut s,mut draft,data)?
+        "row.names" | "rownames" if draft.meta.shape.classes.contains("data.frame") => edit_row_names(s,mut draft,data)?
+        "dimnames" | "rownames" | "colnames" => edit_dimnames(mut s,mut draft,key,data)?
+        _ => attribute_edge(mut draft.meta.attrs,key,data)
+    }
+}
+
+// Rebuild only the prefix through the last changed tag. In particular,
+// a promise, environment or recursive object in a CAR is never unpacked.
+priv fn retag_chain(mut heap: SexpHeap, x: Sexp, labels: Vec<str>) -> Sexp fails { Error } {
+    let links: Vec<Sexp> = []
+    let cell = x
+    while !cell.is_nil() {
+        links.push(cell)
+        cell = heap_pair(heap,cell)?.cdr
+    }
+    let tail = Sexp {}
+    while (try links.pop()) is .Ok(old) {
+        let node = heap_pair(heap,old)?
+        let name = labels.get_cloned(links.len()) ?? ""
+        let tag = if name.is_empty() { Sexp {} } else { heap_symbol(mut heap,name) }
+        if node.tag == tag && node.cdr == tail && old != x {
+            tail = old
+        } else {
+            node.tag = tag
+            node.cdr = tail
+            tail = replace_cell(mut heap,old,node)?
+        }
+    }
+    tail
+}
+
+priv fn publish_attributes(mut s: Session, move draft: AttributeEdit) -> Sexp fails { Error } {
+    let result = if draft.tags is .Some(tags) {
+        draft.meta.shape.strings.clear()
+        retag_chain(mut s.runtime.heap,draft.source,tags)?
+    } else if draft.codes is .Some(codes) {
+        s.integer_vector(codes.clone())?
+    } else {
+        let cell = s.runtime.heap.slots[draft.source.slot-1]
+        let cells = cell.cells
+        let payload = cell.payload.clone()
+        heap_alloc(mut s.runtime.heap,draft.kind,move payload,cells)
+    }
+    s.runtime.heap.metadata.insert(result.slot,move draft.meta)
+    result
+}
+
+pub fn Session.with_attrib(mut s: Session, x: Sexp, name: str, data: Sexp) -> Sexp fails { Error } {
+    let draft = attribute_edit(s,x)?
+    apply_field(mut s,mut draft,name,data)?
+    publish_attributes(mut s,move draft)?
+}
+
+/// Replace all attributes from a tagged pairlist, a named VECSXP or NULL.
+/// Resolve dimensions first so dimnames work in either input order.
+pub fn Session.with_attributes(mut s: Session, x: Sexp, data: Sexp) -> Sexp fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    let entries = attribute_entries(s,data)?
+    let source = if x.is_nil() && !data.is_nil() { s.alloc_vector(.Vector,0)? } else { x }
+    if source.is_nil() { return source }
+    let draft = attribute_edit(s,source)?
+    draft.meta.attrs.clear()
+    draft.meta.fields.clear()
+    draft.meta.shape.dim.clear()
+    draft.meta.shape.classes.clear()
+    draft.meta.shape.levels.clear()
+    draft.meta.shape.missing_level = .None
+    reset_vector_names(mut draft.meta.shape)
+    if draft.meta.shape.pairlist { draft.tags = .Some([]) }
+    if draft.kind == .Expression { draft.meta.shape.strings.clear() }
+    if data.is_nil() { draft.meta.shape.s4 = false }
+    for entry in entries {
+        if entry.key == "dim" { apply_field(mut s,mut draft,entry.key,entry.value)? }
+    }
+    for entry in entries {
+        if entry.key != "dim" { apply_field(mut s,mut draft,entry.key,entry.value)? }
+    }
+    publish_attributes(mut s,move draft)?
+}
+
+pub fn Session.is_object(s: Session, x: Sexp) -> bool fails { Error } {
+    let kind = s.type_of(x)?
+    if kind == .S4 { return true }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) {
+        return meta.shape.s4 || !meta.shape.classes.is_empty()
+    }
+    false
+}
+
+pub fn Session.is_s4(s: Session, x: Sexp) -> bool fails { Error } {
+    if s.type_of(x)? == .S4 { return true }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) { return meta.shape.s4 }
+    false
+}
+
+pub fn Session.is_matrix(s: Session, x: Sexp) -> bool fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) { return meta.shape.dim.len() == 2 }
+    false
+}
+
+pub fn Session.is_array(s: Session, x: Sexp) -> bool fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    if s.runtime.heap.metadata.get_view(x.slot) is .Some(meta) { return !meta.shape.dim.is_empty() }
+    false
+}
+
+pub fn Session.class_of(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    let explicit = s.get_attrib(x,"class")?
+    if !explicit.is_nil() { return explicit }
+    let meta = object_metadata(s.runtime.heap,x,kind)
+    s.sexp(optional_strings(class_names(meta.shape)))?
+}
+
+pub fn Session.with_class(mut s: Session, x: Sexp, classes: Sexp) -> Sexp fails { Error } {
+    s.with_attrib(x,"class",classes)?
+}
+
+pub fn Session.inherits(s: Session, x: Sexp, name: str) -> bool fails { Error } {
+    let kind = s.type_of(x)?
+    let meta = object_metadata(s.runtime.heap,x,kind)
+    if class_names(meta.shape).contains(name) { return true }
+    if !meta.shape.s4 { return false }
+    for key in meta.shape.classes {
+        if extends_class(s.runtime,key,name) { return true }
+    }
+    false
+}

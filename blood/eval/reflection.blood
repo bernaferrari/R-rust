@@ -83,10 +83,18 @@ priv fn function_list(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
     result
 }
 
+// Pre-evaluated arguments have no separate syntax node. Ordinary promises
+// keep their original expression independently of their cached value.
+priv fn direct_promise_value(p: Promise) -> Option<Sexp> {
+    if p.lazy_record.is_some() || (p.node == 0 && p.env == 0) { return p.result }
+    .None
+}
+
 priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump } {
     let promise = s.promises[p].clone()
-    if promise.lazy_record.is_some() { return promise.result ?? symbol("<lazy-load>") }
-    if promise.result is .Some(x) && promise.node == 0 && promise.env == 0 { return x.clone() }
+    if direct_promise_value(promise) is .Some(handle) { return heap_value(s.heap,handle)? }
+    if promise.lazy_record.is_some() { return symbol("<lazy-load>") }
+    if promise.node >= s.code.len() { fail stale_sexp() }
     quoted(mut s,promise.env,promise.node,"quote",0)?
 }
 

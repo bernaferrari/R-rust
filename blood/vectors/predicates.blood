@@ -35,7 +35,7 @@ priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
 }
 
 priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_function: (Value,Value) -> bool) -> bool {
-    if a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
+    if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || a.names != b.names || a.dim != b.dim || a.levels != b.levels ||
         a.missing_level != b.missing_level || a.attrs.len() != b.attrs.len() { return false }
     if a.kind == .Closure {
@@ -58,6 +58,7 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
         let .Some(y) = b.attrs.get_view(key) else { return false }
         if !identical_with(x,y,options,same_function) { return false }
     }
+    if a.sequence.is_some() || b.sequence.is_some() { return compact_identical(a,b,options) }
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) { return false }
         if a.is_na(i) { continue }

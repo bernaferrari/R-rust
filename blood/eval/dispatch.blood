@@ -1,83 +1,197 @@
 namespace rblood
 
-/// The active method records the original generic's promises. NextMethod
-/// resumes the search after the current class, without re-evaluating actuals.
-priv struct Dispatch {
-    generic: str
-    classes: Vec<str>
-    next: u64 = 0
-    actuals: Vec<Actual>
-}
-
-priv fn dispatch(mut s: Runtime, env: u64, move state: Dispatch) -> Value fails { Error, Jump } {
-    while state.next < state.classes.len() {
-        let key = "${state.generic}.${state.classes[state.next]}"
-        state.next += 1
-        let method = if locate_binding(s,env,key).is_some() {
-            lookup_symbol(mut s,env,key,true)?
-        } else if package_method(s,key) is .Some(fun) { fun.clone() } else { continue }
-        if !(method.kind is .Closure) { fail Error { message: "invalid S3 method '$key'" } }
-        let actuals = state.actuals.clone()
-        return enter_closure(mut s, method.id, actuals, .Some(move state))?
-    }
-    fail Error { message: "no applicable method for '${state.generic}'" }
-}
-
-priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
-    if name == "NextMethod" {
-        let .Some(state) = s.frames[env].method.clone() else { fail Error { message: "'NextMethod' called from outside a function" } }
-        return dispatch(mut s, env, move state)?
-    }
-    if env == 0 || call.args.len() < 2 { fail Error { message: "'UseMethod' used in an inappropriate fashion" } }
-    let generic = eval(mut s, env, call.args[1])?
-    if !(generic.kind is .Character) || generic.len() != 1 { fail Error { message: "invalid generic name" } }
-    let actuals = s.frames[env].actuals.clone()
-    let object = if call.args.len() > 2 {
-        eval(mut s, env, call.args[2])?
-    } else {
-        let first = s.frames[env].first.clone()
-        if first.is_empty() { fail Error { message: "no object for 'UseMethod'" } }
-        lookup_symbol(mut s, env, first, false)?
-    }
-    let classes = class_names(object)
-    if object.classes.is_empty() && object.kind is .Integer { classes.push("numeric") }
-    classes.push("default")
-    let state = Dispatch { generic: generic.text(0), classes, actuals }
-    let value = dispatch(mut s, env, move state)?
-    fail Jump.Return { target: env, value }
-}
-
 priv fn data_mask(mut s: Runtime, env: u64, data: Value) -> u64 fails { Error } {
     if data.kind is .Environment { return data.id }
     if data.kind is .Null { return env }
     if !(data.kind is .List) { fail Error { message: "invalid 'envir' argument" } }
     let frame = Frame { parent: .Some(env) }
     for i in 0..std.num.min(data.names.len(), data.items.len()) {
-        frame.locals.insert(data.names[i].clone(), .Bound(data.items[i].clone()))
+        frame.locals.insert(data.names[i].clone(), stored_binding(mut s.heap,data.items[i].clone())?)
     }
     let scope = s.frames.len()
     s.frames.push(move frame)
     scope
 }
 
-// Built-in generics share the same method chain as user-defined generics.
-// At this boundary the values have already been evaluated exactly once.
-priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
-    if args.is_empty() || args[0].classes.is_empty() { return .None }
-    if !(name is "format" | "print" | "summary" | "as.character" | "as.numeric" |
-        "mean" | "median" | "plot" | "predict" | "months" | "weekdays" | "quarters" |
-        "as.Date" | "as.POSIXct" | "as.POSIXlt" | "seq" | "rep" | "sort" | "unique" |
-        "length" | "names" | "[" | "[[" | "$") { return .None }
-    let classes = args[0].classes.clone()
-    classes.push("default")
-    for cls in classes {
-        if locate_binding(s,env,"$name.$cls").is_none() && package_method(s,"$name.$cls").is_none() { continue }
-        let mark = checkpoint(s)
-        defer release_call(mut s,mark)
-        let actuals: Vec<Actual> = []
-        for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
-        let state = Dispatch { generic: name.clone(), classes: classes.clone(), actuals }
-        return .Some(dispatch(mut s,env,move state)?)
+// S3 dispatch keeps a chain of class names and the original argument
+// promises. The dispatch cursor belongs to a method activation. Recursive
+// calls and repeated NextMethod() calls therefore advance independently.
+priv struct Dispatch {
+    generic: str
+    classes: Vec<str>
+    group: str = ""
+    matched_group: str = ""
+    labels: Vec<str> = []
+    actuals: Vec<Actual>
+    next: u64 = 0
+    call_env: u64 = 0
+    def_env: u64 = 2
+    invocation: Option<u64> = .None
+    primitive: bool = false
+    operands: Vec<Vec<str>> = []
+}
+
+priv struct S3Method {
+    key: str
+    group: str
+    index: u64
+    function: Value
+}
+
+priv fn s3_classes(s: Runtime, obj: Value) -> Vec<str> {
+    let classes = class_names(obj)
+    if obj.s4 && !classes.is_empty() {
+        for parent in class_path(s,classes[0]).keys {
+            if !classes.contains(parent) { classes.push(parent.clone()) }
+        }
+    }
+    if !obj.classes.is_empty() { return classes }
+    // Implicit classes include both storage and numeric class. A matrix
+    // or array can fall through to its element type.
+    if obj.kind is .Integer | .Double {
+        let kind = storage_name(obj.kind)
+        if classes == ["numeric"] { classes.clear() }
+        if !classes.contains(kind) { classes.push(move kind) }
+        classes.push("numeric")
+    } else if !obj.dim.is_empty() {
+        let kind = storage_name(obj.kind)
+        if !classes.contains(kind) { classes.push(move kind) }
+    }
+    classes
+}
+
+priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails { Error, Jump } {
+    let start = scope
+    while locate_binding(s,start,key) is .Some(frame) {
+        let method = lookup_symbol(mut s,frame,key,false)?
+        if method.kind is .Closure | .Builtin { return .Some(move method) }
+        let .Some(parent) = s.frames[frame].parent else { break }
+        start = parent
+    }
+    package_method(s,key)
+}
+
+priv fn s3_select(mut s: Runtime, scope: u64, generic: str, group: str, classes: Vec<str>, start: u64, fallback: bool) -> Option<S3Method> fails { Error, Jump } {
+    if start > classes.len() { return .None }
+    for i in start..classes.len() {
+        let key = "${generic}.${classes[i]}"
+        if s3_lookup(mut s,scope,key)? is .Some(method) {
+            return .Some(S3Method { key,group: "",index: i,function: method.clone() })
+        }
+        if group.is_empty() { continue }
+        let group_key = "${group}.${classes[i]}"
+        if s3_lookup(mut s,scope,group_key)? is .Some(method) {
+            return .Some(S3Method { key: group_key,group: group.clone(),index: i,function: method.clone() })
+        }
+    }
+    if fallback {
+        let key = "${generic}.default"
+        if s3_lookup(mut s,scope,key)? is .Some(method) {
+            return .Some(S3Method { key,group: "",index: classes.len(),function: method.clone() })
+        }
     }
     .None
+}
+
+// Install special variables in the activation, never in the method's
+// enclosing environment or in the package's global method table.
+priv fn s3_bindings(mut heap: SexpHeap, mut frame: Frame) fails { Error } {
+    let .Some(state) = frame.method.clone() else { return }
+    let index = state.next-1
+    let classes = Value { kind: .Character,strings: state.classes.slice(index,state.classes.len()) }
+    if index > 0 {
+        classes.attrs.insert("previous",Value { kind: .Character,strings: state.classes.clone() })
+    }
+    frame.locals.insert(".Class",stored_binding(mut heap,move classes)?)
+    frame.locals.insert(".Method",stored_binding(mut heap,Value { kind: .Character,strings: state.labels.clone() })?)
+    frame.locals.insert(".Group",stored_binding(mut heap,string(state.matched_group))?)
+    frame.locals.insert(".Generic",stored_binding(mut heap,string(state.generic))?)
+    frame.locals.insert(".GenericCallEnv",stored_binding(mut heap,Value { kind: .Environment,id: state.call_env })?)
+    frame.locals.insert(".GenericDefEnv",stored_binding(mut heap,Value { kind: .Environment,id: state.def_env })?)
+}
+
+priv fn s3_method_call(mut s: Runtime, state: Dispatch, key: str) -> Option<u64> {
+    let .Some(id) = state.invocation else { return .None }
+    if id >= s.code.len() || s.code[id].kind != .Call || s.code[id].args.is_empty() { return .None }
+    let call = s.code[id].clone()
+    call.args[0] = s.code.len()
+    s.code.push(rblood.syntax.Node { kind: .Symbol,text: key.clone(),offset: call.offset })
+    let result = s.code.len()
+    s.code.push(move call)
+    .Some(result)
+}
+
+priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> Value fails { Error, Jump } {
+    let method = selected.function
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let previous = s.current_call
+    let invocation = s3_method_call(mut s,state,selected.key)
+    s.current_call = invocation
+    defer { s.current_call = previous }
+    if method.kind == .Builtin {
+        let (values,labels) = force_method_values(mut s,state.call_env,state.actuals)?
+        let key = method.strings.get_cloned(0) ?? ""
+        return default_primitive(mut s,state.call_env,key,values,labels)?
+    }
+    if method.kind != .Closure || method.id >= s.closures.len() { fail Error { message: "invalid S3 method '${selected.key}'" } }
+    state.next = selected.index+1
+    state.matched_group = selected.group.clone()
+    state.labels = []
+    if state.operands.is_empty() {
+        state.labels.push(selected.key.clone())
+    } else {
+        for classes in state.operands {
+            let applies = selected.index >= state.classes.len() || classes.contains(state.classes[selected.index])
+            state.labels.push(if applies { selected.key.clone() } else { "" })
+        }
+    }
+    let actuals = state.actuals.clone()
+    enter_closure(mut s,method.id,actuals,.Some(move state))?
+}
+
+// Skip only the immediate redispatch into the default primitive. The
+// primitive may make a fresh generic call while evaluating its body.
+priv fn default_primitive(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let formal = s.methods.bypass.clone()
+    let ordinary = s.methods.s3_bypass.clone()
+    s.methods.bypass = key.clone()
+    s.methods.s3_bypass = key.clone()
+    defer { s.methods.bypass = formal.clone(); s.methods.s3_bypass = ordinary.clone() }
+    builtin(mut s,env,key,args,names)?
+}
+
+priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    if name == "NextMethod" { return next_s3_method(mut s,env,call)? }
+    if env == 0 || s.frames[env].function_id.is_none() || call.args.len() < 2 {
+        fail Error { message: "'UseMethod' used in an inappropriate fashion" }
+    }
+    let .Some(i) = argument(call.names,"generic",0) else { fail Error { message: "invalid generic name" } }
+    let generic = eval(mut s,env,call.args[i+1])?
+    if generic.kind != .Character || generic.len() != 1 || generic.is_na(0) || generic.text(0).is_empty() {
+        fail Error { message: "invalid generic name" }
+    }
+    let actuals = s.frames[env].actuals.clone()
+    let object = if argument(call.names,"object",1) is .Some(j) {
+        eval(mut s,env,call.args[j+1])?
+    } else {
+        let first = s.frames[env].first.clone()
+        if first == "..." && !actuals.is_empty() { force_promise(mut s,actuals[0].promise,actuals[0].name,env)? }
+        else {
+            if first.is_empty() { fail Error { message: "no object for 'UseMethod'" } }
+            lookup_symbol(mut s,env,first,false)?
+        }
+    }
+    let key = generic.text(0)
+    let classes = s3_classes(s,object)
+    let caller = if s.stack.len() > 1 { s.stack[s.stack.len()-2] } else { 0 }
+    let definition = s.frames[env].parent ?? 2
+    let selection = s3_select(mut s,caller,key,"",classes,0,true)?
+    let .Some(selected) = selection else {
+        fail Error { message: "no applicable method for '$key' applied to an object of class \"${std.text.join(classes,", ")}\"" }
+    }
+    let state = Dispatch { generic: key,classes,actuals,call_env: caller,def_env: definition,
+        invocation: s.frames[env].invocation }
+    let value = s3_invoke(mut s,move state,selected)?
+    fail Jump.Return { target: env,value }
 }

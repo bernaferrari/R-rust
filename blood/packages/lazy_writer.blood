@@ -32,6 +32,8 @@ priv fn lazy_write_record(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mod
     w.references = 0
     w.symbols = Map.new()
     w.environments = Map.new()
+    w.pointers = Map.new()
+    w.weak = Map.new()
     stream_header(mut w,3,false)?
     if promise is .Some(id) { stream_promise(mut s,mut w,id,0)? }
     else { stream_object(mut s,mut w,value,0)? }
@@ -67,7 +69,7 @@ priv fn lazy_write_frame(mut s: Runtime, mut w: RWriter, mut data: Vec<u8>, mode
         }
         let item = match binding {
             .Active(fun) => { active.strings.push(key.clone()); fun.clone() }
-            .Bound(x) => x.clone()
+            .Stored(handle) => heap_value(s.heap,handle)?
             .Lazy(_) => fail stream_error()
         }
         if environment.classes.contains("srcfile") && key is "lines" | "parseData" {

@@ -56,6 +56,9 @@ priv fn call_text(head: str, fields: Vec<str>) -> str {
 
 priv fn deparse_value(v: Value) -> str {
     if v.s4 { return deparse_instance(v) }
+    if v.sequence.is_some() { return compact_deparse(v) }
+    if v.kind == .ExternalPtr { return "<pointer>" }
+    if v.kind == .WeakRef { return "<weak reference>" }
     if v.kind is .Null { return "NULL" }
     if v.kind is .Missing { return "" }
     if v.kind is .Language | .Expression | .Symbol | .Closure { return v.strings.get_cloned(0) ?? "" }
@@ -143,13 +146,14 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
         if mode == "substitute" && env != 0 && s.frames[env].locals.lookup(node.text) is .Some(binding) {
             match binding {
                 .Lazy(p) => {
-                    if s.promises[p].lazy_record.is_some() { return s.promises[p].result.clone() ?? symbol(node.text) }
+                    if direct_promise_value(s.promises[p]) is .Some(handle) { return heap_value(s.heap,handle)? }
+                    if s.promises[p].lazy_record.is_some() { return symbol(node.text) }
                     let source = s.promises[p].node
-                    if s.promises[p].result is .Some(x) && s.promises[p].env == 0 && source == 0 { return x.clone() }
+                    if source >= s.code.len() { fail stale_sexp() }
                     return quoted(mut s, env, source, "quote", depth + 1)?
                 }
                 .Active(_) => return symbol(node.text)
-                .Bound(value) => return value.clone()
+                .Stored(handle) => return heap_value(s.heap,handle)?
             }
         }
         if node.kind is .Quoted || !(node.text is "NULL" | "TRUE" | "FALSE" | "NA" | "NaN" | "Inf" |

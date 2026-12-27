@@ -38,6 +38,8 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         // implementations can be invoked through this compatibility entry.
         if args.is_empty() { fail Error { message: "missing native routine name" } }
         let key = args[0].text(0)
+        if (key is "C_R_externalptr_prototype_object" | "R_externalptr_prototype_object") && args.len() == 1 { return resource_shell(mut s,.ExternalPtr)? }
+        if (key is "C_objectSize" | "objectSize") && args.len() == 2 { return number(object_size_bytes(s,args[1])?.to_f64()) }
         if key == "C_package_dependencies_scan" && args.len() == 2 { return package_scan_dependencies(args[1])? }
         fail Error { message: "unsupported .Call routine '$key'" }
     }

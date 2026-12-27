@@ -1,0 +1,289 @@
+namespace rblood
+
+/// Run a submission with the same output and visibility rules as run().
+/// The returned object owns one entry on the session's protection stack.
+pub fn Session.run_sexp(mut s: Session, source: str) -> Sexp fails { Error } {
+    let value = s.run(source)?
+    if s.runtime.last_binding is .Some(x) && s.alive(x) { return s.protect(x)? }
+    s.pin(move value)?
+}
+
+// The evaluator's quote traversal represents missing arguments as symbols,
+// preserves constant types and never evaluates a default or a call.
+priv fn host_quote(mut s: Runtime, env: u64, node: u64) -> Value fails { Error } {
+    if node >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
+    let visible = s.visible
+    defer { s.visible = visible }
+    quoted(mut s,env,node,"quote",0) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "unexpected control transfer while quoting syntax" }
+    }
+}
+
+/// Parse without running the source. The pinned EXPRSXP owns its language
+/// objects independently of the temporary syntax nodes used by the parser.
+pub fn Session.parse_sexp(mut s: Session, source: str) -> Sexp fails { Error } {
+    let code = s.runtime.code.len()
+    let literals = s.runtime.literals.len()
+    let steps = s.runtime.steps
+    s.runtime.steps = 0
+    defer {
+        s.runtime.code.truncate(code)
+        s.runtime.literals.truncate(literals)
+        s.runtime.steps = steps
+    }
+    let roots = install_source(mut s.runtime,source)?
+    let items: Vec<Value> = []
+    for id in roots { items.push(host_quote(mut s.runtime,0,id)?) }
+    s.pin(as_expression(move items,[]))?
+}
+
+priv fn host_closure(s: Runtime, x: Sexp) -> Closure fails { Error } {
+    let id = sexp_index(s.heap,x,.Closure)?
+    if id >= s.closures.len() { fail stale_sexp() }
+    let closure = s.closures[id]
+    if closure.env >= s.frames.len() || closure.node >= s.code.len() { fail stale_sexp() }
+    let node = s.code[closure.node]
+    if node.kind != .Function || node.args.len() != node.names.len()+1 { fail stale_sexp() }
+    closure
+}
+
+/// Return the formal pairlist with interned names in TAG and unevaluated
+/// default expressions in CAR. Like car(), these accessors do not pin.
+pub fn Session.closure_formals(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let closure = host_closure(s.runtime,x)?
+    let node = s.runtime.code[closure.node].clone()
+    let tail = Sexp {}
+    let i = node.names.len()
+    while i > 0 {
+        i -= 1
+        let value = host_quote(mut s.runtime,closure.env,node.args[i])?
+        let head = s.sexp(move value)?
+        let tag = s.install(node.names[i])?
+        tail = s.cons(head,tail,tag)?
+    }
+    tail
+}
+
+pub fn Session.formals(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    s.closure_formals(x)?
+}
+
+/// Obtain the source expression even if the closure has a bytecode body.
+pub fn Session.closure_expr(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let closure = host_closure(s.runtime,x)?
+    let node = s.runtime.code[closure.node]
+    let body = node.args[node.names.len()]
+    let expr = host_quote(mut s.runtime,closure.env,body)?
+    s.sexp(move expr)?
+}
+
+/// BODY exposes BCODESXP for compiled closures and syntax otherwise.
+pub fn Session.closure_body(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let closure = host_closure(s.runtime,x)?
+    if closure.bytecode.is_none() { return s.closure_expr(x)? }
+    let body = closure_bytecode(s.runtime,closure,Value {})?
+    s.sexp(move body)?
+}
+
+/// Build a closure from structured objects. No parsing, evaluation of
+/// defaults or lookup of the formal names in the enclosure is involved.
+pub fn Session.make_closure(mut s: Session, formals: Sexp, body: Sexp, environment: Sexp) -> Sexp fails { Error } {
+    let env = sexp_index(s.runtime.heap,environment,.Environment)?
+    if env >= s.runtime.frames.len() { fail stale_sexp() }
+    if !(s.type_of(formals)? is .Pairlist | .Nil) { fail Error { message: "expected a formal pairlist" } }
+    let params = s.value(formals)?
+    let stored = s.value(body)?
+    let expr = if stored.kind == .Expression && stored.bytecode.is_some() {
+        restore_bytecode(mut s.runtime,stored)?
+    } else { move stored }
+    let plan: Option<u64> = if expr.kind == .Closure { .None } else { expr.plan }
+    let bytecode: Option<u64> = if expr.kind == .Closure { .None } else { expr.bytecode }
+    if expr.kind != .Closure { expr.plan = .None; expr.bytecode = .None }
+    let definition = as_call([symbol("function"),params,expr],[])?
+    let mark = graph_mark(s.runtime)
+    let complete = false
+    defer { if !complete { discard_graph(mut s.runtime,mark) } }
+    let node = install_language(mut s.runtime,definition,0)?
+    let id = s.runtime.closures.len()
+    s.runtime.closures.push(Closure { node,env,plan,bytecode })
+    s.runtime.captures += 1
+    let text = syntax_text(s.runtime,node,0)
+    let result = s.sexp(Value { kind: .Closure,id,plan,bytecode,strings: [text] })?
+    complete = true
+    result
+}
+
+priv fn host_promise(s: Runtime, x: Sexp) -> u64 fails { Error } {
+    let id = sexp_index(s.heap,x,.Promise)?
+    if id >= s.promises.len() { fail stale_sexp() }
+    id
+}
+
+/// PRCODE remains available after a promise has been forced.
+pub fn Session.promise_expr(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = host_promise(s.runtime,x)?
+    let p = s.runtime.promises[id]
+    if direct_promise_value(p) is .Some(handle) {
+        if !s.alive(handle) { fail stale_sexp() }
+        return handle
+    }
+    let visible = s.runtime.visible
+    defer { s.runtime.visible = visible }
+    let expression = promise_expression(mut s.runtime,id) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "unexpected control transfer while inspecting a promise" }
+    }
+    s.sexp(move expression)?
+}
+
+/// A successfully forced promise no longer exposes its evaluation scope.
+pub fn Session.promise_env(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = host_promise(s.runtime,x)?
+    if s.runtime.promises[id].result.is_some() { return Sexp {} }
+    let env = s.runtime.promises[id].env
+    if env >= s.runtime.frames.len() { fail stale_sexp() }
+    heap_reference(mut s.runtime.heap,.Environment,env)
+}
+
+pub fn Session.promise_forced(s: Session, x: Sexp) -> bool fails { Error } {
+    let id = host_promise(s.runtime,x)?
+    s.runtime.promises[id].result.is_some()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SexpFormat {
+    Xdr
+    Binary
+    Ascii
+    Hexadecimal
+}
+
+// DOTSXP carries a sequence of tagged promises. Keep promise IDs until
+// the graph writer has recorded them, including any omitted arguments.
+priv fn host_dots(s: Runtime, x: Sexp) -> Vec<Actual> fails { Error } {
+    let result: Vec<Actual> = []
+    let tail = x
+    while !tail.is_nil() {
+        if heap_type(s.heap,tail)? != .Dots || result.len() >= MAX_LENGTH {
+            fail Error { message: "invalid ... list" }
+        }
+        let cell = heap_pair(s.heap,tail)?
+        let name = symbol_name(s.heap,cell.tag)?
+        let promise = host_promise(s,cell.car)?
+        result.push(Actual { name,promise })
+        tail = cell.cdr
+    }
+    result
+}
+
+// Most roots have a Value representation. Internal nodes such as promises
+// and individual string atoms must retain their native wire tags.
+priv fn write_sexp_root(mut s: Runtime, mut writer: RWriter, x: Sexp) fails { Error, Jump } {
+    let kind = heap_type(s.heap,x)?
+    if !x.is_nil() && x == s.heap.unbound { stream_int(mut writer,252); return }
+    match kind {
+        .Promise => {
+            let id = host_promise(s,x)?
+            stream_promise(mut s,mut writer,id,0)?
+        }
+        .Dots => {
+            let dots = host_dots(s,x)?
+            stream_dots(mut s,mut writer,dots,0)?
+        }
+        .Char => {
+            let atom = heap_atom(s.heap,x)?
+            stream_char(mut writer,atom.text,atom.missing,atom.bytes)
+        }
+        _ => {
+            let value = heap_value(s.heap,x)?
+            stream_object(mut s,mut writer,value,0)?
+        }
+    }
+}
+
+/// Produce an uncompressed version 3 XDR stream without a raw-vector copy.
+pub fn Session.serialize_sexp(mut s: Session, x: Sexp) -> Vec<u8> fails { Error } {
+    s.serialize_sexp_as(x,3,.Xdr)?
+}
+
+pub fn Session.serialize_sexp_as(mut s: Session, x: Sexp, version: i64, format: SexpFormat) -> Vec<u8> fails { Error } {
+    let ascii = format is .Ascii | .Hexadecimal
+    let writer = RWriter { ascii,hexadecimal: format == .Hexadecimal,big: format == .Xdr }
+    stream_header(mut writer,version,false)?
+    let depth = s.protect_depth()
+    let visible = s.runtime.visible
+    let _ = s.protect(x)?
+    defer { s.runtime.heap.protected.truncate(depth); s.runtime.visible = visible }
+    write_sexp_root(mut s.runtime,mut writer,x) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "unexpected control transfer while serializing a SEXP" }
+    }
+    writer.bytes
+}
+
+priv fn restore_host_dots(mut heap: SexpHeap, dots: Vec<Actual>) -> Sexp fails { Error } {
+    let result = Sexp {}
+    let i = dots.len()
+    while i > 0 {
+        i -= 1
+        let arg = dots[i]
+        let tag = if arg.name.is_empty() { Sexp {} } else { heap_symbol(mut heap,arg.name) }
+        let promise = heap_reference(mut heap,.Promise,arg.promise)
+        result = heap_cons(mut heap,.Dots,promise,result,tag)?
+    }
+    result
+}
+
+priv fn read_sexp_root(mut s: Runtime, mut reader: RReader, mark: GraphMark) -> Sexp fails { Error } {
+    let flags = read_int(mut reader)?
+    if flags == 252 { return heap_marker(mut s.heap,false) }
+    let tag = flags & 255
+    if tag == 9 {
+        if (flags & 512) != 0 { fail stream_error() }
+        let size = read_int(mut reader)?
+        if size == -1 { return heap_char(mut s.heap,"",false,true) }
+        let text = read_stream_chars(mut reader,size,flags)?
+        return heap_char(mut s.heap,text,(flags & 8192) != 0,false)
+    }
+    // A host can retain a PROMSXP or DOTSXP directly, while R-level
+    // unserialize() must return an ordinary evaluated object.
+    let value = Value {}
+    let promise: Option<u64> = .None
+    let dots: Vec<Actual> = []
+    if tag == 5 { promise = .Some(read_promise(mut s,mut reader,flags,false,0)?) }
+    else if tag == 17 { dots = read_dots(mut s,mut reader,flags,0)? }
+    else { value = read_body(mut s,mut reader,flags,0)? }
+    if !reader.completed.is_empty() { complete_graph_aliases(mut s,mut reader,mark,mut value)? }
+    if promise is .Some(id) { return heap_reference(mut s.heap,.Promise,id) }
+    if tag == 17 { return restore_host_dots(mut s.heap,dots)? }
+    heap_store(mut s.heap,move value,0)?
+}
+
+/// Restore one serialized object, pinning the result. Malformed streams
+/// roll back newly created scopes, promises, plans and namespace loads.
+pub fn Session.unserialize_sexp(mut s: Session, move bytes: Vec<u8>) -> Sexp fails { Error } {
+    let reader = read_snapshot_header(move bytes,false,true)?
+    let depth = s.protect_depth()
+    let visible = s.runtime.visible
+    let mark = graph_mark(s.runtime)
+    let complete = false
+    defer {
+        if !complete {
+            if (try reader.before_packages.pop()) is .Ok(previous) { s.runtime = previous.clone() }
+            discard_graph(mut s.runtime,mark)
+            s.runtime.heap.protected.truncate(depth)
+        }
+        s.runtime.visible = visible
+    }
+    let handle = read_sexp_root(mut s.runtime,mut reader,mark)?
+    let result = s.protect(handle)?
+    for warning in reader.warnings {
+        signal(mut s.runtime,"warning",warning) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "unexpected control transfer while unserializing a SEXP" }
+        }
+    }
+    complete = true
+    result
+}

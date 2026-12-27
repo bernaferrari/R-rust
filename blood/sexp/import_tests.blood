@@ -1,0 +1,126 @@
+namespace rblood
+
+test "host import rejects unsafe numeric casts before allocation" {
+    let s = Session.new()
+    for number in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY,-1.0,256.0,1.5] {
+        assert (try s.pin(Value { kind: .Raw,nums: [number] })).is_err()
+    }
+    for number in [std.f64.NAN,std.f64.INFINITY,-2147483648.0,2147483648.0,1.5] {
+        assert (try s.sexp(Value { kind: .Integer,nums: [number] })).is_err()
+    }
+    assert (try s.sexp(Value { kind: .Logical,nums: [2.0] })).is_err()
+    assert (try s.sexp(Value { kind: .Raw,nums: [0.0],na: [true] })).is_err()
+    assert s.protect_depth() == 0
+    assert s.runtime.heap.slots.is_empty()
+    let raw = s.sexp(Value { kind: .Raw,nums: [0.0,255.0] })?
+    assert s.value(raw)?.nums == [0.0,255.0]
+    let ints = s.sexp(Value { kind: .Integer,nums: [std.f64.NAN,-2147483647.0,2147483647.0],na: [true] })?
+    assert s.integer_elt(ints,0)? == NA_INTEGER
+    assert s.integer_elt(ints,1)? == -2147483647
+    assert s.integer_elt(ints,2)? == 2147483647
+}
+
+test "host import keeps floating special values and short metadata bitmaps" {
+    let s = Session.new()
+    let z = Value { kind: .Complex,nums: [0.0,std.f64.INFINITY],imag: [0.0,std.f64.NAN],na: [true] }
+    let x = s.sexp(move z)?
+    let a = s.complex_elt(x,0)?
+    let b = s.complex_elt(x,1)?
+    assert is_na_real(a.real) && is_na_real(a.imaginary)
+    assert b.real.is_infinite() && b.imaginary.is_nan()
+    let labels = Value { kind: .Character,strings: ["","beta"],na: [true],bytes: [false],
+        names: ["","B"],name_na: [true],name_bytes: [false] }
+    let words = s.sexp(move labels)?
+    assert s.xlength(words)? == 2
+    assert s.value(words)?.is_na(0)
+    assert s.value(words)?.text(1) == "beta"
+}
+
+test "host import rejects inconsistent primary and auxiliary lengths" {
+    let s = Session.new()
+    assert (try s.sexp(Value { kind: .Complex,nums: [1.0,2.0],imag: [1.0] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,nums: [1.0],imag: [0.0] })).is_err()
+    assert (try s.sexp(Value { kind: .Character,strings: ["a"],bytes: [false,true] })).is_err()
+    assert (try s.sexp(Value { kind: .Integer,nums: [1.0],na: [false,true] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,nums: [1.0],names: ["a","b"] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,nums: [1.0,2.0],names: ["a"] })).is_err()
+    assert (try s.sexp(Value { kind: .List,items: [number(1.0)],name_na: [true] })).is_err()
+    assert (try s.sexp(Value { kind: .Character,items: [string("discarded")] })).is_err()
+    assert (try s.sexp(Value { kind: .Raw,pairlist: true })).is_err()
+    assert (try s.sexp(Value { kind: .Language })).is_err()
+    assert (try s.sexp(Value { kind: .Symbol })).is_err()
+    assert (try s.sexp(Value { kind: .Builtin })).is_err()
+    assert (try s.sexp(Value { kind: .Integer,nums: [2.0],classes: ["factor"],levels: ["only"] })).is_err()
+    assert (try s.sexp(Value { kind: .Integer,levels: ["only"],missing_level: .Some(1) })).is_err()
+}
+
+test "compact descriptors are checked without realizing a long vector" {
+    let s = Session.new()
+    let seq = CompactRange { first: 1.0,step: 1.0,count: 3000000000 }
+    let x = s.pin(Value { kind: .Double,sequence: .Some(seq),dim: [100000,30000] })?
+    assert s.xlength(x)? == 3000000000
+    assert s.numeric_elt(x,2999999999)? == 3000000000.0
+    assert s.value(x)?.nums.is_empty()
+    assert (try s.sexp(Value { kind: .Integer,sequence: .Some(seq) })).is_err()
+    assert (try s.sexp(Value { kind: .Character,sequence: .Some(seq) })).is_err()
+    assert (try s.sexp(Value { kind: .Double,sequence: .Some(seq),nums: [1.0] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,sequence: .Some(seq),na: [true] })).is_err()
+    let invalid = [
+        CompactRange { first: std.f64.NAN,step: 1.0,count: 1 },
+        CompactRange { first: 0.0,step: 0.0,count: 10 },
+        CompactRange { first: 0.0,step: 1.0,count: std.u64.MAX },
+        CompactRange { first: XLEN_LIMIT.to_f64(),step: 1.0,count: 2 }
+    ]
+    for bad in invalid {
+        assert (try s.sexp(Value { kind: .Double,sequence: .Some(bad) })).is_err()
+    }
+    let materialized = s.sexp(Value { kind: .Integer,compact: true,nums: [1.0,7.0] })?
+    assert s.integer_elt(materialized,1)? == 7
+    s.unprotect(1)?
+}
+
+test "arena indices cannot resurrect collected closures and environments" {
+    let s = Session.new()
+    let function = s.run("local({ n <- 1L; function(x) x+n })")?
+    let outer = s.global_env()
+    let env = s.new_env(outer)?
+    let scope = s.value(env)?
+    s.collect_garbage()
+    assert (try s.sexp(move function)).is_err()
+    assert (try s.sexp(move scope)).is_err()
+}
+
+test "host dimensions reject overflow, mismatches and malformed labels" {
+    let s = Session.new()
+    assert (try s.sexp(Value { kind: .Double,nums: [1.0],dim: [2,1] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,dim: [0,std.u64.MAX] })).is_err()
+    assert (try s.sexp(Value { kind: .Double,dim: [0,2147483647,2147483647,2147483647] })).is_err()
+    let empty = s.sexp(Value { kind: .Double,dim: [5,0,7] })?
+    assert s.xlength(empty)? == 0
+    let x = Value { kind: .Double,nums: [1.0,2.0],dim: [2,1] }
+    x.attrs.insert("dimnames",Value { kind: .List,items: [string("one"),Value {}] })
+    assert (try s.pin(x.clone())).is_err()
+    x.attrs.insert("dimnames",Value { kind: .List,items: [Value { kind: .Character,strings: ["a","b"] },Value {}] })
+    let matrix = s.sexp(move x)?
+    assert s.value(matrix)?.dim == [2,1]
+}
+
+test "nested reference validation precedes allocation and protection" {
+    let s = Session.new()
+    let before = s.runtime.heap.slots.len()
+    for kind in [Type.Environment,Type.Closure,Type.ExternalPtr,Type.WeakRef] {
+        let nested = Value { kind: .List,items: [string("still unallocated"),Value { kind,id: std.u64.MAX }] }
+        let root = number(1.0)
+        root.attrs.insert("nested",move nested)
+        assert (try s.pin(move root)).is_err()
+    }
+    assert (try s.sexp(Value { kind: .Expression,plan: .Some(0) })).is_err()
+    assert (try s.sexp(Value { kind: .Expression,bytecode: .Some(0) })).is_err()
+    assert s.protect_depth() == 0
+    assert s.runtime.heap.slots.len() == before
+    let valid = s.run_sexp("local({ x <- 40; list(environment(),function(y) x+y,quote(x+2)) })")?
+    assert s.type_of(s.vector_elt(valid,0)?)? == .Environment
+    assert s.type_of(s.vector_elt(valid,1)?)? == .Closure
+    assert s.type_of(s.vector_elt(valid,2)?)? == .Language
+    s.unprotect(1)?
+}

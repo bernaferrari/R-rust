@@ -41,23 +41,28 @@ priv fn rank_formal_methods(s: Runtime, generic: FormalGeneric, actual: Vec<str>
         else {
             let k: u64 = 0
             while k<a.distances.len() && a.distances[k]==b.distances[k] { k+=1 }
-            if k==a.distances.len() { .Equal }
+            if k==a.distances.len() {
+                if a.index<b.index { .Less } else if a.index>b.index { .Greater } else { .Equal }
+            }
             else if a.distances[k]<b.distances[k] { .Less } else { .Greater }
         }
     }
     Vec.from_fn(ranks.len()) { i => generic.entries[ranks[i].index].clone() }
 }
 
-priv fn formal_method_bindings(s: Runtime, id: u64, mut frame: Frame) {
+priv fn formal_method_bindings(mut s: Runtime, id: u64, mut frame: Frame) fails { Error } {
+    if frame.method.is_some() { s3_bindings(mut s.heap,mut frame)?; return }
     if s.methods.active.is_empty() { return }
     let top = s.methods.active[s.methods.active.len()-1]
     if top.method.kind!=.Closure || top.method.id!=id { return }
-    frame.locals.insert(".Generic",.Bound(string(top.generic)))
-    frame.locals.insert(".Method",.Bound(top.method.clone()))
-    frame.locals.insert(".defined",.Bound(top.method.attrs.lookup("defined") ?? Value {}))
+    frame.locals.insert(".Generic",stored_binding(mut s.heap,string(top.generic))?)
+    frame.locals.insert(".Method",stored_binding(mut s.heap,top.method.clone())?)
+    let group = if top.method.attrs.get_view("generic") is .Some(key) && key.text(0)!=top.generic { key.text(0) } else { "" }
+    frame.locals.insert(".Group",stored_binding(mut s.heap,string(group))?)
+    frame.locals.insert(".defined",stored_binding(mut s.heap,top.method.attrs.lookup("defined") ?? Value {})?)
     let mut_target = Value { kind:.Character,strings:top.target.clone() }
     if top.method.attrs.get_view("defined") is .Some(def) { mut_target.names=def.names.clone() }
-    frame.locals.insert(".target",.Bound(move mut_target))
+    frame.locals.insert(".target",stored_binding(mut s.heap,move mut_target)?)
 }
 
 priv fn force_method_values(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> (Vec<Value>,Vec<str>) fails { Error, Jump } {
@@ -81,9 +86,7 @@ priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec
         let (args,names) = force_method_values(mut s,env,actuals)?
         let key = fun.strings.get_cloned(0) ?? ""
         if key==generic {
-            s.methods.bypass=key.clone()
-            defer { s.methods.bypass="" }
-            return builtin(mut s,env,key,args,names)?
+            return default_primitive(mut s,env,key,args,names)?
         }
         return invoke_values(mut s,env,fun,args,names)?
     }
@@ -112,7 +115,7 @@ priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { E
         let x = lookup_symbol(mut s,env,field,false)?
         target.push(class_names(x).get_cloned(0) ?? "ANY")
     }
-    let methods = rank_formal_methods(s,g,target,true)
+    let methods = inherited_methods(s,g,target,true)
     if g.fallback.kind is .Closure | .Builtin { methods.push(FormalMethod { classes:[],definition:g.fallback.clone() }) }
     invoke_formal_method(mut s,env,key,target,actuals,move methods)?
 }
@@ -123,57 +126,60 @@ priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<V
         return .None
     }
     if args.is_empty() || s.methods.generics.is_empty() { return .None }
-    let group = formal_group(name)
-    if group.is_empty() && !s.methods.generics.contains(name) { return .None }
-    let keys: Vec<str> = [name.clone()]
-    if !group.is_empty() {
-        keys.push(group.clone())
-        if group is "Compare" | "Arith" | "Logic" { keys.push("Ops") }
-    }
-    let methods: Vec<FormalMethod> = []
+    // Primitive dispatch is activated by a formal argument. In particular
+    // a catch-all Ops method must not intercept arithmetic on plain scalars
+    // inside the body of the method.
+    let formal = false
+    for value in args { if value.s4 { formal=true; break } }
+    if !formal && !(name is "show" | "initialize") { return .None }
+    if formal_group(name).is_empty() && !s.methods.generics.contains(name) { return .None }
+    let g = effective_primitive(s,name)
+    if !g.primitive { return .None }
     let target: Vec<str> = []
-    for key in keys {
-        let .Some(g) = s.methods.generics.lookup(key) else { continue }
-        if !g.primitive || g.entries.is_empty() { continue }
-        let classes: Vec<str> = []
-        for i in 0..g.signature.len() {
-            let field = g.signature[i]
-            let index = argument(names,field,i)
-            if field=="value" && index.is_none() { index=.Some(args.len()-1) }
-            if index is .Some(j) && j<args.len() && args[j].kind!=.Missing {
-                classes.push(class_names(args[j]).get_cloned(0) ?? "ANY")
-            } else { classes.push("missing") }
+    let summary = formal_group(name)=="Summary"
+    let replace = name.ends_with("<-")
+    let labels = names.clone()
+    while labels.len()<args.len() { labels.push("") }
+    if replace && !labels.contains("value") { labels[args.len()-1]="value" }
+    for i in 0..g.signature.len() {
+        let field = g.signature[i]
+        let index = argument(labels,field,i)
+        if summary && i==0 {
+            index = .None
+            for j in 0..args.len() {
+                if labels[j]!="na.rm" { index=.Some(j); break }
+            }
         }
-        let chain = rank_formal_methods(s,g,classes,true)
-        if chain.is_empty() { continue }
-        if methods.is_empty() { target=classes.clone() }
-        methods.append_cloned(chain)
+        if index is .Some(j) && j<args.len() && args[j].kind!=.Missing {
+            target.push(class_names(args[j]).get_cloned(0) ?? "ANY")
+        } else { target.push("missing") }
     }
+    let methods = inherited_methods(s,g,target,true)
     if methods.is_empty() { return .None }
     methods.push(FormalMethod { classes:[],definition:Value { kind:.Builtin,strings:[name.clone()] } })
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
-    let actuals: Vec<Actual> = []
-    for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
+    let actuals = primitive_actuals(mut s,env,args,labels,s3_group_name(name)=="Ops")?
+    if summary && !labels.contains("na.rm") { actuals.push(value_actual(mut s,"na.rm",logical(false))?) }
     .Some(invoke_formal_method(mut s,env,name,target,actuals,move methods)?)
 }
 
 priv fn next_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    let depth = s.methods.active.len()
-    if depth==0 { fail Error { message:"a method must be active to call the next method" } }
-    let state = s.methods.active[depth-1].clone()
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
-    let actuals = state.actuals.clone()
-    if !args.is_empty() {
-        actuals.clear()
-        for i in 0..args.len() { actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())) }
+    let actuals = primitive_actuals(mut s,env,args,names,false)?
+    resume_formal_method(mut s,env,repeat_generic,actuals)?
+}
+
+priv fn show_formal_result(mut s: Runtime, x: Value) -> bool fails { Error } {
+    if !x.s4 || x.classes.is_empty() { return false }
+    if !s.classes.contains(x.classes[0]) && !s.methods.generics.contains("show") { return false }
+    let visible = s.visible
+    defer { s.visible=visible }
+    let _ = builtin(mut s,0,"show",[x.clone()],[""]) catch {
+        Jump.Resume { .. } | Jump.Muffle => fail Error { message:"no restart available" }
+        Jump.Return { .. } | Jump.Break(_) | Jump.Next(_) => fail Error { message:"invalid control transfer in show method" }
+        Error { message,call } => fail Error { message,call }
     }
-    if repeat_generic {
-        let fun = lookup_symbol(mut s,env,state.generic,true)?
-        if fun.kind==.Closure { return invoke_closure(mut s,fun.id,actuals)? }
-        let (values,tags) = force_method_values(mut s,env,actuals)?
-        return invoke_values(mut s,env,fun,values,tags)?
-    }
-    invoke_formal_method(mut s,env,state.generic,state.target,actuals,move state.remaining)?
+    true
 }

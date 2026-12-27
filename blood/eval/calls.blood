@@ -29,9 +29,10 @@ priv fn dots_frame(s: Runtime, env: u64) -> u64 fails { Error } {
     }
 }
 
-priv fn value_actual(mut s: Runtime, name: str, move value: Value) -> Actual {
+priv fn value_actual(mut s: Runtime, name: str, move value: Value) -> Actual fails { Error } {
     let id = s.promises.len()
-    s.promises.push(Promise { result: .Some(move value) })
+    let handle = heap_store(mut s.heap,move value,0)?
+    s.promises.push(Promise { result: .Some(handle) })
     Actual { name: name.clone(), promise: id }
 }
 
@@ -98,7 +99,7 @@ priv fn match_formals(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> Ve
     for i in 0..actuals.len() {
         if slots.contains(.Some(i)) { continue }
         let p = s.promises[actuals[i].promise]
-        let expr = if p.result is .Some(x) { deparse_value(x) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
+        let expr = if p.result is .Some(x) { deparse_value(heap_value(s.heap,x)?) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
         unused.push(argument_text(actuals[i].name,expr))
     }
     report_unused(unused)?
@@ -144,7 +145,7 @@ priv fn enter_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>, move method
             s.promises.push(Promise { node: fun.args[j], env, absent: true })
         }
     }
-    formal_method_bindings(s,id,mut frame)
+    formal_method_bindings(mut s,id,mut frame)?
     frame.function_id = .Some(id)
     s.frames.push(move frame)
     s.stack.push(env)
@@ -163,7 +164,7 @@ priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, na
         let mark = checkpoint(s)
         defer release_call(mut s, mark)
         let actuals: Vec<Actual> = []
-        for i in 0..args.len() { actuals.push(value_actual(mut s, names[i], args[i].clone())) }
+        for i in 0..args.len() { actuals.push(value_actual(mut s, names[i], args[i].clone())?) }
         return invoke_closure(mut s, fun.id, actuals)?
     }
     if fun.kind is .Builtin { return builtin(mut s, env, fun.strings[0], args, names)? }
@@ -185,7 +186,12 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     }
     if !(fun.kind is .Builtin) { fail Error { message: "attempt to apply non-function" } }
     let name = fun.strings[0]
+    if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }
     if is_special(name) { return special(mut s,env,call,name)? }
+    if stored_primitive(s,env,name,call)? is .Some(value) {
+        s.visible = true
+        return value.clone()
+    }
     let args: Vec<Value> = []
     let names: Vec<str> = []
     let loading = name is "library" | "require"

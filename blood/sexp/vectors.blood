@@ -1,0 +1,301 @@
+namespace rblood
+
+// The embedding API uses zero-based indices and the heap's native payload
+// widths. Bulk constructors take ownership of their buffers. Region writes
+// publish one new node and leave all aliases of the source unchanged.
+priv fn vector_cells(kind: Sexptype, n: u64) -> u64 fails { Error } {
+    if n > MAX_LENGTH { fail Error { message: "vector too large to materialize" } }
+    match kind {
+        .Logical | .Integer => (n+1)/2
+        .Real | .String | .Vector | .Expression => n
+        .Complex => 2*n
+        .Raw => (n+7)/8
+        _ => fail Error { message: "expected a vector type" }
+    }
+}
+
+priv fn publish_vector(mut heap: SexpHeap, source: Sexp, kind: Sexptype, move payload: Payload, n: u64) -> Sexp fails { Error } {
+    let cells = vector_cells(kind,n)?
+    let result = heap_alloc(mut heap,kind,move payload,cells)
+    if !source.is_nil() && heap.metadata.lookup(source.slot) is .Some(meta) {
+        // A dense replacement must not inherit a cached range or an old
+        // expression rendering. Keep names, dimensions and attribute edges.
+        meta.shape.sequence = .None
+        meta.shape.compact = false
+        if kind == .Expression {
+            meta.shape.strings = []
+            meta.shape.plan = .None
+            meta.shape.bytecode = .None
+        }
+        heap.metadata.insert(result.slot,move meta)
+    }
+    result
+}
+
+priv fn check_logicals(values: Vec<i32>) fails { Error } {
+    for x in values {
+        if x != 0 && x != 1 && x != NA_INTEGER {
+            fail Error { message: "logical value must be FALSE, TRUE or NA" }
+        }
+    }
+}
+
+priv fn check_children(heap: SexpHeap, kind: Sexptype, items: Vec<Sexp>) fails { Error } {
+    if !(kind is .String | .Vector | .Expression) { fail Error { message: "not a vector of handles" } }
+    for item in items {
+        let child = heap_type(heap,item)?
+        if kind == .String && child != .Char { fail Error { message: "expected a CHARSXP" } }
+    }
+}
+
+/// Allocate a dense vector with deterministic zero, blank or NULL elements.
+/// Pairlists and language objects use a chain of nil-filled cons cells.
+pub fn Session.alloc_vector(mut s: Session, kind: Sexptype, n: u64) -> Sexp fails { Error } {
+    if kind == .Nil && n == 0 { return Sexp {} }
+    if kind is .Pairlist | .Language | .Dots {
+        if n > MAX_LENGTH { fail Error { message: "pairlist too long" } }
+        let tail = Sexp {}
+        for i in 0..n {
+            let part: Sexptype = if kind == .Language && i+1 != n { .Pairlist } else { kind }
+            tail = heap_cons(mut s.runtime.heap,part,Sexp {},tail,Sexp {})?
+        }
+        return tail
+    }
+    let cells = vector_cells(kind,n)?
+    let data: Payload = match kind {
+        .Logical => .Logical(Vec.filled<i32>(n,0))
+        .Integer => .Integer(Vec.filled<i32>(n,0))
+        .Real => .Real(Vec.filled<f64>(n,0.0))
+        .Complex => .Complex(Vec.filled(n,RComplex { real: 0.0,imaginary: 0.0 }))
+        .Raw => .Raw(Vec.filled<u8>(n,0))
+        .String => {
+            let blank = if n == 0 { Sexp {} } else { s.mk_char("",false) }
+            .Children(Vec.filled(n,blank))
+        }
+        .Vector | .Expression => .Children(Vec.filled(n,Sexp {}))
+        _ => fail Error { message: "expected a vector type" }
+    }
+    heap_alloc(mut s.runtime.heap,kind,move data,cells)
+}
+
+pub fn Session.alloc_matrix(mut s: Session, kind: Sexptype, rows: u64, columns: u64) -> Sexp fails { Error } {
+    if rows > 2147483647 || columns > 2147483647 { fail Error { message: "invalid matrix extent" } }
+    let n = rows*columns
+    let _ = vector_cells(kind,n)?
+    let result = s.alloc_vector(kind,n)?
+    let shape = Value { dim: [rows,columns] }
+    s.runtime.heap.metadata.insert(result.slot,HeapMetadata { shape: move shape })
+    result
+}
+
+priv fn check_compact_vector(kind: Sexptype, seq: CompactRange) fails { Error } {
+    let storage: Type = match kind {
+        .Integer => .Integer
+        .Real => .Double
+        _ => fail Error { message: "expected an integer or real range" }
+    }
+    if !valid_range(storage,seq.first,seq.step,seq.count) {
+        fail Error { message: "invalid compact sequence" }
+    }
+}
+
+/// A compact vector stores a unit-step range in three cells. Its logical
+/// length can exceed the dense allocation limit.
+pub fn Session.compact_vector(mut s: Session, kind: Sexptype, seq: CompactRange) -> Sexp fails { Error } {
+    check_compact_vector(kind,seq)?
+    if seq.count == 0 { return s.alloc_vector(kind,0)? }
+    heap_alloc(mut s.runtime.heap,kind,.Sequence(seq),3)
+}
+
+pub fn Session.logical_vector(mut s: Session, move values: Vec<i32>) -> Sexp fails { Error } {
+    let n = values.len()
+    check_logicals(values)?
+    publish_vector(mut s.runtime.heap,Sexp {},.Logical,.Logical(move values),n)?
+}
+
+pub fn Session.integer_vector(mut s: Session, move values: Vec<i32>) -> Sexp fails { Error } {
+    let n = values.len()
+    publish_vector(mut s.runtime.heap,Sexp {},.Integer,.Integer(move values),n)?
+}
+
+pub fn Session.real_vector(mut s: Session, move values: Vec<f64>) -> Sexp fails { Error } {
+    let n = values.len()
+    publish_vector(mut s.runtime.heap,Sexp {},.Real,.Real(move values),n)?
+}
+
+pub fn Session.complex_vector(mut s: Session, move values: Vec<RComplex>) -> Sexp fails { Error } {
+    let n = values.len()
+    publish_vector(mut s.runtime.heap,Sexp {},.Complex,.Complex(move values),n)?
+}
+
+pub fn Session.raw_vector(mut s: Session, move values: Vec<u8>) -> Sexp fails { Error } {
+    let n = values.len()
+    publish_vector(mut s.runtime.heap,Sexp {},.Raw,.Raw(move values),n)?
+}
+
+pub fn Session.handle_vector(mut s: Session, kind: Sexptype, move items: Vec<Sexp>) -> Sexp fails { Error } {
+    let n = items.len()
+    check_children(s.runtime.heap,kind,items)?
+    publish_vector(mut s.runtime.heap,Sexp {},kind,.Children(move items),n)?
+}
+
+priv fn vector_span(heap: SexpHeap, x: Sexp, start: u64, count: u64) -> u64 fails { Error } {
+    let n = heap_length(heap,x)?
+    // Subtract only after checking start. Even an untrusted u64.MAX count
+    // produces a regular bounds error without overflowing an addition.
+    if start > n || count > n-start { fail Error { message: "subscript out of bounds" } }
+    if count > MAX_LENGTH { fail Error { message: "region too large" } }
+    n
+}
+
+pub fn Session.raw_elt(s: Session, x: Sexp, i: u64) -> u8 fails { Error } {
+    let _ = vector_span(s.runtime.heap,x,i,1)?
+    let .Raw(bytes) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a raw vector" } }
+    bytes[i]
+}
+
+pub fn Session.raw_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<u8> fails { Error } {
+    if s.type_of(x)? != .Raw { fail Error { message: "not a raw vector" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    let .Raw(bytes) = s.runtime.heap.slots[x.slot-1].payload else { fail stale_sexp() }
+    bytes.slice(start,start+count)
+}
+
+pub fn Session.complex_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<RComplex> fails { Error } {
+    if s.type_of(x)? != .Complex { fail Error { message: "not a complex vector" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    let .Complex(values) = s.runtime.heap.slots[x.slot-1].payload else { fail stale_sexp() }
+    values.slice(start,start+count)
+}
+
+pub fn Session.vector_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
+    let kind = s.type_of(x)?
+    if !(kind is .String | .Vector | .Expression) { fail Error { message: "not a vector of handles" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    let .Children(items) = s.runtime.heap.slots[x.slot-1].payload else { fail stale_sexp() }
+    items.slice(start,start+count)
+}
+
+pub fn Session.integer_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<i32> fails { Error } {
+    let kind = s.type_of(x)?
+    if !(kind is .Integer | .Logical) { fail Error { message: "expected an integer or logical vector" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    match s.runtime.heap.slots[x.slot-1].payload {
+        .Logical(items) => items.slice(start,start+count)
+        .Integer(items) => items.slice(start,start+count)
+        .Sequence(seq) => {
+            check_compact_vector(kind,seq)?
+            Vec.from_fn(count) { i => (seq.first+seq.step*(start+i).to_f64()).to_i32() }
+        }
+        _ => fail stale_sexp()
+    }
+}
+
+/// As for numeric_elt, integer and logical NA become NA_REAL. Reading a
+/// window of a compact range never allocates a buffer for its full length.
+pub fn Session.numeric_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<f64> fails { Error } {
+    let kind = s.type_of(x)?
+    if !(kind is .Integer | .Logical | .Real | .Raw) { fail Error { message: "expected a numeric SEXP" } }
+    let _ = vector_span(s.runtime.heap,x,start,count)?
+    match s.runtime.heap.slots[x.slot-1].payload {
+        .Real(values) => values.slice(start,start+count)
+        .Sequence(seq) => {
+            check_compact_vector(kind,seq)?
+            Vec.from_fn(count) { i => seq.first+seq.step*(start+i).to_f64() }
+        }
+        .Raw(bytes) => Vec.from_fn(count) { i => bytes[start+i].to_f64() }
+        .Integer(values) | .Logical(values) => Vec.from_fn(count) { i =>
+            let item = values[start+i]
+            if item == NA_INTEGER { std.f64.from_bits(NA_REAL_BITS) } else { item.to_f64() }
+        }
+        _ => fail stale_sexp()
+    }
+}
+
+pub fn Session.with_integer_region(mut s: Session, x: Sexp, start: u64, values: Vec<i32>) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    if !(kind is .Integer | .Logical) { fail Error { message: "expected an integer or logical vector" } }
+    let n = vector_span(s.runtime.heap,x,start,values.len())?
+    if values.is_empty() { return x }
+    if kind == .Logical { check_logicals(values)? }
+    let data = s.integer_region(x,0,n)?
+    for i in 0..values.len() { data[start+i] = values[i] }
+    let payload: Payload = if kind == .Logical { .Logical(move data) } else { .Integer(move data) }
+    publish_vector(mut s.runtime.heap,x,kind,move payload,n)?
+}
+
+pub fn Session.with_raw_region(mut s: Session, x: Sexp, start: u64, bytes: Vec<u8>) -> Sexp fails { Error } {
+    if s.type_of(x)? != .Raw { fail Error { message: "not a raw vector" } }
+    let n = vector_span(s.runtime.heap,x,start,bytes.len())?
+    if bytes.is_empty() { return x }
+    let data = s.raw_region(x,0,n)?
+    for i in 0..bytes.len() { data[start+i] = bytes[i] }
+    publish_vector(mut s.runtime.heap,x,.Raw,.Raw(move data),n)?
+}
+
+pub fn Session.with_complex_region(mut s: Session, x: Sexp, start: u64, values: Vec<RComplex>) -> Sexp fails { Error } {
+    if s.type_of(x)? != .Complex { fail Error { message: "not a complex vector" } }
+    let n = vector_span(s.runtime.heap,x,start,values.len())?
+    if values.is_empty() { return x }
+    let data = s.complex_region(x,0,n)?
+    for i in 0..values.len() { data[start+i] = values[i] }
+    publish_vector(mut s.runtime.heap,x,.Complex,.Complex(move data),n)?
+}
+
+pub fn Session.with_vector_region(mut s: Session, x: Sexp, start: u64, items: Vec<Sexp>) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    let n = vector_span(s.runtime.heap,x,start,items.len())?
+    check_children(s.runtime.heap,kind,items)?
+    if items.is_empty() { return x }
+    let data = s.vector_region(x,0,n)?
+    for i in 0..items.len() { data[start+i] = items[i] }
+    publish_vector(mut s.runtime.heap,x,kind,.Children(move data),n)?
+}
+
+/// Numeric updates preserve the target's storage type. Real payloads keep
+/// the exact bits of NA, NaN, infinity and signed zero. Narrower payloads
+/// reject values that would require rounding, truncation or loss of NA.
+pub fn Session.with_numeric_region(mut s: Session, x: Sexp, start: u64, values: Vec<f64>) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    let n = vector_span(s.runtime.heap,x,start,values.len())?
+    if kind is .Logical | .Integer {
+        let integers = Vec.with_capacity<i32>(values.len())
+        for value in values {
+            if is_na_real(value) { integers.push(NA_INTEGER) }
+            else if fits_integer(value) { integers.push(value.to_i32()) }
+            else { fail Error { message: "not representable as an integer" } }
+        }
+        return s.with_integer_region(x,start,integers)?
+    }
+    if kind == .Raw {
+        let bytes = Vec.with_capacity<u8>(values.len())
+        for value in values {
+            if !fits_integer(value) || value < 0.0 || value > 255.0 {
+                fail Error { message: "not representable as a raw byte" }
+            }
+            bytes.push(value.to_u8())
+        }
+        return s.with_raw_region(x,start,bytes)?
+    }
+    if kind != .Real { fail Error { message: "expected a numeric SEXP" } }
+    if values.is_empty() { return x }
+    let data = s.numeric_region(x,0,n)?
+    for i in 0..values.len() { data[start+i] = values[i] }
+    publish_vector(mut s.runtime.heap,x,.Real,.Real(move data),n)?
+}
+
+pub fn Session.with_integer_elt(mut s: Session, x: Sexp, i: u64, value: i32) -> Sexp fails { Error } {
+    s.with_integer_region(x,i,[value])?
+}
+
+pub fn Session.with_numeric_elt(mut s: Session, x: Sexp, i: u64, value: f64) -> Sexp fails { Error } {
+    s.with_numeric_region(x,i,[value])?
+}
+
+pub fn Session.with_complex_elt(mut s: Session, x: Sexp, i: u64, value: RComplex) -> Sexp fails { Error } {
+    s.with_complex_region(x,i,[value])?
+}
+
+pub fn Session.with_raw_elt(mut s: Session, x: Sexp, i: u64, value: u8) -> Sexp fails { Error } {
+    s.with_raw_region(x,i,[value])?
+}

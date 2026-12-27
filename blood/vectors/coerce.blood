@@ -13,6 +13,8 @@ pub fn storage_name(kind: Type) -> str {
         .Closure => "closure"
         .Builtin => "builtin"
         .Environment => "environment"
+        .ExternalPtr => "externalptr"
+        .WeakRef => "weakref"
         .Symbol | .Missing => "symbol"
         .Language => "language"
         .Expression => "expression"
@@ -144,7 +146,7 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
             std.num.parse_f64(s) catch { std.Malformed { .. } => { append_na(mut out); return } }
         }
     } else {
-        v.nums.get_cloned(i) ?? std.f64.NAN
+        if v.sequence.is_some() { v.numeric_at(i) } else { v.nums.get_cloned(i) ?? std.f64.NAN }
     }
     match out.kind {
         .Logical => {

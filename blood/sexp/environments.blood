@@ -1,0 +1,202 @@
+namespace rblood
+
+priv fn host_environment(s: Runtime, environment: Sexp) -> u64 fails { Error } {
+    let id = sexp_index(s.heap,environment,.Environment)?
+    if id >= s.frames.len() { fail stale_sexp() }
+    id
+}
+
+priv fn host_variable(heap: SexpHeap, symbol: Sexp) -> str fails { Error } {
+    let name = symbol_name(heap,symbol)?
+    if name.is_empty() { fail Error { message: "invalid variable name" } }
+    name
+}
+
+// Enumerate the physical frame without reading a binding's value. Dots
+// live beside the locals map, and implicit primitives have no frame entry.
+priv fn frame_keys(frame: Frame, all_names: bool, sorted: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    for key in frame.locals.keys_view() {
+        if all_names || !key.starts_with(".") { keys.push(key.clone()) }
+    }
+    if all_names && frame.has_dots && !frame.locals.contains("...") { keys.push("...") }
+    if sorted { keys.sort() }
+    keys
+}
+
+/// A character vector like ls(). The result follows the usual unprotected
+/// handle convention of Session.sexp.
+pub fn Session.env_names(mut s: Session, environment: Sexp, all_names: bool, sorted: bool) -> Sexp fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let keys = frame_keys(s.runtime.frames[id],all_names,sorted)
+    s.sexp(Value { kind: .Character,strings: move keys })?
+}
+
+/// Interned names can be passed directly to find_var, define_var or lock_binding.
+pub fn Session.env_symbols(mut s: Session, environment: Sexp, all_names: bool, sorted: bool) -> Vec<Sexp> fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let keys = frame_keys(s.runtime.frames[id],all_names,sorted)
+    let result: Vec<Sexp> = []
+    for key in keys { result.push(heap_symbol(mut s.runtime.heap,key)) }
+    result
+}
+
+pub fn Session.env_length(s: Session, environment: Sexp) -> u64 fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let frame = s.runtime.frames[id]
+    if frame.has_dots && !frame.locals.contains("...") { frame.locals.len()+1 } else { frame.locals.len() }
+}
+
+pub fn Session.environment_name(s: Session, environment: Sexp) -> str fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    match id {
+        0 => "R_GlobalEnv"
+        1 => "R_EmptyEnv"
+        2 => "base"
+        _ => s.runtime.frames[id].label.clone()
+    }
+}
+
+pub fn Session.is_namespace_env(s: Session, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    (try package_name(s.runtime,Value { kind: .Environment,id })) is .Ok(_)
+}
+
+pub fn Session.is_package_env(s: Session, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    s.runtime.frames[id].label.starts_with("package:")
+}
+
+// Match find_var's lexical search, including virtual base bindings. Neither
+// existence checks nor inspecting the owner may call an active getter.
+priv fn host_binding_scope(s: Runtime, symbol: Sexp, environment: Sexp, inherits: bool) -> Option<u64> fails { Error } {
+    let key = host_variable(s.heap,symbol)?
+    let scope = host_environment(s,environment)?
+    loop {
+        let frame = s.frames[scope]
+        if frame.locals.contains(key) || (key == "..." && frame.has_dots) || (scope == 2 && base_symbol(key)) {
+            return .Some(scope)
+        }
+        if !inherits { return .None }
+        let .Some(next) = frame.parent else { return .None }
+        scope = next
+    }
+}
+
+pub fn Session.exists_var(s: Session, symbol: Sexp, environment: Sexp, inherits: bool) -> bool fails { Error } {
+    host_binding_scope(s.runtime,symbol,environment,inherits)?.is_some()
+}
+
+/// Return nil when no binding exists, including when a binding to NULL
+/// needs to be distinguished from an absent variable.
+pub fn Session.binding_env(mut s: Session, symbol: Sexp, environment: Sexp, inherits: bool) -> Sexp fails { Error } {
+    let .Some(scope) = host_binding_scope(s.runtime,symbol,environment,inherits)? else { return Sexp {} }
+    heap_reference(mut s.runtime.heap,.Environment,scope)
+}
+
+/// Like assign(inherits=TRUE), update the nearest binding or create one
+/// in the global frame. define_var handles promises, active setters and locks.
+pub fn Session.set_var(mut s: Session, symbol: Sexp, value: Sexp, environment: Sexp) fails { Error } {
+    let scope = host_environment(s.runtime,environment)?
+    let key = host_variable(s.runtime.heap,symbol)?
+    let target = locate_binding(s.runtime,scope,key) ?? 0
+    let dest = heap_reference(mut s.runtime.heap,.Environment,target)
+    s.define_var(symbol,value,dest)?
+}
+
+// Structural mutations share the evaluator's checks, including permanent
+// search frames, cycle detection and the distinction between locking a
+// binding and sealing the set of names in the frame.
+priv fn host_environment_edit(mut s: Runtime, id: u64, op: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let visible = s.visible
+    defer { s.visible = visible }
+    let _ = environment_builtin(mut s,id,op,args,names) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer while editing an environment" }
+    }
+}
+
+pub fn Session.set_enclos(mut s: Session, environment: Sexp, parent: Sexp) fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let outer = host_environment(s.runtime,parent)?
+    host_environment_edit(mut s.runtime,id,"parent.env<-",
+        [Value { kind: .Environment,id },Value { kind: .Environment,id: outer }],["",""])?
+}
+
+/// Delete a local variable without reading it. Return false for an absent
+/// name. Removing a binding also removes its individual lock.
+pub fn Session.remove_var(mut s: Session, symbol: Sexp, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let key = host_variable(s.runtime.heap,symbol)?
+    let found = s.runtime.frames[id].locals.contains(key)
+    host_environment_edit(mut s.runtime,id,"rm",[string(key)],["list"])?
+    if found && id == 0 && key == ".Random.seed" { s.runtime.seed_changed = true }
+    found
+}
+
+priv fn host_binding_edit(mut s: Runtime, op: str, args: Vec<Value>) fails { Error } {
+    let visible = s.visible
+    defer { s.visible = visible }
+    let _ = binding_builtin(mut s,op,args)?
+}
+
+pub fn Session.lock_environment(mut s: Session, environment: Sexp, bindings: bool) fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    host_binding_edit(mut s.runtime,"lockEnvironment",[Value { kind: .Environment,id },logical(bindings)])?
+}
+
+pub fn Session.environment_is_locked(s: Session, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    s.runtime.frames[id].locked
+}
+
+priv fn host_binding_lock(mut s: Runtime, symbol: Sexp, environment: Sexp, lock: bool) fails { Error } {
+    let id = host_environment(s,environment)?
+    let key = host_variable(s.heap,symbol)?
+    let op = if lock { "lockBinding" } else { "unlockBinding" }
+    host_binding_edit(mut s,op,[string(key),Value { kind: .Environment,id }])?
+}
+
+pub fn Session.lock_binding(mut s: Session, symbol: Sexp, environment: Sexp) fails { Error } {
+    host_binding_lock(mut s.runtime,symbol,environment,true)?
+}
+
+pub fn Session.unlock_binding(mut s: Session, symbol: Sexp, environment: Sexp) fails { Error } {
+    host_binding_lock(mut s.runtime,symbol,environment,false)?
+}
+
+priv fn host_local_name(s: Runtime, id: u64, symbol: Sexp) -> str fails { Error } {
+    let key = host_variable(s.heap,symbol)?
+    if !s.frames[id].locals.contains(key) { fail Error { message: "no binding for \"$key\"" } }
+    key
+}
+
+pub fn Session.binding_is_locked(s: Session, symbol: Sexp, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let key = host_local_name(s.runtime,id,symbol)?
+    s.runtime.frames[id].locked_bindings.contains(key)
+}
+
+pub fn Session.binding_is_active(s: Session, symbol: Sexp, environment: Sexp) -> bool fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let key = host_local_name(s.runtime,id,symbol)?
+    s.runtime.frames[id].locals.get_view(key) is .Some(.Active(_))
+}
+
+pub fn Session.make_active_binding(mut s: Session, symbol: Sexp, function: Sexp, environment: Sexp) fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let key = host_variable(s.runtime.heap,symbol)?
+    if s.type_of(function)? == .Closure { let _ = host_closure(s.runtime,function)? }
+    let fun = s.value(function)?
+    host_binding_edit(mut s.runtime,"makeActiveBinding",[string(key),move fun,Value { kind: .Environment,id }])?
+}
+
+/// Retrieve the callback itself. Only find_var and define_var invoke it.
+pub fn Session.active_binding_function(mut s: Session, symbol: Sexp, environment: Sexp) -> Sexp fails { Error } {
+    let id = host_environment(s.runtime,environment)?
+    let key = host_local_name(s.runtime,id,symbol)?
+    let .Some(.Active(fun)) = s.runtime.frames[id].locals.lookup(key) else {
+        fail Error { message: "no active binding for \"$key\"" }
+    }
+    s.sexp(move fun)?
+}

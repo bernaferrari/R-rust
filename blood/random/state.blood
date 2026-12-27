@@ -29,20 +29,24 @@ priv fn export_random(mut s: Runtime) {
     let kind = s.random.kind
     let sample: u64 = if s.random.rounding { 0 } else { 10000 }
     let binomial: u64 = if s.random.btpe_buggy { 0 } else { 100000 }
-    let state = Value { kind: .Integer, nums: [(binomial+sample+100*s.random.normal+kind).to_f64()] }
-    if kind == 3 { state.nums.push(s.random.cursor.to_f64()) }
+    let state: Vec<i32> = [(binomial+sample+100*s.random.normal+kind).to_i32()]
+    if kind == 3 { state.push(s.random.cursor.to_i32()) }
     for word in s.random.words {
-        let signed = if word >= 2147483648 { word.to_f64()-4294967296.0 } else { word.to_f64() }
-        state.nums.push(signed)
+        // Preserve all 32 bits, including R's NA_INTEGER bit pattern.
+        let signed = if word >= 2147483648 { word.to_i64()-4294967296 } else { word.to_i64() }
+        state.push(signed.to_i32())
     }
-    if kind == 4 || kind == 6 { state.nums.push(s.random.cursor.to_f64()) }
-    s.frames[0].locals.insert(".Random.seed",.Bound(move state))
+    if kind == 4 || kind == 6 { state.push(s.random.cursor.to_i32()) }
+    let cells = (state.len()+1)/2
+    let handle = heap_alloc(mut s.heap,.Integer,.Integer(move state),cells)
+    s.frames[0].locals.insert(".Random.seed",.Stored(handle))
     s.seed_changed = false
 }
 
 priv fn import_random(mut s: Runtime) fails { Error } {
     if !s.seed_changed { return }
-    let .Some(.Bound(state)) = s.frames[0].locals.lookup(".Random.seed") else { return }
+    let .Some(seed) = plain_binding(s,0,".Random.seed") else { return }
+    let state = seed.materialized() ?? Value {}
     if state.kind != .Integer || state.len() == 0 || state.is_na(0) || state.nums[0] < 0.0 ||
         !state.nums[0].is_finite() || state.nums[0] > 199999.0 { fail Error { message: "invalid '.Random.seed'" } }
     let code = state.nums[0].to_u64()
@@ -58,7 +62,7 @@ priv fn import_random(mut s: Runtime) fails { Error } {
     if state.len() < expected { fail Error { message: "'.Random.seed' has wrong length" } }
     let engine = Random { kind, normal, rounding: (code/10000)%10 == 0, btpe_buggy: code/100000 == 0 }
     for j in 0..n {
-        let value = state.nums[j+offset]
+        let value = if state.is_na(j+offset) { -2147483648.0 } else { state.nums[j+offset] }
         if !value.is_finite() || value < -2147483648.0 || value > 2147483647.0 { fail Error { message: "invalid RNG state word" } }
         let word = if value < 0.0 { (4294967296.0+value).to_u64() } else { value.to_u64() }
         if (kind == 4 || kind == 6) && word > 1073741823 { fail Error { message: "invalid Knuth state word" } }
@@ -78,7 +82,8 @@ priv fn import_random(mut s: Runtime) fails { Error } {
 // replaces the state words. A valid header alone is therefore sufficient.
 priv fn prior_random_kinds(s: Runtime, mut engine: Random) {
     if !s.seed_changed { return }
-    let .Some(.Bound(state)) = s.frames[0].locals.lookup(".Random.seed") else { return }
+    let .Some(seed) = plain_binding(s,0,".Random.seed") else { return }
+    let state = seed.materialized() ?? Value {}
     if state.kind != .Integer || state.len() == 0 || state.is_na(0) || !state.nums[0].is_finite() ||
         state.nums[0] < 0.0 || state.nums[0] > 111000.0 { return }
     let code = state.nums[0].to_u64()

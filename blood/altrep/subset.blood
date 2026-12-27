@@ -1,0 +1,114 @@
+namespace rblood
+
+priv fn range_slice(x: Value, start: u64, count: u64, reverse: bool) -> Value fails { Error } {
+    if count == 0 { return Value { kind: x.kind } }
+    if start > x.len() || count > x.len()-start { fail Error { message: "subscript out of bounds" } }
+    let .Some(seq) = x.sequence else { fail Error { message: "expected a compact range" } }
+    let first = x.numeric_at(if reverse { start+count-1 } else { start })
+    range_value(x.kind,first,if reverse { -seq.step } else { seq.step },count)?
+}
+
+priv fn range_ends(x: Value, tail: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let request = math_arg(args,names,"n",1,6.0)?
+    if !request.is_finite() { fail Error { message: "invalid 'n' argument" } }
+    let amount = std.num.min(request.abs().trunc(),x.len().to_f64()).to_u64()
+    let count = if request < 0.0 { x.len()-amount } else { amount }
+    range_slice(x,if tail { x.len()-count } else { 0 },count,false)?
+}
+
+// Negative exclusions only need a dense selection if they punch holes in
+// the interior. Excluding an entire prefix or suffix gives another range.
+priv fn exclude_interval(x: Value, low: u64, high: u64) -> Value fails { Error } {
+    if low > x.len() || low > high { return x.clone() }
+    let end = std.num.min(high,x.len())
+    if low == 1 { return range_slice(x,end,x.len()-end,false)? }
+    if end == x.len() { return range_slice(x,0,low-1,false)? }
+    if low-1+x.len()-end > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
+    let out = Value { kind: x.kind }
+    for j in 0..low-1 { out.nums.push(x.numeric_at(j)) }
+    for j in end..x.len() { out.nums.push(x.numeric_at(j)) }
+    out
+}
+
+priv fn range_interval_index(x: Value, seq: CompactRange) -> Option<Value> fails { Error } {
+    if seq.first != seq.first.trunc() { return .None }
+    let end = seq.first+seq.step*(seq.count-1).to_f64()
+    let low = std.num.min(seq.first,end)
+    let high = std.num.max(seq.first,end)
+    if low < 0.0 && high > 0.0 { fail Error { message: "only 0's may be mixed with negative subscripts" } }
+    if high <= 0.0 {
+        return .Some(exclude_interval(x,std.num.max(1.0,-high).to_u64(),(-low).to_u64())?)
+    }
+    if high > x.len().to_f64() { return .None }
+    let start = std.num.max(1.0,low).to_u64()-1
+    .Some(range_slice(x,start,high.to_u64()-start,seq.step < 0.0)?)
+}
+
+priv fn range_subset(x: Value, sub: Value, single: bool) -> Value fails { Error } {
+    if sub.kind == .Missing && !single { return x.clone() }
+    if single && sub.len() != 1 { fail Error { message: "attempt to select more or less than one element" } }
+    if sub.sequence is .Some(index) && range_interval_index(x,index)? is .Some(result) { return result.clone() }
+    let out = Value { kind: x.kind }
+    if sub.len() == 0 { return out }
+    if sub.len() > MAX_LENGTH { fail Error { message: "subscript too large" } }
+    if sub.kind == .Logical {
+        if single {
+            if sub.is_na(0) || sub.nums[0] == 0.0 { fail Error { message: "subscript out of bounds" } }
+            return x.at(0)
+        }
+        let all = true
+        let none = true
+        for i in 0..sub.len() {
+            if sub.is_na(i) || sub.nums[i] != 0.0 { none = false }
+            if sub.is_na(i) || sub.nums[i] == 0.0 { all = false }
+        }
+        if none { return out }
+        if all && sub.len() <= x.len() { return x.clone() }
+        if x.len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
+        for i in 0..std.num.max(x.len(),sub.len()) {
+            let j = i % sub.len()
+            if sub.is_na(j) { append_na(mut out) }
+            else if sub.nums[j] != 0.0 { append_element(mut out,x,i) }
+        }
+        return out
+    }
+    if sub.kind == .Character {
+        if single { fail Error { message: "subscript out of bounds" } }
+        for _ in 0..sub.len() { append_na(mut out) }
+        return out
+    }
+    if !sub.is_numeric() { fail Error { message: "invalid subscript type '${storage_name(sub.kind)}'" } }
+    let negative = false
+    let excluded: Set<u64> = Set.new()
+    let low = x.len()
+    let high: u64 = 0
+    for j in 0..sub.len() {
+        let value = sub.numeric_at(j).trunc()
+        if sub.is_na(j) || !value.is_finite() { append_na(mut out) }
+        else if value < 0.0 {
+            negative = true
+            if -value <= x.len().to_f64() {
+                let index = (-value).to_u64()
+                low = std.num.min(low,index)
+                high = std.num.max(high,index)
+                let _ = excluded.insert(index)
+            }
+        } else if value > 0.0 {
+            if value > x.len().to_f64() { append_na(mut out) }
+            else { out.nums.push(x.numeric_at(value.to_u64()-1)) }
+        }
+    }
+    if single {
+        if negative || out.len() != 1 || out.is_na(0) { fail Error { message: "subscript out of bounds" } }
+        return out
+    }
+    if !negative { return out }
+    if out.len() != 0 { fail Error { message: "only 0's may be mixed with negative subscripts" } }
+    if excluded.is_empty() { return x.clone() }
+    if high-low+1 == excluded.len() { return exclude_interval(x,low,high)? }
+    if x.len()-excluded.len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
+    for i in 0..x.len() {
+        if !excluded.contains(i+1) { out.nums.push(x.numeric_at(i)) }
+    }
+    out
+}

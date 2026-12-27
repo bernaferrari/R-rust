@@ -7,8 +7,10 @@ priv fn package_metadata_frame(mut s: Runtime, mut ns: PackageNamespace) {
     let methods = package_frame(mut s,"",1)
     ns.metadata = .Some(metadata)
     ns.method_table = .Some(methods)
-    s.frames[ns.scope].locals.insert(".__NAMESPACE__.",.Bound(Value { kind: .Environment,id: metadata }))
-    s.frames[ns.scope].locals.insert(".__S3MethodsTable__.",.Bound(Value { kind: .Environment,id: methods }))
+    let info = heap_reference(mut s.heap,.Environment,metadata)
+    let table = heap_reference(mut s.heap,.Environment,methods)
+    s.frames[ns.scope].locals.insert(".__NAMESPACE__.",.Stored(info))
+    s.frames[ns.scope].locals.insert(".__S3MethodsTable__.",.Stored(table))
 }
 
 priv fn package_method_matrix(methods: Vec<PackageMethod>) -> Value {
@@ -27,13 +29,13 @@ priv fn package_publish_metadata(mut s: Runtime, ns: PackageNamespace) fails { E
     if ns.metadata is .Some(id) {
         for key in ["spec","path","imports","exports","S3methods","dynlibs","lazydata"] {
             let value = package_info(s,ns,"getNamespaceInfo",[string(ns.name),string(key)],["",""])?
-            s.frames[id].locals.insert(key.clone(),.Bound(move value))
+            store_local(mut s,id,key,move value)?
         }
-        s.frames[id].locals.insert("nativeRoutines",.Bound(Value { kind: .List }))
+        store_local(mut s,id,"nativeRoutines",Value { kind: .List })?
     }
     if ns.method_table is .Some(id) {
         for key in ns.methods.keys_view() {
-            if ns.methods.lookup(key) is .Some(fun) { s.frames[id].locals.insert(key.clone(),.Bound(fun.clone())) }
+            if ns.methods.lookup(key) is .Some(fun) { store_local(mut s,id,key,fun.clone())? }
         }
     }
 }
@@ -58,7 +60,7 @@ priv fn package_register_method(mut s: Runtime, env: u64, generic: str, class: s
     if s.packages.loaded.lookup(owner) is .Some(ns) {
         let updated = ns.clone()
         updated.methods.insert(key.clone(),fun.clone())
-        if updated.method_table is .Some(table) { s.frames[table].locals.insert(key.clone(),.Bound(fun.clone())) }
+        if updated.method_table is .Some(table) { store_local(mut s,table,key,fun.clone())? }
         s.packages.loaded.insert(owner.clone(),move updated)
     } else {
         s.packages.methods.insert(key.clone(),move fun)

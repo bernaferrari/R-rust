@@ -11,6 +11,7 @@ priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, 
         let label = terms.labels[j]
         let x = predictor(mut s,scope,terms.predictors[j])?
         if (try levels.names.index_of(label)) is .Ok(i) && i < levels.items.len() {
+            if x.len() > MAX_LENGTH { fail Error { message: "model frame too large" } }
             let known = levels.items[i]
             for row in 0..x.len() {
                 if !x.is_na(row) && !known.strings.contains(factor_label(x,row)) {
@@ -28,6 +29,8 @@ priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, 
         if n != size { fail Error { message: "variable lengths differ" } }
     }
     if n == 0 && frame.items.is_empty() && !data.items.is_empty() { n = data.items[0].len() }
+    // The frame has dense row labels, even when every column is compact.
+    if n > MAX_LENGTH { fail Error { message: "model frame too large" } }
     frame.attrs.insert("row.names",data.attrs.lookup("row.names") ?? row_numbers(n))
     frame
 }
@@ -62,7 +65,7 @@ priv fn predictor_columns(x: Value, name: str, full: bool, n: u64) -> Vec<ModelC
         for k in start..labels.len() {
             let data = Value { kind: .Double }
             for i in 0..n {
-                let code = x.nums[i] - (if x.kind is .Logical { 0.0 } else { 1.0 })
+                let code = x.numeric_at(i) - (if x.kind is .Logical { 0.0 } else { 1.0 })
                 math_push(mut data,math_truth(code == k.to_f64()),x.is_na(i))
             }
             columns.push(ModelColumn { name: "$name${labels[k]}", data })
@@ -71,7 +74,7 @@ priv fn predictor_columns(x: Value, name: str, full: bool, n: u64) -> Vec<ModelC
         let labels = axis_labels(x,1)
         for j in 0..x.dim[1] {
             let data = Value { kind: .Double }
-            for i in 0..n { math_push(mut data,x.nums[i+n*j],x.is_na(i+n*j)) }
+            for i in 0..n { math_push(mut data,x.numeric_at(i+n*j),x.is_na(i+n*j)) }
             let suffix = labels.get_cloned(j) ?? "${j+1}"
             columns.push(ModelColumn { name: "$name$suffix", data })
         }
@@ -81,6 +84,7 @@ priv fn predictor_columns(x: Value, name: str, full: bool, n: u64) -> Vec<ModelC
 
 priv fn model_design(terms: Terms, frame: Value) -> Value fails { Error } {
     let n = frame_rows(frame)
+    let _ = matrix_count([n])?
     let labels: Vec<str> = []
     let assignment = Value { kind: .Integer }
     let values: Vec<Value> = []
@@ -99,19 +103,27 @@ priv fn model_design(terms: Terms, frame: Value) -> Value fails { Error } {
     }
     for k in 0..terms.groups.len() {
         let group = terms.groups[k]
-        let product: Vec<ModelColumn> = [ModelColumn { name: "", data: Value { kind: .Double, nums: Vec.filled(n,1.0) } }]
+        let product: Vec<ModelColumn> = []
+        let first = true
         for j in group {
             let full = (!terms.intercept && j == first_factor) || factor_code(terms,group,j) == 2
             let columns = predictor_columns(values[j],terms.labels[j],full,n)?
+            // A main effect can be streamed directly into the matrix.
+            // Only interactions need intermediate product columns.
+            if first {
+                product = move columns
+                first = false
+                continue
+            }
             let _ = matrix_count([std.num.max(n,1),product.len(),columns.len()])?
             let combined: Vec<ModelColumn> = []
             // In an interaction the first variable varies fastest.
             for col in columns {
                 for old in product {
-                    let name = if old.name.is_empty() { col.name.clone() } else { "${old.name}:${col.name}" }
+                    let name = "${old.name}:${col.name}"
                     let data = Value { kind: .Double, nums: Vec.with_capacity(n) }
                     for i in 0..n {
-                        math_push(mut data,old.data.nums[i]*col.data.nums[i],old.data.is_na(i) || col.data.is_na(i))
+                        math_push(mut data,old.data.numeric_at(i)*col.data.numeric_at(i),old.data.is_na(i) || col.data.is_na(i))
                     }
                     combined.push(ModelColumn { name, data })
                 }
@@ -122,7 +134,7 @@ priv fn model_design(terms: Terms, frame: Value) -> Value fails { Error } {
         for col in product {
             labels.push(col.name.clone())
             assignment.nums.push((k+1).to_f64())
-            for i in 0..n { math_push(mut matrix,col.data.nums[i],col.data.is_na(i)) }
+            for i in 0..n { math_push(mut matrix,col.data.numeric_at(i),col.data.is_na(i)) }
         }
     }
     matrix.dim = [n,labels.len()]

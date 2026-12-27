@@ -7,6 +7,11 @@ pub struct Session {
 }
 
 priv struct Runtime {
+    heap: SexpHeap = SexpHeap {}
+    resources: ResourceHeap = ResourceHeap {}
+    program_roots: Vec<u64> = []
+    // A weak hint for run_sexp, never a collector root.
+    last_binding: Option<Sexp> = .None
     code: Vec<rblood.syntax.Node> = []
     literals: Vec<Value> = []
     frames: Vec<Frame> = [
@@ -81,7 +86,7 @@ priv struct Frame {
 
 priv enum Binding {
     Active(Value)
-    Bound(Value)
+    Stored(Sexp)
     Lazy(u64)
 }
 
@@ -96,7 +101,7 @@ priv struct Promise {
     env: u64 = 0
     absent: bool = false
     forcing: bool = false
-    result: Option<Value> = .None
+    result: Option<Sexp> = .None
 }
 
 priv enum Jump {
@@ -117,6 +122,7 @@ pub fn Session.set_time(mut s: Session, seconds: f64) {
 /// Evaluate script-style, collecting visible expressions and explicit output.
 /// The last value is returned even when its automatic printing was suppressed.
 pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
+    s.runtime.last_binding = .None
     s.runtime.output = ""
     s.runtime.diagnostics = ""
     s.runtime.steps = 0
@@ -138,6 +144,8 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         }
     }
     let roots = install_source(mut s.runtime, source)?
+    s.runtime.program_roots = roots.clone()
+    defer { s.runtime.program_roots.clear() }
     let value = Value {}
     for root in roots {
         value = eval(mut s.runtime, 0, root) catch {
@@ -146,7 +154,18 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
             Error { message, call } => fail Error { message, call }
         }
-        if s.runtime.visible { emit_output(mut s.runtime,render(value))? }
+        s.runtime.last_binding = result_binding(s.runtime,root)
+        if heap_due(s.runtime.heap) { s.runtime.resources.pending = true }
+        resource_safepoint(mut s.runtime,value)
+        if s.runtime.visible {
+            if value.s4 && show_formal_result(mut s.runtime,value)? { continue }
+            if value.classes.contains("object_size") {
+                let _ = size_builtin(mut s.runtime,"print.object_size",[value],[""])?
+                s.runtime.visible = true
+                continue
+            }
+            emit_output(mut s.runtime,render(value))?
+        }
     }
     value
 }
@@ -171,11 +190,11 @@ priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) fails
         return
     }
     if env == 0 && name == ".Random.seed" { s.seed_changed = true }
-    s.frames[env].locals.insert(name.clone(), .Bound(move value))
+    store_local(mut s,env,name,move value)?
 }
 
 priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value fails { Error, Jump } {
-    if s.promises[id].result is .Some(value) { return value.clone() }
+    if s.promises[id].result is .Some(handle) { return heap_value(s.heap,handle)? }
     if s.promises[id].forcing {
         fail Error { message: "promise already under evaluation: recursive default argument reference or earlier problems?" }
     }
@@ -183,7 +202,8 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
         s.promises[id].forcing = true
         defer { s.promises[id].forcing = false }
         let result = force_package_record(mut s,record)?
-        s.promises[id].result = .Some(result.clone())
+        let handle = heap_store(mut s.heap,result.clone(),0)?
+        s.promises[id].result = .Some(handle)
         return result
     }
     let node = s.promises[id].node
@@ -194,7 +214,9 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
     s.promises[id].forcing = true
     defer { s.promises[id].forcing = false }
     let result = eval(mut s, env, node)?
-    s.promises[id].result = .Some(result.clone())
+    let handle = if stored_symbol(s,env,node) is .Some(x) { x }
+        else { heap_store(mut s.heap,result.clone(),0)? }
+    s.promises[id].result = .Some(handle)
     result
 }
 
@@ -204,7 +226,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
         let value = match binding {
             .Active(fun) => invoke_values(mut s,env,fun,[],[])?
-            .Bound(x) => x.clone()
+            .Stored(handle) => heap_value(s.heap,handle)?
             .Lazy(p) => force_promise(mut s, p, name, env)?
         }
         if value.kind is .Missing { fail missing_argument(s, env, name) }
@@ -284,6 +306,7 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
     if s.memory.interval > 0 {
         if s.memory.until <= 1 {
             reclaim_files(mut s.files)
+            s.resources.pending = true
             s.memory.until = s.memory.interval
         } else { s.memory.until -= 1 }
     }

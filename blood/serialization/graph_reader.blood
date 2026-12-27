@@ -93,7 +93,11 @@ priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fa
             .Lazy(read_promise(mut s,mut r,item,omitted,depth+1)?)
         } else if item == 251 || omitted {
             .Lazy(read_argument_value(mut s,mut r,item,true,depth+1)?)
-        } else { .Bound(read_body(mut s,mut r,item,depth+1)?) }
+        } else {
+            let value = read_body(mut s,mut r,item,depth+1)?
+            .Stored(heap_store(mut s.heap,move value,0)?)
+        }
+        let _ = heap_symbol(mut s.heap,key)
         s.frames[id].locals.insert(move key,move binding)
     }
 }
@@ -121,7 +125,7 @@ priv fn read_argument_value(mut s: Runtime, mut r: RReader, flags: i64, absent: 
     let x = read_body(mut s,mut r,flags,depth)?
     let promise = Promise { absent }
     if x.kind == .Missing { promise.node = install_language(mut s,x,0)? }
-    else { promise.result = .Some(move x) }
+    else { promise.result = .Some(heap_store(mut s.heap,move x,0)?) }
     let id = s.promises.len()
     s.promises.push(move promise)
     s.captures += 1
@@ -141,18 +145,23 @@ priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, d
     }
     let value = read_int(mut r)?
     let promise = Promise { env: scope.id,absent }
-    if value != 252 {
-        promise.result = .Some(read_body(mut s,mut r,value,depth+1)?)
-    } else if scope.kind != .Environment {
+    if value == 252 && scope.kind != .Environment {
         fail Error { message: "unevaluated promise has no environment" }
     }
+    // A nested expression can load a namespace and run its hooks. Keep
+    // the result local until we can publish its handle on the promise.
+    let cached = if value == 252 { Value {} } else { read_body(mut s,mut r,value,depth+1)? }
     let expression = read_object(mut s,mut r,depth+1)?
     let source = if expression.kind == .Expression && expression.bytecode.is_some() { restore_bytecode(mut s,expression)? } else { move expression }
     if source.kind != .Closure {
         source.plan = .None
         source.bytecode = .None
     }
+    // Node zero denotes a synthetic argument. Reserve it even when the
+    // first object read into a new session is a forced symbol promise.
+    if s.code.is_empty() { s.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 }) }
     promise.node = install_language(mut s,source,0)?
+    if value != 252 { promise.result = .Some(heap_store(mut s.heap,move cached,0)?) }
     let id = s.promises.len()
     s.promises.push(move promise)
     s.captures += 1
@@ -165,7 +174,8 @@ priv fn read_root_promise(mut s: Runtime, mut r: RReader, flags: i64, depth: u64
     }
     let id = read_promise(mut s,mut r,flags,false,depth)?
     r.root_promise = .Some(id)
-    s.promises[id].result ?? Value { kind: .Missing }
+    if s.promises[id].result is .Some(handle) { heap_value(s.heap,handle)? }
+    else { Value { kind: .Missing } }
 }
 
 // While an environment is being decoded an edge back to it can carry
@@ -215,20 +225,21 @@ priv fn complete_graph_aliases(mut s: Runtime, mut r: RReader, mark: GraphMark, 
             let .Some(binding) = s.frames[id].locals.lookup(key) else { continue }
             let active = binding is .Active(_)
             let item = match binding {
-                .Bound(x) => x.clone()
+                .Stored(handle) => heap_value(s.heap,handle)?
                 .Active(x) => x.clone()
                 .Lazy(_) => continue
             }
             complete_alias(mut item,r.completed,mut budget)?
-            let ready: Binding = if active { .Active(move item) } else { .Bound(move item) }
+            let ready: Binding = if active { .Active(move item) } else { .Stored(heap_store(mut s.heap,move item,0)?) }
             s.frames[id].locals.insert(key.clone(),move ready)
         }
     }
     for i in mark.promises..s.promises.len() {
-        if s.promises[i].result is .Some(value) {
-            let item = value.clone()
+        if s.promises[i].result is .Some(handle) {
+            let item = heap_value(s.heap,handle)?
             complete_alias(mut item,r.completed,mut budget)?
-            s.promises[i].result = .Some(move item)
+            let updated = heap_store(mut s.heap,move item,0)?
+            s.promises[i].result = .Some(updated)
         }
     }
     for i in mark.literals..s.literals.len() { complete_alias(mut s.literals[i],r.completed,mut budget)? }

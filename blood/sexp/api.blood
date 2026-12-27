@@ -1,0 +1,113 @@
+namespace rblood
+
+// Allocation is independent of protection. A client can keep a batch
+// rooted by saving protect_depth() and restoring it on every exit.
+pub fn Session.sexp(mut s: Session, move value: Value) -> Sexp fails { Error } {
+    validate_host_value(s.runtime,value,0)?
+    heap_store(mut s.runtime.heap,move value,0)?
+}
+
+pub fn Session.value(s: Session, x: Sexp) -> Value fails { Error } { heap_value(s.runtime.heap,x)? }
+pub fn Session.type_of(s: Session, x: Sexp) -> Sexptype fails { Error } { heap_type(s.runtime.heap,x)? }
+pub fn Session.xlength(s: Session, x: Sexp) -> u64 fails { Error } { heap_length(s.runtime.heap,x)? }
+pub fn Session.alive(s: Session, x: Sexp) -> bool { heap_valid(s.runtime.heap,x) }
+
+pub fn Session.install(mut s: Session, name: str) -> Sexp fails { Error } {
+    if name.is_empty() || name.len() > 10000 { fail Error { message: "invalid variable name" } }
+    heap_symbol(mut s.runtime.heap,name)
+}
+
+pub fn Session.print_name(s: Session, name: Sexp) -> Sexp fails { Error } {
+    if !s.alive(name) || name.is_nil() { fail stale_sexp() }
+    let .Symbol(atom) = s.runtime.heap.slots[name.slot-1].payload else { fail Error { message: "not a symbol" } }
+    atom
+}
+
+pub fn Session.mk_char(mut s: Session, text: str, bytes: bool) -> Sexp {
+    heap_char(mut s.runtime.heap,text,bytes,false)
+}
+
+pub fn Session.na_string(mut s: Session) -> Sexp { heap_char(mut s.runtime.heap,"",false,true) }
+pub fn Session.missing_arg(mut s: Session) -> Sexp { heap_marker(mut s.runtime.heap,true) }
+pub fn Session.unbound_value(mut s: Session) -> Sexp { heap_marker(mut s.runtime.heap,false) }
+
+pub fn Session.car(s: Session, x: Sexp) -> Sexp fails { Error } {
+    let cell = heap_pair(s.runtime.heap,x)?
+    cell.car
+}
+
+pub fn Session.cdr(s: Session, x: Sexp) -> Sexp fails { Error } {
+    let cell = heap_pair(s.runtime.heap,x)?
+    cell.cdr
+}
+
+pub fn Session.tag(s: Session, x: Sexp) -> Sexp fails { Error } {
+    let cell = heap_pair(s.runtime.heap,x)?
+    cell.tag
+}
+
+pub fn Session.cons(mut s: Session, head: Sexp, tail: Sexp, tag: Sexp) -> Sexp fails { Error } {
+    heap_cons(mut s.runtime.heap,.Pairlist,head,tail,tag)?
+}
+
+pub fn Session.lcons(mut s: Session, head: Sexp, args: Sexp) -> Sexp fails { Error } {
+    heap_cons(mut s.runtime.heap,.Language,head,args,Sexp {})?
+}
+
+// Replacement is functional. It shares every unmodified edge and returns
+// a fresh handle, even if another binding still refers to the old node.
+priv fn replace_cell(mut heap: SexpHeap, x: Sexp, node: Cons) -> Sexp fails { Error } {
+    let kind = heap_type(heap,x)?
+    if !(kind is .Pairlist | .Language | .Dots) { fail Error { message: "expected a pairlist cell" } }
+    let result = heap_cons(mut heap,kind,node.car,node.cdr,node.tag)?
+    if heap.metadata.lookup(x.slot) is .Some(meta) {
+        meta.shape.strings = []
+        heap.metadata.insert(result.slot,move meta)
+    }
+    result
+}
+
+pub fn Session.with_car(mut s: Session, x: Sexp, head: Sexp) -> Sexp fails { Error } {
+    let node = heap_pair(s.runtime.heap,x)?
+    node.car = head
+    replace_cell(mut s.runtime.heap,x,node)?
+}
+
+pub fn Session.with_cdr(mut s: Session, x: Sexp, tail: Sexp) -> Sexp fails { Error } {
+    let node = heap_pair(s.runtime.heap,x)?
+    node.cdr = tail
+    replace_cell(mut s.runtime.heap,x,node)?
+}
+
+pub fn Session.with_tag(mut s: Session, x: Sexp, tag: Sexp) -> Sexp fails { Error } {
+    let node = heap_pair(s.runtime.heap,x)?
+    node.tag = tag
+    replace_cell(mut s.runtime.heap,x,node)?
+}
+
+pub fn Session.numeric_elt(s: Session, x: Sexp, i: u64) -> f64 fails { Error } {
+    heap_number(s.runtime.heap,x,i)?
+}
+
+pub fn Session.integer_elt(s: Session, x: Sexp, i: u64) -> i32 fails { Error } {
+    let kind = s.type_of(x)?
+    if !(kind is .Integer | .Logical) { fail Error { message: "expected an integer or logical vector" } }
+    let value = s.numeric_elt(x,i)?
+    if is_na_real(value) { NA_INTEGER } else { value.to_i32() }
+}
+
+pub fn Session.complex_elt(s: Session, x: Sexp, i: u64) -> RComplex fails { Error } {
+    if i >= s.xlength(x)? { fail Error { message: "subscript out of bounds" } }
+    let .Complex(items) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a complex vector" } }
+    items[i]
+}
+
+pub fn Session.vector_elt(s: Session, x: Sexp, i: u64) -> Sexp fails { Error } {
+    if i >= s.xlength(x)? { fail Error { message: "subscript out of bounds" } }
+    let .Children(items) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a vector of handles" } }
+    items[i]
+}
+
+pub fn Session.with_vector_elt(mut s: Session, x: Sexp, i: u64, value: Sexp) -> Sexp fails { Error } {
+    s.with_vector_region(x,i,[value])?
+}

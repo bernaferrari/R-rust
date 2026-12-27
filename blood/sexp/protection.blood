@@ -1,0 +1,89 @@
+namespace rblood
+
+@derive(Copy)
+priv struct RootSlot {
+    object: Sexp
+    token: u64
+}
+
+@derive(Copy)
+pub struct ProtectionIndex {
+    priv position: u64
+    priv token: u64
+}
+
+// Only the protected stack is scoped. Explicitly preserved objects and
+// values installed in an environment outlive a scope. The caller receives
+// a live, unprotected result on success, as with all other constructors.
+pub fn Session.with_roots(mut s: Session, body: (mut Session) -> Sexp fails E) -> Sexp fails { Error, E } {
+    let base = s.protect_depth()
+    let floor = s.runtime.heap.protection_floor
+    s.runtime.heap.protection_floor = base
+    defer {
+        s.runtime.heap.protected.truncate(base)
+        s.runtime.heap.protection_floor = floor
+    }
+    let result = body(mut s)?
+    if !s.alive(result) { fail stale_sexp() }
+    result
+}
+
+pub fn Session.protect_depth(s: Session) -> u64 { s.runtime.heap.protected.len() }
+
+pub fn Session.protect(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    s.runtime.heap.protected.push(RootSlot { object: x,token: 0 })
+    x
+}
+
+pub fn Session.pin(mut s: Session, move value: Value) -> Sexp fails { Error } {
+    let handle = s.sexp(move value)?
+    s.protect(handle)?
+}
+
+/// An index from a popped stack entry must never retarget a later root
+/// which happens to occupy the same stack position.
+pub fn Session.protect_with_index(mut s: Session, x: Sexp) -> ProtectionIndex fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    let position = s.protect_depth()
+    let token = std.sync.next_unique_id()
+    if token == 0 { token = std.sync.next_unique_id() }
+    s.runtime.heap.protected.push(RootSlot { object: x,token })
+    ProtectionIndex { position,token }
+}
+
+pub fn Session.reprotect(mut s: Session, index: ProtectionIndex, x: Sexp) fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    if index.position < s.runtime.heap.protection_floor || index.position >= s.protect_depth() ||
+        index.token == 0 || s.runtime.heap.protected[index.position].token != index.token {
+        fail Error { message: "invalid protection index" }
+    }
+    s.runtime.heap.protected[index.position].object = x
+}
+
+pub fn Session.restore_protection(mut s: Session, depth: u64) fails { Error } {
+    if depth < s.runtime.heap.protection_floor || depth > s.protect_depth() { fail Error { message: "protection stack underflow" } }
+    s.runtime.heap.protected.truncate(depth)
+}
+
+pub fn Session.unprotect(mut s: Session, n: u64) fails { Error } {
+    let depth = s.protect_depth()
+    if n > depth { fail Error { message: "protection stack underflow" } }
+    s.restore_protection(depth-n)?
+}
+
+pub fn Session.preserve_object(mut s: Session, x: Sexp) fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    let entry = s.runtime.heap.preserved.lookup(x.slot) ?? Retained { object: x,count: 0 }
+    entry.count += 1
+    s.runtime.heap.preserved.insert(x.slot,move entry)
+}
+
+pub fn Session.release_object(mut s: Session, x: Sexp) fails { Error } {
+    if !s.alive(x) { fail stale_sexp() }
+    let .Some(entry) = s.runtime.heap.preserved.remove(x.slot) else { fail Error { message: "object is not preserved" } }
+    if entry.count > 1 {
+        entry.count -= 1
+        s.runtime.heap.preserved.insert(x.slot,move entry)
+    }
+}

@@ -1,0 +1,146 @@
+namespace rblood
+
+// External resources have session-local identities. The optional token is
+// chosen by the embedder and is never dereferenced or written to a stream.
+// Tags and protected values, on the other hand, are ordinary graph edges.
+priv struct ExternalResource {
+    token: Option<u64> = .None
+    protected: Value = Value {}
+    tag: Value = Value {}
+    allocated: bool = true
+}
+
+priv struct WeakResource {
+    key: Value = Value {}
+    payload: Value = Value {}
+    finalizer: Value = Value {}
+    on_exit: bool = false
+}
+
+priv struct ResourceHeap {
+    pointers: Vec<ExternalResource> = []
+    weak: Vec<WeakResource> = []
+    pending: bool = false
+    running: bool = false
+    finished: bool = false
+}
+
+priv fn pointer_live(s: Runtime, id: u64) -> bool {
+    id < s.resources.pointers.len() && s.resources.pointers[id].allocated
+}
+
+priv fn pointer_index(s: Runtime, pointer: Value) -> u64 fails { Error } {
+    if pointer.kind != .ExternalPtr || !pointer_live(s,pointer.id) {
+        fail Error { message: "invalid external pointer" }
+    }
+    pointer.id
+}
+
+priv fn weak_index(s: Runtime, reference: Value) -> u64 fails { Error } {
+    if reference.kind != .WeakRef || reference.id >= s.resources.weak.len() {
+        fail Error { message: "not a weak reference" }
+    }
+    reference.id
+}
+
+// Install an empty node before reading any children. A pointer's tag or
+// protected object may refer back to the same pointer via a REFSXP.
+priv fn resource_shell(mut s: Runtime, kind: Type) -> Value fails { Error } {
+    let id = if kind == .ExternalPtr { s.resources.pointers.len() } else { s.resources.weak.len() }
+    if id >= MAX_LENGTH { fail Error { message: "too many resource handles" } }
+    if kind == .ExternalPtr { s.resources.pointers.push(ExternalResource {}) }
+    else if kind == .WeakRef { s.resources.weak.push(WeakResource {}) }
+    else { fail Error { message: "invalid resource type" } }
+    Value { kind,id }
+}
+
+priv fn restore_pointer(mut s: Runtime, id: u64, protected: Value, tag: Value) fails { Error } {
+    if !pointer_live(s,id) { fail Error { message: "invalid external pointer" } }
+    s.resources.pointers[id] = ExternalResource { protected: protected.clone(),tag: tag.clone() }
+}
+
+priv fn pointer_fields(s: Runtime, id: u64) -> (Value,Value) fails { Error } {
+    if !pointer_live(s,id) { fail Error { message: "invalid external pointer" } }
+    let pointer = s.resources.pointers[id]
+    (pointer.protected.clone(),pointer.tag.clone())
+}
+
+priv fn make_external_pointer(mut s: Runtime, token: Option<u64>, tag: Value, protected: Value) -> Value fails { Error } {
+    let pointer = resource_shell(mut s,.ExternalPtr)?
+    s.resources.pointers[pointer.id] = ExternalResource { token,tag: tag.clone(),protected: protected.clone() }
+    pointer
+}
+
+priv fn make_weak_reference(mut s: Runtime, key: Value, payload: Value, fun: Value, on_exit: bool) -> Value fails { Error } {
+    if key.kind == .Expression && key.bytecode is .Some(id) {
+        if id >= s.gnu_code.len() { fail Error { message: "invalid bytecode object" } }
+    } else if !(key.kind is .Environment | .ExternalPtr | .Null) {
+        fail Error { message: "can only weakly reference/finalize reference objects" }
+    }
+    if key.kind == .Environment && key.id >= s.frames.len() { fail Error { message: "invalid environment" } }
+    if key.kind == .ExternalPtr { let _ = pointer_index(s,key)? }
+    if !(fun.kind is .Closure | .Builtin | .Null) { fail Error { message: "finalizer must be a function or NULL" } }
+    if fun.kind == .Closure && fun.id >= s.closures.len() { fail Error { message: "invalid finalizer" } }
+    if fun.kind == .Builtin && fun.strings.is_empty() { fail Error { message: "invalid finalizer" } }
+    let handle = resource_shell(mut s,.WeakRef)?
+    if key.kind != .Null {
+        s.resources.weak[handle.id] = WeakResource {
+            key: key.clone(),payload: payload.clone(),finalizer: fun.clone(),on_exit
+        }
+        // The callback may need the key's frame after the creating call
+        // unwinds, even when the registration itself was discarded.
+        s.captures += 1
+    }
+    handle
+}
+
+/// The token is an opaque identifier in the caller's resource table.
+/// Keep the returned object rooted in this session while it is in use.
+pub fn Session.new_external_pointer(mut session: Session, token: u64, tag: Value, protected: Value) -> Value fails { Error } {
+    make_external_pointer(mut session.runtime,.Some(token),tag,protected)?
+}
+
+pub fn Session.external_pointer_token(session: Session, pointer: Value) -> Option<u64> fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].token
+}
+
+pub fn Session.external_pointer_tag(session: Session, pointer: Value) -> Value fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].tag.clone()
+}
+
+pub fn Session.external_pointer_protected(session: Session, pointer: Value) -> Value fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].protected.clone()
+}
+
+pub fn Session.set_external_pointer_tag(mut session: Session, pointer: Value, tag: Value) fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].tag = tag.clone()
+}
+
+pub fn Session.set_external_pointer_protected(mut session: Session, pointer: Value, protected: Value) fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].protected = protected.clone()
+}
+
+/// Clearing the token preserves both portable fields and all aliases.
+pub fn Session.clear_external_pointer(mut session: Session, pointer: Value) fails { Error } {
+    let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].token = .None
+}
+
+pub fn Session.new_weak_reference(mut session: Session, key: Value, payload: Value, fun: Value, on_exit: bool) -> Value fails { Error } {
+    make_weak_reference(mut session.runtime,key,payload,fun,on_exit)?
+}
+
+pub fn Session.weak_reference_key(session: Session, reference: Value) -> Value fails { Error } {
+    let id = weak_index(session.runtime,reference)?
+    session.runtime.resources.weak[id].key.clone()
+}
+
+pub fn Session.weak_reference_value(session: Session, reference: Value) -> Value fails { Error } {
+    let id = weak_index(session.runtime,reference)?
+    session.runtime.resources.weak[id].payload.clone()
+}

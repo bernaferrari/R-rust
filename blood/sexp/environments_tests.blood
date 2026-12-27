@@ -1,0 +1,138 @@
+namespace rblood
+
+test "environment enumeration never forces delayed bindings" {
+    let s = Session.new()
+    let outer = s.global_env()
+    let env = s.new_env(outer)?
+    let hidden = s.install(".hidden")?
+    let delayed = s.install("delayed")?
+    let empty = s.install("empty")?
+    let expression = s.run_sexp("quote(stop('forced'))")?
+    let promise = s.promise(expression,outer)?
+    s.define_var(delayed,promise,env)?
+    s.define_var(empty,Sexp {},env)?
+    s.define_var(hidden,expression,env)?
+    let visible = s.env_names(env,false,true)?
+    assert s.type_of(visible)? == .String
+    assert s.value(visible)?.strings == ["delayed","empty"]
+    assert s.env_symbols(env,true,true)? == [hidden,delayed,empty]
+    assert s.env_length(env)? == 3
+    assert s.exists_var(empty,env,false)?
+    assert s.find_var(empty,env,false)?.is_nil()
+    assert s.binding_env(delayed,env,false)? == env
+    assert s.find_var(delayed,env,false)? == promise
+    assert !s.promise_forced(promise)?
+    assert s.remove_var(delayed,env)?
+    assert !s.remove_var(delayed,env)?
+    assert !s.promise_forced(promise)?
+    assert s.protect_depth() == 1
+    s.unprotect(1)?
+}
+
+test "host inspection does not invoke active bindings but reads and writes do" {
+    let s = Session.new()
+    let callback = s.run_sexp("reads <- 0L; stored <- 11L; function(v) if (missing(v)) { reads <<- reads + 1L; stored } else stored <<- v")?
+    let global = s.global_env()
+    let key = s.install("counter")?
+    let reads = s.install("reads")?
+    let value = s.sexp(integer(42))?
+    s.make_active_binding(key,callback,global)?
+    assert s.binding_is_active(key,global)?
+    assert s.exists_var(key,global,false)?
+    assert s.binding_env(key,global,false)? == global
+    let getter = s.active_binding_function(key,global)?
+    assert s.type_of(getter)? == .Closure
+    assert s.closure_env(getter)? == global
+    let _ = s.env_names(global,true,false)?
+    let before = s.find_var(reads,global,false)?
+    assert s.integer_elt(before,0)? == 0
+    s.define_var(key,value,global)?
+    let answer = s.find_var(key,global,false)?
+    assert s.integer_elt(answer,0)? == 42
+    s.lock_binding(key,global)?
+    assert (try s.define_var(key,value,global)).is_err()
+    assert (try s.make_active_binding(key,callback,global)).is_err()
+    assert (try s.make_active_binding(reads,callback,global)).is_err()
+    assert (try s.active_binding_function(reads,global)).is_err()
+    s.unlock_binding(key,global)?
+    assert s.remove_var(key,global)?
+    let after = s.find_var(reads,global,false)?
+    assert s.integer_elt(after,0)? == 1
+    s.unprotect(1)?
+}
+
+test "sealing an environment and locking individual bindings are independent" {
+    let s = Session.new()
+    let _ = s.run("1L")?
+    let global = s.global_env()
+    let env = s.new_env(global)?
+    let key = s.install("key")?
+    let other = s.install("other")?
+    let value = s.sexp(integer(7))?
+    assert !s.environment_is_locked(env)?
+    assert (try s.binding_is_locked(key,env)).is_err()
+    s.define_var(key,value,env)?
+    s.lock_binding(key,env)?
+    assert s.binding_is_locked(key,env)?
+    assert (try s.define_var(key,value,env)).is_err()
+    assert s.remove_var(key,env)?
+    s.define_var(key,value,env)?
+    assert !s.binding_is_locked(key,env)?
+    s.lock_environment(env,false)?
+    assert s.environment_is_locked(env)?
+    assert (try s.define_var(other,value,env)).is_err()
+    assert (try s.remove_var(key,env)).is_err()
+    s.define_var(key,Sexp {},env)?
+    s.lock_environment(env,true)?
+    assert s.binding_is_locked(key,env)?
+    assert (try s.define_var(key,value,env)).is_err()
+    s.unlock_binding(key,env)?
+    s.define_var(key,value,env)?
+    assert s.find_var(key,env,false)? == value
+    assert s.visible()
+}
+
+test "lexical assignment, parent changes and implicit base symbols" {
+    let s = Session.new()
+    let global = s.global_env()
+    let base = s.base_env()
+    let empty = s.empty_env()
+    let outer = s.new_env(global)?
+    let inner = s.new_env(outer)?
+    let key = s.install("local")?
+    let other = s.install("newvar")?
+    let sum = s.install("sum")?
+    let value = s.sexp(integer(41))?
+    assert s.environment_name(global)? == "R_GlobalEnv"
+    assert s.environment_name(empty)? == "R_EmptyEnv"
+    assert s.is_namespace_env(base)? && s.is_package_env(base)?
+    assert s.environment_name(inner)?.is_empty()
+    assert s.binding_env(sum,inner,true)? == base
+    assert !s.exists_var(sum,inner,false)?
+    s.define_var(key,Sexp {},outer)?
+    s.set_var(key,value,inner)?
+    assert s.binding_env(key,inner,true)? == outer
+    assert s.find_var(key,outer,false)? == value
+    s.set_var(other,value,inner)?
+    assert s.binding_env(other,inner,true)? == global
+    assert (try s.set_enclos(outer,inner)).is_err()
+    assert (try s.set_enclos(global,empty)).is_err()
+    s.set_enclos(inner,empty)?
+    assert s.enclos(inner)? == empty
+    assert !s.exists_var(key,inner,true)?
+    assert s.binding_env(sum,inner,true)?.is_nil()
+}
+
+test "environment APIs reject non-environments and stale handles" {
+    let s = Session.new()
+    let global = s.global_env()
+    let env = s.new_env(global)?
+    let key = s.install("test")?
+    assert (try s.env_names(key,true,true)).is_err()
+    assert (try s.lock_binding(Sexp {},env)).is_err()
+    assert (try s.exists_var(env,global,true)).is_err()
+    s.collect_garbage()
+    assert !s.alive(env)
+    assert (try s.env_length(env)).is_err()
+    assert (try s.remove_var(key,env)).is_err()
+}

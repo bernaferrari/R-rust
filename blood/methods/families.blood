@@ -1,0 +1,106 @@
+namespace rblood
+
+// Built-in families exist before any methods are registered. The same
+// graph drives group introspection and dispatch through parent groups.
+priv fn standard_members(key: str) -> Vec<str> {
+    match key {
+        "Ops" => ["Arith","Compare","Logic"]
+        "Arith" => ["+","-","*","^","%%","%/%","/"]
+        "Compare" => ["==",">","<","!=",">=","<="]
+        "Logic" => ["&","|","!"]
+        "Math" => ["abs","sign","sqrt","ceiling","floor","trunc","cummax","cummin","cumprod","cumsum",
+            "log","log10","log2","log1p","exp","expm1","acos","acosh","asin","asinh","atan","atanh",
+            "cos","cosh","cospi","sin","sinh","sinpi","tan","tanh","tanpi","gamma","lgamma","digamma","trigamma"]
+        "Math2" => ["round","signif"]
+        "Summary" => ["max","min","range","prod","sum","any","all"]
+        "Complex" => ["Arg","Conj","Im","Mod","Re"]
+        _ => []
+    }
+}
+
+priv fn direct_formal_groups(s: Runtime, key: str) -> Vec<str> {
+    let group = if key is "Compare" | "Arith" | "Logic" { "Ops" } else { formal_group(key) }
+    let result: Vec<str> = []
+    if !group.is_empty() { result.push(group.clone()) }
+    if s.methods.generics.get_view(key) is .Some(g) {
+        for parent in g.groups { if !result.contains(parent) { result.push(parent.clone()) } }
+    }
+    for name in s.methods.generics.keys_view() {
+        if s.methods.generics.get_view(name) is .Some(g) && g.group_members.contains(key) && !result.contains(name) {
+            result.push(name.clone())
+        }
+    }
+    result
+}
+
+priv fn direct_formal_members(s: Runtime, key: str) -> Vec<str> {
+    let members = standard_members(key)
+    if s.methods.generics.get_view(key) is .Some(g) {
+        for member in g.group_members { if !members.contains(member) { members.push(member.clone()) } }
+    }
+    for name in s.methods.generics.keys_view() {
+        if s.methods.generics.get_view(name) is .Some(g) && g.groups.contains(key) && !members.contains(name) {
+            members.push(name.clone())
+        }
+    }
+    members
+}
+
+priv fn formal_relatives(s: Runtime, key: str, parents: bool, recursive: bool) -> Vec<str> {
+    let queue = if parents { direct_formal_groups(s,key) } else { direct_formal_members(s,key) }
+    let i: u64 = 0
+    while recursive && i<queue.len() {
+        let next = if parents { direct_formal_groups(s,queue[i]) } else { direct_formal_members(s,queue[i]) }
+        for related in next {
+            if related!=key && !queue.contains(related) { queue.push(related.clone()) }
+        }
+        i += 1
+    }
+    queue
+}
+
+priv fn group_operation(mut s: Runtime, env: u64, name: str, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="setGroupGeneric" {
+        let members = if argument(names,"members",3) is .Some(i) { args[i].strings.clone() } else { standard_members(key) }
+        if members.contains(key) { fail Error { message:"group '$key' cannot be its own member" } }
+        for member in members {
+            if formal_relatives(s,member,false,true).contains(key) { fail Error { message:"circular generic group '$key'" } }
+        }
+        let g = install_generic(mut s,env,key,args,names)?
+        g.group_members=members.clone()
+        if g.definition.kind == .Closure {
+            g.definition.classes=["groupGenericFunction"]
+            g.definition.attrs.insert("groupMembers",Value { kind:.Character,strings:members.clone() })
+            bind_value(mut s,env,key,g.definition.clone())?
+        }
+        if s.methods.generics.get_view(key) is .Some(previous) { g.entries=previous.entries.clone() }
+        s.methods.generics.insert(key.clone(),move g)
+        return string(key)
+    }
+    if name=="isGroup" {
+        return logical(!direct_formal_members(s,key).is_empty() || (s.methods.generics.get_view(key) is .Some(g) && g.definition.classes.contains("groupGenericFunction")))
+    }
+    let recursive = io_flag(args,names,"recursive",std.u64.MAX,false)
+    Value { kind:.Character,strings:formal_relatives(s,key,name=="getGroup",recursive) }
+}
+
+// Merge candidates before ranking, so an exact group implementation can
+// precede an inherited fallback on the generic. Earlier entries win ties.
+priv fn inherited_methods(s: Runtime, g: FormalGeneric, target: Vec<str>, inherited: bool) -> Vec<FormalMethod> {
+    if !inherited { return rank_formal_methods(s,g,target,false) }
+    let merged = g.clone()
+    for key in formal_relatives(s,g.key,true,true) {
+        if s.methods.generics.get_view(key) is .Some(group) && group.signature.len()==target.len() {
+            merged.entries.append_cloned(group.entries)
+        }
+    }
+    rank_formal_methods(s,merged,target,true)
+}
+
+priv fn effective_primitive(s: Runtime, name: str) -> FormalGeneric {
+    if s.methods.generics.lookup(name) is .Some(g) { return g.clone() }
+    let fields = primitive_signature(name)
+    let builtin = Value { kind:.Builtin,strings:[name.clone()] }
+    FormalGeneric { key:name.clone(),owner:2,primitive:true,signature:fields.clone(),formals:fields,
+        definition:builtin.clone(),fallback:builtin }
+}

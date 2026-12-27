@@ -5,12 +5,13 @@ priv fn is_class_builtin(name: str) -> bool {
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
-        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "show"
+        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "show"
 }
 
 priv fn instance_data(x: Value, def: ClassDef) -> Value {
     let result = x.clone()
     result.s4 = false
+    result.formal = false
     result.classes.clear()
     for name in def.slots { let _ = result.attrs.remove(name) }
     result
@@ -22,10 +23,10 @@ priv fn assign_data(mut obj: Value, value: Value, def: ClassDef) fails { Error }
     if value.kind != expected && !(expected == .Double && value.kind==.Integer) {
         fail Error { message:"invalid object for the data part of class '${def.data_class}'" }
     }
-    let copy = value.clone()
-    copy.kind = expected
+    let copy = if value.kind==expected { value.clone() } else { coerce_vector(value,expected) }
     copy.classes = obj.classes.clone()
     copy.s4 = true
+    copy.formal = false
     for field in def.slots {
         if obj.attrs.lookup(field) is .Some(v) { copy.attrs.insert(field.clone(),move v) }
     }
@@ -63,7 +64,7 @@ priv fn object_prototype(s: Runtime, key: str, def: ClassDef, depth: u64) -> Val
 priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut remaining: u64) -> Value fails { Error } {
     if depth>64 || remaining<def.slots.len()+1 { fail Error { message:"class prototype for '$key' is too large or recursive" } }
     remaining -= def.slots.len()+1
-    let obj = Value { kind:.List,s4:true,classes:[key.clone()] }
+    let obj = Value { kind:.List,s4:true,formal:def.data_class.is_empty(),classes:[key.clone()] }
     if !def.data_class.is_empty() {
         obj.kind = vector_type(def.data_class)?
         if def.prototype.lookup(".Data") is .Some(value) { assign_data(mut obj,value,def)? }
@@ -81,8 +82,12 @@ priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut rem
 
 priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: ClassDef, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = obj.classes.get_cloned(0) ?? ""
+    let assigned: Set<str> = Set.new()
     for i in 1..args.len() {
         let label = names.get_cloned(i) ?? ""
+        if !label.is_empty() && !assigned.insert(label.clone()) {
+            fail Error { message:"slot '$label' was supplied more than once" }
+        }
         if label.is_empty() && args[i].s4 {
             let base = args[i].classes.get_cloned(0) ?? ""
             if !extends_class(s,key,base) { fail Error { message:"unnamed object of class '$base' is not a superclass of '$key'" } }
@@ -138,7 +143,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             return value
         }
         "is" => {
-            if args.len()>1 { return logical(class_accepts(s,x,args[1].text(0))) }
+            if args.len()>1 { return logical(class_accepts(s,x,class_key(args[1]))) }
             let classes = class_names(x)
             if !classes.is_empty() {
                 for parent in class_path(s,classes[0]).keys { if !classes.contains(parent) { classes.push(parent.clone()) } }
@@ -152,6 +157,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
                 let cls = x.classes.get_cloned(0) ?? ""
                 output.push("An object of class \"$cls\"\n")
                 if s.classes.lookup(cls) is .Some(def) {
+                    if !def.data_class.is_empty() { print_value(mut output,instance_data(x,def),"",PrintOptions {}) }
                     for slot in def.slots {
                         output.push("Slot \"$slot\":\n")
                         print_value(mut output,x.attrs.lookup(slot) ?? Value {},"",PrintOptions {})
@@ -163,16 +169,19 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             s.visible = false
             return Value {}
         }
-        "setAs" | "as" => return formal_coercion(mut s,env,name,args,names)?
+        "setAs" | "as" | "as<-" => return formal_coercion(mut s,env,name,args,names)?
         "setClassUnion" | "setOldClass" | "setIs" | "setValidity" | "removeClass" | "isClass" |
         "getClass" | "getClassDef" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" | "isVirtualClass" | "isSealedClass" |
-        "extends" | "showClass" => return class_query(mut s,name,args,names)?
+        "extends" | "showClass" => return class_query(mut s,env,name,args,names)?
         _ => {}
     }
     let key = if name=="new" || (name=="slotNames" && x.kind==.Character) { class_key(x) }
         else { class_names(x).get_cloned(0) ?? "" }
+    if name=="new" && key=="externalptr" { return resource_shell(mut s,.ExternalPtr)? }
+    if name=="new" && key=="weakref" { return resource_shell(mut s,.WeakRef)? }
     if name=="@" && !x.s4 { fail Error { message:"no applicable method for `@` applied to an object of class \"$key\"" } }
-    if x.s4 && key is "classRepresentation" | "standardGeneric" | "MethodDefinition" {
+    // Deserialized formal objects can outlive their class definition.
+    if x.s4 && !s.classes.contains(key) {
         if name=="slotNames" {
             let fields = Value { kind:.Character }
             for label in x.attrs.keys_view() { fields.strings.push(label.clone()) }
@@ -183,6 +192,15 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             let slot = args[1].text(0)
             if name==".hasSlot" { return logical(x.attrs.contains(slot)) }
             if x.attrs.lookup(slot) is .Some(value) { return value }
+            fail Error { message:"no slot of name '$slot' for this object of class '$key'" }
+        }
+        if args.len()>=3 && name is "@<-" | "slot<-" {
+            let slot = args[1].text(0)
+            if !x.attrs.contains(slot) { fail Error { message:"no slot of name '$slot' for this object of class '$key'" } }
+            let obj = x.clone()
+            let index = argument(names,"value",std.u64.MAX) ?? (args.len()-1)
+            obj.attrs.insert(slot,args[index].clone())
+            return obj
         }
     }
     if name==".hasSlot" && !x.s4 { return logical(false) }
@@ -215,13 +233,16 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             let actual = args.clone()
             actual[0] = move obj
             let tags = names.clone()
-            tags[0] = ""
+            if tags.is_empty() { tags.push("") } else { tags[0] = "" }
             return builtin(mut s,env,"initialize",actual,tags)?
         }
         return initialize_instance(mut s,env,move obj,def,args,names)?
     }
     if name=="initialize" { return initialize_instance(mut s,env,x.clone(),def,args,names)? }
-    if name=="getDataPart" { return instance_data(x,def) }
+    if name=="getDataPart" {
+        if def.data_class.is_empty() { fail Error { message:"class '$key' has no data part" } }
+        return instance_data(x,def)
+    }
     if args.len()<2 { fail Error { message:"missing slot name" } }
     let slot = if name=="setDataPart" { ".Data" } else { args[1].text(0) }
     let data = slot==".Data" && !def.data_class.is_empty()
@@ -230,10 +251,11 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     if name is "@<-" | "slot<-" | "setDataPart" {
         if args.len()<3 && name!="setDataPart" { fail Error { message:"missing slot value" } }
         let obj = x.clone()
-        let rhs = args[args.len()-1]
+        let index = argument(names,"value",std.u64.MAX) ?? (args.len()-1)
+        let rhs = args[index]
         if data { assign_data(mut obj,rhs,def)? }
         else { obj.attrs.insert(slot.clone(),rhs.clone()) }
-        validate_slots(s,obj,def)?
+        if name!="slot<-" || io_flag(args,names,"check",std.u64.MAX,true) { validate_slots(s,obj,def)? }
         return obj
     }
     if data { return instance_data(x,def) }
@@ -248,6 +270,7 @@ priv fn deparse_instance(x: Value) -> str {
     } else if x.kind!=.List && x.len()>0 {
         let data = x.clone()
         data.s4 = false
+        data.formal = false
         data.classes.clear()
         data.attrs = Map.new()
         fields.push(argument_text(".Data",deparse_value(data)))

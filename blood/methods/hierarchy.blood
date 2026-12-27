@@ -13,6 +13,7 @@ priv struct ClassDef {
     package: str = ".GlobalEnv"
     abstract_class: bool = false
     union_members: Vec<str> = []
+    is_union: bool = false
     old_class: bool = false
     sealed: bool = false
 }
@@ -21,7 +22,8 @@ priv fn builtin_class(key: str) -> bool {
     key is "ANY" | "NULL" | "logical" | "integer" | "numeric" | "double" | "complex" | "character" | "raw" |
         "list" | "matrix" | "array" | "vector" | "function" | "environment" | "expression" | "language" |
         "name" | "call" | "missing" | "factor" | "ordered" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
-        "POSIXlt" | "classRepresentation" | "standardGeneric" | "MethodDefinition"
+        "POSIXlt" | "pairlist" | "externalptr" | "weakref" | "S4" | "classGeneratorFunction" |
+        "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition"
 }
 
 priv fn basic_parents(key: str) -> Vec<str> {
@@ -33,13 +35,14 @@ priv fn basic_parents(key: str) -> Vec<str> {
         "ordered" => ["factor"]
         "POSIXct" | "POSIXlt" => ["POSIXt"]
         "call" | "name" => ["language"]
-        "standardGeneric" | "MethodDefinition" => ["function"]
+        "groupGenericFunction" => ["standardGeneric"]
+        "standardGeneric" | "MethodDefinition" | "classGeneratorFunction" => ["function"]
         _ => []
     }
 }
 
 priv fn class_key(x: Value) -> str {
-    if x.classes.contains("classRepresentation") && x.attrs.lookup("className") is .Some(key) { return key.text(0) }
+    if (x.classes.contains("classRepresentation") || x.classes.contains("classGeneratorFunction")) && x.attrs.lookup("className") is .Some(key) { return key.text(0) }
     if x.kind==.Character && x.len()>0 { return x.text(0) }
     class_names(x).get_cloned(0) ?? ""
 }
@@ -91,13 +94,23 @@ priv fn class_accepts(s: Runtime, obj: Value, wanted: str) -> bool {
 
 priv fn class_metadata(key: str, def: ClassDef) -> Value {
     let slots = Value { kind:.List,names:def.slots.clone() }
-    let proto = Value { kind:.List,classes:[key.clone()],s4:true }
+    let proto = Value { kind:.List,classes:[key.clone()],s4:true,formal:def.data_class.is_empty() }
+    if !def.data_class.is_empty() {
+        proto.kind=vector_type(def.data_class) ?? .List
+        if def.prototype.lookup(".Data") is .Some(value) {
+            proto=value.clone()
+            proto.s4=true
+            proto.classes=[key.clone()]
+        }
+        slots.names.push(".Data")
+    }
     for i in 0..def.slots.len() {
         slots.items.push(string(def.types[i]))
         let value = def.prototype.lookup(def.slots[i]) ?? Value { kind:vector_type(def.types[i]) ?? .Null }
         proto.attrs.insert(def.slots[i].clone(),move value)
     }
-    let result = Value { kind:.List,classes:["classRepresentation"],s4:true }
+    if !def.data_class.is_empty() { slots.items.push(string(def.data_class)) }
+    let result = Value { kind:.List,classes:["classRepresentation"],s4:true,formal:true }
     result.attrs.insert("className",string(key))
     result.attrs.insert("slots",move slots)
     result.attrs.insert("prototype",move proto)
@@ -106,14 +119,14 @@ priv fn class_metadata(key: str, def: ClassDef) -> Value {
     result.attrs.insert("sealed",logical(def.sealed))
     result.attrs.insert("package",string(def.package))
     if def.old_class { result.attrs.insert("S3Class",string(key)) }
-    if !def.union_members.is_empty() {
+    if def.is_union {
         result.attrs.insert("subclasses",Value { kind:.Character,strings:def.union_members.clone(),names:def.union_members.clone() })
     }
     result.attrs.insert("contains",Value { kind:.Character,strings:def.parents.clone(),names:def.parents.clone() })
     result
 }
 
-priv fn inherited_slots(mut def: ClassDef, base: ClassDef) fails { Error } {
+priv fn inherited_slots(s: Runtime, mut def: ClassDef, base: ClassDef) fails { Error } {
     if base.sealed { fail Error { message:"a sealed class cannot be extended" } }
     if !base.data_class.is_empty() {
         if !def.data_class.is_empty() && def.data_class != base.data_class {
@@ -127,7 +140,16 @@ priv fn inherited_slots(mut def: ClassDef, base: ClassDef) fails { Error } {
             def.slots.push(key.clone())
             def.types.push(base.types[i].clone())
         }
-        if !def.prototype.contains(key) && base.prototype.lookup(key) is .Some(value) { def.prototype.insert(key.clone(),move value) }
+        for j in 0..def.slots.len() {
+            if def.slots[j]!=key { continue }
+            if !extends_class(s,def.types[j],base.types[i]) {
+                fail Error { message:"slot '$key' of class '${def.types[j]}' cannot extend inherited class '${base.types[i]}'" }
+            }
+            if !def.prototype.contains(key) && base.prototype.lookup(key) is .Some(value) && class_accepts(s,value,def.types[j]) {
+                def.prototype.insert(key.clone(),move value)
+            }
+            break
+        }
     }
     if !def.prototype.contains(".Data") && base.prototype.lookup(".Data") is .Some(data) { def.prototype.insert(".Data",move data) }
 }
@@ -136,7 +158,7 @@ priv fn add_superclass(s: Runtime, mut def: ClassDef, key: str, parent: str) fai
     if parent=="VIRTUAL" { def.abstract_class=true; return }
     if def.parents.contains(parent) { return }
     if extends_class(s,parent,key) { fail Error { message:"circular class inheritance involving '$key'" } }
-    if s.classes.get_view(parent) is .Some(base) { inherited_slots(mut def,base)? }
+    if s.classes.get_view(parent) is .Some(base) { inherited_slots(s,mut def,base)? }
     else if builtin_class(parent) {
         if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" {
             if !def.data_class.is_empty() && def.data_class != parent { fail Error { message:"conflicting data parts" } }
@@ -176,6 +198,13 @@ priv fn declare_prototype(mut def: ClassDef, value: Value) fails { Error } {
     else if value.kind!=.Null { fail Error { message:"invalid class prototype" } }
 }
 
+// Namespace exports and reflective lookups see the same class metadata
+// as the dispatcher. Publish only after the definition is fully built.
+priv fn publish_class(mut s: Runtime, env: u64, key: str, move def: ClassDef) fails { Error, Jump } {
+    bind_value(mut s,env,".__C__$key",class_metadata(key,def))?
+    s.classes.insert(key.clone(),move def)
+}
+
 priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = args[0].text(0)
     if key.is_empty() || args[0].kind!=.Character || args[0].len()!=1 { fail Error { message:"invalid class name" } }
@@ -185,15 +214,25 @@ priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<st
     if argument(names,"slots",std.u64.MAX) is .Some(k) { declare_slots(mut def,args[k],false)? }
     if argument(names,"validity",4) is .Some(k) { def.validity = args[k].clone() }
     def.sealed = io_flag(args,names,"sealed",std.u64.MAX,false)
-    def.package = io_string(args,names,"package",std.u64.MAX,".GlobalEnv")
+    def.package = io_string(args,names,"package",std.u64.MAX,package_caller(s,env) ?? ".GlobalEnv")
+    if !(def.validity.kind is .Null | .Closure | .Builtin) { fail Error { message:"invalid validity method" } }
     let inherited = def.parents.clone()
     def.parents.clear()
     if argument(names,"contains",3) is .Some(k) { inherited.append_cloned(args[k].strings) }
     for parent in inherited { add_superclass(s,mut def,key,parent)? }
     if argument(names,"prototype",2) is .Some(k) { declare_prototype(mut def,args[k])? }
+    for i in 0..def.slots.len() {
+        if def.prototype.get_view(def.slots[i]) is .Some(value) && !class_accepts(s,value,def.types[i]) {
+            fail Error { message:"invalid prototype for slot '${def.slots[i]}': expected '${def.types[i]}'" }
+        }
+    }
     if def.slots.is_empty() && def.parents.is_empty() && def.prototype.is_empty() { def.abstract_class=true }
     let creator = class_constructor(mut s,env,key)?
-    s.classes.insert(key.clone(),move def)
+    creator.s4=true
+    creator.classes=["classGeneratorFunction"]
+    creator.attrs.insert("className",string(key))
+    creator.attrs.insert("package",string(def.package))
+    publish_class(mut s,env,key,move def)?
     s.visible = false
     creator
 }

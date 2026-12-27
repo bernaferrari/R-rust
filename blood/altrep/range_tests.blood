@@ -1,0 +1,45 @@
+namespace rblood
+
+test "long integer ranges give bounded regions and independent scalar access" {
+    let x = range_value(.Integer,1.0,1.0,1000000000)?
+    assert x.len() == 1000000000 && x.nums.is_empty()
+    assert x.at(456).nums == [457.0]
+    assert x.text(999999999) == "1000000000"
+    assert x.region(999999997,3)?.nums == [999999998.0,999999999.0,1000000000.0]
+    assert (try x.region(999999997,4)).is_err()
+    assert (try x.materialized()).is_err()
+    assert x.sequence.is_some() && x.nums.is_empty()
+}
+
+test "range selections and closed form summaries stay lazy across calls" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:1000000000")?
+    assert s.run("rev(x)[[4]]")?.nums == [999999997.0]
+    assert s.run("length(x[-(1:500000000)])")?.nums == [500000000.0]
+    assert s.run("sum(x)")?.nums == [500000000500000000.0]
+    assert s.run("mean(x)")?.nums == [500000000.5]
+    assert s.run("quantile(x)")?.nums == [1.0,250000000.75,500000000.5,750000000.25,1000000000.0]
+    assert s.run("range(as.double(x) + 2)")?.nums == [3.0,1000000002.0]
+    assert s.run("list(x)[[1]][c(1,1000000000)]")?.nums == [1.0,1000000000.0]
+}
+
+test "replacement and matrix kernels detach a private dense copy" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:1000; y <- x; y[900] <- -1L")?
+    assert s.run("c(x[900],y[900],sum(x))")?.nums == [900.0,-1.0,500500.0]
+    assert s.run("colSums(matrix(x,ncol=2))")?.nums == [125250.0,375250.0]
+    assert s.run("identical(x, unlist(list(x)))")?.text(0) == "TRUE"
+}
+
+test "compact integer and real ranges round trip by descriptor in version three" {
+    for x in [range_value(.Integer,1.0,1.0,1000000000)?,range_value(.Double,1e12,-1.0,1000000000000)?] {
+        let encoded = encode_r(x,3,false,true,false)?
+        assert encoded.len() < 400
+        let y = decode_r(move encoded,false)?
+        assert y.sequence.is_some() && y.nums.is_empty()
+        assert same_value(x,y)
+    }
+    let small = range_value(.Double,100.0,-1.0,100)?
+    let dense = decode_r(encode_r(small,2,false,true,false)?,false)?
+    assert !dense.sequence.is_some() && same_value(small,dense)
+}

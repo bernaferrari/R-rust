@@ -1,0 +1,128 @@
+namespace rblood
+
+// Walk handle edges iteratively. Runtime indices are leaves here and are
+// followed by the session tracer. In particular weak keys are never made
+// strong by the SEXP traversal.
+priv fn heap_trace(heap: SexpHeap, move stack: Vec<Sexp>, mut marked: Set<u64>, mut refs: Vec<Value>, mut promises: Vec<u64>) {
+    while (try stack.pop()) is .Ok(x) {
+        if x.is_nil() || !heap_valid(heap,x) || !marked.insert(x.slot) { continue }
+        let cell = heap.slots[x.slot-1]
+        if heap.metadata.get_view(x.slot) is .Some(meta) {
+            for key in meta.fields.keys_view() {
+                if meta.fields.lookup(key) is .Some(child) { stack.push(child) }
+            }
+            for key in meta.attrs.keys_view() {
+                if meta.attrs.lookup(key) is .Some(child) { stack.push(child) }
+            }
+            if meta.shape.plan.is_some() || meta.shape.bytecode.is_some() {
+                refs.push(Value { kind: .Expression,plan: meta.shape.plan,bytecode: meta.shape.bytecode })
+            }
+        }
+        match cell.payload {
+            .Reference(id) => {
+                match cell.kind {
+                    .Environment => refs.push(Value { kind: .Environment,id })
+                    .Closure => refs.push(Value { kind: .Closure,id })
+                    .ExternalPtr => refs.push(Value { kind: .ExternalPtr,id })
+                    .WeakRef => refs.push(Value { kind: .WeakRef,id })
+                    .Promise => promises.push(id)
+                    _ => {}
+                }
+            }
+            .Symbol(text) => stack.push(text)
+            .Children(children) => { for item in children { stack.push(item) } }
+            .Cons(pair) => {
+                stack.push(pair.cdr)
+                stack.push(pair.car)
+                stack.push(pair.tag)
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn heap_handles(heap: SexpHeap) -> Vec<Sexp> {
+    let handles: Vec<Sexp> = []
+    for root in heap.protected { handles.push(root.object) }
+    for key in heap.preserved.keys_view() {
+        if heap.preserved.get_view(key) is .Some(entry) { handles.push(entry.object) }
+    }
+    for id in 0..3 {
+        if heap.references.lookup("4/$id") is .Some(h) { handles.push(h) }
+    }
+    // Symbols are permanent within a session. The CHARSXP caches are
+    // weak, so a large input column does not keep all its strings alive.
+    for key in heap.symbols.keys_view() {
+        if heap.symbols.lookup(key) is .Some(h) { handles.push(h) }
+    }
+    handles.push(heap.missing_char)
+    handles.push(heap.missing_arg)
+    handles.push(heap.unbound)
+    handles
+}
+
+// A storage-only pass can run between loop iterations. It cannot release
+// any arena reference still held by an evaluator or an embedding call.
+priv fn sweep_slots(mut heap: SexpHeap, stored: Vec<Sexp>) {
+    let roots = heap_handles(heap)
+    for h in stored { roots.push(h) }
+    for key in heap.references.keys_view() {
+        if heap.references.lookup(key) is .Some(h) { roots.push(h) }
+    }
+    let marked: Set<u64> = Set.new()
+    let refs: Vec<Value> = []
+    let promises: Vec<u64> = []
+    heap_trace(heap,move roots,mut marked,mut refs,mut promises)
+    sweep_marked(mut heap,marked)
+}
+
+priv fn sweep_marked(mut heap: SexpHeap, marked: Set<u64>) {
+    for i in 0..heap.slots.len() {
+        if heap.slots[i].serial == 0 || marked.contains(i+1) { continue }
+        if heap.slots[i].payload is .Char(atom) {
+            if atom.bytes { let _ = heap.bytes.remove(atom.text) }
+            else { let _ = heap.text.remove(atom.text) }
+        }
+        if heap.slots[i].payload is .Reference(id) {
+            let key = "${heap.slots[i].kind.code()}/$id"
+            if heap.references.lookup(key) is .Some(handle) && handle.slot == i+1 {
+                let _ = heap.references.remove(key)
+            }
+        }
+        let _ = heap.traced.remove(heap.slots[i].serial)
+        heap.cells -= heap.slots[i].cells
+        let _ = heap.metadata.remove(i+1)
+        heap.slots[i] = HeapCell { serial: 0,kind: .Nil,payload: .Vacant,cells: 0 }
+        heap.free.push(i+1)
+    }
+    heap.allocations = 0
+    heap.threshold = std.num.max(4096,heap.cells+marked.len())
+}
+
+// Frame and syntax IDs are embedded in plans and promises. Release their
+// owned data without renumbering any surviving arena entry.
+priv fn reclaim_heap(mut s: Runtime, marks: ResourceMarks) {
+    sweep_marked(mut s.heap,marks.slots)
+    for id in 3..s.frames.len() {
+        if !marks.frames.contains(id) { s.frames[id] = Frame {} }
+    }
+    for id in 0..s.promises.len() {
+        if !marks.promises.contains(id) { s.promises[id] = Promise {} }
+    }
+    for id in 0..s.literals.len() {
+        if !marks.literals.contains(id) { s.literals[id] = Value {} }
+    }
+    for id in 0..s.code.len() {
+        if !marks.code.contains(id) { s.code[id] = rblood.syntax.Node { kind: .Missing,offset: 0 } }
+    }
+    for id in 0..s.plans.len() {
+        if !marks.plans.contains(id) { s.plans[id] = CompiledBody {} }
+    }
+    for id in 0..s.gnu_code.len() {
+        if !marks.gnu_code.contains(id) { s.gnu_code[id] = GnuCode {} }
+    }
+    for id in 0..s.packages.databases.len() {
+        if marks.databases.contains(id) { continue }
+        s.packages.databases[id] = LazyDatabase { path: "",mode: 0,package: "",scope: 0 }
+    }
+}
