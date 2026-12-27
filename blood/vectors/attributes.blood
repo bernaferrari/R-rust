@@ -1,0 +1,233 @@
+namespace rblood
+
+priv fn optional_strings(values: Vec<str>) -> Value {
+    if values.is_empty() { return Value {} }
+    Value { kind: .Character, strings: values.clone() }
+}
+
+priv fn dimensions(v: Value) -> Value {
+    if v.classes.contains("data.frame") {
+        return Value { kind: .Integer, nums: [frame_rows(v).to_f64(), v.len().to_f64()] }
+    }
+    if v.dim.is_empty() { return Value {} }
+    Value { kind: .Integer, nums: v.dim.map { n => n.to_f64() } }
+}
+
+priv fn attribute(v: Value, key: str) -> Value {
+    match key {
+        "dim" => dimensions(v)
+        "names" => if v.dim.len() == 1 { optional_strings(axis_labels(v, 0)) } else { optional_strings(v.names) }
+        "levels" => optional_strings(v.levels)
+        "class" | "oldClass" => optional_strings(v.classes)
+        "row.names" | "rownames" | "colnames" => {
+            if v.classes.contains("data.frame") {
+                if key == "colnames" { return optional_strings(v.names) }
+                return coerce_vector(v.attrs.lookup("row.names") ?? Value {}, .Character)
+            }
+            optional_strings(axis_labels(v, if key == "colnames" { 1 } else { 0 }))
+        }
+        _ => v.attrs.lookup(key) ?? Value {}
+    }
+}
+
+priv fn attributes(v: Value) -> Value {
+    let result = Value { kind: .List }
+    for key in ["dim", "levels", "class"] {
+        if key == "dim" && v.dim.is_empty() { continue }
+        let item = attribute(v, key)
+        if item.kind != .Null {
+            result.names.push(key.clone())
+            result.items.push(move item)
+        }
+    }
+    for key in v.attrs.keys_view() {
+        result.names.push(key.clone())
+        result.items.push(v.attrs.lookup(key) ?? Value {})
+    }
+    if !v.names.is_empty() {
+        result.names.push("names")
+        result.items.push(optional_strings(v.names))
+    }
+    if result.items.is_empty() { return Value {} }
+    result
+}
+
+priv fn set_dim(mut v: Value, data: Value) fails { Error } {
+    let dims: Vec<u64> = []
+    if data.kind != .Null {
+        if data.kind is .List { fail Error { message: "invalid second argument, must be vector or NULL" } }
+        let sizes = coerce_vector(data, .Integer)
+        let product: u64 = 1
+        for i in 0..sizes.len() {
+            if sizes.is_na(i) { fail Error { message: "the dims contain missing values" } }
+            if sizes.nums[i] < 0.0 { fail Error { message: "the dims contain negative values" } }
+            let n = sizes.nums[i].to_u64()
+            if n > MAX_LENGTH || (n > 0 && product > std.u64.MAX / n) {
+                fail Error { message: "dimension too large" }
+            }
+            product *= n
+            dims.push(n)
+        }
+        if dims.is_empty() { fail Error { message: "length-0 dimension vector is invalid" } }
+        if product != v.len() {
+            fail Error { message: "dims [product $product] do not match the length of object [${v.len()}]" }
+        }
+    }
+    v.names.clear()
+    let _ = v.attrs.shift_remove("dimnames")
+    v.dim = move dims
+}
+
+priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
+    match key {
+        "names" => {
+            if data.len() > v.len() { fail Error { message: "'names' attribute must be the same length as the vector" } }
+            v.names = coerce_vector(data, .Character).strings
+            if data.kind != .Null {
+                if v.names.len() < v.len() { v.names.reserve(v.len() - v.names.len()) }
+                while v.names.len() < v.len() { v.names.push("") }
+            }
+        }
+        "class" | "oldClass" => {
+            let classes = coerce_vector(data, .Character).strings
+            if classes.contains("factor") && v.kind != .Integer { fail Error { message: "invalid class \"factor\" for non-integer object" } }
+            if classes.contains("data.frame") && v.kind != .List { fail Error { message: "invalid data frame" } }
+            v.classes = move classes
+        }
+        "levels" => replace_levels(mut v, data)?
+        "dim" => set_dim(mut v, data)?
+        "dimnames" => {
+            if data.kind is .Null { let _ = v.attrs.shift_remove(key) }
+            else {
+                if v.dim.is_empty() { fail Error { message: "'dimnames' applied to non-array" } }
+                if data.kind != .List || data.len() > v.dim.len() {
+                    fail Error { message: "invalid 'dimnames' given for array" }
+                }
+                let labels = Value { kind: .List, names: data.names.clone() }
+                for axis in 0..v.dim.len() {
+                    let part = data.items.get_cloned(axis) ?? Value {}
+                    if part.len() == 0 { labels.items.push(Value {}) }
+                    else {
+                        if part.len() != v.dim[axis] {
+                            fail Error { message: "length of 'dimnames' [${axis + 1}] not equal to array extent" }
+                        }
+                        labels.items.push(coerce_vector(part, .Character))
+                    }
+                }
+                v.attrs.insert("dimnames", move labels)
+            }
+        }
+        "row.names" | "rownames" | "colnames" => {
+            if v.classes.contains("data.frame") {
+                if key == "colnames" { set_attribute(mut v, "names", data)? }
+                else {
+                    if data.len() != frame_rows(v) { fail Error { message: "invalid 'row.names' length" } }
+                    v.attrs.insert("row.names", data.clone())
+                }
+            } else {
+                let axis: u64 = if key == "colnames" { 1 } else { 0 }
+                if v.dim.len() <= axis { fail Error { message: "attempt to set dimnames on an object with less than two dimensions" } }
+                let labels = v.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(v.dim.len(), Value {}) }
+                if labels.items.len() <= axis { fail Error { message: "invalid 'dimnames'" } }
+                labels.items[axis] = data.clone()
+                set_attribute(mut v, "dimnames", labels)?
+            }
+        }
+        "length" => {
+            if data.is_na(0) { fail Error { message: "invalid value" } }
+            let n = checked_length(data.nums.get_cloned(0) ?? -1.0)?
+            let changed = gather(v, positions(n), true)
+            v = move changed
+        }
+        "storage.mode" | "mode" => {
+            let mode = data.text(0)
+            if mode == "real" { fail Error { message: "use of 'real' is defunct: use 'double' instead" } }
+            let kind = vector_type(mode) catch { Error { .. } => fail Error { message: "invalid value" } }
+            if v.classes.contains("factor") && kind != v.kind {
+                fail Error { message: "invalid to change the storage mode of a factor" }
+            }
+            let result = coerce_vector(v, kind)
+            v.kind = result.kind
+            v.nums = result.nums
+            v.na = result.na
+            v.imag = result.imag
+            v.strings = result.strings
+            v.items = result.items
+        }
+        "attributes" => {
+            v.attrs.clear()
+            v.names.clear()
+            v.classes.clear()
+            v.levels.clear()
+            v.dim.clear()
+            if data.kind != .Null && (data.kind != .List || data.names.len() != data.items.len()) {
+                fail Error { message: "attributes must be named" }
+            }
+            for i in 0..data.items.len() { set_attribute(mut v, data.names[i], data.items[i])? }
+        }
+        _ => {
+            if data.kind is .Null { let _ = v.attrs.shift_remove(key) }
+            else { v.attrs.insert(key.clone(), data.clone()) }
+        }
+    }
+}
+
+priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name.ends_with("<-") || name == "setNames" {
+        let expected: u64 = if name == "attr<-" { 3 } else { 2 }
+        if args.len() < expected { fail Error { message: "missing replacement value" } }
+        let result = x.clone()
+        let key = if name == "attr<-" { args[1].text(0) }
+            else if name == "setNames" { "names" }
+            else { name[0..name.len() - 2].clone() }
+        set_attribute(mut result, key, args[args.len() - 1])?
+        return result
+    }
+    match name {
+        "attr" => attribute(x, string_arg(args, names, "which", 1, ""))
+        "attributes" => attributes(x)
+        "class" => optional_strings(class_names(x))
+        "length" => integer(x.len().to_i64())
+        "lengths" => {
+            let out = Value { kind: .Integer, names: x.names.clone() }
+            for i in 0..x.len() { out.nums.push(x.at(i).len().to_f64()) }
+            out
+        }
+        "nlevels" => integer(x.levels.len().to_i64())
+        "nrow" | "ncol" | "NROW" | "NCOL" => {
+            let d = dimensions(x)
+            let axis: u64 = if name == "nrow" || name == "NROW" { 0 } else { 1 }
+            if axis < d.len() { return d.at(axis) }
+            if name == "NROW" { return integer(x.len().to_i64()) }
+            if name == "NCOL" { return integer(if x.kind == .Null { 0 } else { 1 }) }
+            Value {}
+        }
+        "typeof" | "storage.mode" | "mode" => {
+            if name == "mode" && x.kind is .Integer | .Double { return string("numeric") }
+            if name != "typeof" && x.kind is .Closure | .Builtin { return string("function") }
+            if name == "mode" && x.kind == .Symbol { return string("name") }
+            if name == "mode" && x.kind == .Language { return string("call") }
+            string(storage_name(x.kind))
+        }
+        "structure" => {
+            let out = x.clone()
+            for i in 1..args.len() {
+                let key = names.get_cloned(i) ?? ""
+                if key.is_empty() { fail Error { message: "all attributes must be named" } }
+                set_attribute(mut out, key, args[i])?
+            }
+            out
+        }
+        "unclass" | "unname" => {
+            let out = x.clone()
+            if name == "unclass" { out.classes.clear() }
+            else {
+                out.names.clear()
+                let _ = out.attrs.shift_remove("dimnames")
+            }
+            out
+        }
+        _ => attribute(x, name)
+    }
+}

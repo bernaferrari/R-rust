@@ -1,0 +1,136 @@
+namespace rblood
+
+priv fn function_value(mut s: Runtime, env: u64, value: Value) -> Value fails { Error, Jump } {
+    if value.kind is .Character && value.len() == 1 {
+        return lookup_symbol(mut s, env, value.strings[0], true)?
+    }
+    if value.kind is .Closure | .Builtin { return value.clone() }
+    fail Error { message: "argument 'FUN' is not a function, character or symbol" }
+}
+
+priv fn simplify_list(values: Value) -> Value fails { Error } {
+    if values.items.is_empty() { return values.clone() }
+    let n = values.items[0].len()
+    if n == 0 { return values.clone() }
+    for x in values.items {
+        if x.len() != n || x.kind is .List | .Environment | .Closure | .Builtin { return values.clone() }
+    }
+    let result = concatenate(values.items, [])?
+    if n > 1 {
+        result.dim = [n, values.len()]
+        result.names = []
+    } else if !values.names.is_empty() { result.names = values.names.clone() }
+    result
+}
+
+// Each evaluation has its own function scope. Assignment stays local and
+// closures produced by different iterations may capture different bindings.
+priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let .Some(i) = argument(call.names, "n", 0) else { fail Error { message: "invalid 'n'" } }
+    let .Some(j) = argument(call.names, "expr", 1) else { fail Error { message: "invalid 'expr'" } }
+    let count = eval(mut s, env, call.args[i+1])?
+    if count.len() != 1 || !count.is_numeric() || count.is_na(0) { fail Error { message: "invalid 'n'" } }
+    let n = checked_count(count.nums[0])?
+    let simplify = true
+    if argument(call.names, "simplify", 2) is .Some(k) {
+        let x = eval(mut s, env, call.args[k+1])?
+        simplify = x.text(0) == "array" || condition_true(x)?
+    }
+    let results = Value { kind: .List }
+    for _ in 0..n {
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let scope = s.frames.len()
+        s.frames.push(Frame { parent: .Some(env) })
+        results.items.push(eval(mut s, scope, call.args[j+1])?)
+    }
+    s.visible = true
+    if simplify { return simplify_list(results)? }
+    results
+}
+
+priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "tapply" { return tapply(mut s, env, args, names)? }
+    let matrix = name == "apply"
+    let minimum: u64 = if matrix || name == "vapply" { 3 } else { 2 }
+    if args.len() < minimum { fail Error { message: "too few arguments to '$name'" } }
+    let first = name is "Reduce" | "Filter" | "Map" | "do.call"
+    let f: u64 = if first { 0 } else if matrix { 2 } else { 1 }
+    let fun = function_value(mut s, env, args[f])?
+    if name == "do.call" {
+        if !(args[1].kind is .List) { fail Error { message: "second argument must be a list" } }
+        let tags = args[1].names.clone()
+        if tags.is_empty() { tags = Vec.filled(args[1].len(), "") }
+        return invoke_values(mut s, env, fun, args[1].items, tags)?
+    }
+    let x_index: u64 = if first { 1 } else { 0 }
+    let x = args[x_index]
+    if name == "Reduce" {
+        let init = argument(names, "init", 2)
+        if x.len() == 0 && init.is_none() { return Value {} }
+        let acc = if init is .Some(j) { args[j].clone() } else { x.at(0) }
+        let start: u64 = if init.is_some() { 0 } else { 1 }
+        for i in start..x.len() { acc = invoke_values(mut s, env, fun, [acc.clone(), x.at(i)], ["", ""])? }
+        s.visible = true
+        return acc
+    }
+    let result = Value { kind: .List }
+    let count = x.len()
+    let rows = false
+    if matrix {
+        if x.dim.len() != 2 || args[1].len() != 1 || !args[1].is_numeric() || !(args[1].nums[0] == 1.0 || args[1].nums[0] == 2.0) {
+            fail Error { message: "invalid 'MARGIN' or matrix dimensions" }
+        }
+        rows = args[1].nums[0] == 1.0
+        count = if rows { x.dim[0] } else { x.dim[1] }
+    } else if name == "Map" {
+        for j in 1..args.len() {
+            if args[j].len() == 0 { return result }
+            count = std.num.max(count, args[j].len())
+        }
+    } else {
+        result.names = x.names.clone()
+        if x.kind is .Character && x.names.is_empty() && name != "lapply" { result.names = x.strings.clone() }
+    }
+    let keep = Value { kind: .Logical }
+    let simplify = !(name is "lapply" | "Map")
+    for i in 0..count {
+        let params: Vec<Value> = []
+        let tags: Vec<str> = []
+        if name == "Map" {
+            for j in 1..args.len() {
+                params.push(args[j].at(i % args[j].len()))
+                tags.push(names[j].clone())
+            }
+        } else {
+            if matrix {
+                let slice: Vec<Value> = []
+                let width = if rows { x.dim[1] } else { x.dim[0] }
+                for j in 0..width {
+                    let pos = if rows { j*x.dim[0]+i } else { i*x.dim[0]+j }
+                    slice.push(x.at(pos))
+                }
+                params.push(concatenate(slice, [])?)
+            } else { params.push(x.at(i)) }
+            tags.push("")
+            for k in minimum..args.len() {
+                if name == "sapply" && names[k] == "simplify" { simplify = condition_true(args[k])?; continue }
+                if names[k] == "USE.NAMES" { if !condition_true(args[k])? { result.names = [] }; continue }
+                params.push(args[k].clone())
+                tags.push(names[k].clone())
+            }
+        }
+        let answer = invoke_values(mut s, env, fun, params, tags)?
+        if name == "vapply" && (answer.len() != args[2].len() || (answer.kind != args[2].kind &&
+            !(args[2].kind is .Double && answer.is_numeric()))) {
+            fail Error { message: "values must match the type and length of FUN.VALUE" }
+        }
+        if name == "Filter" {
+            keep.nums.push(if condition_true(answer) ?? false { 1.0 } else { 0.0 })
+        } else { result.items.push(move answer) }
+    }
+    s.visible = true
+    if name == "Filter" { return builtin(mut s, env, "[", [x.clone(), keep], ["", ""])? }
+    if simplify { return simplify_list(result)? }
+    result
+}

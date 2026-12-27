@@ -1,0 +1,138 @@
+namespace rblood
+
+priv fn same_value(a: Value, b: Value) -> bool {
+    if a.kind != b.kind || a.len() != b.len() || a.classes != b.classes || a.names != b.names ||
+       a.dim != b.dim || a.levels != b.levels || a.id != b.id || a.attrs.len() != b.attrs.len() { return false }
+    for key in a.attrs.keys_view() {
+        let .Some(x) = a.attrs.get_view(key) else { return false }
+        let .Some(y) = b.attrs.get_view(key) else { return false }
+        if !same_value(x, y) { return false }
+    }
+    for i in 0..a.len() {
+        if a.is_na(i) != b.is_na(i) { return false }
+        if a.is_na(i) { continue }
+        if a.kind is .List | .Expression | .Language {
+            if !same_value(a.items[i], b.items[i]) { return false }
+        } else if a.kind is .Symbol | .Builtin {
+            if a.strings != b.strings { return false }
+        } else if a.kind is .Character {
+            if a.strings[i] != b.strings[i] || byte_mark(a, i) != byte_mark(b, i) { return false }
+        } else if i < a.nums.len() && i < b.nums.len() {
+            if a.nums[i] != b.nums[i] && !(a.nums[i].is_nan() && b.nums[i].is_nan()) { return false }
+            if a.kind is .Complex && a.imag[i] != b.imag[i] && !(a.imag[i].is_nan() && b.imag[i].is_nan()) { return false }
+        }
+    }
+    true
+}
+
+priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
+    let x = args[0]
+    let yes = match name {
+        "is.numeric" => (x.kind is .Integer | .Double) && !x.classes.contains("factor")
+        "is.integer" => x.kind is .Integer && !x.classes.contains("factor")
+        "is.double" | "is.real" => x.kind is .Double
+        "is.character" => x.kind is .Character
+        "is.list" => x.kind is .List
+        "is.raw" => x.kind is .Raw
+        "is.logical" => x.kind is .Logical
+        "is.complex" => x.kind is .Complex
+        "is.atomic" => x.kind is .Logical | .Integer | .Double | .Complex | .Character | .Raw
+        "is.vector" => {
+            let mode = string_arg(args, names, "mode", 1, "any")
+            x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty() && x.levels.is_empty() &&
+                (x.kind is .Raw | .Logical | .Integer | .Double | .Complex | .Character | .List) &&
+                (mode == "any" || mode == storage_name(x.kind) || (mode == "numeric" && x.kind is .Double | .Integer))
+        }
+        "is.function" => x.kind is .Closure | .Builtin
+        "is.primitive" => x.kind is .Builtin
+        "is.environment" => x.kind is .Environment
+        "is.null" => x.kind is .Null
+        "is.object" => !x.classes.is_empty()
+        "is.factor" => x.classes.contains("factor")
+        "is.ordered" => x.classes.contains("ordered")
+        "is.data.frame" => x.classes.contains("data.frame")
+        "is.array" => !x.dim.is_empty()
+        "is.matrix" => x.dim.len() == 2
+        "isTRUE" | "isFALSE" => x.kind == .Logical && x.len() == 1 && !x.is_na(0) && (x.nums[0] != 0.0) == (name == "isTRUE")
+        "inherits" => {
+            let classes = class_names(x)
+            let found = false
+            if args.len() > 1 {
+                for key in args[1].strings {
+                    if classes.contains(key) { found = true; break }
+                }
+            }
+            found
+        }
+        "identical" => args.len() > 1 && same_value(x, args[1])
+        _ => false
+    }
+    logical(yes)
+}
+
+priv fn missing_predicate(name: str, x: Value) -> Value {
+    let out = Value { kind: .Logical, names: x.names.clone(), dim: x.dim.clone() }
+    if x.attrs.lookup("dimnames") is .Some(labels) { out.attrs.insert("dimnames", move labels) }
+    for i in 0..x.len() {
+        let absent = x.is_na(i) || x.is_nan(i)
+        let infinite = !absent && ((i < x.nums.len() && x.nums[i].is_infinite()) ||
+            (i < x.imag.len() && x.imag[i].is_infinite()))
+        let yes = match name {
+            "is.infinite" => infinite
+            "is.finite" => !absent && !infinite && (x.is_numeric() || x.kind == .Complex)
+            "is.nan" => x.is_nan(i)
+            _ => absent || (i < x.items.len() && x.items[i].len() == 1 && (x.items[i].is_na(0) || x.items[i].is_nan(0)))
+        }
+        if name == "anyNA" && yes { return logical(true) }
+        out.nums.push(if yes { 1.0 } else { 0.0 })
+    }
+    if name == "anyNA" { return logical(false) }
+    out
+}
+
+priv fn choose_elements(args: Vec<Value>) -> Value fails { Error } {
+    if args.len() != 3 { fail Error { message: "ifelse requires test, yes and no" } }
+    let condition = coerce_vector(args[0], .Logical)
+    let kind: Type = .Logical
+    for i in 0..condition.len() {
+        if condition.is_na(i) { continue }
+        let k: u64 = if condition.nums[i] != 0.0 { 1 } else { 2 }
+        kind = common_type(kind, args[k].kind)
+    }
+    let out = Value { kind, names: args[0].names.clone(), dim: args[0].dim.clone(), attrs: args[0].attrs.clone() }
+    for i in 0..condition.len() {
+        let j: u64 = if condition.nums[i] != 0.0 { 1 } else { 2 }
+        if condition.is_na(i) || args[j].len() == 0 { append_na(mut out) }
+        else { append_element(mut out, args[j], i % args[j].len()) }
+    }
+    out
+}
+
+priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "as.character" && x.kind == .Symbol { return string(x.text(0)) }
+    if name == "as.list" && x.kind is .Language | .Expression {
+        return Value { kind: .List, items: x.items.clone(), names: x.names.clone() }
+    }
+    if name == "unlist" {
+        if x.kind != .List { return x.clone() }
+        let recursive = numeric_arg(args, names, "recursive", 1, 1.0) != 0.0
+        let use_names = numeric_arg(args, names, "use.names", 2, 1.0) != 0.0
+        let parts: Vec<Value> = []
+        for item in x.items {
+            if recursive && item.kind == .List { parts.push(convert_vector("unlist", [item.clone()], [""])?) }
+            else { parts.push(item.clone()) }
+        }
+        let flat = concatenate(parts, x.names)?
+        if !use_names { flat.names.clear() }
+        return flat
+    }
+    let mode = if name == "as.vector" { string_arg(args, names, "mode", 1, "any") } else { name[3..name.len()].clone() }
+    if x.is_reference() && mode != "list" {
+        fail Error { message: "cannot coerce type '${storage_name(x.kind)}' to vector of type '$mode'" }
+    }
+    let kind = if mode == "any" && x.classes.contains("factor") { Type.Character } else if mode == "any" { x.kind } else { vector_type(mode)? }
+    let result = coerce_vector(x, kind)
+    if kind is .List { result.names = x.names.clone() }
+    result
+}

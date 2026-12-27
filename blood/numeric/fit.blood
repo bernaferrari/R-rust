@@ -1,0 +1,169 @@
+namespace rblood
+
+/// Fit one or more response columns to a numeric design. Only the formula
+/// caller adds the "lm" class. The primitive lm.fit returns an ordinary list.
+priv fn lm_fit(x: Value, y: Value) -> Value fails { Error } {
+    regression_fit(x, y, 1e-7, false, true)?
+}
+
+priv fn regression_fit(x: Value, y: Value, tol: f64, raw: bool, singular_ok: bool) -> Value fails { Error } {
+    if x.dim.len() != 2 { fail Error { message: "'x' must be a matrix" } }
+    if x.dim[0] == 0 { fail Error { message: "0 (non-NA) cases" } }
+    if !finite_design(x) { fail Error { message: "NA/NaN/Inf in 'x'" } }
+    let q = decompose(x, tol)?
+    if q.rank < q.p && !singular_ok { fail Error { message: "singular fit encountered" } }
+    let fit = project_response(q, y, raw)?
+    if !raw {
+        fit.items[5] = x.attrs.lookup("assign") ?? Value {}
+    }
+    fit
+}
+
+priv fn project_response(q: Decomposition, y: Value, raw: bool) -> Value fails { Error } {
+    if !finite_design(y) { fail Error { message: "NA/NaN/Inf in 'y'" } }
+    let (n,ny) = if y.dim.len() == 2 { matrix_shape(y)? } else { (y.len(),1u64) }
+    if n != q.n || ny == 0 { fail Error { message: "'qr' and 'y' must have the same number of rows" } }
+    let coefficient_count = matrix_count([q.p,ny])?
+    let coefficients = Value { kind: .Double, nums: Vec.filled(coefficient_count,0.0) }
+    let effects = Value { kind: .Double, nums: y.nums.clone() }
+    let residuals = Value { kind: .Double, nums: Vec.filled(y.len(),0.0) }
+    let fitted = Value { kind: .Double, nums: Vec.filled(y.len(),0.0) }
+    let pivoted = false
+    for j in 0..q.p { if q.pivot[j] != j { pivoted = true } }
+    for j in 0..ny {
+        let base = j*n
+        reflect(q, mut effects.nums, base, q.rank, true)
+        let b = effects.nums.slice(base, base+q.rank)
+        for step in 0..q.rank {
+            let col = q.rank-step-1
+            let diagonal_entry = q.packed.nums[col+col*n]
+            if diagonal_entry == 0.0 { fail Error { message: "singular matrix in 'qr.coef'" } }
+            let v = b[col] / diagonal_entry
+            let dest = if raw { col } else { q.pivot[col] }
+            coefficients.nums[dest+j*q.p] = v
+            for i in 0..col { b[i] -= v * q.packed.nums[i+col*n] }
+        }
+        if !raw {
+            for i in q.rank..q.p { coefficients.mark_na(q.pivot[i]+j*q.p) }
+        }
+        for i in q.rank..n { residuals.nums[base+i] = effects.nums[base+i] }
+        reflect(q, mut residuals.nums, base, q.rank, false)
+        for i in 0..n { fitted.nums[base+i] = y.nums[base+i] - residuals.nums[base+i] }
+    }
+    if ny > 1 {
+        coefficients.dim = [q.p,ny]
+        effects.dim = [n,ny]
+        residuals.dim = [n,ny]
+        fitted.dim = [n,ny]
+    }
+    let rank = integer(q.rank.to_i64())
+    if raw {
+        let pivot = Value { kind: .Integer, nums: Vec.from_fn(q.p) { j => (q.pivot[j]+1).to_f64() } }
+        return Value { kind: .List,
+            names: ["qr","coefficients","residuals","effects","rank","pivot","qraux","tol","pivoted"],
+            items: [q.packed.clone(), coefficients, residuals, effects, rank, pivot,
+                    Value { kind: .Double, nums: q.aux.clone() },number(q.tol),logical(pivoted)] }
+    }
+    let labels = axis_labels(q.packed,1)
+    let columns = Vec.filled<str>(q.p, "")
+    let effect_names = Vec.filled<str>(n, "")
+    for j in 0..q.p {
+        let label = labels.get_cloned(j) ?? "x${q.pivot[j]+1}"
+        columns[q.pivot[j]] = label.clone()
+        if j < q.rank { effect_names[j] = label }
+    }
+    if ny == 1 {
+        coefficients.names = columns
+        effects.names = effect_names
+        residuals.names = y.names.clone()
+        fitted.names = y.names.clone()
+    } else {
+        label_matrix(mut coefficients, move columns, axis_labels(y,1))
+        label_matrix(mut effects, move effect_names, axis_labels(y,1))
+        residuals.attrs = y.attrs.clone()
+        fitted.attrs = y.attrs.clone()
+    }
+    Value { kind: .List,
+        names: ["coefficients","residuals","effects","rank","fitted.values","assign","qr","df.residual"],
+        items: [coefficients,residuals,effects,rank,fitted,Value {},encode_qr(q,true),integer((n-q.rank).to_i64())] }
+}
+
+priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    let generalized = x.classes.contains("glm")
+    if name == "predict.glm" || (generalized && name == "predict") { return glm_predict(x,args,names)? }
+    if name == "residuals.glm" || (generalized && name is "resid" | "residuals") { return glm_residuals(x,args,names)? }
+    match name {
+        "family" | "family.glm" => model_field(x,"family")?
+        "deviance" => if generalized { model_field(x,"deviance")? } else { number(rss_of(model_field(x,"residuals")?)) }
+        "summary.glm" => regression_summary(name,args,names)?
+        "lm.fit" | ".lm.fit" => {
+            let .Some(i) = argument(names, "x", 0) else { fail Error { message: "missing 'x'" } }
+            let .Some(j) = argument(names, "y", 1) else { fail Error { message: "missing 'y'" } }
+            let tol = math_arg(args, names, "tol", if name == ".lm.fit" { 2 } else { 4 }, 1e-7)?
+            if name == "lm.fit" && argument(names,"offset",2) is .Some(k) && args[k].kind != .Null {
+                let offset = args[k]
+                if !finite_design(offset) || offset.len() != args[j].len() { fail Error { message: "invalid offset" } }
+                let response = math_operator("-",[args[j].clone(),offset.clone()])?
+                let result = regression_fit(args[i],response,tol,false,math_flag(args,names,"singular.ok",true)?)?
+                let fitted = math_operator("+",[result.items[4].clone(),offset.clone()])?
+                result.items[4] = fitted
+                return result
+            }
+            regression_fit(args[i],args[j],tol,name == ".lm.fit", math_flag(args,names,"singular.ok",true)?)?
+        }
+        "qr" | "qr.default" => {
+            if x.classes.contains("lm") { return model_field(x,"qr")? }
+            if math_flag(args,names,"LAPACK",false)? { fail Error { message: "LAPACK pivot mode is not supported" } }
+            let tol = math_arg(args,names,"tol",1,1e-7)?
+            if x.dim.is_empty() {
+                let design = x.clone()
+                design.dim = [x.len(),1]
+                return encode_qr(decompose(design,tol)?,false)
+            }
+            encode_qr(decompose(x,tol)?,false)
+        }
+        "qr.R" | "qr.Q" => {
+            let q = decode_qr(x)?
+            let complete = math_arg(args, names, "complete", 1, 0.0)? != 0.0
+            if name == "qr.R" { r_matrix(q,complete) }
+            else { q_matrix(q, if complete { q.n } else { std.num.min(q.n,q.p) })? }
+        }
+        "qr.coef" | "qr.fitted" | "qr.resid" => {
+            if args.len() < 2 { fail Error { message: "missing 'y' argument" } }
+            let q = decode_qr(x)?
+            let fit = project_response(q,args[1],false)?
+            let key = match name { "qr.coef" => "coefficients", "qr.fitted" => "fitted.values", _ => "residuals" }
+            let result = model_field(fit,key)?
+            if name == "qr.coef" && axis_labels(q.packed,1).is_empty() { result.names.clear() }
+            result
+        }
+        "qr.qty" | "qr.qy" => {
+            let q = decode_qr(x)?
+            if args.len() < 2 || !finite_design(args[1]) || q.n == 0 || args[1].len() % q.n != 0 {
+                fail Error { message: "'qr' and 'y' must have the same number of rows" }
+            }
+            let out = args[1].clone()
+            out.kind = .Double
+            for j in 0..(out.len()/q.n) { reflect(q, mut out.nums, j*q.n, q.rank, name == "qr.qty") }
+            out
+        }
+        "predict" | "predict.lm" => predict_model(x,args,names)?
+        "hatvalues" | "covratio" | "dfbeta" | "dfbetas" | "rstudent" | "rstandard" | "dffits" |
+        "cooks.distance" | "lm.influence" | "influence" | "qr.influence" => regression_influence(name,args,names)?
+        "summary" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" => regression_summary(name, args, names)?
+        "coef" | "coefficients" => model_field(x,"coefficients")?
+        "fitted" | "fitted.values" => restore_excluded(x,model_field(x,"fitted.values")?)?
+        "df.residual" => model_field(x,"df.residual")?
+        "effects" => model_field(x,"effects")?
+        "nobs" => model_count(x)?
+        "weights" => model_weights(x,false)?
+        "variable.names" => Value { kind: .Character, strings: model_field(x,"coefficients")?.names }
+        "case.names" => {
+            let y = model_field(x,"residuals")?
+            let cases = if y.names.is_empty() { Vec.from_fn<str>(y.len()) { i => "${i+1}" } } else { y.names }
+            Value { kind: .Character, strings: cases }
+        }
+        _ => restore_excluded(x,model_field(x,"residuals")?)?
+    }
+}

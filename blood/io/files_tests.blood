@@ -1,0 +1,72 @@
+namespace rblood
+
+priv fn io_call(mut fs: Files, name: str, args: Vec<Value>) -> Value fails { Error } {
+    let labels = Vec.filled(args.len(), "")
+    file_builtin(mut fs,name,args,labels)?
+}
+
+test "temporary paths, environment and writes are session-local" {
+    let fs = Files {}
+    let other = Files {}
+    let path = io_call(mut fs,"tempfile",[])?
+    assert io_call(mut fs,"file.exists",[string("/tmp")])?.nums[0] == 1.0
+    assert io_call(mut fs,"file.exists",[path.clone()])?.nums[0] == 0.0
+    file_cat(mut fs,path.strings[0],"x|y|z",false)?
+    file_cat(mut fs,path.strings[0],"q",true)?
+    assert file_text(fs,path.strings[0])? == "x|y|zq"
+    assert io_call(mut other,"file.exists",[path.clone()])?.nums[0] == 0.0
+    let _ = file_builtin(mut fs,"Sys.setenv",[string("yes")],["MY_VAR"])?
+    assert io_call(mut fs,"Sys.getenv",[string("MY_VAR")])?.strings[0] == "yes"
+    assert io_call(mut other,"Sys.getenv",[string("MY_VAR")])?.strings[0] == ""
+}
+
+test "open connections maintain independent offsets and support mixed newlines" {
+    let fs = Files {}
+    file_cat(mut fs,"x","a\rb\r\n\nlast",false)?
+    let con = io_call(mut fs,"file",[string("x"),string("rt")])?
+    let first = io_call(mut fs,"readLines",[con.clone(),integer(2)])?
+    assert first.strings.len() == 2 && first.strings[1] == "b"
+    let second = io_call(mut fs,"readLines",[con.clone()])?
+    assert second.strings.len() == 2 && second.strings[0] == "" && second.strings[1] == "last"
+    let _ = io_call(mut fs,"close",[con.clone()])?
+    assert (try io_call(mut fs,"isOpen",[con])).is_err()
+}
+
+test "hard links share writes and file copies do not" {
+    let fs = Files {}
+    file_cat(mut fs,"x","a",false)?
+    assert io_call(mut fs,"file.copy",[string("x"),string("y")])?.nums[0] == 1.0
+    assert io_call(mut fs,"file.link",[string("x"),string("z")])?.nums[0] == 1.0
+    file_cat(mut fs,"z","b",true)?
+    assert file_text(fs,"x")? == "ab"
+    assert file_text(fs,"y")? == "a"
+}
+
+test "binary IO respects endianness and consumes complete words" {
+    let fs = Files {}
+    let x = Value { kind: .Integer, nums: [1.0, -2.0, 16777216.0] }
+    let raw = io_call(mut fs,"writeBin",[x.clone(),Value { kind: .Raw },integer(4),string("big")])?
+    assert raw.len() == 12
+    assert raw.nums[3] == 1.0 && raw.nums[7] == 254.0 && raw.nums[8] == 1.0
+    let y = io_call(mut fs,"readBin",[raw,string("integer"),integer(3),integer(4),logical(true),string("big")])?
+    assert y.nums[0] == 1.0 && y.nums[1] == -2.0 && y.nums[2] == 16777216.0
+    let _ = io_call(mut fs, "writeBin", [number(-2.25),string("out")])?
+    let z = io_call(mut fs, "readBin", [string("out"),string("double")])?
+    assert z.nums[0] == -2.25
+}
+
+test "gzip connections store compressed bytes and append complete text" {
+    let fs = Files {}
+    let out = io_call(mut fs,"gzfile",[string("x.gz"),string("wb")])?
+    let _ = io_call(mut fs,"writeLines",[string("alpha"),out.clone()])?
+    let _ = io_call(mut fs,"close",[out])?
+    let .Some(id) = entry_id(fs,"x.gz") else { fail Error { message: "missing gzip file" } }
+    assert fs.entries[id].bytes[0] == 31 && fs.entries[id].bytes[1] == 139
+    let more = io_call(mut fs,"gzfile",[string("x.gz"),string("ab")])?
+    let _ = io_call(mut fs,"writeLines",[string("beta"),more.clone()])?
+    let _ = io_call(mut fs,"close",[more])?
+    let input = io_call(mut fs,"gzfile",[string("x.gz"),string("rt")])?
+    let result = io_call(mut fs,"readLines",[input])?
+    assert result.strings.len() == 2
+    assert result.strings[0] == "alpha" && result.strings[1] == "beta"
+}

@@ -1,5 +1,6 @@
 Package {
     name: "rblood"
     toolchain: "0.0.25"
-    deps: []
+    entry: "rblood.main"
+    deps: [Dep { name: "csv", source: .Blood }]
 }

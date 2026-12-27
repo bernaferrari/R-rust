@@ -1,0 +1,167 @@
+namespace rblood
+
+// Parse a conversion specification once per field, independently of output.
+// Formatting never sends an R format string to a host variadic function.
+@derive(Copy)
+priv struct Conversion {
+    left: bool = false
+    plus: bool = false
+    space: bool = false
+    zero: bool = false
+    alternate: bool = false
+    width: u64 = 0
+    precision: Option<u64> = .None
+    code: u8 = 's'
+}
+
+priv fn field_number(fmt: str, mut cursor: u64) -> u64 fails { Error } {
+    let n: u64 = 0
+    while cursor < fmt.len() && std.text.is_ascii_digit(fmt.byte(cursor)) {
+        n = n * 10 + (fmt.byte(cursor) - '0').to_u64()
+        if n > 8192 { fail Error { message: "format string is too long" } }
+        cursor += 1
+    }
+    n
+}
+
+priv fn field(magnitude: str, prefix: str, spec: Conversion, numeric: bool) -> str {
+    let size = magnitude.len() + prefix.len()
+    let n = std.num.max(spec.width, size) - size
+    if spec.left { return "$prefix$magnitude${" ".repeat(n)}" }
+    if numeric && spec.zero { return "$prefix${"0".repeat(n)}$magnitude" }
+    "${" ".repeat(n)}$prefix$magnitude"
+}
+
+priv fn radix_digits(value: u64, radix: u64, upper: bool) -> str {
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let n = value
+    let out = ""
+    loop {
+        let d = n % radix
+        out = "${digits[d..d+1]}$out"
+        n /= radix
+        if n == 0 { break }
+    }
+    out
+}
+
+priv fn format_general(x: f64, precision: u64, alternate: bool) -> str {
+    let digits = std.num.max(1, precision)
+    let sci = std.text.fmt_f64_sci(x, digits - 1)
+    let pair = sci.split("e")
+    if pair.len() < 2 { return sci }
+    let power = std.num.parse_i64(pair[1]) ?? 0
+    if power < -4 || power >= digits.to_i64() {
+        if alternate { return sci }
+        return "${trim_fraction(pair[0])}e${pair[1]}"
+    }
+    let decimals = (digits.to_i64() - 1 - power).to_u64()
+    let fixed = std.text.fmt_f64_fixed_ties_even(x, decimals)
+    if alternate { return fixed }
+    trim_fraction(fixed)
+}
+
+priv fn format_conversion(spec: Conversion, x: Value, i: u64) -> str fails { Error } {
+    if x.is_na(i) { return field("NA", "", spec, false) }
+    if spec.code == 's' {
+        let s = factor_label(x, i)
+        let n = std.num.min(s.len(), spec.precision ?? s.len())
+        return field(s[0..s.floor_char_boundary(n)], "", spec, false)
+    }
+    if i >= x.nums.len() { fail Error { message: "invalid format for character argument" } }
+    let value = x.nums[i]
+    let sign = if value.to_bits() >= std.f64.SIGN { "-" } else if spec.plus { "+" } else if spec.space { " " } else { "" }
+    let n = value.abs()
+    if spec.code is 'd' | 'i' | 'o' | 'x' | 'X' {
+        if !(n <= 2147483647.0 && value.trunc() == value) { fail Error { message: "invalid integer format" } }
+        let base: u64 = if spec.code == 'o' { 8 } else if spec.code is 'x' | 'X' { 16 } else { 10 }
+        let unsigned = if value < 0.0 && base != 10 { 4294967296 - n.to_u64() } else { n.to_u64() }
+        let prefix = if base == 10 { sign.clone() } else if !spec.alternate || n == 0.0 { "" }
+            else if base == 8 { "0" } else if spec.code == 'X' { "0X" } else { "0x" }
+        let digits = radix_digits(unsigned, base, spec.code == 'X')
+        let precision = spec.precision ?? 1
+        let padding = "0".repeat(std.num.max(digits.len(), precision) - digits.len())
+        return field("$padding$digits", prefix, spec, true)
+    }
+    if n.is_nan() { return field("NaN", "", spec, false) }
+    if n.is_infinite() { return field("Inf", sign, spec, false) }
+    let p = spec.precision ?? 6
+    if p > 18 { fail Error { message: "precision above 18 digits is unsupported" } }
+    let digits = match spec.code {
+        'f' => std.text.fmt_f64_fixed_ties_even(n, p)
+        'e' | 'E' => std.text.fmt_f64_sci(n, p)
+        'g' | 'G' => format_general(n, p, spec.alternate)
+        _ => fail Error { message: "unrecognised format specification" }
+    }
+    if spec.code is 'G' | 'E' { return field(std.text.upper(digits), sign, spec, true) }
+    field(digits, sign, spec, true)
+}
+
+priv fn render_format(fmt: str, args: Vec<Value>, row: u64) -> str fails { Error } {
+    let cursor: u64 = 0
+    let next_arg: u64 = 1
+    let out = ""
+    while cursor < fmt.len() {
+        let start = fmt.find_from("%", cursor) ?? fmt.len()
+        out.push(fmt[cursor..start])
+        if start == fmt.len() { break }
+        cursor = start + 1
+        if cursor < fmt.len() && fmt.byte(cursor) == '%' {
+            out.push("%")
+            cursor += 1
+            continue
+        }
+        let positional = field_number(fmt, mut cursor)?
+        let index = next_arg
+        if cursor < fmt.len() && fmt.byte(cursor) == '$' {
+            index = positional
+            cursor += 1
+        } else {
+            cursor = start + 1
+            next_arg += 1
+        }
+        if index == 0 || index >= args.len() { fail Error { message: "too few arguments" } }
+        let spec = Conversion {}
+        while cursor < fmt.len() {
+            match fmt.byte(cursor) {
+                '-' => spec.left = true
+                '+' => spec.plus = true
+                ' ' => spec.space = true
+                '0' => spec.zero = true
+                '#' => spec.alternate = true
+                _ => break
+            }
+            cursor += 1
+        }
+        spec.width = field_number(fmt, mut cursor)?
+        if cursor < fmt.len() && fmt.byte(cursor) == '.' {
+            cursor += 1
+            spec.precision = .Some(field_number(fmt, mut cursor)?)
+        }
+        if cursor >= fmt.len() { fail Error { message: "incomplete format specification" } }
+        spec.code = fmt.byte(cursor)
+        if !std.text.is_ascii_alpha(spec.code) { fail Error { message: "unrecognised format specification" } }
+        cursor += 1
+        out.push(format_conversion(spec, args[index], row % args[index].len())?)
+    }
+    out
+}
+
+priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
+    if args[0].kind != .Character { fail Error { message: "'fmt' is not a character vector" } }
+    let result = Value { kind: .Character }
+    let n: u64 = 0
+    for arg in args {
+        if arg.len() == 0 { return result }
+        n = std.num.max(n, arg.len())
+    }
+    for arg in args {
+        if n % arg.len() != 0 { fail Error { message: "arguments cannot be recycled to the same length" } }
+    }
+    for i in 0..n {
+        let j = i % args[0].len()
+        if args[0].is_na(j) { append_na(mut result) }
+        else { result.strings.push(render_format(args[0].strings[j], args, i)?) }
+    }
+    result
+}

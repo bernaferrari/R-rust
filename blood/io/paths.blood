@@ -1,0 +1,272 @@
+namespace rblood
+
+priv fn file_paths(args: Vec<Value>, names: Vec<str>) -> Vec<str> fails { Error } {
+    let paths: Vec<str> = []
+    for i in 0..args.len() {
+        if i < names.len() && (names[i] is "showWarnings" | "extra_cols") { continue }
+        if args[i].kind != .Character { fail Error { message: "invalid 'file' argument" } }
+        for j in 0..args[i].len() {
+            paths.push(if args[i].is_na(j) { "" } else { args[i].strings[j].clone() })
+        }
+    }
+    paths
+}
+
+priv fn file_metadata(fs: Files, name: str, paths: Vec<str>) -> Value {
+    let size = Value { kind: .Double }
+    let isdir = Value { kind: .Logical }
+    let mode = Value { kind: .Integer, classes: ["octmode"] }
+    let mtime = Value { kind: .Double, classes: ["POSIXct","POSIXt"] }
+    for i in 0..paths.len() {
+        if entry_id(fs, paths[i]) is .Some(id) {
+            let entry = fs.entries[id]
+            size.nums.push(entry.bytes.len().to_f64())
+            push_flag(mut isdir, entry.directory)
+            mode.nums.push(entry.mode.to_f64())
+            mtime.nums.push(entry.modified)
+        } else {
+            size.mark_na(i)
+            isdir.mark_na(i)
+            mode.mark_na(i)
+            mtime.mark_na(i)
+            size.nums.push(0.0)
+            isdir.nums.push(0.0)
+            mode.nums.push(0.0)
+            mtime.nums.push(0.0)
+        }
+    }
+    if name == "file.size" { return size }
+    if name == "file.mtime" { return mtime }
+    if name == "file.mode" { return mode }
+    let out = Value { kind: .List, classes: ["data.frame"], names: ["size","isdir","mode","mtime"],
+        items: [size, isdir, mode, mtime] }
+    out.attrs.insert("row.names", Value { kind: .Character, strings: paths.clone() })
+    out
+}
+
+priv fn map_paths(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i) = argument(names, "path", 0) else { fail Error { message: "invalid 'path' argument" } }
+    let x = args[i]
+    if x.kind != .Character {
+        let message = if name == "dir.exists" { "invalid filename argument" } else { "invalid 'path' argument" }
+        fail Error { message }
+    }
+    let kind: Type = match name {
+        "dir.exists" | "Sys.chmod" | "Sys.setFileTime" => .Logical,
+        "file.access" => .Integer,
+        _ => .Character,
+    }
+    let result = Value { kind }
+    let must_work = io_flag(args, names, "mustWork", 2, false)
+    for j in 0..x.len() {
+        let path = if x.is_na(j) { "" } else { x.strings[j].clone() }
+        let id = entry_id(fs, path)
+        match name {
+            "file.access" => {
+                result.names.push(path.clone())
+                let mode = io_number(args,names,"mode",1,0.0).to_u64()
+                let accessible = if id is .Some(k) { ((fs.entries[k].mode >> 6) & mode) == mode } else { false }
+                result.nums.push(if accessible { 0.0 } else { -1.0 })
+            },
+            "dir.exists" => push_flag(mut result, directory_exists(fs, path)),
+            "Sys.chmod" => {
+                if id is .Some(k) {
+                    let mode = if argument(names, "mode", 1) is .Some(m) {
+                        if args[m].len() == 0 { fail Error { message: "invalid 'mode' argument" } }
+                        read_mode(args[m], j % args[m].len())?
+                    } else { 511 }
+                    fs.entries[k].mode = if io_flag(args, names, "use_umask", 2, true) { mode & (511 ^ fs.mask) } else { mode }
+                }
+                push_flag(mut result, id.is_some())
+            },
+            "Sys.setFileTime" => {
+                let .Some(m) = argument(names, "time",1) else { fail Error { message: "invalid 'time' argument" } }
+                if args[m].nums.is_empty() { fail Error { message: "'time' must be of length at least one" } }
+                let at = j % args[m].nums.len()
+                if args[m].is_na(at) { fail Error { message: "invalid 'time' argument" } }
+                if id is .Some(k) { fs.entries[k].modified = args[m].nums[at] }
+                push_flag(mut result, id.is_some())
+            },
+            "Sys.readlink" => {
+                let key = canonical(fs, path)
+                if id.is_none() && !fs.links.contains(key) { result.mark_na(j) }
+                result.strings.push(fs.links.lookup(key) ?? "")
+            },
+            _ => {
+                if x.is_na(j) {
+                    result.mark_na(j)
+                    result.strings.push("")
+                } else if name == "path.expand" || id.is_none() {
+                    if name == "normalizePath" && must_work {
+                        fail Error { message: "path[${j+1}]=\"$path\": No such file or directory" }
+                    }
+                    result.strings.push(expand_home(fs, path))
+                } else {
+                    result.strings.push(resolved(fs, path))
+                }
+            },
+        }
+    }
+    result
+}
+
+// Literal list.files filters also admit start/end anchors and escaped dots.
+priv fn list_filter(leaf: str, pattern: str, fold: bool) -> bool {
+    if pattern.is_empty() { return true }
+    let name = if fold { std.text.lower(leaf) } else { leaf.clone() }
+    let pat = if fold { std.text.lower(pattern) } else { pattern.clone() }
+    let prefix = pat.starts_with("^")
+    let suffix = pat.ends_with("$")
+    let from: u64 = if prefix { 1 } else { 0 }
+    let to = if suffix { pat.len() - 1 } else { pat.len() }
+    let token = pat[from..to].clone().replace("\\.", ".")
+    if prefix && suffix { return name == token }
+    if prefix { return name.starts_with(token) }
+    if suffix { return name.ends_with(token) }
+    name.contains(token)
+}
+
+priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value {
+    let dirs = name == "list.dirs"
+    let full = io_flag(args, names, "full.names", if dirs { 1 } else { 3 }, dirs)
+    let recursive = io_flag(args, names, "recursive", if dirs { 2 } else { 4 }, dirs)
+    let hidden = dirs || io_flag(args,names,"all.files",2,false)
+    let no_dots = io_flag(args,names,"no..",7,false)
+    let include_dirs = dirs || io_flag(args,names,"include.dirs",6,false)
+    let fold = io_flag(args,names,"ignore.case",5,false)
+    let pattern = if dirs { "" } else { io_string(args,names,"pattern",1,"") }
+    let paths: Vec<str> = if argument(names, "path", 0) is .Some(i) { args[i].strings.clone() } else { ["."] }
+    let result = Value { kind: .Character }
+    for path in paths {
+        if !directory_exists(fs, path) { continue }
+        let root = resolved(fs, path)
+        let prefix = if root == "/" { "/" } else { "$root/" }
+        if dirs && recursive { result.strings.push(if full { path.clone() } else { "" }) }
+        if !dirs && hidden && !no_dots && !recursive {
+            for dot in [".", ".."] {
+                if list_filter(dot,pattern,fold) {
+                    result.strings.push(if full { std.path.join(path,dot) } else { dot.clone() })
+                }
+            }
+        }
+        let candidates: Vec<str> = []
+        for key in fs.names.keys_view() { candidates.push(key.clone()) }
+        for key in fs.links.keys_view() { candidates.push(key.clone()) }
+        for key in candidates {
+            if !key.starts_with(prefix) || key == root { continue }
+            let relative = key[prefix.len()..].clone()
+            if !recursive && relative.contains("/") { continue }
+            if !hidden && (relative.starts_with(".") || relative.contains("/.")) { continue }
+            let dir = directory_exists(fs,key)
+            if (dirs && !dir) || (dir && recursive && !include_dirs) { continue }
+            if !list_filter(std.path.file_name(relative) ?? relative.clone(),pattern,fold) { continue }
+            result.strings.push(if full { std.path.join(path,relative) } else { relative.clone() })
+        }
+    }
+    result.strings.sort()
+    result
+}
+
+// Traverse a snapshot in parent-before-child order. Existing directories
+// merge, and a skipped file does not suppress copying its siblings.
+priv fn copy_tree(mut fs: Files, source: str, target: str, overwrite: bool) -> bool {
+    if source == "/" || source == target || target.starts_with("$source/") { return false }
+    let paths: Vec<str> = [source.clone()]
+    for path in fs.names.keys_view() {
+        if path.starts_with("$source/") { paths.push(path.clone()) }
+    }
+    paths.sort()
+    let complete = true
+    for path in paths {
+        let .Some(id) = fs.names.lookup(path) else { complete = false; continue }
+        let dest = "$target${path[source.len()..]}"
+        if !directory_exists(fs, std.path.parent(dest) ?? "/") { complete = false; continue }
+        if entry_id(fs, dest) is .Some(existing) {
+            if fs.entries[id].directory && fs.entries[existing].directory { continue }
+            if !overwrite || fs.entries[id].directory || fs.entries[existing].directory {
+                complete = false
+                continue
+            }
+        }
+        let entry = fs.entries[id].clone()
+        let _ = add_entry(mut fs, dest, move entry)
+    }
+    complete
+}
+
+priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let append = name == "file.append"
+    let first = if append { "file1" } else { "from" }
+    let second = if append { "file2" } else { "to" }
+    let .Some(i) = argument(names, first, 0) else { fail Error { message: "invalid '$first' argument" } }
+    let .Some(j) = argument(names, second, 1) else { fail Error { message: "invalid '$second' argument" } }
+    if args[i].kind != .Character { fail Error { message: "invalid '$first' argument" } }
+    if args[j].kind != .Character { fail Error { message: "invalid '$second' argument" } }
+    let from = args[if append { j } else { i }]
+    let to = args[if append { i } else { j }]
+    let out = Value { kind: .Logical }
+    if append && to.len() == 0 { fail Error { message: "nothing to append to" } }
+    if from.len() == 0 { return out }
+    if to.len() == 0 { fail Error { message: "no files to copy to" } }
+    let copy = name == "file.copy"
+    let as_dir = copy && to.len() == 1 && directory_exists(fs, to.strings[0])
+    let recursive = copy && io_flag(args,names,"recursive",3,false)
+    let overwrite = io_flag(args,names,"overwrite",2,recursive)
+    if !as_dir && !append {
+        if copy && from.len() > to.len() { fail Error { message: "more 'from' files than 'to' files" } }
+        if name == "file.rename" && from.len() != to.len() {
+            fail Error { message: "'from' and 'to' are of different lengths" }
+        }
+        if copy && overwrite {
+            for src in from.strings {
+                if to.strings.contains(src) { fail Error { message: "file can not be copied both 'from' and 'to'" } }
+            }
+        }
+    }
+    let n = std.num.max(from.len(), to.len())
+    for k in 0..n {
+        let a = k % from.len()
+        let b = k % to.len()
+        if to.is_na(b) { push_flag(mut out,false); continue }
+        let target = canonical(fs, to.strings[b])
+        let src = if from.is_na(a) { "" } else { from.strings[a].clone() }
+        let source = canonical(fs, src)
+        if append {
+            let .Ok(id) = try write_target(mut fs, target, true) else { push_flag(mut out,false); continue }
+            let .Some(origin) = entry_id(fs, source) else { push_flag(mut out,false); continue }
+            let data = fs.entries[origin].bytes.clone()
+            for byte in data { fs.entries[id].bytes.push(byte) }
+            push_flag(mut out,true)
+            continue
+        }
+        if as_dir {
+            if target == source { fail Error { message: "attempt to copy a directory to itself" } }
+            target = std.path.join(target, std.path.file_name(source) ?? "")
+            if recursive && directory_exists(fs, source) {
+                push_flag(mut out, copy_tree(mut fs, source, target, overwrite))
+                continue
+            }
+        }
+        if source.is_empty() || target.is_empty() || !directory_exists(fs, std.path.parent(target) ?? "/") ||
+            (name != "file.rename" && !overwrite && entry_id(fs,target).is_some()) {
+            push_flag(mut out,false)
+            continue
+        }
+        if name == "file.symlink" {
+            fs.links.insert(target.clone(), src.clone())
+            push_flag(mut out,true)
+            continue
+        }
+        let .Some(id) = entry_id(fs,source) else { push_flag(mut out,false); continue }
+        if fs.entries[id].directory { push_flag(mut out,false); continue }
+        if copy {
+            let entry = fs.entries[id].clone()
+            let _ = add_entry(mut fs,target,move entry)
+        } else {
+            if name == "file.rename" { let _ = fs.names.remove(source) }
+            fs.names.insert(target.clone(),id)
+        }
+        push_flag(mut out,true)
+    }
+    out
+}

@@ -1,0 +1,132 @@
+namespace rblood
+
+priv fn frame_column(frame: Value, label: str) -> u64 fails { Error } {
+    let col = name_index(frame.names, label, false)
+    if col >= frame.items.len() { fail Error { message: "undefined column '$label'" } }
+    col
+}
+
+priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails { Error } {
+    if fun == "length" { return integer(data.len().to_i64()) }
+    if !(fun is "mean" | "sum" | "min" | "max" | "median" | "sd" | "var" | "prod" | "IQR") {
+        fail Error { message: "unsupported aggregation function '$fun'" }
+    }
+    math_summary(fun, [data.clone(), logical(remove_na)], ["", "na.rm"])?
+}
+
+/// Formula aggregation omits incomplete observations before splitting.
+/// The vector/list variant omits missing groups but passes missing data
+/// through to FUN. Group order follows the last grouping factor first.
+priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
+    let fun = args[2].strings.get_cloned(0) ?? ""
+    let formula = args[0].kind == .Language
+    let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let groups = Value { kind: .List }
+    let columns = Value { kind: .List }
+    if formula {
+        let terms = args[0].items
+        if terms.len() != 3 || terms[0].text(0) != "~" || terms[1].kind != .Symbol {
+            fail Error { message: "expected a response and grouping column in the formula" }
+        }
+        let response = terms[1].text(0)
+        formula_labels(terms[2], mut groups.names)?
+        for group in groups.names {
+            groups.items.push(args[1].items[frame_column(args[1], group)?].clone())
+        }
+        columns.items.push(args[1].items[frame_column(args[1], response)?].clone())
+        columns.names.push(move response)
+    } else {
+        if args[1].kind != .List || args[1].items.is_empty() { fail Error { message: "'by' must be a list" } }
+        groups = args[1].clone()
+        if args[0].kind == .List { columns = args[0].clone() }
+        else {
+            columns.items.push(args[0].clone())
+            columns.names.push("x")
+        }
+    }
+    if groups.items.is_empty() { fail Error { message: "no grouping variables" } }
+    let n = groups.items[0].len()
+    let factors: Vec<Value> = []
+    for g in groups.items {
+        if g.len() != n { fail Error { message: "arguments must have same length" } }
+        factors.push(grouped_factor(g, false)?)
+    }
+    for col in columns.items {
+        if col.len() != n { fail Error { message: "arguments must have same length" } }
+    }
+    let rows: Map<Vec<u64>, Vec<u64>> = Map.new()
+    for i in 0..n {
+        if formula && (columns.items[0].is_na(i) || columns.items[0].is_nan(i)) { continue }
+        let key: Vec<u64> = []
+        for g in factors {
+            if g.is_na(i) || i >= g.nums.len() { break }
+            if !(g.nums[i] >= 1.0 && g.nums[i] <= g.levels.len().to_f64()) {
+                fail Error { message: "malformed factor" }
+            }
+            key.push(g.nums[i].to_u64())
+        }
+        if key.len() != factors.len() { continue }
+        key.reverse()
+        rows.push_entry(move key, i)
+    }
+    let keys = rows.keys()
+    keys.sort()
+    let first: Vec<u64> = []
+    let buckets: Vec<Vec<u64>> = []
+    for key in keys {
+        let bucket = rows.remove(key) ?? []
+        if bucket.is_empty() { continue }
+        first.push(bucket[0])
+        buckets.push(move bucket)
+    }
+    let result = Value { kind: .List, classes: ["data.frame"] }
+    result.attrs.insert("row.names", row_numbers(first.len()))
+    for j in 0..groups.len() {
+        result.items.push(gather(groups.items[j], first, false))
+        let label = groups.names.get_cloned(j) ?? ""
+        result.names.push(if label.is_empty() { "Group.${j+1}" } else { label.clone() })
+    }
+    for j in 0..columns.items.len() {
+        let answers: Vec<Value> = []
+        for indices in buckets {
+            let sample = gather(columns.items[j], indices, false)
+            answers.push(grouped_summary(fun, sample, remove_na)?)
+        }
+        result.items.push(concatenate(answers, [])?)
+        result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")
+    }
+    result
+}
+
+priv fn formula_labels(term: Value, mut labels: Vec<str>) fails { Error } {
+    if term.kind == .Symbol {
+        let label = term.text(0)
+        if !labels.contains(label) { labels.push(move label) }
+    } else if term.kind == .Language && term.items.len() == 3 && term.items[0].text(0) == "+" {
+        formula_labels(term.items[1], mut labels)?
+        formula_labels(term.items[2], mut labels)?
+    } else { fail Error { message: "expected a sum of grouping variables" } }
+}
+
+priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names, "formula", 0) else { fail Error { message: "missing 'formula'" } }
+    let .Some(data) = argument(names, "data", 1) else { fail Error { message: "missing 'data'" } }
+    let terms = args[k].items
+    if !(terms.len() == 2 || terms.len() == 3) || terms[0].text(0) != "~" {
+        fail Error { message: "invalid formula" }
+    }
+    let frame = args[data]
+    let weights = if terms.len() == 3 { frame.items[frame_column(frame, terms[1].text(0))?].clone() } else { Value {} }
+    let labels: Vec<str> = []
+    let cols: Vec<Value> = []
+    formula_labels(terms[terms.len() - 1], mut labels)?
+    let drop = io_flag(args, names, "drop.unused.levels", std.u64.MAX, false)
+    for label in labels {
+        let col = frame.items[frame_column(frame, label)?]
+        cols.push(if drop { grouped_factor(col, true)? } else { col.clone() })
+    }
+    let out = cross_counts(cols, labels, weights, io_flag(args, names, "na.rm", std.u64.MAX, false))?
+    out.classes = ["xtabs", "table"]
+    out
+}

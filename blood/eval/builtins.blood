@@ -1,0 +1,218 @@
+namespace rblood
+
+@derive(Copy)
+priv enum PrimitiveGroup {
+    Output
+    Environment
+    Apply
+    Numeric
+    Random
+    Distribution
+    Vector
+    Identity
+    Condition
+    Language
+    Formula
+    File
+    Options
+    Equality
+    Loader
+    Graphics
+    Table
+}
+
+priv fn family(name: str) -> Option<PrimitiveGroup> {
+    match name {
+        "options" | "getOption" => .Some(.Options)
+        "all.equal" | "all.equal.numeric" => .Some(.Equality)
+        "is.loaded" => .Some(.Loader)
+        "RNGkind" | "set.seed" | "runif" | "rnorm" | "sample" | "sample.int" => .Some(.Random)
+        "model.matrix" | "model.matrix.lm" | "formula" | "lm" | "glm" | "getCall" | "model.offset" => .Some(.Formula)
+        "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
+        "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
+        "cat" | "print" | "print.default" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
+        "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
+        "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
+        "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Map" => .Some(.Apply)
+        "identity" | "force" | "I" => .Some(.Identity)
+        "invokeRestart" | "conditionMessage" | "conditionCall" => .Some(.Condition)
+        _ => {
+            if is_table_builtin(name) { return .Some(.Table) }
+            if is_graphics_builtin(name) { return .Some(.Graphics) }
+            if is_file_builtin(name) { return .Some(.File) }
+            if is_numeric_builtin(name) { return .Some(.Numeric) }
+            if is_vector_builtin(name) { return .Some(.Vector) }
+            if is_distribution(name) { return .Some(.Distribution) }
+            .None
+        }
+    }
+}
+
+priv fn is_builtin(name: str) -> bool { family(name).is_some() }
+
+priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    s.visible = true
+    if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {
+        let scope = args[0].id
+        if args.len() < 2 || !(args[1].kind is .Character) || args[1].len() != 1 || args[1].is_na(0) {
+            fail Error { message: "wrong arguments for subsetting an environment" }
+        }
+        let key = args[1].strings[0]
+        if name is "$<-" | "[[<-" {
+            if args.len() != 3 { fail Error { message: "wrong arguments for subsetting an environment" } }
+            if scope == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+            bind_value(mut s, scope, key, args[2].clone())
+            return args[0].clone()
+        }
+        if !s.frames[scope].locals.contains(key) { return Value {} }
+        return lookup_symbol(mut s, scope, key, false)?
+    }
+    let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
+    let result = match op {
+        .Table => {
+            let result = table_builtin(mut s.files, name, args, names)?
+            if name.starts_with("write.") {
+                if result.kind is .Character { s.output.push(result.text(0)) }
+                s.visible = false
+                return Value {}
+            }
+            return result
+        }
+        .Graphics => {
+            let result = graphics_builtin(mut s.device, mut s.files, name, args, names)?
+            s.visible = name is "dev.cur" | "dev.list" | "dev.size" | "dev.off" ||
+                (name == "hist" && !io_flag(args, names, "plot", std.u64.MAX, true))
+            return result
+        }
+        .File => {
+            let x = file_builtin(mut s.files, name, args, names)?
+            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "open" | "flush" |
+                "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {
+                s.visible = false
+            }
+            return x
+        }
+        .Options => return option_builtin(mut s, name, args, names)?
+        .Equality => return equal_values(args, names)?
+        .Loader => return logical(false)
+        .Formula => return formula_builtin(mut s, env, name, args, names)?
+        .Language => return language_builtin(mut s, env, name, args, names)?
+        .Random => return random_builtin(mut s, name, args, names)?
+        .Numeric => {
+            if name is "mean" | "mean.default" && !args.is_empty() && !(args[0].is_numeric() || args[0].kind is .Complex) {
+                signal(mut s, "warning", "argument is not numeric or logical: returning NA")?
+                s.visible = true
+                return missing(.Double)
+            }
+            numeric(name, args, names)?
+        }
+        .Vector => vectors(name, args, names)?
+        .Distribution => distribution(name, args, names)?
+        .Output => return output_builtin(mut s, name, args, names)?
+        .Environment => return environment_builtin(mut s, env, name, args, names)?
+        .Apply => return apply_builtin(mut s, env, name, args, names)?
+        .Identity => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            let x = args[0].clone()
+            if name == "I" { x.classes = ["AsIs"] }
+            return x
+        }
+        .Condition => {
+            if name == "invokeRestart" {
+                if !args.is_empty() && !s.restart.is_empty() && args[0].text(0) == s.restart { fail Jump.Muffle }
+                fail Error { message: "no restart available" }
+            }
+            if args.is_empty() || args[0].items.len() < 2 { fail Error { message: "invalid condition" } }
+            let i: u64 = if name == "conditionMessage" { 0 } else { 1 }
+            return args[0].items[i].clone()
+        }
+    }
+    let .Some(value) = result else { fail Error { message: "unimplemented primitive '$name'" } }
+    value
+}
+
+priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let target = env
+    if argument(names, "envir", std.u64.MAX) is .Some(i) {
+        if !(args[i].kind is .Environment) { fail Error { message: "invalid 'envir' argument" } }
+        target = args[i].id
+    }
+    match name {
+        "getS3method" => {
+            if args.len() < 2 { fail Error { message: "missing method name" } }
+            return lookup_symbol(mut s, env, "${args[0].text(0)}.${args[1].text(0)}", true)?
+        }
+        "globalenv" => return Value { kind: .Environment }
+        "emptyenv" => return Value { kind: .Environment, id: 1 }
+        "new.env" => {
+            let parent = env
+            if argument(names, "parent", 1) is .Some(i) {
+                if !(args[i].kind is .Environment) { fail Error { message: "'enclos' must be an environment" } }
+                parent = args[i].id
+            }
+            s.captures += 1
+            let id = s.frames.len()
+            s.frames.push(Frame { parent: .Some(parent) })
+            return Value { kind: .Environment, id }
+        }
+        "environment" => {
+            s.captures += 1
+            if args.is_empty() { return Value { kind: .Environment, id: env } }
+            if args[0].kind is .Closure { return Value { kind: .Environment, id: s.closures[args[0].id].env } }
+            return Value {}
+        }
+        "parent.env" | "environmentName" => {
+            if args.is_empty() || !(args[0].kind is .Environment) { fail Error { message: "argument is not an environment" } }
+            let id = args[0].id
+            if name == "environmentName" { return string(match id { 0 => "R_GlobalEnv", 1 => "R_EmptyEnv", _ => "" }) }
+            let .Some(parent) = s.frames[id].parent else { fail Error { message: "the empty environment has no parent" } }
+            return Value { kind: .Environment, id: parent }
+        }
+        "ls" | "objects" => {
+            let all = if argument(names, "all.names", std.u64.MAX) is .Some(i) { condition_true(args[i])? } else { false }
+            let result = Value { kind: .Character }
+            for key in s.frames[target].locals.keys_view() {
+                if all || !key.starts_with(".") { result.strings.push(key.clone()) }
+            }
+            result.strings.sort()
+            return result
+        }
+        "rm" | "remove" => {
+            for i in 0..args.len() {
+                if names[i] is "envir" | "inherits" { continue }
+                for key in args[i].strings { let _ = s.frames[target].locals.remove(key) }
+            }
+            s.visible = false
+            return Value {}
+        }
+        _ => {}
+    }
+    if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "invalid first argument" } }
+    let key = args[0].strings[0]
+    let inherits = if argument(names, "inherits", std.u64.MAX) is .Some(i) { condition_true(args[i])? } else { name != "assign" }
+    if name == "assign" {
+        if args.len() < 2 { fail Error { message: "argument \"value\" is missing, with no default" } }
+        if inherits { target = locate_binding(s, target, key) ?? 0 }
+        if target == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+        bind_value(mut s, target, key, args[1].clone())
+        s.visible = false
+        return args[1].clone()
+    }
+    let constant = key is "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS"
+    let found = if inherits { locate_binding(s, target, key).is_some() || (target != 1 && (is_builtin(key) || constant)) }
+        else { s.frames[target].locals.contains(key) }
+    if name == "exists" {
+        if !found { return logical(false) }
+        if argument(names, "mode", std.u64.MAX) is .Some(i) && args[i].text(0) != "any" {
+            let requested = args[i].text(0)
+            let x = lookup_symbol(mut s, target, key, requested == "function") catch {
+                Error { .. } => return logical(false)
+                _ => ?
+            }
+            return logical(storage_name(x.kind) == requested || class_names(x).contains(requested))
+        }
+        return logical(true)
+    }
+    if !found { fail Error { message: "object '$key' not found" } }
+    lookup_symbol(mut s, target, key, false)?
+}

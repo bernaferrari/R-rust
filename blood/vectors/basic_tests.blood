@@ -1,0 +1,201 @@
+namespace rblood
+test "combine" {
+    let v = concatenate([logical(true), integer(2), missing(.Integer)], ["x", "", ""] )?
+    assert v.kind == .Integer && v.len() == 3 && v.is_na(2)
+    assert v.names == ["x", "", ""]
+    let w = coerce_vector(v, .Double)
+    assert w.nums[0] == 1.0 && w.is_na(2)
+    assert make_vector("character", [integer(3)], [""])?.len() == 3
+}
+
+test "subscript handles sign, zero, NA and recycling" {
+    let v = Value { kind: .Integer, nums: [1.0, 2.0, 3.0] }
+    let sub = Value { kind: .Logical, nums: [1.0, 0.0], na: [false, true] }
+    let got = subset("[", [v.clone(), sub], ["", ""])?
+    assert got.len() == 3 && got.is_na(1) && got.nums[2] == 3.0
+    let z = subset("[", [v.clone(), integer(-2)], ["", ""])?
+    assert z.nums == [1.0, 3.0]
+    let extended = replace_subset("[<-", [v.clone(), integer(5), number(42.0)])?
+    assert extended.len() == 5 && extended.is_na(3) && extended.nums[4] == 42.0
+    assert v.len() == 3
+}
+
+test "dollar uses a unique prefix, exact lookup does not" {
+    let d = named_list([integer(1), string("two")], ["alpha", "b"])?
+    let found = subset("$$", [d.clone(), string("al")], ["", ""])?
+    assert found.nums == [1.0]
+    assert subset("[[", [d, string("al")], ["", ""])?.kind == .Null
+}
+
+test "factors, data frames and repetition" {
+    let x = Value { kind: .Character, strings: ["b", "a", "b"] }
+    let f = make_factor([x.clone()], [""], false)?
+    assert f.levels == ["a", "b"]
+    assert f.nums == [2.0, 1.0, 2.0]
+    assert frequency_table([f], [""])?.nums == [1.0, 2.0]
+    let d = data_frame([x.clone(), integer(1)], ["a", "b"])?
+    assert d.items[1].nums == [1.0, 1.0, 1.0]
+    let repeated = repeat_vector("rep", [x, integer(2)], ["", "each"])?
+    assert repeated.strings == ["b", "b", "a", "a", "b", "b"]
+}
+
+test "sorting and numeric keys" {
+    let a = Value { kind: .Double, nums: [3.0, 1.0, 2.0] }
+    let sorted = order_vector("sort", [a.clone()], [""])?
+    assert sorted.nums == [1.0, 2.0, 3.0]
+    assert sets("match", [a.clone(), integer(1)], ["", ""])?.is_na(0)
+    assert sets("%in%", [a, integer(1)], ["", ""])?.nums == [0.0, 1.0, 0.0]
+}
+
+test "dimensions and labels agree with column-major indexing" {
+    let m = vector_metadata("dim<-", [row_numbers(6), Value { kind: .Integer, nums: [2.0, 3.0] }], ["", ""])?
+    let labeled = vector_metadata("rownames<-", [m, Value { kind: .Character, strings: ["x", "y"] }], ["", ""])?
+    let row = subset("[", [labeled.clone(), string("y"), Value { kind: .Missing }], ["", "", ""])?
+    assert row.nums == [2.0, 4.0, 6.0]
+    assert vector_metadata("dim", [labeled], [""])?.nums == [2.0, 3.0]
+}
+
+test "lookup and invocation of vector builtins" {
+    assert is_vector_builtin("ifelse") && !is_vector_builtin("madeUp")
+    let yes = vectors("is.integer", [integer(5)], [""])? ?? Value {}
+    assert same_value(yes, logical(true))
+    let chosen = vectors("ifelse", [missing(.Logical), number(5.0), number(7.0)], ["", "", ""])? ?? Value {}
+    assert chosen.is_na(0)
+}
+
+test "text lengths distinguish bytes, scalar values and display cells" {
+    let x = string("é雪")
+    assert text_vector("nchar", [x.clone()], [""])?.nums == [2.0]
+    assert text_vector("nchar", [x.clone(), string("width")], ["", ""])?.nums == [3.0]
+    let bytes = text_vector("charToRaw", [x.clone()], [""])?
+    assert bytes.len() == 5
+    assert text_vector("rawToChar", [bytes], [""])?.strings == x.strings
+    assert text_vector("substr", [x.clone(), integer(2), integer(2)], ["", "", ""])?.strings == ["雪"]
+    let result = text_vector("substr<-", [x, integer(1), integer(2), string("ñ")], ["", "", "", ""])?
+    assert result.strings == ["ñ雪"]
+}
+
+test "paste recycles empty arguments and honors collapse" {
+    let words = Value { kind: .Character, strings: ["a", "b"] }
+    let empty = Value { kind: .Character }
+    let result = paste_values("paste", [words, empty, string(",")], ["", "", "collapse"])
+    assert result.strings == ["a ,b "]
+}
+
+test "literal search, substitution and split" {
+    let animals = Value { kind: .Character, strings: ["cat", "dog", ""] }
+    let mask = find_text("grepl", [string("A"), animals, logical(true)], ["", "", "ignore.case"])?
+    assert mask.nums == [1.0, 0.0, 0.0]
+    assert find_text("sub", [string("a"), string("o"), string("banana")], [])?.strings == ["bonana"]
+    let split = split_text([string("a,b,"), string(",")], [])?
+    assert split.items[0].strings == ["a", "b"]
+}
+
+test "regular-expression positions distinguish UTF-8 byte and character offsets" {
+    let x = Value { kind: .Character, strings: ["cat", "dog", "éa"] }
+    let pos = match_positions("regexpr", [string("a"), x.clone()], [])?
+    assert pos.nums == [2.0, -1.0, 2.0]
+    assert attribute(pos, "match.length").nums == [1.0, -1.0, 1.0]
+    let bytes = match_positions("regexpr", [string("a"), x.clone(), logical(true)], ["", "", "useBytes"])?
+    assert bytes.nums[2] == 3.0 && attribute(bytes, "useBytes").nums == [1.0]
+    assert extract_matches([x, bytes], [])?.strings == ["a", "a"]
+    let all = match_positions("gregexpr", [string("a"), string("banana")], [])?
+    assert all.items[0].nums == [2.0, 4.0, 6.0]
+}
+
+test "strwrap honors inclusive break and leaves long words intact" {
+    let x = Value { kind: .Character, strings: ["alpha beta gamma", "delta epsilon", "supercalifragilistic"] }
+    let words = wrap_words([x, integer(10)], ["", "width"])?
+    assert words.strings == ["alpha", "beta", "gamma", "delta", "epsilon", "supercalifragilistic"]
+}
+
+test "sprintf recycles arguments and applies sign before padding" {
+    assert sprintf([string("%+05d|% d|%-5s"), integer(12), integer(12), string("x")])?.strings == ["+0012| 12|x    "]
+    assert sprintf([string("%+08.2f|% 8.1e"), number(12.3), number(12.3)])?.strings == ["+0012.30| 1.2e+01"]
+    assert sprintf([string("%.3g %.4g"), number(1234.5), number(0.0012345)])?.strings == ["1.23e+03 0.001234"]
+    assert sprintf([string("%x %X %o"), integer(255), integer(255), integer(8)])?.strings == ["ff FF 10"]
+    let repeated = sprintf([string("%s:%02d"), string("a"), row_numbers(2)])?
+    assert repeated.strings == ["a:01", "a:02"]
+}
+
+test "format shares precision between elements, then adds separator marks" {
+    let x = Value { kind: .Double, nums: [1.0, 1000000.0, 0.000001] }
+    assert format_vector("format", [x.clone()], [""])?.strings == ["1e+00", "1e+06", "1e-06"]
+    assert format_vector("format", [x, logical(false)], ["", "scientific"])?.strings == ["      1.000000", "1000000.000000", "      0.000001"]
+    assert format_vector("format", [number(0.123456789), string(" ")], ["", "small.mark"])?.strings == ["0.12345 68"]
+}
+
+test "rank ties and partial matches follow R's two-pass rules" {
+    let x = Value { kind: .Double, nums: [3.0, 1.0, 1.0] }
+    assert rank_vector([x.clone()], [])?.nums == [3.0, 1.5, 1.5]
+    assert rank_vector([x, string("last")], ["", "ties.method"])?.nums == [3.0, 2.0, 1.0]
+    let keys = Value { kind: .Character, strings: ["a", "ab"] }
+    let target = Value { kind: .Character, strings: ["ab", "ac"] }
+    assert partial_match("pmatch", [keys.clone(), target.clone()], [])?.nums == [2.0, 1.0]
+    assert partial_match("charmatch", [keys, target], [])?.nums == [0.0, 1.0]
+}
+
+test "complete.cases inspects all columns and na.exclude records omitted row names" {
+    let x = Value { kind: .Integer, nums: [1.0, 0.0, 3.0], na: [false, true], names: ["a", "b", "c"] }
+    let y = Value { kind: .Double, nums: [1.0, 2.0, std.f64.NAN] }
+    assert complete_rows("complete.cases", [x.clone(), y])?.nums == [1.0, 0.0, 0.0]
+    let kept = complete_rows("na.exclude", [x])?
+    assert kept.names == ["a", "c"] && attribute(kept, "na.action").names == ["b"]
+    assert end_rows("tail", [kept, integer(-1)], ["", ""])?.names == ["c"]
+}
+
+test "byte marks survive coercion and substr without unsafe UTF-8 views" {
+    let x = set_encoding([string("éaβ"), string("bytes")])?
+    assert byte_mark(x, 0)
+    let pos = Value { kind: .Integer, nums: [1.0, 3.0, 4.0] }
+    let end = Value { kind: .Integer, nums: [2.0, 3.0, 5.0] }
+    let pieces = substring_value("substring", [x.clone(), pos, end])?
+    assert pieces.strings == ["é", "a", "β"]
+    assert measure_string("Encoding", [pieces], [])?.strings == ["bytes", "unknown", "bytes"]
+    let invalid = try substring_value("substr", [x.clone(), integer(1), integer(1)])
+    assert invalid.is_err()
+    let replacement = substring_value("substr<-", [x, integer(3), integer(5), string("Z")])?
+    assert replacement.strings == ["éZβ"] && byte_mark(replacement, 0)
+}
+
+test "factor summaries retain empty levels and account for missing observations" {
+    let x = Value { kind: .Character, strings: ["b", "a", "b", ""], na: [false, false, false, true] }
+    let levels = Value { kind: .Character, strings: ["a", "b", "c"] }
+    let f = make_factor([x, levels], ["", "levels"], false)?
+    let counts = summary_factor(f, [], [])?
+    assert counts.names == ["a", "b", "c", "NAs"] && counts.nums == [1.0, 2.0, 0.0, 1.0]
+    let releveled = factor_builtin("relevel", [f, string("c")], ["", ""])?
+    assert releveled.levels == ["c", "a", "b"] && releveled.nums[0] == 3.0
+}
+
+test "split and unsplit preserve order within recycled groups" {
+    let f = generate_levels([integer(2), integer(1), integer(6)], ["", "", "length"])?
+    let x = row_numbers(6)
+    let buckets = grouped_rows("split", [x.clone(), f.clone()], ["", ""])?
+    assert buckets.items[0].nums == [1.0, 3.0, 5.0]
+    assert same_value(grouped_rows("unsplit", [buckets, f], ["", ""])?, x)
+}
+
+test "cut assigns endpoints to the requested side" {
+    let x = Value { kind: .Double, nums: [0.0, 1.0, 2.0, 3.0] }
+    let bins = Value { kind: .Double, nums: [0.0, 1.0, 2.0] }
+    let result = cut_values([x, bins, logical(true)], ["", "breaks", "include.lowest"])?
+    assert result.nums[0] == 1.0 && result.nums[1] == 1.0 && result.nums[2] == 2.0 && result.is_na(3)
+    assert result.levels == ["[0,1]", "(1,2]"]
+}
+
+test "factor replacement remaps by labels and preserves integer storage" {
+    let f = make_factor([Value { kind: .Character, strings: ["a", "b"] }], [""], false)?
+    let edited = replace_subset("[<-", [f.clone(), integer(1), string("b")])?
+    assert edited.kind == .Integer && edited.nums == [2.0, 2.0] && edited.levels == ["a", "b"]
+    assert replace_subset("[<-", [f, integer(2), string("unknown")])?.is_na(1)
+}
+
+test "frame column replacement recycles and matrix subscripts address individual cells" {
+    let original = data_frame([row_numbers(3)], ["x"])?
+    let extended = replace_subset("$$<-", [original, string("y"), integer(9)])?
+    assert extended.items[1].nums == [9.0, 9.0, 9.0]
+    let changed = replace_subset("[<-", [extended.clone(), integer(2), string("y"), integer(7)])?
+    assert changed.items[1].nums == [9.0, 7.0, 9.0]
+    assert extended.items[1].nums[1] == 9.0
+}

@@ -1,0 +1,190 @@
+namespace rblood
+
+priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let expr = call.args[1]
+    if name == "withVisible" {
+        let value = eval(mut s, env, expr)?
+        let visible = s.visible
+        s.visible = true
+        return Value { kind: .List, names: ["value", "visible"], items: [value, logical(visible)] }
+    }
+    if name == "capture.output" {
+        let saved = std.mem.take(mut s.output)
+        defer { s.output = saved.clone() }
+        for i in 1..call.args.len() {
+            let x = eval(mut s, env, call.args[i])?
+            if s.visible { s.output.push(render(x)) }
+        }
+        s.visible = true
+        return Value { kind: .Character, strings: s.output.lines() }
+    }
+    if name is "suppressMessages" | "suppressWarnings" {
+        let warnings = s.quiet_warnings
+        let messages = s.quiet_messages
+        if name == "suppressWarnings" { s.quiet_warnings = true } else { s.quiet_messages = true }
+        defer { s.quiet_warnings = warnings; s.quiet_messages = messages }
+        return eval(mut s, env, expr)?
+    }
+    if name == "try" {
+        return eval(mut s, env, expr) catch {
+            Error { message, .. } => {
+                let x = string("Error: $message\n")
+                x.classes = ["try-error"]
+                s.visible = false
+                x
+            }
+            _ => ?
+        }
+    }
+    let result = eval(mut s, env, expr) catch {
+        Error { message, call: origin } => {
+            if argument(call.names, "error", std.u64.MAX) is .Some(i) {
+                let handler = eval(mut s, env, call.args[i+1])?
+                let location = Value {}
+                if !origin.is_empty() {
+                    let roots = install_source(mut s, origin) ?? []
+                    if !roots.is_empty() { location = quoted(mut s, env, roots[0], "quote", 0)? }
+                }
+                let condition = Value { kind: .List, items: [string(message), location],
+                    names: ["message", "call"], classes: ["simpleError", "error", "condition"] }
+                invoke_values(mut s, env, handler, [condition], [""])?
+            } else {
+                run_finally(mut s, env, call)?
+                fail Error { message, call: origin }
+            }
+        }
+        _ => ?
+    }
+    run_finally(mut s, env, call)?
+    result
+}
+
+priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { Error, Jump } {
+    if argument(call.names, "finally", std.u64.MAX) is .Some(i) {
+        let visible = s.visible
+        let _ = eval(mut s, env, call.args[i+1])?
+        s.visible = visible
+    }
+}
+
+priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str fails { Error } {
+    let parts: Vec<str> = []
+    let sep = separator.clone()
+    for i in 0..args.len() {
+        if names[i] == "sep" { sep = args[i].text(0); continue }
+        if names[i] is "file" | "append" | "fill" | "labels" | "call." | "immediate." | "domain" | "use.names" { continue }
+        if args[i].kind is .List | .Environment | .Closure | .Builtin {
+            fail Error { message: "argument ${i+1} cannot be handled by 'cat'" }
+        }
+        for j in 0..args[i].len() { parts.push(args[i].text(j)) }
+    }
+    std.text.join(parts, sep)
+}
+
+priv fn output_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    s.visible = false
+    match name {
+        "cat" => {
+            let text = print_values(args, names, " ")?
+            let path = io_string(args, names, "file", std.u64.MAX, "")
+            if path.is_empty() { s.output.push(text) }
+            else { file_cat(mut s.files, path, text, io_flag(args, names, "append", std.u64.MAX, false))? }
+        }
+        "print" | "print.default" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            s.output.push(render_print(args, names)?)
+            return args[0].clone()
+        }
+        "invisible" => if !args.is_empty() { return args[0].clone() }
+        "stop" => fail Error { message: print_values(args, names, "")? }
+        "message" | "warning" => {
+            signal(mut s, name, print_values(args, names, "")?)?
+            s.visible = false
+        }
+        "stopifnot" => {
+            for arg in args {
+                for i in 0..arg.len() {
+                    if !(arg.kind is .Logical) || arg.is_na(i) || arg.nums[i] == 0.0 {
+                        fail Error { message: "${arg.text(i)} is not TRUE" }
+                    }
+                }
+            }
+        }
+        _ => fail Error { message: "unknown output primitive '$name'" }
+    }
+    Value {}
+}
+
+priv struct Handler {
+    name: str
+    fun: Value
+    env: u64
+}
+
+priv fn register_exit(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    if env == 0 { fail Error { message: "'on.exit' is not valid in the global environment" } }
+    let add = if argument(call.names, "add", 1) is .Some(i) { condition_true(eval(mut s, env, call.args[i+1])?)? } else { false }
+    let after = if argument(call.names, "after", 2) is .Some(i) { condition_true(eval(mut s, env, call.args[i+1])?)? } else { true }
+    if !add { s.frames[env].exits.clear() }
+    if call.args.len() > 1 {
+        let expr = call.args[1]
+        if after { s.frames[env].exits.push(expr) }
+        else {
+            let queue: Vec<u64> = [expr]
+            for id in s.frames[env].exits { queue.push(id) }
+            s.frames[env].exits = move queue
+        }
+    }
+    s.visible = false
+    Value {}
+}
+
+priv fn run_exit(mut s: Runtime, env: u64) fails { Error, Jump } {
+    if s.frames[env].exits.is_empty() { return }
+    let exits = std.mem.take(mut s.frames[env].exits)
+    let visibility = s.visible
+    defer { s.visible = visibility }
+    for id in exits { let _ = eval(mut s, env, id)? }
+}
+
+priv fn calling_handlers(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let start = s.handlers.len()
+    defer { s.handlers.truncate(start) }
+    for i in 2..call.args.len() {
+        let fun = eval(mut s, env, call.args[i])?
+        s.handlers.push(Handler { name: call.names[i-1].clone(), fun, env })
+    }
+    eval(mut s, env, call.args[1])?
+}
+
+priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
+    if (kind == "warning" && s.quiet_warnings) || (kind == "message" && s.quiet_messages) { return }
+    let i = s.handlers.len()
+    while i > 0 {
+        i -= 1
+        let h = s.handlers[i].clone()
+        if h.name != kind && h.name != "condition" { continue }
+        let suspended = s.handlers.slice(i, s.handlers.len())
+        s.handlers.truncate(i)
+        defer restore_handlers(mut s, suspended)
+        let condition = Value { kind: .List, names: ["message", "call"], items: [string(text), Value {}],
+            classes: [if kind == "warning" { "simpleWarning" } else { "simpleMessage" }, kind.clone(), "condition"] }
+        let old = s.restart.clone()
+        s.restart = if kind == "warning" { "muffleWarning" } else { "muffleMessage" }
+        defer { s.restart = old.clone() }
+        let _ = invoke_values(mut s, h.env, h.fun, [condition], [""]) catch {
+            Jump.Muffle => return
+            _ => ?
+        }
+    }
+    if kind == "warning" {
+        let warn = s.options.lookup("warn") ?? integer(0)
+        if warn.nums[0] < 0.0 { return }
+        if warn.nums[0] >= 2.0 { fail Error { message: "(converted from warning) $text" } }
+        s.diagnostics.push("Warning message:\n$text \n")
+    } else { s.diagnostics.push("$text\n") }
+}
+
+priv fn restore_handlers(mut s: Runtime, suspended: Vec<Handler>) {
+    for saved in suspended { s.handlers.push(saved.clone()) }
+}

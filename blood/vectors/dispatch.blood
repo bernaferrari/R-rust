@@ -1,0 +1,107 @@
+namespace rblood
+
+// Lookup and invocation share the same registry so first-class references
+// to builtins (e.g. lapply(x, length)) cannot drift from direct calls.
+@derive(Copy)
+priv enum VectorOp {
+    Construct
+    Subset
+    Replace
+    Metadata
+    Predicate
+    Missing
+    Convert
+    Choose
+    Sets
+    Order
+    Repeat
+    Factor
+    Cut
+    Split
+    Proportions
+    Frame
+    Table
+    Complete
+    Ends
+    Paste
+    Text
+}
+
+priv fn vector_op(name: str) -> Option<VectorOp> {
+    match name {
+        "c" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
+        "[" | "[[" | "$" | ".subset" | ".subset2" => .Some(.Subset)
+        "[<-" | "[[<-" | "$<-" => .Some(.Replace)
+        "names" | "names<-" | "dim" | "dim<-" | "dimnames" | "dimnames<-" | "class" | "class<-" |
+        "levels" | "levels<-" | "nlevels" | "length" | "length<-" | "lengths" | "setNames" | "unname" |
+        "nrow" | "ncol" | "NROW" | "NCOL" | "rownames" | "rownames<-" | "colnames" | "colnames<-" |
+        "row.names" | "row.names<-" | "typeof" | "mode" | "mode<-" | "storage.mode" | "storage.mode<-" |
+        "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" |
+        "comment" | "comment<-" => .Some(.Metadata)
+        "is.logical" | "is.numeric" | "is.integer" | "is.double" | "is.real" | "is.complex" | "is.character" |
+        "is.raw" | "is.list" | "is.null" | "is.vector" | "is.atomic" | "is.function" | "is.environment" |
+        "is.primitive" | "is.factor" | "is.ordered" | "is.matrix" | "is.array" | "is.data.frame" | "is.object" |
+        "isTRUE" | "isFALSE" | "identical" | "inherits" => .Some(.Predicate)
+        "is.na" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" => .Some(.Missing)
+        "as.numeric" | "as.double" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
+        "as.vector" | "as.list" | "unlist" => .Some(.Convert)
+        "ifelse" => .Some(.Choose)
+        "match" | "pmatch" | "charmatch" | "%in%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
+        "anyDuplicated" | "rev" => .Some(.Sets)
+        "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
+        "rep" | "rep.int" | "rep_len" => .Some(.Repeat)
+        "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
+        "cut" | "cut.default" => .Some(.Cut)
+        "split" | "unsplit" => .Some(.Split)
+        "prop.table" | "proportions" => .Some(.Proportions)
+        "data.frame" => .Some(.Frame)
+        "complete.cases" | "na.omit" | "na.exclude" => .Some(.Complete)
+        "head" | "tail" => .Some(.Ends)
+        "table" => .Some(.Table)
+        "paste" | "paste0" | "file.path" => .Some(.Paste)
+        "format" | "format.default" | "format.info" | "format.data.frame" |
+        "sprintf" |
+        "regexpr" | "gregexpr" | "regmatches" | "strwrap" |
+        "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
+        "toString" | "nchar" | "nzchar" | "Encoding" | "Encoding<-" | "startsWith" | "endsWith" | "strrep" | "strtrim" |
+        "substr" | "substring" | "substr<-" | "substring<-" | "toupper" | "tolower" | "chartr" | "trimws" |
+        "basename" | "dirname" | "charToRaw" | "rawToChar" | "utf8ToInt" | "intToUtf8" => .Some(.Text)
+        _ => .None
+    }
+}
+
+pub fn is_vector_builtin(name: str) -> bool { vector_op(name).is_some() }
+
+pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let .Some(op) = vector_op(name) else { return .None }
+    if args.is_empty() {
+        match op {
+            .Construct | .Factor | .Frame | .Paste => {}
+            _ => fail Error { message: "argument \"x\" is missing, with no default" }
+        }
+    }
+    let result = match op {
+        .Construct => make_vector(name, args, names)?
+        .Subset => subset(if name == ".subset" { "[" } else if name == ".subset2" { "[[" } else { name.clone() }, args, names)?
+        .Replace => replace_subset(name, args)?
+        .Metadata => vector_metadata(name, args, names)?
+        .Predicate => vector_predicate(name, args, names)
+        .Missing => missing_predicate(name, args[0])
+        .Convert => convert_vector(name, args, names)?
+        .Choose => choose_elements(args)?
+        .Sets => sets(name, args, names)?
+        .Order => order_vector(name, args, names)?
+        .Repeat => repeat_vector(name, args, names)?
+        .Cut => cut_values(args, names)?
+        .Factor => factor_builtin(name, args, names)?
+        .Split => grouped_rows(name, args, names)?
+        .Proportions => proportions(args, names)?
+        .Frame => data_frame(args, names)?
+        .Complete => complete_rows(name, args)?
+        .Ends => end_rows(name, args, names)?
+        .Table => frequency_table(args, names)?
+        .Paste => paste_values(name, args, names)
+        .Text => text_vector(name, args, names)?
+    }
+    .Some(move result)
+}

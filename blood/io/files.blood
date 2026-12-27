@@ -1,0 +1,235 @@
+namespace rblood
+
+// No host filesystem or environment capability reaches the evaluator.
+// Names point to entries by ID: a rename preserves open connections, and a
+// hard link shares writes. Each Session owns a completely separate store.
+priv struct Files {
+    names: Map<str, u64> = Map.new()
+    entries: Vec<FileEntry> = []
+    links: Map<str, str> = Map.new()
+    connections: Vec<Connection> = []
+    variables: Map<str, str> = Map.new()
+    cwd: str = "/home/r"
+    counter: u64 = 0
+    mask: u64 = 18
+}
+
+priv struct FileEntry {
+    bytes: Vec<u8> = []
+    directory: bool = false
+    mode: u64 = 420
+    modified: f64 = 0.0
+}
+
+priv fn initialize_files(mut fs: Files) {
+    if !fs.entries.is_empty() { return }
+    for name in ["/", "/tmp", "/home", "/home/r"] {
+        fs.names.insert(name.clone(), fs.entries.len())
+        fs.entries.push(FileEntry { directory: true, mode: 493 })
+    }
+    fs.variables.insert("HOME", "/home/r")
+    fs.variables.insert("TMPDIR", "/tmp")
+}
+
+priv fn expand_home(fs: Files, path: str) -> str {
+    if path == "~" || path.starts_with("~/") {
+        let home = fs.variables.lookup("HOME") ?? "/home/r"
+        return "$home${path[1..]}"
+    }
+    path.clone()
+}
+
+priv fn canonical(fs: Files, path: str) -> str {
+    if path.is_empty() { return "" }
+    let absolute = expand_home(fs, path)
+    if absolute.starts_with("/") { return std.path.normalize(absolute) }
+    std.path.normalize(std.path.join(fs.cwd, absolute))
+}
+
+priv fn resolved(fs: Files, path: str) -> str {
+    let current = canonical(fs, path)
+    for _ in 0..40 {
+        let .Some(target) = fs.links.lookup(current) else { return current }
+        current = if target.starts_with("/") { std.path.normalize(target) }
+            else { std.path.normalize(std.path.join(std.path.parent(current) ?? "/", target)) }
+    }
+    ""
+}
+
+priv fn entry_id(fs: Files, path: str) -> Option<u64> {
+    fs.names.lookup(resolved(fs, path))
+}
+
+priv fn directory_exists(fs: Files, path: str) -> bool {
+    let .Some(id) = entry_id(fs, path) else { return false }
+    fs.entries[id].directory
+}
+
+priv fn add_entry(mut fs: Files, path: str, move entry: FileEntry) -> u64 {
+    let id = fs.entries.len()
+    fs.entries.push(move entry)
+    fs.names.insert(path.clone(), id)
+    id
+}
+
+priv fn write_target(mut fs: Files, path: str, append: bool) -> u64 fails { Error } {
+    let key = resolved(fs, path)
+    if key.is_empty() || !directory_exists(fs, std.path.parent(key) ?? "/") {
+        fail Error { message: "cannot open file '$path': No such file or directory" }
+    }
+    if fs.names.lookup(key) is .Some(id) {
+        if fs.entries[id].directory { fail Error { message: "cannot open file '$path': Is a directory" } }
+        if !append { fs.entries[id].bytes.clear() }
+        return id
+    }
+    let mode = 438 & (511 ^ fs.mask)
+    add_entry(mut fs, key, FileEntry { mode })
+}
+
+priv fn file_cat(mut files: Files, path: str, text: str, append: bool) fails { Error } {
+    initialize_files(mut files)
+    let id = write_target(mut files, path, append)?
+    for b in std.bytes.of_str(text) { files.entries[id].bytes.push(b) }
+}
+
+priv fn file_text(files: Files, path: str) -> str fails { Error } {
+    let .Some(id) = entry_id(files, path) else { fail Error { message: "cannot open the connection" } }
+    if files.entries[id].directory { fail Error { message: "cannot read a directory" } }
+    std.text.from_utf8(files.entries[id].bytes) catch {
+        std.Malformed { .. } => fail Error { message: "invalid UTF-8 in file '$path'" }
+    }
+}
+
+priv fn io_flag(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, fallback: bool) -> bool {
+    let .Some(j) = argument(names, key, pos) else { return fallback }
+    !args[j].is_na(0) && (args[j].nums.get_cloned(0) ?? 0.0) != 0.0
+}
+
+priv fn io_string(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, fallback: str) -> str {
+    let .Some(j) = argument(names, key, pos) else { return fallback.clone() }
+    if args[j].len() == 0 { return fallback.clone() }
+    args[j].text(0)
+}
+
+priv fn io_number(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, fallback: f64) -> f64 {
+    let .Some(j) = argument(names, key, pos) else { return fallback }
+    args[j].nums.get_cloned(0) ?? fallback
+}
+
+priv fn push_flag(mut result: Value, ok: bool) {
+    result.nums.push(if ok { 1.0 } else { 0.0 })
+}
+
+priv fn octal_mode(mode: u64) -> str {
+    if mode < 8 { return std.text.show(mode) }
+    "${octal_mode(mode / 8)}${mode % 8}"
+}
+
+priv fn read_mode(value: Value, i: u64) -> u64 fails { Error } {
+    if value.kind == .Character {
+        let n = std.num.parse_u64_radix(value.strings[i], 8) ?? 512
+        if n > 511 { fail Error { message: "invalid 'mode' argument" } }
+        return n
+    }
+    if value.kind == .Integer && value.classes.contains("octmode") {
+        return value.nums[i].to_u64() & 511
+    }
+    fail Error { message: "invalid 'mode' argument" }
+}
+
+priv fn environment_vars(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "Sys.setenv" {
+        let out = Value { kind: .Logical }
+        for i in 0..args.len() {
+            if i >= names.len() || names[i].is_empty() { fail Error { message: "all arguments must be named" } }
+            if args[i].len() != 1 { fail Error { message: "wrong length for argument" } }
+            fs.variables.insert(names[i].clone(), args[i].text(0))
+            push_flag(mut out, true)
+        }
+        return out
+    }
+    let vars = if argument(names, "x", 0) is .Some(j) {
+        args[j].strings.clone()
+    } else {
+        let keys: Vec<str> = []
+        for k in fs.variables.keys_view() { keys.push(k.clone()) }
+        keys.sort()
+        keys
+    }
+    if name == "Sys.unsetenv" {
+        if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+        for key in vars { let _ = fs.variables.remove(key) }
+        return Value { kind: .Logical, nums: Vec.filled(vars.len(), 1.0) }
+    }
+    let out = Value { kind: .Character }
+    let missing_var = io_string(args, names, "unset", 1, "")
+    let use_na = if argument(names, "unset", 1) is .Some(j) { args[j].is_na(0) } else { false }
+    for key in vars {
+        if fs.variables.lookup(key) is .Some(text) {
+            out.strings.push(move text)
+        } else {
+            if use_na { out.mark_na(out.len()) }
+            out.strings.push(missing_var.clone())
+        }
+    }
+    if io_flag(args, names, "names", 2, vars.len() > 1) { out.names = vars.clone() }
+    out
+}
+
+priv fn temporary_paths(mut fs: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let prefixes: Vec<str> = if argument(names, "pattern", 0) is .Some(j) { args[j].strings.clone() } else { ["file"] }
+    let dirs: Vec<str> = if argument(names, "tmpdir", 1) is .Some(j) { args[j].strings.clone() } else { ["/tmp"] }
+    let suffixes: Vec<str> = if argument(names, "fileext", 2) is .Some(j) { args[j].strings.clone() } else { [""] }
+    if prefixes.is_empty() || dirs.is_empty() || suffixes.is_empty() { fail Error { message: "invalid temporary filename" } }
+    let count = std.num.max(prefixes.len(), std.num.max(dirs.len(), suffixes.len()))
+    let out = Value { kind: .Character }
+    for i in 0..count {
+        loop {
+            fs.counter += 1
+            let base = "${prefixes[i % prefixes.len()]}${fs.counter}${suffixes[i % suffixes.len()]}"
+            let path = std.path.join(dirs[i % dirs.len()], base)
+            if entry_id(fs, path).is_none() {
+                out.strings.push(move path)
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn create_dir(mut fs: Files, path: str, recursive: bool, mode: u64) -> bool {
+    let key = canonical(fs, path)
+    if fs.names.contains(key) || key.is_empty() { return false }
+    let missing: Vec<str> = []
+    let current = key.clone()
+    while !directory_exists(fs, current) {
+        if fs.names.contains(current) || current == "/" { return false }
+        missing.push(current.clone())
+        current = std.path.parent(current) ?? "/"
+    }
+    if !recursive && missing.len() > 1 { return false }
+    for i in 0..missing.len() {
+        let _ = add_entry(mut fs, missing[missing.len() - i - 1], FileEntry { directory: true, mode })
+    }
+    true
+}
+
+priv fn remove_entry(mut fs: Files, path: str, recursive: bool) -> bool {
+    let key = canonical(fs, path)
+    if key == "/" || key.is_empty() { return false }
+    if fs.links.remove(key).is_some() { return true }
+    if directory_exists(fs, key) {
+        if !recursive { return false }
+        let keys: Vec<str> = []
+        for k in fs.names.keys_view() {
+            if k.starts_with("$key/") { keys.push(k.clone()) }
+        }
+        for k in keys { let _ = fs.names.remove(k) }
+        let links: Vec<str> = []
+        for k in fs.links.keys_view() {
+            if k.starts_with("$key/") { links.push(k.clone()) }
+        }
+        for k in links { let _ = fs.links.remove(k) }
+    }
+    fs.names.remove(key).is_some()
+}

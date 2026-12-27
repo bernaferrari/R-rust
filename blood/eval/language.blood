@@ -1,0 +1,286 @@
+namespace rblood
+
+/// Append an independently parsed unit to this session's syntax arena.
+/// Rebase every edge exactly once, including defaults and nested calls.
+priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } {
+    let parsed = rblood.syntax.parse(source) catch {
+        rblood.syntax.Error { message, offset } => fail Error { message: "at byte $offset: $message" }
+    }
+    let base = s.code.len()
+    for node in move parsed.nodes {
+        for child in mut node.args { child += base }
+        s.code.push(move node)
+    }
+    parsed.roots.map { id => base + id }
+}
+
+priv fn quote_string(text: str) -> str {
+    let escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    "\"$escaped\""
+}
+
+priv fn argument_text(name: str, value: str) -> str {
+    if name.is_empty() { return value.clone() }
+    "$name = $value"
+}
+
+priv fn call_text(head: str, fields: Vec<str>) -> str {
+    if fields.len() == 2 {
+        if head is "+" | "-" | "*" | "/" | "%%" | "%/%" | "%*%" | "%in%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+            "&" | "&&" | "|" | "||" | "<-" | "<<-" | "=" | "~" {
+            return "${fields[0]} $head ${fields[1]}"
+        }
+        if head is "^" | ":" | "$" | "::" | ":::" | "@" { return "${fields[0]}$head${fields[1]}" }
+    }
+    if fields.len() == 1 && head is "+" | "-" | "!" | "~" { return "$head${fields[0]}" }
+    if head == "{" { return "{\n    ${std.text.join(fields, "\n    ")}\n}" }
+    if head == "(" && fields.len() == 1 { return "(${fields[0]})" }
+    if head is "[" | "[[" && !fields.is_empty() {
+        let end = if head == "[" { "]" } else { "]]" }
+        let inside = std.text.join(fields.slice(1, fields.len()), ", ")
+        return "${fields[0]}$head$inside$end"
+    }
+    if head == "if" && fields.len() >= 2 {
+        let tail = if fields.len() == 3 { " else ${fields[2]}" } else { "" }
+        return "if (${fields[0]}) ${fields[1]}$tail"
+    }
+    if head == "while" && fields.len() == 2 { return "while (${fields[0]}) ${fields[1]}" }
+    if head == "for" && fields.len() == 3 { return "for (${fields[0]} in ${fields[1]}) ${fields[2]}" }
+    if head is "break" | "next" && fields.is_empty() { return head.clone() }
+    "$head(${std.text.join(fields, ", ")})"
+}
+
+priv fn deparse_value(v: Value) -> str {
+    if v.kind is .Null { return "NULL" }
+    if v.kind is .Missing { return "" }
+    if v.kind is .Language | .Expression | .Symbol | .Closure { return v.strings.get_cloned(0) ?? "" }
+    if v.kind is .Builtin { return ".Primitive(${quote_string(v.strings[0])})" }
+    if v.len() == 0 { return "${storage_name(v.kind)}(0)" }
+    if v.kind is .Environment { return "<environment>" }
+    let fields: Vec<str> = []
+    for i in 0..v.len() {
+        let text = if v.is_na(i) {
+            match v.kind {
+                .Integer => "NA_integer_"
+                .Character => "NA_character_"
+                .Double => "NA_real_"
+                .Complex => "NA_complex_"
+                _ => "NA"
+            }
+        } else {
+            match v.kind {
+                .Character => quote_string(v.strings[i])
+                .Integer => "${v.text(i)}L"
+                .List => deparse_value(v.items[i])
+                _ => v.text(i)
+            }
+        }
+        fields.push(argument_text(v.names.get_cloned(i) ?? "", text))
+    }
+    if v.kind is .List { return call_text("list", fields) }
+    if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
+    if v.kind is .Integer && v.names.is_empty() && v.na.is_empty() && v.len() > 1 {
+        let by = v.nums[1] - v.nums[0]
+        let sequence = by.abs() == 1.0
+        for i in 1..v.len() { if v.nums[i] != v.nums[i-1] + by { sequence = false; break } }
+        if sequence { return "${v.text(0)}:${v.text(v.len()-1)}" }
+    }
+    call_text("c", fields)
+}
+
+priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { Error } {
+    if items.is_empty() { fail Error { message: "invalid length 0 argument" } }
+    let fields: Vec<str> = []
+    for i in 1..items.len() {
+        fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
+    }
+    let text = call_text(deparse_value(items[0]), fields)
+    let result = Value { kind: .Language, items, strings: [text] }
+    for name in names { if !name.is_empty() { result.names = names.clone(); break } }
+    result
+}
+
+priv fn as_expression(move items: Vec<Value>, move names: Vec<str>) -> Value {
+    let fields: Vec<str> = []
+    for i in 0..items.len() { fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i]))) }
+    let text = call_text("expression", fields)
+    let result = Value { kind: .Expression, items, strings: [text] }
+    for name in names { if !name.is_empty() { result.names = names.clone(); break } }
+    result
+}
+
+priv fn symbol(text: str) -> Value { Value { kind: .Symbol, strings: [text.clone()] } }
+
+/// Quote walks syntax without forcing promises. Substitution reads a promise's
+/// original code even if an earlier expression has already forced its value.
+priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value fails { Error, Jump } {
+    if depth > 160 { fail Error { message: "expression nested too deeply" } }
+    let node = s.code[id].clone()
+    if node.kind is .Symbol | .Quoted {
+        if mode == "substitute" && env != 0 && s.frames[env].locals.lookup(node.text) is .Some(binding) {
+            match binding {
+                .Lazy(p) => {
+                    let source = s.promises[p].node
+                    if s.promises[p].result is .Some(x) && s.promises[p].env == 0 && source == 0 { return x.clone() }
+                    return quoted(mut s, env, source, "quote", depth + 1)?
+                }
+                .Bound(value) => return value.clone()
+            }
+        }
+        if node.kind is .Quoted || !(node.text is "NULL" | "TRUE" | "FALSE" | "NA" | "NaN" | "Inf" |
+            "NA_integer_" | "NA_real_" | "NA_character_" | "NA_complex_") { return symbol(node.text) }
+    }
+    if node.kind is .Function {
+        let fields: Vec<str> = []
+        for i in 0..node.names.len() {
+            if s.code[node.args[i]].kind is .Missing { fields.push(node.names[i].clone()) }
+            else { fields.push(argument_text(node.names[i], deparse_value(quoted(mut s, env, node.args[i], mode, depth+1)?))) }
+        }
+        let body = quoted(mut s, env, node.args[node.names.len()], mode, depth+1)?
+        let text = "function (${std.text.join(fields, ", ")}) ${deparse_value(body)}"
+        return Value { kind: .Language, strings: [text], items: [symbol("function"), Value {}, body] }
+    }
+    if node.kind is .Call {
+        if mode == "bquote" && node.args.len() == 2 && s.code[node.args[0]].text == "." {
+            return eval(mut s, env, node.args[1])?
+        }
+        let items: Vec<Value> = []
+        let names: Vec<str> = [""]
+        for child in node.args { items.push(quoted(mut s, env, child, mode, depth+1)?) }
+        for tag in node.names { names.push(tag.clone()) }
+        return as_call(move items, move names)?
+    }
+    eval(mut s, env, id)?
+}
+
+priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    if name == "expression" {
+        let items: Vec<Value> = []
+        for i in 1..call.args.len() { items.push(quoted(mut s, env, call.args[i], "quote", 0)?) }
+        return as_expression(move items, call.names.clone())
+    }
+    if name == "~" {
+        let items: Vec<Value> = [symbol("~")]
+        for i in 1..call.args.len() { items.push(quoted(mut s, env, call.args[i], "quote", 0)?) }
+        let x = as_call(move items, [])?
+        x.classes = ["formula"]
+        x.attrs.insert(".Environment", Value { kind: .Environment, id: env })
+        s.captures += 1
+        return x
+    }
+    if call.args.len() < 2 { fail Error { message: "argument is missing, with no default" } }
+    let scope = env
+    if name == "substitute" && call.args.len() > 2 {
+        let data = eval(mut s, env, call.args[2])?
+        scope = data_mask(mut s, env, data)?
+    }
+    let x = quoted(mut s, scope, call.args[1], name, 0)?
+    s.visible = true
+    x
+}
+
+priv fn eval_text(mut s: Runtime, env: u64, text: str) -> Value fails { Error, Jump } {
+    let roots = install_source(mut s, text)?
+    let result = Value {}
+    for root in roots { result = eval(mut s, env, root)? }
+    result
+}
+
+priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error { message: "argument is missing, with no default" } }
+    let x = args[0]
+    match name {
+        "parse" => {
+            let .Some(j) = argument(names, "text", std.u64.MAX) else { fail Error { message: "parse requires text" } }
+            let source = std.text.join(args[j].strings, "\n")
+            let roots = install_source(mut s, source)?
+            let items: Vec<Value> = []
+            for id in roots { items.push(quoted(mut s, env, id, "quote", 0)?) }
+            as_expression(move items, [])
+        }
+        "eval" => {
+            let scope = if args.len() > 1 { data_mask(mut s, env, args[1])? } else { env }
+            if x.kind is .Expression {
+                let result = Value {}
+                for item in x.items { result = eval_text(mut s, scope, deparse_value(item))? }
+                return result
+            }
+            if x.kind is .Symbol | .Language { return eval_text(mut s, scope, deparse_value(x))? }
+            x.clone()
+        }
+        "call" => {
+            let items = args.clone()
+            items[0] = symbol(x.text(0))
+            as_call(move items, names.clone())?
+        }
+        "as.call" => as_call(x.items.clone(), x.names.clone())?
+        "as.name" | "as.symbol" => symbol(x.text(0))
+        "is.symbol" | "is.name" => logical(x.kind is .Symbol)
+        "is.call" => logical(x.kind is .Language)
+        "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
+        "is.expression" => logical(x.kind is .Expression)
+        "deparse1" | "deparse" => string(deparse_value(x))
+        "source" | "dget" => {
+            let path = canonical(s.files, x.text(0))
+            let text = file_text(s.files, path)?
+            if name == "dget" { return eval_text(mut s, env, text)? }
+            let scope: u64 = 0
+            if argument(names, "local", 1) is .Some(j) {
+                if args[j].kind is .Environment { scope = args[j].id }
+                else if condition_true(args[j])? { scope = env }
+            }
+            let saved = s.files.cwd.clone()
+            let chdir = io_flag(args, names, "chdir", std.u64.MAX, false)
+            defer { if chdir { s.files.cwd = saved.clone() } }
+            if chdir {
+                s.files.cwd = std.path.parent(path) ?? saved.clone()
+            }
+            let value = eval_text(mut s, scope, text)?
+            let show = s.visible
+            s.visible = false
+            Value { kind: .List, names: ["value", "visible"], items: [value, logical(show)] }
+        }
+        "dput" => {
+            let path = io_string(args, names, "file", 1, "")
+            let text = "${deparse_value(x)}\n"
+            if path.is_empty() { s.output.push(text) }
+            else { file_cat(mut s.files, path, text, false)? }
+            s.visible = false
+            x.clone()
+        }
+        _ => fail Error { message: "unsupported language function '$name'" }
+    }
+}
+
+/// Diagnostics must never force promises or run user code to print the call.
+priv fn syntax_text(s: Runtime, id: u64, depth: u64) -> str {
+    if depth > 100 { return "..." }
+    let node = s.code[id]
+    match node.kind {
+        .Call => {
+            let fields: Vec<str> = []
+            for i in 1..node.args.len() {
+                fields.push(argument_text(node.names[i-1], syntax_text(s, node.args[i], depth+1)))
+            }
+            call_text(syntax_text(s, node.args[0], depth+1), fields)
+        }
+        .Function => {
+            let fields: Vec<str> = []
+            for i in 0..node.names.len() {
+                if s.code[node.args[i]].kind is .Missing { fields.push(node.names[i].clone()) }
+                else { fields.push(argument_text(node.names[i], syntax_text(s, node.args[i], depth+1))) }
+            }
+            "function (${std.text.join(fields, ", ")}) ${syntax_text(s, node.args[node.names.len()], depth+1)}"
+        }
+        .String => quote_string(node.text)
+        .Integer => "${node.text}L"
+        .Imaginary => "${node.text}i"
+        .Quoted => "`${node.text}`"
+        _ => node.text.clone()
+    }
+}
+
+priv fn missing_argument(s: Runtime, env: u64, name: str) -> Error {
+    let call = if s.frames[env].invocation is .Some(id) { syntax_text(s, id, 0) } else { "" }
+    Error { message: "argument \"$name\" is missing, with no default", call }
+}

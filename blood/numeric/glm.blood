@@ -1,0 +1,250 @@
+namespace rblood
+
+priv fn glm_family(name: str, link: str) -> Value fails { Error } {
+    let standard = match name {
+        "gaussian" => "identity"
+        "binomial" | "quasibinomial" => "logit"
+        "poisson" | "quasipoisson" => "log"
+        "Gamma" => "inverse"
+        _ => fail Error { message: "unknown family '$name'" }
+    }
+    let chosen = if link.is_empty() { standard } else { link.clone() }
+    if chosen != standard && !(chosen is "identity" | "log" | "inverse") &&
+        !((name == "binomial" || name == "quasibinomial") && chosen is "probit" | "cloglog") {
+        fail Error { message: "unsupported link '$chosen' for '$name'" }
+    }
+    Value { kind: .List, classes: ["family"], names: ["family","link"], items: [string(name),string(chosen)] }
+}
+
+priv fn resolve_glm_family(family: Value) -> Value fails { Error } {
+    if family.kind == .Null { return glm_family("gaussian","")? }
+    if family.kind is .Character | .Builtin { return glm_family(family.strings.get_cloned(0) ?? "","")? }
+    let name = model_field(family,"family")?.text(0)
+    let link = model_field(family,"link")?.text(0)
+    glm_family(name,link)?
+}
+
+priv fn glm_link(link: str, mu: f64) -> f64 {
+    match link {
+        "logit" => (mu/(1.0-mu)).ln()
+        "log" => mu.ln()
+        "inverse" => 1.0/mu
+        "probit" => normal_quantile(mu)
+        "cloglog" => (-(-mu).log1p()).ln()
+        _ => mu
+    }
+}
+
+priv fn glm_inverse(link: str, eta: f64) -> f64 {
+    let eps = std.f64.EPSILON
+    match link {
+        "logit" => (1.0/(1.0+(-eta).exp())).clamp(eps,1.0-eps)
+        "log" => eta.exp().max(eps)
+        "inverse" => 1.0/eta
+        "probit" => (0.5*(-eta/std.f64.sqrt(2.0)).erfc()).clamp(eps,1.0-eps)
+        "cloglog" => (-(-eta.exp()).expm1()).clamp(eps,1.0-eps)
+        _ => eta
+    }
+}
+
+priv fn glm_slope(link: str, eta: f64, mu: f64) -> f64 {
+    match link {
+        "logit" => (mu*(1.0-mu)).max(std.f64.EPSILON)
+        "log" => mu
+        "inverse" => -mu*mu
+        "probit" => ((-0.5*eta*eta).exp()/std.f64.TAU.sqrt()).max(std.f64.EPSILON)
+        "cloglog" => (eta-eta.exp()).exp().max(std.f64.EPSILON)
+        _ => 1.0
+    }
+}
+
+priv fn glm_variance(family: str, mu: f64) -> f64 {
+    match family {
+        "binomial" | "quasibinomial" => mu*(1.0-mu)
+        "poisson" | "quasipoisson" => mu
+        "Gamma" => mu*mu
+        _ => 1.0
+    }
+}
+
+priv fn glm_log_ratio(y: f64, mu: f64) -> f64 {
+    if y == 0.0 { 0.0 } else { y*(y/mu).ln() }
+}
+
+priv fn unit_deviance(family: str, y: f64, mu: f64) -> f64 {
+    match family {
+        "binomial" | "quasibinomial" => 2.0*(glm_log_ratio(y,mu)+glm_log_ratio(1.0-y,1.0-mu))
+        "poisson" | "quasipoisson" => 2.0*(glm_log_ratio(y,mu)-y+mu)
+        "Gamma" => 2.0*((y-mu)/mu-(y/mu).ln())
+        _ => (y-mu)*(y-mu)
+    }
+}
+
+priv fn glm_start(name: str, y: f64, w: f64) -> f64 fails { Error } {
+    match name {
+        "binomial" | "quasibinomial" => {
+            if y < 0.0 || y > 1.0 { fail Error { message: "y values must be 0 <= y <= 1" } }
+            (w*y+0.5)/(w+1.0)
+        }
+        "poisson" | "quasipoisson" => {
+            if y < 0.0 { fail Error { message: "negative values not allowed for the 'Poisson' family" } }
+            y+0.1
+        }
+        "Gamma" => {
+            if y <= 0.0 { fail Error { message: "non-positive values not allowed for the 'Gamma' family" } }
+            y
+        }
+        _ => y
+    }
+}
+
+priv fn glm_fit(x: Value, y: Value, family: Value, weights: Value, offset: Value) -> Value fails { Error } {
+    glm_iterations(x,y,family,weights,offset,25,1e-8)?
+}
+
+// Iteratively reweighted least squares reuses the same pivoting and alias
+// handling as lm.fit. The final QR describes the last working design, while
+// predictors, fitted values, and working residuals are on their own scales.
+priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset: Value, maxit: u64, epsilon: f64) -> Value fails { Error } {
+    let (n,_) = matrix_shape(x)?
+    if n == 0 || !finite_design(y) { fail Error { message: "invalid glm response" } }
+    if maxit == 0 || !epsilon.is_finite() || epsilon <= 0.0 { fail Error { message: "invalid glm control" } }
+    let specification = resolve_glm_family(family)?
+    let name = specification.items[0].text(0)
+    let link = specification.items[1].text(0)
+    let binomial = name == "binomial" || name == "quasibinomial"
+    let grouped = binomial && y.dim == [n,2] && y.len() == n*2
+    if !grouped && y.len() != n { fail Error { message: "incompatible dimensions" } }
+    let prior = model_vector(weights,n,1.0)?
+    let response = Value { kind: .Double, names: y.names.clone() }
+    let mu = Value { kind: .Double, names: y.names.clone() }
+    let eta = Value { kind: .Double, names: y.names.clone() }
+    let deviance: f64 = 0.0
+    for i in 0..n {
+        let v = y.nums[i]
+        if grouped {
+            let failures = y.nums[i+n]
+            if v < 0.0 || failures < 0.0 { fail Error { message: "negative binomial count" } }
+            let trials = v + failures
+            prior.nums[i] *= trials
+            v = if trials == 0.0 { 0.0 } else { v/trials }
+        } else if binomial && y.classes.contains("factor") {
+            v = math_truth(v != 1.0)
+        }
+        if prior.nums[i] < 0.0 { fail Error { message: "negative weights not allowed" } }
+        response.nums.push(v)
+        let start = glm_start(name,v,prior.nums[i])?
+        let linear = glm_link(link,start)
+        if !linear.is_finite() { fail Error { message: "cannot find valid starting values" } }
+        eta.nums.push(linear)
+        mu.nums.push(start)
+        deviance += prior.nums[i]*unit_deviance(name,v,start)
+    }
+    let fit = Value {}
+    let converged = false
+    let iterations: u64 = 0
+    for step in 0..maxit {
+        let working = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(n) }
+        let precision = Value { kind: .Double, nums: Vec.with_capacity(n) }
+        for i in 0..n {
+            let m = mu.nums[i]
+            let slope = glm_slope(link,eta.nums[i],m)
+            let var = glm_variance(name,m)
+            if var <= 0.0 || !var.is_finite() || slope == 0.0 { fail Error { message: "invalid working variance" } }
+            working.nums.push(eta.nums[i]+(response.nums[i]-m)/slope)
+            precision.nums.push(prior.nums[i]*slope*slope/var)
+        }
+        fit = weighted_lm_fit(x,working,precision,offset)?
+        let next_eta = model_field(fit,"fitted.values")?
+        let next_deviance: f64 = 0.0
+        for i in 0..n {
+            let m = glm_inverse(link,next_eta.nums[i])
+            if !m.is_finite() || glm_variance(name,m) <= 0.0 { fail Error { message: "invalid fitted values" } }
+            mu.nums[i] = m
+            next_deviance += prior.nums[i]*unit_deviance(name,response.nums[i],m)
+        }
+        if !next_deviance.is_finite() { fail Error { message: "non-finite deviance" } }
+        eta = next_eta
+        iterations = step+1
+        converged = (next_deviance-deviance).abs()/(0.1+next_deviance.abs()) < epsilon
+        deviance = next_deviance
+        if converged { break }
+    }
+    let residuals = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(n) }
+    for i in 0..n {
+        residuals.nums.push((response.nums[i]-mu.nums[i])/glm_slope(link,eta.nums[i],mu.nums[i]))
+    }
+    fit.items[1] = residuals
+    fit.items[4] = mu
+    model_add(mut fit,"linear.predictors",move eta)
+    model_add(mut fit,"prior.weights",move prior)
+    model_add(mut fit,"family",move specification)
+    model_add(mut fit,"y",move response)
+    model_add(mut fit,"deviance",number(deviance))
+    model_add(mut fit,"iter",integer(iterations.to_i64()))
+    model_add(mut fit,"converged",logical(converged))
+    fit
+}
+
+priv fn glm_control(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let eps = math_arg(args,names,"epsilon",0,1e-8)?
+    let maxit = checked_count(math_arg(args,names,"maxit",1,25.0)?)?
+    if eps <= 0.0 || maxit == 0 { fail Error { message: "invalid glm control" } }
+    Value { kind: .List, names: ["epsilon","maxit","trace"], items: [number(eps),integer(maxit.to_i64()),logical(math_flag(args,names,"trace",false)?)] }
+}
+
+priv fn glm_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "glm.control" { return glm_control(args,names)? }
+    if name == "glm.fit" || name == "lm.wfit" {
+        if args.len() < 2 { fail Error { message: "missing response" } }
+        let w = if argument(names,if name == "glm.fit" { "weights" } else { "w" },2) is .Some(i) { args[i].clone() } else { Value {} }
+        let offset = if argument(names,"offset",if name == "glm.fit" { 6 } else { 3 }) is .Some(i) { args[i].clone() } else { Value {} }
+        if name == "lm.wfit" { return weighted_lm_fit(args[0],args[1],w,offset)? }
+        let family = if argument(names,"family",7) is .Some(i) { args[i].clone() } else { Value {} }
+        return glm_fit(args[0],args[1],family,w,offset)?
+    }
+    let link = if args.is_empty() { "" } else { args[0].text(0) }
+    glm_family(name,link)?
+}
+
+priv fn glm_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let scale = if argument(names,"type",2) is .Some(i) { args[i].text(0) } else { "link" }
+    if !(scale is "link" | "response") { fail Error { message: "unsupported prediction type" } }
+    if argument(names,"newdata",1).is_none() {
+        let key = if scale == "response" { "fitted.values" } else { "linear.predictors" }
+        return restore_excluded(fit,model_field(fit,key)?)?
+    }
+    let predicted = predict_model(fit,args,names)?
+    if predicted.kind != .Double { fail Error { message: "se.fit for GLMs is unsupported" } }
+    if scale == "response" {
+        let link = model_field(model_field(fit,"family")?,"link")?.text(0)
+        for v in mut predicted.nums { v = glm_inverse(link,v) }
+    }
+    predicted
+}
+
+priv fn glm_residuals(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let style = if argument(names,"type",1) is .Some(i) { args[i].text(0) } else { "deviance" }
+    if style == "working" { return restore_excluded(fit,model_field(fit,"residuals")?)? }
+    let name = model_field(model_field(fit,"family")?,"family")?.text(0)
+    let y = model_field(fit,"y")?
+    let mu = model_field(fit,"fitted.values")?
+    let weights = model_field(fit,"prior.weights")?
+    if !y.is_numeric() || !mu.is_numeric() || !weights.is_numeric() || mu.len() != y.len() || weights.len() != y.len() {
+        fail Error { message: "invalid glm object" }
+    }
+    let out = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(y.len()) }
+    for i in 0..y.len() {
+        let v = y.nums[i]
+        let m = mu.nums[i]
+        let w = weights.nums[i]
+        let z = match style {
+            "response" => v-m
+            "deviance" => (w * unit_deviance(name,v,m)).max(0.0).sqrt().copysign(v-m)
+            "pearson" => (v-m) * (w/glm_variance(name,m)).sqrt()
+            _ => fail Error { message: "unsupported residual type" }
+        }
+        out.nums.push(z)
+    }
+    restore_excluded(fit,move out)?
+}

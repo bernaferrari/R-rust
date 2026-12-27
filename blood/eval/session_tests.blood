@@ -1,0 +1,106 @@
+namespace rblood
+
+test "two sessions keep independent lexical environments across submissions" {
+    let a = Session.new()
+    let b = Session.new()
+    let _ = a.run("factory <- function(x) function(y = x + 1) y; f <- factory(41)")?
+    assert a.output().is_empty()
+    assert a.run("f()")?.text(0) == "42"
+    assert a.output() == "[1] 42\n"
+    assert (try b.run("f()")).is_err()
+    assert (try a.run("lost <- 1; (")).is_err()
+    assert a.run("exists('lost')")?.text(0) == "FALSE"
+}
+
+test "forwarded arguments are lazy and memoized and defaults use the callee" {
+    let s = Session.new()
+    let _ = s.run("count <- 0; f <- function(x, y = x, unused) x + y; g <- function(...) f(...); g({ count <<- count+1; 5 }, unused = stop('boom')); count")?
+    assert s.output() == "[1] 10\n[1] 1\n"
+    assert (try s.run("f <- function(a=a) a; f()")).is_err()
+    assert s.run("f(3)")?.text(0) == "3"
+    assert s.run("f <- function(alpha, beta=alpha) beta; f(al=2)")?.text(0) == "2"
+}
+
+test "nonlocal returns, handlers and cleanup preserve evaluation state" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) { on.exit(cat('done')); if (x) return(42); stop('err') }; f(TRUE); tryCatch(f(FALSE), error=conditionMessage)")?
+    assert s.output() == "done[1] 42\ndone[1] \"err\"\n"
+    let _ = s.run("x <- FALSE; withCallingHandlers(warning('note'), warning=function(w) { x <<- TRUE; invokeRestart('muffleWarning') }); x")?
+    assert s.diagnostics().is_empty()
+    assert s.output() == "[1] TRUE\n"
+    assert s.run("FALSE && stop('bad')")?.text(0) == "FALSE"
+    assert s.run("NA || TRUE")?.text(0) == "TRUE"
+}
+
+test "transient closure calls release their environments and promises" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x+1; for(i in 1:500) f(i)")?
+    assert s.runtime.frames.len() == 2
+    assert s.runtime.promises.is_empty()
+    assert s.runtime.depth == 0
+    assert s.output().is_empty()
+}
+
+test "S3 dispatch uses class order and the original argument promises" {
+    let s = Session.new()
+    let _ = s.run("show <- function(x) UseMethod('show'); show.a <- function(x) paste('a', NextMethod()); show.b <- function(x) 'b'; x <- 1; class(x) <- c('a','b'); show(x)")?
+    assert s.output() == "[1] \"a b\"\n"
+}
+
+test "code values retain call structure and support evaluation and substitution" {
+    let s = Session.new()
+    let _ = s.run("x <- 7; eval(parse(text='x+1')); deparse(substitute(x+y, list(x=2, y=quote(z)))); f <- function(x) deparse(substitute(x)); f(log(2))")?
+    assert s.output() == "[1] 8\n[1] \"2 + z\"\n[1] \"log(2)\"\n"
+}
+
+test "nested assignment leaves the original list unchanged" {
+    let s = Session.new()
+    let _ = s.run("a <- list(v=1:3); b <- a; b$$v[2] <- 9; a$$v; b$$v")?
+    assert s.output() == "[1] 1 2 3\n[1] 1 9 3\n"
+}
+
+test "model matrix handles treatment contrasts and aliased columns" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(x=1:6, z=2*(1:6), g=factor(rep(c('a','b'),3)), y=1:6); fit <- lm(y ~ x+z+g, d); fit$$rank; names(coef(fit))[is.na(coef(fit))]")?
+    assert s.output() == "[1] 3\n[1] \"z\"\n"
+}
+
+test "selection precedes missing row removal and na.exclude restores positions" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(y=c(2, NA, 6, 100), w=c(1,1,2,NA), keep=c(TRUE,TRUE,TRUE,FALSE)); f <- lm(y ~ 1, d, weights=w, subset=keep, na.action=na.exclude); length(residuals(f)); is.na(residuals(f)[[2]])")?
+    assert s.output() == "[1] 3\n[1] TRUE\n"
+}
+
+test "session files support explicit byte exchange with a caller" {
+    let s = Session.new()
+    s.write_file("input", std.bytes.of_str("red\nblue\n"))?
+    let _ = s.run("writeLines(rev(readLines('input')), 'output')")?
+    assert s.read_file("output")? == std.bytes.of_str("blue\nred\n")
+    let other = Session.new()
+    assert (try other.read_file("output")).is_err()
+    let _ = s.run("svg('figure.svg'); plot(1:3, main='A & B'); dev.off()")?
+    let image = s.read_file("figure.svg")?
+    assert std.text.from_utf8(image)?.contains("A &amp; B")
+}
+
+test "environment access keeps reference identity and excludes inherited names" {
+    let s = Session.new()
+    let _ = s.run("x <- 2; e <- new.env(); alias <- e; is.null(e$$x); e[['x']] <- 4; alias$$x; alias$$x <- 7; e[['x']]; x")?
+    assert s.output() == "[1] TRUE\n[1] 4\n[1] 7\n[1] 2\n"
+}
+
+test "invalid vector operations on callable values signal errors and leave function identities intact" {
+    let s = Session.new()
+    let _ = s.run("f <- function() 1; g <- function() 2")?
+    for expr in ["as.vector(g)", "as.vector(sum)", "rev(mean)", "rep(sum, 2)"] {
+        assert (try s.run(expr)).is_err()
+    }
+    let _ = s.run("g(); identical(sum, min); identical(sum, sum)")?
+    assert s.output() == "[1] 2\n[1] FALSE\n[1] TRUE\n"
+}
+
+test "replicate has a fresh scope for each deferred expression" {
+    let s = Session.new()
+    let _ = s.run("i <- 0; fs <- replicate(3, { i <<- i + 1; x <- i; function() x }, simplify=FALSE); fs[[1]](); fs[[3]](); exists('x')")?
+    assert s.output() == "[1] 1\n[1] 3\n[1] FALSE\n"
+}

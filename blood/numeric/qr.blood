@@ -1,0 +1,184 @@
+namespace rblood
+
+// R's LINPACK representation stores the upper triangular factor and the
+// Householder tails in the same matrix. Ported from crates/r-stats/src/qr.rs
+// and GNU R's dqrdc2, retaining its limited, order-preserving pivot policy.
+priv struct Decomposition {
+    packed: Value
+    aux: Vec<f64>
+    pivot: Vec<u64>
+    rank: u64
+    n: u64
+    p: u64
+    tol: f64
+}
+
+priv fn qr_norm(a: Vec<f64>, start: u64, end: u64) -> f64 {
+    let scale: f64 = 0.0
+    let squares: f64 = 1.0
+    for i in start..end {
+        let z = a[i].abs()
+        if z == 0.0 { continue }
+        if scale < z {
+            let ratio = scale / z
+            squares = 1.0 + squares * ratio * ratio
+            scale = z
+        } else {
+            let ratio = z / scale
+            squares += ratio * ratio
+        }
+    }
+    scale * squares.sqrt()
+}
+
+priv fn finite_design(x: Value) -> bool {
+    if !x.is_numeric() { return false }
+    for i in 0..x.len() {
+        if x.is_na(i) || !x.nums[i].is_finite() { return false }
+    }
+    true
+}
+
+priv fn decompose(x: Value, tol: f64) -> Decomposition fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if !finite_design(x) { fail Error { message: "NA/NaN/Inf in foreign function call (arg 1)" } }
+    if !tol.is_finite() || tol < 0.0 { fail Error { message: "invalid tolerance" } }
+    let a = x.nums.clone()
+    let pivot = Vec.from_fn<u64>(p) { i => i }
+    let original: Vec<f64> = Vec.with_capacity(p)
+    for j in 0..p { original.push(qr_norm(a, j*n, (j+1)*n)) }
+    let aux = original.clone()
+    let active = p
+    for k in 0..std.num.min(n,p) {
+        // Move numerically dependent columns to the far right. Keep the
+        // original norm so that rescaling individual predictors is harmless.
+        while k < active && aux[k] < tol * (if original[k] == 0.0 { 1.0 } else { original[k] }) {
+            for j in k..(p-1) {
+                for i in 0..n { exchange_rows(mut a, i+j*n, i+(j+1)*n) }
+                exchange_rows(mut original, j, j+1)
+                exchange_rows(mut aux, j, j+1)
+                let left = pivot[j]
+                let right = pivot[j+1]
+                pivot[j] = right
+                pivot[j+1] = left
+            }
+            active -= 1
+        }
+        if k+1 == n { continue }
+        let start = k+n*k
+        let norm = qr_norm(a, start, (k+1)*n)
+        if norm == 0.0 { aux[k] = 0.0; continue }
+        let signed = if a[start] < 0.0 { -norm } else { norm }
+        for i in start..((k+1)*n) { a[i] /= signed }
+        a[start] += 1.0
+        let leading = a[start]
+        for j in (k+1)..p {
+            let dot: f64 = 0.0
+            for i in k..n { dot += a[i+k*n] * a[i+j*n] }
+            let factor = -dot / leading
+            for i in k..n {
+                let delta = factor * a[i+k*n]
+                a[i+j*n] += delta
+            }
+            // Recomputing the trailing norm avoids cancellation when the
+            // latest projection has consumed almost the entire column.
+            aux[j] = qr_norm(a, k+1+j*n, (j+1)*n)
+        }
+        aux[k] = leading
+        a[start] = -signed
+    }
+    let packed = Value { kind: .Double, nums: a, dim: [n,p] }
+    let columns = axis_labels(x, 1)
+    let ordered: Vec<str> = []
+    if columns.len() == p {
+        for j in pivot { ordered.push(columns[j].clone()) }
+    }
+    label_matrix(mut packed, axis_labels(x,0), ordered)
+    Decomposition { packed, pivot, aux, n, p, tol, rank: std.num.min(n,active) }
+}
+
+priv fn label_matrix(mut x: Value, move rows: Vec<str>, move cols: Vec<str>) {
+    if rows.is_empty() && cols.is_empty() { return }
+    let r = if rows.is_empty() { Value {} } else { Value { kind: .Character, strings: rows } }
+    let c = if cols.is_empty() { Value {} } else { Value { kind: .Character, strings: cols } }
+    x.attrs.insert("dimnames", Value { kind: .List, items: [r,c] })
+}
+
+// Ascending reflectors apply Q', descending reflectors apply Q. The QR
+// factorization remains unchanged and can be reused for many responses.
+priv fn reflect(q: Decomposition, mut y: Vec<f64>, offset: u64, count: u64, transpose: bool) {
+    for step in 0..count {
+        let k = if transpose { step } else { count-step-1 }
+        if k+1 >= q.n || q.aux[k] == 0.0 { continue }
+        let dot = q.aux[k] * y[offset+k]
+        for i in (k+1)..q.n { dot += q.packed.nums[i+k*q.n] * y[offset+i] }
+        let factor = -dot / q.aux[k]
+        y[offset+k] += factor * q.aux[k]
+        for i in (k+1)..q.n { y[offset+i] += factor * q.packed.nums[i+k*q.n] }
+    }
+}
+
+priv fn encode_qr(q: Decomposition, fit: bool) -> Value {
+    let aux = Value { kind: .Double, nums: q.aux.clone() }
+    let rank = integer(q.rank.to_i64())
+    let pivot = Value { kind: .Integer, nums: Vec.from_fn(q.p) { j => (q.pivot[j]+1).to_f64() } }
+    if fit {
+        Value { kind: .List, classes: ["qr"], names: ["qr","qraux","pivot","tol","rank"],
+            items: [q.packed.clone(),aux,pivot,number(q.tol),rank] }
+    } else {
+        Value { kind: .List, classes: ["qr"], names: ["qr","rank","qraux","pivot"],
+            items: [q.packed.clone(),rank,aux,pivot] }
+    }
+}
+
+priv fn model_field(model: Value, key: str) -> Value fails { Error } {
+    for i in 0..model.names.len() {
+        if model.names[i] == key && i < model.items.len() { return model.items[i].clone() }
+    }
+    fail Error { message: "missing '$key' in object" }
+}
+
+priv fn decode_qr(obj: Value) -> Decomposition fails { Error } {
+    let packed = model_field(obj, "qr")?
+    let (n,p) = matrix_shape(packed)?
+    let aux = model_field(obj, "qraux")?
+    let perm = model_field(obj, "pivot")?
+    let rank_value = model_field(obj, "rank")?
+    if !finite_design(packed) || !finite_design(aux) || !finite_design(perm) || !finite_design(rank_value) ||
+        aux.len() < std.num.min(n,p) || perm.len() != p || rank_value.len() != 1 {
+        fail Error { message: "invalid 'qr' component" }
+    }
+    let rank = checked_count(rank_value.nums[0])?
+    if rank > std.num.min(n,p) { fail Error { message: "invalid rank" } }
+    let seen = Vec.filled<bool>(p, false)
+    let pivot: Vec<u64> = []
+    for i in perm.nums {
+        let j = i.to_u64()
+        if j == 0 || j > p || seen[j-1] { fail Error { message: "invalid QR pivot" } }
+        seen[j-1] = true
+        pivot.push(j-1)
+    }
+    Decomposition { packed, n, p, pivot, rank, tol: 1e-7, aux: aux.nums }
+}
+
+priv fn q_matrix(q: Decomposition, cols: u64) -> Value fails { Error } {
+    let size = matrix_count([q.n, cols])?
+    let out = Value { kind: .Double, nums: Vec.filled(size,0.0), dim: [q.n,cols] }
+    for j in 0..cols {
+        out.nums[j*(q.n+1)] = 1.0
+        reflect(q, mut out.nums, j*q.n, std.num.min(q.n,q.p), false)
+    }
+    out
+}
+
+priv fn r_matrix(q: Decomposition, complete: bool) -> Value {
+    let rows = if complete { q.n } else { std.num.min(q.n,q.p) }
+    let out = Value { kind: .Double, nums: Vec.filled(rows*q.p,0.0), dim: [rows,q.p] }
+    for j in 0..q.p {
+        for i in 0..std.num.min(rows,j+1) { out.nums[i+j*rows] = q.packed.nums[i+j*q.n] }
+    }
+    let labels = axis_labels(q.packed,0)
+    if labels.len() > rows { labels.truncate(rows) }
+    label_matrix(mut out, move labels, axis_labels(q.packed,1))
+    out
+}

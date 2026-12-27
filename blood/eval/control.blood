@@ -1,0 +1,204 @@
+namespace rblood
+
+priv fn is_special(name: str) -> bool {
+    name is "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "(" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+        "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" |
+        "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | "local" | "switch" | "with" | "UseMethod" | "NextMethod"
+}
+
+priv fn condition_true(x: Value) -> bool fails { Error } {
+    if x.len() == 0 { fail Error { message: "argument is of length zero" } }
+    if x.len() > 1 { fail Error { message: "the condition has length > 1" } }
+    if x.is_na(0) || x.is_nan(0) { fail Error { message: "missing value where TRUE/FALSE needed" } }
+    if x.is_numeric() { return x.nums[0] != 0.0 }
+    if x.kind is .Character {
+        if x.strings[0] is "TRUE" | "T" | "True" | "true" { return true }
+        if x.strings[0] is "FALSE" | "F" | "False" | "false" { return false }
+    }
+    fail Error { message: "argument is not interpretable as logical" }
+}
+
+priv fn lazy_logic(mut s: Runtime, env: u64, ids: Vec<u64>, disjunction: bool) -> Value fails { Error, Jump } {
+    let unknown = false
+    for i in 1..3 {
+        let x = eval(mut s, env, ids[i])?
+        s.visible = true
+        if x.len() == 0 || x.is_na(0) || x.is_nan(0) { unknown = true; continue }
+        if condition_true(x)? == disjunction { return logical(disjunction) }
+    }
+    if unknown { return missing(.Logical) }
+    logical(!disjunction)
+}
+
+priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fails { Error, Jump } {
+    let seq = Value {}
+    let variable = s.code[ids[1]].text.clone()
+    if name == "for" {
+        seq = eval(mut s, env, ids[2])?
+        bind_value(mut s, env, variable, Value {})
+    }
+    let i: u64 = 0
+    loop {
+        if name == "for" {
+            if i >= seq.len() { break }
+            bind_value(mut s, env, variable, seq.at(i))
+            i += 1
+        }
+        if name == "while" && !condition_true(eval(mut s, env, ids[1])?)? { break }
+        let _ = eval(mut s, env, ids[ids.len()-1]) catch {
+            Jump.Break(target) if target == env => break
+            Jump.Next(target) if target == env => continue
+            _ => ?
+        }
+    }
+    s.visible = false
+    Value {}
+}
+
+/// Resolve the assignment target once. Each replacement returns a new
+/// container, which is then installed into its parent, from the inside out.
+priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fails { Error, Jump } {
+    let path: Vec<u64> = []
+    let root = lhs
+    while s.code[root].kind is .Call && s.code[root].args.len() >= 2 {
+        path.push(root)
+        root = s.code[root].args[1]
+    }
+    if !(s.code[root].kind is .Symbol | .Quoted | .String) { fail Error { message: "invalid (do_set) left-hand side to assignment" } }
+    let name = s.code[root].text.clone()
+    let target = env
+    if outer {
+        let parent = s.frames[env].parent ?? 0
+        target = locate_binding(s, parent, name) ?? 0
+    }
+    if path.is_empty() {
+        bind_value(mut s, target, name, rhs.clone())
+        return
+    }
+    let value = lookup_symbol(mut s, target, name, false)?
+    let parents: Vec<Vec<Value>> = []
+    let j = path.len()
+    while j > 0 {
+        j -= 1
+        let node = s.code[path[j]].clone()
+        let op = s.code[node.args[0]].text.clone()
+        let args: Vec<Value> = [value.clone()]
+        for k in 2..node.args.len() {
+            if op == "$" { args.push(string(s.code[node.args[k]].text)) }
+            else { args.push(eval(mut s, env, node.args[k])?) }
+        }
+        if j > 0 { value = builtin(mut s, env, op, args, node.names)? }
+        parents.push(move args)
+    }
+    value = rhs.clone()
+    for id in path {
+        let node = s.code[id].clone()
+        let op = s.code[node.args[0]].text.clone()
+        let args = parents.pop() ?? []
+        let names = node.names.clone()
+        args.push(move value)
+        names.push("value")
+        value = builtin(mut s, env, "${op}<-", args, names)?
+    }
+    bind_value(mut s, target, name, move value)
+}
+
+priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let ids = call.args
+    let n = ids.len() - 1
+    let required: u64 = match name {
+        "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
+        "for" => 3
+        "<-" | "=" | "<<-" | "&&" | "||" | "if" | "while" | "::" | "with" | "replicate" => 2
+        _ => 1
+    }
+    if n < required { fail Error { message: "too few arguments to '$name'" } }
+    match name {
+        "replicate" => replicate_expr(mut s, env, call)?
+        "{" => {
+            let value = Value {}
+            s.visible = false
+            for i in 1..ids.len() { value = eval(mut s, env, ids[i])? }
+            value
+        }
+        "(" => {
+            let result = eval(mut s, env, ids[1])?
+            s.visible = true
+            result
+        }
+        "<-" | "=" | "<<-" => {
+            let rhs = eval(mut s, env, ids[2])?
+            assign(mut s, env, ids[1], name == "<<-", rhs)?
+            s.visible = false
+            rhs
+        }
+        "if" => {
+            if condition_true(eval(mut s, env, ids[1])?)? { return eval(mut s, env, ids[2])? }
+            if n == 3 { return eval(mut s, env, ids[3])? }
+            s.visible = false
+            Value {}
+        }
+        "while" | "for" | "repeat" => run_loop(mut s, env, ids, name)?
+        "next" => fail Jump.Next(env)
+        "break" => fail Jump.Break(env)
+        "return" => {
+            if n > 1 { fail Error { message: "multi-argument returns are not permitted" } }
+            let result = if n == 0 { Value {} } else { eval(mut s, env, ids[1])? }
+            fail Jump.Return { target: env, value: result }
+        }
+        "missing" => {
+            let key = s.code[ids[1]].text.clone()
+            if key == "..." && s.frames[env].has_dots { return logical(s.frames[env].dots.is_empty()) }
+            let .Some(binding) = s.frames[env].locals.lookup(key) else {
+                fail Error { message: "'missing' can only be used for arguments" }
+            }
+            if binding is .Lazy(p) { return logical(s.promises[p].absent) }
+            logical(false)
+        }
+        "&&" | "||" => lazy_logic(mut s, env, ids, name == "||")?
+        "on.exit" => register_exit(mut s, env, call)?
+        "withCallingHandlers" => calling_handlers(mut s, env, call)?
+        "quote" | "expression" | "bquote" | "substitute" | "~" => language_special(mut s, env, call, name)?
+        "UseMethod" | "NextMethod" => dispatch_call(mut s, env, call, name)?
+        "with" => {
+            let data = eval(mut s, env, ids[1])?
+            let mark = checkpoint(s)
+            defer release_call(mut s, mark)
+            let scope = data_mask(mut s, env, data)?
+            eval(mut s, scope, ids[2])?
+        }
+        "local" => {
+            let scope = s.frames.len()
+            s.frames.push(Frame { parent: .Some(env) })
+            eval(mut s, scope, ids[1])?
+        }
+        "::" => {
+            if !(s.code[ids[1]].text is "base" | "stats" | "utils") {
+                fail Error { message: "there is no package called '${s.code[ids[1]].text}'" }
+            }
+            let key = s.code[ids[2]].text.clone()
+            if is_builtin(key) { return Value { kind: .Builtin, strings: [key.clone()] } }
+            fail Error { message: "'$key' is not an exported object" }
+        }
+        "switch" => {
+            let key = eval(mut s, env, ids[1])?
+            if key.len() != 1 { fail Error { message: "EXPR must be a length 1 vector" } }
+            let fallback: u64 = 0
+            let matched = false
+            for i in 2..ids.len() {
+                if key.kind is .Character {
+                    if call.names[i-1].is_empty() { fallback = ids[i] }
+                    if key.strings[0] == call.names[i-1] { matched = true }
+                } else if key.is_numeric() && key.nums[0].trunc() == (i - 1).to_f64() { matched = true }
+                if matched && !(key.kind is .Character) && s.code[ids[i]].kind is .Missing {
+                    fail Error { message: "empty alternative in numeric switch" }
+                }
+                if matched && !(s.code[ids[i]].kind is .Missing) { return eval(mut s, env, ids[i])? }
+            }
+            if fallback != 0 { return eval(mut s, env, fallback)? }
+            s.visible = false
+            Value {}
+        }
+        _ => with_context(mut s, env, call, name)?
+    }
+}

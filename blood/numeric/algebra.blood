@@ -1,0 +1,141 @@
+namespace rblood
+
+priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let triangular = name == "backsolve" || name == "forwardsolve"
+    let key = if triangular { if name == "backsolve" { "r" } else { "l" } }
+        else if name == "solve" { "a" } else { "x" }
+    let .Some(i) = argument(names, key, 0) else { fail Error { message: "missing matrix argument" } }
+    let a = args[i]
+    let (rows, cols) = matrix_shape(a)?
+    if !a.is_numeric() || rows == 0 || cols == 0 { fail Error { message: "non-empty numeric matrix required" } }
+    if !triangular && rows != cols { fail Error { message: "'a' must be a square matrix" } }
+    for j in 0..a.len() {
+        if a.is_na(j) || !a.nums[j].is_finite() { fail Error { message: "infinite or missing values in matrix" } }
+    }
+    if name == "chol" {
+        if math_flag(args, names, "pivot", false)? { fail Error { message: "pivoted Cholesky not supported" } }
+        return cholesky(a, rows)?
+    }
+    if name == "det" { return pivoted_solve(a, Value {}, rows, true)? }
+    let n = if triangular {
+        checked_count(math_arg(args, names, "k", 2, cols.to_f64())?)?
+    } else { rows }
+    if n == 0 || n > rows || n > cols { fail Error { message: "invalid 'k' argument" } }
+    let rhs = if argument(names, "b", 1) is .Some(k) {
+        right_hand_side(args[k], n, triangular)?
+    } else {
+        if triangular { fail Error { message: "missing 'b' argument" } }
+        let identity = Value { kind: .Double, nums: Vec.filled(a.len(), 0.0), dim: [n, n] }
+        for j in 0..n { identity.nums[j*(n+1)] = 1.0 }
+        identity
+    }
+    if triangular {
+        let upper = math_arg(args, names, "upper.tri", 3, math_truth(name == "backsolve"))? != 0.0
+        let transpose = math_arg(args, names, "transpose", 4, 0.0)? != 0.0
+        return triangular_solve(a.nums, move rhs, n, rows, upper, transpose)?
+    }
+    pivoted_solve(a, move rhs, n, false)?
+}
+
+priv fn right_hand_side(b: Value, n: u64, truncate: bool) -> Value fails { Error } {
+    let (rows, cols) = if b.dim.len() == 2 { matrix_shape(b)? } else { (b.len(), 1u64) }
+    if !b.is_numeric() || rows < n || (!truncate && rows != n) || cols == 0 {
+        fail Error { message: "incompatible dimensions" }
+    }
+    let rhs = Value { kind: .Double, nums: Vec.with_capacity(n*cols) }
+    if b.dim.len() == 2 { rhs.dim = [n, cols] }
+    for col in 0..cols {
+        for i in 0..n {
+            let j = i + rows * col
+            if b.is_na(j) { fail Error { message: "missing values in right hand side" } }
+            rhs.nums.push(b.nums[j])
+        }
+    }
+    rhs
+}
+
+// Compute the upper triangle U with t(U) %*% U == a.
+priv fn cholesky(a: Value, n: u64) -> Value fails { Error } {
+    let u = Vec.filled<f64>(a.len(), 0.0)
+    for j in 0..n {
+        for i in 0..=j {
+            let d = a.nums[i + j * n]
+            for k in 0..i { d -= u[k + i*n] * u[k + j*n] }
+            if i == j {
+                if d <= 0.0 { fail Error { message: "the leading minor of order ${i+1} is not positive" } }
+                u[i+j*n] = d.sqrt()
+            } else {
+                u[i+j*n] = d / u[i+i*n]
+            }
+        }
+    }
+    Value { kind: .Double, nums: u, dim: a.dim.clone(), attrs: a.attrs.clone() }
+}
+
+// Gaussian elimination with partial pivoting. Apply row swaps and the
+// multipliers to all right-hand sides as the upper triangle is formed.
+priv fn pivoted_solve(a: Value, move rhs: Value, n: u64, determinant: bool) -> Value fails { Error } {
+    let u = a.nums.clone()
+    let sign: f64 = 1.0
+    let logdet: f64 = 0.0
+    let nrhs = rhs.len() / n
+    for k in 0..n {
+        let pivot = k
+        for j in (k+1)..n {
+            if u[j+k*n].abs() > u[pivot+k*n].abs() { pivot = j }
+        }
+        if u[pivot+k*n] == 0.0 {
+            if determinant { return number(0.0) }
+            fail Error { message: "system is exactly singular" }
+        }
+        if k != pivot {
+            sign = -sign
+            for j in k..n { exchange_rows(mut u, k+j*n, pivot+j*n) }
+            for j in 0..nrhs { exchange_rows(mut rhs.nums, k+j*n, pivot+j*n) }
+        }
+        let diag = u[k+k*n]
+        if determinant {
+            sign *= diag.signum()
+            logdet += diag.abs().ln()
+        }
+        for i in (k+1)..n {
+            let ratio = u[i+k*n] / diag
+            for j in (k+1)..n {
+                let factor = ratio * u[k+j*n]
+                u[i+j*n] -= factor
+            }
+            for j in 0..nrhs {
+                let factor = ratio * rhs.nums[k+j*n]
+                rhs.nums[i+j*n] -= factor
+            }
+        }
+    }
+    if determinant { return number(sign * logdet.exp()) }
+    triangular_solve(u, move rhs, n, n, true, false)?
+}
+
+priv fn exchange_rows(mut data: Vec<f64>, a: u64, b: u64) {
+    let temp = data[a]
+    let replacement = data[b]
+    data[a] = replacement
+    data[b] = temp
+}
+
+priv fn triangular_solve(a: Vec<f64>, move rhs: Value, n: u64, stride: u64, upper: bool, transpose: bool) -> Value fails { Error } {
+    let backwards = upper != transpose
+    for j in 0..(rhs.len() / n) {
+        for step in 0..n {
+            let i = if backwards { n-1-step } else { step }
+            let diagonal_entry = a[i+i*stride]
+            if diagonal_entry == 0.0 { fail Error { message: "singular matrix in 'backsolve'. First zero in diagonal [${i+1}]" } }
+            let y = rhs.nums[i+j*n]
+            for done in 0..step {
+                let k = if backwards { n-1-done } else { done }
+                let offset = if transpose { k+i*stride } else { i+k*stride }
+                y -= a[offset] * rhs.nums[k+j*n]
+            }
+            rhs.nums[i+j*n] = y / diagonal_entry
+        }
+    }
+    rhs
+}

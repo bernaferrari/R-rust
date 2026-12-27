@@ -1,0 +1,159 @@
+namespace rblood
+
+// One session, one graphics device. Coordinates are stored in plot units
+// until emitted. The SVG viewport uses PostScript points (72 per inch).
+priv struct Device {
+    active: bool = false
+    filename: str = "Rplots.svg"
+    background: str = "white"
+    width: f64 = 504.0
+    height: f64 = 504.0
+    viewport: Viewport = Viewport {}
+    page: u64 = 0
+    body: str = ""
+}
+
+@derive(Copy)
+priv struct Viewport {
+    xmin: f64 = 0.0
+    xmax: f64 = 1.0
+    ymin: f64 = 0.0
+    ymax: f64 = 1.0
+    left: f64 = 60.0
+    top: f64 = 52.0
+    right: f64 = 480.0
+    bottom: f64 = 435.0
+}
+
+priv fn plot_x(v: Viewport, x: f64) -> f64 {
+    v.left + (x - v.xmin) / (v.xmax - v.xmin) * (v.right - v.left)
+}
+
+priv fn plot_y(v: Viewport, y: f64) -> f64 {
+    v.bottom - (y - v.ymin) / (v.ymax - v.ymin) * (v.bottom - v.top)
+}
+
+priv fn svg_num(x: f64) -> str {
+    if !x.is_finite() { return "0" }
+    trim_fraction(std.text.fmt_f64_fixed_ties_even(x, 3))
+}
+
+priv fn xml_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            '&' => out.push("&amp;"),
+            '<' => out.push("&lt;"),
+            '>' => out.push("&gt;"),
+            '"' => out.push("&quot;"),
+            '\'' => out.push("&apos;"),
+            '\n' | '\t' | '\r' => out.push(" "),
+            _ if c >= 32 && c != 65534 && c != 65535 => out.push(std.text.from_scalar(c)),
+            _ => {},
+        }
+    }
+    out
+}
+
+// Keep arbitrary CSS, URL references and attribute delimiters out of SVG
+// paints. Numeric colors follow R's default palette.
+priv fn svg_color(value: str) -> str fails { Error } {
+    if value is "NA" | "transparent" | "0" | "none" { return "none" }
+    if value.is_empty() { return "black" }
+    if std.text.is_ascii_digit(value.byte(0)) {
+        let n = std.num.parse_u64(value) ?? 0
+        if n == 0 { fail Error { message: "invalid color specification '$value'" } }
+        let palette: [str; 8] = ["black","#DF536B","#61D04F","#2297E6","#28E2E5","#CD0BBC","#F5C710","#9e9e9e"]
+        return palette[(n-1) % 8].clone()
+    }
+    let color = std.text.lower(value).replace(" ", "")
+    if color.starts_with("#") {
+        if !(color.len() is 4 | 5 | 7 | 9) { fail Error { message: "invalid color specification '$value'" } }
+        for i in 1..color.len() {
+            if !std.text.is_ascii_hexdigit(color.byte(i)) { fail Error { message: "invalid color specification '$value'" } }
+        }
+        return color
+    }
+    if (color.starts_with("gray") || color.starts_with("grey")) && color.len() > 4 {
+        let level = std.num.parse_u64(color[4..]) ?? 101
+        if level <= 100 {
+            let grey = std.text.fmt_hex_u64((level * 255 + 50) / 100,2)
+            return "#$grey$grey$grey"
+        }
+    }
+    for i in 0..color.len() {
+        if !std.text.is_ascii_alnum(color.byte(i)) { fail Error { message: "invalid color name '$value'" } }
+    }
+    color
+}
+
+priv fn finish_page(device: Device, mut files: Files) fails { Error } {
+    let page = std.text.show(device.page)
+    let padded = if page.len() >= 3 { page.clone() } else { "${"0".repeat(3-page.len())}$page" }
+    let path = device.filename.replace("%03d",padded).replace("%d",page)
+    let text = "${device.body}</svg>\n"
+    file_cat(mut files,path,text,false)?
+}
+
+priv fn begin_page(mut d: Device, mut files: Files, x: AxisRange, y: AxisRange) fails { Error } {
+    if d.active && d.page > 0 { finish_page(d,mut files)? }
+    d.active = true
+    d.page += 1
+    let w = svg_num(d.width)
+    let h = svg_num(d.height)
+    let v = Viewport { xmin: x.low, xmax: x.high, ymin: y.low, ymax: y.high, right: d.width - 26.0, bottom: d.height - 64.0 }
+    d.viewport = v
+    d.body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    d.body.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${w}pt\" height=\"${h}pt\" viewBox=\"0 0 $w $h\" font-family=\"sans-serif\" font-size=\"12\">\n")
+    d.body.push("<rect width=\"$w\" height=\"$h\" fill=\"${d.background}\"/>\n")
+    d.body.push("<defs><clipPath id=\"plot\"><rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\"/></clipPath></defs>\n")
+}
+
+priv fn current_device(active: bool) -> Value {
+    if active { Value { kind: .Integer, nums: [2.0], names: ["svg"] } }
+    else { Value { kind: .Integer, nums: [1.0], names: ["null device"] } }
+}
+
+priv fn is_graphics_builtin(name: str) -> bool {
+    name is "svg" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
+        "plot" | "points" | "lines" | "segments" | "title" | "abline" |
+        "rect" | "text" | "hist" | "barplot"
+}
+
+priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    match name {
+        "svg" => {
+            if device.active { fail Error { message: "close the current graphics device with dev.off() first" } }
+            let filename = io_string(args,names,"filename",0,"Rplot%03d.svg")
+            let width = io_number(args,names,"width",1,7.0) * 72.0
+            let height = io_number(args,names,"height",2,7.0) * 72.0
+            if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+                fail Error { message: "invalid graphics device dimensions" }
+            }
+            if filename.is_empty() { fail Error { message: "invalid 'filename' argument" } }
+            let background = svg_color(io_string(args,names,"bg",std.u64.MAX,"white"))?
+            device = Device { active: true, width, height, filename, background }
+            return Value {}
+        },
+        "dev.off" => {
+            if !device.active { fail Error { message: "cannot shut down device 1 (the null device)" } }
+            if device.page > 0 { finish_page(device,mut files)? }
+            device = Device {}
+            return current_device(false)
+        },
+        "dev.cur" => return current_device(device.active),
+        "dev.list" => return if device.active { current_device(true) } else { Value {} },
+        "dev.size" => return Value { kind: .Double, nums: [device.width / 72.0,device.height / 72.0] },
+        "hist" => return histogram(mut device,mut files,args,names)?,
+        "barplot" => return bar_plot(mut device,mut files,args,names)?,
+        _ => {},
+    }
+    if name != "plot" && device.page == 0 { fail Error { message: "plot.new has not been called yet" } }
+    match name {
+        "plot" | "lines" | "points" | "text" => plot_series(mut device,mut files,name,args,names)?,
+        "title" => plot_titles(mut device,args,names,true,"",""),
+        "segments" | "abline" | "rect" => plot_marks(mut device,name,args,names)?,
+        _ => fail Error { message: "unknown graphics operation '$name'" },
+    }
+    Value {}
+}

@@ -1,0 +1,217 @@
+namespace rblood
+
+// Neumaier compensation retains a small residual even when the running sum
+// is cancelled by the next observation. Infinite totals use IEEE addition.
+@derive(Copy)
+priv struct Accumulator { total: f64 = 0.0, correction: f64 = 0.0 }
+
+priv fn accumulate_number(mut s: Accumulator, x: f64) {
+    let next = s.total + x
+    if next.is_finite() {
+        s.correction += if s.total.abs() >= x.abs() { (s.total - next) + x } else { (x - next) + s.total }
+    }
+    s.total = next
+}
+
+priv fn accumulated_number(s: Accumulator) -> f64 { s.total + s.correction }
+
+priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let na_position: u64 = match name {
+        "sd" | "median" | "median.default" | "IQR" => 1
+        "mean" | "mean.default" | "quantile" | "weighted.mean" | "var" => 2
+        _ => std.u64.MAX
+    }
+    let remove = math_arg(args, names, "na.rm", na_position, 0.0)? != 0.0
+    match name {
+        "sum" | "prod" | "any" | "all" => return math_reduce(name, args, names, remove)?
+        "min" | "max" | "range" | "pmin" | "pmax" => return extremes(name, args, names, remove)?
+        _ => {}
+    }
+    let .Some(k) = argument(names, "x", 0) else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[k]
+    if !x.is_numeric() && x.kind != .Null { fail Error { message: "argument must be numeric" } }
+    match name {
+        "which" | "which.min" | "which.max" => math_which(name, x)?
+        "cumsum" | "cumprod" | "cummin" | "cummax" => cumulative(name, x)
+        "diff" => differences(x, args, names)?
+        "cor" | "cov" | "var" | "sd" => moments(name, x, args, names, remove)?
+        "weighted.mean" => weighted_mean(x, args, names, remove)?
+        _ => ordered_summary(name, x, args, names, remove)?
+    }
+}
+
+priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let boolean = name == "any" || name == "all"
+    let decisive = name == "any"
+    let kind: Type = if boolean { .Logical } else if name == "prod" { .Double } else { .Integer }
+    for i in 0..args.len() {
+        if names[i] == "na.rm" { continue }
+        let x = args[i]
+        if !x.is_numeric() && !(x.kind is .Null | .Complex) {
+            fail Error { message: "invalid 'type' (${storage_name(x.kind)}) of argument" }
+        }
+        if !boolean { kind = common_type(kind, x.kind) }
+    }
+    let sum = Accumulator {}
+    let imag = Accumulator {}
+    let real_product: f64 = 1.0
+    let imag_product: f64 = 0.0
+    let unknown = false
+    for i in 0..args.len() {
+        if names[i] == "na.rm" { continue }
+        let x = args[i]
+        for j in 0..x.len() {
+            if x.is_na(j) || (x.is_nan(j) && (boolean || remove)) {
+                if !remove { unknown = true }
+                continue
+            }
+            let v = x.nums[j]
+            let im = if x.kind == .Complex { x.imag[j] } else { 0.0 }
+            if boolean {
+                if (v != 0.0 || im != 0.0) == decisive { return logical(decisive) }
+            } else if name == "sum" {
+                accumulate_number(mut sum, v)
+                if kind == .Complex { accumulate_number(mut imag, im) }
+            } else if kind == .Complex {
+                let re = real_product * v - imag_product * im
+                imag_product = real_product * im + imag_product * v
+                real_product = re
+            } else {
+                real_product *= v
+            }
+        }
+    }
+    if unknown { return missing(kind) }
+    if boolean { return logical(!decisive) }
+    let result = if name == "sum" { accumulated_number(sum) } else { real_product }
+    if kind == .Complex {
+        return Value { kind, nums: [result], imag: [if name == "sum" { accumulated_number(imag) } else { imag_product }] }
+    }
+    if kind == .Integer && fits_integer(result) { integer(result.to_i64()) } else { number(result) }
+}
+
+priv fn extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let parallel = name == "pmin" || name == "pmax"
+    let finite = name == "range" && math_flag(args, names, "finite", false)?
+    let kind: Type = .Integer
+    let n: u64 = 0
+    let empty = false
+    let slots: Vec<u64> = []
+    for i in 0..args.len() {
+        if names[i] == "na.rm" || (name == "range" && names[i] == "finite") { continue }
+        let x = args[i]
+        if !x.is_numeric() && !(x.kind is .Null | .Character) { fail Error { message: "invalid type of argument" } }
+        kind = common_type(kind, x.kind)
+        n = std.num.max(n, x.len())
+        empty = empty || x.len() == 0
+        slots.push(i)
+    }
+    if parallel && slots.is_empty() { fail Error { message: "no arguments" } }
+    if parallel && empty { return Value { kind } }
+    let out = Value { kind }
+    if parallel && args[slots[0]].len() == n {
+        let x = args[slots[0]]
+        out.names = x.names.clone()
+        out.dim = x.dim.clone()
+        out.attrs = x.attrs.clone()
+    }
+    let m: u64 = if parallel { n } else if name == "range" { 2 } else { 1 }
+    for i in 0..m {
+        let maximum = name == "max" || name == "pmax" || (name == "range" && i == 1)
+        let seen = false
+        let na = false
+        let nan = false
+        let best = if maximum { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+        let label = ""
+        for k in slots {
+            let x = args[k]
+            let len = if parallel { 1 } else { x.len() }
+            for j in 0..len {
+                let ix = if parallel { i % x.len() } else { j }
+                if x.is_na(ix) { na = true; continue }
+                if kind == .Character {
+                    let s = x.text(ix)
+                    if !seen || (s > label) == maximum { label = s }
+                } else {
+                    let v = x.nums[ix]
+                    if v.is_nan() { nan = true; continue }
+                    if finite && !v.is_finite() { continue }
+                    if !seen || (v > best) == maximum { best = v }
+                }
+                seen = true
+            }
+        }
+        let propagate = !(remove || finite) || (parallel && !seen)
+        if (na && propagate) || (kind == .Character && !seen) {
+            append_na(mut out)
+        } else if kind == .Character {
+            out.strings.push(label)
+        } else if nan && propagate {
+            out.nums.push(std.f64.NAN)
+        } else {
+            if !seen { out.kind = .Double }
+            out.nums.push(best)
+        }
+    }
+    out
+}
+
+priv fn math_which(name: str, x: Value) -> Value fails { Error } {
+    if name == "which" && x.kind != .Logical { fail Error { message: "argument to 'which' is not logical" } }
+    let out = Value { kind: .Integer }
+    let best = x.len()
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { continue }
+        if name == "which" {
+            if x.nums[i] != 0.0 {
+                out.nums.push((i + 1).to_f64())
+                if i < x.names.len() { out.names.push(x.names[i].clone()) }
+            }
+        } else if best == x.len() || (name == "which.min" && x.nums[i] < x.nums[best]) || (name == "which.max" && x.nums[i] > x.nums[best]) {
+            best = i
+        }
+    }
+    if best < x.len() {
+        out.nums.push((best + 1).to_f64())
+        if best < x.names.len() { out.names.push(x.names[best].clone()) }
+    }
+    out
+}
+
+priv fn cumulative(name: str, x: Value) -> Value {
+    let kind: Type = if name == "cumprod" || x.kind == .Double { .Double } else { .Integer }
+    let out = Value { kind, names: x.names.clone(), nums: Vec.with_capacity(x.len()) }
+    let state: f64 = match name { "cumprod" => 1.0, "cummin" => std.f64.INFINITY, "cummax" => std.f64.NEG_INFINITY, _ => 0.0 }
+    let sum = Accumulator {}
+    let na = false
+    for i in 0..x.len() {
+        let n = x.nums[i]
+        state = match name {
+            "cumprod" => state * n
+            "cummin" => state.minimum(n)
+            "cummax" => state.maximum(n)
+            _ => { accumulate_number(mut sum, n); accumulated_number(sum) }
+        }
+        na = na || x.is_na(i) || (kind == .Integer && !fits_integer(state))
+        math_push(mut out, state, na)
+    }
+    out
+}
+
+priv fn differences(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let lag = checked_count(math_arg(args, names, "lag", 1, 1.0)?)?
+    let order = checked_count(math_arg(args, names, "differences", 2, 1.0)?)?
+    if lag == 0 || order == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
+    let kind: Type = if x.kind == .Double { .Double } else { .Integer }
+    if lag * order >= x.len() { return Value { kind } }
+    let v = x.clone()
+    for _ in 0..order {
+        let out = Value { kind }
+        for j in lag..v.len() {
+            math_push(mut out, v.nums[j] - v.nums[j-lag], v.is_na(j) || v.is_na(j-lag))
+            if j < v.names.len() { out.names.push(v.names[j].clone()) }
+        }
+        v = out
+    }
+    v
+}

@@ -1,0 +1,77 @@
+namespace rblood
+
+priv fn is_file_builtin(name: str) -> bool {
+    name is "file" | "gzfile" | "url" | "open" | "close" | "isOpen" | "flush" |
+        "readBin" | "writeBin" | "readLines" | "writeLines" | "readChar" | "writeChar" |
+        "tempdir" | "tempfile" | "file.exists" | "file.info" | "file.access" |
+        "file.mode" | "file.size" | "file.mtime" | "file.create" | "file.remove" |
+        "file.rename" | "file.copy" | "file.link" | "file.symlink" | "file.append" |
+        "dir.create" | "dir.exists" | "dir" | "list.dirs" | "list.files" | "unlink" |
+        "normalizePath" | "path.expand" | "setwd" | "getwd" | "Sys.readlink" |
+        "Sys.chmod" | "Sys.umask" | "Sys.setFileTime" | "Sys.setenv" | "Sys.unsetenv" | "Sys.getenv"
+}
+
+priv fn file_builtin(mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    initialize_files(mut files)
+    match name {
+        "tempdir" => string("/tmp"),
+        "tempfile" => temporary_paths(mut files, args, names)?,
+        "getwd" => string(files.cwd),
+        "setwd" => {
+            let path = io_string(args,names,"dir",0,"")
+            if !directory_exists(files,path) { fail Error { message: "cannot change working directory" } }
+            let old = string(files.cwd)
+            files.cwd = resolved(files,path)
+            old
+        },
+        "Sys.setenv" | "Sys.unsetenv" | "Sys.getenv" => environment_vars(mut files, name,args,names)?,
+        "Sys.umask" => {
+            let old = Value { kind: .Integer, classes: ["octmode"], nums: [files.mask.to_f64()] }
+            if !args.is_empty() && args[0].len() > 0 { files.mask = read_mode(args[0],0)? }
+            old
+        },
+        "file.info" | "file.size" | "file.mode" | "file.mtime" => file_metadata(files, name, file_paths(args,names)?),
+        "file.exists" | "file.create" | "file.remove" => {
+            let result = Value { kind: .Logical }
+            for path in file_paths(args,names)? {
+                let ok = match name {
+                    "file.create" => (try write_target(mut files,path,false)).is_ok(),
+                    "file.remove" => remove_entry(mut files,path,false),
+                    _ => entry_id(files,path).is_some(),
+                }
+                push_flag(mut result,ok)
+            }
+            result
+        },
+        "dir.create" => {
+            let path = io_string(args,names,"path",0,"")
+            let recursive = io_flag(args,names,"recursive",2,false)
+            let mode = if argument(names,"mode",3) is .Some(i) && args[i].len() > 0 {
+                read_mode(args[i],0)?
+            } else { 511 }
+            let permissions = mode & (511 ^ files.mask)
+            logical(create_dir(mut files,path,recursive,permissions))
+        },
+        "unlink" => {
+            let recursive = io_flag(args,names,"recursive",1,false)
+            let status: i64 = 0
+            if !args.is_empty() {
+                for path in args[0].strings {
+                    if (entry_id(files,path).is_some() || files.links.contains(canonical(files,path))) &&
+                        !remove_entry(mut files,path,recursive) { status = 1 }
+                }
+            }
+            integer(status)
+        },
+        "file.rename" | "file.copy" | "file.link" | "file.symlink" | "file.append" => transfer(mut files,name,args,names)?,
+        "file.access" | "dir.exists" | "normalizePath" | "path.expand" | "Sys.readlink" |
+        "Sys.chmod" | "Sys.setFileTime" => map_paths(mut files,name,args,names)?,
+        "dir" | "list.dirs" | "list.files" => list_paths(files,name,args,names),
+        "file" | "gzfile" | "url" | "open" | "close" | "isOpen" | "flush" => connection_op(mut files,name,args,names)?,
+        "readBin" => read_binary(mut files,args,names)?,
+        "writeBin" => write_binary(mut files,args,names)?,
+        "readLines" | "readChar" => read_text_data(mut files,name == "readLines",args,names)?,
+        "writeLines" | "writeChar" => write_text_data(mut files,name == "writeLines",args,names)?,
+        _ => fail Error { message: "unknown file operation '$name'" },
+    }
+}

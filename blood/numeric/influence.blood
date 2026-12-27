@@ -1,0 +1,81 @@
+namespace rblood
+
+// Observation-level diagnostics use only the thin Q factor. Forming the
+// full n-by-n hat matrix is unnecessary even for all n deletion statistics.
+priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let raw = name == "qr.influence"
+    let fit = args[0]
+    let q = if raw { decode_qr(fit)? } else { decode_qr(model_field(fit,"qr")?)? }
+    let residuals = if raw {
+        if args.len() < 2 { fail Error { message: "missing residuals" } }
+        args[1].clone()
+    } else {
+        model_field(fit,"residuals")?
+    }
+    if residuals.len() != q.n || !finite_design(residuals) {
+        fail Error { message: "invalid residuals or multiple responses" }
+    }
+    let thin = q_matrix(q,q.rank)?
+    let df = (q.n-q.rank).to_f64()
+    let rss = rss_of(residuals)
+    let variance = rss / df
+    let labels = if raw { Vec.new<str>() } else { residuals.names.clone() }
+    let hat = Value { kind: .Double, nums: Vec.with_capacity(q.n), names: labels.clone() }
+    let sigma = Value { kind: .Double, nums: Vec.with_capacity(q.n), names: labels.clone() }
+    for i in 0..q.n {
+        let h: f64 = 0.0
+        for j in 0..q.rank {
+            let a = thin.nums[i+j*q.n]
+            h += a*a
+        }
+        if h > 1.0-1e-7 { h = 1.0 }
+        hat.nums.push(h)
+        let e = residuals.nums[i]
+        let deletion_rss = if h == 1.0 { rss } else { (rss - e*e/(1.0-h)).max(0.0) }
+        sigma.nums.push((deletion_rss/(df-1.0)).sqrt())
+    }
+    if name == "hatvalues" { return hat }
+    if raw {
+        sigma.dim = [q.n,1]
+        return Value { kind: .List, names: ["hat","sigma"], items: [hat,sigma] }
+    }
+    if name == "dfbeta" || name == "dfbetas" || name == "influence" || name == "lm.influence" {
+        let include = math_flag(args,names,"do.coef",true)?
+        if !include && (name == "influence" || name == "lm.influence") {
+            return Value { kind: .List, names: ["hat","sigma","wt.res"], items: [hat,sigma,residuals] }
+        }
+        let inv = inverse_triangle(q)?
+        let changes = matrix_product("tcrossprod",thin,inv)?
+        for j in 0..q.rank {
+            let norm: f64 = 0.0
+            for k in j..q.rank {
+                let z = inv.nums[j+k*q.rank]
+                norm += z*z
+            }
+            for i in 0..q.n {
+                let scale = if name == "dfbetas" { sigma.nums[i] * norm.sqrt() } else { 1.0 }
+                changes.nums[i+j*q.n] *= residuals.nums[i] / ((1.0-hat.nums[i])*scale)
+            }
+        }
+        let columns = axis_labels(q.packed,1)
+        if columns.len() > q.rank { columns.truncate(q.rank) }
+        label_matrix(mut changes,move labels,move columns)
+        if name == "dfbeta" || name == "dfbetas" { return changes }
+        return Value { kind: .List, names: ["hat","coefficients","sigma","wt.res"], items: [hat,changes,sigma,residuals] }
+    }
+    let output = Value { kind: .Double, nums: Vec.with_capacity(q.n), names: labels }
+    for i in 0..q.n {
+        let h = hat.nums[i]
+        let e = residuals.nums[i]
+        let s = sigma.nums[i]
+        let value = match name {
+            "covratio" => (s*s/variance).pow(q.rank.to_f64()) / (1.0-h)
+            "rstudent" => e / (s * (1.0-h).sqrt())
+            "rstandard" => e / (variance * (1.0-h)).sqrt()
+            "dffits" => e * h.sqrt() / ((1.0-h)*s)
+            _ => e*e*h / (q.rank.to_f64()*variance*(1.0-h)*(1.0-h))
+        }
+        output.nums.push(value)
+    }
+    output
+}

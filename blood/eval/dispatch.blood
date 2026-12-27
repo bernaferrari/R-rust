@@ -1,0 +1,60 @@
+namespace rblood
+
+/// The active method records the original generic's promises. NextMethod
+/// resumes the search after the current class, without re-evaluating actuals.
+priv struct Dispatch {
+    generic: str
+    classes: Vec<str>
+    next: u64 = 0
+    actuals: Vec<Actual>
+}
+
+priv fn dispatch(mut s: Runtime, env: u64, move state: Dispatch) -> Value fails { Error, Jump } {
+    while state.next < state.classes.len() {
+        let key = "${state.generic}.${state.classes[state.next]}"
+        state.next += 1
+        if locate_binding(s, env, key).is_none() { continue }
+        let method = lookup_symbol(mut s, env, key, true)?
+        if !(method.kind is .Closure) { fail Error { message: "invalid S3 method '$key'" } }
+        let actuals = state.actuals.clone()
+        return enter_closure(mut s, method.id, actuals, .Some(move state))?
+    }
+    fail Error { message: "no applicable method for '${state.generic}'" }
+}
+
+priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    if name == "NextMethod" {
+        let .Some(state) = s.frames[env].method.clone() else { fail Error { message: "'NextMethod' called from outside a function" } }
+        return dispatch(mut s, env, move state)?
+    }
+    if env == 0 || call.args.len() < 2 { fail Error { message: "'UseMethod' used in an inappropriate fashion" } }
+    let generic = eval(mut s, env, call.args[1])?
+    if !(generic.kind is .Character) || generic.len() != 1 { fail Error { message: "invalid generic name" } }
+    let actuals = s.frames[env].actuals.clone()
+    let object = if call.args.len() > 2 {
+        eval(mut s, env, call.args[2])?
+    } else {
+        let first = s.frames[env].first.clone()
+        if first.is_empty() { fail Error { message: "no object for 'UseMethod'" } }
+        lookup_symbol(mut s, env, first, false)?
+    }
+    let classes = class_names(object)
+    if object.classes.is_empty() && object.kind is .Integer { classes.push("numeric") }
+    classes.push("default")
+    let state = Dispatch { generic: generic.text(0), classes, actuals }
+    let value = dispatch(mut s, env, move state)?
+    fail Jump.Return { target: env, value }
+}
+
+priv fn data_mask(mut s: Runtime, env: u64, data: Value) -> u64 fails { Error } {
+    if data.kind is .Environment { return data.id }
+    if data.kind is .Null { return env }
+    if !(data.kind is .List) { fail Error { message: "invalid 'envir' argument" } }
+    let frame = Frame { parent: .Some(env) }
+    for i in 0..std.num.min(data.names.len(), data.items.len()) {
+        frame.locals.insert(data.names[i].clone(), .Bound(data.items[i].clone()))
+    }
+    let scope = s.frames.len()
+    s.frames.push(move frame)
+    scope
+}

@@ -1,0 +1,89 @@
+namespace rblood
+
+priv fn option_defaults() -> Map<str, Value> {
+    let options: Map<str, Value> = Map.new()
+    options.insert("width", integer(80))
+    options.insert("digits", integer(7))
+    options.insert("scipen", integer(0))
+    options.insert("max.print", integer(99999))
+    options.insert("warn", integer(0))
+    options.insert("OutDec", string("."))
+    options.insert("prompt", string("> "))
+    options.insert("continue", string("+ "))
+    options.insert("stringsAsFactors", logical(false))
+    options.insert("na.action", string("na.omit"))
+    options
+}
+
+priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "getOption" {
+        if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "'x' must be a character string" } }
+        if s.options.lookup(args[0].text(0)) is .Some(value) { return value }
+        if args.len() > 1 { return args[1].clone() }
+        return Value {}
+    }
+    if args.len() == 1 && args[0].kind is .List { return option_builtin(mut s, name, args[0].items, args[0].names)? }
+    let result = Value { kind: .List }
+    if args.is_empty() {
+        for key in s.options.keys_view() { result.names.push(key.clone()) }
+        result.names.sort()
+        for key in result.names { result.items.push(s.options.lookup(key) ?? Value {}) }
+        return result
+    }
+    s.visible = false
+    for i in 0..args.len() {
+        let key = names.get_cloned(i) ?? ""
+        let write = !key.is_empty()
+        if !write {
+            if !(args[i].kind is .Character) || args[i].len() != 1 { fail Error { message: "invalid argument" } }
+            key = args[i].text(0)
+            s.visible = true
+        }
+        result.names.push(key.clone())
+        result.items.push(s.options.lookup(key) ?? Value {})
+        if write {
+            if args[i].kind is .Null { let _ = s.options.remove(key); continue }
+            let value = args[i].clone()
+            if key is "width" | "digits" | "max.print" | "scipen" | "warn" {
+                if !value.is_numeric() || value.len() != 1 || value.is_na(0) || !fits_integer(value.nums[0].trunc()) {
+                    fail Error { message: "invalid '$key' parameter" }
+                }
+                let n = value.nums[0].to_i64()
+                if (key == "digits" && (n < 1 || n > 22)) || (key == "width" && (n < 10 || n > 10000)) ||
+                    (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
+                value = integer(n)
+            }
+            s.options.insert(move key, move value)
+        }
+    }
+    result
+}
+
+priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "argument \"current\" is missing, with no default" } }
+    let a = args[0]
+    let b = args[1]
+    if same_value(a, b) { return logical(true) }
+    if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
+    let check = math_flag(args, names, "check.attributes", true)?
+    if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
+    let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
+    let distance: f64 = 0.0
+    let scale: f64 = 0.0
+    let n: u64 = 0
+    for i in 0..a.len() {
+        if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
+        if a.is_na(i) || a.is_nan(i) || a.nums[i] == b.nums[i] { continue }
+        if !a.nums[i].is_finite() || !b.nums[i].is_finite() { return string("Non-finite values differ") }
+        distance += (a.nums[i] - b.nums[i]).abs()
+        scale += a.nums[i].abs()
+        n += 1
+    }
+    if n == 0 { return logical(true) }
+    let relative = scale > tolerance * n.to_f64()
+    let difference = distance / (if relative { scale } else { n.to_f64() })
+    if difference <= tolerance { return logical(true) }
+    let measure = if relative { "relative" } else { "absolute" }
+    string("Mean $measure difference: ${decimal(difference, 7)}")
+}

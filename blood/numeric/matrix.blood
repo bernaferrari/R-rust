@@ -1,0 +1,205 @@
+namespace rblood
+
+// All kernels use R's column-major indexing. Validate shapes before forming
+// offsets, including inferred dimensions and zero-length axes.
+priv fn matrix_count(dims: Vec<u64>) -> u64 fails { Error } {
+    let count: u64 = 1
+    for d in dims {
+        if d > MAX_LENGTH || (d > 0 && count > MAX_LENGTH / d) { fail Error { message: "matrix too large" } }
+        count *= d
+    }
+    count
+}
+
+priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "rbind" || name == "cbind" { return bind_arrays(args, names, name == "rbind")? }
+    if name == "matrix" || name == "array" {
+        if argument(names, "data", 0) is .Some(k) && args[k].kind != .Missing {
+            return construct_matrix(name, args[k], args, names)?
+        }
+        return construct_matrix(name, missing(.Logical), args, names)?
+    }
+    if name == "diag" {
+        if args.is_empty() { fail Error { message: "argument \"nrow\" is missing, with no default" } }
+        if argument(names, "x", 0) is .Some(k) { return diagonal(args[k], args, names)? }
+        return diagonal(number(1.0), args, names)?
+    }
+    if args.is_empty() { fail Error { message: "missing matrix argument" } }
+    let x = args[0]
+    match name {
+        "solve" | "det" | "backsolve" | "forwardsolve" | "chol" => linear_algebra(name, args, names)?
+        "aperm" => permute_array(x, args, names)?
+        "asplit" => split_array(x, args, names)?
+        "drop" => drop_axes(x)
+        "t" => transpose_matrix(x)?
+        "row" | "col" | "rowSums" | "rowMeans" | "colSums" | "colMeans" => matrix_axis(name, x, args, names)?
+        _ => {
+            if args.len() < 2 || args[1].kind == .Null {
+                if name == "%*%" { fail Error { message: "matrix multiplication requires two arguments" } }
+                return matrix_product(name, x, x)?
+            }
+            matrix_product(name, x, args[1])?
+        }
+    }
+}
+
+priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !(x.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) { fail Error { message: "'data' must be of a vector type" } }
+    let dims: Vec<u64> = []
+    let byrow = false
+    if name == "matrix" {
+        let rows = checked_count(math_arg(args, names, "nrow", 1, 1.0)?)?
+        let cols = checked_count(math_arg(args, names, "ncol", 2, 1.0)?)?
+        let row_specified = if argument(names, "nrow", 1) is .Some(i) { args[i].kind != .Missing } else { false }
+        let col_specified = if argument(names, "ncol", 2) is .Some(i) { args[i].kind != .Missing } else { false }
+        if !row_specified { rows = if cols > 0 { (x.len() + cols - 1) / cols } else { 0 } }
+        else if !col_specified { cols = if rows > 0 { (x.len() + rows - 1) / rows } else { 0 } }
+        dims = [rows, cols]
+        byrow = math_arg(args, names, "byrow", 3, 0.0)? != 0.0
+    } else if argument(names, "dim", 1) is .Some(k) {
+        let d = args[k]
+        if !d.is_numeric() || d.len() == 0 { fail Error { message: "'dims' cannot be of length 0" } }
+        for i in 0..d.len() {
+            if d.is_na(i) { fail Error { message: "negative length vectors are not allowed" } }
+            dims.push(checked_count(d.nums[i])?)
+        }
+    } else {
+        dims = [x.len()]
+    }
+    let size = matrix_count(dims)?
+    let out = Value { kind: x.kind, dim: dims }
+    for i in 0..size {
+        if x.len() == 0 { append_na(mut out); continue }
+        let j = if byrow { (i % out.dim[0]) * out.dim[1] + i / out.dim[0] } else { i }
+        append_element(mut out, x, j % x.len())
+    }
+    if argument(names, "dimnames", if name == "matrix" { 4 } else { 2 }) is .Some(k) {
+        let labels = args[k]
+        if labels.kind != .Null {
+            if labels.kind != .List || labels.len() > out.dim.len() { fail Error { message: "invalid 'dimnames' argument" } }
+            let formatted = Value { kind: .List, names: labels.names.clone() }
+            for j in 0..out.dim.len() {
+                if j >= labels.len() || labels.items[j].kind == .Null { formatted.items.push(Value {}); continue }
+                if labels.items[j].len() != out.dim[j] { fail Error { message: "length of 'dimnames' [${j+1}] not equal to array extent" } }
+                formatted.items.push(coerce_vector(labels.items[j], .Character))
+            }
+            out.attrs.insert("dimnames", formatted)
+        }
+    }
+    out
+}
+
+priv fn matrix_shape(x: Value) -> (u64, u64) fails { Error } {
+    if x.dim.len() != 2 || matrix_count(x.dim)? != x.len() { fail Error { message: "a matrix is required" } }
+    (x.dim[0], x.dim[1])
+}
+
+priv fn diagonal(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !x.dim.is_empty() {
+        let (rows, cols) = matrix_shape(x)?
+        let out = Value { kind: x.kind }
+        let n = std.num.min(rows, cols)
+        for i in 0..n { append_element(mut out, x, i * (rows + 1)) }
+        let row = axis_labels(x, 0)
+        if row.len() == n && row == axis_labels(x, 1) { out.names = row }
+        return out
+    }
+    if !x.is_numeric() && x.kind != .Complex { fail Error { message: "invalid 'x' argument" } }
+    let scalar = args.len() == 1 && x.len() == 1 && x.is_numeric() && argument(names, "x", 0).is_some()
+    if scalar && x.is_na(0) { fail Error { message: "invalid 'nrow' value (too large or NA)" } }
+    let fallback = if scalar { x.nums[0] } else { x.len().to_f64() }
+    let rows = checked_count(math_arg(args, names, "nrow", 1, fallback)?)?
+    let cols = checked_count(math_arg(args, names, "ncol", 2, rows.to_f64())?)?
+    let count = matrix_count([rows, cols])?
+    let out = empty_vector(if scalar { .Double } else { x.kind }, count)
+    out.dim = [rows, cols]
+    if x.len() == 0 && count > 0 { fail Error { message: "'x' must have positive length" } }
+    for i in 0..std.num.min(rows,cols) {
+        let j = i * (rows + 1)
+        let k = i % x.len()
+        if scalar { out.nums[j] = 1.0 }
+        else if x.is_na(k) { out.mark_na(j) }
+        else {
+            out.nums[j] = x.nums[k]
+            if x.kind == .Complex { out.imag[j] = x.imag[k] }
+        }
+    }
+    out
+}
+
+priv fn transpose_matrix(x: Value) -> Value fails { Error } {
+    if !(x.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) {
+        fail Error { message: "argument is not a matrix" }
+    }
+    let (rows, cols) = if x.dim.len() <= 1 { (x.len(), 1u64) } else { matrix_shape(x)? }
+    let out = Value { kind: x.kind, dim: [cols, rows] }
+    for i in 0..rows {
+        for j in 0..cols { append_element(mut out, x, j*rows+i) }
+    }
+    if x.attrs.get_view("dimnames") is .Some(d) && d.items.len() == 2 {
+        out.attrs.insert("dimnames", Value { kind: .List, items: [d.items[1].clone(), d.items[0].clone()] })
+    } else if !x.names.is_empty() {
+        out.attrs.insert("dimnames", Value { kind: .List, items: [Value {}, Value { kind: .Character, strings: x.names.clone() }] })
+    }
+    out
+}
+
+priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let (rows, cols) = matrix_shape(x)?
+    let by_row = name.starts_with("row")
+    if name == "row" || name == "col" {
+        let out = Value { kind: .Integer, dim: x.dim.clone(), nums: Vec.with_capacity(x.len()) }
+        for i in 0..x.len() {
+            let index = if by_row { i % rows } else { i / rows }
+            out.nums.push((index + 1).to_f64())
+        }
+        return out
+    }
+    if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let remove = math_arg(args, names, "na.rm", 1, 0.0)? != 0.0
+    let out = Value { kind: .Double, names: axis_labels(x, if by_row { 0 } else { 1 }) }
+    let (n, span) = if by_row { (rows, cols) } else { (cols, rows) }
+    for i in 0..n {
+        let sum = Accumulator {}
+        let count: u64 = 0
+        let na = false
+        for j in 0..span {
+            let k = if by_row { i + j * rows } else { j + i * rows }
+            if remove && (x.is_nan(k) || x.is_na(k)) { continue }
+            na = na || x.is_na(k)
+            accumulate_number(mut sum, x.nums[k])
+            count += 1
+        }
+        math_push(mut out, if name.ends_with("Means") { accumulated_number(sum) / count.to_f64() } else { accumulated_number(sum) }, na)
+    }
+    out
+}
+
+// The strides represent transpose views, so crossprod and tcrossprod don't
+// allocate intermediate matrices.
+priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
+    if !x.is_numeric() || !y.is_numeric() { fail Error { message: "requires numeric/complex matrix/vector arguments" } }
+    let (xr, xc) = if x.dim.len() == 2 { matrix_shape(x)? } else { (x.len(), 1u64) }
+    let (yr, yc) = if y.dim.len() == 2 { matrix_shape(y)? } else { (y.len(), 1u64) }
+    let trans_x = name == "crossprod" || (name == "%*%" && x.dim.len() != 2 && (y.dim.len() != 2 || x.len() == yr))
+    let trans_y = name == "tcrossprod" || (name == "%*%" && y.dim.len() != 2 && x.dim.len() == 2 && xc == 1 && y.len() != 1)
+    let (rows, inner) = if trans_x { (xc, xr) } else { (xr, xc) }
+    let (height, cols) = if trans_y { (yc, yr) } else { (yr, yc) }
+    if inner != height { fail Error { message: "non-conformable arguments" } }
+    let size = matrix_count([rows, cols])?
+    let out = Value { kind: .Double, dim: [rows,cols], nums: Vec.with_capacity(size) }
+    for j in 0..cols {
+        for i in 0..rows {
+            let sum = Accumulator {}
+            let na = false
+            for k in 0..inner {
+                let a = if trans_x { k + i * xr } else { i + k * xr }
+                let b = if trans_y { j + k * yr } else { k + j * yr }
+                na = na || x.is_na(a) || y.is_na(b)
+                accumulate_number(mut sum, x.nums[a] * y.nums[b])
+            }
+            math_push(mut out, accumulated_number(sum), na)
+        }
+    }
+    out
+}

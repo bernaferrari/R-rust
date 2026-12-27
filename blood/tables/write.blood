@@ -1,0 +1,107 @@
+namespace rblood
+
+priv struct TableStyle {
+    separator: str
+    eol: str
+    na: str
+    decimal_mark: str
+    quote: bool
+    double: bool
+    rows: bool
+    header: bool
+    blank_header: bool
+}
+
+priv fn table_style(name: str, args: Vec<Value>, names: Vec<str>) -> TableStyle {
+    let csv_mode = name != "write.table"
+    let rows = io_flag(args, names, "row.names", 8, true)
+    let cols = argument(names, "col.names", 9)
+    let placeholder = cols is .Some(k) && args[k].is_na(0)
+    let separator = if csv_mode { if name == "write.csv" { "," } else { ";" } }
+        else { io_string(args, names, "sep", 4, " ") }
+    let decimal_mark = if csv_mode { if name == "write.csv" { "." } else { "," } }
+        else { io_string(args, names, "dec", 7, ".") }
+    TableStyle {
+        separator, decimal_mark, rows
+        quote: io_flag(args, names, "quote", 3, true)
+        double: csv_mode || io_string(args, names, "qmethod", 10, "escape") == "double"
+        eol: io_string(args, names, "eol", 5, "\n")
+        na: io_string(args, names, "na", 6, "NA")
+        header: csv_mode || placeholder || io_flag(args, names, "col.names", 9, true)
+        blank_header: rows && (csv_mode || placeholder)
+    }
+}
+
+// write.csv quotes all character fields, even if no delimiter is present.
+// Use the CSV package for RFC escaping, and escape-mode quoting for write.table.
+priv fn table_string(mut out: std.bytes.Bytes, s: str, style: TableStyle) {
+    if !style.quote { out.push_str(s); return }
+    if style.double && style.separator.len() == 1 {
+        let opts = csv.Options { delimiter: style.separator.byte(0) }
+        if csv.needs_quotes(s, opts) { csv.write_field(mut out, s, opts); return }
+    }
+    out.push_byte('"')
+    out.push_str(s.replace("\"", if style.double { "\"\"" } else { "\\\"" }))
+    out.push_byte('"')
+}
+
+priv fn table_cell(mut out: std.bytes.Bytes, col: Value, row: u64, style: TableStyle) fails { Error } {
+    if row >= col.len() { fail Error { message: "invalid column length" } }
+    if col.is_na(row) || col.is_nan(row) { out.push_str(style.na); return }
+    if col.kind == .Character || col.classes.contains("factor") {
+        table_string(mut out, factor_label(col, row), style)
+    } else if col.kind is .Double | .Complex {
+        out.push_str(col.text(row).replace(".", style.decimal_mark))
+    } else if col.kind is .Logical | .Integer | .Raw { out.push_str(col.text(row)) }
+    else { fail Error { message: "unsupported column type '${storage_name(col.kind)}'" } }
+}
+
+priv fn serialize_table(x: Value, style: TableStyle) -> str fails { Error } {
+    let frame = x.classes.contains("data.frame")
+    let matrix = x.dim.len() == 2
+    let rows = row_count(x)
+    let cols = if frame { x.items.len() } else if matrix { x.dim[1] } else { 1 }
+    let row_labels = attribute(x, "rownames")
+    let col_labels = if frame { x.names.clone() } else { axis_labels(x, 1) }
+    let out = std.bytes.Bytes.new()
+    if style.header {
+        if cols == 0 || style.blank_header { table_string(mut out, "", style) }
+        for j in 0..cols {
+            if j > 0 || style.blank_header { out.push_str(style.separator) }
+            table_string(mut out, col_labels.get_cloned(j) ?? "V${j + 1}", style)
+        }
+        out.push_str(style.eol)
+    }
+    for i in 0..rows {
+        if style.rows { table_string(mut out, row_labels.strings.get_cloned(i) ?? "${i + 1}", style) }
+        for j in 0..cols {
+            if j > 0 || style.rows { out.push_str(style.separator) }
+            if frame { table_cell(mut out, x.items[j], i, style)? }
+            else { table_cell(mut out, x, i + j * rows, style)? }
+        }
+        out.push_str(style.eol)
+    }
+    out.to_str() catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table output" } }
+}
+
+priv fn write_table(mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(target) = argument(names, "x", 0) else { fail Error { message: "missing data argument" } }
+    let output = serialize_table(args[target], table_style(name, args, names))?
+    let .Some(k) = argument(names, "file", 1) else { return string(output) }
+    if args[k].kind == .Character && args[k].text(0).is_empty() { return string(output) }
+    let encoding = io_string(args, names, "fileEncoding", 11, "")
+    if encoding == "latin1" {
+        let bytes: Vec<u8> = []
+        for c in output.chars() {
+            if c > 255 { fail Error { message: "character is not representable in latin1" } }
+            bytes.push(c.to_u8())
+        }
+        write_data(mut files, args[k], bytes)?
+    } else if args[k].kind == .Character {
+        if args[k].len() != 1 || args[k].is_na(0) { fail Error { message: "invalid file argument" } }
+        file_cat(mut files, args[k].text(0), output, io_flag(args, names, "append", 2, false))?
+    } else {
+        write_data(mut files, args[k], std.bytes.of_str(output))?
+    }
+    Value {}
+}

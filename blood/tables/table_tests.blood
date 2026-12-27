@@ -1,0 +1,45 @@
+namespace rblood
+
+test "CSV quoted records, explicit column types and nonfinite values" {
+    let s = "name,value,code\n\"tea, green\",1.5,01\n\"multi\nline\",NA,02\nx,NaN,03\ny,-Inf,04\n"
+    let types = Value { kind: .Character, strings: ["character", "numeric", "character"] }
+    let frame = read_table(s, "read.csv", [types], ["colClasses"])?
+    assert frame_rows(frame) == 4 && frame.items[0].strings[0] == "tea, green"
+    assert frame.items[0].strings[1] == "multi\nline" && frame.items[2].strings[0] == "01"
+    assert frame.items[1].is_na(1) && frame.items[1].is_nan(2)
+    assert frame.items[1].nums[3] == std.f64.NEG_INFINITY
+}
+
+test "CSV output round trips integer predictors and double predictions through virtual files" {
+    let files = Files {}
+    initialize_files(mut files)
+    let predictors = Value { kind: .Double, nums: [-1.0, 0.0, 1.0] }
+    let predicted = Value { kind: .Double, nums: [0.335054976676748, 0.449814658816348, 0.570176323883755] }
+    let frame = data_frame([predictors, predicted.clone()], ["x", "probability"])?
+    let _ = write_table(mut files, "write.csv", [frame, string("fit.csv"), logical(false)], ["", "", "row.names"])?
+    let text = file_text(files, "fit.csv")?
+    assert text.starts_with("\"x\",\"probability\"\n-1,0.335054976676748\n")
+    let round_trip = read_table(text, "read.csv", [], [])?
+    assert round_trip.items[0].kind == .Integer && round_trip.items[1].nums == predicted.nums
+}
+
+test "merge expands duplicate keys and aggregate groups all matched observations" {
+    let files = Files {}
+    let sales = table_builtin(mut files, "read.csv", [string("store,x\nA,2\nB,4\nA,3\nC,1")], ["text"])?
+    let regions = read_table("store,r\nA,north\nA,east\nB,south", "read.csv", [], [])?
+    let joined = merge_tables([sales, regions, logical(true)], ["", "", "all.x"])?
+    assert frame_rows(joined) == 6 && joined.items[2].is_na(5)
+    let groups = named_list([joined.items[2].clone()], ["r"])?
+    let result = aggregate_table([joined.items[1].clone(), groups, string("sum")], ["", "", ""])?
+    assert result.items[0].strings == ["east", "north", "south"]
+    assert result.items[1].nums == [5.0, 5.0, 4.0]
+}
+
+test "xtabs sums response values with the first dimension varying fastest" {
+    let frame = read_table("a,b,w\nx,m,2\ny,m,3\nx,n,4\nx,m,5", "read.csv", [], [])?
+    let groups = as_call([symbol("+"), symbol("a"), symbol("b")], [])?
+    let formula = as_call([symbol("~"), symbol("w"), groups], [])?
+    let out = cross_formula([formula, frame], ["", "data"])?
+    assert out.dim == [2, 2] && out.nums == [7.0, 3.0, 4.0, 0.0]
+    assert axis_labels(out, 0) == ["x", "y"] && axis_labels(out, 1) == ["m", "n"]
+}

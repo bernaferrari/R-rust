@@ -1,0 +1,44 @@
+namespace rblood
+
+test "device clips lines, separates missing observations, escapes user text and writes on close" {
+    let d = Device {}
+    let fs = Files {}
+    let _ = graphics_builtin(mut d,mut fs,"svg",[string("x.svg")],[""])?
+    let y = Value { kind: .Double, nums: [1.0,2.0,0.0,4.0,5.0], na: [false,false,true] }
+    let _ = graphics_builtin(mut d,mut fs,"plot",[y,string("o"),string("<x> & y")],["","type","main"])?
+    let _ = graphics_builtin(mut d,mut fs,"abline",[number(3.0)],["h"])?
+    assert entry_id(fs,"x.svg").is_none()
+    let _ = graphics_builtin(mut d,mut fs,"dev.off",[],[])?
+    let svg = file_text(fs,"x.svg")?
+    assert svg.contains("clip-path=\"url(#plot)\"")
+    assert svg.contains("&lt;x&gt; &amp; y")
+    assert svg.split("<circle").len() == 5
+    assert svg.contains("<line ")
+    assert svg.ends_with("</svg>\n")
+    assert !d.active
+}
+
+test "histogram and barplot return computed results without opening a device" {
+    let d = Device {}
+    let fs = Files {}
+    let x = Value { kind: .Integer, nums: [1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0] }
+    let h = graphics_builtin(mut d,mut fs,"hist",[x.clone(),logical(false)],["","plot"])?
+    assert h.items[1].len() == 5
+    assert h.items[1].nums[0] == 2.0
+    assert h.items[1].nums[4] == 2.0
+    let bars = graphics_builtin(mut d,mut fs,"barplot",[x,logical(false)],["","plot"])?
+    assert bars.nums[0] == 0.7
+    assert !d.active
+}
+
+test "SVG device rejects unsafe paint attributes and numbers plot pages" {
+    let d = Device {}
+    let fs = Files {}
+    let _ = graphics_builtin(mut d,mut fs,"svg",[string("page-%03d.svg")],[""])?
+    assert (try graphics_builtin(mut d,mut fs,"plot",[integer(2),string("url(https://example.org)")],["","col"])).is_err()
+    let _ = graphics_builtin(mut d,mut fs,"plot",[integer(1)],[""])?
+    let _ = graphics_builtin(mut d,mut fs,"barplot",[Value { kind: .Double, nums: [1.0,2.0], names: ["A","B"] }],[""])?
+    let _ = graphics_builtin(mut d,mut fs,"dev.off",[],[])?
+    assert file_text(fs,"page-001.svg")?.contains("<circle ")
+    assert file_text(fs,"page-002.svg")?.contains(">B</text>")
+}

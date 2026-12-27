@@ -1,0 +1,242 @@
+namespace rblood
+
+/// Syntax outlives the call that parsed it. A closure can refer back to
+/// a body or a promise from any earlier submission in the same session.
+pub struct Session {
+    priv runtime: Runtime = Runtime {}
+}
+
+priv struct Runtime {
+    code: Vec<rblood.syntax.Node> = []
+    frames: Vec<Frame> = [Frame {}, Frame {}]
+    closures: Vec<Closure> = []
+    promises: Vec<Promise> = []
+    output: str = ""
+    diagnostics: str = ""
+    visible: bool = false
+    captures: u64 = 0
+    depth: u64 = 0
+    steps: u64 = 0
+    current_call: Option<u64> = .None
+    options: Map<str, Value> = option_defaults()
+    files: Files = Files {}
+    device: Device = Device {}
+    random: Random = Random {}
+    quiet_warnings: bool = false
+    quiet_messages: bool = false
+    handlers: Vec<Handler> = []
+    restart: str = ""
+}
+
+@derive(Copy)
+priv struct Closure {
+    node: u64
+    env: u64
+}
+
+priv struct Frame {
+    parent: Option<u64> = .None
+    locals: Map<str, Binding> = Map.new()
+    dots: Vec<Actual> = []
+    has_dots: bool = false
+    exits: Vec<u64> = []
+    actuals: Vec<Actual> = []
+    first: str = ""
+    invocation: Option<u64> = .None
+    method: Option<Dispatch> = .None
+}
+
+priv enum Binding {
+    Bound(Value)
+    Lazy(u64)
+}
+
+priv struct Actual {
+    name: str
+    promise: u64
+}
+
+priv struct Promise {
+    node: u64 = 0
+    env: u64 = 0
+    absent: bool = false
+    forcing: bool = false
+    result: Option<Value> = .None
+}
+
+priv enum Jump {
+    Muffle
+    Return { target: u64, value: Value }
+    Break(u64)
+    Next(u64)
+}
+
+pub fn Session.new() -> Session { Session {} }
+
+/// Evaluate script-style, collecting visible expressions and explicit output.
+/// The last value is returned even when its automatic printing was suppressed.
+pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
+    s.runtime.output = ""
+    s.runtime.diagnostics = ""
+    s.runtime.steps = 0
+    s.runtime.visible = false
+    let roots = install_source(mut s.runtime, source)?
+    let value = Value {}
+    for root in roots {
+        value = eval(mut s.runtime, 0, root) catch {
+            Jump.Muffle => fail Error { message: "no restart available" }
+            Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
+            Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
+            Error { message, call } => fail Error { message, call }
+        }
+        if s.runtime.visible { s.runtime.output.push(render(value)) }
+    }
+    value
+}
+
+pub fn Session.output(s: Session) -> str { s.runtime.output.clone() }
+pub fn Session.diagnostics(s: Session) -> str { s.runtime.diagnostics.clone() }
+pub fn Session.visible(s: Session) -> bool { s.runtime.visible }
+
+priv fn locate_binding(s: Runtime, env: u64, name: str) -> Option<u64> {
+    let scope = env
+    loop {
+        if s.frames[scope].locals.contains(name) { return .Some(scope) }
+        let .Some(parent) = s.frames[scope].parent else { return .None }
+        scope = parent
+    }
+}
+
+priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) {
+    s.frames[env].locals.insert(name.clone(), .Bound(move value))
+}
+
+priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value fails { Error, Jump } {
+    if s.promises[id].result is .Some(value) { return value.clone() }
+    if s.promises[id].forcing {
+        fail Error { message: "promise already under evaluation: recursive default argument reference or earlier problems?" }
+    }
+    let node = s.promises[id].node
+    let env = s.promises[id].env
+    if s.code[node].kind is .Missing {
+        fail missing_argument(s, caller, name)
+    }
+    s.promises[id].forcing = true
+    defer { s.promises[id].forcing = false }
+    let result = eval(mut s, env, node)?
+    s.promises[id].result = .Some(result.clone())
+    result
+}
+
+priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Value fails { Error, Jump } {
+    let scope = env
+    while locate_binding(s, scope, name) is .Some(frame) {
+        let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
+        let value = match binding {
+            .Bound(x) => x.clone()
+            .Lazy(p) => force_promise(mut s, p, name, env)?
+        }
+        if value.kind is .Missing { fail missing_argument(s, env, name) }
+        if !callable || value.kind is .Closure | .Builtin { return value }
+        let .Some(parent) = s.frames[frame].parent else { break }
+        scope = parent
+    }
+    if is_builtin(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
+    if callable { fail Error { message: "could not find function \"$name\"" } }
+    match name {
+        "pi" => number(std.f64.PI)
+        ".Machine" => Value { kind: .List, names: ["double.eps", "double.xmin", "double.xmax", "integer.max"],
+            items: [number(std.f64.EPSILON), number(std.f64.MIN_POSITIVE), number(std.f64.MAX), integer(2147483647)] }
+        "T" => logical(true)
+        "F" => logical(false)
+        ".GlobalEnv" => Value { kind: .Environment }
+        "letters" | "LETTERS" => {
+            let letters = if name == "letters" { "abcdefghijklmnopqrstuvwxyz" } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZ" }
+            let out = Value { kind: .Character }
+            for i in 0..26 { out.strings.push(letters[i..i+1].clone()) }
+            out
+        }
+        _ => fail Error { message: "object '$name' not found" }
+    }
+}
+
+priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
+    s.steps += 1
+    s.depth += 1
+    defer { s.depth -= 1 }
+    s.visible = true
+    let node = s.code[id].clone()
+    let text = node.text
+    match node.kind {
+        .Number | .Integer | .Imaginary => {
+            let x = std.num.parse_f64(text) catch {
+                std.Malformed { .. } => fail Error { message: "invalid numeric constant '$text'" }
+            }
+            if node.kind is .Imaginary { return Value { kind: .Complex, nums: [0.0], imag: [x] } }
+            if node.kind is .Integer && x >= -2147483647.0 && x <= 2147483647.0 && x == x.trunc() {
+                return integer(x.to_i64())
+            }
+            number(x)
+        }
+        .String => string(text)
+        .Missing => Value { kind: .Missing }
+        .Function => {
+            s.captures += 1
+            let id_closure = s.closures.len()
+            s.closures.push(Closure { node: id, env })
+            Value { kind: .Closure, id: id_closure, strings: [syntax_text(s, id, 0)] }
+        }
+        .Call => {
+            let saved = s.current_call
+            s.current_call = .Some(id)
+            defer { s.current_call = saved }
+            eval_call(mut s, env, node) catch {
+                Error { message, call } => {
+                    let head = s.code[node.args[0]].text
+                    if !call.is_empty() || head is "stop" | "stopifnot" | "tryCatch" | "{" | "(" | "<-" | "=" ||
+                        message.ends_with("is missing, with no default") {
+                        fail Error { message, call }
+                    }
+                    fail Error { message, call: syntax_text(s, id, 0) }
+                }
+                _ => ?
+            }
+        }
+        .Symbol | .Quoted => {
+            if node.kind is .Symbol {
+                match text {
+                    "NULL" => return Value {}
+                    "NA" => return missing(.Logical)
+                    "NA_integer_" => return missing(.Integer)
+                    "NA_real_" => return missing(.Double)
+                    "NA_character_" => return missing(.Character)
+                    "NA_complex_" => return missing(.Complex)
+                    "NaN" => return number(std.f64.NAN)
+                    "Inf" => return number(std.f64.INFINITY)
+                    "TRUE" => return logical(true)
+                    "FALSE" => return logical(false)
+                    _ => {}
+                }
+            }
+            let result = lookup_symbol(mut s, env, text, false)?
+            s.visible = true
+            result
+        }
+    }
+}
+
+/// Exchange bytes with the guest filesystem without granting an R script
+/// permission to access host paths. Each session starts with a fresh store.
+pub fn Session.write_file(mut s: Session, path: str, move bytes: Vec<u8>) fails { Error } {
+    initialize_files(mut s.runtime.files)
+    let id = write_target(mut s.runtime.files, path, false)?
+    s.runtime.files.entries[id].bytes = move bytes
+}
+
+pub fn Session.read_file(s: Session, path: str) -> Vec<u8> fails { Error } {
+    let .Some(id) = entry_id(s.runtime.files, path) else { fail Error { message: "file '$path' not found" } }
+    if s.runtime.files.entries[id].directory { fail Error { message: "'$path' is a directory" } }
+    s.runtime.files.entries[id].bytes.clone()
+}

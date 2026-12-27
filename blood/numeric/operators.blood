@@ -1,0 +1,180 @@
+namespace rblood
+
+priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
+    if args.len() == 1 && (op == "+" || op == "-" || op == "!") {
+        return math_unary(op, args[0])?
+    }
+    if args.len() != 2 || op == "!" {
+        fail Error { message: "invalid number of arguments to '$op'" }
+    }
+    let x = args[0]
+    let y = args[1]
+    let compare = match op { "==" | "!=" | "<" | ">" | "<=" | ">=" => true, _ => false }
+    let boolean = op == "&" || op == "|" || op == "xor"
+    let complex = x.kind == .Complex || y.kind == .Complex
+    let text = x.kind == .Character || y.kind == .Character || !x.levels.is_empty() || !y.levels.is_empty()
+    if compare && (x.kind == .List || y.kind == .List) {
+        fail Error { message: "comparison of these types is not implemented" }
+    }
+    if compare && !text && complex && op != "==" && op != "!=" && x.len() != 0 && y.len() != 0 {
+        fail Error { message: "invalid comparison with complex values" }
+    }
+    if compare && !x.levels.is_empty() && !y.levels.is_empty() && x.levels != y.levels {
+        fail Error { message: "level sets of factors are different" }
+    }
+    for a in args {
+        if !a.is_numeric() && !(a.kind is .Complex | .Null) && !(compare && a.kind == .Character) {
+            fail Error { message: "non-numeric argument to binary operator" }
+        }
+    }
+    if !x.dim.is_empty() && !y.dim.is_empty() && x.dim != y.dim {
+        fail Error { message: "non-conformable arrays" }
+    }
+    if complex && (op == "%%" || op == "%/%") && x.len() != 0 && y.len() != 0 {
+        fail Error { message: "unimplemented complex operation" }
+    }
+    let kind: Type = if compare || boolean { .Logical }
+        else if complex { .Complex }
+        else if x.kind == .Double || y.kind == .Double || op == "/" || op == "^" || x.kind == .Null || y.kind == .Null { .Double }
+        else { .Integer }
+    if x.len() == 0 || y.len() == 0 { return Value { kind } }
+    let out = if x.len() > y.len() || (x.len() == y.len() && (y.dim.is_empty() || !x.dim.is_empty())) {
+        numeric_like(x, kind)
+    } else {
+        numeric_like(y, kind)
+    }
+    if out.names.is_empty() && x.len() == y.len() && out.dim.is_empty() {
+        out.names = y.names.clone()
+    }
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let j = i % x.len()
+        let k = i % y.len()
+        let x_na = x.is_na(j)
+        let y_na = y.is_na(k)
+        if compare && text {
+            let a = factor_label(x,j)
+            let b = factor_label(y,k)
+            if op != "==" && op != "!=" && (x.classes.contains("factor") || y.classes.contains("factor")) {
+                let ordered = x.classes.contains("ordered") || y.classes.contains("ordered")
+                let levels = if x.classes.contains("ordered") { x.levels } else { y.levels }
+                let left = factor_position(levels,a)
+                let right = factor_position(levels,b)
+                let unknown = x_na || y_na || !ordered || left == levels.len() || right == levels.len()
+                let result = match op { "<" => left < right, ">" => left > right, "<=" => left <= right, _ => left >= right }
+                math_push(mut out,math_truth(result),unknown)
+            } else {
+                math_push(mut out,math_truth(order_strings(op,a,b)),x_na || y_na)
+            }
+            continue
+        }
+        let a = x.nums[j]
+        let b = y.nums[k]
+        let ia = if x.kind == .Complex { x.imag[j] } else { 0.0 }
+        let ib = if y.kind == .Complex { y.imag[k] } else { 0.0 }
+        let a_unknown = x_na || a.is_nan() || ia.is_nan()
+        let b_unknown = y_na || b.is_nan() || ib.is_nan()
+        if compare {
+            let result = match op {
+                "==" => a == b && ia == ib
+                "!=" => a != b || ia != ib
+                "<" => a < b
+                ">" => a > b
+                "<=" => a <= b
+                _ => a >= b
+            }
+            math_push(mut out, math_truth(result), a_unknown || b_unknown)
+        } else if boolean {
+            let p = a != 0.0 || ia != 0.0
+            let q = b != 0.0 || ib != 0.0
+            let decisive = op != "xor" && ((!a_unknown && p == (op == "|")) || (!b_unknown && q == (op == "|")))
+            let result = match op { "|" => p || q, "&" => p && q, _ => p != q }
+            math_push(mut out, math_truth(result), !decisive && (a_unknown || b_unknown))
+        } else if op == "^" && ((!x_na && a == 1.0 && ia == 0.0) || (!y_na && b == 0.0 && ib == 0.0)) {
+            out.nums.push(1.0)
+            if complex { out.imag.push(0.0) }
+        } else if complex {
+            let pair = complex_operation(op, a, ia, b, ib)
+            math_push(mut out, pair.0, x_na || y_na)
+            out.imag.push(pair.1)
+        } else {
+            math_push(mut out, real_operation(op, a, b), x_na || y_na)
+        }
+    }
+    out
+}
+
+priv fn factor_position(levels: Vec<str>, label: str) -> u64 {
+    for i in 0..levels.len() { if label == levels[i] { return i } }
+    levels.len()
+}
+
+priv fn order_strings(op: str, a: str, b: str) -> bool {
+    match op { "==" => a == b, "!=" => a != b, "<" => a < b, ">" => a > b, "<=" => a <= b, _ => a >= b }
+}
+
+priv fn real_operation(op: str, a: f64, b: f64) -> f64 {
+    match op {
+        "+" => a + b
+        "-" => a - b
+        "*" => a * b
+        "/" => a / b
+        "^" => a.pow(b)
+        "%/%" => if b == 0.0 { a / b } else { (a / b).floor() }
+        _ => if b == 0.0 { std.f64.NAN }
+            else if b.is_infinite() && a.is_finite() { if a == 0.0 || (a > 0.0) == (b > 0.0) { a } else { b } }
+            else { a - b * (a / b).floor() }
+    }
+}
+
+priv fn complex_operation(op: str, a: f64, ia: f64, b: f64, ib: f64) -> (f64, f64) {
+    match op {
+        "+" => (a + b, ia + ib)
+        "-" => (a - b, ia - ib)
+        "*" => (a * b - ia * ib, a * ib + ia * b)
+        "/" => complex_quotient(a,ia,b,ib)
+        _ => {
+            if ib == 0.0 && b == -1.0 { return complex_quotient(1.0,0.0,a,ia) }
+            if ib == 0.0 && b == 2.0 { return (a*a-ia*ia,2.0*a*ia) }
+            if a == 0.0 && ia == 0.0 && ib == 0.0 { return (a.pow(b), 0.0) }
+            let r = a.hypot(ia).ln()
+            let theta = ia.atan2(a)
+            let amplitude = (b * r - ib * theta).exp()
+            let phase = b * theta + ib * r
+            (amplitude * phase.cos(), amplitude * phase.sin())
+        }
+    }
+}
+
+priv fn math_unary(op: str, x: Value) -> Value fails { Error } {
+    if !x.is_numeric() && x.kind != .Complex {
+        if op == "!" && x.len() == 0 { return Value { kind: .Logical } }
+        fail Error { message: "invalid argument to unary operator" }
+    }
+    let kind: Type = if op == "!" { .Logical } else if x.kind == .Logical { .Integer } else { x.kind }
+    let out = numeric_like(x, kind)
+    for i in 0..x.len() {
+        let n = x.nums[i]
+        let im = if x.kind == .Complex { x.imag[i] } else { 0.0 }
+        if op == "!" {
+            math_push(mut out, math_truth(n == 0.0 && im == 0.0), x.is_na(i) || n.is_nan() || im.is_nan())
+        } else {
+            math_push(mut out, if op == "-" { -n } else { n }, x.is_na(i))
+            if kind == .Complex { out.imag.push(if op == "-" { -im } else { im }) }
+        }
+    }
+    out
+}
+
+// Normalize first so that a divisor around 1e300 or 1e-300 does not
+// overflow or underflow when computing its squared magnitude.
+priv fn complex_quotient(a: f64, ia: f64, b: f64, ib: f64) -> (f64,f64) {
+    let scale = b.abs().max(ib.abs())
+    if scale == 0.0 { return (a/b,ia/b) }
+    if scale.is_infinite() && a.is_finite() && ia.is_finite() { return (0.0,0.0) }
+    let u = b/scale
+    let v = ib/scale
+    let d = u*u+v*v
+    let x = a/scale
+    let y = ia/scale
+    ((x*u+y*v)/d,(y*u-x*v)/d)
+}

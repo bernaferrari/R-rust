@@ -1,0 +1,273 @@
+namespace rblood
+
+priv fn frame_rows(v: Value) -> u64 {
+    if v.attrs.get_view("row.names") is .Some(rows) { return rows.len() }
+    if !v.items.is_empty() { return v.items[0].len() }
+    0
+}
+
+priv fn row_numbers(n: u64) -> Value {
+    Value { kind: .Integer, nums: Vec.from_fn(n) { i => (i + 1).to_f64() } }
+}
+
+priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let frame = Value { kind: .List, classes: ["data.frame"] }
+    let n: u64 = 0
+    for i in 0..args.len() {
+        let name = names.get_cloned(i) ?? ""
+        if name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
+           name == "check.rows" || name == "fix.empty.names" || args[i].kind == .Null { continue }
+        n = std.num.max(n, args[i].len())
+        frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
+        frame.items.push(args[i].clone())
+    }
+    for col in mut frame.items {
+        if col.len() != n {
+            if col.len() == 0 || n % col.len() != 0 {
+                fail Error { message: "arguments imply differing number of rows: ${col.len()}, $n" }
+            }
+            let idx = Vec.from_fn(n) { i => i % col.len() }
+            let repeated = gather(col, idx, false)
+            col = move repeated
+        }
+    }
+    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) { args[i].clone() } else { row_numbers(n) }
+    if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }
+    frame.attrs.insert("row.names", move rows)
+    frame
+}
+
+priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fails { Error } {
+    let v = args[0]
+    let cols = subscripts(args[if two_axes { 2 } else { 1 }], v.len(), v.names)?
+    let out = Value { kind: .List, classes: ["data.frame"] }
+    let labels = v.attrs.lookup("row.names") ?? row_numbers(frame_rows(v))
+    let rows = if two_axes {
+        subscripts(args[1], labels.len(), coerce_vector(labels, .Character).strings)?
+    } else { positions(labels.len()) }
+    for col in cols {
+        if col >= v.items.len() { fail Error { message: "undefined columns selected" } }
+        let column = gather(v.items[col], rows, false)
+        if two_axes && drop && cols.len() == 1 { return column }
+        out.names.push(v.names.get_cloned(col) ?? "")
+        out.items.push(move column)
+    }
+    out.attrs.insert("row.names", gather(labels, rows, false))
+    out
+}
+
+priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value fails { Error } {
+    let out = Value { kind: .Integer, classes: ["factor"] }
+    if ordered || numeric_arg(args, names, "ordered", 5, 0.0) != 0.0 { out.classes = ["ordered", "factor"] }
+    let data = args.get_cloned(0) ?? Value {}
+    out.names = data.names.clone()
+    if argument(names, "levels", 1) is .Some(i) {
+        out.levels = coerce_vector(args[i], .Character).strings
+    } else {
+        let seen: Set<str> = Set.new()
+        let indices: Vec<u64> = []
+        for i in 0..data.len() {
+            if !data.is_na(i) && seen.insert(factor_label(data, i)) { indices.push(i) }
+        }
+        indices.sort_by { a, b => vector_order(data, a, b) }
+        for i in indices { out.levels.push(factor_label(data, i)) }
+    }
+    let codes: Map<str, u64> = Map.new()
+    for i in 0..out.levels.len() {
+        if codes.contains(out.levels[i]) { fail Error { message: "factor level [${i + 1}] is duplicated" } }
+        codes.insert(out.levels[i].clone(), i + 1)
+    }
+    for i in 0..data.len() {
+        let code = codes.lookup(factor_label(data, i)) ?? 0
+        if data.is_na(i) || code == 0 { append_na(mut out) } else { out.nums.push(code.to_f64()) }
+    }
+    if argument(names, "labels", 2) is .Some(i) {
+        let tags = coerce_vector(args[i], .Character)
+        if tags.len() == 1 {
+            for j in 0..out.levels.len() { out.levels[j] = "${tags.strings[0]}${j + 1}" }
+        } else if tags.len() == out.levels.len() {
+            out.levels = tags.strings
+        } else { fail Error { message: "invalid 'labels'" } }
+    }
+    out
+}
+
+priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() == 1 && args[0].kind == .List {
+        return cross_counts(args[0].items, args[0].names, Value {}, false)?
+    }
+    let cols: Vec<Value> = []
+    let labels: Vec<str> = []
+    for i in 0..args.len() {
+        let key = names.get_cloned(i) ?? ""
+        if key is "exclude" | "dnn" | "useNA" | "deparse.level" { continue }
+        cols.push(args[i].clone())
+        labels.push(move key)
+    }
+    if argument(names, "dnn", std.u64.MAX) is .Some(k) {
+        if args[k].len() != cols.len() { fail Error { message: "invalid dimension names" } }
+        labels = coerce_vector(args[k], .Character).strings
+    }
+    cross_counts(cols, labels, Value {}, false)?
+}
+
+// A linear cell index is shared by table, xtabs and tapply. This keeps
+// factor ordering and missing-group handling independent of the reduction.
+priv struct GroupIndex {
+    offsets: Vec<u64>
+    dim: Vec<u64>
+    dimnames: Value
+    size: u64
+}
+
+priv fn group_index(cols: Vec<Value>, labels: Vec<str>) -> GroupIndex fails { Error } {
+    if cols.is_empty() { fail Error { message: "nothing to tabulate" } }
+    let n = cols[0].len()
+    let offsets: Vec<u64> = Vec.filled(n, 0)
+    let dimnames = Value { kind: .List }
+    for label in labels {
+        if !label.is_empty() { dimnames.names = labels.clone(); break }
+    }
+    let dim: Vec<u64> = []
+    let size: u64 = 1
+    for col in cols {
+        if col.len() != n { fail Error { message: "all arguments must have the same length" } }
+        let f = grouped_factor(col, false)?
+        let width = f.levels.len()
+        if width > 0 && size > MAX_LENGTH / width { fail Error { message: "table is too large" } }
+        for i in 0..n {
+            if f.is_na(i) || offsets[i] == NA_INDEX { offsets[i] = NA_INDEX; continue }
+            if i >= f.nums.len() || !(f.nums[i] >= 1.0 && f.nums[i] <= width.to_f64()) {
+                fail Error { message: "malformed factor" }
+            }
+            offsets[i] += (f.nums[i].to_u64() - 1) * size
+        }
+        size *= width
+        dim.push(width)
+        dimnames.items.push(Value { kind: .Character, strings: f.levels.clone() })
+    }
+    GroupIndex { offsets, dim, dimnames, size }
+}
+
+priv fn cross_counts(cols: Vec<Value>, labels: Vec<str>, weights: Value, remove_na: bool) -> Value fails { Error } {
+    let layout = group_index(cols, labels)?
+    let weighted = weights.kind != .Null
+    if weighted && (weights.len() != layout.offsets.len() || !(weights.kind is .Integer | .Logical | .Double)) {
+        fail Error { message: "invalid response in contingency table" }
+    }
+    let counts = empty_vector(if weights.kind == .Double { .Double } else { .Integer }, layout.size)
+    counts.dim = layout.dim.clone()
+    counts.classes = ["table"]
+    counts.attrs.insert("dimnames", layout.dimnames.clone())
+    for i in 0..layout.offsets.len() {
+        let j = layout.offsets[i]
+        if j == NA_INDEX || (remove_na && (weights.is_na(i) || weights.is_nan(i))) { continue }
+        if !weighted { counts.nums[j] += 1.0 }
+        else if weights.is_na(i) { counts.mark_na(j) }
+        else { counts.nums[j] += weights.nums[i] }
+    }
+    counts
+}
+
+priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
+    if !v.classes.contains("factor") {
+        v.levels = coerce_vector(labels, .Character).strings
+        return
+    }
+    let mapped = Value { kind: .Character }
+    if labels.kind == .List {
+        if labels.names.len() != labels.items.len() { fail Error { message: "list must be named" } }
+        mapped.strings = v.levels.clone()
+        for i in 0..labels.len() {
+            for key in labels.items[i].strings {
+                let j = name_index(v.levels, key, false)
+                if j != NA_INDEX { mapped.strings[j] = labels.names[i].clone() }
+            }
+        }
+    } else {
+        if labels.len() < v.levels.len() { fail Error { message: "number of levels differs" } }
+        mapped = coerce_vector(labels, .Character)
+    }
+    let distinct: Vec<str> = []
+    let codes: Vec<u64> = []
+    for j in 0..mapped.len() {
+        if mapped.is_na(j) { codes.push(0); continue }
+        let idx = distinct.index_of(mapped.strings[j]) ?? distinct.len()
+        if idx == distinct.len() { distinct.push(mapped.strings[j].clone()) }
+        codes.push(idx + 1)
+    }
+    for i in 0..v.nums.len() {
+        if v.is_na(i) { continue }
+        if !(v.nums[i] >= 1.0 && v.nums[i] <= codes.len().to_f64()) { fail Error { message: "malformed factor" } }
+        let code = codes[v.nums[i].to_u64() - 1]
+        if code == 0 { v.mark_na(i) }
+        v.nums[i] = code.to_f64()
+    }
+    v.levels = move distinct
+}
+
+priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {
+    if column.len() == rows { return column.clone() }
+    if column.len() == 0 || column.len() > rows || rows % column.len() != 0 {
+        fail Error { message: "replacement has ${column.len()} rows, data has $rows" }
+    }
+    gather(column, Vec.from_fn(rows) { i => i % column.len() }, false)
+}
+
+/// A data frame is a list of equal-length columns. Replace whole columns
+/// or apply the row subscript inside each selected column, then restore
+/// the frame attributes only once the shape has been checked.
+priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
+    let x = args[0]
+    let n = frame_rows(x)
+    if x.kind != .List || args.len() > 4 { fail Error { message: "invalid data frame subscript" } }
+    let rhs = args[args.len() - 1]
+    let target = x.clone()
+    target.classes.clear()
+    if args.len() == 3 {
+        let value = if rhs.kind == .Null { Value {} } else if name != "[<-" {
+            recycle_column(rhs, n)?
+        } else if rhs.kind == .List {
+            let replacement = Value { kind: .List }
+            for column in rhs.items { replacement.items.push(recycle_column(column, n)?) }
+            replacement
+        } else {
+            Value { kind: .List, items: [recycle_column(rhs, n)?] }
+        }
+        let result = replace_subset(name, [target, args[1].clone(), value])?
+        result.classes = x.classes.clone()
+        for column in result.items {
+            if column.len() != n { fail Error { message: "new columns would leave holes after existing columns" } }
+        }
+        return result
+    }
+    let rows = subscripts(args[1], n, attribute(x, "row.names").strings)?
+    let cols = subscripts(args[2], x.len(), x.names)?
+    if rhs.len() == 0 && !rows.is_empty() && !cols.is_empty() { fail Error { message: "replacement has length zero" } }
+    if name == "[[<-" && (rows.len() != 1 || cols.len() != 1) { fail Error { message: "invalid replacement" } }
+    let indices = Value { kind: .Integer }
+    for row in rows {
+        if row >= n { fail Error { message: "invalid row subscript" } }
+        indices.nums.push((row + 1).to_f64())
+    }
+    for k in 0..cols.len() {
+        let col = cols[k]
+        if col >= x.items.len() { fail Error { message: "undefined columns selected" } }
+        if rows.is_empty() { continue }
+        let value = if rhs.kind == .List { rhs.items[k % rhs.len()].clone() }
+            else { gather(rhs, Vec.from_fn(rows.len()) { j => (j + k * rows.len()) % rhs.len() }, false) }
+        target.items[col] = replace_subset("[<-", [x.items[col].clone(), indices.clone(), value])?
+    }
+    target.classes = x.classes.clone()
+    target
+}
+
+priv fn factor_replacement(levels: Vec<str>, data: Value) -> Value {
+    let codes = Value { kind: .Integer }
+    for i in 0..data.len() {
+        let idx = levels.index_of(factor_label(data, i)) ?? NA_INDEX
+        if data.is_na(i) || idx == NA_INDEX { append_na(mut codes) }
+        else { codes.nums.push((idx + 1).to_f64()) }
+    }
+    codes
+}

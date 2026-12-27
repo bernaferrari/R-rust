@@ -1,0 +1,209 @@
+namespace rblood
+
+/// Formula expansion is separate from numerical fitting. Columns are
+/// column-major, with one assign index per term, even for multilevel factors.
+priv struct Terms {
+    intercept: bool = true
+    labels: Vec<str> = []
+    predictors: Vec<Value> = []
+}
+
+priv fn collect_terms(mut terms: Terms, expr: Value, add: bool) fails { Error } {
+    if expr.kind is .Language && !expr.items.is_empty() {
+        let head = expr.items[0].text(0)
+        if head is "+" | "-" && expr.items.len() == 3 {
+            collect_terms(mut terms, expr.items[1], add)?
+            collect_terms(mut terms, expr.items[2], if head == "+" { add } else { !add })?
+            return
+        }
+        if head == "-" && expr.items.len() == 2 {
+            collect_terms(mut terms, expr.items[1], !add)?
+            return
+        }
+        if head is "*" | ":" | "/" | "^" | "|" {
+            fail Error { message: "unsupported formula operator '$head'" }
+        }
+    }
+    if expr.is_numeric() && expr.len() == 1 {
+        if expr.nums[0] == 1.0 { terms.intercept = add; return }
+        if expr.nums[0] == 0.0 { terms.intercept = !add; return }
+        fail Error { message: "invalid model formula in ExtractVars" }
+    }
+    let label = deparse_value(expr)
+    if !add { fail Error { message: "term removal is unsupported for '$label'" } }
+    if !terms.labels.contains(label) {
+        terms.labels.push(move label)
+        terms.predictors.push(expr.clone())
+    }
+}
+
+priv fn predictor(mut s: Runtime, scope: u64, expr: Value) -> Value fails { Error, Jump } {
+    if expr.kind is .Symbol { return lookup_symbol(mut s, scope, expr.text(0), false)? }
+    if expr.kind is .Language { return eval_text(mut s, scope, deparse_value(expr))? }
+    expr.clone()
+}
+
+priv fn model_design(mut s: Runtime, scope: u64, terms: Terms, nrows: u64) -> Value fails { Error, Jump } {
+    let labels: Vec<str> = []
+    let assignment = Value { kind: .Integer }
+    let values: Vec<Value> = []
+    let n = nrows
+    for expr in terms.predictors {
+        let x = predictor(mut s, scope, expr)?
+        if n == 0 { n = x.len() }
+        if x.len() != n { fail Error { message: "variable lengths differ" } }
+        if x.kind is .Character { x = make_factor([x.clone()], [""], false)? }
+        if !x.is_numeric() { fail Error { message: "invalid type for model variable" } }
+        values.push(move x)
+    }
+    let matrix = Value { kind: .Double }
+    if terms.intercept {
+        matrix.nums = Vec.filled(n, 1.0)
+        assignment.nums.push(0.0)
+        labels.push("(Intercept)")
+    }
+    for j in 0..values.len() {
+        let x = values[j]
+        let categorical = x.classes.contains("factor") || x.kind is .Logical
+        if categorical {
+            let levels: Vec<str> = if x.kind is .Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
+            if levels.len() < 2 { fail Error { message: "contrasts can be applied only to factors with 2 or more levels" } }
+            let first: u64 = if terms.intercept || j > 0 { 1 } else { 0 }
+            for k in first..levels.len() {
+                labels.push("${terms.labels[j]}${levels[k]}")
+                assignment.nums.push((j+1).to_f64())
+                for i in 0..n {
+                    let code = x.nums[i] - (if x.kind is .Logical { 0.0 } else { 1.0 })
+                    math_push(mut matrix, if code == k.to_f64() { 1.0 } else { 0.0 }, x.is_na(i))
+                }
+            }
+        } else {
+            labels.push(terms.labels[j].clone())
+            assignment.nums.push((j+1).to_f64())
+            for i in 0..n { math_push(mut matrix, x.nums[i], x.is_na(i)) }
+        }
+    }
+    matrix.dim = [n, labels.len()]
+    let rows = Vec.from_fn<str>(n) { i => "${i+1}" }
+    label_matrix(mut matrix, move rows, move labels)
+    matrix.attrs.insert("assign", move assignment)
+    matrix
+}
+
+priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error { message: "argument \"formula\" is missing, with no default" } }
+    let formula = args[0]
+    if name == "getCall" { return model_field(formula, "call") ?? Value {} }
+    if name == "model.offset" { return model_field(formula, "offset") ?? Value {} }
+    if formula.classes.contains("lm") {
+        if name == "formula" { return model_field(formula, "terms")? }
+        return model_field(formula, "x")?
+    }
+    if !(formula.kind is .Language) || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
+        fail Error { message: "invalid model formula" }
+    }
+    if name == "formula" { return formula.clone() }
+    for label in names {
+        if !(label is "" | "formula" | "data" | "object" | "family" | "weights" | "offset" | "na.action" | "subset") { fail Error { message: "unsupported model argument '$label'" } }
+    }
+    let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let mark = checkpoint(s)
+    defer release_call(mut s, mark)
+    let data = if argument(names, "data", 1) is .Some(i) { args[i].clone() } else { Value {} }
+    let scope = data_mask(mut s, parent, data)?
+    let response = if formula.items.len() == 3 { predictor(mut s, scope, formula.items[1])? } else { Value {} }
+    let terms = Terms {}
+    let rhs = formula.items[formula.items.len()-1]
+    if rhs.kind is .Symbol && rhs.text(0) == "." && data.kind is .List {
+        for key in data.names {
+            if formula.items.len() == 3 && key == deparse_value(formula.items[1]) { continue }
+            collect_terms(mut terms, symbol(key), true)?
+        }
+    } else { collect_terms(mut terms, rhs, true)? }
+    let n = if response.dim.len() == 2 { response.dim[0] } else if response.len() > 0 { response.len() } else if data.classes.contains("data.frame") { frame_rows(data) } else { 0 }
+    let design = model_design(mut s, scope, terms, n)?
+    s.visible = true
+    if name is "model.matrix" | "model.matrix.lm" { return design }
+    if response.kind is .Null { fail Error { message: "missing response in model formula" } }
+    let fit = fit_selected(mut s, scope, name, design, response, data, args, names)?
+    model_add(mut fit, "terms", formula.clone())
+    model_add(mut fit, "call", as_call([symbol(name), formula.clone()], ["","formula"])?)
+    s.visible = true
+    fit
+}
+
+priv fn model_option(mut s: Runtime, scope: u64, args: Vec<Value>, names: Vec<str>, key: str) -> Value fails { Error, Jump } {
+    let .Some(i) = argument(names, key, std.u64.MAX) else { return Value {} }
+    predictor(mut s, scope, args[i])?
+}
+
+priv fn incomplete_row(x: Value, i: u64, n: u64) -> bool {
+    if x.kind is .Null { return false }
+    let pos = i
+    while pos < x.len() {
+        if x.is_na(pos) || x.is_nan(pos) { return true }
+        pos += n
+    }
+    false
+}
+
+priv fn selected_rows(x: Value, rows: Vec<u64>, labels: Vec<str>) -> Value fails { Error } {
+    if x.kind is .Null { return Value {} }
+    if x.dim.len() == 2 {
+        let indices = Value { kind: .Integer, nums: rows.map { i => (i+1).to_f64() } }
+        let reduced = matrix_subset(x, indices, Value { kind: .Missing }, false)?
+        label_matrix(mut reduced, labels.clone(), axis_labels(x,1))
+        if x.attrs.lookup("assign") is .Some(ids) { reduced.attrs.insert("assign", move ids) }
+        return reduced
+    }
+    let reduced = gather(x, rows, false)
+    reduced.names = labels.clone()
+    reduced
+}
+
+/// Model variables are resolved in the data mask, then subset together.
+/// Missing row numbers are relative to the subset, not the original frame.
+priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, response: Value, data: Value,
+                     args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let n = design.dim[0]
+    let weights = model_option(mut s, scope, args, names, "weights")?
+    let offset = model_option(mut s, scope, args, names, "offset")?
+    let selection = model_option(mut s, scope, args, names, "subset")?
+    if (weights.kind != .Null && weights.len() != n) || (offset.kind != .Null && offset.len() != n) {
+        fail Error { message: "variable lengths differ" }
+    }
+    let labels = if data.classes.contains("data.frame") { attribute(data, "row.names").strings } else { axis_labels(design, 0) }
+    let indices = if selection.kind is .Null { positions(n) } else { subscripts(selection, n, labels)? }
+    let action = if argument(names, "na.action", std.u64.MAX) is .Some(j) { args[j].text(0) } else { "na.omit" }
+    let omitted = Value { kind: .Integer }
+    let selected: Vec<u64> = []
+    let row_labels: Vec<str> = []
+    for j in 0..indices.len() {
+        let i = indices[j]
+        if i >= n { fail Error { message: "invalid model subset" } }
+        let label = labels.get_cloned(i) ?? "${i+1}"
+        if incomplete_row(response, i, n) || incomplete_row(design, i, n) || incomplete_row(weights, i, n) || incomplete_row(offset, i, n) {
+            if !(action is "na.exclude" | "na.omit") { fail Error { message: "missing values in object" } }
+            omitted.nums.push((j+1).to_f64())
+            omitted.names.push(move label)
+        } else {
+            selected.push(i)
+            row_labels.push(move label)
+        }
+    }
+    let x = selected_rows(design, selected, row_labels)?
+    let y = selected_rows(response, selected, row_labels)?
+    let w = selected_rows(weights, selected, row_labels)?
+    let off = selected_rows(offset, selected, row_labels)?
+    let fit = if name == "glm" {
+        let family_arg = if argument(names, "family", std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
+        glm_fit(x, y, family_arg, w, off)?
+    } else { weighted_lm_fit(x, y, w, off)? }
+    if omitted.len() > 0 {
+        omitted.classes = [if action == "na.exclude" { "exclude" } else { "omit" }]
+        model_add(mut fit, "na.action", move omitted)
+    }
+    fit.classes = if name == "glm" { ["glm", "lm"] } else { ["lm"] }
+    model_add(mut fit, "x", move x)
+    fit
+}

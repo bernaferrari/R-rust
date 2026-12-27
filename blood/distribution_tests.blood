@@ -1,0 +1,68 @@
+namespace rblood
+
+test "normal quantile inverts both tails" {
+    assert normal_quantile(0.5) == 0.0
+    assert (normal_quantile(0.025) + 1.959963984540054).abs() < 5e-14
+    assert (normal_quantile(0.975) - 1.959963984540054).abs() < 5e-14
+    assert (normal_log_tail(inverse_normal(-1000.0, true)) + 1000.0).abs() < 5e-12
+}
+
+test "regularized gamma and beta probabilities agree with GNU R" {
+    assert (gamma_probability(2.0,3.0,true).exp() - 0.32332358381693654).abs() < 1e-14
+    assert (beta_probability(0.5,2.0,3.0,true).exp() - 0.6875).abs() < 1e-14
+}
+
+priv fn distribution_scalar(name: str, values: Vec<f64>) -> f64 fails { Error } {
+    let args = Vec.from_fn(values.len()) { i => number(values[i]) }
+    let .Some(result) = distribution(name, args, [])? else { fail Error { message: name.clone() } }
+    result.nums[0]
+}
+
+test "quantiles match GNU R reference values" {
+    assert (distribution_scalar("qt", [0.975, 5.0])? - 2.570581835636305).abs() < 1e-13
+    assert (distribution_scalar("qgamma", [0.5, 3.0])? - 2.67406031372356).abs() < 1e-13
+    assert (distribution_scalar("qbeta", [0.5, 2.0, 3.0])? - 0.38572756813238956).abs() < 1e-13
+    assert distribution_scalar("qnbinom", [0.5, 5.0, 0.5])? == 4.0
+    assert distribution_scalar("qgeom", [0.5, 0.5])? == 0.0
+    assert distribution_scalar("qbinom", [0.5, 5.0, 0.5])? == 2.0
+}
+
+test "distribution parameters recycle and preserve names, NA and NaN" {
+    let x = Value { kind: .Double, nums: [0.0, 0.0, 2.0, std.f64.NAN], names: ["x", "y", "z", "w"], na: [false, true] }
+    let mean = Value { kind: .Double, nums: [1.0, 0.0] }
+    let .Some(y) = distribution("dnorm", [mean, x], ["mean", ""])? else { fail Error { message: "dnorm" } }
+    assert y.names[2] == "z"
+    assert y.is_na(1)
+    assert y.is_nan(3)
+    assert (y.nums[0] - 0.24197072451914337).abs() < 1e-15
+    assert y.nums[0] == y.nums[2]
+    let .Some(empty) = distribution("ptukey", [Value { kind: .Double }, number(2.0), number(10.0)], [])?
+        else { fail Error { message: "ptukey" } }
+    assert empty.len() == 0
+}
+
+test "log probabilities avoid cancellation and underflow" {
+    assert (beta_probability(0.45, 40.0, 50.0, false) + 0.78790804736377362).abs() < 5e-13
+    assert (beta_probability(1e-300, 2.0, 5.0, true) + 1378.8430055953252).abs() < 5e-12
+    assert (distribution_scalar("dnbinom", [2.0, 0.3, 0.5])? - 0.039597304322366488).abs() < 5e-15
+    assert (distribution_scalar("dhyper", [2.0, 10.0, 10.0, 5.0])? - 0.34829721362229105).abs() < 1e-14
+    assert distribution_scalar("qhyper", [0.5, 10.0, 10.0, 5.0])? == 2.0
+}
+
+test "studentized range probabilities and secant quantiles" {
+    assert !is_distribution("dtukey")
+    assert (distribution_scalar("ptukey", [2.0, 2.0, 10.0])? - 0.8123301).abs() < 5e-8
+    assert (distribution_scalar("qtukey", [0.95, 2.0, 10.0])? - 3.151064).abs() < 5e-7
+    assert (distribution_scalar("qtukey", [0.5, 4.0, 21.0, 2.0])? - 2.532997277437).abs() < 1e-12
+}
+
+test "rank distributions and noncentral t density" {
+    assert (distribution_scalar("dsignrank", [1.0,4.0])? - 0.0625).abs() < 1e-14
+    assert (distribution_scalar("dwilcox", [2.0,4.0,6.0])? - 2.0 / 210.0).abs() < 1e-14
+    assert (distribution_scalar("pwilcox", [5.0,4.0,5.0])? - 1.0 / 7.0).abs() < 1e-14
+    assert distribution_scalar("qsignrank", [0.5,6.0])? == 10.0
+    // Direct integration of the normal/chi-square mixture with GNU R
+    // integrate(rel.tol=1e-13) avoids dt's noncentral approximation error.
+    assert (distribution_scalar("dt", [1.0,1.0,0.5])? - 0.22501149476424651).abs() < 1e-13
+    assert (distribution_scalar("dt", [2.0,2.0,1.0])? - 0.17910974594058612).abs() < 1e-13
+}

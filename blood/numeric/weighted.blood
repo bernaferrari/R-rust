@@ -1,0 +1,92 @@
+namespace rblood
+
+priv fn model_vector(x: Value, n: u64, fallback: f64) -> Value fails { Error } {
+    if x.kind == .Null { return Value { kind: .Double, nums: Vec.filled(n,fallback) } }
+    if !finite_design(x) || x.len() != n { fail Error { message: "invalid model vector or incompatible dimensions" } }
+    Value { kind: .Double, nums: x.nums.clone(), names: x.names.clone() }
+}
+
+priv fn model_add(mut fit: Value, key: str, move field: Value) {
+    fit.names.push(key.clone())
+    fit.items.push(move field)
+}
+
+// Fit only positive-weight rows. Keep the original design available to form
+// predictions and residuals for zero-weight observations after the solve.
+priv fn weighted_lm_fit(x: Value, y: Value, weights: Value, offset: Value) -> Value fails { Error } {
+    if weights.kind == .Null && offset.kind == .Null { return lm_fit(x,y)? }
+    let (n,p) = matrix_shape(x)?
+    if !finite_design(x) || !finite_design(y) || y.len() != n { fail Error { message: "invalid design or response" } }
+    let w = model_vector(weights,n,1.0)?
+    let offsets = model_vector(offset,n,0.0)?
+    let positive: Vec<u64> = []
+    for i in 0..n {
+        if w.nums[i] < 0.0 { fail Error { message: "negative weights not allowed" } }
+        if w.nums[i] != 0.0 { positive.push(i) }
+    }
+    let m = positive.len()
+    if m == 0 { fail Error { message: "no nonzero weights" } }
+    let design = Value { kind: .Double, nums: Vec.with_capacity(m*p), dim: [m,p] }
+    let response = Value { kind: .Double, nums: Vec.with_capacity(m) }
+    let row_names: Vec<str> = []
+    for i in positive {
+        response.nums.push((y.nums[i]-offsets.nums[i])*w.nums[i].sqrt())
+        if i < y.names.len() { row_names.push(y.names[i].clone()) }
+    }
+    for j in 0..p {
+        for i in positive { design.nums.push(x.nums[i+n*j]*w.nums[i].sqrt()) }
+    }
+    label_matrix(mut design, move row_names, axis_labels(x,1))
+    let fit = lm_fit(design,response)?
+    let coefficients = model_field(fit,"coefficients")?
+    let fitted = Value { kind: .Double, nums: offsets.nums.clone(), names: y.names.clone() }
+    let residuals = Value { kind: .Double, nums: Vec.with_capacity(n), names: y.names.clone() }
+    for j in 0..p {
+        if coefficients.is_na(j) { continue }
+        for i in 0..n { fitted.nums[i] += coefficients.nums[j]*x.nums[i+j*n] }
+    }
+    for i in 0..n { residuals.nums.push(y.nums[i]-fitted.nums[i]) }
+    fit.items[1] = residuals
+    fit.items[4] = fitted
+    fit.items[5] = x.attrs.lookup("assign") ?? Value {}
+    if weights.kind != .Null { model_add(mut fit,"weights",move w) }
+    if offset.kind != .Null { model_add(mut fit,"offset",move offsets) }
+    fit
+}
+
+priv fn restore_excluded(fit: Value, move v: Value) -> Value fails { Error } {
+    let action = model_field(fit,"na.action") ?? Value {}
+    if !action.classes.contains("exclude") || !v.dim.is_empty() { return v }
+    let n = v.len()+action.len()
+    if !finite_design(action) || n > MAX_LENGTH { fail Error { message: "invalid na.action" } }
+    let out = Value { kind: v.kind }
+    let cursor: u64 = 0
+    for i in 0..n {
+        if cursor < action.len() && action.nums[cursor] == (i+1).to_f64() {
+            append_na(mut out)
+            if !v.names.is_empty() { out.names.push(action.names.get_cloned(cursor) ?? "") }
+            cursor += 1
+        } else {
+            let j = i - cursor
+            if j >= v.len() { fail Error { message: "invalid na.action" } }
+            append_element(mut out,v,j)
+            if !v.names.is_empty() { out.names.push(v.names.get_cloned(j) ?? "") }
+        }
+    }
+    out
+}
+
+priv fn model_weights(fit: Value, working: bool) -> Value fails { Error } {
+    let key = if !working && fit.classes.contains("glm") { "prior.weights" } else { "weights" }
+    let w = model_field(fit,key) ?? Value {}
+    if w.kind == .Null { return w }
+    restore_excluded(fit,move w)?
+}
+
+priv fn model_count(fit: Value) -> Value fails { Error } {
+    let weights = model_field(fit,"weights") ?? Value {}
+    if weights.kind == .Null { return integer(model_field(fit,"residuals")?.len().to_i64()) }
+    let n: i64 = 0
+    for w in weights.nums { if w != 0.0 { n += 1 } }
+    integer(n)
+}

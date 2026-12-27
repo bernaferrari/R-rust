@@ -1,0 +1,231 @@
+namespace rblood
+
+@derive(Copy)
+priv struct AxisRange {
+    low: f64 = std.f64.INFINITY
+    high: f64 = std.f64.NEG_INFINITY
+}
+
+priv fn wider(mut range: AxisRange, x: f64) {
+    if !x.is_finite() { return }
+    range.low = std.num.min(x,range.low)
+    range.high = std.num.max(x,range.high)
+}
+
+priv fn axis_range(data: AxisRange, key: str, args: Vec<Value>, names: Vec<str>, expand: bool) -> AxisRange fails { Error } {
+    let limits = data
+    if argument(names,key,std.u64.MAX) is .Some(i) {
+        if args[i].nums.len() != 2 || args[i].is_na(0) || args[i].is_na(1) { fail Error { message: "invalid '$key' value" } }
+        limits.low = args[i].nums[0]
+        limits.high = args[i].nums[1]
+    }
+    if !limits.low.is_finite() || !limits.high.is_finite() {
+        fail Error { message: "need finite '$key' values" }
+    }
+    if limits.low == limits.high {
+        let extra = if limits.low == 0.0 { 1.0 } else { limits.low.abs() * 0.4 }
+        limits.low -= extra
+        limits.high += extra
+    }
+    if expand {
+        let pad = 0.04 * (limits.high - limits.low)
+        limits.low -= pad
+        limits.high += pad
+    }
+    if !(limits.high - limits.low).is_finite() { fail Error { message: "invalid '$key' value" } }
+    limits
+}
+
+priv fn tick_step(span: f64, count: f64) -> f64 {
+    let raw = span.abs() / count
+    if !raw.is_finite() || raw == 0.0 { return 1.0 }
+    let unit = 10.0f64.pow(raw.log10().floor())
+    let ratio = raw / unit
+    if ratio <= 1.4 { unit } else if ratio <= 2.8 { 2.0 * unit } else if ratio <= 7.0 { 5.0 * unit } else { 10.0 * unit }
+}
+
+priv fn svg_label(mut out: str, x: f64, y: f64, label: str, style: str) {
+    if label.is_empty() { return }
+    out.push("<text x=\"${svg_num(x)}\" y=\"${svg_num(y)}\" text-anchor=\"middle\"$style>${xml_text(label)}</text>\n")
+}
+
+priv fn plot_titles(mut d: Device, args: Vec<Value>, names: Vec<str>, standalone: bool, xname: str, yname: str) {
+    let v = d.viewport
+    let cx = (v.left + v.right) / 2.0
+    let cy = (v.top + v.bottom) / 2.0
+    let main = io_string(args,names,"main",if standalone { 0 } else { std.u64.MAX },"")
+    let sub = io_string(args,names,"sub",if standalone { 1 } else { std.u64.MAX },"")
+    let xlabel = io_string(args,names,"xlab",if standalone { 2 } else { std.u64.MAX },xname)
+    let ylabel = io_string(args,names,"ylab",if standalone { 3 } else { std.u64.MAX },yname)
+    svg_label(mut d.body,cx,27.0,main," font-size=\"15\" font-weight=\"bold\"")
+    svg_label(mut d.body,cx,d.height-7.0,sub,"")
+    svg_label(mut d.body,cx,v.bottom+43.0,xlabel,"")
+    svg_label(mut d.body,16.0,cy,ylabel," transform=\"rotate(-90 16 ${svg_num(cy)})\"")
+}
+
+priv fn draw_axis(mut d: Device, horizontal: bool) {
+    let v = d.viewport
+    let start = if horizontal { v.xmin } else { v.ymin }
+    let end = if horizontal { v.xmax } else { v.ymax }
+    let min_value = std.num.min(start,end)
+    let max_value = std.num.max(start,end)
+    let span = if horizontal { v.right - v.left } else { v.bottom - v.top }
+    let step = tick_step(end - start,std.num.max(2.0, (span / 67.0).floor()))
+    if step == 0.0 || !step.is_finite() { return }
+    let first = (min_value / step).ceil()
+    for index in 0..64 {
+        let x = (first + index.to_f64()) * step
+        if x > max_value { break }
+        let label = decimal(x,7)
+        if horizontal {
+            let px = plot_x(v,x)
+            d.body.push("<path d=\"M${svg_num(px)} ${svg_num(v.bottom)}v6\" stroke=\"black\"/>\n")
+            svg_label(mut d.body,px,v.bottom+20.0,label,"")
+        } else {
+            let py = plot_y(v,x)
+            d.body.push("<path d=\"M${svg_num(v.left)} ${svg_num(py)}h-6\" stroke=\"black\"/>\n")
+            svg_label(mut d.body,v.left-16.0,py,label," transform=\"rotate(-90 ${svg_num(v.left-16.0)} ${svg_num(py)})\"")
+        }
+    }
+}
+
+priv fn start_plot(mut d: Device, mut files: Files, xrange: AxisRange, yrange: AxisRange, args: Vec<Value>, names: Vec<str>, xname: str, yname: str, numeric_x: bool) fails { Error } {
+    if d.width <= 86.0 || d.height <= 116.0 { fail Error { message: "figure margins too large" } }
+    let x = axis_range(xrange,"xlim",args,names,io_string(args,names,"xaxs",std.u64.MAX,"r") != "i")?
+    let y = axis_range(yrange,"ylim",args,names,io_string(args,names,"yaxs",std.u64.MAX,"r") != "i")?
+    begin_page(mut d,mut files,x,y)?
+    let axes = io_flag(args,names,"axes",std.u64.MAX,true)
+    if axes {
+        if numeric_x { draw_axis(mut d,true) }
+        draw_axis(mut d,false)
+    }
+    if io_flag(args,names,"frame.plot",std.u64.MAX,axes) {
+        let v = d.viewport
+        d.body.push("<rect x=\"${svg_num(v.left)}\" y=\"${svg_num(v.top)}\" width=\"${svg_num(v.right-v.left)}\" height=\"${svg_num(v.bottom-v.top)}\" fill=\"none\" stroke=\"black\"/>\n")
+    }
+    if io_flag(args,names,"ann",std.u64.MAX,true) { plot_titles(mut d,args,names,false,xname,yname) }
+}
+
+priv fn plot_color(args: Vec<Value>, names: Vec<str>, key: str, i: u64, fallback: str) -> str fails { Error } {
+    let .Some(j) = argument(names,key,std.u64.MAX) else { return fallback.clone() }
+    if args[j].len() == 0 { return fallback.clone() }
+    svg_color(args[j].text(i % args[j].len()))?
+}
+
+priv fn plot_width(args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
+    let width = io_number(args,names,"lwd",std.u64.MAX,1.0)
+    if !width.is_finite() || width <= 0.0 { fail Error { message: "invalid value specified for graphical parameter 'lwd'" } }
+    let dash = match io_string(args,names,"lty",std.u64.MAX,"solid") {
+        "0" | "blank" => " stroke-opacity=\"0\"",
+        "2" | "dashed" => " stroke-dasharray=\"5 4\"",
+        "3" | "dotted" => " stroke-dasharray=\"1 3\"",
+        "4" | "dotdash" => " stroke-dasharray=\"1 3 5 3\"",
+        "5" | "longdash" => " stroke-dasharray=\"8 4\"",
+        "6" | "twodash" => " stroke-dasharray=\"2 3 6 3\"",
+        _ => "",
+    }
+    " stroke-width=\"${svg_num(width*0.75)}\"$dash"
+}
+
+priv fn plot_number(v: Value, i: u64) -> f64 {
+    if v.nums.is_empty() { return std.f64.NAN }
+    let j = i % v.nums.len()
+    if v.is_na(j) { std.f64.NAN } else { v.nums[j] }
+}
+
+priv fn point_symbol(mut out: str, x: f64, y: f64, radius: f64, pch: u64, color: str, bg: str) {
+    let fill = if pch is 15 | 16 | 17 | 18 | 19 | 20 { color.clone() } else if pch >= 21 { bg.clone() } else { "none" }
+    let left = svg_num(x-radius)
+    let right = svg_num(x+radius)
+    let top = svg_num(y-radius)
+    let bottom = svg_num(y+radius)
+    let cx = svg_num(x)
+    let cy = svg_num(y)
+    let shape = match pch {
+        0 | 15 | 22 => "M$left $top H$right V$bottom H$left Z",
+        2 | 17 | 24 => "M$cx $top L$right $bottom H$left Z",
+        3 => "M$cx $top V$bottom M$left $cy H$right",
+        4 => "M$left $top L$right $bottom M$left $bottom L$right $top",
+        5 | 18 | 23 => "M$cx $top L$right $cy L$cx $bottom L$left $cy Z",
+        6 | 25 => "M$cx $bottom L$right $top H$left Z",
+        _ => "",
+    }
+    if shape.is_empty() {
+        out.push("<circle cx=\"$cx\" cy=\"$cy\" r=\"${svg_num(radius)}\" stroke=\"$color\" fill=\"$fill\"/>\n")
+    } else {
+        out.push("<path d=\"$shape\" stroke=\"$color\" fill=\"$fill\"/>\n")
+    }
+}
+
+priv fn plot_series(mut d: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let .Some(i) = argument(names,"x",0) else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let yarg = argument(names,"y",1)
+    let indexed = if yarg is .Some(k) { args[k].kind == .Null } else { true }
+    let x = args[i]
+    let y = args[if indexed { i } else { yarg ?? i }]
+    if !x.is_numeric() || !y.is_numeric() { fail Error { message: "non-numeric argument to plot" } }
+    if x.len() != y.len() { fail Error { message: "'x' and 'y' lengths differ" } }
+    let kind = if name == "text" { "t" } else { io_string(args,names,"type",2,if name == "lines" { "l" } else { "p" }) }
+    if !(kind is "p" | "l" | "b" | "o" | "s" | "S" | "h" | "n" | "t" | "c") {
+        fail Error { message: "invalid plot type '$kind'" }
+    }
+    let line = kind is "l" | "b" | "o" | "s" | "S" | "h" | "c"
+    let points = kind is "p" | "o" | "b"
+    let labels = argument(names,"labels",2)
+    let width = plot_width(args,names)?
+    let stroke = plot_color(args,names,"col",0,"black")?
+    let scales = argument(names,"cex",std.u64.MAX)
+    let symbols = argument(names,"pch",std.u64.MAX)
+    if name == "plot" {
+        let xrange = AxisRange {}
+        let yrange = AxisRange {}
+        for j in 0..x.len() {
+            wider(mut xrange,if indexed { (j + 1).to_f64() } else { plot_number(x,j) })
+            wider(mut yrange,plot_number(y,j))
+        }
+        start_plot(mut d,mut files,xrange,yrange,args,names,if indexed { "Index" } else { "x" },"y",true)?
+    }
+    if kind == "n" { return }
+    let v = d.viewport
+    let line_path = ""
+    let marks = ""
+    let gap = true
+    for j in 0..x.len() {
+        let xx = if indexed { (j + 1).to_f64() } else { plot_number(x,j) }
+        let yy = plot_number(y,j)
+        if !xx.is_finite() || !yy.is_finite() { gap = true; continue }
+        let px = plot_x(v,xx)
+        let py = plot_y(v,yy)
+        if line {
+            let sx = svg_num(px)
+            let sy = svg_num(py)
+            if kind == "h" { line_path.push("M$sx ${svg_num(plot_y(v,0.0))}V$sy") }
+            else if gap { line_path.push("M$sx $sy") }
+            else if kind == "s" { line_path.push("H$sx V$sy") }
+            else if kind == "S" { line_path.push("V$sy H$sx") }
+            else { line_path.push("L$sx $sy") }
+        }
+        if points || kind == "t" {
+            let color = plot_color(args,names,"col",j,"black")?
+            if points {
+                let scale = if scales is .Some(k) { plot_number(args[k],j) } else { 1.0 }
+                let symbol = if symbols is .Some(k) { plot_number(args[k],j) } else { 1.0 }
+                if !scale.is_finite() || !symbol.is_finite() || scale <= 0.0 { gap = false; continue }
+                let pch = symbol.to_u64()
+                let radius = if pch == 20 { 1.8 * scale } else { 2.7 * scale }
+                let bg = plot_color(args,names,"bg",j,"none")?
+                point_symbol(mut marks,px,py,radius,pch,color,bg)
+            } else {
+                let label = if labels is .Some(k) && args[k].len() > 0 { args[k].text(j % args[k].len()) } else { std.text.show(j+1) }
+                svg_label(mut marks,px,py+4.0,label," fill=\"$color\"")
+            }
+        }
+        gap = false
+    }
+    d.body.push("<g clip-path=\"url(#plot)\"$width>\n")
+    if !line_path.is_empty() {
+        d.body.push("<path d=\"$line_path\" fill=\"none\" stroke=\"$stroke\" stroke-linejoin=\"round\"/>\n")
+    }
+    d.body.push(marks)
+    d.body.push("</g>\n")
+}

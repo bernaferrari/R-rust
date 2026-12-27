@@ -1,0 +1,80 @@
+namespace rblood.verify
+
+// Use the repository's fixtures unchanged. This executable is separate from
+// the interpreter, so a standalone rblood never reads expected outputs.
+priv fn normalize(text: str) -> str {
+    let out = ""
+    let blank: u64 = 0
+    for line in text.replace("\r", "").split("\n") {
+        let end = line.len()
+        while end > 0 && (line.byte(end-1) == ' ' || (line.byte(end-1) >= 9 && line.byte(end-1) <= 13)) {
+            end -= 1
+        }
+        if end == 0 { blank += 1; continue }
+        while blank > 0 { out.push("\n"); blank -= 1 }
+        out.push(line[0..end])
+        out.push("\n")
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Totals {
+    passed: u64 = 0
+    failed: u64 = 0
+    exact: u64 = 0
+}
+
+priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let base = "../tests/conformance"
+    let sub = if errors { "error_" } else { "" }
+    let dir = "$base/${sub}cases"
+    let cases: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        let file = entry.name
+        if !file.ends_with(".R") || !file.starts_with(prefix) { continue }
+        cases.push(file[0..file.len()-2].clone())
+    }
+    cases.sort()
+    for stem in cases {
+        let path = "$dir/$stem.R"
+        let source = std.sys.Fs.read_text(path)?
+        let override = "$base/${sub}golden_utf8/$stem.out"
+        let golden = if std.sys.Fs.exists(override)? { override.clone() } else { "$base/${sub}golden/$stem.out" }
+        let expected = std.sys.Fs.read_text(golden)?
+        let session = rblood.Session.new()
+        let result = try session.run(source)
+        let actual = session.output()
+        actual.push(session.diagnostics())
+        if result is .Err(e) { actual.push("${rblood.error_text(e)}\n") }
+        let outcome = if result.is_err() != errors { "status" }
+            else if actual == expected { "exact" }
+            else if normalize(actual) == normalize(expected) { "normalized" }
+            else { "different" }
+        if outcome == "exact" { totals.exact += 1 }
+        if outcome is "normalized" | "exact" { totals.passed += 1 }
+        else { totals.failed += 1 }
+        std.sys.Stdio.write_out("$outcome\t$path\n")?
+    }
+}
+
+/// Report status and text separately. A missing golden or unreadable case is
+/// an operational error. An unmatched filter can never turn the run green.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() > 1 { return 2 }
+    let prefix = args.get_cloned(0) ?? ""
+    let totals = Totals {}
+    suite(mut totals, false, prefix)?
+    suite(mut totals, true, prefix)?
+    let total = totals.passed + totals.failed
+    std.sys.Stdio.write_out("${totals.passed}/$total matched (${totals.exact} byte-exact), ${totals.failed} failed\n")?
+    if total == 0 { return 2 }
+    if totals.failed > 0 { return 1 }
+    0
+}
+
+test "normalization preserves internal blank lines, leading spaces and UTF-8" {
+    assert normalize(" a  \r\n\n\té  \n\n") == " a\n\n\té\n"
+    assert normalize(" \n\t\n") == ""
+}

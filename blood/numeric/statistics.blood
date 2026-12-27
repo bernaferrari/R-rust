@@ -1,0 +1,122 @@
+namespace rblood
+
+priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
+    if other is .Some(k) {
+        if !args[k].is_numeric() || x.len() != args[k].len() { fail Error { message: "incompatible dimensions" } }
+    } else if name == "cor" || name == "cov" {
+        fail Error { message: "supply both 'x' and 'y' or a matrix-like 'x'" }
+    }
+    // Online central moments avoid subtracting large, nearly equal sums.
+    let n: f64 = 0.0
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let xy: f64 = 0.0
+    for i in 0..x.len() {
+        let a = x.nums[i]
+        let b = a
+        let na = x.is_na(i) || x.is_nan(i)
+        if other is .Some(k) {
+            b = args[k].nums[i]
+            na = na || args[k].is_na(i) || args[k].is_nan(i)
+        }
+        if na {
+            if remove { continue }
+            return missing(.Double)
+        }
+        n += 1.0
+        let dx = a - mx
+        let dy = b - my
+        mx += dx / n
+        my += dy / n
+        xx += dx * (a - mx)
+        yy += dy * (b - my)
+        xy += dx * (b - my)
+    }
+    if n < 2.0 || (name == "cor" && (xx == 0.0 || yy == 0.0)) { return missing(.Double) }
+    if name == "cor" { return number(xy / xx.sqrt() / yy.sqrt()) }
+    if name == "sd" { return number((xx / (n - 1.0)).sqrt()) }
+    number(xy / (n - 1.0))
+}
+
+priv fn weighted_mean(x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let k = argument(names, "w", 1)
+    if k is .Some(j) && (!args[j].is_numeric() || args[j].len() != x.len()) {
+        fail Error { message: "'x' and 'w' must have the same length" }
+    }
+    let numerator = Accumulator {}
+    let denominator = Accumulator {}
+    for i in 0..x.len() {
+        if remove && (x.is_na(i) || x.is_nan(i)) { continue }
+        let weight: f64 = 1.0
+        if k is .Some(j) {
+            if args[j].is_na(i) { return missing(.Double) }
+            weight = args[j].nums[i]
+        }
+        if weight == 0.0 { continue }
+        if x.is_na(i) { return missing(.Double) }
+        accumulate_number(mut numerator, x.nums[i] * weight)
+        accumulate_number(mut denominator, weight)
+    }
+    number(accumulated_number(numerator) / accumulated_number(denominator))
+}
+
+priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let average = name == "mean" || name == "mean.default"
+    let median = name == "median" || name == "median.default"
+    let trim = if average { math_arg(args, names, "trim", 1, 0.0)? } else { 0.0 }
+    let total = Accumulator {}
+    let n: u64 = 0
+    let sorted: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) {
+            if remove { continue }
+            if median { return missing(x.kind) }
+            if !average { fail Error { message: "missing values and NaN's not allowed if 'na.rm' is FALSE" } }
+            if x.is_na(i) { return missing(.Double) }
+        }
+        if average && trim <= 0.0 { accumulate_number(mut total, x.nums[i]) } else { sorted.push(x.nums[i]) }
+        n += 1
+    }
+    if average && trim <= 0.0 { return number(accumulated_number(total) / n.to_f64()) }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if median || (average && trim >= 0.5) {
+        if n == 0 { return missing(x.kind) }
+        let result = type_seven(sorted, 0.5)
+        if median && n % 2 == 1 { return Value { kind: x.kind, nums: [result] } }
+        return number(result)
+    }
+    if average {
+        let skip = (n.to_f64() * trim).floor().to_u64()
+        for i in skip..(n - skip) { accumulate_number(mut total, sorted[i]) }
+        return number(accumulated_number(total) / (n - 2 * skip).to_f64())
+    }
+    if math_arg(args, names, "type", std.u64.MAX, 7.0)? != 7.0 { fail Error { message: "only quantile type 7 is supported" } }
+    if name == "IQR" {
+        if n == 0 { return missing(.Double) }
+        return number(type_seven(sorted, 0.75) - type_seven(sorted, 0.25))
+    }
+    let probs = if argument(names, "probs", 1) is .Some(k) { args[k].clone() }
+        else { Value { kind: .Double, nums: [0.0, 0.25, 0.5, 0.75, 1.0] } }
+    if !probs.is_numeric() { fail Error { message: "invalid 'probs' argument" } }
+    let named = math_flag(args, names, "names", true)?
+    let out = Value { kind: .Double }
+    for i in 0..probs.len() {
+        let p = probs.nums[i]
+        if p < 0.0 || p > 1.0 { fail Error { message: "'probs' outside [0,1]" } }
+        if probs.is_na(i) || p.is_nan() || n == 0 { append_na(mut out) } else { out.nums.push(type_seven(sorted, p)) }
+        if named { out.names.push(if probs.is_na(i) { "NA" } else { "${number(p * 100.0).text(0)}%" }) }
+    }
+    out
+}
+
+priv fn type_seven(sorted: Vec<f64>, p: f64) -> f64 {
+    let offset = (sorted.len() - 1).to_f64() * p
+    let lo = offset.floor().to_u64()
+    let hi = offset.ceil().to_u64()
+    if lo == hi || sorted[lo] == sorted[hi] { return sorted[lo] }
+    let part = offset - lo.to_f64()
+    (1.0 - part) * sorted[lo] + part * sorted[hi]
+}

@@ -1,0 +1,98 @@
+namespace rblood
+
+// Name lookup and execution share one registry. The evaluator handles the
+// short-circuit operators before eagerly evaluating ordinary primitives.
+@derive(Copy, Eq)
+priv enum MathGroup { Operator, Math, Sequence, Summary, Matrix, Regression, Glm, Unknown }
+
+priv fn math_group(name: str) -> MathGroup {
+    match name {
+        "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "!" | "&" | "|" | "xor" => .Operator
+        ":" | "seq" | "seq.int" | "seq_len" | "seq_along" | "sequence" => .Sequence
+        "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "round" | "signif" |
+        "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
+        "asin" | "acos" | "atan" | "atan2" | "sinpi" | "cospi" | "tanpi" |
+        "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" |
+        "gamma" | "lgamma" | "factorial" | "lfactorial" | "choose" | "lchoose" |
+        "beta" | "lbeta" | "Re" | "Im" | "Arg" | "Mod" | "Conj" => .Math
+        "sum" | "prod" | "min" | "max" | "range" | "mean" | "mean.default" |
+        "median" | "median.default" | "sd" | "var" | "cor" | "cov" | "weighted.mean" |
+        "quantile" | "IQR" | "diff" | "cumsum" | "cumprod" | "cummin" | "cummax" |
+        "any" | "all" | "which" | "which.min" | "which.max" | "pmin" | "pmax" => .Summary
+        "matrix" | "array" | "diag" | "row" | "col" | "t" | "rowMeans" | "colMeans" |
+        "rowSums" | "colSums" | "%*%" | "crossprod" | "tcrossprod" |
+        "aperm" | "asplit" | "rbind" | "cbind" | "drop" |
+        "solve" | "det" | "backsolve" | "forwardsolve" | "chol" => .Matrix
+        "gaussian" | "poisson" | "binomial" | "quasibinomial" | "quasipoisson" | "Gamma" |
+        "glm.control" | "glm.fit" | "lm.wfit" => .Glm
+        "family" | "family.glm" | "residuals.glm" | "predict.glm" | "summary.glm" | "deviance" |
+        "lm.fit" | ".lm.fit" | "qr" | "qr.default" | "qr.R" | "qr.Q" | "qr.qty" | "qr.qy" |
+        "qr.coef" | "qr.fitted" | "qr.resid" | "coef" | "coefficients" | "fitted" | "fitted.values" |
+        "df.residual" | "effects" | "resid" | "residuals" | "residuals.lm" | "weighted.residuals" |
+        "predict" | "predict.lm" |
+        "hatvalues" | "covratio" | "dfbeta" | "dfbetas" | "rstudent" | "rstandard" | "dffits" |
+        "cooks.distance" | "lm.influence" | "influence" | "qr.influence" |
+        "summary" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
+        "weights" | "variable.names" | "case.names" | "nobs" => .Regression
+        _ => .Unknown
+    }
+}
+
+pub fn is_numeric_builtin(name: str) -> bool { math_group(name) != .Unknown }
+
+pub fn numeric(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    if args.len() != names.len() { fail Error { message: "missing argument names" } }
+    let group = math_group(name)
+    if group is .Unknown { return .None }
+    if args.is_empty() && !(group is .Summary | .Matrix | .Glm) {
+        fail Error { message: "argument \"x\" is missing, with no default" }
+    }
+    match group {
+        .Operator => .Some(math_operator(name, args)?)
+        .Math => .Some(math_function(name, args, names)?)
+        .Sequence => .Some(math_sequence(name, args, names)?)
+        .Summary => .Some(math_summary(name, args, names)?)
+        .Matrix => .Some(math_matrix(name, args, names)?)
+        .Glm => .Some(glm_builtin(name,args,names)?)
+        .Regression => .Some(regression_builtin(name, args, names)?)
+        .Unknown => .None
+    }
+}
+
+priv fn checked_count(x: f64) -> u64 fails { Error } {
+    if !x.is_finite() || x.trunc() < 0.0 || x.trunc() > MAX_LENGTH.to_f64() {
+        fail Error { message: "invalid length or too large a vector" }
+    }
+    x.to_u64()
+}
+
+priv fn math_arg(args: Vec<Value>, names: Vec<str>, key: str, position: u64, fallback: f64) -> f64 fails { Error } {
+    let .Some(i) = argument(names, key, position) else { return fallback }
+    if args[i].kind is .Missing { return fallback }
+    if !args[i].is_numeric() || args[i].len() == 0 || args[i].is_na(0) || args[i].is_nan(0) {
+        fail Error { message: "invalid '$key' argument" }
+    }
+    args[i].nums[0]
+}
+
+priv fn math_flag(args: Vec<Value>, names: Vec<str>, key: str, default_value: bool) -> bool fails { Error } {
+    math_arg(args, names, key, std.u64.MAX, math_truth(default_value))? != 0.0
+}
+
+priv fn math_truth(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+priv fn fits_integer(n: f64) -> bool { n >= -2147483647.0 && n <= 2147483647.0 && n == n.trunc() }
+
+priv fn numeric_like(x: Value, kind: Type) -> Value {
+    Value { kind, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone(), nums: Vec.with_capacity(x.len()) }
+}
+
+priv fn math_push(mut out: Value, n: f64, is_na: bool) {
+    if is_na || (out.kind == .Integer && !fits_integer(n)) {
+        let i = out.nums.len()
+        out.mark_na(i)
+        out.nums.push(0.0)
+    } else {
+        out.nums.push(n)
+    }
+}

@@ -1,0 +1,100 @@
+namespace rblood
+
+// Studentized range, following crates/r-math/src/dist/tukey.rs and GNU
+// R's ptukey.c / qtukey.c (AS70 and Copenhaver & Holland, 1988).
+// The two quadratures integrate over a normal range, then over the scale
+// estimate. Keep the node orders and cutoffs used by the R implementation.
+priv fn range_probability(w: f64, means: f64, ranges: f64) -> f64 {
+    let nodes: [f64; 6] = [
+        0.9815606342467193, 0.9041172563704749, 0.7699026741943047,
+        0.5873179542866175, 0.3678314989981802, 0.1252334085114689,
+    ]
+    let weights: [f64; 6] = [
+        0.04717533638651183, 0.1069393259953184, 0.1600783285433462,
+        0.2031674267230659, 0.2334925365383548, 0.2491470458134028,
+    ]
+    let half = w * 0.5
+    if half >= 8.0 { return 1.0 }
+    let central = (half / 2.0f64.sqrt()).erf()
+    let prob = if central >= (-50.0 / means).exp() { central.pow(means) } else { 0.0 }
+    let intervals: u64 = if w > 3.0 { 2 } else { 3 }
+    let step = (8.0 - half) / intervals.to_f64()
+    let cutoff = (-30.0 / (means - 1.0)).exp()
+    for i in 0..intervals {
+        let center = half + (i.to_f64() + 0.5) * step
+        let sum: f64 = 0.0
+        for k in 0..12 {
+            let j = if k < 6 { k } else { 11 - k }
+            let z = center + (if k < 6 { -0.5 } else { 0.5 }) * step * nodes[j]
+            if z * z > 60.0 { break }
+            let mass = 0.5 * ((-z / 2.0f64.sqrt()).erfc() - ((w - z) / 2.0f64.sqrt()).erfc())
+            if mass >= cutoff {
+                sum += weights[j] * (-0.5 * z * z).exp() * mass.pow(means - 1.0)
+            }
+        }
+        prob += sum * step * means * 0.3989422804014327
+    }
+    if prob <= (-30.0 / ranges).exp() { return 0.0 }
+    std.num.min(1.0, prob.pow(ranges))
+}
+
+priv fn tukey_probability(q: f64, means: f64, df: f64, ranges: f64) -> f64 {
+    let nodes: [f64; 8] = [
+        0.9894009349916499, 0.9445750230732326, 0.8656312023878317, 0.7554044083550030,
+        0.6178762444026437, 0.4580167776572274, 0.2816035507792589, 0.09501250983763744,
+    ]
+    let weights: [f64; 8] = [
+        0.02715245941175409, 0.06225352393864789, 0.09515851168249278, 0.1246289712555339,
+        0.1495959888165767, 0.1691565193950025, 0.1826034150449236, 0.1894506104550685,
+    ]
+    if q <= 0.0 { return 0.0 }
+    if q.is_infinite() { return 1.0 }
+    if df > 25000.0 { return range_probability(q, means, ranges) }
+    let half = df / 2.0
+    let step: f64 = if df <= 100.0 { 1.0 } else if df <= 800.0 { 0.5 }
+        else if df <= 5000.0 { 0.25 } else { 0.125 }
+    let scale = half * df.ln() - df * 0.6931471805599453 - log_gamma(half) + step.ln()
+    let prob: f64 = 0.0
+    for i in 1..=50 {
+        let center = (2.0 * i.to_f64() - 1.0) * step
+        let sum: f64 = 0.0
+        for k in 0..16 {
+            let j = k % 8
+            let t = center + (if k < 8 { -step } else { step }) * nodes[j]
+            let weight = scale + (half - 1.0) * t.ln() - t * df * 0.25
+            if weight >= -30.0 {
+                let range = range_probability(q * (t / 2.0).sqrt(), means, ranges)
+                sum += range * weights[j] * weight.exp()
+            }
+        }
+        if i.to_f64() * step >= 1.0 && sum <= 1e-14 { break }
+        prob += sum
+    }
+    std.num.min(prob, 1.0)
+}
+
+priv fn tukey_quantile(p: f64, means: f64, df: f64, ranges: f64) -> f64 {
+    if p == 0.0 { return 0.0 }
+    if p == 1.0 { return std.f64.INFINITY }
+    let tail = 0.5 - 0.5 * p
+    let y = (1.0 / (tail * tail)).ln().sqrt()
+    let numerator = (((-0.0000453642210148 * y - 0.204231210125) * y - 0.342242088547) * y - 1.0) * y + 0.322232421088
+    let denominator = (((0.0038560700634 * y + 0.103537752850) * y + 0.531103462366) * y + 0.588581570495) * y + 0.0993484626060
+    let t = y + numerator / denominator
+    if df < 120.0 { t += (t * t * t + t) / df / 4.0 }
+    let h = 0.8832 - 0.2368 * t
+    if df < 120.0 { h += (1.208 * t - 1.214) / df }
+    let previous = t * (1.4142 + h * (means - 1.0).ln())
+    let old = tukey_probability(previous, means, df, ranges) - p
+    let x = if old > 0.0 { std.num.max(0.0, previous - 1.0) } else { previous + 1.0 }
+    for _ in 1..50 {
+        let error = tukey_probability(x, means, df, ranges) - p
+        if error == old { return std.f64.NAN }
+        let next = std.num.max(0.0, x - error * (x - previous) / (error - old))
+        if (next - x).abs() < 0.0001 { return next }
+        previous = x
+        x = next
+        old = error
+    }
+    x
+}

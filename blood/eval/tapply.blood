@@ -1,0 +1,56 @@
+namespace rblood
+
+// Invoke FUN only for observed groups. The result keeps the full Cartesian
+// extent, including levels that had no observations.
+priv fn tapply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len() < 2 { fail Error { message: "missing 'INDEX'" } }
+    let x = args[0]
+    let groups = args[1]
+    let index = if groups.kind == .List { group_index(groups.items, groups.names)? }
+        else { group_index([groups.clone()], [])? }
+    if index.offsets.len() != x.len() { fail Error { message: "arguments must have same length" } }
+    if args.len() == 2 || args[2].kind == .Null {
+        let codes = Value { kind: .Integer }
+        for j in index.offsets {
+            if j == NA_INDEX { append_na(mut codes) } else { codes.nums.push((j+1).to_f64()) }
+        }
+        return codes
+    }
+    let fun = function_value(mut s, env, args[2])?
+    let buckets: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..index.offsets.len() {
+        let j = index.offsets[i]
+        if j == NA_INDEX { continue }
+        let bucket = buckets.remove(j) ?? []
+        bucket.push(i)
+        buckets.insert(j, move bucket)
+    }
+    let simplify = io_flag(args, names, "simplify", std.u64.MAX, true)
+    let default = if argument(names, "default", std.u64.MAX) is .Some(k) { args[k].clone() } else { missing(.Logical) }
+    let kind: Type = .Null
+    let answers: Map<u64, Value> = Map.new()
+    for j in 0..index.size {
+        let .Some(rows) = buckets.remove(j) else { continue }
+        let params: Vec<Value> = [gather(x, rows, true)]
+        let tags: Vec<str> = [""]
+        for k in 3..args.len() {
+            if names[k] is "simplify" | "default" { continue }
+            params.push(args[k].clone())
+            tags.push(names[k].clone())
+        }
+        let answer = invoke_values(mut s, env, fun, params, tags)?
+        if answer.len() != 1 || answer.kind == .List || answer.is_reference() { simplify = false }
+        kind = common_type(kind, answer.kind)
+        answers.insert(j, move answer)
+    }
+    if !simplify || answers.is_empty() { kind = .List }
+    let out = Value { kind, dim: index.dim.clone() }
+    out.attrs.insert("dimnames", index.dimnames.clone())
+    for j in 0..index.size {
+        if kind == .List { out.items.push(answers.remove(j) ?? Value {}) }
+        else if answers.remove(j) is .Some(value) { append_element(mut out, value, 0) }
+        else { append_element(mut out, default, 0) }
+    }
+    s.visible = true
+    out
+}

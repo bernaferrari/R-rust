@@ -1,0 +1,404 @@
+namespace rblood
+
+priv struct PrintOptions {
+    digits: u64 = 7
+    quote: bool = true
+    right: bool = false
+    gap: str = " "
+    limit: u64 = 99999
+    na: Option<str> = .None
+}
+
+priv fn PrintOptions.count(options: PrintOptions, length: u64) -> u64 {
+    if length > options.limit + 1 { options.limit } else { length }
+}
+
+// Display is separate from coercion: R prints seven significant digits,
+// but as.character() and cat() normally use fifteen. A vector or matrix
+// column shares both a notation and a precision, including trailing zeros.
+@derive(Copy)
+priv struct RealFormat {
+    places: u64 = 0
+    scientific: bool = false
+}
+
+priv fn real_format(v: Value, start: u64, end: u64, imaginary: bool, digits: u64) -> RealFormat {
+    let sign: i64 = 0
+    let signed_left: i64 = 1
+    let right: i64 = 0
+    let significant: i64 = 1
+    let exponent: i64 = 2
+    for i in start..end {
+        if v.is_na(i) { continue }
+        let x = if imaginary { v.imag[i].abs() } else { v.nums[i] }
+        if !x.is_finite() { continue }
+        let negative: i64 = if x < 0.0 { 1 } else { 0 }
+        let parts = std.text.fmt_f64_sci(x.abs(), digits - 1).split("e")
+        let power = std.num.parse_i64(parts[1]) ?? 0
+        let mantissa = trim_fraction(parts[0])
+        let count = if mantissa.len() == 1 { 1 } else { mantissa.len().to_i64() - 1 }
+        if power >= 100 || power <= -100 { exponent = 3 }
+        sign = std.num.max(sign, negative)
+        signed_left = std.num.max(signed_left, negative + std.num.max(1, power + 1))
+        significant = std.num.max(significant, count)
+        right = std.num.max(right, count - power - 1)
+    }
+    let fixed = signed_left + right + (if right > 0 { 1 } else { 0 })
+    let sci = sign + significant + (if significant > 1 { 1 } else { 0 }) + 2 + exponent
+    if fixed <= sci { RealFormat { places: right.to_u64() } }
+    else { RealFormat { scientific: true, places: (significant - 1).to_u64() } }
+}
+
+priv fn RealFormat.format(spec: RealFormat, x: f64) -> str {
+    if !x.is_finite() { return decimal(x, 7) }
+    let number = if x == 0.0 { 0.0 } else { x }
+    if spec.scientific { std.text.fmt_f64_sci(number, spec.places) }
+    else { std.text.fmt_f64_fixed_ties_even(number, spec.places) }
+}
+
+priv fn escaped_text(s: str, quote: bool) -> str {
+    let out = if quote { "\"" } else { "" }
+    for c in s.chars() {
+        match c {
+            7 => out.push("\\a"),
+            8 => out.push("\\b"),
+            '\t' => out.push("\\t"),
+            '\n' => out.push("\\n"),
+            11 => out.push("\\v"),
+            12 => out.push("\\f"),
+            '\r' => out.push("\\r"),
+            '"' if quote => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            _ if c < 32 || c == 127 => out.push("\\${c / 64}${c / 8 % 8}${c % 8}"),
+            _ => out.push(std.text.from_scalar(c)),
+        }
+    }
+    if quote { out.push("\"") }
+    out
+}
+
+priv fn pad_field(mut out: str, cell: str, width: u64, left: bool) {
+    let len = std.text.str_width(cell)
+    if !left && width > len { out.push(" ".repeat(width - len)) }
+    out.push(cell)
+    if left && width > len { out.push(" ".repeat(width - len)) }
+}
+
+priv struct Fields {
+    cells: Vec<str> = []
+    width: u64 = 0
+    left: bool = false
+    title: str = ""
+}
+
+priv fn print_fields(v: Value, start: u64, end: u64, frame: bool, options: PrintOptions) -> Fields {
+    let factor = v.classes.contains("factor")
+    let quote = !frame && options.quote
+    let fields = Fields { left: !options.right && !frame && (factor || v.kind == .Character) }
+    let real = if v.kind is .Double | .Complex { real_format(v, start, end, false, options.digits) } else { RealFormat {} }
+    let imag: Vec<str> = []
+    let imaginary_width: u64 = 0
+    if v.kind is .Complex {
+        let spec = real_format(v, start, end, true, options.digits)
+        for i in start..end {
+            let text = if v.is_na(i) { "" } else { spec.format(v.imag[i].abs()) }
+            imaginary_width = std.num.max(imaginary_width, text.len())
+            imag.push(move text)
+        }
+    }
+    for i in start..end {
+        let text = if v.is_na(i) {
+            options.na.clone() ?? (if factor || (!quote && v.kind == .Character) { "<NA>" } else { "NA" })
+        } else if factor {
+            let code = v.nums.get_cloned(i) ?? std.f64.NAN
+            if code >= 1.0 && code <= v.levels.len().to_f64() && code == code.trunc() {
+                escaped_text(v.levels[code.to_u64() - 1], false)
+            } else { "<NA>" }
+        } else {
+            match v.kind {
+                .Character => escaped_text(v.strings[i], quote),
+                .Double => real.format(v.nums[i]),
+                .Complex => {
+                    let cell = real.format(v.nums[i])
+                    cell.push(if v.imag[i] < 0.0 { "-" } else { "+" })
+                    pad_field(mut cell, imag[i - start], imaginary_width, false)
+                    cell.push("i")
+                    cell
+                },
+                _ => v.text(i),
+            }
+        }
+        fields.width = std.num.max(fields.width, std.text.str_width(text))
+        fields.cells.push(move text)
+    }
+    fields
+}
+
+priv fn print_vector(mut out: str, v: Value, labels: Vec<str>, options: PrintOptions) {
+    let factor = v.classes.contains("factor")
+    if v.len() == 0 {
+        let name = if factor { "factor()" } else if v.kind == .Double { "numeric(0)" }
+            else { "${storage_name(v.kind)}(0)" }
+        out.push("$name\n")
+    } else {
+        let n = options.count(v.len())
+        let fields = print_fields(v, 0, n, false, options)
+        let named = !labels.is_empty()
+        let prefix = if named { 0 } else { std.text.decimal_len(n) + 2 }
+        let width = fields.width
+        for label in labels { width = std.num.max(width, std.text.str_width(label)) }
+        let per_line = std.num.max(1, (80 - prefix) / std.num.max(1, width + options.gap.len()))
+        if n == 0 { out.push(" [1]\n") }
+        let first: u64 = 0
+        while first < n {
+            let end = std.num.min(first + per_line, n)
+            if named {
+                for i in first..end {
+                    pad_field(mut out, labels.get_cloned(i) ?? "", width, false)
+                    out.push(options.gap)
+                }
+                out.push("\n")
+            } else {
+                pad_field(mut out, "[${first + 1}]", prefix, false)
+            }
+            for i in first..end {
+                if !named { out.push(options.gap) }
+                pad_field(mut out, fields.cells[i], width, !named && fields.left)
+                if named { out.push(options.gap) }
+            }
+            out.push("\n")
+            first = end
+        }
+        if n < v.len() {
+            out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${v.len() - n} entries ]\n")
+        }
+    }
+    if factor {
+        let sep = if v.classes.contains("ordered") { " < " } else { " " }
+        out.push("Levels: ${std.text.join(v.levels, sep)}\n")
+    }
+}
+
+priv fn dimension_labels(v: Value, axis: u64) -> Vec<str> {
+    if v.attrs.get_view("dimnames") is .Some(d) && axis < d.items.len() {
+        return d.items[axis].strings.clone()
+    }
+    []
+}
+
+// A matrix formats each column independently. When columns wrap, repeat
+// row labels and the header at each page boundary, like print.default.
+priv fn print_columns(mut out: str, rows: Vec<str>, columns: Vec<Fields>, indent: u64, named: bool, options: PrintOptions) {
+    let first: u64 = 0
+    loop {
+        let width = indent
+        let end = first
+        while end < columns.len() {
+            width += options.gap.len() + columns[end].width
+            if end > first && width > 80 { break }
+            end += 1
+        }
+        out.push(" ".repeat(indent))
+        for j in first..end {
+            let col = columns[j]
+            out.push(options.gap)
+            pad_field(mut out, col.title, col.width, col.left)
+        }
+        out.push("\n")
+        for i in 0..rows.len() {
+            pad_field(mut out, rows[i], indent, named)
+            for j in first..end {
+                let col = columns[j]
+                out.push(options.gap)
+                if i < col.cells.len() { pad_field(mut out, col.cells[i], col.width, col.left) }
+            }
+            out.push("\n")
+        }
+        if end == columns.len() { break }
+        first = end
+    }
+}
+
+priv fn label_width(labels: Vec<str>) -> u64 {
+    let width: u64 = 0
+    for label in labels { width = std.num.max(width, std.text.str_width(label)) }
+    width
+}
+
+priv fn print_matrix(mut out: str, v: Value, start: u64, options: PrintOptions) {
+    let original = v.dim[0]
+    let nc = std.num.min(v.dim[1], std.num.max(options.limit, 1))
+    let nr = std.num.min(original, std.num.max(1, options.limit / std.num.max(1, nc)))
+    if nr == 0 && nc == 0 { out.push("<0 x 0 matrix>\n"); return }
+    let row_names = dimension_labels(v, 0)
+    let col_names = dimension_labels(v, 1)
+    let named = !row_names.is_empty()
+    let rows = Vec.from_fn(nr) { i => row_names.get_cloned(i) ?? "[${i + 1},]" }
+    let indent = if named { label_width(rows) } else { std.text.decimal_len(nr) + 3 }
+    let columns: Vec<Fields> = []
+    for j in 0..nc {
+        let base = start + j * original
+        let column = print_fields(v, base, base + nr, false, options)
+        column.title = col_names.get_cloned(j) ?? "[,${j + 1}]"
+        column.width = std.num.max(column.width, std.text.str_width(column.title))
+        columns.push(move column)
+    }
+    print_columns(mut out, rows, columns, indent, named, options)
+    if original > nr || v.dim[1] > nc {
+        let skipped: Vec<str> = []
+        let rows_left = original - nr
+        let cols_left = v.dim[1] - nc
+        if rows_left > 0 { skipped.push(if rows_left == 1 { "1 row" } else { "$rows_left rows" }) }
+        if cols_left > 0 { skipped.push(if cols_left == 1 { "1 column" } else { "$cols_left columns" }) }
+        out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${std.text.join(skipped, " and ")} ]\n")
+    }
+}
+
+priv fn print_frame(mut out: str, v: Value, options: PrintOptions) {
+    let rows: Vec<str> = []
+    if v.attrs.get_view("row.names") is .Some(names) {
+        for i in 0..names.len() { rows.push(names.text(i)) }
+    } else if !v.items.is_empty() {
+        for i in 0..v.items[0].len() { rows.push("${i + 1}") }
+    }
+    if v.items.is_empty() {
+        out.push("data frame with 0 columns and ${rows.len()} rows\n")
+        return
+    }
+    if rows.is_empty() {
+        out.push("[1] ${std.text.join(v.names, " ")}\n<0 rows> (or 0-length row.names)\n")
+        return
+    }
+    let columns: Vec<Fields> = []
+    for j in 0..v.items.len() {
+        let col = print_fields(v.items[j], 0, v.items[j].len(), true, options)
+        col.title = v.names.get_cloned(j) ?? ""
+        col.width = std.num.max(col.width, std.text.str_width(col.title))
+        columns.push(move col)
+    }
+    print_columns(mut out, rows, columns, label_width(rows), true, options)
+}
+
+priv fn list_tag(name: str, i: u64) -> str {
+    if name.is_empty() { return "[[${i + 1}]]" }
+    let valid = !std.text.is_ascii_digit(name.byte(0)) && name.byte(0) != '_'
+    for c in name.chars() {
+        if !std.text.is_alphanumeric(c) && c != '_' && c != '.' { valid = false }
+    }
+    if valid && !(name is "if" | "else" | "for" | "function" | "while" | "in" | "repeat" |
+        "break" | "next" | "TRUE" | "FALSE" | "NULL" | "NA" | "Inf" | "NaN") {
+        "$$${name}"
+    } else {
+        "$$`${name.replace("`", "\\`")}`"
+    }
+}
+
+priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
+    if v.classes.contains("data.frame") { print_frame(mut out, v, options); return }
+    if v.dim.len() >= 2 {
+        let size = v.dim[0] * v.dim[1]
+        let pages = if size > 0 { v.len() / size } else { 1 }
+        for page in 0..pages {
+            if v.dim.len() > 2 {
+                out.push(", ")
+                let index = page
+                for axis in 2..v.dim.len() {
+                    let n = std.num.max(v.dim[axis], 1)
+                    let names = dimension_labels(v, axis)
+                    out.push(", ${names.get_cloned(index % n) ?? std.text.show(index % n + 1)}")
+                    index /= n
+                }
+                out.push("\n\n")
+            }
+            print_matrix(mut out, v, page * size, options)
+            if v.dim.len() > 2 { out.push("\n") }
+        }
+    } else if v.dim.len() == 1 {
+        if v.classes.contains("table") { out.push("\n") }
+        print_vector(mut out, v, dimension_labels(v, 0), options)
+    } else {
+        match v.kind {
+            .Null => out.push("NULL\n"),
+            .Missing => out.push("\n"),
+            .Symbol | .Language | .Expression => {
+                out.push("${v.strings.get_cloned(0) ?? ""}\n")
+                return
+            },
+            .Closure => out.push("${v.strings.get_cloned(0) ?? "function (...) NULL"}\n"),
+            .Builtin => out.push(".Primitive(\"${v.strings.get_cloned(0) ?? ""}\")\n"),
+            .Environment => out.push(if v.id == 0 { "<environment: R_GlobalEnv>\n" } else { "<environment>\n" }),
+            .List => {
+                if v.items.is_empty() { out.push("list()\n") }
+                let n = options.count(v.items.len())
+                for i in 0..n {
+                    let tag = "$path${list_tag(v.names.get_cloned(i) ?? "", i)}"
+                    out.push("$tag\n")
+                    print_value(mut out, v.items[i], tag, options)
+                    out.push("\n")
+                }
+                if n < v.items.len() {
+                    out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${v.items.len() - n} entries ]\n")
+                }
+            },
+            _ => print_vector(mut out, v, v.names, options),
+        }
+    }
+    if !v.classes.is_empty() && !v.classes.contains("factor") && !v.classes.contains("table") {
+        out.push("attr(,\"class\")\n")
+        print_vector(mut out, Value { kind: .Character, strings: v.classes.clone() }, [], options)
+    }
+    for key in v.attrs.keys_view() {
+        if key == "dimnames" && !v.dim.is_empty() { continue }
+        if v.attrs.get_view(key) is .Some(value) {
+            out.push("attr(,${escaped_text(key, true)})\n")
+            print_value(mut out, value, "", options)
+        }
+    }
+}
+
+/// Default console rendering, including the terminating newline.
+pub fn render(v: Value) -> str {
+    let out = ""
+    print_value(mut out, v, "", PrintOptions {})
+    out
+}
+
+priv fn render_print(args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
+    let options = PrintOptions {}
+    let keys: Vec<str> = ["x", "digits", "quote", "na.print", "print.gap", "right", "max"]
+    let target = argument(names, "x", 0) ?? 0
+    if target >= args.len() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    for i in 1..keys.len() {
+        let key = keys[i]
+        let .Some(j) = argument(names, key, i) else { continue }
+        let arg = args[j]
+        if arg.kind is .Null | .Missing { continue }
+        if key == "na.print" {
+            if arg.kind != .Character || arg.len() == 0 { fail Error { message: "invalid 'na.print' specification" } }
+            options.na = .Some(arg.strings[0].clone())
+            continue
+        }
+        let x = arg.nums.get_cloned(0) ?? std.f64.NAN
+        if !x.is_finite() || arg.is_na(0) { fail Error { message: "invalid '$key' argument" } }
+        match key {
+            "digits" => {
+                if x < 1.0 || x >= 23.0 { fail Error { message: "invalid printing digits ${x.to_i64()}" } }
+                options.digits = x.to_u64()
+            },
+            "quote" => options.quote = x != 0.0,
+            "right" => options.right = x != 0.0,
+            "print.gap" => {
+                if x < 0.0 || x > 10000.0 { fail Error { message: "'gap' must be non-negative integer" } }
+                options.gap = " ".repeat(x.to_u64())
+            },
+            "max" => {
+                if x < 0.0 || x > 2147483647.0 { fail Error { message: "invalid 'max' argument" } }
+                options.limit = x.to_u64()
+            },
+            _ => {},
+        }
+    }
+    let out = ""
+    print_value(mut out, args[target], "", options)
+    out
+}

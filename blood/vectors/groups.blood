@@ -1,0 +1,266 @@
+namespace rblood
+
+priv fn grouped_factor(x: Value, drop: bool) -> Value fails { Error } {
+    if x.classes.contains("factor") && !drop { return x.clone() }
+    make_factor([x.clone()], [""], x.classes.contains("ordered"))?
+}
+
+priv fn factor_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "factor" || name == "ordered" { return make_factor(args, names, name == "ordered")? }
+    if args.is_empty() { fail Error { message: "missing factor argument" } }
+    if name == "gl" { return generate_levels(args, names)? }
+    if name == "interaction" { return interaction_factor(args, names)? }
+    if name == "relevel" {
+        let x = args[0]
+        if !x.classes.contains("factor") || x.classes.contains("ordered") {
+            fail Error { message: "'relevel' only for (unordered) factors" }
+        }
+        if args.len() < 2 { fail Error { message: "argument \"ref\" is missing, with no default" } }
+        let referent = if args[1].kind == .Character {
+            name_index(x.levels, args[1].text(0), false)
+        } else {
+            let n = args[1].nums.get_cloned(0) ?? 0.0
+            if n >= 1.0 && n <= x.levels.len().to_f64() { n.to_u64() - 1 } else { NA_INDEX }
+        }
+        if referent >= x.levels.len() { fail Error { message: "'ref' must be an existing level" } }
+        let labels = string(x.levels[referent])
+        for j in 0..x.levels.len() {
+            if j != referent { labels.strings.push(x.levels[j].clone()) }
+        }
+        return make_factor([x.clone(), labels], ["", "levels"], false)?
+    }
+    if name == "as.ordered" { return make_factor([args[0].clone()], [""], true)? }
+    grouped_factor(args[0], name == "droplevels")?
+}
+
+priv fn generate_levels(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = checked_length(numeric_arg(args, names, "n", 0, -1.0)) catch {
+        Error { .. } => fail Error { message: "argument must be coercible to non-negative integer" }
+    }
+    let k = checked_length(numeric_arg(args, names, "k", 1, -1.0)) catch {
+        Error { .. } => fail Error { message: "invalid 'times' value" }
+    }
+    let length = checked_length(numeric_arg(args, names, "length", 2, (n * k).to_f64())) catch {
+        Error { .. } => fail Error { message: "invalid 'length.out' value" }
+    }
+    let ordered = numeric_arg(args, names, "ordered", 4, 0.0)
+    if ordered.is_nan() { fail Error { message: "missing value where TRUE/FALSE needed" } }
+    let result = Value { kind: .Integer, classes: ["factor"] }
+    if ordered != 0.0 { result.classes = ["ordered", "factor"] }
+    if argument(names, "labels", 3) is .Some(i) {
+        if args[i].len() != n { fail Error { message: "invalid 'labels'" } }
+        result.levels = coerce_vector(args[i], .Character).strings
+    } else { result.levels = Vec.from_fn(n) { i => "${i + 1}" } }
+    for i in 0..length {
+        if n == 0 || k == 0 { append_na(mut result) }
+        else { result.nums.push((i / k % n + 1).to_f64()) }
+    }
+    result
+}
+
+priv fn interaction_factor(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let sep = string_arg(args, names, "sep", std.u64.MAX, ".")
+    let lex = numeric_arg(args, names, "lex.order", std.u64.MAX, 0.0) != 0.0
+    let drop = numeric_arg(args, names, "drop", std.u64.MAX, 0.0) != 0.0
+    let factors: Vec<Value> = []
+    let n: u64 = 0
+    for i in 0..args.len() {
+        if (names.get_cloned(i) ?? "") is "sep" | "drop" | "lex.order" { continue }
+        let f = grouped_factor(args[i], false)?
+        n = std.num.max(n, f.len())
+        factors.push(move f)
+    }
+    if lex { factors.reverse() }
+    let out = Value { kind: .Integer, nums: Vec.filled(n, 1.0), levels: [""], classes: ["factor"] }
+    for f in factors {
+        if f.len() == 0 { return Value { kind: .Integer, classes: ["factor"] } }
+        if f.levels.len() > 0 && out.levels.len() > MAX_LENGTH / f.levels.len() {
+            fail Error { message: "too many factor levels" }
+        }
+        for i in 0..n {
+            let j = i % f.len()
+            if f.is_na(j) || j >= f.nums.len() { out.mark_na(i) }
+            else { out.nums[i] += (f.nums[j] - 1.0) * out.levels.len().to_f64() }
+        }
+        let levels: Vec<str> = []
+        for label in f.levels {
+            for previous in out.levels {
+                if previous.is_empty() { levels.push(label.clone()) }
+                else if lex { levels.push("$label$sep$previous") }
+                else { levels.push("$previous$sep$label") }
+            }
+        }
+        out.levels = move levels
+    }
+    if drop { return grouped_factor(out, true)? }
+    out
+}
+
+priv fn group_positions(g: Value, n: u64) -> Vec<Vec<u64>> fails { Error } {
+    if n != 0 && g.len() == 0 { fail Error { message: "group length is 0 but data length > 0" } }
+    let buckets: Vec<Vec<u64>> = Vec.filled(g.levels.len(), [])
+    for i in 0..n {
+        let j = i % g.len()
+        if g.is_na(j) { continue }
+        if j >= g.nums.len() || !(g.nums[j] >= 1.0 && g.nums[j] <= buckets.len().to_f64()) {
+            fail Error { message: "malformed factor" }
+        }
+        buckets[g.nums[j].to_u64() - 1].push(i)
+    }
+    buckets
+}
+
+priv fn grouped_rows(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "argument 'f' is missing" } }
+    let drop = numeric_arg(args, names, "drop", 2, 0.0) != 0.0
+    let g = grouped_factor(args[1], drop)?
+    let x = args[0]
+    if name == "unsplit" {
+        if x.kind != .List || x.len() != g.levels.len() { fail Error { message: "value must be a list of the correct length" } }
+        let kind: Type = .Null
+        for item in x.items { kind = common_type(kind, item.kind) }
+        let indices: Vec<u64> = Vec.filled(g.levels.len(), 0)
+        let out = Value { kind }
+        for j in 0..g.len() {
+            if g.is_na(j) { append_na(mut out); continue }
+            if j >= g.nums.len() || !(g.nums[j] >= 1.0 && g.nums[j] <= x.len().to_f64()) {
+                fail Error { message: "malformed factor" }
+            }
+            let group = g.nums[j].to_u64() - 1
+            if x.items[group].len() == 0 { fail Error { message: "replacement has length zero" } }
+            append_element(mut out, x.items[group], indices[group] % x.items[group].len())
+            indices[group] += 1
+        }
+        return out
+    }
+    let groups = group_positions(g, row_count(x))?
+    let out = Value { kind: .List, names: g.levels.clone() }
+    for group in groups { out.items.push(gather_rows(x, group)?) }
+    out
+}
+
+priv fn proportions(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if !x.is_numeric() { fail Error { message: "non-numeric argument to binary operator" } }
+    let margin = checked_length(numeric_arg(args, names, "margin", 1, 0.0))?
+    if margin > x.dim.len() { fail Error { message: "invalid margin" } }
+    let n = if margin == 0 { 1 } else { x.dim[margin - 1] }
+    let stride: u64 = 1
+    for axis in 1..margin { stride *= x.dim[axis - 1] }
+    let totals = empty_vector(.Double, n)
+    let out = x.clone()
+    out.kind = .Double
+    if x.len() == 0 { return out }
+    if n == 0 || stride == 0 { fail Error { message: "invalid dimensions" } }
+    for i in 0..x.len() {
+        let j = i / stride % n
+        if x.is_na(i) { totals.mark_na(j) }
+        else { totals.nums[j] += x.nums[i] }
+    }
+    for i in 0..x.len() {
+        let j = i / stride % n
+        if totals.is_na(j) { out.mark_na(i) }
+        else { out.nums[i] /= totals.nums[j] }
+    }
+    out
+}
+
+priv fn summary_factor(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let counts = empty_vector(.Integer, x.levels.len())
+    counts.names = x.levels.clone()
+    let absent: u64 = 0
+    for i in 0..x.len() {
+        if x.is_na(i) { absent += 1; continue }
+        if i >= x.nums.len() || !(x.nums[i] >= 1.0 && x.nums[i] <= x.levels.len().to_f64()) {
+            fail Error { message: "malformed factor" }
+        }
+        let k = x.nums[i].to_u64() - 1
+        counts.nums[k] += 1.0
+    }
+    let limit = checked_length(numeric_arg(args, names, "maxsum", 1, 100.0))?
+    if limit > 0 && counts.len() > limit {
+        let order = positions(counts.len())
+        order.sort_by { a, b => vector_order(counts, b, a) }
+        let largest = gather(counts, order.slice(0, limit - 1), true)
+        let other: f64 = 0.0
+        for j in (limit - 1)..counts.len() { other += counts.nums[order[j]] }
+        largest.names.push("(Other)")
+        largest.nums.push(other)
+        counts = move largest
+    }
+    if absent > 0 { counts.names.push("NAs"); counts.nums.push(absent.to_f64()) }
+    counts
+}
+
+priv fn cut_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(index) = argument(names, "breaks", 1) else { fail Error { message: "missing 'breaks'" } }
+    let x = args[0]
+    if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let breaks = coerce_vector(args[index], .Double)
+    if breaks.len() == 0 || !breaks.na.is_empty() { fail Error { message: "invalid 'breaks'" } }
+    if breaks.len() == 1 {
+        let count = checked_length(breaks.nums[0])?
+        if count < 2 { fail Error { message: "invalid number of intervals" } }
+        let low = std.f64.INFINITY
+        let high = std.f64.NEG_INFINITY
+        for i in 0..x.len() {
+            if x.is_na(i) || x.is_nan(i) { continue }
+            low = std.f64.min(low, x.nums[i])
+            high = std.f64.max(high, x.nums[i])
+        }
+        if !low.is_finite() || !high.is_finite() { fail Error { message: "non-finite range" } }
+        let range = high - low
+        if range == 0.0 {
+            let padding = if low == 0.0 { 0.001 } else { 0.001 * low.abs() }
+            low -= padding
+            high += padding
+        }
+        let cuts: Vec<f64> = Vec.from_fn(count + 1) { k => low + (high - low) * k.to_f64() / count.to_f64() }
+        cuts[0] = low - range * 0.001
+        cuts[count] = high + range * 0.001
+        breaks.nums = move cuts
+    } else {
+        for value in breaks.nums { if value.is_nan() { fail Error { message: "invalid 'breaks'" } } }
+        breaks.nums.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    }
+    let n = breaks.len() - 1
+    let lowest = numeric_arg(args, names, "include.lowest", 3, 0.0) != 0.0
+    let right = numeric_arg(args, names, "right", 4, 1.0) != 0.0
+    let ordered = numeric_arg(args, names, "ordered_result", 6, 0.0) != 0.0
+    let result = Value { kind: .Integer, classes: ["factor"] }
+    if ordered { result.classes = ["ordered", "factor"] }
+    for k in 0..n {
+        if breaks.nums[k] == breaks.nums[k + 1] { fail Error { message: "'breaks' are not unique" } }
+        let opening = if !right || (lowest && k == 0) { "[" } else { "(" }
+        let closing = if right || (lowest && k + 1 == n) { "]" } else { ")" }
+        let left = decimal(breaks.nums[k], 3)
+        let upper = decimal(breaks.nums[k + 1], 3)
+        result.levels.push("$opening$left,$upper$closing")
+    }
+    if argument(names, "labels", 2) is .Some(k) {
+        if args[k].kind == .Logical && args[k].len() == 1 && args[k].nums[0] == 0.0 {
+            result.classes.clear()
+            result.levels.clear()
+        } else if args[k].kind != .Null {
+            if args[k].len() != n { fail Error { message: "lengths of 'breaks' and 'labels' differ" } }
+            result.levels = coerce_vector(args[k], .Character).strings
+        }
+    }
+    for i in 0..x.len() {
+        let y = x.nums[i]
+        if x.is_na(i) || x.is_nan(i) || y < breaks.nums[0] || y > breaks.nums[n] ||
+            (!lowest && ((right && y == breaks.nums[0]) || (!right && y == breaks.nums[n]))) {
+            append_na(mut result)
+            continue
+        }
+        let lo: u64 = 0
+        let hi = n
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if y < breaks.nums[mid] || (right && y == breaks.nums[mid]) { hi = mid }
+            else { lo = mid }
+        }
+        result.nums.push(hi.to_f64())
+    }
+    result
+}

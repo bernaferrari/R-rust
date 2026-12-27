@@ -1,0 +1,127 @@
+namespace rblood
+
+priv fn bar_plot(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(j) = argument(names,"height",0) else { fail Error { message: "'height' must be a vector" } }
+    let heights = args[j]
+    if !heights.is_numeric() || heights.nums.is_empty() || !heights.dim.is_empty() {
+        fail Error { message: "barplot requires a numeric vector" }
+    }
+    let width = io_number(args,names,"width",1,1.0)
+    let gap = io_number(args,names,"space",2,0.2) * width
+    if width <= 0.0 || !width.is_finite() || !gap.is_finite() { fail Error { message: "invalid bar width" } }
+    let n = heights.len()
+    let centers = Value { kind: .Double, dim: [n,1] }
+    let yrange = AxisRange { low: 0.0, high: 0.0 }
+    for i in 0..n {
+        centers.nums.push(gap + width * 0.5 + i.to_f64() * (gap + width))
+        wider(mut yrange,plot_number(heights,i))
+    }
+    if !io_flag(args,names,"plot",std.u64.MAX,true) { return centers }
+    let xrange = AxisRange { low: gap, high: n.to_f64() * (width + gap) }
+    start_plot(mut d,mut files,xrange,yrange,args,names,"","",false)?
+    let labels = if argument(names,"names.arg",3) is .Some(k) { args[k].strings.clone() } else { heights.names.clone() }
+    let v = d.viewport
+    d.body.push("<g clip-path=\"url(#plot)\">\n")
+    for i in 0..n {
+        let x = centers.nums[i]
+        let fill = plot_color(args,names,"col",i,"#bdbdbd")?
+        let stroke = plot_color(args,names,"border",i,"black")?
+        plot_rect(mut d.body,v,x-width/2.0,0.0,x+width/2.0,plot_number(heights,i),fill,stroke)
+    }
+    d.body.push("</g>\n")
+    if io_flag(args,names,"axisnames",std.u64.MAX,true) {
+        for i in 0..std.num.min(n,labels.len()) {
+            svg_label(mut d.body,plot_x(v,centers.nums[i]),v.bottom+20.0,labels[i],"")
+        }
+    }
+    centers
+}
+
+priv fn histogram(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(j) = argument(names,"x",0) else { fail Error { message: "'x' must be numeric" } }
+    if !args[j].is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let limits = AxisRange {}
+    let data: Vec<f64> = []
+    for i in 0..args[j].len() {
+        let x = plot_number(args[j],i)
+        if x.is_finite() {
+            data.push(x)
+            wider(mut limits,x)
+        }
+    }
+    if data.is_empty() { fail Error { message: "invalid number of 'breaks'" } }
+    let breaks = Value { kind: .Double }
+    let bins = (data.len().to_f64().log2() + 1.0).ceil()
+    if argument(names,"breaks",1) is .Some(k) {
+        let value = args[k]
+        if value.nums.len() > 1 {
+            for i in 0..value.len() {
+                let x = plot_number(value,i)
+                if !x.is_finite() { fail Error { message: "invalid breakpoints" } }
+                breaks.nums.push(x)
+            }
+            breaks.nums.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        } else if value.nums.len() == 1 {
+            bins = value.nums[0]
+        }
+    }
+    if breaks.len() == 0 {
+        if bins < 1.0 || bins > 1000000.0 || !bins.is_finite() { fail Error { message: "invalid number of 'breaks'" } }
+        if limits.low == limits.high {
+            limits.low -= 0.5
+            limits.high += 0.5
+        }
+        let step = tick_step(limits.high-limits.low,bins)
+        if step <= 0.0 || !step.is_finite() { fail Error { message: "invalid breakpoints" } }
+        let lo = (limits.low / step).floor()
+        let hi = (limits.high / step).ceil()
+        let n = std.num.min(2000000,(hi-lo).to_u64())
+        for i in 0..=n { breaks.nums.push((lo+i.to_f64()) * step) }
+    }
+    let n = breaks.len() - 1
+    if n == 0 { fail Error { message: "invalid breakpoints" } }
+    let counts = Value { kind: .Integer, nums: Vec.filled(n,0.0) }
+    let mids = Value { kind: .Double }
+    let density = Value { kind: .Double }
+    let equidistant = true
+    let right = io_flag(args,names,"right",std.u64.MAX,true)
+    let inclusive = io_flag(args,names,"include.lowest",std.u64.MAX,true)
+    for x in data {
+        if x < breaks.nums[0] || x > breaks.nums[n] || (!inclusive && x == breaks.nums[if right { 0 } else { n }]) {
+            fail Error { message: "some 'x' not counted; maybe 'breaks' do not span range of 'x'" }
+        }
+        let lo: u64 = 0
+        let hi = n
+        while hi - lo > 1 {
+            let mid = (hi + lo) / 2
+            let edge = breaks.nums[mid]
+            if x > edge || (!right && x == edge) { lo = mid } else { hi = mid }
+        }
+        counts.nums[lo] += 1.0
+    }
+    for i in 0..n {
+        let width = breaks.nums[i+1] - breaks.nums[i]
+        if width <= 0.0 { fail Error { message: "'breaks' are not strictly increasing" } }
+        if (width - (breaks.nums[1]-breaks.nums[0])).abs() > 1e-7 * width { equidistant = false }
+        density.nums.push(counts.nums[i] / (width * data.len().to_f64()))
+        mids.nums.push(breaks.nums[i] + 0.5 * width)
+    }
+    if io_flag(args,names,"plot",std.u64.MAX,true) {
+        let freq = io_flag(args,names,"freq",2,!io_flag(args,names,"probability",std.u64.MAX,!equidistant))
+        let yrange = AxisRange { low: 0.0, high: 0.0 }
+        for i in 0..n { wider(mut yrange,if freq { counts.nums[i] } else { density.nums[i] }) }
+        let xrange = AxisRange { low: breaks.nums[0], high: breaks.nums[n] }
+        start_plot(mut d,mut files,xrange,yrange,args,names,"x",if freq { "Frequency" } else { "Density" },true)?
+        let v = d.viewport
+        d.body.push("<g clip-path=\"url(#plot)\">\n")
+        for i in 0..n {
+            let height = if freq { counts.nums[i] } else { density.nums[i] }
+            let fill = plot_color(args,names,"col",i,"#d3d3d3")?
+            let stroke = plot_color(args,names,"border",i,"black")?
+            plot_rect(mut d.body,v,breaks.nums[i],0.0,breaks.nums[i+1],height,fill,stroke)
+        }
+        d.body.push("</g>\n")
+    }
+    Value { kind: .List, classes: ["histogram"], names: ["breaks","counts","density","mids","xname","equidist"],
+            items: [breaks,counts,density,mids,string("x"),logical(equidistant)] }
+}

@@ -1,0 +1,115 @@
+namespace rblood
+
+test "rank-deficient design rotates aliased columns and preserves coefficient names" {
+    let design = Value { kind: .Double, dim: [6,4],
+        nums: [1.0,1.0,1.0,1.0,1.0,1.0, 1.0,2.0,3.0,4.0,5.0,6.0,
+               2.0,4.0,6.0,8.0,10.0,12.0, 0.0,1.0,0.0,1.0,0.0,1.0] }
+    label_matrix(mut design, [], ["(Intercept)","a","duplicate","groupsouth"])
+    let y = Value { kind: .Double, nums: [4.0,5.0,9.0,10.0,13.0,15.0] }
+    let fit = lm_fit(design, y)?
+    let coefficients = model_field(fit,"coefficients")?
+    assert coefficients.is_na(2)
+    assert coefficients.names == ["(Intercept)","a","duplicate","groupsouth"]
+    assert model_field(fit,"rank")?.nums[0] == 3.0
+    let fitted = model_field(fit,"fitted.values")?
+    let expected: Vec<f64> = [47.0/12.0,21.0/4.0,26.0/3.0,10.0,161.0/12.0,59.0/4.0]
+    for i in 0..6 { assert (fitted.nums[i]-expected[i]).abs() < 1e-12 }
+    let projection = matrix_product("crossprod",design,model_field(fit,"residuals")?)?
+    for x in projection.nums { assert x.abs() < 1e-10 }
+    let q = decode_qr(model_field(fit,"qr")?)?
+    assert q.pivot == [0,1,3,2]
+}
+
+test "economy QR reconstructs the design and rejects incompatible responses" {
+    let x = Value { kind: .Integer, nums: [1.0,1.0,1.0,1.0, 1.0,2.0,3.0,4.0], dim: [4,2] }
+    let q = decompose(x,1e-7)?
+    let orthogonal = q_matrix(q,2)?
+    let check_q = matrix_product("crossprod",orthogonal,orthogonal)?
+    assert (check_q.nums[0]-1.0).abs() < 1e-14
+    assert check_q.nums[1].abs() < 1e-14
+    let restored = matrix_product("%*%",orthogonal,r_matrix(q,false))?
+    for i in 0..x.len() { assert (restored.nums[i]-x.nums[i]).abs() < 1e-14 }
+    let bad = try lm_fit(x,number(1.0))
+    assert bad.is_err()
+}
+
+test "summary uses the triangular factor for standard errors and t probabilities" {
+    let x = Value { kind: .Integer, nums: [1.0,1.0,1.0,1.0,1.0, 1.0,2.0,3.0,4.0,5.0], dim: [5,2] }
+    label_matrix(mut x, [], ["(Intercept)","x"])
+    let y = Value { kind: .Double, nums: [1.0,2.0,2.0,4.0,5.0] }
+    let fit = lm_fit(x,y)?
+    let s = regression_summary("summary",[fit],[""])?
+    let table = model_field(s,"coefficients")?
+    let expected: Vec<f64> = [-0.2,1.0,0.5416,0.1633,-0.3693,6.1237,0.7364,0.0088]
+    for i in 0..8 { assert round_decimal(table.nums[i],4.0) == expected[i] }
+    assert round_decimal(model_field(s,"r.squared")?.nums[0],4.0) == 0.9259
+    assert round_decimal(model_field(s,"fstatistic")?.nums[0],1.0) == 37.5
+}
+
+test "leave-one-out diagnostics reuse Q without forming a full hat matrix" {
+    let x = Value { kind: .Double, nums: [1.0,1.0,1.0,1.0,1.0, 1.0,2.0,3.0,4.0,5.0], dim: [5,2] }
+    let y = Value { kind: .Double, nums: [1.0,2.0,2.0,4.0,6.0] }
+    let fit = lm_fit(x,y)?
+    let leverage = regression_influence("hatvalues",[fit.clone()],[""])?
+    let expected: Vec<f64> = [0.6,0.3,0.2,0.3,0.6]
+    for i in 0..5 { assert (leverage.nums[i]-expected[i]).abs() < 1e-14 }
+    let change = regression_influence("dfbetas",[fit.clone()],[""])?
+    assert round_decimal(change.nums[9],4.0) == 1.6036
+    let ratio = regression_influence("covratio",[fit],[""])?
+    assert round_decimal(ratio.nums[0],4.0) == 3.1641
+}
+
+test "predict uses named design columns and adds t intervals" {
+    let x = Value { kind: .Double, nums: [1.0,1.0,1.0,1.0,1.0, 1.0,2.0,3.0,4.0,5.0], dim: [5,2] }
+    label_matrix(mut x,[],["(Intercept)","x"])
+    let fit = lm_fit(x,Value { kind: .Double, nums: [1.0,2.0,2.0,4.0,5.0] })?
+    let newdata = Value { kind: .List, classes: ["data.frame"], names: ["x"], items: [Value { kind: .Double, nums: [0.0,6.0] }] }
+    let lower = predict_model(fit,[fit.clone(),newdata,string("confidence")],["","newdata","interval"])?
+    assert lower.dim == [2,3]
+    assert (lower.nums[0]+0.2).abs() < 1e-12 && (lower.nums[1]-5.8).abs() < 1e-12
+    assert lower.nums[2] < lower.nums[0] && lower.nums[0] < lower.nums[4]
+}
+
+test "weighted least squares preserves zero-weight rows and offset" {
+    let design = Value { kind: .Double, dim: [3,1], nums: [1.0,1.0,1.0] }
+    let y = Value { kind: .Double, nums: [1.0,2.0,100.0] }
+    let w = Value { kind: .Integer, nums: [1.0,1.0,0.0] }
+    let fit = weighted_lm_fit(design,y,w,Value {})?
+    assert (model_field(fit,"coefficients")?.nums[0]-1.5).abs() < 1e-13
+    assert model_field(fit,"df.residual")?.nums[0] == 1.0
+    assert (model_field(fit,"residuals")?.nums[2]-98.5).abs() < 1e-13
+    let shifted = weighted_lm_fit(design,y,Value {},Value { kind: .Double, nums: [0.0,0.0,99.0] })?
+    assert (model_field(shifted,"coefficients")?.nums[0]-4.0/3.0).abs() < 1e-13
+}
+
+test "binomial regression IRLS predicts probabilities after row selection" {
+    let x = Value { kind: .Double, dim: [9,2], nums: [1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0, -3.0,-2.0,-1.0,0.0,1.0,2.0,3.0,4.0,6.0] }
+    label_matrix(mut x,[],["(Intercept)","x"])
+    let y = Value { kind: .Integer, nums: [0.0,1.0,0.0,0.0,1.0,0.0,1.0,1.0,1.0] }
+    let fit = glm_fit(x,y,string("binomial"),Value {},Value {})?
+    assert model_field(fit,"converged")?.nums[0] == 1.0
+    let newdata = Value { kind: .List, names: ["x"], items: [Value { kind: .Double, nums: [-1.0,0.0,1.0] }] }
+    let yhat = glm_predict(fit,[fit.clone(),newdata,string("response")],["","","type"])?
+    let expected: Vec<f64> = [0.335054976676748,0.449814658816348,0.570176323883755]
+    for i in 0..3 { assert (yhat.nums[i]-expected[i]).abs() < 1e-8 }
+}
+
+test "grouped binomial uses successes plus failures as prior weights" {
+    let x = Value { kind: .Double, dim: [2,2], nums: [1.0,1.0,1.0,2.0] }
+    let y = Value { kind: .Integer, dim: [2,2], nums: [1.0,2.0,3.0,2.0] }
+    let fit = glm_fit(x,y,glm_family("binomial","logit")?,Value {},Value {})?
+    let b = model_field(fit,"coefficients")?
+    assert round_decimal(b.nums[0],8.0) == -2.19722458
+    assert round_decimal(b.nums[1],8.0) == 1.09861229
+}
+
+test "weighted summary uses weighted residual sum of squares" {
+    let x = Value { kind: .Double, dim: [2,1], nums: [1.0,1.0] }
+    label_matrix(mut x,[],["(Intercept)"])
+    let y = Value { kind: .Double, nums: [2.0,6.0] }
+    let w = Value { kind: .Double, nums: [1.0,2.0] }
+    let offset = Value { kind: .Double, nums: [0.0,2.0] }
+    let fit = weighted_lm_fit(x,y,w,offset)?
+    let sigma = regression_summary("sigma",[fit],[""])?
+    assert round_decimal(sigma.nums[0],8.0) == 1.63299316
+}

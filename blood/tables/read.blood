@@ -1,0 +1,158 @@
+namespace rblood
+
+/// Load text through the session store. The gzip magic is detected even on
+/// an ordinary path, just as file() in text mode handles compressed input.
+priv fn table_text(mut files: Files, args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
+    if argument(names, "text", std.u64.MAX) is .Some(i) {
+        return std.text.join(args[i].strings, "\n")
+    }
+    let .Some(k) = argument(names, "file", 0) else { fail Error { message: "missing 'file' argument" } }
+    let cursor = read_cursor(mut files, args[k])?
+    let bytes = files.entries[cursor.entry].bytes
+    let size = bytes.len()
+    if cursor.handle_id is .Some(id) { files.connections[id].position = size }
+    let offset = cursor.offset
+    if offset + 1 < size && bytes[offset] == 31 && bytes[offset+1] == 139 {
+        let decoded = std.compress.gzip.decompress(bytes[offset..size], 67108864) catch {
+            e => fail Error { message: "could not decompress table: $e" }
+        }
+        return std.text.from_utf8(decoded) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" } }
+    }
+    if args[k].kind == .Character { return file_text(files, args[k].text(0))? }
+    std.text.from_utf8_slice(bytes[offset..size]) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" } }
+}
+
+priv fn table_number(s: str, decimal_mark: str) -> Option<f64> {
+    match s {
+        "NaN" => .Some(std.f64.NAN)
+        "+Inf" | "Inf" => .Some(std.f64.INFINITY)
+        "-Inf" => .Some(std.f64.NEG_INFINITY)
+        _ => {
+            let normalized = if decimal_mark != "." { s.replace(decimal_mark, ".") } else { s.clone() }
+            let parsed = try std.num.parse_f64(normalized)
+            parsed.ok()
+        }
+    }
+}
+
+priv fn infer_column(values: Value, decimal_mark: str) -> Type {
+    let boolean = true
+    let integral = true
+    let real = true
+    for i in 0..values.len() {
+        if values.is_na(i) { continue }
+        let s = values.strings[i].trim()
+        if s.is_empty() { continue }
+        if !(s is "TRUE" | "T" | "FALSE" | "F") { boolean = false }
+        let n = std.num.parse_i64(s) ?? -2147483648
+        if n <= -2147483648 || n > 2147483647 { integral = false }
+        if table_number(s, decimal_mark).is_none() { real = false }
+    }
+    if boolean { .Logical } else if integral { .Integer } else if real { .Double } else { .Character }
+}
+
+priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors: bool) -> Value fails { Error } {
+    let auto = requested == "NA" || requested.is_empty()
+    let kind = if auto { infer_column(values, decimal_mark) }
+        else if requested == "factor" { Type.Character }
+        else { vector_type(requested)? }
+    if kind == .Character {
+        if requested == "factor" || (auto && factors) { return grouped_factor(values, false)? }
+        return values.clone()
+    }
+    if !(kind is .Integer | .Double | .Logical) { fail Error { message: "unsupported column class '$requested'" } }
+    let out = Value { kind }
+    for i in 0..values.len() {
+        let s = values.strings[i].trim()
+        if values.is_na(i) || s.is_empty() { append_na(mut out); continue }
+        if kind == .Logical {
+            if s is "T" | "TRUE" { out.nums.push(1.0) }
+            else if s is "F" | "FALSE" { out.nums.push(0.0) }
+            else { fail Error { message: "expected a logical value, got '$s'" } }
+        } else {
+            let .Some(n) = table_number(s, decimal_mark) else { fail Error { message: "expected a number, got '$s'" } }
+            if kind == .Integer && !(n > -2147483648.0 && n <= 2147483647.0 && n == n.trunc()) {
+                fail Error { message: "expected an integer, got '$s'" }
+            }
+            out.nums.push(n)
+        }
+    }
+    out
+}
+
+priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let sep = io_string(args, names, "sep", 2, match name {
+        "read.csv" => ","
+        "read.csv2" => ";"
+        "read.table" => ""
+        _ => "\t"
+    })
+    if sep.len() > 1 || sep is "\r" | "\n" | "\"" { fail Error { message: "invalid field separator" } }
+    let decimal_mark = io_string(args, names, "dec", 4, if name.ends_with("2") { "," } else { "." })
+    let fill = io_flag(args, names, "fill", std.u64.MAX, name != "read.table")
+    let header = io_flag(args, names, "header", 1, name != "read.table")
+    let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
+    let classes = argument(names, "colClasses", std.u64.MAX)
+    let missing_text: Vec<str> = if argument(names, "na.strings", std.u64.MAX) is .Some(i) { args[i].strings.clone() } else { ["NA"] }
+    let skipped = checked_length(io_number(args, names, "skip", std.u64.MAX, 0.0))?
+    let nrows = io_number(args, names, "nrows", std.u64.MAX, -1.0)
+    let data = std.bytes.of_str(source)
+    let opts = csv.Options { delimiter: if sep.is_empty() { ' ' } else { sep.byte(0) }, strict_quotes: true }
+    let cursor = csv.Cursor.new(csv.bom_len(data), 1)
+    let record = csv.OwnedRecord.new()
+    let labels: Vec<str> = []
+    let columns: Vec<Value> = []
+    let line: u64 = 0
+    let n: u64 = 0
+    loop {
+        let next = cursor.next_record(data, opts, mut record) catch {
+            e => fail Error { message: "could not parse table: $e" }
+        }
+        if next.is_none() { break }
+        line += 1
+        if line <= skipped { continue }
+        let fields: Vec<str> = []
+        for i in 0..record.len() {
+            let s = std.text.from_utf8_slice(record.field(i)) catch {
+                std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" }
+            }
+            if sep.is_empty() && s.is_empty() { continue }
+            fields.push(move s)
+        }
+        if fields.is_empty() || (fields.len() == 1 && fields[0].trim().is_empty()) { continue }
+        if columns.is_empty() {
+            columns = Vec.filled(fields.len(), Value { kind: .Character })
+            if header { labels = move fields; continue }
+            labels = Vec.from_fn(fields.len()) { i => "V${i + 1}" }
+        }
+        if nrows >= 0.0 && n.to_f64() >= nrows { break }
+        if fields.len() > columns.len() || (!fill && fields.len() != columns.len()) {
+            fail Error { message: "line $line did not have ${columns.len()} elements" }
+        }
+        if n >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
+        for i in 0..columns.len() {
+            let s = fields.get_cloned(i) ?? ""
+            if missing_text.contains(s) { append_na(mut columns[i]) }
+            else { columns[i].strings.push(move s) }
+        }
+        n += 1
+    }
+    if columns.is_empty() { fail Error { message: "no lines available in input" } }
+    if argument(names, "col.names", std.u64.MAX) is .Some(i) {
+        if args[i].strings.len() != labels.len() { fail Error { message: "invalid column names" } }
+        labels = args[i].strings.clone()
+    }
+    let out = Value { kind: .List, classes: ["data.frame"] }
+    out.attrs.insert("row.names", row_numbers(n))
+    for j in 0..columns.len() {
+        let requested = "NA"
+        if classes is .Some(i) && args[i].len() > 0 {
+            let k = if args[i].names.is_empty() { j % args[i].len() } else { name_index(args[i].names, labels[j], false) }
+            if k < args[i].len() { requested = args[i].text(k) }
+        }
+        if requested == "NULL" { continue }
+        out.names.push(labels[j].clone())
+        out.items.push(decode_column(columns[j], requested, decimal_mark, factors)?)
+    }
+    out
+}

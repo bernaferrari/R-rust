@@ -1,0 +1,105 @@
+namespace rblood
+
+priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "sequence" { return sequence_runs(args, names)? }
+    let integer_range = name == "seq_len" || name == "seq_along"
+    if integer_range {
+        if args.len() != 1 { fail Error { message: "'$name' requires one argument" } }
+        let n = if name == "seq_len" {
+            checked_count(math_arg(args, names, "length.out", 0, -1.0)?)?
+        } else { args[0].len() }
+        return make_sequence(1.0, 1.0, n, .Integer, .None)
+    }
+    if name == ":" && args.len() != 2 { fail Error { message: "':' requires two arguments" } }
+    if args.len() == 1 && names[0].is_empty() {
+        let x = args[0]
+        if x.len() != 1 || x.kind == .Logical {
+            return make_sequence(1.0, 1.0, x.len(), .Integer, .None)
+        }
+        let to = math_arg(args, names, "to", 0, 1.0)?
+        return unit_sequence(1.0, to)?
+    }
+    let start = math_arg(args, names, "from", 0, 1.0)?
+    let end = math_arg(args, names, "to", 1, 1.0)?
+    if !start.is_finite() || !end.is_finite() { fail Error { message: "NA/NaN argument" } }
+    // Colon infers integers from the endpoints. With an explicit step or
+    // length, seq retains the storage type of its arithmetic inputs.
+    let by = argument(names, "by", 2)
+    let integer_args = true
+    for i in 0..args.len() {
+        if names[i] == "along.with" || (names[i] == "length.out" && (by.is_some() || args.len() == 1)) { continue }
+        if args[i].kind == .Double { integer_args = false }
+    }
+    let step = math_arg(args, names, "by", 2, if start <= end { 1.0 } else { -1.0 })?
+    if !step.is_finite() { fail Error { message: "invalid '(to - from)/by'" } }
+    let along = argument(names, "along.with", 4)
+    let count = argument(names, "length.out", 3)
+    if along.is_some() || count.is_some() {
+        let n = if along is .Some(i) { args[i].len() }
+            else { checked_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
+        if n == 0 { return Value { kind: .Integer } }
+        let intervals = (n - 1).to_f64()
+        let has_start = argument(names, "from", 0).is_some()
+        let has_end = argument(names, "to", 1).is_some()
+        if has_start && has_end && by.is_some() { fail Error { message: "too many arguments" } }
+        if has_start && has_end {
+            let delta = if n == 1 { 0.0 } else { (end - start) / intervals }
+            let kind: Type = if integer_args && fits_integer(start) && fits_integer(end) && fits_integer(delta) { .Integer } else { .Double }
+            return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })
+        }
+        let delta = if by.is_some() { step } else { 1.0 }
+        let from = if has_end { end - intervals * delta } else { start }
+        let kind: Type = if integer_args && fits_integer(from) && fits_integer(delta) && fits_integer(from + intervals * delta) { .Integer } else { .Double }
+        return make_sequence(from, delta, n, kind, .None)
+    }
+    if by.is_none() { return unit_sequence(start, end)? }
+    if start == end { return if integer_args { integer(start.to_i64()) } else { number(start) } }
+    if step == 0.0 { fail Error { message: "invalid '(to - from)/by'" } }
+    let width = (end - start) / step
+    if width < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
+    let n = checked_count((width + 1e-10).floor() + 1.0)?
+    let last = start + (n - 1).to_f64() * step
+    let snap: Option<f64> = if (last - end) * step > 0.0 { Option.Some(end) } else { .None }
+    let kind: Type = if integer_args && fits_integer(start) && fits_integer(step) && fits_integer(last) { .Integer } else { .Double }
+    make_sequence(start, step, n, kind, snap)
+}
+
+priv fn unit_sequence(start: f64, end: f64) -> Value fails { Error } {
+    let n = checked_count(((end - start).abs() + 1e-7).floor() + 1.0)?
+    let kind: Type = if fits_integer(start) && end.abs() <= 2147483647.0 { .Integer } else { .Double }
+    make_sequence(start, if start <= end { 1.0 } else { -1.0 }, n, kind, .None)
+}
+
+priv fn make_sequence(start: f64, delta: f64, n: u64, kind: Type, last: Option<f64>) -> Value {
+    let nums = Vec.with_capacity<f64>(n)
+    for i in 0..n { nums.push(start + i.to_f64() * delta) }
+    if last is .Some(x) && n > 0 { nums[n - 1] = x }
+    Value { kind, nums }
+}
+
+priv fn sequence_runs(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(index) = argument(names, "nvec", 0) else { fail Error { message: "missing 'nvec' argument" } }
+    let counts = args[index]
+    let from = argument(names, "from", 1)
+    let by = argument(names, "by", 2)
+    if !counts.is_numeric() { fail Error { message: "invalid 'nvec' argument" } }
+    let out = Value { kind: .Integer }
+    for i in 0..counts.len() {
+        if counts.is_na(i) { fail Error { message: "invalid 'nvec' argument" } }
+        let n = checked_count(counts.nums[i])?
+        if n + out.len() > MAX_LENGTH { fail Error { message: "too large a vector" } }
+        let first = run_parameter(args, from, i)?
+        let delta = run_parameter(args, by, i)?
+        for j in 0..n { math_push(mut out, first + delta * j.to_f64(), false) }
+    }
+    out
+}
+
+priv fn run_parameter(args: Vec<Value>, index: Option<u64>, i: u64) -> f64 fails { Error } {
+    let .Some(k) = index else { return 1.0 }
+    let v = args[k]
+    if !v.is_numeric() || v.len() == 0 || v.is_na(i % v.len()) || !v.nums[i % v.len()].is_finite() {
+        fail Error { message: "invalid sequence parameter" }
+    }
+    v.nums[i % v.len()].trunc()
+}

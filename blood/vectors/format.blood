@@ -1,0 +1,144 @@
+namespace rblood
+
+priv struct VectorFormatOptions {
+    width: u64
+    nsmall: u64
+    digits: u64
+    scientific: Option<bool>
+    trim: bool
+    justify: str
+    decimal: str
+    big: str
+    small: str
+    big_interval: u64
+    small_interval: u64
+    drop_zeros: bool
+    zero: Option<str>
+}
+
+priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormatOptions fails { Error } {
+    let sci: Option<bool> = .None
+    if argument(names, "scientific", std.u64.MAX) is .Some(i) && args[i].kind == .Logical && !args[i].nums.is_empty() {
+        sci = .Some(args[i].nums[0] != 0.0)
+    }
+    let zero: Option<str> = .None
+    if argument(names, "zero.print", std.u64.MAX) is .Some(k) && args[k].kind == .Character {
+        zero = .Some(args[k].text(0))
+    }
+    let digits = checked_length(numeric_arg(args, names, "digits", 2, 7.0))?
+    let nsmall = checked_length(numeric_arg(args, names, "nsmall", 3, 0.0))?
+    if digits == 0 || digits > 18 || nsmall > 18 { fail Error { message: "invalid number of digits" } }
+    VectorFormatOptions {
+        width: checked_length(numeric_arg(args, names, "width", std.u64.MAX, 0.0))?
+        nsmall
+        digits
+        scientific: move sci
+        trim: numeric_arg(args, names, "trim", 1, 0.0) != 0.0
+        justify: string_arg(args, names, "justify", std.u64.MAX, "left")
+        decimal: string_arg(args, names, "decimal.mark", std.u64.MAX, ".")
+        big: string_arg(args, names, "big.mark", std.u64.MAX, "")
+        small: string_arg(args, names, "small.mark", std.u64.MAX, "")
+        big_interval: std.num.max(1, checked_length(numeric_arg(args, names, "big.interval", std.u64.MAX, 3.0))?)
+        small_interval: std.num.max(1, checked_length(numeric_arg(args, names, "small.interval", std.u64.MAX, 5.0))?)
+        drop_zeros: numeric_arg(args, names, "drop0trailing", std.u64.MAX, 0.0) != 0.0
+        zero: move zero
+    }
+}
+
+priv fn choose_precision(x: Value, options: VectorFormatOptions, imaginary: bool) -> RealFormat {
+    let spec = real_format(x, 0, x.len(), imaginary, options.digits)
+    let scientific = options.scientific ?? spec.scientific
+    if scientific == spec.scientific {
+        return RealFormat { scientific, places: if scientific { spec.places } else { std.num.max(spec.places, options.nsmall) } }
+    }
+    let places: u64 = if scientific { 0 } else { options.nsmall }
+    for i in 0..x.len() {
+        let n = if imaginary { x.imag[i] } else { x.nums[i] }
+        if x.is_na(i) || !n.is_finite() || n == 0.0 { continue }
+        let parts = std.text.fmt_f64_sci(n.abs(), options.digits - 1).split("e")
+        let mantissa = trim_fraction(parts[0])
+        let digits = if mantissa.len() > 1 { mantissa.len().to_i64() - 2 } else { 0 }
+        let exponent = if scientific { 0 } else { std.num.parse_i64(parts[1]) ?? 0 }
+        if digits > exponent { places = std.num.max(places, (digits - exponent).to_u64()) }
+    }
+    RealFormat { scientific, places }
+}
+
+priv fn marked_number(n: f64, spec: RealFormat, opts: VectorFormatOptions) -> str {
+    if !n.is_finite() { return decimal(n, opts.digits) }
+    if n == 0.0 && opts.zero is .Some(z) { return z.clone() }
+    let value = if n == 0.0 { 0.0 } else { n }
+    let raw = if spec.scientific { std.text.fmt_f64_sci(value, spec.places) }
+        else { std.text.fmt_f64_fixed_ties_even(value, spec.places) }
+    let parts = raw.split("e")
+    let text = if opts.drop_zeros { trim_fraction(parts[0]) } else { parts[0].clone() }
+    let point = text.find(".") ?? text.len()
+    let result = ""
+    let start: u64 = if text.starts_with("-") { 1 } else { 0 }
+    if start == 1 { result.push("-") }
+    for i in start..point {
+        if i > start && (point - i) % opts.big_interval == 0 { result.push(opts.big) }
+        result.push(text[i..i+1])
+    }
+    if point < text.len() {
+        result.push(opts.decimal)
+        for i in (point + 1)..text.len() {
+            if i > point + 1 && (i - point - 1) % opts.small_interval == 0 { result.push(opts.small) }
+            result.push(text[i..i+1])
+        }
+    }
+    if parts.len() == 2 { result.push("e${parts[1]}") }
+    result
+}
+
+priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: bool) -> Value {
+    let real = x.kind is .Double | .Complex
+    let spec = if real { choose_precision(x, opts, imaginary) } else { RealFormat {} }
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    let width = opts.width
+    for i in 0..x.len() {
+        let text = if x.is_na(i) { "NA" }
+            else if real { marked_number(if imaginary { x.imag[i].abs() } else { x.nums[i] }, spec, opts) }
+            else if x.kind == .Integer && !opts.big.is_empty() { marked_number(x.nums[i], spec, opts) }
+            else { factor_label(x, i) }
+        width = std.num.max(width, std.text.str_width(text))
+        out.strings.push(move text)
+    }
+    if info {
+        let result = integer(width.to_i64())
+        if real {
+            result.nums.push(spec.places.to_f64())
+            result.nums.push(if spec.scientific { 1.0 } else { 0.0 })
+        }
+        return result
+    }
+    let align = if x.kind == .Character { opts.justify.clone() } else { "right" }
+    if align == "none" { return out }
+    if opts.trim || opts.drop_zeros { width = opts.width }
+    for cell in mut out.strings {
+        let n = std.text.str_width(cell)
+        if n >= width { continue }
+        let pad = width - n
+        let left = if align == "left" { 0 } else if align == "centre" { pad / 2 } else { pad }
+        let text = "${" ".repeat(left)}$cell${" ".repeat(pad - left)}"
+        cell = move text
+    }
+    out
+}
+
+priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "format.data.frame" && x.len() == 0 { return x.clone() }
+    let opts = vector_format_options(args, names)?
+    let info = name == "format.info"
+    let real = format_part(x, opts, false, info)
+    if x.kind != .Complex { return real }
+    let imag = format_part(x, opts, true, info)
+    if info { real.nums.append_copy(imag.nums); return real }
+    for i in 0..x.len() {
+        if x.is_na(i) { continue }
+        let sign = if x.imag[i] < 0.0 { "-" } else { "+" }
+        real.strings[i].push("$sign${imag.strings[i]}i")
+    }
+    real
+}

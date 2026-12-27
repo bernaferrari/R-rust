@@ -1,0 +1,130 @@
+namespace rblood
+
+priv fn binary_type(what: Value) -> Type fails { Error } {
+    if what.kind != .Character { return what.kind }
+    match what.text(0) {
+        "integer" | "int" => .Integer,
+        "double" | "numeric" | "real" => .Double,
+        "logical" => .Logical,
+        "raw" => .Raw,
+        "complex" => .Complex,
+        "character" => .Character,
+        _ => fail Error { message: "invalid 'what' argument" },
+    }
+}
+
+priv fn binary_size(kind: Type, size: u64) -> u64 fails { Error } {
+    let default_size: u64 = match kind {
+        .Integer | .Logical => 4,
+        .Raw | .Character => 1,
+        .Complex => 16,
+        .Double => 8,
+        _ => fail Error { message: "invalid binary type" },
+    }
+    if size == 0 || size == default_size { return default_size }
+    if kind == .Integer && (size is 1 | 2 | 8) { return size }
+    if kind == .Double && size == 4 { return size }
+    fail Error { message: "size is not supported for this type" }
+}
+
+priv fn put_word(mut bytes: Vec<u8>, word: u64, size: u64, big: bool) {
+    for k in 0..size {
+        let shift = if big { size - k - 1 } else { k }
+        bytes.push((word >> (shift * 8)).to_u8())
+    }
+}
+
+priv fn write_binary(mut fs: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i) = argument(names,"object",0) else { fail Error { message: "invalid 'object' argument" } }
+    let .Some(j) = argument(names,"con",1) else { fail Error { message: "invalid connection" } }
+    let value = args[i]
+    let size = binary_size(value.kind,io_number(args,names,"size",2,0.0).to_u64())?
+    let big = io_string(args,names,"endian",3,"little") is "big" | "swap"
+    let bytes: Vec<u8> = []
+    for k in 0..value.len() {
+        let na = value.is_na(k)
+        if value.kind == .Character {
+            for byte in std.bytes.of_str(value.text(k)) { bytes.push(byte) }
+            bytes.push(0)
+        } else if value.kind == .Complex {
+            put_word(mut bytes,if na { 0x7ff00000000007a2 } else { value.nums[k].to_bits() },8,big)
+            put_word(mut bytes,if na { 0x7ff00000000007a2 } else { value.imag[k].to_bits() },8,big)
+        } else {
+            let word: u64 = match value.kind {
+                .Double if size == 4 => if na { 0x7fc00000 } else { value.nums[k].to_f32().to_bits().to_u64() },
+                .Double => if na { 0x7ff00000000007a2 } else { value.nums[k].to_bits() },
+                _ => if na { 0xffffffff80000000 } else { value.nums[k].to_i64().to_u64() },
+            }
+            put_word(mut bytes,word,size,big)
+        }
+    }
+    if args[j].kind == .Raw {
+        return Value { kind: .Raw, nums: Vec.from_fn(bytes.len()) { k => bytes[k].to_f64() } }
+    }
+    write_data(mut fs,args[j],bytes)?
+    Value {}
+}
+
+priv fn get_word(bytes: Vec<u8>, pos: u64, size: u64, big: bool) -> u64 {
+    let word: u64 = 0
+    for k in 0..size {
+        let shift = if big { size - k - 1 } else { k }
+        word |= bytes[pos + k].to_u64() << (shift * 8)
+    }
+    word
+}
+
+priv fn decode_binary(bytes: Vec<u8>, mut pos: u64, kind: Type, n: u64, size: u64, big: bool, signed: bool) -> Value fails { Error } {
+    let out = Value { kind }
+    while bytes.len() - pos >= size && out.len() < n {
+        if kind == .Character {
+            let start = pos
+            while pos < bytes.len() && bytes[pos] != 0 { pos += 1 }
+            let text = std.text.from_utf8_slice(bytes[start..pos]) catch {
+                std.Malformed { .. } => fail Error { message: "invalid UTF-8 in binary string" },
+            }
+            out.strings.push(move text)
+            if pos < bytes.len() { pos += 1 }
+            continue
+        }
+        let word = get_word(bytes,pos,std.num.min(8,size),big)
+        let x = match kind {
+            .Double if size == 4 => std.f32.from_bits(word.to_u32()).to_f64(),
+            .Double | .Complex => {
+                if word == 0x7ff00000000007a2 { out.mark_na(out.len()) }
+                if kind == .Complex { out.imag.push(std.f64.from_bits(get_word(bytes,pos+8,8,big))) }
+                std.f64.from_bits(word)
+            },
+            .Raw => word.to_f64(),
+            _ => {
+                if size >= 4 && word.to_u32() == 0x80000000 { out.mark_na(out.len()) }
+                let shift = 64 - size * 8
+                if signed || size >= 4 { ((word << shift).to_i64() >> shift.to_i64()).to_f64() }
+                else { word.to_f64() }
+            },
+        }
+        out.nums.push(x)
+        pos += size
+    }
+    out
+}
+
+priv fn read_binary(mut fs: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
+    let .Some(j) = argument(names,"what",1) else { fail Error { message: "invalid 'what' argument" } }
+    let kind = binary_type(args[j])?
+    let size = binary_size(kind,io_number(args,names,"size",3,0.0).to_u64())?
+    let n = io_number(args,names,"n",2,1.0).to_u64()
+    let signed = io_flag(args,names,"signed",4,true)
+    let big = io_string(args,names,"endian",5,"little") is "big" | "swap"
+    if args[i].kind == .Raw {
+        let bytes = Vec.from_fn(args[i].len()) { k => args[i].nums[k].to_u8() }
+        let pos: u64 = 0
+        return decode_binary(bytes,mut pos,kind,n,size,big,signed)?
+    }
+    let cursor = read_cursor(mut fs,args[i])?
+    let pos = cursor.offset
+    let out = decode_binary(fs.entries[cursor.entry].bytes,mut pos,kind,n,size,big,signed)?
+    if cursor.handle_id is .Some(k) { fs.connections[k].position = pos }
+    out
+}

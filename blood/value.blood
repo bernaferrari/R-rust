@@ -13,6 +13,9 @@ pub enum Type {
     Closure
     Builtin
     Environment
+    Symbol
+    Language
+    Expression
     Missing
 }
 
@@ -25,6 +28,7 @@ pub struct Value {
     pub strings: Vec<str> = []
     pub items: Vec<Value> = []
     pub na: Vec<bool> = []
+    pub bytes: Vec<bool> = []
     pub names: Vec<str> = []
     pub dim: Vec<u64> = []
     pub classes: Vec<str> = []
@@ -36,23 +40,28 @@ pub struct Value {
 @derive(Show)
 pub struct Error {
     pub message: str
+    pub call: str = ""
 }
 
 pub fn Value.len(v: Value) -> u64 {
     match v.kind {
         .Null | .Missing => 0
-        .List => v.items.len()
+        .List | .Expression | .Language => v.items.len()
         .Character => v.strings.len()
-        .Closure | .Environment | .Builtin => 1
+        .Closure | .Environment | .Builtin | .Symbol => 1
         _ => v.nums.len()
     }
 }
 
 pub fn Value.is_na(v: Value, i: u64) -> bool { i < v.na.len() && v.na[i] }
 pub fn Value.is_numeric(v: Value) -> bool { v.kind is .Logical | .Integer | .Double }
+// These scalar objects carry identity or a name, not a vector payload.
+pub fn Value.is_reference(v: Value) -> bool { v.kind is .Closure | .Builtin | .Environment | .Symbol }
 pub fn Value.mark_na(mut v: Value, i: u64) {
-    if v.na.len() <= i { v.na.reserve(i + 1 - v.na.len()) }
-    while v.na.len() <= i { v.na.push(false) }
+    if v.na.len() <= i {
+        v.na.reserve(i + 1 - v.na.len())
+        while v.na.len() <= i { v.na.push(false) }
+    }
     v.na[i] = true
 }
 
@@ -88,9 +97,13 @@ pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
     if v.is_na(i) { return missing(v.kind) }
     match v.kind {
-        .List => v.items[i].clone()
-        .Character => string(v.strings[i])
-        .Closure | .Environment | .Builtin => v.clone()
+        .List | .Expression | .Language => v.items[i].clone()
+        .Character => {
+            let x = string(v.strings[i])
+            if v.bytes.get_cloned(i) ?? false { x.bytes = [true] }
+            x
+        }
+        .Closure | .Environment | .Builtin | .Symbol => v.clone()
         .Complex => Value { kind: .Complex, nums: [v.nums[i]], imag: [v.imag[i]] }
         _ => Value { kind: v.kind, nums: [v.nums[i]] }
     }
@@ -99,9 +112,10 @@ pub fn Value.at(v: Value, i: u64) -> Value {
 pub fn Value.text(v: Value, i: u64) -> str {
     if i >= v.len() || v.is_na(i) { return "NA" }
     match v.kind {
+        .Symbol | .Language | .Expression => v.strings.get_cloned(0) ?? ""
         .Character => v.strings[i].clone()
         .Logical => if v.nums[i] == 0.0 { "FALSE" } else { "TRUE" }
-        .Integer => std.text.show(v.nums[i].to_i64())
+        .Integer => if v.classes.contains("octmode") && v.nums[i] >= 0.0 { octal_mode(v.nums[i].to_u64()) } else { std.text.show(v.nums[i].to_i64()) }
         .Double => decimal(v.nums[i], 15)
         .Complex => {
             let sign = if v.imag[i] < 0.0 { "" } else { "+" }
@@ -146,4 +160,9 @@ priv fn trim_fraction(s: str) -> str {
     while end > 0 && s.byte(end - 1) == '0' { end -= 1 }
     if end > 0 && s.byte(end - 1) == '.' { end -= 1 }
     s[0..end].clone()
+}
+
+pub fn error_text(e: Error) -> str {
+    if e.call.is_empty() { return "Error: ${e.message}" }
+    "Error in ${e.call} : ${e.message}"
 }

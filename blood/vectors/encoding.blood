@@ -1,0 +1,45 @@
+namespace rblood
+
+// A byte-marked string still has valid UTF-8 storage. Byte-oriented R
+// operations use offsets in that storage and validate both boundaries
+// before borrowing a substring. ASCII results have no encoding mark.
+priv fn byte_mark(x: Value, index: u64) -> bool { x.bytes.get_cloned(index) ?? false }
+
+priv fn mark_bytes(mut x: Value, i: u64) {
+    if i >= x.strings.len() || x.strings[i].len() == x.strings[i].char_count() { return }
+    if i >= x.bytes.len() {
+        x.bytes.reserve(i + 1 - x.bytes.len())
+        while x.bytes.len() <= i { x.bytes.push(false) }
+    }
+    x.bytes[i] = true
+}
+
+priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
+    if args.len() != 2 || args[0].kind != .Character || args[1].kind != .Character || args[1].len() == 0 {
+        fail Error { message: "a character vector argument expected" }
+    }
+    let result = args[0].clone()
+    result.bytes.clear()
+    for i in 0..result.len() {
+        let encoding = args[1].text(i % args[1].len())
+        if encoding == "bytes" { mark_bytes(mut result, i) }
+        else if encoding == "latin1" { fail Error { message: "latin1 string storage is unsupported" } }
+    }
+    result
+}
+
+priv fn reject_bytes() -> Error {
+    Error { message: "translating strings with \"bytes\" encoding is not allowed" }
+}
+
+priv fn byte_slice(s: str, start: u64, last: u64, replacing: bool, replacement: str) -> str fails { Error } {
+    let end = std.num.min(last, s.len())
+    if start >= end { return if replacing { s.clone() } else { "" } }
+    let count = if replacing { std.num.min(replacement.len(), end - start) } else { end - start }
+    let stop = start + count
+    if !s.is_char_boundary(start) || !s.is_char_boundary(stop) || (replacing && !replacement.is_char_boundary(count)) {
+        fail Error { message: "byte slice would split a UTF-8 character" }
+    }
+    if !replacing { return s[start..stop].clone() }
+    "${s[0..start]}${replacement[0..count]}${s[stop..s.len()]}"
+}

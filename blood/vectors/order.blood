@@ -1,0 +1,253 @@
+namespace rblood
+
+priv fn vector_order(x: Value, i: u64, j: u64) -> Ordering {
+    if x.kind is .Character { return x.strings[i].cmp(x.strings[j]) }
+    if i >= x.nums.len() || j >= x.nums.len() { return .Equal }
+    if x.nums[i] < x.nums[j] { return .Less }
+    if x.nums[i] > x.nums[j] { return .Greater }
+    .Equal
+}
+
+priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "rank" { return rank_vector(args, names)? }
+    if x.kind is .List | .Expression | .Raw && x.len() > 1 {
+        let operation = if args.len() > 1 && names.get_cloned(1) == .Some("") { "listgreater" } else { "orderVector1" }
+        fail Error { message: "unimplemented type '${storage_name(x.kind)}' in '$operation'\n" }
+    }
+    let reverse = numeric_arg(args, names, "decreasing", 1, 0.0) != 0.0
+    let strict = numeric_arg(args, names, "strictly", 2, 0.0) != 0.0
+    let na_rm = numeric_arg(args, names, "na.rm", std.u64.MAX, 0.0) != 0.0
+    let na_last = numeric_arg(args, names, "na.last", std.u64.MAX, if name == "sort" { std.f64.NAN } else { 1.0 })
+    let idx: Vec<u64> = []
+    let absent: Vec<u64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { absent.push(i) } else { idx.push(i) }
+    }
+    if name == "is.unsorted" {
+        if !na_rm && !absent.is_empty() { return missing(.Logical) }
+        for k in 1..idx.len() {
+            let cmp = vector_order(x, idx[k - 1], idx[k])
+            if cmp is .Greater || (strict && cmp is .Equal) { return logical(true) }
+        }
+        return logical(false)
+    }
+    idx.sort_by { a, b => if reverse { vector_order(x, b, a) } else { vector_order(x, a, b) } }
+    if na_last == 0.0 {
+        absent.append_copy(idx)
+        idx = move absent
+    } else if !na_last.is_nan() { idx.append_copy(absent) }
+    if name == "sort.list" && na_last.is_nan() {
+        let ordinal: Vec<u64> = Vec.filled(x.len(), 0)
+        let next: u64 = 0
+        for i in 0..x.len() {
+            if !x.is_na(i) && !x.is_nan(i) { ordinal[i] = next; next += 1 }
+        }
+        for i in mut idx { i = ordinal[i] }
+    }
+    if name == "order" || name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
+    gather(x, idx, true)
+}
+
+// Preserve the distinction between a literal "NA", the NA sentinel and NaN.
+// Numeric equality compares exact binary values, including signed zero.
+priv fn match_key(x: Value, i: u64, kind: Type) -> str {
+    if x.is_na(i) { return "N" }
+    if kind is .Character || x.kind is .List { return "s${factor_label(x, i)}" }
+    if x.is_nan(i) { return "n" }
+    if i >= x.nums.len() { return "r${x.id}" }
+    let real = if x.nums[i] == 0.0 { 0 } else { x.nums[i].to_bits() }
+    let imag = if i >= x.imag.len() || x.imag[i] == 0.0 { 0 } else { x.imag[i].to_bits() }
+    "$real/$imag"
+}
+
+priv fn unique_vector(name: str, x: Value, reverse: bool, incomparable: Value) -> Value {
+    let omit: Set<str> = Set.new()
+    if !(incomparable.kind == .Logical && incomparable.len() == 1 && !incomparable.is_na(0) && incomparable.nums[0] == 0.0) {
+        let exceptions = coerce_vector(incomparable, x.kind)
+        for j in 0..exceptions.len() { let _ = omit.insert(match_key(exceptions, j, x.kind)) }
+    }
+    let seen: Set<str> = Set.new()
+    let idx: Vec<u64> = []
+    let dup = empty_vector(.Logical, x.len())
+    for k in 0..x.len() {
+        let i = if reverse { x.len() - 1 - k } else { k }
+        let key = match_key(x, i, x.kind)
+        if omit.contains(key) || seen.insert(move key) { idx.push(i) }
+        else {
+            if name == "anyDuplicated" { return integer((i + 1).to_i64()) }
+            dup.nums[i] = 1.0
+        }
+    }
+    if name == "anyDuplicated" { return integer(0) }
+    if name == "duplicated" { return dup }
+    if reverse { idx.reverse() }
+    gather(x, idx, false)
+}
+
+priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if name == "charmatch" || name == "pmatch" { return partial_match(name, args, names)? }
+    if name == "rev" {
+        if x.is_reference() { fail Error { message: "object of type '${storage_name(x.kind)}' is not subsettable" } }
+        let idx = positions(x.len())
+        idx.reverse()
+        return gather(x, idx, true)
+    }
+    if name == "unique" || name == "duplicated" || name == "anyDuplicated" {
+        let excluded = if argument(names, "incomparables", 1) is .Some(i) { args[i].clone() } else { Value {} }
+        return unique_vector(name, x, numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0, excluded)
+    }
+    if args.len() < 2 { fail Error { message: "argument 'y' is missing, with no default" } }
+    let y = args[1]
+    let kind = if x.classes.contains("factor") || y.classes.contains("factor") {
+        Type.Character
+    } else { common_type(x.kind, y.kind) }
+    let table: Map<str, u64> = Map.new()
+    for j in 0..y.len() {
+        let key = match_key(y, j, kind)
+        if !table.contains(key) { table.insert(move key, j) }
+    }
+    if name == "match" || name == "%in%" {
+        let nomatch = numeric_arg(args, names, "nomatch", 2, std.f64.NAN)
+        let out = Value { kind: if name == "match" { .Integer } else { .Logical } }
+        for i in 0..x.len() {
+            let found = table.lookup(match_key(x, i, kind))
+            if name == "%in%" { out.nums.push(if found.is_some() { 1.0 } else { 0.0 }) }
+            else if found is .Some(k) { out.nums.push((k + 1).to_f64()) }
+            else if nomatch.abs() < 2147483648.0 { out.nums.push(nomatch.trunc()) }
+            else { append_na(mut out) }
+        }
+        return out
+    }
+    let seen: Set<str> = Set.new()
+    let out = Value { kind }
+    for i in 0..x.len() {
+        let key = match_key(x, i, kind)
+        let found = table.contains(key)
+        if name == "setequal" && !found { return logical(false) }
+        if seen.insert(move key) && (name == "union" || (name == "intersect" && found) || (name == "setdiff" && !found)) {
+            append_element(mut out, x, i)
+        }
+    }
+    if name == "setequal" { return logical(seen.len() == table.len()) }
+    if name == "union" {
+        for j in 0..y.len() {
+            if seen.insert(match_key(y, j, kind)) { append_element(mut out, y, j) }
+        }
+    }
+    out
+}
+
+priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if x.is_reference() { fail Error { message: "attempt to replicate an object of type '${storage_name(x.kind)}'" } }
+    let each = checked_length(numeric_arg(args, names, "each", 3, 1.0))?
+    let length = argument(names, "length.out", if name == "rep_len" { 1 } else { 2 })
+    let indices: Vec<u64> = []
+    let stride = each * x.len()
+    if length is .Some(k) {
+        if args[k].is_na(0) { fail Error { message: "invalid 'length.out' argument" } }
+        let n = checked_length(args[k].nums.get_cloned(0) ?? -1.0)?
+        for i in 0..n { indices.push(if stride == 0 { NA_INDEX } else { (i % stride) / each }) }
+    } else if argument(names, "times", 1) is .Some(k) {
+        let times = args[k]
+        if times.len() == 1 {
+            let value = checked_length(numeric_arg(args, names, "times", 1, -1.0))?
+            if value > 0 && stride > MAX_LENGTH / value { fail Error { message: "vector too large" } }
+            for i in 0..(stride * value) { indices.push((i % stride) / each) }
+        } else if times.len() == stride && times.is_numeric() {
+            for i in 0..stride {
+                if times.is_na(i) { fail Error { message: "invalid 'times' argument" } }
+                let count = checked_length(times.nums[i])?
+                if count > MAX_LENGTH - indices.len() { fail Error { message: "vector too large" } }
+                for _ in 0..count { indices.push(i / each) }
+            }
+        } else { fail Error { message: "invalid 'times' argument" } }
+    } else {
+        if stride > MAX_LENGTH { fail Error { message: "vector too large" } }
+        for i in 0..stride { indices.push(i / each) }
+    }
+    gather(x, indices, name == "rep")
+}
+
+priv fn rank_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = args[0]
+    if x.kind == .Raw { fail Error { message: "raw vectors cannot be sorted" } }
+    if x.kind is .List | .Expression && x.len() > 1 {
+        fail Error { message: "unimplemented type '${storage_name(x.kind)}' in 'greater'\n" }
+    }
+    let method = string_arg(args, names, "ties.method", 2, "average")
+    if !(method is "average" | "first" | "last" | "min" | "max") { fail Error { message: "invalid 'ties.method'" } }
+    let na = string_arg(args, names, "na.last", 1, "TRUE")
+    let order: Vec<u64> = []
+    let absent: Vec<u64> = []
+    let retained: Vec<u64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { absent.push(i) }
+        else { order.push(i); retained.push(i) }
+    }
+    order.sort_by { a, b => vector_order(x, a, b) }
+    let result = empty_vector(if method == "average" { .Double } else { .Integer }, x.len())
+    result.names = x.names.clone()
+    let before: u64 = if na == "FALSE" { absent.len() } else { 0 }
+    let start: u64 = 0
+    while start < order.len() {
+        let end = start + 1
+        while end < order.len() && vector_order(x, order[start], order[end]) is .Equal { end += 1 }
+        for k in start..end {
+            let rank = match method {
+                "first" => (k + 1).to_f64()
+                "last" => (end - (k - start)).to_f64()
+                "min" => (start + 1).to_f64()
+                "max" => end.to_f64()
+                _ => (start + 1 + end).to_f64() / 2.0
+            }
+            result.nums[order[k]] = rank + before.to_f64()
+        }
+        start = end
+    }
+    if na == "NA" { return gather(result, retained, true) }
+    for k in 0..absent.len() {
+        if na == "keep" { result.mark_na(absent[k]) }
+        else { result.nums[absent[k]] = (if na == "FALSE" { k + 1 } else { order.len() + k + 1 }).to_f64() }
+    }
+    result
+}
+
+priv fn partial_match(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 { fail Error { message: "argument 'table' is missing" } }
+    let chars = name == "charmatch"
+    let reuse = chars || numeric_arg(args, names, "duplicates.ok", 3, 0.0) != 0.0
+    let nomatch = numeric_arg(args, names, "nomatch", 2, std.f64.NAN)
+    let out = Value { kind: .Integer }
+    let indices: Vec<u64> = Vec.filled(args[0].len(), NA_INDEX)
+    let taken: Vec<bool> = Vec.filled(args[1].len(), false)
+    // pmatch exhausts exact matches before resolving prefixes. An exact
+    // match later in x can change which candidates remain for an earlier x.
+    for pass in 0..2 {
+        for i in 0..args[0].len() {
+            if indices[i] != NA_INDEX { continue }
+            let key = args[0].text(i)
+            if !chars && key.is_empty() { continue }
+            for j in 0..args[1].len() {
+                if !reuse && taken[j] { continue }
+                let candidate = args[1].text(j)
+                let yes = if pass == 0 { key == candidate } else { candidate.starts_with(key) }
+                if yes {
+                    if indices[i] != NA_INDEX { indices[i] = 0; break }
+                    indices[i] = j + 1
+                    if !chars && pass == 0 { break }
+                }
+            }
+            if indices[i] != NA_INDEX && indices[i] != 0 { taken[indices[i] - 1] = true }
+        }
+    }
+    for i in indices {
+        if i == NA_INDEX || (i == 0 && !chars) {
+            if nomatch.abs() < 2147483648.0 { out.nums.push(nomatch.trunc()) }
+            else { append_na(mut out) }
+        } else { out.nums.push(i.to_f64()) }
+    }
+    out
+}

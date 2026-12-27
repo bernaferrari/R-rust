@@ -1,0 +1,729 @@
+namespace rblood
+
+/// Log of |Gamma(x)| by the g=7 Lanczos approximation and reflection.
+priv fn log_gamma(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x == 1.0 || x == 2.0 { return 0.0 }
+    if x <= 0.0 && x == x.floor() { return std.f64.INFINITY }
+    if x < 0.5 {
+        return std.f64.PI.ln() - (std.f64.PI * x).sin().abs().ln() - log_gamma(1.0 - x)
+    }
+    if x.is_infinite() { return x }
+    let coefficients: Vec<f64> = [
+        676.5203681218851, -1259.1392167224028, 771.32342877765313,
+        -176.61502916214059, 12.507343278686905, -0.13857109526572012,
+        9.9843695780195716e-6, 1.5056327351493116e-7
+    ]
+    let sum: f64 = 0.99999999999980993
+    for i in 0..coefficients.len() { sum += coefficients[i] / (x + i.to_f64()) }
+    let t = x + 6.5
+    0.9189385332046727 + (x - 0.5) * t.ln() - t + sum.ln()
+}
+
+// Compute the small tail directly, then use log1p/expm1 for its complement.
+// This avoids subtracting a probability rounded to one in lower.tail=FALSE
+// and remains useful when the probability itself would underflow.
+priv fn log_complement(log_p: f64) -> f64 {
+    if log_p >= 0.0 { return -std.f64.INFINITY }
+    if log_p < -0.6931471805599453 { (-log_p.exp()).log1p() }
+    else { (-log_p.expm1()).ln() }
+}
+
+priv fn log_tail(log_p: f64, direct: bool) -> f64 {
+    if direct { if log_p > 0.0 { 0.0 } else { log_p } }
+    else { log_complement(log_p) }
+}
+
+priv fn log_boundary(included: bool) -> f64 {
+    if included { 0.0 } else { -std.f64.INFINITY }
+}
+
+priv fn log_beta_function(a: f64, b: f64) -> f64 {
+    log_gamma(a) + log_gamma(b) - log_gamma(a + b)
+}
+
+priv fn nonzero_fraction(x: f64) -> f64 {
+    if x.abs() < 1e-290 { 1e-290 } else { x }
+}
+
+// Regularized incomplete gamma. The positive series converges fastest
+// below the shape; beyond it, Lentz's continued fraction gives the upper tail.
+priv fn gamma_probability(x: f64, a: f64, lower: bool) -> f64 {
+    if x <= 0.0 { return log_boundary(!lower) }
+    if x.is_infinite() || a == 0.0 { return log_boundary(lower) }
+    let base = a * x.ln() - x - log_gamma(a)
+    if x < a + 1.0 {
+        let term = 1.0 / a
+        let sum = term
+        for i in 1..=10000 {
+            term *= x / (a + i.to_f64())
+            sum += term
+            if term <= sum * 2e-16 { return log_tail(base + sum.ln(), lower) }
+        }
+    } else {
+        let b = x + 1.0 - a
+        let c: f64 = 1e290
+        let d = 1.0 / b
+        let fraction = d
+        for i in 1..=10000 {
+            let k = i.to_f64()
+            let coefficient = k * (a - k)
+            b += 2.0
+            d = 1.0 / nonzero_fraction(b + coefficient * d)
+            c = nonzero_fraction(b + coefficient / c)
+            let correction = d * c
+            fraction *= correction
+            if (correction - 1.0).abs() < 1e-15 { return log_tail(base + fraction.ln(), !lower) }
+        }
+    }
+    std.f64.NAN
+}
+
+// Incomplete beta by a continued fraction with alternating even and odd
+// coefficients. Reflect around the mean before evaluation to bound the work.
+priv fn beta_probability(x: f64, a: f64, b: f64, lower: bool) -> f64 {
+    if x >= 0.0 && x < 1.0 && (a == 0.0 || b == 0.0) {
+        if a == b { return -0.6931471805599453 }
+        return log_boundary(lower == (a == 0.0))
+    }
+    if x <= 0.0 { return log_boundary(!lower) }
+    if x >= 1.0 { return log_boundary(lower) }
+    if b == 1.0 { return log_tail(a * x.ln(), lower) }
+    if a == 1.0 { return log_tail(b * (-x).log1p(), !lower) }
+    let reflect = x > (a + 1.0) / (a + b + 2.0)
+    let left = if reflect { b } else { a }
+    let right = if reflect { a } else { b }
+    let z = if reflect { 1.0 - x } else { x }
+    let scale = a * x.ln() + b * (-x).log1p() - log_beta_function(a, b) - left.ln()
+    let c: f64 = 1.0
+    let d = 1.0 / nonzero_fraction(1.0 - (left + right) * z / (left + 1.0))
+    let fraction = d
+    for i in 1..=10000 {
+        let k = i.to_f64()
+        let n = left + 2.0 * k
+        let even = k * (right - k) * z / ((n - 1.0) * n)
+        let odd = -(left + k) * (left + right + k) * z / (n * (n + 1.0))
+        c = nonzero_fraction(1.0 + even / c)
+        d = 1.0 / nonzero_fraction(1.0 + even * d)
+        fraction *= c * d
+        c = nonzero_fraction(1.0 + odd / c)
+        d = 1.0 / nonzero_fraction(1.0 + odd * d)
+        let correction = c * d
+        fraction *= correction
+        if (correction - 1.0).abs() < 1e-15 {
+            return log_tail(scale + fraction.ln(), lower != reflect)
+        }
+    }
+    std.f64.NAN
+}
+
+priv fn normal_log_tail(z: f64) -> f64 {
+    if z < -10.0 {
+        // Mills' ratio expansion avoids erfc underflow far into the tail.
+        let inverse = 1.0 / (z * z)
+        let term: f64 = 1.0
+        let sum: f64 = 1.0
+        for i in 1..=30 {
+            term *= -(2.0 * i.to_f64() - 1.0) * inverse
+            sum += term
+            if term.abs() < 1e-17 { break }
+        }
+        return -0.5 * z * z - 0.9189385332046727 - (-z).ln() + sum.ln()
+    }
+    if z > 0.0 { return (-0.5 * (z / 2.0f64.sqrt()).erfc()).log1p() }
+    (0.5 * (-z / 2.0f64.sqrt()).erfc()).ln()
+}
+
+@derive(Copy, Eq)
+priv enum Family {
+    Normal
+    LogNormal
+    Cauchy
+    Uniform
+    Logistic
+    Exponential
+    Gamma
+    ChiSquare
+    Beta
+    Student
+    Fisher
+    Weibull
+    Poisson
+    Binomial
+    NegativeBinomial
+    Geometric
+    Hypergeometric
+    Tukey
+    SignedRank
+    Wilcoxon
+}
+
+@derive(Copy)
+priv struct Law {
+    family: Family
+    a: f64
+    b: f64 = 1.0
+    c: f64 = 0.0
+}
+
+priv fn Law.valid(law: Law) -> bool {
+    let a = law.a
+    let b = law.b
+    if a.is_nan() || b.is_nan() || law.c.is_nan() { return false }
+    match law.family {
+        .Normal | .LogNormal => b >= 0.0,
+        .Cauchy | .Logistic => b > 0.0,
+        .Uniform => a <= b && a.is_finite() && b.is_finite(),
+        .Exponential | .Student => a > 0.0,
+        .Gamma => a >= 0.0 && b > 0.0,
+        .SignedRank => a >= 1.0 && a == a.floor(),
+        .Wilcoxon => a >= 1.0 && a == a.floor() && b >= 1.0 && b == b.floor(),
+        .Tukey => a >= 2.0 && b >= 2.0 && law.c >= 1.0,
+        .Beta => a >= 0.0 && b >= 0.0,
+        .Fisher | .Weibull => a > 0.0 && b > 0.0,
+        .Poisson | .ChiSquare => a >= 0.0,
+        .Binomial => a >= 0.0 && a.is_finite() && a == a.floor() && b >= 0.0 && b <= 1.0,
+        .NegativeBinomial => a >= 0.0 && b > 0.0 && b <= 1.0,
+        .Geometric => a > 0.0 && a <= 1.0,
+        .Hypergeometric => a >= 0.0 && b >= 0.0 && law.c >= 0.0 && law.c <= a + b &&
+            a.is_finite() && b.is_finite() && a == a.floor() && b == b.floor() && law.c == law.c.floor(),
+    }
+}
+
+priv fn Law.discrete(law: Law) -> bool {
+    law.family is .Poisson | .Binomial | .NegativeBinomial | .Geometric | .Hypergeometric | .SignedRank | .Wilcoxon
+}
+
+priv fn log_product(x: f64, log_y: f64) -> f64 {
+    if x == 0.0 { 0.0 } else { x * log_y }
+}
+
+priv fn log_choose_count(n: f64, k: f64) -> f64 {
+    if k < 0.0 || k > n { return -std.f64.INFINITY }
+    if k == 0.0 || k == n { return 0.0 }
+    log_gamma(n + 1.0) - log_gamma(k + 1.0) - log_gamma(n - k + 1.0)
+}
+
+priv fn Law.density(law: Law, x: f64) -> f64 {
+    let a = law.a
+    let b = law.b
+    if !x.is_finite() { return -std.f64.INFINITY }
+    if law.discrete() && (x < 0.0 || x != x.floor()) { return -std.f64.INFINITY }
+    match law.family {
+        .SignedRank | .Wilcoxon => rank_probability(law,x,true,true),
+        .Tukey => std.f64.NAN,
+        .Normal | .LogNormal => {
+            let logged = law.family == .LogNormal
+            if logged && x <= 0.0 { return -std.f64.INFINITY }
+            let y = if logged { x.ln() } else { x }
+            if b == 0.0 { return if y == a { std.f64.INFINITY } else { -std.f64.INFINITY } }
+            let z = (y - a) / b
+            let jacobian = if logged { y } else { 0.0 }
+            -0.9189385332046727 - b.ln() - 0.5 * z * z - jacobian
+        },
+        .Cauchy => {
+            let z = (x - a) / b
+            -(std.f64.PI * b).ln() - (z * z).log1p()
+        },
+        .Uniform => {
+            if a == b { return std.f64.NAN }
+            if x < a || x > b { -std.f64.INFINITY } else { -(b - a).ln() }
+        },
+        .Logistic => {
+            let z = ((x - a) / b).abs()
+            -z - b.ln() - 2.0 * (-z).exp().log1p()
+        },
+        .Exponential => if x < 0.0 { -std.f64.INFINITY } else { a.ln() - a * x },
+        .Gamma => {
+            if x < 0.0 { return -std.f64.INFINITY }
+            if a == 0.0 { return if x == 0.0 { std.f64.INFINITY } else { -std.f64.INFINITY } }
+            log_product(a - 1.0, (x / b).ln()) - x / b - log_gamma(a) - b.ln()
+        },
+        .ChiSquare => {
+            let gamma = Law { family: .Gamma, a: a / 2.0, b: 2.0 }
+            gamma.density(x)
+        },
+        .Beta => {
+            if x < 0.0 || x > 1.0 { return -std.f64.INFINITY }
+            if a == 0.0 || b == 0.0 {
+                if (a == 0.0 && x == 0.0) || (b == 0.0 && x == 1.0) { return std.f64.INFINITY }
+                return -std.f64.INFINITY
+            }
+            log_product(a - 1.0, x.ln()) + log_product(b - 1.0, (-x).log1p()) - log_beta_function(a,b)
+        },
+        .Student => {
+            if a.is_infinite() { return -0.9189385332046727 - x * x * 0.5 }
+            log_gamma((a + 1.0) / 2.0) - log_gamma(a / 2.0) - 0.5 * (a * std.f64.PI).ln()
+                - 0.5 * (a + 1.0) * (x * x / a).log1p()
+        },
+        .Fisher => {
+            if x < 0.0 { return -std.f64.INFINITY }
+            let half = a / 2.0
+            half * (a / b).ln() + log_product(half - 1.0, x.ln())
+                - (a + b) * 0.5 * (a * x / b).log1p() - log_beta_function(half, b / 2.0)
+        },
+        .Weibull => {
+            if x < 0.0 { return -std.f64.INFINITY }
+            (a / b).ln() + log_product(a - 1.0, (x / b).ln()) - (x / b).pow(a)
+        },
+        .Poisson => log_product(x, a.ln()) - a - log_gamma(x + 1.0),
+        .Binomial => {
+            if x > a { return -std.f64.INFINITY }
+            log_choose_count(a,x) + log_product(x, b.ln()) + log_product(a - x, (-b).log1p())
+        },
+        .NegativeBinomial => {
+            if a == 0.0 { return log_boundary(x == 0.0) }
+            log_gamma(a + x) - log_gamma(a) - log_gamma(x + 1.0) + a * b.ln() + log_product(x, (-b).log1p())
+        },
+        .Geometric => a.ln() + log_product(x, (-a).log1p()),
+        .Hypergeometric => {
+            log_choose_count(a,x) + log_choose_count(b,law.c - x) - log_choose_count(a + b,law.c)
+        },
+    }
+}
+
+// Solve on the logarithmic scale for the smaller tail. The analytic
+// upper bound brackets all finite normal quantiles. Newton's method
+// converges in a handful of iterations even for log.p = -1000.
+priv fn inverse_normal(log_p: f64, lower: bool) -> f64 {
+    if log_p == -0.6931471805599453 { return 0.0 }
+    let reflect = log_p > -0.6931471805599453
+    let target = if reflect { log_complement(log_p) } else { log_p }
+    let negative = lower != reflect
+    if target.is_infinite() {
+        return if negative { -std.f64.INFINITY } else { std.f64.INFINITY }
+    }
+    let z = -(-2.0 * target).sqrt()
+    for _ in 0..12 {
+        let log_cdf = normal_log_tail(z)
+        let correction = (log_cdf - target) * (log_cdf + 0.5 * z * z + 0.9189385332046727).exp()
+        z -= correction
+        if correction.abs() <= 2.0e-16 * (1.0 + z.abs()) { break }
+    }
+    if negative { z } else { -z }
+}
+
+priv fn normal_quantile(p: f64) -> f64 {
+    if p < 0.0 || p > 1.0 { return std.f64.NAN }
+    inverse_normal(p.ln(), true)
+}
+
+priv fn hyper_probability(law: Law, x: f64, lower: bool) -> f64 {
+    let lo = std.num.max(0.0, law.c - law.b)
+    let hi = std.num.min(law.c, law.a)
+    if x < lo { return log_boundary(!lower) }
+    if x >= hi { return log_boundary(lower) }
+    // Sum away from the mode using the probability ratio of successive
+    // terms. A relative stopping test avoids marching to a distant endpoint.
+    let down = x < law.c * law.a / (law.a + law.b)
+    let k = if down { x } else { x + 1.0 }
+    let start = law.density(k)
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    for _ in 0..100000 {
+        if down {
+            if k <= lo { break }
+            term *= k * (law.b - law.c + k) / ((law.a - k + 1.0) * (law.c - k + 1.0))
+            k -= 1.0
+        } else {
+            if k >= hi { break }
+            term *= (law.a - k) * (law.c - k) / ((k + 1.0) * (law.b - law.c + k + 1.0))
+            k += 1.0
+        }
+        sum += term
+        if term <= 2e-16 * sum { break }
+    }
+    log_tail(start + sum.ln(), down == lower)
+}
+
+priv fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
+    let a = law.a
+    let b = law.b
+    let x = if law.discrete() { q.floor() } else { q }
+    if x.is_infinite() { return log_boundary(lower == (x > 0.0)) }
+    if law.discrete() && x < 0.0 { return log_boundary(!lower) }
+    match law.family {
+        .Normal | .LogNormal => {
+            if law.family == .LogNormal && x <= 0.0 { return log_boundary(!lower) }
+            let y = if law.family == .LogNormal { x.ln() } else { x }
+            if b == 0.0 { return log_boundary((y >= a) == lower) }
+            normal_log_tail(if lower { (y - a) / b } else { (a - y) / b })
+        },
+        .Uniform => {
+            if x < a { return log_boundary(!lower) }
+            if x >= b { return log_boundary(lower) }
+            let distance = if lower { x - a } else { b - x }
+            (distance / (b - a)).ln()
+        },
+        .Cauchy => {
+            if x == a { return -0.6931471805599453 }
+            log_tail(((b / (x - a).abs()).atan() / std.f64.PI).ln(), (x < a) == lower)
+        },
+        .Logistic => {
+            let z = if lower { (x - a) / b } else { (a - x) / b }
+            if z < 0.0 { z - z.exp().log1p() } else { -(-z).exp().log1p() }
+        },
+        .Exponential => log_tail(-a * std.num.max(x, 0.0), !lower),
+        .Weibull => log_tail(-(std.num.max(x, 0.0) / b).pow(a), !lower),
+        .Gamma => gamma_probability(x / b, a, lower),
+        .ChiSquare => gamma_probability(x / 2.0, a / 2.0, lower),
+        .Beta => beta_probability(x, a, b, lower),
+        .Student => {
+            if a.is_infinite() { return normal_log_tail(if lower { x } else { -x }) }
+            let prob = beta_probability(a / (a + x * x), a / 2.0, 0.5, true) - 0.6931471805599453
+            log_tail(prob, (x <= 0.0) == lower)
+        },
+        .Fisher => {
+            if x <= 0.0 { return log_boundary(!lower) }
+            if a * x > b {
+                beta_probability(b / (b + a * x), b / 2.0, a / 2.0, !lower)
+            } else {
+                beta_probability(a * x / (b + a * x), a / 2.0, b / 2.0, lower)
+            }
+        },
+        .Poisson => gamma_probability(a, x + 1.0, !lower),
+        .Binomial => {
+            if x >= a { return log_boundary(lower) }
+            beta_probability(b, x + 1.0, a - x, !lower)
+        },
+        .NegativeBinomial => if a == 0.0 { log_boundary(lower) } else { beta_probability(b, a, x + 1.0, lower) },
+        .Geometric => log_tail((x + 1.0) * (-a).log1p(), !lower),
+        .SignedRank | .Wilcoxon => rank_probability(law,x,false,lower),
+        .Tukey => log_tail(tukey_probability(x, a, b, law.c).ln(), lower),
+        .Hypergeometric => hyper_probability(law, x, lower),
+    }
+}
+
+// Monotone inversion. A discrete quantile is the *smallest* integer
+// meeting the probability, not a rounded continuous solution.
+priv fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
+    let discrete = law.discrete()
+    let start = if law.family == .Hypergeometric { std.num.max(0.0, law.c - law.b) } else { 0.0 }
+    let stop = match law.family {
+        .Beta => 1.0,
+        .Binomial => law.a,
+        .Hypergeometric => std.num.min(law.a, law.c),
+        .SignedRank => law.a * (law.a + 1.0) * 0.5,
+        .Wilcoxon => law.a * law.b,
+        _ => std.f64.INFINITY,
+    }
+    if target == 0.0 || target.is_infinite() {
+        return if (target == 0.0) == lower { stop } else { start }
+    }
+    let lo = if discrete { start - 1.0 } else { start }
+    let hi = if stop.is_finite() { stop } else { 1.0 }
+    let tolerance = if discrete { 1.5e-14 } else { 0.0 }
+    if stop.is_infinite() {
+        loop {
+            let p = law.probability(hi, lower)
+            if p.is_nan() { return p }
+            if (lower && p >= target - tolerance) || (!lower && p <= target + tolerance) { break }
+            lo = hi
+            hi *= 2.0
+            if hi.is_infinite() { return hi }
+        }
+    }
+    for _ in 0..1100 {
+        let center = lo + 0.5 * (hi - lo)
+        let mid = if discrete { center.floor() } else { center }
+        if mid == lo || mid == hi { break }
+        let p = law.probability(mid, lower)
+        if p.is_nan() { return p }
+        if (lower && p >= target - tolerance) || (!lower && p <= target + tolerance) {
+            hi = mid
+        } else {
+            lo = mid
+        }
+    }
+    hi
+}
+
+priv fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
+    if (logged && x > 0.0) || (!logged && (x < 0.0 || x > 1.0)) { return std.f64.NAN }
+    let a = law.a
+    let b = law.b
+    let input = if logged { x } else { x.ln() }
+    let below = if lower { input } else { log_complement(input) }
+    let above = if lower { log_complement(input) } else { input }
+    match law.family {
+        .Normal | .LogNormal => {
+            let z = inverse_normal(input, lower)
+            let y = if z.is_infinite() { z } else { a + b * z }
+            if law.family == .Normal { y } else { y.exp() }
+        },
+        .Cauchy => {
+            if below == above { return a }
+            let p = std.num.min(below, above).exp()
+            let shift = b / (std.f64.PI * p).tan()
+            if below < above { a - shift } else { a + shift }
+        },
+        .Uniform => a + (b - a) * below.exp(),
+        .Logistic => a + b * (below - above),
+        .Exponential => -above / a,
+        .Weibull => b * (-above).pow(1.0 / a),
+        .Student => {
+            if below == above { return 0.0 }
+            if a.is_infinite() { return inverse_normal(input, lower) }
+            let q = law.invert(std.num.min(above, below), false)
+            if below < above { -q } else { q }
+        },
+        .Poisson if a == 0.0 => 0.0,
+        .Gamma | .ChiSquare if a == 0.0 => if above.is_infinite() { std.f64.INFINITY } else { 0.0 },
+        .Tukey => tukey_quantile(below.exp(), a, b, law.c),
+        .Beta if a == 0.0 || b == 0.0 => {
+            if below.is_infinite() { return 0.0 }
+            if above.is_infinite() { return 1.0 }
+            if a == b && below == above { return 0.5 }
+            if a == 0.0 && (b != 0.0 || below < above) { 0.0 } else { 1.0 }
+        },
+        .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
+        .Geometric if a == 1.0 => 0.0,
+        _ => law.invert(std.num.min(below, above), below <= above),
+    }
+}
+
+priv fn family_of(name: str) -> Option<Family> {
+    if name.len() < 2 || !(name.byte(0) is 'd' | 'p' | 'q') { return .None }
+    match name[1..] {
+        "norm" => .Some(.Normal),
+        "lnorm" => .Some(.LogNormal),
+        "cauchy" => .Some(.Cauchy),
+        "unif" => .Some(.Uniform),
+        "logis" => .Some(.Logistic),
+        "exp" => .Some(.Exponential),
+        "gamma" => .Some(.Gamma),
+        "chisq" => .Some(.ChiSquare),
+        "beta" => .Some(.Beta),
+        "t" => .Some(.Student),
+        "f" => .Some(.Fisher),
+        "weibull" => .Some(.Weibull),
+        "pois" => .Some(.Poisson),
+        "binom" => .Some(.Binomial),
+        "nbinom" => .Some(.NegativeBinomial),
+        "geom" => .Some(.Geometric),
+        "hyper" => .Some(.Hypergeometric),
+        "signrank" => .Some(.SignedRank),
+        "wilcox" => .Some(.Wilcoxon),
+        "tukey" if name.byte(0) != 'd' => .Some(.Tukey),
+        _ => .None,
+    }
+}
+
+priv fn is_distribution(name: str) -> bool { family_of(name).is_some() }
+
+priv fn distribution_parameters(family: Family) -> Vec<str> {
+    match family {
+        .Normal => ["mean", "sd"],
+        .LogNormal => ["meanlog", "sdlog"],
+        .Cauchy | .Logistic => ["location", "scale"],
+        .Uniform => ["min", "max"],
+        .Exponential => ["rate"],
+        .Gamma => ["shape", "rate", "scale"],
+        .ChiSquare | .Student => ["df", "ncp"],
+        .Beta => ["shape1", "shape2", "ncp"],
+        .Fisher => ["df1", "df2", "ncp"],
+        .Weibull => ["shape", "scale"],
+        .Poisson => ["lambda"],
+        .Binomial => ["size", "prob"],
+        .NegativeBinomial => ["size", "prob", "mu"],
+        .Geometric => ["prob"],
+        .Hypergeometric => ["m", "n", "k"],
+        .Tukey => ["nmeans", "df", "nranges"],
+        .SignedRank => ["n"],
+        .Wilcoxon => ["m", "n"],
+    }
+}
+
+priv fn distribution_slots(args: Vec<Value>, labels: Vec<str>, keys: Vec<str>) -> Vec<Option<u64>> fails { Error } {
+    let slots: Vec<Option<u64>> = Vec.filled(keys.len(), .None)
+    for j in 0..args.len() {
+        if j >= labels.len() || labels[j].is_empty() { continue }
+        let name = labels[j]
+        let found = keys.len()
+        for i in 0..keys.len() {
+            if keys[i] == name { found = i; break }
+            if keys[i].starts_with(name) {
+                if found != keys.len() { fail Error { message: "argument '$name' matches multiple formal arguments" } }
+                found = i
+            }
+        }
+        if found == keys.len() { fail Error { message: "unused argument ($name)" } }
+        if slots[found].is_some() { fail Error { message: "formal argument '$name' matched by multiple actual arguments" } }
+        slots[found] = .Some(j)
+    }
+    let next: u64 = 0
+    for j in 0..args.len() {
+        if j < labels.len() && !labels[j].is_empty() { continue }
+        while next < slots.len() && slots[next].is_some() { next += 1 }
+        if next == slots.len() { fail Error { message: "too many arguments" } }
+        if args[j].kind != .Missing { slots[next] = .Some(j) }
+        next += 1
+    }
+    slots
+}
+
+priv fn distribution_flag(args: Vec<Value>, slot: Option<u64>, fallback: bool) -> bool {
+    let .Some(j) = slot else { return fallback }
+    args[j].is_na(0) || (args[j].nums.get_cloned(0) ?? 0.0) != 0.0
+}
+
+priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let .Some(family) = family_of(name) else { return .None }
+    let density = name.byte(0) == 'd'
+    let quantile = name.byte(0) == 'q'
+    let keys: Vec<str> = [if density { "x" } else if quantile { "p" } else { "q" }]
+    for key in move distribution_parameters(family) { keys.push(move key) }
+    let parameters = keys.len()
+    if !density { keys.push("lower.tail") }
+    keys.push(if density { "log" } else { "log.p" })
+    let slots = distribution_slots(args, names, keys)?
+    let lower = density || distribution_flag(args, slots[parameters], true)
+    let logged = distribution_flag(args, slots[keys.len() - 1], false)
+    let out = Value { kind: .Double }
+    let n: u64 = 0
+    let fallback: [f64; 4] = [0.0, 0.0, 1.0, 0.0]
+    for i in 0..parameters {
+        if slots[i] is .Some(j) {
+            let v = args[j]
+            if v.kind == .Null || v.len() == 0 { return .Some(move out) }
+            if !v.is_numeric() { fail Error { message: "Non-numeric argument to mathematical function" } }
+            if v.len() > n {
+                n = v.len()
+                out.names = v.names.clone()
+                out.dim = v.dim.clone()
+                out.attrs = v.attrs.clone()
+            }
+        } else {
+            fallback[i] = match keys[i] {
+                "mean" | "meanlog" | "location" | "min" | "ncp" | "mu" => 0.0,
+                "sd" | "sdlog" | "scale" | "max" | "rate" | "nranges" => 1.0,
+                "prob" if family == .NegativeBinomial && slots[3].is_some() => 0.0,
+                _ => fail Error { message: "argument \"${keys[i]}\" is missing, with no default" },
+            }
+        }
+    }
+    if family == .NegativeBinomial && slots[2].is_some() && slots[3].is_some() {
+        fail Error { message: "specify 'mu' or 'prob', not both" }
+    }
+    out.nums.reserve(n)
+    for i in 0..n {
+        let values = fallback
+        let missing_value = for k in 0..parameters {
+            if slots[k] is .Some(j) {
+                let at = i % args[j].len()
+                if args[j].is_na(at) { break true }
+                values[k] = args[j].nums[at]
+            }
+            if keys[k] == "ncp" && values[k] != 0.0 && !(family == .Student && density && values[k].abs() <= 5.0) {
+                fail Error { message: "noncentral distributions are not implemented" }
+            }
+        } else { false }
+        if missing_value {
+            out.mark_na(i)
+            out.nums.push(0.0)
+            continue
+        }
+        let x = values[0]
+        let a = values[1]
+        let b = values[2]
+        if family == .Gamma {
+            if slots[2].is_some() && slots[3].is_some() && (b * values[3] - 1.0).abs() > 1e-12 {
+                fail Error { message: "specify 'rate' or 'scale' but not both" }
+            }
+            b = if slots[3].is_some() { values[3] } else { 1.0 / b }
+        } else if family == .NegativeBinomial && slots[3].is_some() {
+            b = if values[3] < 0.0 { std.f64.NAN } else { a / (a + values[3]) }
+        }
+        if (family == .Wilcoxon && a * b > 10000.0) || (family == .SignedRank && a > 200.0) {
+            fail Error { message: "rank distribution exceeds the exact computation limit" }
+        }
+        let law = Law { family, a, b, c: values[3] }
+        let answer = if !law.valid() || x.is_nan() {
+            std.f64.NAN
+        } else if quantile {
+            law.quantile(x, lower, logged)
+        } else {
+            let result = if density && family == .Student && b != 0.0 && x.is_finite() {
+                shifted_t_density(x, a, b)
+            } else if density { law.density(x) } else { law.probability(x, lower) }
+            if logged { result } else { result.exp() }
+        }
+        out.nums.push(answer)
+    }
+    .Some(move out)
+}
+
+// Exact rank distributions via coefficient recurrences. Signed ranks use
+// the generating function product (1 + z^i); rank sums use the Gaussian
+// binomial product (1 - z^(n+i))/(1 - z^i). Keep only half the support
+// by symmetry and normalize after each factor to avoid count overflow.
+priv fn rank_coefficients(law: Law) -> Vec<f64> {
+    let signed = law.family == .SignedRank
+    let m = if signed { law.a.to_u64() } else { std.num.min(law.a,law.b).to_u64() }
+    let n = if signed { 0 } else { std.num.max(law.a,law.b).to_u64() }
+    let support = if signed { m * (m + 1) / 2 } else { m * n }
+    let mid = support / 2
+    let mass = Vec.filled(mid + 1, 0.0f64)
+    mass[0] = 1.0
+    for i in 1..=m {
+        let degree = if signed { i * (i + 1) / 2 } else { i * n }
+        let last = std.num.min(degree, mid)
+        let j = last
+        if signed {
+            while j >= i {
+                mass[j] += mass[j - i]
+                j -= 1
+            }
+        } else {
+            while j >= n + i {
+                mass[j] -= mass[j - n - i]
+                j -= 1
+            }
+            if i <= last {
+                for k in i..=last { mass[k] += mass[k - i] }
+            }
+        }
+        let factor = if signed { 0.5 } else { i.to_f64() / (n + i).to_f64() }
+        for k in 0..=last { mass[k] *= factor }
+    }
+    mass
+}
+
+priv fn rank_probability(law: Law, x: f64, density: bool, lower: bool) -> f64 {
+    let support = if law.family == .SignedRank { law.a * (law.a + 1.0) * 0.5 } else { law.a * law.b }
+    if density {
+        if x < 0.0 || x > support || x != x.floor() { return -std.f64.INFINITY }
+        return rank_coefficients(law)[std.num.min(x, support - x).to_u64()].ln()
+    }
+    if x < 0.0 { return log_boundary(!lower) }
+    if x >= support { return log_boundary(lower) }
+    let left = x < support * 0.5
+    let count = if left { x + 1.0 } else { support - x }
+    let probabilities = rank_coefficients(law)
+    let total: f64 = 0.0
+    for k in 0..count.to_u64() { total += probabilities[k] }
+    log_tail(total.ln(), left == lower)
+}
+
+// Noncentral t density, integrating the normal density against a scaled
+// chi variate. Expanding the cross term gives two series (even and odd)
+// whose successive terms differ by ratios of elementary polynomials.
+priv fn shifted_t_density(x: f64, df: f64, delta: f64) -> f64 {
+    if df.is_infinite() { return -0.9189385332046727 - 0.5 * (x - delta) * (x - delta) }
+    let central = Law { family: .Student, a: df }
+    let shape = (df + 1.0) * 0.5
+    let z = delta * x * (2.0 / (df + x * x)).sqrt()
+    let even: f64 = 1.0
+    let odd = z * (log_gamma(shape + 0.5) - log_gamma(shape)).exp()
+    let sum = even + odd
+    for i in 1..=2048 {
+        let k = i.to_f64()
+        even *= z * z * (shape + k - 1.0) / (2.0 * k * (2.0 * k - 1.0))
+        odd *= z * z * (shape + k - 0.5) / (2.0 * k * (2.0 * k + 1.0))
+        sum += even + odd
+        if even + odd.abs() <= 2e-16 * sum.abs() {
+            return central.density(x) - 0.5 * delta * delta + sum.ln()
+        }
+    }
+    std.f64.NAN
+}

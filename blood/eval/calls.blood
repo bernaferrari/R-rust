@@ -1,0 +1,194 @@
+namespace rblood
+
+/// Actual expressions are evaluated in the caller. The callee owns defaults.
+/// Forwarding ... shares promise IDs, so side effects happen at most once.
+priv fn collect_actuals(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Vec<Actual> fails { Error } {
+    let actuals: Vec<Actual> = []
+    for i in 1..call.args.len() {
+        let id = call.args[i]
+        if s.code[id].kind is .Symbol && s.code[id].text == "..." {
+            let frame = dots_frame(s, env)?
+            for item in s.frames[frame].dots { actuals.push(item.clone()) }
+        } else {
+            let name = call.names[i - 1].clone()
+            actuals.push(Actual { name, promise: s.promises.len() })
+            s.promises.push(Promise { node: id, env, absent: s.code[id].kind is .Missing })
+        }
+    }
+    actuals
+}
+
+priv fn dots_frame(s: Runtime, env: u64) -> u64 fails { Error } {
+    let scope = env
+    loop {
+        if s.frames[scope].has_dots { return scope }
+        let .Some(parent) = s.frames[scope].parent else {
+            fail Error { message: "'...' used in an incorrect context" }
+        }
+        scope = parent
+    }
+}
+
+priv fn value_actual(mut s: Runtime, name: str, move value: Value) -> Actual {
+    let id = s.promises.len()
+    s.promises.push(Promise { result: .Some(move value) })
+    Actual { name: name.clone(), promise: id }
+}
+
+/// Match all exact names first. Partial and positional matching stop at ...
+/// but formals following it may still be supplied by their full names.
+priv fn match_formals(formals: Vec<str>, actuals: Vec<Actual>) -> Vec<Option<u64>> fails { Error } {
+    let slots: Vec<Option<u64>> = Vec.filled(formals.len(), .None)
+    let used = Vec.filled(actuals.len(), false)
+    let dots = formals.len()
+    for j in 0..formals.len() {
+        if formals[j] == "..." { dots = j; continue }
+        for i in 0..actuals.len() {
+            if actuals[i].name == formals[j] {
+                if slots[j].is_some() {
+                    fail Error { message: "formal argument \"${formals[j]}\" matched by multiple actual arguments" }
+                }
+                slots[j] = .Some(i)
+                used[i] = true
+            }
+        }
+    }
+    for i in 0..actuals.len() {
+        if used[i] || actuals[i].name.is_empty() { continue }
+        let found: Option<u64> = .None
+        for j in 0..dots {
+            if slots[j].is_none() && formals[j].starts_with(actuals[i].name) {
+                if found.is_some() { fail Error { message: "argument ${i+1} matches multiple formal arguments" } }
+                found = .Some(j)
+            }
+        }
+        if found is .Some(j) {
+            slots[j] = .Some(i)
+            used[i] = true
+        }
+    }
+    let next: u64 = 0
+    for i in 0..actuals.len() {
+        if used[i] { continue }
+        while next < dots && slots[next].is_some() { next += 1 }
+        if next < dots && actuals[i].name.is_empty() {
+            slots[next] = .Some(i)
+            next += 1
+        } else if dots == formals.len() {
+            fail Error { message: "unused argument (${actuals[i].name})" }
+        }
+    }
+    slots
+}
+
+priv fn invoke_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    enter_closure(mut s, id, actuals, .None)?
+}
+
+priv fn enter_closure(mut s: Runtime, id: u64, actuals: Vec<Actual>, move method: Option<Dispatch>) -> Value fails { Error, Jump } {
+    let fun = s.code[s.closures[id].node].clone()
+    let frame = Frame { parent: .Some(s.closures[id].env), actuals: actuals.clone(),
+        first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
+    let env = s.frames.len()
+    let slots = match_formals(fun.names, actuals)?
+    for j in 0..fun.names.len() {
+        let name = fun.names[j]
+        if name == "..." {
+            frame.has_dots = true
+            for i in 0..actuals.len() {
+                if !slots.contains(.Some(i)) { frame.dots.push(actuals[i].clone()) }
+            }
+            continue
+        }
+        if slots[j] is .Some(i) && !s.promises[actuals[i].promise].absent {
+            frame.locals.insert(name.clone(), .Lazy(actuals[i].promise))
+        } else {
+            frame.locals.insert(name.clone(), .Lazy(s.promises.len()))
+            s.promises.push(Promise { node: fun.args[j], env, absent: true })
+        }
+    }
+    s.frames.push(move frame)
+    defer run_exit(mut s, env)?
+    let body = fun.args[fun.names.len()]
+    eval(mut s, env, body) catch {
+        Jump.Return { target, value } if target == env => value
+        Jump.Break(target) | Jump.Next(target) if target == env => fail Error { message: "no loop for break/next, jumping to top level" }
+        _ => ?
+    }
+}
+
+priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if fun.kind is .Closure {
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals: Vec<Actual> = []
+        for i in 0..args.len() { actuals.push(value_actual(mut s, names[i], args[i].clone())) }
+        return invoke_closure(mut s, fun.id, actuals)?
+    }
+    if fun.kind is .Builtin { return builtin(mut s, env, fun.strings[0], args, names)? }
+    fail Error { message: "attempt to apply non-function" }
+}
+
+priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let head = s.code[call.args[0]].clone()
+    let symbol = head.kind is .Symbol | .Quoted | .String
+    if symbol && is_special(head.text) {
+        return special(mut s, env, call, head.text)?
+    }
+    let fun = if symbol { lookup_symbol(mut s, env, head.text, true)? } else { eval(mut s, env, call.args[0])? }
+    if fun.kind is .Closure {
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals = collect_actuals(mut s, env, call)?
+        return invoke_closure(mut s, fun.id, actuals)?
+    }
+    if !(fun.kind is .Builtin) { fail Error { message: "attempt to apply non-function" } }
+    let name = fun.strings[0]
+    let args: Vec<Value> = []
+    let names: Vec<str> = []
+    for i in 1..call.args.len() {
+        let expr = call.args[i]
+        let child = s.code[expr].clone()
+        if child.kind is .Symbol && child.text == "..." {
+            let frame = dots_frame(s, env)?
+            let n = s.frames[frame].dots.len()
+            for j in 0..n {
+                let actual = s.frames[frame].dots[j].clone()
+                args.push(force_promise(mut s, actual.promise, actual.name, env)?)
+                names.push(actual.name.clone())
+            }
+            continue
+        }
+        let label = call.names[i - 1].clone()
+        if name == "data.frame" && label.is_empty() && child.kind is .Symbol { label = child.text.clone() }
+        if name is "lm" | "glm" && label is "weights" | "offset" | "subset" | "na.action" {
+            args.push(quoted(mut s, env, expr, "quote", 0)?)
+        } else if (name == "$" && i == 2) || (name == "rm" && child.kind is .Symbol && label.is_empty()) {
+            args.push(string(child.text))
+        } else {
+            args.push(eval(mut s, env, expr)?)
+        }
+        names.push(move label)
+    }
+    builtin(mut s, env, name, args, names)?
+}
+
+/// A call without any captured environment can drop its frames and promises
+/// immediately on every exit, including errors and nonlocal returns.
+@derive(Copy)
+priv struct Checkpoint {
+    frames: u64
+    promises: u64
+    captures: u64
+}
+
+priv fn checkpoint(s: Runtime) -> Checkpoint {
+    Checkpoint { frames: s.frames.len(), promises: s.promises.len(), captures: s.captures }
+}
+
+priv fn release_call(mut s: Runtime, mark: Checkpoint) {
+    if s.captures == mark.captures {
+        s.frames.truncate(mark.frames)
+        s.promises.truncate(mark.promises)
+    }
+}

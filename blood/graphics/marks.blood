@@ -1,0 +1,62 @@
+namespace rblood
+
+priv fn plot_segment(mut out: str, v: Viewport, a: f64, b: f64, c: f64, d: f64, color: str) {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() { return }
+    out.push("<line x1=\"${svg_num(plot_x(v,a))}\" y1=\"${svg_num(plot_y(v,b))}\" x2=\"${svg_num(plot_x(v,c))}\" y2=\"${svg_num(plot_y(v,d))}\" stroke=\"$color\"/>\n")
+}
+
+priv fn plot_rect(mut out: str, v: Viewport, a: f64, b: f64, c: f64, d: f64, fill: str, stroke: str) {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() { return }
+    let x1 = plot_x(v,a)
+    let x2 = plot_x(v,c)
+    let y1 = plot_y(v,b)
+    let y2 = plot_y(v,d)
+    let x = svg_num(std.num.min(x1,x2))
+    let y = svg_num(std.num.min(y1,y2))
+    out.push("<rect x=\"$x\" y=\"$y\" width=\"${svg_num((x2-x1).abs())}\" height=\"${svg_num((y2-y1).abs())}\" stroke=\"$stroke\" fill=\"$fill\"/>\n")
+}
+
+priv fn plot_marks(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>) fails { Error } {
+    let width = plot_width(args,names)?
+    let v = d.viewport
+    let body = "<g clip-path=\"url(#plot)\"$width>\n"
+    if name == "abline" {
+        if argument(names,"a",0) is .Some(i) {
+            let intercept = plot_number(args[i],0)
+            let slope = io_number(args,names,"b",1,args[i].nums.get_cloned(1) ?? 0.0)
+            let color = plot_color(args,names,"col",0,"black")?
+            plot_segment(mut body,v,v.xmin,intercept+slope*v.xmin,v.xmax,intercept+slope*v.xmax,color)
+        }
+        for direction in ["h","v"] {
+            if argument(names,direction,std.u64.MAX) is .Some(i) {
+                for j in 0..args[i].len() {
+                    let color = plot_color(args,names,"col",j,"black")?
+                    let at = plot_number(args[i],j)
+                    if direction == "h" { plot_segment(mut body,v,v.xmin,at,v.xmax,at,color) }
+                    else { plot_segment(mut body,v,at,v.ymin,at,v.ymax,color) }
+                }
+            }
+        }
+    } else {
+        let rect = name == "rect"
+        let keys: Vec<str> = if rect { ["xleft","ybottom","xright","ytop"] } else { ["x0","y0","x1","y1"] }
+        let ids: Vec<u64> = []
+        let n: u64 = 0
+        for j in 0..4 {
+            let .Some(i) = argument(names,keys[j],j) else { fail Error { message: "missing coordinate '${keys[j]}'" } }
+            n = std.num.max(n,args[i].len())
+            ids.push(i)
+        }
+        for k in 0..n {
+            let x0 = plot_number(args[ids[0]],k)
+            let y0 = plot_number(args[ids[1]],k)
+            let x1 = plot_number(args[ids[2]],k)
+            let y1 = plot_number(args[ids[3]],k)
+            let fill = plot_color(args,names,"col",k,if rect { "none" } else { "black" })?
+            if rect { plot_rect(mut body,v,x0,y0,x1,y1,fill,plot_color(args,names,"border",k,"black")?) }
+            else { plot_segment(mut body,v,x0,y0,x1,y1,fill) }
+        }
+    }
+    d.body.push(body)
+    d.body.push("</g>\n")
+}

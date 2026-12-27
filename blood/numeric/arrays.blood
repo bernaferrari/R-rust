@@ -1,0 +1,185 @@
+namespace rblood
+
+// Append whole vector or matrix blocks. Nonempty matrices fix the shared
+// extent. If all arguments are vectors, recycle up to the longest length.
+priv fn bind_arrays(args: Vec<Value>, names: Vec<str>, rows: bool) -> Value fails { Error } {
+    let axis: u64 = if rows { 0 } else { 1 }
+    let span: u64 = 0
+    let fixed = false
+    let kind: Type = .Null
+    for i in 0..args.len() {
+        if names[i] == "deparse.level" { continue }
+        let x = args[i]
+        if x.kind is .Environment | .Missing | .Builtin | .Closure || x.classes.contains("data.frame") {
+            fail Error { message: "matrix binding requires vectors or matrices" }
+        }
+        kind = common_type(kind, x.kind)
+        if x.dim.len() == 2 {
+            let shape = matrix_shape(x)?
+            let d = if rows { shape.1 } else { shape.0 }
+            if fixed && d != span { fail Error { message: "matrix dimensions do not match" } }
+            fixed = true
+            span = d
+        } else if !fixed {
+            span = std.num.max(span, x.len())
+        }
+    }
+    if kind == .Null { return Value {} }
+    let extent: u64 = 0
+    let fixed_names: Vec<str> = []
+    let labels: Vec<str> = []
+    let has_label = false
+    let indices: Vec<u64> = []
+    for i in 0..args.len() {
+        let x = args[i]
+        let matrix = x.dim.len() == 2
+        if names[i] == "deparse.level" || x.kind == .Null || (!matrix && x.len() == 0 && span > 0) { continue }
+        if fixed_names.is_empty() {
+            if matrix { fixed_names = axis_labels(x, 1 - axis) }
+            else if x.names.len() == span { fixed_names = x.names.clone() }
+        }
+        let block = if matrix { x.dim[axis] } else { 1 }
+        extent += block
+        if extent > MAX_LENGTH || (span > 0 && extent > MAX_LENGTH / span) { fail Error { message: "matrix too large" } }
+        let block_names = axis_labels(x, axis)
+        for j in 0..block {
+            let label = if matrix { block_names.get_cloned(j) ?? "" } else { names[i].clone() }
+            has_label = has_label || !label.is_empty()
+            labels.push(move label)
+        }
+        indices.push(i)
+    }
+    let out = Value { kind, dim: if rows { [extent,span] } else { [span,extent] } }
+    let batches = if rows { span } else { 1 }
+    for j in 0..batches {
+        for i in indices {
+            let x = args[i]
+            if x.dim.len() == 2 {
+                let n = if rows { x.dim[0] } else { x.len() }
+                for k in 0..n { append_element(mut out, x, j*n+k) }
+            } else if rows {
+                append_element(mut out, x, j % x.len())
+            } else {
+                for k in 0..span { append_element(mut out, x, k % x.len()) }
+            }
+        }
+    }
+    if has_label || !fixed_names.is_empty() {
+        let other = if !fixed_names.is_empty() { Value { kind: .Character, strings: fixed_names } } else { Value {} }
+        let bound = if has_label { Value { kind: .Character, strings: labels } } else { Value {} }
+        out.attrs.insert("dimnames", Value { kind: .List, items: if rows { [bound, other] } else { [other, bound] } })
+    }
+    out
+}
+
+priv fn drop_axes(x: Value) -> Value {
+    let out = x.clone()
+    if x.dim.is_empty() { return out }
+    let dims: Vec<u64> = []
+    let labels = Value { kind: .List }
+    let old = out.attrs.remove("dimnames") ?? Value {}
+    for j in 0..x.dim.len() {
+        if x.dim[j] == 1 { continue }
+        dims.push(x.dim[j])
+        if old.kind == .List { labels.items.push(old.items.get_cloned(j) ?? Value {}) }
+    }
+    if dims.len() <= 1 {
+        out.dim.clear()
+        if labels.items.len() == 1 { out.names = labels.items[0].strings.clone() }
+    } else {
+        out.dim = dims
+        if !labels.items.is_empty() { out.attrs.insert("dimnames", labels) }
+    }
+    out
+}
+
+priv fn permute_array(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let rank = x.dim.len()
+    if rank == 0 || matrix_count(x.dim)? != x.len() { fail Error { message: "'a' must be an array" } }
+    let order: Vec<u64> = []
+    if argument(names, "perm", 1) is .Some(k) && args[k].len() > 0 {
+        let p = args[k]
+        if !p.is_numeric() || p.len() != rank { fail Error { message: "invalid permutation length" } }
+        let seen = Vec.filled<bool>(rank, false)
+        for i in 0..p.len() {
+            let j = p.nums[i].to_u64()
+            if p.is_na(i) || j == 0 || j > rank || seen[j-1] { fail Error { message: "invalid permutation" } }
+            order.push(j-1)
+            seen[j-1] = true
+        }
+    } else {
+        for i in 0..rank { order.push(rank-i-1) }
+    }
+    let out = reordered_array(x, order)?
+    if math_arg(args, names, "resize", 2, 1.0)? == 0.0 {
+        out.dim = x.dim.clone()
+        let _ = out.attrs.remove("dimnames")
+    }
+    out
+}
+
+// For each linear destination index, decode mixed-radix coordinates in
+// destination order, then use source strides to locate the element.
+priv fn reordered_array(x: Value, order: Vec<u64>) -> Value fails { Error } {
+    let out = Value { kind: x.kind }
+    let strides: Vec<u64> = []
+    let stride: u64 = 1
+    for d in x.dim {
+        strides.push(stride)
+        if d > 0 && stride > MAX_LENGTH / d { fail Error { message: "array too large" } }
+        stride *= d
+    }
+    if stride != x.len() { fail Error { message: "invalid array dimensions" } }
+    for j in order { out.dim.push(x.dim[j]) }
+    if x.attrs.get_view("dimnames") is .Some(old) {
+        let labels = Value { kind: .List }
+        for j in order { labels.items.push(old.items.get_cloned(j) ?? Value {}) }
+        out.attrs.insert("dimnames", labels)
+    }
+    for i in 0..x.len() {
+        let index = i
+        let source: u64 = 0
+        for j in order {
+            source += (index % x.dim[j]) * strides[j]
+            index /= x.dim[j]
+        }
+        append_element(mut out, x, source)
+    }
+    out
+}
+
+priv fn split_array(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(k) = argument(names, "MARGIN", 1) else { fail Error { message: "missing 'MARGIN' argument" } }
+    let margin = args[k]
+    let rank = x.dim.len()
+    if rank == 0 || !margin.is_numeric() || margin.len() == 0 { fail Error { message: "invalid 'MARGIN' argument" } }
+    let exclude = margin.nums[0] < 0.0
+    let selected = Vec.filled<bool>(rank, exclude)
+    let outer: Vec<u64> = []
+    for i in 0..margin.len() {
+        let j = margin.nums[i].abs().to_u64()
+        if margin.is_na(i) || j == 0 || j > rank || (margin.nums[i] < 0.0) != exclude || selected[j-1] != exclude {
+            fail Error { message: "invalid 'MARGIN' argument" }
+        }
+        selected[j-1] = !exclude
+        if !exclude { outer.push(j-1) }
+    }
+    let inner: Vec<u64> = []
+    let order: Vec<u64> = []
+    for i in 0..rank {
+        if !selected[i] { inner.push(x.dim[i]); order.push(i) }
+        else if exclude { outer.push(i) }
+    }
+    let result = Value { kind: .List }
+    for i in outer { result.dim.push(x.dim[i]); order.push(i) }
+    let width = matrix_count(inner)?
+    let groups = matrix_count(result.dim)?
+    let reordered = reordered_array(x, order)?
+    let drop = math_arg(args, names, "drop", 3, 0.0)? != 0.0
+    for j in 0..groups {
+        let part = Value { kind: x.kind, dim: inner.clone() }
+        for i in 0..width { append_element(mut part, reordered, j*width+i) }
+        result.items.push(if drop { drop_axes(part) } else { part })
+    }
+    result
+}

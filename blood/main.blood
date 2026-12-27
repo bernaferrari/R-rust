@@ -1,0 +1,58 @@
+namespace rblood
+
+priv const USAGE: str = "Usage: rblood [--import HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
+
+/// Only this adapter receives file and terminal capabilities. The interpreter
+/// has its own file store. Host paths always come from the command line.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] is "-h" | "--help" {
+        std.sys.Stdio.write_out("$USAGE\nWith no script, read R source from stdin.\n")?
+        return 0
+    }
+    let session = Session.new()
+    let exports: Vec<u64> = []
+    let i: u64 = 0
+    while i < args.len() && args[i] is "--import" | "--export" {
+        if args.len() - i < 3 { std.sys.Stdio.eprintln(USAGE); return 2 }
+        if args[i] == "--import" {
+            let bytes = std.sys.Fs.read(args[i+1])?
+            session.write_file(args[i+2], move bytes) catch {
+                Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }
+            }
+        } else { exports.push(i) }
+        i += 3
+    }
+    let remaining = args.len() - i
+    let source = if remaining == 0 || (remaining == 1 && args[i] == "-") {
+        std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() catch {
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("rblood: expected UTF-8 on stdin"); return 1 }
+            _ => ?
+        }
+    } else if remaining == 2 && args[i] == "-e" {
+        args[i+1].clone()
+    } else if remaining == 1 && args[i] != "-e" {
+        std.sys.Fs.read_text(args[i]) catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("rblood: cannot read '${args[i]}'"); return 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("rblood: expected UTF-8 in '${args[i]}'"); return 1 }
+        }
+    } else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let result = try session.run(source)
+    std.sys.Stdio.write_out(session.output())?
+    let diagnostics = session.diagnostics()
+    if !diagnostics.is_empty() { std.sys.Stdio.eprintln(diagnostics[0..diagnostics.len()-1]) }
+    if result is .Err(e) {
+        std.sys.Stdio.eprintln(error_text(e))
+        return 1
+    }
+    for j in exports {
+        let bytes = session.read_file(args[j+1]) catch {
+            Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }
+        }
+        std.sys.Fs.write(args[j+2], bytes)?
+    }
+    0
+}

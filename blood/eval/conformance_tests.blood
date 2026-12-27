@@ -1,0 +1,39 @@
+namespace rblood
+
+// Keep representative source and expected output external to the runtime.
+// The full comparator in verify.blood additionally inventories open gaps.
+test "shared R scripts retain exact console output" {
+    provide { std.sys.Host } {
+        for stem in ["001_arithmetic", "009_index_assignment", "012_closure_lexical_scope",
+            "014_closure_lazy_unused_arg", "020_while_next", "042_logical_subset_recycling",
+            "065_matrix_integer_print", "086_cumsum_numeric", "095_qgamma_numeric",
+            "193_sapply_length", "209_s3_dispatch_basic", "210_s3_next_method",
+            "215_parse_text_expression", "264_deparse_language_calls", "792_lm",
+            "795_summary_lm", "475_tapply_factor_sum_array", "476_tapply_multi_index_sum_array",
+            "477_tapply_empty_factor_level", "1208_everyday_csv_summary",
+            "1210_everyday_categorical_analysis", "1212_everyday_missing_data_cleaning",
+            "1213_everyday_binomial_model", "1214_everyday_matrix_analysis",
+            "1216_everyday_seeded_resampling", "1217_everyday_compressed_table",
+            "1218_everyday_multifile_project"] {
+            let source = std.sys.Fs.read_text("../tests/conformance/cases/$stem.R")?
+            let expected = std.sys.Fs.read_text("../tests/conformance/golden/$stem.out")?
+            let session = Session.new()
+            let _ = session.run(source)?
+            assert session.output() == expected
+            assert session.diagnostics().is_empty()
+        }
+    }
+}
+
+test "shared failures retain error calls and messages" {
+    provide { std.sys.Host } {
+        for stem in ["021_missing_arg_error", "022_stopifnot_false", "023_stop_simple", "024_sample_int_too_large"] {
+            let source = std.sys.Fs.read_text("../tests/conformance/error_cases/$stem.R")?
+            let expected = std.sys.Fs.read_text("../tests/conformance/error_golden/$stem.out")?
+            let session = Session.new()
+            let result = try session.run(source)
+            assert result.is_err()
+            if result is .Err(e) { assert "${error_text(e)}\n" == expected }
+        }
+    }
+}

@@ -1,0 +1,109 @@
+namespace rblood
+
+priv fn join_columns(frame: Value, keys: Vec<str>) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    for key in keys { out.push(frame_column(frame, key)?) }
+    out
+}
+
+priv fn join_key(frame: Value, cols: Vec<u64>, kinds: Vec<Type>, row: u64) -> Vec<str> {
+    let key: Vec<str> = []
+    for k in 0..cols.len() {
+        key.push(match_key(frame.items[cols[k]], row, kinds[k]))
+    }
+    key
+}
+
+priv fn join_side(mut result: Value, x: Value, y: Value, keys: Vec<str>, idx: Vec<u64>, suffix: str) {
+    for j in 0..x.items.len() {
+        let label = x.names.get_cloned(j) ?? "V${j+1}"
+        if keys.contains(label) { continue }
+        result.names.push(if y.names.contains(label) { "$label$suffix" } else { label.clone() })
+        result.items.push(gather(x.items[j], idx, false))
+    }
+}
+
+/// Build a multimap rather than a unique-key lookup. Duplicate matches
+/// expand to all pairs, and unmatched rows use typed missing elements.
+priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || !args[0].classes.contains("data.frame") || !args[1].classes.contains("data.frame") {
+        fail Error { message: "merge requires two data frames" }
+    }
+    let x = args[0]
+    let y = args[1]
+    let all = io_flag(args, names, "all", 5, false)
+    let keep_x = io_flag(args, names, "all.x", 6, all)
+    let keep_y = io_flag(args, names, "all.y", 7, all)
+    let sort = io_flag(args, names, "sort", 8, true)
+    let keys: Vec<str> = []
+    if argument(names, "by", 2) is .Some(i) { keys = args[i].strings.clone() }
+    else { for key in x.names { if y.names.contains(key) { keys.push(key.clone()) } } }
+    let x_keys = if argument(names, "by.x", 3) is .Some(i) { args[i].strings.clone() } else { keys.clone() }
+    let y_keys = if argument(names, "by.y", 4) is .Some(i) { args[i].strings.clone() } else { keys.clone() }
+    if x_keys.len() != y_keys.len() { fail Error { message: "'by.x' and 'by.y' specify different numbers of columns" } }
+    let a = join_columns(x, x_keys)?
+    let b = join_columns(y, y_keys)?
+    let kinds: Vec<Type> = []
+    for k in 0..a.len() {
+        let left = x.items[a[k]]
+        let right = y.items[b[k]]
+        if left.classes.contains("factor") || right.classes.contains("factor") { kinds.push(.Character) }
+        else { kinds.push(common_type(left.kind, right.kind)) }
+    }
+    let lookup: Map<Vec<str>, Vec<u64>> = Map.new()
+    let seen = Vec.filled(frame_rows(y), false)
+    for j in 0..frame_rows(y) { lookup.push_entry(join_key(y, b, kinds, j), j) }
+    let xi: Vec<u64> = []
+    let yi: Vec<u64> = []
+    for i in 0..frame_rows(x) {
+        if lookup.get_view(join_key(x, a, kinds, i)) is .Some(matches) {
+            if matches.len() > MAX_LENGTH - xi.len() { fail Error { message: "merge result is too large" } }
+            for j in matches { xi.push(i); yi.push(j); seen[j] = true }
+        } else if keep_x {
+            if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
+            xi.push(i)
+            yi.push(NA_INDEX)
+        }
+    }
+    if keep_y {
+        for j in 0..seen.len() {
+            if seen[j] { continue }
+            if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
+            xi.push(NA_INDEX)
+            yi.push(j)
+        }
+    }
+    let out = Value { kind: .List, classes: ["data.frame"], names: x_keys.clone() }
+    out.attrs.insert("row.names", row_numbers(xi.len()))
+    for k in 0..a.len() {
+        let key = Value { kind: kinds[k] }
+        let left = coerce_vector(x.items[a[k]], kinds[k])
+        let right = coerce_vector(y.items[b[k]], kinds[k])
+        for i in 0..xi.len() {
+            if xi[i] != NA_INDEX { append_element(mut key, left, xi[i]) }
+            else { append_element(mut key, right, yi[i]) }
+        }
+        out.items.push(move key)
+    }
+    let suffixes: Vec<str> = if argument(names, "suffixes", 9) is .Some(i) { args[i].strings.clone() } else { [".x", ".y"] }
+    join_side(mut out, x, y, x_keys, xi, suffixes.get_cloned(0) ?? "")
+    join_side(mut out, y, x, y_keys, yi, suffixes.get_cloned(1) ?? "")
+    if sort && !a.is_empty() {
+        let order = positions(xi.len())
+        order.sort_by { i, j =>
+            let result = Ordering.Equal
+            for k in 0..a.len() {
+                let col = out.items[k]
+                if col.is_na(i) != col.is_na(j) { result = if col.is_na(i) { .Greater } else { .Less }; break }
+                result = vector_order(col, i, j)
+                if !(result is .Equal) { break }
+            }
+            result
+        }
+        for col in mut out.items {
+            let sorted = gather(col, order, false)
+            col = move sorted
+        }
+    }
+    out
+}

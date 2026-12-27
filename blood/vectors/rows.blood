@@ -1,0 +1,61 @@
+namespace rblood
+
+priv fn row_count(x: Value) -> u64 {
+    if x.classes.contains("data.frame") { return frame_rows(x) }
+    x.dim.get_cloned(0) ?? x.len()
+}
+
+priv fn gather_rows(x: Value, idx: Vec<u64>) -> Value fails { Error } {
+    let rows = Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } }
+    let omitted = Value { kind: .Missing }
+    if x.classes.contains("data.frame") { return frame_subset([x.clone(), rows, omitted], true, false)? }
+    if x.dim.len() == 2 { return matrix_subset(x, rows, omitted, false)? }
+    gather(x, idx, true)
+}
+
+priv fn end_rows(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = row_count(args[0])
+    let count = numeric_arg(args, names, "n", 1, 6.0).trunc()
+    if !count.is_finite() { fail Error { message: "invalid 'n' argument" } }
+    let size = std.f64.min(n.to_f64(), count.abs()).to_u64()
+    let keep = if count < 0.0 { n - size } else { size }
+    let start = if name == "head" { 0 } else { n - keep }
+    gather_rows(args[0], Vec.from_fn(keep) { i => start + i })?
+}
+
+priv fn check_rows(mut flags: Vec<f64>, x: Value) fails { Error } {
+    if x.kind == .List {
+        for col in x.items { check_rows(mut flags, col)? }
+        return
+    }
+    if row_count(x) != flags.len() { fail Error { message: "not all arguments have the same length" } }
+    if flags.is_empty() { return }
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) {
+            let j = i % flags.len()
+            flags[j] = 0.0
+        }
+    }
+}
+
+priv fn complete_rows(name: str, args: Vec<Value>) -> Value fails { Error } {
+    let x = args[0]
+    let flags = Vec.filled(row_count(x), 1.0)
+    for arg in args { check_rows(mut flags, arg)? }
+    if name == "complete.cases" { return Value { kind: .Logical, nums: move flags } }
+    let removed = Value { kind: .Integer, classes: [if name == "na.omit" { "omit" } else { "exclude" }] }
+    let keep: Vec<u64> = []
+    let labels = if x.classes.contains("data.frame") { attribute(x, "row.names").strings }
+        else if x.dim.len() >= 2 { axis_labels(x, 0) } else { x.names.clone() }
+    for i in 0..flags.len() {
+        if flags[i] != 0.0 { keep.push(i) }
+        else {
+            removed.nums.push((i + 1).to_f64())
+            if i < labels.len() { removed.names.push(labels[i].clone()) }
+        }
+    }
+    if removed.len() == 0 { return x.clone() }
+    let result = gather_rows(x, keep)?
+    result.attrs.insert("na.action", move removed)
+    result
+}

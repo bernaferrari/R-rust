@@ -1,0 +1,162 @@
+namespace rblood
+
+test "binary operators recycle, promote, and preserve missingness" {
+    let x = Value { kind: .Integer, nums: [1.0, 2.0, 3.0, 4.0] }
+    let y = Value { kind: .Double, nums: [10.0, 20.0], na: [false, true] }
+    let z = math_operator("+", [x,y])?
+    assert z.kind == .Double
+    assert z.nums[0] == 11.0 && z.nums[2] == 13.0
+    assert z.is_na(1) && z.is_na(3)
+    assert math_operator("+", [integer(2147483647), integer(1)])?.is_na(0)
+    assert math_operator("^", [missing(.Double), integer(0)])?.nums[0] == 1.0
+    assert math_operator("%%", [integer(-5), integer(3)])?.nums[0] == 1.0
+    assert math_operator("%/%", [integer(-5), integer(3)])?.nums[0] == -2.0
+}
+
+test "NA logical operators implement three-valued logic" {
+    let unknown = missing(.Logical)
+    let f = math_operator("&", [logical(false), unknown.clone()])?
+    let t = math_operator("|", [unknown.clone(), logical(true)])?
+    assert !f.is_na(0) && f.nums[0] == 0.0
+    assert !t.is_na(0) && t.nums[0] == 1.0
+    assert math_operator("|", [unknown, logical(false)])?.is_na(0)
+    assert math_operator("==", [number(std.f64.NAN), number(0.0)])?.is_na(0)
+}
+
+test "sequence inference, endpoints, and invalid sizes" {
+    let down = math_sequence(":", [number(2.5), number(-1.0)], ["",""])?
+    assert down.kind == .Double && down.nums == [2.5, 1.5, 0.5, -0.5]
+    let step = math_sequence("seq", [number(1.0), number(2.0), integer(5)], ["","","length.out"])?
+    assert step.nums == [1.0, 1.25, 1.5, 1.75, 2.0]
+    let bad = try math_sequence("seq_len", [number(-1.0)], [""])
+    assert bad.is_err()
+    let big = try math_sequence(":", [number(1.0), number(1e12)], ["",""])
+    assert big.is_err()
+}
+
+test "round and signif use banker's rounding at ties" {
+    assert round_decimal(0.5, 0.0) == 0.0
+    assert round_decimal(1.5, 0.0) == 2.0
+    assert round_decimal(2.675, 2.0) == 2.67
+    assert round_decimal(0.15, 1.0) == 0.1
+    assert round_significant(250.0, 1.0) == 200.0
+    assert round_significant(350.0, 1.0) == 400.0
+    assert math_function("choose", [number(5.0), integer(3)], ["",""])?.nums[0] == 10.0
+    assert math_function("sqrt", [integer(-1)], [""])?.is_nan(0)
+}
+
+test "summaries distinguish NA and NaN and compensate cancellation" {
+    let x = Value { kind: .Double, nums: [1e17, 1.0, -1e17] }
+    assert math_summary("sum", [x], [""])?.nums[0] == 1.0
+    assert math_summary("all", [missing(.Logical), logical(false)], ["",""])?.nums[0] == 0.0
+}
+
+test "NA removal skips missing values without erasing NaN" {
+    let z = Value { kind: .Integer, nums: [1.0, 2.0, 3.0], na: [false, true] }
+    assert math_summary("mean", [z.clone()], [""])?.is_na(0)
+    assert math_summary("mean", [z, logical(true)], ["","na.rm"])?.nums[0] == 2.0
+    assert math_summary("mean", [number(std.f64.NAN)], [""])?.is_nan(0)
+}
+
+test "sample moments and interpolated quantiles" {
+    let x = Value { kind: .Integer, nums: [3.0, 1.0, 2.0] }
+    let q = math_summary("quantile", [x.clone()], [""])?
+    assert q.nums == [1.0, 1.5, 2.0, 2.5, 3.0]
+    assert q.names == ["0%", "25%", "50%", "75%", "100%"]
+    assert math_summary("sd", [x.clone()], [""])?.nums[0] == 1.0
+    assert math_summary("diff", [x.clone()], [""])?.nums == [-2.0, 1.0]
+    assert math_summary("cumsum", [x], [""])?.nums == [3.0, 4.0, 6.0]
+}
+
+test "matrices are stored column-major with recycling and dimensions" {
+    let data = Value { kind: .Integer, nums: [1.0, 2.0, 3.0, 4.0] }
+    let m = math_matrix("matrix", [data, integer(2), logical(true)], ["","nrow","byrow"])?
+    assert m.dim == [2,2] && m.nums == [1.0, 3.0, 2.0, 4.0]
+    assert math_matrix("colSums", [m.clone()], [""])?.nums == [4.0, 6.0]
+    assert math_matrix("crossprod", [m.clone()], [""])?.nums == [10.0, 14.0, 14.0, 20.0]
+    assert math_matrix("diag", [m], [""])?.nums == [1.0, 4.0]
+    let bad = try math_matrix("diag", [integer(1000000)], [""])
+    assert bad.is_err()
+}
+
+test "numeric lookup rejects unknown names" {
+    assert is_numeric_builtin("seq")
+    assert numeric("bogus", [], [])?.is_none()
+    assert numeric("sum", [], [])?.is_some()
+}
+
+test "linear solves pivot, preserve right-hand side shape and reject singular matrices" {
+    let a = Value { kind: .Integer, nums: [0.0, 1.0, 1.0, 1.0], dim: [2,2] }
+    let b = Value { kind: .Double, nums: [3.0, 5.0] }
+    let x = math_matrix("solve", [a.clone(), b], ["",""])?
+    assert x.nums == [2.0, 3.0] && x.dim.is_empty()
+    let inverse = math_matrix("solve", [a.clone()], [""])?
+    assert inverse.dim == [2,2] && inverse.nums == [-1.0, 1.0, 1.0, 0.0]
+    assert math_matrix("det", [a], [""])?.nums[0] == -1.0
+    let singular = Value { kind: .Double, dim: [2,2], nums: [1.0,2.0,2.0,4.0] }
+    let err = try math_matrix("solve", [singular], [""])
+    assert err.is_err()
+}
+
+test "Cholesky factor and triangular solves" {
+    let a = Value { kind: .Double, nums: [4.0,2.0,2.0,3.0], dim: [2,2] }
+    let u = math_matrix("chol", [a], [""])?
+    assert u.nums == [2.0, 0.0, 1.0, std.f64.sqrt(2.0)]
+    let b = Value { kind: .Double, nums: [1.0,1.0] }
+    let z = math_matrix("backsolve", [u.clone(), b.clone()], ["",""])?
+    assert (z.nums[0] - 0.1464466094067262).abs() < 1e-14
+    let y = math_matrix("backsolve", [u, b, logical(true)], ["","","transpose"])?
+    assert (y.nums[1] - 0.3535533905932737).abs() < 1e-14
+}
+
+test "bind uses one shared extent with vector recycling and dimnames" {
+    let x = Value { kind: .Integer, nums: [1.0, 2.0, 3.0, 4.0] }
+    let y = Value { kind: .Integer, nums: [5.0, 6.0] }
+    let a = math_matrix("rbind", [x.clone(), y.clone()], ["a","b"])?
+    assert a.dim == [2,4] && axis_labels(a, 0) == ["a","b"]
+    assert a.nums == [1.0,5.0,2.0,6.0,3.0,5.0,4.0,6.0]
+    let b = math_matrix("cbind", [x, y], ["",""])?
+    assert b.nums == [1.0,2.0,3.0,4.0,5.0,6.0,5.0,6.0]
+    let empty = math_matrix("rbind", [Value { kind: .Integer }], ["a"])?
+    assert empty.dim == [1,0] && axis_labels(empty, 0) == ["a"]
+}
+
+test "permute and split multidimensional arrays" {
+    let x = Value { kind: .Integer, nums: [1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0], dim: [2,2,2] }
+    let p = Value { kind: .Integer, nums: [3.0,1.0,2.0] }
+    let a = math_matrix("aperm", [x.clone(),p], ["",""])?
+    assert a.nums == [1.0,5.0,2.0,6.0,3.0,7.0,4.0,8.0]
+    let b = math_matrix("asplit", [x, integer(-3)], ["",""])?
+    assert b.dim == [2,2] && b.items[3].nums == [4.0,8.0]
+}
+
+test "division by large and tiny complex values avoids squared denominators" {
+    let z = Value { kind: .Complex, nums: [1e300,1e-300], imag: [-1e300,1e-300] }
+    let ratio = math_operator("/",[z.clone(),z.clone()])?
+    assert ratio.nums == [1.0,1.0] && ratio.imag == [0.0,0.0]
+    let inverse = math_operator("^",[z,number(-1.0)])?
+    assert inverse.nums[0] == 5e-301
+}
+
+test "ordered factor comparison follows level order" {
+    let x = Value { kind: .Integer, classes: ["ordered","factor"], levels: ["low","medium","high"], nums: [1.0,3.0,2.0] }
+    assert math_operator("<",[x,string("high")])?.nums == [1.0,0.0,1.0]
+}
+
+test "explicit sequence step retains type and mean accepts positional na.rm" {
+    let doubles = math_sequence("seq",[number(1.0),number(3.0),number(1.0)],["","","by"])?
+    let integers = math_sequence("seq",[integer(1),integer(3),integer(1)],["","","by"])?
+    assert doubles.kind == .Double && integers.kind == .Integer
+    assert doubles.nums == integers.nums
+    let x = Value { kind: .Double, nums: [1.0,0.0,4.0,100.0], na: [false,true] }
+    assert math_summary("mean",[x,number(0.5),logical(true)],["","",""])?.nums[0] == 4.0
+}
+
+test "bad matrix shapes and malformed calls produce R errors" {
+    let bad = try numeric("sum",[number(1.0)],[])
+    assert bad.is_err()
+    let malformed = Value { kind: .Integer, nums: [1.0,2.0], dim: [2,2] }
+    let bad_product = try math_matrix("crossprod",[malformed.clone()],[""])
+    let bad_solve = try math_matrix("solve",[malformed],[""])
+    assert bad_product.is_err() && bad_solve.is_err()
+}

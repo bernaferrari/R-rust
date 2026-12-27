@@ -1,0 +1,149 @@
+namespace rblood
+
+// regexpr() returns one position per string, gregexpr() a vector per string.
+// Keep the unit in the attributes: an ordinary ASCII match can use byte search
+// internally and still return character coordinates.
+priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid 'pattern' argument" } }
+    let all = name == "gregexpr"
+    let pattern = args[0].text(0)
+    let bytes = numeric_arg(args, names, "useBytes", 5, 0.0) != 0.0
+    let fixed = numeric_arg(args, names, "fixed", 4, 0.0) != 0.0
+    let fold = !fixed && numeric_arg(args, names, "ignore.case", 2, 0.0) != 0.0
+    literal_pattern(pattern, fixed)?
+    let needle = if fold { std.text.lower(pattern) } else { pattern.clone() }
+    let ascii = pattern.len() == pattern.char_count()
+    let x = args[1]
+    for i in 0..x.len() {
+        let s = x.text(i)
+        if s.len() != s.char_count() { ascii = false; break }
+    }
+    let items = Value { kind: .List }
+    let found = Value { kind: .Integer }
+    let widths = Value { kind: .Integer }
+    for i in 0..x.len() {
+        if x.is_na(i) {
+            append_na(mut found)
+            append_na(mut widths)
+        } else {
+            let text = x.text(i)
+            let source = if fold { std.text.lower(text) } else { text.clone() }
+            let offset: u64 = 0
+            let position: u64 = 0
+            let length = if bytes { needle.len() } else { needle.char_count() }
+            let first = found.len()
+            loop {
+                let at = source.find_from(needle, offset) ?? NA_INDEX
+                if at == NA_INDEX { break }
+                position += if bytes { at - offset } else { source[offset..at].char_count() }
+                found.nums.push((position + 1).to_f64())
+                widths.nums.push(length.to_f64())
+                if !all || at == source.len() { break }
+                offset = at + (if needle.is_empty() { std.text.decode_char(source, at).len } else { needle.len() })
+                position += std.num.max(length, 1)
+                if offset == source.len() { break }
+            }
+            if first == found.len() {
+                found.nums.push(-1.0)
+                widths.nums.push(-1.0)
+            }
+        }
+        if all {
+            match_attributes(mut found, widths, bytes, (bytes || ascii) && !x.is_na(i))
+            items.items.push(move found)
+            found = Value { kind: .Integer }
+            widths = Value { kind: .Integer }
+        }
+    }
+    if all { return items }
+    match_attributes(mut found, widths, bytes, bytes || ascii)
+    found
+}
+
+priv fn match_attributes(mut matches: Value, lengths: Value, bytes: bool, fast: bool) {
+    matches.attrs.insert("match.length", lengths.clone())
+    if fast {
+        matches.attrs.insert("index.type", string(if bytes { "bytes" } else { "chars" }))
+        matches.attrs.insert("useBytes", logical(true))
+    }
+}
+
+priv fn match_pieces(s: str, m: Value, begin: u64, end: u64, invert: f64) -> Value fails { Error } {
+    let .Some(widths) = m.attrs.get_view("match.length") else { fail Error { message: "invalid match data" } }
+    let bytes = m.attrs.get_view("index.type") is .Some(t) && t.text(0) == "bytes"
+    let pieces = Value { kind: .Character }
+    if end > m.nums.len() || end > widths.nums.len() { fail Error { message: "invalid match data" } }
+    let last: u64 = 0
+    for j in begin..end {
+        if m.is_na(j) || m.nums[j] < 1.0 { continue }
+        if !m.nums[j].is_finite() || m.nums[j] > s.len().to_f64() + 1.0 || !widths.nums[j].is_finite() ||
+            widths.nums[j] < 0.0 || widths.nums[j] > s.len().to_f64() {
+            fail Error { message: "invalid match data" }
+        }
+        let from = m.nums[j].to_u64() - 1
+        let to = from + widths.nums[j].to_u64()
+        let a = if bytes { from } else { scalar_offset(s, from) }
+        let b = if bytes { to } else { scalar_offset(s, to) }
+        if a < last || b > s.len() || !s.is_char_boundary(a) || !s.is_char_boundary(b) {
+            fail Error { message: "invalid match boundary" }
+        }
+        if invert != 0.0 { pieces.strings.push(s[last..a].clone()) }
+        if invert == 0.0 || invert.is_nan() { pieces.strings.push(s[a..b].clone()) }
+        last = b
+    }
+    if invert != 0.0 { pieces.strings.push(s[last..s.len()].clone()) }
+    if bytes {
+        let n = pieces.len()
+        for i in 0..n { mark_bytes(mut pieces, i) }
+    }
+    pieces
+}
+
+priv fn extract_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 2 || args[0].len() != args[1].len() { fail Error { message: "invalid match data" } }
+    let invert = numeric_arg(args, names, "invert", 2, 0.0)
+    let all = args[1].kind == .List
+    let out = Value { kind: if all || invert != 0.0 { .List } else { .Character } }
+    for i in 0..args[0].len() {
+        let s = args[0].text(i)
+        let parts = if all {
+            match_pieces(s, args[1].items[i], 0, args[1].items[i].len(), invert)?
+        } else {
+            match_pieces(s, args[1], i, i + 1, invert)?
+        }
+        if out.kind == .List { out.items.push(move parts) } else { for j in 0..parts.len() { append_element(mut out, parts, j) } }
+    }
+    out
+}
+
+priv fn wrap_words(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let width = checked_length(numeric_arg(args, names, "width", 1, 72.0))?
+    let indent = checked_length(numeric_arg(args, names, "indent", 2, 0.0))?
+    let exdent = checked_length(numeric_arg(args, names, "exdent", 3, 0.0))?
+    let prefix = string_arg(args, names, "prefix", 4, "")
+    let simplify = numeric_arg(args, names, "simplify", 5, 1.0) != 0.0
+    let out = Value { kind: if simplify { .Character } else { .List } }
+    for i in 0..args[0].len() {
+        let lines = Value { kind: .Character }
+        let s = args[0].text(i)
+        let words = s.split_whitespace()
+        let line = prefix.clone()
+        line.push(" ".repeat(indent))
+        let empty = true
+        for word in words {
+            if !empty && std.text.str_width(line) + 1 + std.text.str_width(word) >= width {
+                lines.strings.push(move line)
+                line = prefix.clone()
+                line.push(" ".repeat(exdent))
+                empty = true
+            }
+            if !empty { line.push(" ") }
+            line.push(word)
+            empty = false
+        }
+        lines.strings.push(move line)
+        if simplify { out.strings.append_cloned(lines.strings) }
+        else { out.items.push(move lines) }
+    }
+    out
+}

@@ -1,0 +1,225 @@
+namespace rblood
+
+priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = match name {
+        "round" | "signif" => "digits"
+        "log" => "base"
+        "atan2" => "x"
+        "choose" | "lchoose" => "k"
+        "beta" | "lbeta" => "b"
+        _ => ""
+    }
+    let first = match name {
+        "atan2" => "y"
+        "choose" | "lchoose" => "n"
+        "beta" | "lbeta" => "a"
+        _ => "x"
+    }
+    let .Some(a) = argument(names, first, 0) else { fail Error { message: "argument \"$first\" is missing, with no default" } }
+    let x = args[a]
+    let b: Option<u64> = if key.is_empty() { .None } else { argument(names, key, 1) }
+    let fallback: f64 = match name {
+        "signif" => 6.0
+        "log" => std.f64.E
+        _ => 0.0
+    }
+    if args.len() > 2 || (args.len() == 2 && b.is_none()) {
+        fail Error { message: "invalid number of arguments to '$name'" }
+    }
+    if b.is_none() && !key.is_empty() && key != "digits" && key != "base" {
+        fail Error { message: "argument \"$key\" is missing, with no default" }
+    }
+    if !x.is_numeric() && x.kind != .Complex { fail Error { message: "non-numeric argument to mathematical function" } }
+    let kind: Type = if (name == "abs" && x.kind is .Integer | .Logical) { .Integer }
+        else if x.kind == .Complex && name is "Conj" | "round" | "signif" | "log" | "log2" | "log10" | "exp" | "sqrt" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" { .Complex }
+        else { .Double }
+    if x.kind == .Complex && kind != .Complex && name != "Re" && name != "Im" && name != "Mod" && name != "Arg" && name != "abs" {
+        fail Error { message: "unimplemented complex function '$name'" }
+    }
+    let n = x.len()
+    let out = numeric_like(x, kind)
+    if b is .Some(k) {
+        if !args[k].is_numeric() { fail Error { message: "non-numeric argument to mathematical function" } }
+        if args[k].len() == 0 || x.len() == 0 { return Value { kind } }
+        if args[k].len() > n {
+            n = args[k].len()
+            out = numeric_like(args[k], kind)
+        }
+    }
+    for i in 0..n {
+        let j = i % x.len()
+        let v = x.nums[j]
+        let im = if x.kind == .Complex { x.imag[j] } else { 0.0 }
+        let na = x.is_na(j)
+        let param = fallback
+        if b is .Some(k) {
+            let t = i % args[k].len()
+            param = args[k].nums[t]
+            na = na || args[k].is_na(t)
+        }
+        if kind == .Complex {
+            let pair = complex_function(name,v,im,param)
+            math_push(mut out,pair.0,na)
+            out.imag.push(pair.1)
+            continue
+        }
+        let result = match name {
+            "Re" | "Conj" => v
+            "Im" => im
+            "Mod" | "abs" => if x.kind == .Complex { v.hypot(im) } else { v.abs() }
+            "Arg" => im.atan2(v)
+            _ => math_scalar(name, v, param)
+        }
+        math_push(mut out, result, na)
+    }
+    out
+}
+
+priv fn math_scalar(name: str, x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    match name {
+        "sqrt" => x.sqrt()
+        "sign" => if x == 0.0 { 0.0 } else { x.signum() }
+        "floor" => x.floor()
+        "ceiling" => x.ceil()
+        "trunc" => x.trunc()
+        "round" => round_decimal(x, y)
+        "signif" => round_significant(x, y)
+        "exp" => x.exp()
+        "expm1" => x.expm1()
+        "log" => if y == std.f64.E { x.ln() } else { x.ln() / y.ln() }
+        "log1p" => x.log1p()
+        "log2" => x.log2()
+        "log10" => x.log10()
+        "sin" => x.sin()
+        "cos" => x.cos()
+        "tan" => x.tan()
+        "asin" => x.asin()
+        "acos" => x.acos()
+        "atan" => x.atan()
+        "atan2" => x.atan2(y)
+        "sinpi" | "cospi" | "tanpi" => trig_pi(name, x)
+        "sinh" => x.sinh()
+        "cosh" => x.cosh()
+        "tanh" => x.tanh()
+        "asinh" => if x.abs() > 1e150 { (x.abs().ln() + std.f64.ln(2.0)).copysign(x) }
+            else { (x.abs() + x * x / (1.0 + (x * x + 1.0).sqrt())).log1p().copysign(x) }
+        "acosh" => if x > 1e150 { x.ln() + std.f64.ln(2.0) } else { (x + (x * x - 1.0).sqrt()).ln() }
+        "atanh" => 0.5 * (x.log1p() - (-x).log1p())
+        "lgamma" => log_gamma(x)
+        "gamma" => signed_gamma(x)
+        "lfactorial" => log_gamma(x + 1.0)
+        "factorial" => signed_gamma(x + 1.0)
+        "choose" | "lchoose" => choose_value(x, y, name == "lchoose")
+        "beta" | "lbeta" => {
+            if x < 0.0 || y < 0.0 { return std.f64.NAN }
+            let l = log_gamma(x) + log_gamma(y) - log_gamma(x + y)
+            if name == "lbeta" { l } else { l.exp() }
+        }
+        _ => std.f64.NAN
+    }
+}
+
+priv fn signed_gamma(x: f64) -> f64 {
+    if x <= 0.0 && x == x.floor() { return std.f64.NAN }
+    if x > 0.0 && x <= 171.0 && x == x.floor() {
+        let a: f64 = 1.0
+        for j in 2..x.to_u64() { a *= j.to_f64() }
+        return a
+    }
+    let g = log_gamma(x).exp()
+    if x < 0.0 && trig_pi("sinpi", x) < 0.0 { -g } else { g }
+}
+
+priv fn choose_value(n: f64, k: f64, logarithm: bool) -> f64 {
+    let r = k.round()
+    if r < 0.0 || (n >= 0.0 && n == n.trunc() && r > n) {
+        return if logarithm { std.f64.NEG_INFINITY } else { 0.0 }
+    }
+    if r < 64.0 {
+        let product: f64 = 1.0
+        for j in 0..r.to_u64() { product *= (n - j.to_f64()) / (1.0 + j.to_f64()) }
+        return if logarithm { product.abs().ln() } else if n == n.trunc() { product.round() } else { product }
+    }
+    let top = if n < 0.0 { r - n - 1.0 } else { n }
+    let log_value = log_gamma(top + 1.0) - log_gamma(r + 1.0) - log_gamma(top - r + 1.0)
+    if logarithm { log_value } else if n < 0.0 && r.rem_euclid(2.0) == 1.0 { -log_value.exp() } else { log_value.exp() }
+}
+
+priv fn trig_pi(name: str, x: f64) -> f64 {
+    let p = x.rem_euclid(2.0)
+    if p == 0.0 || p == 1.0 { return if name == "cospi" { 1.0 - 2.0 * p } else { 0.0 } }
+    if p == 0.5 || p == 1.5 {
+        return match name { "tanpi" => std.f64.NAN, "cospi" => 0.0, _ => 2.0 - 2.0 * p }
+    }
+    let angle = std.f64.PI * (if p > 1.0 { p - 2.0 } else { p })
+    match name { "sinpi" => angle.sin(), "cospi" => angle.cos(), _ => angle.tan() }
+}
+
+// Port of the two rounding paths in crates/r-math/src/fprec.rs. For round(),
+// compare the two decimal neighbors in the original scale; simply scaling
+// before ties-to-even would round 2.675 to 2.68 instead of 2.67.
+priv fn round_decimal(x: f64, digits: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 || digits > 323.0 { return x }
+    if digits < -308.0 { return 0.0 }
+    let d = (digits + 0.5).floor()
+    if d == 0.0 { return x.round_ties_even() }
+    let mag = x.abs()
+    if mag.log10() + d > 15.0 { return x }
+    let scale = std.f64.pow(10.0, d.min(308.0))
+    let extra = std.f64.pow(10.0, (d - 308.0).max(0.0))
+    let scaled = mag * scale * extra
+    let lo = scaled.floor() / scale / extra
+    let hi = scaled.ceil() / scale / extra
+    let up = hi - mag
+    let down = mag - lo
+    let chosen = if up < down || (up == down && scaled.floor().rem_euclid(2.0) == 1.0) { hi } else { lo }
+    chosen.copysign(x)
+}
+
+priv fn round_significant(x: f64, digits: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 || digits.round() > 22.0 { return x }
+    let places = digits.round().max(1.0) - 1.0 - x.abs().log10().floor()
+    if places < 0.0 {
+        let scale = std.f64.pow(10.0, -places)
+        return (x / scale).round_ties_even() * scale
+    }
+    let scale = std.f64.pow(10.0, places.min(308.0))
+    let extra = std.f64.pow(10.0, (places - 308.0).max(0.0))
+    (x * scale * extra).round_ties_even() / scale / extra
+}
+
+priv fn complex_function(name: str, x: f64, y: f64, param: f64) -> (f64,f64) {
+    match name {
+        "Conj" => (x,-y)
+        "round" => (round_decimal(x,param),round_decimal(y,param))
+        "signif" => {
+            let m = x.abs().max(y.abs())
+            if !m.is_finite() || m == 0.0 || param > 22.0 { return (x,y) }
+            let places = param.round().max(1.0)-1.0-m.log10().floor()
+            (round_decimal(x,places),round_decimal(y,places))
+        }
+        "log" | "log2" | "log10" => {
+            let base = match name { "log2" => std.f64.ln(2.0), "log10" => std.f64.ln(10.0), _ => param.ln() }
+            (x.hypot(y).ln()/base,y.atan2(x)/base)
+        }
+        "exp" => (x.exp()*y.cos(),x.exp()*y.sin())
+        "sqrt" => {
+            if x == 0.0 && y == 0.0 { return (0.0,y) }
+            let a = (0.5*x.hypot(y)+0.5*x.abs()).sqrt()
+            if x >= 0.0 { (a,y/(2.0*a)) } else { (y.abs()/(2.0*a),a.copysign(y)) }
+        }
+        "sin" => (x.sin()*y.cosh(),x.cos()*y.sinh())
+        "cos" => (x.cos()*y.cosh(),-x.sin()*y.sinh())
+        "sinh" => (x.sinh()*y.cos(),x.cosh()*y.sin())
+        "cosh" => (x.cosh()*y.cos(),x.sinh()*y.sin())
+        "tan" => {
+            let d = (2.0*x).cos()+(2.0*y).cosh()
+            ((2.0*x).sin()/d,(2.0*y).sinh()/d)
+        }
+        _ => {
+            let d = (2.0*x).cosh()+(2.0*y).cos()
+            ((2.0*x).sinh()/d,(2.0*y).sin()/d)
+        }
+    }
+}
