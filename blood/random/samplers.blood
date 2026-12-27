@@ -9,6 +9,7 @@ priv fn draw_exponential(mut rng: Random) -> f64 {
         0.9999999999985598,0.9999999999999289,0.9999999999999968,0.9999999999999999,1.0]
     let a = 0.0
     let u = uniform(mut rng)
+    while u <= 0.0 || u >= 1.0 { u = uniform(mut rng) }
     loop {
         u *= 2.0
         if u > 1.0 { break }
@@ -82,7 +83,7 @@ priv fn draw_gamma(mut rng: Random, shape: f64, scale: f64) -> f64 {
 priv fn draw_poisson(mut rng: Random, lambda: f64) -> f64 {
     if !lambda.is_finite() || lambda < 0.0 { return std.f64.NAN }
     if lambda == 0.0 { return 0.0 }
-    if lambda >= 10.0 { return draw_by_quantile(Law { family: .Poisson, a: lambda },uniform(mut rng)) }
+    if lambda >= 10.0 { return draw_large_poisson(mut rng,lambda) }
     loop {
         let u = uniform(mut rng)
         let p = (-lambda).exp()
@@ -102,15 +103,35 @@ priv fn draw_binomial(mut rng: Random, size: f64, prob: f64) -> f64 {
     }
     if prob == 0.0 || size == 0.0 { return 0.0 }
     if prob == 1.0 { return size }
+    // The reference switches to an upper-tail quantile for sizes
+    // outside signed 32-bit arithmetic. It uses the original probability.
+    if size >= 2147483647.0 {
+        let law = Law { family: .Binomial, a: size, b: prob }
+        return law.quantile(uniform(mut rng),false,false)
+    }
     let p = prob.min(1.0-prob)
-    let x = draw_by_quantile(Law { family: .Binomial, a: size, b: p },uniform(mut rng))
+    let x = if size*p < 30.0 { binomial_inverse(mut rng,size,p) }
+        else { draw_btpe(mut rng,btpe_envelope(size,p)) }
     if prob > 0.5 { size-x } else { x }
 }
 
 priv fn draw_chisq(mut rng: Random, df: f64, ncp: f64) -> f64 {
-    if df < 0.0 || ncp < 0.0 || !ncp.is_finite() { return std.f64.NAN }
-    let extra = if ncp == 0.0 { 0.0 } else { draw_poisson(mut rng,ncp*0.5) }
-    draw_gamma(mut rng,df*0.5+extra,2.0)
+    if df.is_nan() || df < 0.0 || ncp < 0.0 || !ncp.is_finite() { return std.f64.NAN }
+    if ncp == 0.0 { return draw_gamma(mut rng,df*0.5,2.0) }
+    // rnchisq uses two independent gamma draws. Combining shapes here
+    // would advance the generator by a different number of uniforms.
+    let extra = draw_poisson(mut rng,ncp*0.5)
+    let value = if extra > 0.0 { draw_gamma(mut rng,extra,2.0) } else { 0.0 }
+    if df > 0.0 { value += draw_gamma(mut rng,df*0.5,2.0) }
+    value
+}
+
+priv fn draw_negative_binomial_mu(mut rng: Random, size: f64, mu: f64) -> f64 {
+    if size.is_nan() || size <= 0.0 || !mu.is_finite() || mu < 0.0 { return std.f64.NAN }
+    if mu == 0.0 { return 0.0 }
+    let shape = if size.is_finite() { size } else { std.f64.MAX/2.0 }
+    let lambda = draw_gamma(mut rng,shape,mu/shape)
+    draw_poisson(mut rng,lambda)
 }
 
 priv fn draw_variate(mut rng: Random, law: Family, a: f64, b: f64, c: f64) -> f64 {
@@ -149,25 +170,22 @@ priv fn draw_variate(mut rng: Random, law: Family, a: f64, b: f64, c: f64) -> f6
             let u = uniform(mut rng)
             if law == .Cauchy { a+b*(std.f64.PI*u).tan() } else { a+b*(u/(1.0-u)).ln() }
         }
-        .Beta => {
-            if a < 0.0 || b < 0.0 { return std.f64.NAN }
-            let x = draw_chisq(mut rng,2.0*a,c)
-            let y = draw_chisq(mut rng,2.0*b,0.0)
-            x/(x+y)
-        }
+        .Beta => draw_beta(mut rng,a,b)
         .Poisson => draw_poisson(mut rng,a)
         .Binomial => draw_binomial(mut rng,a,b)
         .Geometric => {
             if a <= 0.0 || a > 1.0 { return std.f64.NAN }
-            let lambda = draw_exponential(mut rng)*(1.0-a)/a
+            let lambda = draw_exponential(mut rng)*((1.0-a)/a)
             draw_poisson(mut rng,lambda)
         }
         .NegativeBinomial => {
-            if b <= 0.0 || b > 1.0 { return std.f64.NAN }
-            let lambda = draw_gamma(mut rng,a,(1.0-b)/b)
+            if a <= 0.0 || b <= 0.0 || b > 1.0 { return std.f64.NAN }
+            if b == 1.0 { return 0.0 }
+            let shape = if a.is_finite() { a } else { std.f64.MAX/2.0 }
+            let lambda = draw_gamma(mut rng,shape,(1.0-b)/b)
             draw_poisson(mut rng,lambda)
         }
-        .Hypergeometric => draw_by_quantile(Law { family: law, a,b,c },uniform(mut rng))
+        .Hypergeometric => draw_hypergeometric(mut rng,a,b,c)
         _ => std.f64.NAN
     }
 }

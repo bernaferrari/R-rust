@@ -2,8 +2,8 @@
 
 This is an independent, partial R implementation. The parser, evaluator,
 bytecode compiler, numerical routines, package loader, virtual filesystem
-and SVG renderer are written in Blood. The CLI does not invoke Rust R, GNU R, an external math library or a
-subprocess to evaluate R code. The package pins Blood 0.0.25 and the Blood
+and SVG renderer are written in Blood. The CLI does not invoke Rust R,
+GNU R, an external math library or a subprocess to evaluate R code. The package pins Blood 0.0.25 and the Blood
 project's CSV and regex packages. The toolchain is pre-alpha.
 
 **Implementation in progress.** The latest changes have not been built or
@@ -63,6 +63,9 @@ and export flags. The interpreter decodes this data itself. The file contains
   options, handlers, random stream, files and graphics device. A closure can
   refer to an earlier submission. Calls release temporary frames and promises
   when no captured scope escapes. Control transfers and R errors are distinct.
+  Quoted calls retain argument tags and formals. Evaluation and compilation
+  rebuild syntax directly from language objects. A literal pool retains
+  values with no source representation, including environment handles.
 * `compiler/` lowers selected R expressions to a stack machine. Both execution
   paths share environment lookup, primitive dispatch and condition handling.
   A call guard checks for shadowed primitives before evaluating arguments.
@@ -93,7 +96,10 @@ and export flags. The interpreter decodes this data itself. The file contains
   the clock at the start of a run. Pure sessions start at the Unix epoch.
 * `serialization/` reads and writes R version 2 and 3 streams, including
   ASCII, XDR, native little-endian binary and gzip-compressed RDS files.
-  The reader handles common compact and deferred vector representations.
+  The reader handles common compact and deferred vector representations,
+  pairlists, formula attributes, primitives and closures enclosed by the
+  global, base or empty environment. The loader installs closure syntax
+  without running the body. `infoRDS` exposes stream version and encoding.
   Use `set_datasets(bytes)` to supply a named list from a shared RDS archive.
 * `io/`, `tables/` and `graphics/` share session-owned byte storage.
   The evaluator manages text connection bindings, output sinks and captures.
@@ -166,13 +172,14 @@ algorithms, encodings and device types remain outside current coverage.
 The XZ reader accepts uncompressed LZMA2 chunks. Compressed LZMA2 chunks and
 bzip2 streams are unsupported. Time zone support uses a limited set of civil
 rules and lacks a full historical time zone database. Serialization of
-closures, environments and S4 objects is incomplete. Some functions support
+closures that capture local variables, arbitrary environments, live
+connections and S4 objects is unsupported. Some functions support
 only common argument combinations.
 
 The default unseeded stream starts from seed 1. Use explicit seeds for
-comparisons. Some samplers, including large-parameter Poisson draws, use
-quantile inversion and can consume a different sequence of uniforms than
-GNU R. Optimization and smoothing algorithms may converge differently.
+comparisons. Exact stream consumption for all parameter combinations is
+unverified. Legacy binomial sampling with the historical BTPE bug is
+unsupported. Optimization and smoothing algorithms may converge differently.
 File operations are in memory. Multiple graphics devices can retain separate
 plot state. SVG is the file output format and `pdf(NULL)` discards output.
 

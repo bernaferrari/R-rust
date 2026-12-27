@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_special(name: str) -> bool {
-    name is ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "(" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+    name is "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "(" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
         "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "with" | "UseMethod" | "NextMethod"
 }
@@ -87,7 +87,7 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
             if op is "$" | "@" { args.push(string(s.code[node.args[k]].text)) }
             else { args.push(eval(mut s, env, node.args[k])?) }
         }
-        if j > 0 { value = builtin(mut s, env, op, args, node.names)? }
+        if j > 0 { value = replacement_call(mut s,env,op,args,node.names)? }
         parents.push(move args)
     }
     value = rhs.clone()
@@ -98,16 +98,24 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, rhs: Value) fail
         let names = node.names.clone()
         args.push(move value)
         names.push("value")
-        value = builtin(mut s, env, "${op}<-", args, names)?
+        value = replacement_call(mut s,env,"${op}<-",args,names)?
     }
     bind_value(mut s, target, name, move value)?
+}
+
+priv fn replacement_call(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if locate_binding(s,env,key).is_some() {
+        let fun = lookup_symbol(mut s,env,key,true)?
+        return invoke_values(mut s,env,fun,args,names)?
+    }
+    builtin(mut s,env,key,args,names)?
 }
 
 priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
     let ids = call.args
     let n = ids.len() - 1
     let required: u64 = match name {
-        "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
+        "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
         "for" => 3
         "<-" | "=" | "<<-" | "&&" | "||" | "if" | "while" | "::" | ":::" | "with" | "replicate" => 2
         _ => 1
@@ -120,6 +128,15 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     }
     if n < required { fail Error { message: "too few arguments to '$name'" } }
     match name {
+        "alist" => {
+            let list = Value { kind: .List }
+            for i in 1..ids.len() { list.items.push(quoted(mut s,env,ids[i],"quote",0)?) }
+            for label in call.names {
+                if !label.is_empty() { list.names = call.names.clone(); break }
+            }
+            s.visible = true
+            list
+        }
         ".Internal" => internal_call(mut s,env,ids[1])?
         "match.arg" | "char.expand" => match_choice(mut s,env,call,name)?
         "delayedAssign" => delayed_assign(mut s,env,call)?

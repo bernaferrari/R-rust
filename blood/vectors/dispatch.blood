@@ -50,7 +50,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "formatC" | "prettyNum" => .Some(.FormatC)
         "addmargins" | "margin.table" | "marginSums" => .Some(.Margins)
         "iconv" | "iconvlist" => .Some(.Transcode)
-        "single" | "c" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
+        "single" | "c" | "pairlist" | "list" | "vector" | "numeric" | "double" | "integer" | "logical" | "character" | "raw" | "complex" => .Some(.Construct)
         "[" | "[[" | "$" | ".subset" | ".subset2" => .Some(.Subset)
         "[<-" | "[[<-" | "$<-" => .Some(.Replace)
         "names" | "names<-" | "dim" | "dim<-" | "dimnames" | "dimnames<-" | "class" | "class<-" |
@@ -60,12 +60,12 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" |
         "comment" | "comment<-" => .Some(.Metadata)
         "is.logical" | "is.numeric" | "is.integer" | "is.double" | "is.real" | "is.complex" | "is.character" |
-        "is.raw" | "is.list" | "is.null" | "is.vector" | "is.atomic" | "is.function" | "is.environment" |
+        "is.raw" | "is.pairlist" | "is.list" | "is.null" | "is.vector" | "is.atomic" | "is.function" | "is.environment" |
         "is.primitive" | "is.factor" | "is.ordered" | "is.matrix" | "is.array" | "is.data.frame" | "is.object" |
         "isTRUE" | "isFALSE" | "identical" | "inherits" => .Some(.Predicate)
         "is.na" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" => .Some(.Missing)
         "as.numeric" | "as.double" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
-        "as.vector" | "as.list" | "unlist" => .Some(.Convert)
+        "as.vector" | "as.expression" | "as.pairlist" | "as.list" | "unlist" => .Some(.Convert)
         "ifelse" => .Some(.Choose)
         "match" | "pmatch" | "charmatch" | "%in%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
         "anyDuplicated" | "rev" => .Some(.Sets)

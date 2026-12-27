@@ -81,15 +81,14 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     s.frames.push(Frame { parent: .Some(mask) })
     let y = predictor(mut s,scope,formula.items[1])?
     if !opt_finite(y) || y.len() < par.len() { fail Error { message: "invalid response" } }
-    let roots = install_source(mut s,deparse_value(formula.items[2]))?
-    if roots.len() != 1 { fail Error { message: "invalid model expression" } }
+    let rhs = install_language(mut s,formula.items[2],0)?
     let weights = opt_recycle(call.params.lookup("weights") ?? Value {},y.len(),1.0)?
     for i in 0..weights.len() {
         let w = weights[i]
         if !w.is_finite() || w < 0.0 { fail Error { message: "invalid weights" } }
         weights[i] = w.sqrt()
     }
-    let model = NlsModel { scope, rhs: roots[0], y, weights, names: start.names.clone() }
+    let model = NlsModel { scope, rhs, y, weights, names: start.names.clone() }
     let control = call.params.lookup("control") ?? Value {}
     let limit = opt_count(opt_control(control,"maxiter",50.0)?,"maxiter")?
     let tol = opt_control(control,"tol",1e-5)?

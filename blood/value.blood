@@ -30,10 +30,13 @@ pub struct Value {
     pub na: Vec<bool> = []
     pub bytes: Vec<bool> = []
     pub names: Vec<str> = []
+    pub name_na: Vec<bool> = []
+    pub name_bytes: Vec<bool> = []
     pub dim: Vec<u64> = []
     pub classes: Vec<str> = []
     pub levels: Vec<str> = []
     pub s4: bool = false
+    pub pairlist: bool = false
     pub missing_level: Option<u64> = .None
     pub attrs: Map<str, Value> = Map.new()
     pub id: u64 = 0

@@ -18,6 +18,8 @@ pub enum Kind {
     Missing
     Call
     Function
+    // Inserted by an embedding runtime for a value without textual syntax.
+    Constant
 }
 
 /// A Call stores its callee first. Names correspond to args[1..] and an
@@ -26,6 +28,7 @@ pub enum Kind {
 pub struct Node {
     pub kind: Kind
     pub offset: u64
+    pub literal: u64 = 0
     pub text: str = ""
     pub args: Vec<u64> = []
     pub names: Vec<str> = []

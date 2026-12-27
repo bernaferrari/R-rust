@@ -1,25 +1,57 @@
 namespace rblood
 
-priv fn same_value(a: Value, b: Value) -> bool {
-    if a.s4 != b.s4 || a.kind != b.kind || a.len() != b.len() || a.classes != b.classes || a.names != b.names ||
-       a.dim != b.dim || a.levels != b.levels || a.missing_level != b.missing_level || a.id != b.id || a.attrs.len() != b.attrs.len() { return false }
+@derive(Copy)
+priv struct IdentityOptions {
+    numeric_equal: bool = true
+    one_na: bool = true
+    unordered_attributes: bool = true
+    ignore_environment: bool = false
+}
+
+priv fn same_number(a: f64, b: f64, options: IdentityOptions) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return a.is_nan() && b.is_nan() && (options.one_na || a.to_bits()==b.to_bits())
+    }
+    if options.numeric_equal { a==b } else { a.to_bits()==b.to_bits() }
+}
+
+priv fn same_value(a: Value, b: Value) -> bool { identical_value(a,b,IdentityOptions {}) }
+
+priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
+    if a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
+        a.classes != b.classes || a.names != b.names || a.dim != b.dim || a.levels != b.levels ||
+        a.missing_level != b.missing_level || a.attrs.len() != b.attrs.len() { return false }
+    if a.kind==.Closure && options.ignore_environment {
+        if a.strings!=b.strings { return false }
+    } else if a.id!=b.id { return false }
+    for i in 0..a.names.len() {
+        if (a.name_na.get_cloned(i) ?? false)!=(b.name_na.get_cloned(i) ?? false) ||
+            (a.name_bytes.get_cloned(i) ?? false)!=(b.name_bytes.get_cloned(i) ?? false) { return false }
+    }
+    if !options.unordered_attributes {
+        let left: Vec<str> = []
+        let right: Vec<str> = []
+        for key in a.attrs.keys_view() { left.push(key.clone()) }
+        for key in b.attrs.keys_view() { right.push(key.clone()) }
+        if left!=right { return false }
+    }
     for key in a.attrs.keys_view() {
         let .Some(x) = a.attrs.get_view(key) else { return false }
         let .Some(y) = b.attrs.get_view(key) else { return false }
-        if !same_value(x, y) { return false }
+        if !identical_value(x,y,options) { return false }
     }
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) { return false }
         if a.is_na(i) { continue }
-        if a.kind is .List | .Expression | .Language {
-            if !same_value(a.items[i], b.items[i]) { return false }
+        if recursive_value(a) {
+            if !identical_value(a.items[i],b.items[i],options) { return false }
         } else if a.kind is .Symbol | .Builtin {
-            if a.strings != b.strings { return false }
-        } else if a.kind is .Character {
-            if a.strings[i] != b.strings[i] || byte_mark(a, i) != byte_mark(b, i) { return false }
-        } else if i < a.nums.len() && i < b.nums.len() {
-            if a.nums[i] != b.nums[i] && !(a.nums[i].is_nan() && b.nums[i].is_nan()) { return false }
-            if a.kind is .Complex && a.imag[i] != b.imag[i] && !(a.imag[i].is_nan() && b.imag[i].is_nan()) { return false }
+            if a.strings!=b.strings { return false }
+        } else if a.kind==.Character {
+            if a.strings[i]!=b.strings[i] || byte_mark(a,i)!=byte_mark(b,i) { return false }
+        } else if i<a.nums.len() && i<b.nums.len() {
+            if !same_number(a.nums[i],b.nums[i],options) { return false }
+            if a.kind==.Complex && !same_number(a.imag.get_cloned(i) ?? 0.0,b.imag.get_cloned(i) ?? 0.0,options) { return false }
         }
     }
     true
@@ -27,20 +59,30 @@ priv fn same_value(a: Value, b: Value) -> bool {
 
 priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
     let x = args[0]
+    if name=="inherits" && args.len()>1 && io_flag(args,names,"which",2,false) {
+        let classes = class_names(x)
+        let result = Value { kind:.Integer }
+        for requested in args[1].strings {
+            let k = name_index(classes,requested,false)
+            result.nums.push(if k==NA_INDEX { 0.0 } else { (k+1).to_f64() })
+        }
+        return result
+    }
     let yes = match name {
         "is.numeric" => (x.kind is .Integer | .Double) && !x.classes.contains("factor")
         "is.integer" => x.kind is .Integer && !x.classes.contains("factor")
         "is.double" | "is.real" => x.kind is .Double
         "is.character" => x.kind is .Character
         "is.list" => x.kind is .List
+        "is.pairlist" => x.kind==.Null || x.pairlist
         "is.raw" => x.kind is .Raw
         "is.logical" => x.kind is .Logical
         "is.complex" => x.kind is .Complex
         "is.atomic" => x.kind is .Logical | .Integer | .Double | .Complex | .Character | .Raw
         "is.vector" => {
             let mode = string_arg(args, names, "mode", 1, "any")
-            x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty() && x.levels.is_empty() &&
-                (x.kind is .Raw | .Logical | .Integer | .Double | .Complex | .Character | .List) &&
+            !x.pairlist && x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty() && x.levels.is_empty() &&
+                (x.kind is .Raw | .Logical | .Integer | .Double | .Complex | .Character | .List | .Expression) &&
                 (mode == "any" || mode == storage_name(x.kind) || (mode == "numeric" && x.kind is .Double | .Integer))
         }
         "is.function" => x.kind is .Closure | .Builtin
@@ -64,7 +106,12 @@ priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
             }
             found
         }
-        "identical" => args.len() > 1 && same_value(x, args[1])
+        "identical" => args.len()>1 && identical_value(x,args[1],IdentityOptions {
+            numeric_equal:io_flag(args,names,"num.eq",2,true),
+            one_na:io_flag(args,names,"single.NA",3,true),
+            unordered_attributes:io_flag(args,names,"attrib.as.set",4,true),
+            ignore_environment:io_flag(args,names,"ignore.environment",6,false)
+        })
         _ => false
     }
     logical(yes)
@@ -111,9 +158,9 @@ priv fn choose_elements(args: Vec<Value>) -> Value fails { Error } {
 priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     if name == "as.character" && x.kind == .Symbol { return string(x.text(0)) }
-    if name == "as.list" && x.kind is .Language | .Expression {
-        return Value { kind: .List, items: x.items.clone(), names: x.names.clone() }
-    }
+    if name=="as.list" { return list_from_vector(x) }
+    if name=="as.expression" && x.kind==.Expression { return x.clone() }
+    if name=="as.pairlist" { return pairs_from_vector(x)? }
     if name == "unlist" {
         if x.kind != .List { return x.clone() }
         let recursive = numeric_arg(args, names, "recursive", 1, 1.0) != 0.0
@@ -128,11 +175,23 @@ priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         return flat
     }
     let mode = if name == "as.vector" { string_arg(args, names, "mode", 1, "any") } else { name[3..name.len()].clone() }
+    if mode=="pairlist" { return pairs_from_vector(x)? }
+    if mode=="any" && x.pairlist { return list_from_vector(x) }
+    if mode=="expression" {
+        if x.kind is .Language | .Symbol { return as_expression([x.clone()],[]) }
+        let elements = list_from_vector(x)
+        return as_expression(move elements.items,move elements.names)
+    }
     if x.is_reference() && mode != "list" {
         fail Error { message: "cannot coerce type '${storage_name(x.kind)}' to vector of type '$mode'" }
     }
     let kind = if mode == "any" && x.classes.contains("factor") { Type.Character } else if mode == "any" { x.kind } else { vector_type(mode)? }
     let result = coerce_vector(x, kind)
-    if kind is .List { result.names = x.names.clone() }
+    if kind is .List {
+        result.names = x.names.clone()
+        result.name_na=x.name_na.clone()
+        result.name_bytes=x.name_bytes.clone()
+    }
+    refresh_syntax(mut result)
     result
 }

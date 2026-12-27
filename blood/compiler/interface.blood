@@ -19,6 +19,7 @@ priv fn disassemble_plan(s: Runtime, id: u64) -> Value fails { Error } {
 priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]
+    if name == "isByteCode" { return logical(x.kind == .Expression && x.plan.is_some()) }
     if name == "enableJIT" {
         let previous = s.jit_level
         let n = x.nums.get_cloned(0) ?? -1.0
@@ -50,7 +51,7 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
     let expressions = if x.kind is .Expression { x.items.clone() } else { [x.clone()] }
     let roots: Vec<u64> = []
     for expr in expressions {
-        for root in install_source(mut s,deparse_value(expr))? { roots.push(root) }
+        roots.push(install_language(mut s,expr,0)?)
     }
     let id = compile_roots(mut s,roots)?
     Value { kind: .Expression, plan: .Some(id), items: expressions, classes: ["bytecode"], strings: [deparse_value(x)] }

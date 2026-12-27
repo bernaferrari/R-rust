@@ -1,0 +1,93 @@
+namespace rblood
+
+priv fn function_text(params: Value, body: Value) -> str {
+    let fields: Vec<str> = []
+    for i in 0..params.items.len() {
+        let key = params.names.get_cloned(i) ?? ""
+        if params.items[i].kind == .Missing { fields.push(move key) }
+        else { fields.push(argument_text(key,deparse_value(params.items[i]))) }
+    }
+    "function (${std.text.join(fields,", ")}) ${deparse_value(body)}"
+}
+
+/// Rebuild the syntax graph from structured language data. In particular a
+/// string containing R source must stay a string, a symbol must stay one
+/// identifier, and an environment argument must retain its identity.
+priv fn install_language(mut s: Runtime, x: Value, depth: u64) -> u64 fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    let node = rblood.syntax.Node { kind: .Constant, offset: 0 }
+    if x.kind == .Symbol {
+        let key = x.strings.get_cloned(0) ?? ""
+        if key.is_empty() { fail Error { message: "attempt to use zero-length variable name" } }
+        node.kind = .Symbol
+        node.text = move key
+        if named_constant(node).is_some() { node.kind = .Quoted }
+    } else if x.kind == .Missing {
+        node.kind = .Missing
+    } else if x.kind == .Language {
+        if x.items.is_empty() { fail Error { message: "invalid empty call" } }
+        if x.items[0].kind == .Symbol && x.items[0].text(0) == "function" {
+            if x.items.len() < 3 { fail Error { message: "invalid function body" } }
+            let params = x.items[1]
+            if !(params.kind is .List | .Null) || params.names.len() != params.items.len() {
+                fail Error { message: "invalid formal argument list" }
+            }
+            node.kind = .Function
+            for j in 0..params.items.len() {
+                let key = params.names[j]
+                if key.is_empty() || node.names.contains(key) { fail Error { message: "invalid formal argument '$key'" } }
+                node.names.push(key.clone())
+                node.args.push(install_language(mut s,params.items[j],depth+1)?)
+            }
+            node.args.push(install_language(mut s,x.items[2],depth+1)?)
+        } else {
+            node.kind = .Call
+            for j in 0..x.items.len() {
+                if j > 0 { node.names.push(x.names.get_cloned(j) ?? "") }
+                node.args.push(install_language(mut s,x.items[j],depth+1)?)
+            }
+        }
+    } else if x.kind == .Character && x.len() == 1 && !x.is_na(0) && x.names.is_empty() &&
+        x.classes.is_empty() && x.attrs.len() == 0 && x.dim.is_empty() && x.bytes.is_empty() {
+        node.kind = .String
+        node.text = x.strings[0].clone()
+    } else {
+        node.literal = s.literals.len()
+        s.literals.push(x.clone())
+    }
+    let id = s.code.len()
+    s.code.push(move node)
+    id
+}
+
+priv fn eval_language(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+    let id = install_language(mut s,x,0)?
+    eval(mut s,env,id)?
+}
+
+priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let count = io_number(args,names,"n",1,-1.0)
+    let limit = if count < 0.0 || !count.is_finite() { std.u64.MAX } else { checked_count(count)? }
+    if limit == 0 { return as_expression([],[]) }
+    let connection: Option<u64> = .None
+    let source = if argument(names,"text",3) is .Some(j) && args[j].kind != .Null {
+        std.text.join(args[j].strings,"\n")
+    } else if argument(names,"file",0) is .Some(j) {
+        if args[j].classes.contains("connection") {
+            connection = .Some(handle(s.files,args[j])?)
+            let lines = read_text_data(mut s.files,true,[args[j].clone()],[""])?
+            std.text.join(lines.strings,"\n")
+        } else { file_text(s.files,args[j].text(0))? }
+    } else { fail Error { message: "parse requires text or a file" } }
+    let (parsed,consumed) = rblood.syntax.parse_count(source,limit) catch {
+        rblood.syntax.Error { message, offset } => fail Error { message: "at byte $offset: $message" }
+    }
+    if connection is .Some(id) && consumed < source.len() {
+        s.files.connections[id].pending.push("${source[consumed..]}\n")
+    }
+    let roots = install_program(mut s,move parsed)
+    let items: Vec<Value> = []
+    for id in roots { items.push(quoted(mut s,env,id,"quote",0)?) }
+    s.visible = true
+    as_expression(move items,[])
+}

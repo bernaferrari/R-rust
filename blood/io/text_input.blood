@@ -28,7 +28,7 @@ priv fn input_line(bytes: Vec<u8>, mut input: LineInput) -> Option<str> fails { 
     let line = ""
     while !input.pending.is_empty() {
         let next = input.pending.pop() ?? ""
-        if next.find("\n") is .Some(split) {
+        if (try next.find("\n")) is .Ok(split) {
             if split+1 < next.len() { input.pending.push(next[split+1..].clone()) }
             line.push(next[0..split])
             return .Some(move line)

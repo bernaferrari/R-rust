@@ -12,6 +12,7 @@ priv enum PrimitiveGroup {
     Identity
     Condition
     Language
+    Reflection
     Formula
     File
     Streams
@@ -43,8 +44,8 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
     match name {
         "options" | "getOption" => .Some(.Options)
         "all.equal" | "all.equal.numeric" => .Some(.Equality)
-        "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "load" => .Some(.Serialization)
-        "cmpfun" | "compile" | "disassemble" | "enableJIT" => .Some(.Compiler)
+        "infoRDS" | "readRDS" | "saveRDS" | "unserialize" | "serialize" | "save" | "load" => .Some(.Serialization)
+        "cmpfun" | "compile" | "disassemble" | "enableJIT" | "isByteCode" => .Some(.Compiler)
         "textConnection" | "textConnectionValue" | "sink" | "sink.number" => .Some(.Streams)
         "baseenv" | "attach" | "detach" | "find" | "search" | "searchpaths" => .Some(.Search)
         "gc" | "gcinfo" | "gctorture" | "gctorture2" => .Some(.Memory)
@@ -71,6 +72,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" => .Some(.Restarts)
         "conditionMessage" | "conditionCall" => .Some(.Condition)
         _ => {
+            if is_reflection_builtin(name) { return .Some(.Reflection) }
             if is_class_builtin(name) { return .Some(.Classes) }
             if is_learning_builtin(name) { return .Some(.Learning) }
             if is_package_builtin(name) { return .Some(.Packages) }
@@ -116,6 +118,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
         else if is_series_dispatch(name,args) { PrimitiveGroup.Series }
         else if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    if name == "as.list" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
+        return function_list(mut s,args[0])?
+    }
     let consumes_random = name is "kmeans" | "jitter"
     if consumes_random { import_random(mut s)? }
     defer { if consumes_random { export_random(mut s) } }
@@ -188,6 +193,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Equality => return equal_values(args, names)?
         .Loader => return logical(false)
         .Formula => return formula_builtin(mut s, env, name, args, names)?
+        .Reflection => return reflection_builtin(mut s,env,name,args,names)?
         .Language => return language_builtin(mut s, env, name, args, names)?
         .Random => return random_builtin(mut s, name, args, names)?
         .Numeric => {
@@ -266,6 +272,7 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             s.captures += 1
             if args.is_empty() { return Value { kind: .Environment, id: env } }
             if args[0].kind is .Closure { return Value { kind: .Environment, id: s.closures[args[0].id].env } }
+            if args[0].attrs.lookup(".Environment") is .Some(scope) { return scope.clone() }
             return Value {}
         }
         "parent.env" | "environmentName" => {

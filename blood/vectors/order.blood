@@ -149,6 +149,10 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
 
 priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if x.pairlist {
+        if name=="rep" { fail Error { message:"replication of pairlists is defunct" } }
+        fail Error { message:"attempt to replicate an object of type 'pairlist'" }
+    }
     if x.is_reference() { fail Error { message: "attempt to replicate an object of type '${storage_name(x.kind)}'" } }
     let each = checked_length(numeric_arg(args, names, "each", 3, 1.0))?
     let length = argument(names, "length.out", if name == "rep_len" { 1 } else { 2 })

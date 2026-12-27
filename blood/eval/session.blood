@@ -8,6 +8,7 @@ pub struct Session {
 
 priv struct Runtime {
     code: Vec<rblood.syntax.Node> = []
+    literals: Vec<Value> = []
     frames: Vec<Frame> = [
         Frame { parent: .Some(2), label: ".GlobalEnv" },
         Frame { label: "R_EmptyEnv", locked: true },
@@ -119,12 +120,16 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     // A submission with no escaping promise or function can release its
     // syntax immediately. Program indices held by older closures stay stable.
     let base = s.runtime.code.len()
+    let literals = s.runtime.literals.len()
     let promises = s.runtime.promises.len()
     let closures = s.runtime.closures.len()
+    let captures = s.runtime.captures
     let plans = s.runtime.plans.len()
     defer {
-        if s.runtime.promises.len() == promises && s.runtime.closures.len() == closures && s.runtime.plans.len() == plans {
+        if s.runtime.captures == captures && s.runtime.promises.len() == promises &&
+            s.runtime.closures.len() == closures && s.runtime.plans.len() == plans {
             s.runtime.code.truncate(base)
+            s.runtime.literals.truncate(literals)
         }
     }
     let roots = install_source(mut s.runtime, source)?
@@ -277,6 +282,7 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
     let node = s.code[id].clone()
     let text = node.text
     match node.kind {
+        .Constant => s.literals[node.literal].clone()
         .Number | .Integer | .Imaginary | .String | .Missing => literal_value(node)?
         .Function => {
             s.captures += 1

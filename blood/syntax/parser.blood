@@ -3,7 +3,15 @@ namespace rblood.syntax
 /// Parse the entire input before evaluating any of it. A bad trailing
 /// expression must not commit earlier assignments to the caller's session.
 pub fn parse(source: str) -> Program fails { Error } {
-    let p = Parser { tokens: lex(source)? }
+    let (program,_) = parse_count(source,std.u64.MAX)?
+    program
+}
+
+/// Top-level expression limits apply after a complete statement. Nested
+/// blocks and separators inside literals are handled by the normal grammar.
+pub fn parse_count(source: str, limit: u64) -> (Program,u64) fails { Error } {
+    if limit == 0 { return (Program {},0) }
+    let p = Parser { tokens: lex(source)?, limit }
     let roots = p.statements(false)?
     if p.placeholders != 0 {
         for n in p.nodes {
@@ -12,12 +20,14 @@ pub fn parse(source: str) -> Program fails { Error } {
             }
         }
     }
-    Program { nodes: p.nodes, roots }
+    let next = p.current().offset
+    (Program { nodes: p.nodes, roots },next)
 }
 
 priv struct Parser {
     tokens: Vec<Token>
     pos: u64 = 0
+    limit: u64 = std.u64.MAX
     nodes: Vec<Node> = []
     depth: u64 = 0
     blocks: u64 = 0
@@ -73,6 +83,7 @@ priv fn Parser.statements(mut p: Parser, block: bool) -> Vec<u64> fails { Error 
     let expressions: Vec<u64> = []
     p.newlines()
     while !(p.current().tag is .Eof) && !(block && p.at("}")) {
+        if !block && expressions.len() >= p.limit { break }
         expressions.push(p.expression(0, false)?)
         if p.eat(";") || p.eat("\n") {
             p.newlines()

@@ -21,6 +21,7 @@ pub fn storage_name(kind: Type) -> str {
 
 pub fn class_names(v: Value) -> Vec<str> {
     if !v.classes.is_empty() { return v.classes.clone() }
+    if v.pairlist { return ["pairlist"] }
     if v.dim.len() == 2 { return ["matrix", "array"] }
     if !v.dim.is_empty() { return ["array"] }
     if !v.dim.is_empty() { return ["array"] }
@@ -28,7 +29,7 @@ pub fn class_names(v: Value) -> Vec<str> {
         .Double => ["numeric"]
         .Builtin | .Closure => ["function"]
         .Language => ["call"]
-        .Symbol => ["name"]
+        .Symbol | .Missing => ["name"]
         _ => [storage_name(v.kind)]
     }
 }
@@ -86,7 +87,7 @@ priv fn string_arg(args: Vec<Value>, names: Vec<str>, key: str, position: u64, f
 
 priv fn empty_vector(kind: Type, n: u64) -> Value {
     match kind {
-        .List => Value { kind, items: Vec.filled(n, Value {}) }
+        .List | .Expression => Value { kind, items: Vec.filled(n, Value {}) }
         .Character => Value { kind, strings: Vec.filled(n, "") }
         .Complex => Value { kind, nums: Vec.filled(n, 0.0), imag: Vec.filled(n, 0.0) }
         _ => Value { kind, nums: Vec.filled(n, 0.0) }
@@ -166,6 +167,7 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
 
 priv fn coerce_vector(v: Value, kind: Type) -> Value {
     if v.kind == kind && v.is_reference() { return v.clone() }
+    if kind==.Character && recursive_value(v) { return recursive_characters(v) }
     let out = Value { kind }
     for i in 0..v.len() {
         if kind is .Character && v.classes.contains("factor") && !v.is_na(i) {
@@ -195,18 +197,24 @@ pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         if tag == "use.names" || tag == "recursive" { continue }
         if args[i].kind is .Missing { fail Error { message: "argument ${i + 1} is empty" } }
         kind = common_type(kind, args[i].kind)
-        length += args[i].len()
+        length += if args[i].kind==.Language { 1 } else { args[i].len() }
         if length > MAX_LENGTH { fail Error { message: "vector too large" } }
-        if !tag.is_empty() || !args[i].names.is_empty() { named = true }
+        if !tag.is_empty() || (args[i].kind!=.Language && !args[i].names.is_empty()) { named = true }
     }
     let out = Value { kind }
     for i in 0..args.len() {
         let tag = names.get_cloned(i) ?? ""
         if tag == "use.names" || tag == "recursive" { continue }
+        if args[i].kind==.Language {
+            out.items.push(args[i].clone())
+            if keep_names && named { out.names.push(tag.clone()) }
+            continue
+        }
         for j in 0..args[i].len() {
             append_element(mut out, args[i], j)
             if keep_names && named {
-                out.names.push(element_name(tag, args[i].names.get_cloned(j) ?? "", args[i].len(), j))
+                if tag.is_empty() && j<args[i].names.len() { copy_selected_name(mut out,args[i],j) }
+                else { out.names.push(element_name(tag,args[i].names.get_cloned(j) ?? "",args[i].len(),j)) }
             }
         }
     }
@@ -232,12 +240,17 @@ priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         return out
     }
     if name == "list" { return named_list(args, names)? }
+    if name == "pairlist" { return make_pairs(args,names)? }
     if name == "complex" { return complex_vector(args, names)? }
     let mode = if name == "vector" { string_arg(args, names, "mode", 0, "logical") } else { name.clone() }
-    let kind = vector_type(mode)?
     let pos: u64 = if name == "vector" { 1 } else { 0 }
     let n = checked_length(numeric_arg(args, names, "length", pos, 0.0))?
-    empty_vector(kind, n)
+    if mode=="pairlist" {
+        if n==0 { return Value {} }
+        return Value { kind:.List,items:Vec.filled(n,Value {}),pairlist:true }
+    }
+    if mode=="expression" { return as_expression(Vec.filled(n,Value {}),[]) }
+    empty_vector(vector_type(mode)?, n)
 }
 
 priv fn complex_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

@@ -741,10 +741,3 @@ priv fn critical_value(law: Law, p: f64, lower: bool) -> f64 {
 priv fn log_mass(law: Law, x: f64) -> f64 {
     law.density(x)
 }
-
-// Reuse the tail-stable discrete inverse for large parameters and rare
-// hypergeometric draws where a recurrence from zero would underflow.
-priv fn draw_by_quantile(law: Law, probability: f64) -> f64 {
-    if !law.valid() { return std.f64.NAN }
-    law.quantile(probability,true,false)
-}

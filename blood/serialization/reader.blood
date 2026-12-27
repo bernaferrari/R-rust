@@ -6,6 +6,12 @@ priv struct RReader {
     ascii: bool
     big: bool
     symbols: Vec<str> = []
+    session: bool = false
+    version: i64 = 0
+    writer_version: i64 = 0
+    min_reader_version: i64 = 0
+    encoding: str = ""
+    warnings: Vec<str> = []
     remaining: u64 = MAX_LENGTH
 }
 
@@ -85,6 +91,12 @@ priv fn read_escaped(mut r: RReader) -> u8 fails { Error } {
 }
 
 priv fn read_stream_string(mut r: RReader, n: i64) -> str fails { Error } {
+    read_stream_chars(mut r,n,0)?
+}
+
+// Version 3 records the native encoding. An explicit CHARSXP encoding
+// takes precedence. Convert unmarked legacy bytes to Unicode scalars.
+priv fn read_stream_chars(mut r: RReader, n: i64, flags: i64) -> str fails { Error } {
     if n < 0 || n.to_u64() > r.bytes.len()-r.pos { fail stream_error() }
     let data: Vec<u8> = []
     if r.ascii {
@@ -93,6 +105,19 @@ priv fn read_stream_string(mut r: RReader, n: i64) -> str fails { Error } {
     } else {
         data = r.bytes.slice(r.pos,r.pos+n.to_u64())
         r.pos += n.to_u64()
+    }
+    let native = (flags & (8192 | 16384 | 32768 | 262144)) == 0
+    let latin = (flags & 16384) != 0 || (native && (r.encoding is "ISO-8859-1" | "latin1" | "LATIN1" | "CP1252" | "windows-1252"))
+    if latin {
+        let windows = native && (r.encoding is "CP1252" | "windows-1252")
+        let special: Vec<u32> = [8364,129,8218,402,8222,8230,8224,8225,710,8240,352,8249,338,141,381,143,
+            144,8216,8217,8220,8221,8226,8211,8212,732,8482,353,8250,339,157,382,376]
+        let text = ""
+        for byte in data {
+            let scalar = if windows && byte >= 128 && byte < 160 { special[byte.to_u64()-128] } else { byte.to_u32() }
+            text.push(std.text.from_scalar(scalar))
+        }
+        return text
     }
     std.text.from_utf8(data) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in serialized string" } }
 }
@@ -103,37 +128,101 @@ priv fn read_stream_symbol(mut r: RReader, flags: i64) -> str fails { Error } {
         if id <= 0 || id.to_u64() > r.symbols.len() { fail stream_error() }
         return r.symbols[id.to_u64()-1].clone()
     }
-    if (flags & 255) != 1 || (read_int(mut r)? & 255) != 9 { fail stream_error() }
+    if (flags & 255) != 1 { fail stream_error() }
+    let code = read_int(mut r)?
+    if (code & 255) != 9 || (code & 512) != 0 { fail stream_error() }
     let n = read_int(mut r)?
-    let text = read_stream_string(mut r,n)?
+    let text = read_stream_chars(mut r,n,code)?
     r.symbols.push(text.clone())
     text
 }
 
-priv fn read_pairs(mut r: RReader, first: i64, depth: u64) -> Value fails { Error } {
+priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state: bool) -> Value fails { Error } {
+    if depth > 100 { fail stream_error() }
     let flags = first
-    let pairs = Value { kind: .List }
-    while (flags & 255) == 2 || (flags & 255) == 6 {
+    let call = (first & 255) == 6
+    let pairs = Value { kind: .List, pairlist: true }
+    let named = false
+    let attrs = Value {}
+    loop {
         if r.remaining == 0 { fail stream_error() }
         r.remaining -= 1
-        if (flags & 512) != 0 { let _ = read_object(mut r,depth+1)? }
+        if (flags & 512) != 0 {
+            if !pairs.items.is_empty() { fail Error { message: "unsupported attribute on pairlist tail" } }
+            attrs = read_object(mut s,mut r,depth+1)?
+        }
         let name = if (flags & 1024) == 0 { "" } else {
             let key = read_int(mut r)?
+            named = true
             read_stream_symbol(mut r,key)?
         }
         pairs.names.push(move name)
-        pairs.items.push(read_object(mut r,depth+1)?)
+        pairs.items.push(read_object(mut s,mut r,depth+1)?)
         flags = read_int(mut r)?
+        if (flags & 255) != 2 { break }
     }
-    // ALTREP state may have a non-pairlist tail.
-    if flags != 254 { pairs.items.push(read_body(mut r,flags,depth+1)?) }
-    if (first & 255) == 6 { return as_call(move pairs.items,move pairs.names)? }
+    if flags != 254 && flags != 0 {
+        // Only the internal representation of a known ALTREP state can
+        // use a dotted tail. There is no lossless ordinary Value for it.
+        if !state { fail Error { message: "unsupported improper pairlist" } }
+        pairs.items.push(read_body(mut s,mut r,flags,depth+1)?)
+    }
+    if !named { pairs.names.clear() }
+    if call {
+        let expression = as_call(move pairs.items,move pairs.names)?
+        apply_stream_attrs(mut expression,attrs)?
+        return expression
+    }
+    apply_stream_attrs(mut pairs,attrs)?
     pairs
+}
+
+priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+    if !r.session { fail Error { message: "cannot restore a closure outside a session" } }
+    if (flags & 1024) == 0 { fail Error { message: "missing closure environment" } }
+    let attrs = if (flags & 512) != 0 { read_object(mut s,mut r,depth+1)? } else { Value {} }
+    let env = read_object(mut s,mut r,depth+1)?
+    if env.kind != .Environment || env.id > 2 { fail Error { message: "invalid closure environment" } }
+    let formals = read_object(mut s,mut r,depth+1)?
+    if formals.kind != .Null {
+        if formals.kind != .List || !formals.pairlist || formals.names.len() != formals.items.len() {
+            fail Error { message: "invalid serialized function formals" }
+        }
+        let used: Set<str> = Set.new()
+        for key in formals.names {
+            if key.is_empty() || used.contains(key) { fail Error { message: "invalid serialized formal name" } }
+            let _ = used.insert(key.clone())
+        }
+    }
+    let body = read_object(mut s,mut r,depth+1)?
+    let declaration = as_call([symbol("function"),formals,body],[])?
+    let node = install_language(mut s,declaration,0)?
+    if node >= s.code.len() || s.code[node].kind != .Function { fail stream_error() }
+    let id = s.closures.len()
+    s.closures.push(Closure { node,env: env.id })
+    s.captures += 1
+    let fn_value = Value { kind: .Closure,id,strings: [syntax_text(s,node,0)] }
+    apply_stream_attrs(mut fn_value,attrs)?
+    fn_value
+}
+
+priv fn read_primitive(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+    let size = read_int(mut r)?
+    let key = read_stream_string(mut r,size)?
+    if !is_builtin(key) && !is_special(key) {
+        if !r.session { fail Error { message: "unknown serialized primitive '$key'" } }
+        if (flags & 512) != 0 { let _ = read_object(mut s,mut r,depth+1)? }
+        r.warnings.push("unrecognized internal function name \"$key\"")
+        return Value {}
+    }
+    let primitive = Value { kind: .Builtin, strings: [key] }
+    if (flags & 512) != 0 { apply_stream_attrs(mut primitive,read_object(mut s,mut r,depth+1)?)? }
+    primitive
 }
 
 priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
     if attrs.kind == .Null { return }
-    if attrs.names.len() != attrs.items.len() { fail stream_error() }
+    if attrs.kind != .List || attrs.names.len() != attrs.items.len() { fail stream_error() }
     // Attributes may arrive in any order. Shape constraints precede labels.
     for i in 0..attrs.items.len() {
         if attrs.names[i] == "dim" { set_attribute(mut x,"dim",attrs.items[i])? }
@@ -141,10 +230,14 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
     for i in 0..attrs.items.len() {
         let key = attrs.names[i]
         let a = attrs.items[i]
+        if key == "class" && a.strings.contains("connection") {
+            fail Error { message: "cannot restore a live connection from a serialized value" }
+        }
         if key == "dim" { continue }
         if key == "row.names" && a.kind == .Integer && a.len() == 2 && a.is_na(0) {
             x.attrs.insert("row.names",row_numbers(checked_length(a.nums[1].abs())?))
         } else if key == "levels" {
+            if a.kind != .Character { fail stream_error() }
             x.levels = a.strings.clone()
             for j in 0..a.len() {
                 if a.is_na(j) { x.missing_level = .Some(j); x.levels[j] = "<NA>"; break }
@@ -157,10 +250,13 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
 
 // ALTREP is a storage optimization. Materialize the supported base classes
 // into ordinary typed vectors, without executing a deserialization hook.
-priv fn materialize_altrep(mut r: RReader, depth: u64) -> Value fails { Error } {
-    let info = read_object(mut r,depth+1)?
-    let state = read_object(mut r,depth+1)?
-    let attrs = read_object(mut r,depth+1)?
+priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
+    let info = read_object(mut s,mut r,depth+1)?
+    let state_flags = read_int(mut r)?
+    let state = if (state_flags & 255) == 2 {
+        read_pairs(mut s,mut r,state_flags,depth+1,true)?
+    } else { read_body(mut s,mut r,state_flags,depth+1)? }
+    let attrs = read_object(mut s,mut r,depth+1)?
     if info.items.len() < 2 || info.items[1].text(0) != "base" { fail stream_error() }
     let key = info.items[0].text(0)
     let x = Value {}
@@ -193,21 +289,28 @@ priv fn materialize_altrep(mut r: RReader, depth: u64) -> Value fails { Error } 
     x
 }
 
-priv fn read_object(mut r: RReader, depth: u64) -> Value fails { Error } {
+priv fn read_object(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
     let flags = read_int(mut r)?
-    read_body(mut r,flags,depth)?
+    read_body(mut s,mut r,flags,depth)?
 }
 
-priv fn read_body(mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
     if depth > 100 { fail Error { message: "serialized object is too deeply nested" } }
-    let kind: Type = match flags & 255 {
+    let tag = flags & 255
+    if (tag is 241 | 242 | 253 | 254 | 251) && flags != tag { fail stream_error() }
+    let kind: Type = match tag {
         254 | 0 => return Value {}
         251 => return Value { kind: .Missing }
+        241 => return Value { kind: .Environment, id: 2 }
         242 => return Value { kind: .Environment, id: 1 }
         253 => return Value { kind: .Environment }
         1 | 255 => return symbol(read_stream_symbol(mut r,flags)?)
-        2 | 6 => return read_pairs(mut r,flags,depth)?
-        238 => return materialize_altrep(mut r,depth)?
+        2 | 6 => return read_pairs(mut s,mut r,flags,depth,false)?
+        3 => return read_closure(mut s,mut r,flags,depth)?
+        4 => fail Error { message: "cannot restore a private environment" }
+        5 => fail Error { message: "cannot return a promise (PROMSXP) object" }
+        7 | 8 => return read_primitive(mut s,mut r,flags,depth)?
+        238 => return materialize_altrep(mut s,mut r,depth)?
         10 => .Logical
         13 => .Integer
         14 => .Double
@@ -224,7 +327,7 @@ priv fn read_body(mut r: RReader, flags: i64, depth: u64) -> Value fails { Error
     let x = Value { kind }
     for i in 0..n.to_u64() {
         match kind {
-            .List | .Expression => x.items.push(read_object(mut r,depth+1)?)
+            .List | .Expression => x.items.push(read_object(mut s,mut r,depth+1)?)
             .Integer | .Logical => {
                 let value = read_int(mut r)?
                 if value == -2147483648 { append_na(mut x) }
@@ -253,34 +356,73 @@ priv fn read_body(mut r: RReader, flags: i64, depth: u64) -> Value fails { Error
                 let size = read_int(mut r)?
                 if size == -1 { append_na(mut x) }
                 else {
-                    x.strings.push(read_stream_string(mut r,size)?)
+                    x.strings.push(read_stream_chars(mut r,size,code)?)
                     if (code & 8192) != 0 { mark_bytes(mut x,i) }
                 }
+                // Old CHARSXP records can include an attribute slot. It is
+                // not part of a scalar string but must be consumed in order.
+                if (code & 512) != 0 { let _ = read_object(mut s,mut r,depth+1)? }
             }
             _ => fail stream_error()
         }
     }
     if kind == .Expression { x = as_expression(move x.items,[]) }
-    if (flags & 512) != 0 { apply_stream_attrs(mut x,read_object(mut r,depth+1)?)? }
+    if (flags & 512) != 0 { apply_stream_attrs(mut x,read_object(mut s,mut r,depth+1)?)? }
     x
 }
 
-priv fn decode_r(move bytes: Vec<u8>, workspace: bool) -> Value fails { Error } {
+priv fn read_snapshot_header(move bytes: Vec<u8>, workspace: bool, session: bool) -> RReader fails { Error } {
     let start: u64 = if workspace { 5 } else { 0 }
-    if bytes.len() < start+2 || bytes[start+1] != 10 { fail stream_error() }
-    if workspace && (bytes[0] != 82 || bytes[1] != 68 || bytes[4] != 10) {
+    if workspace && (bytes.len() < 5 || bytes[0] != 82 || bytes[1] != 68 ||
+        !(bytes[2] is 65 | 66 | 88) || !(bytes[3] is 50 | 51) || bytes[4] != 10) {
         fail Error { message: "bad restore file magic number (file may be corrupted) -- no data loaded" }
     }
+    if bytes.len() < start+2 || bytes[start+1] != 10 { fail stream_error() }
     let format = bytes[start]
     if !(format is 65 | 66 | 88) { fail Error { message: "unknown input format" } }
-    let r = RReader { bytes, pos: start+2, ascii: format == 65, big: format == 88 }
+    let r = RReader { bytes, session, pos: start+2, ascii: format == 65, big: format == 88 }
     let version = read_int(mut r)?
-    if version != 2 && version != 3 { fail Error { message: "unsupported serialization version $version" } }
-    let _ = read_int(mut r)?
-    let _ = read_int(mut r)?
+    r.version = version
+    r.writer_version = read_int(mut r)?
+    r.min_reader_version = read_int(mut r)?
+    if version != 2 && version != 3 {
+        let writer = snapshot_version(r.writer_version)
+        if r.min_reader_version < 0 {
+            fail Error { message: "cannot read unreleased workspace version $version written by experimental R $writer" }
+        }
+        let minimum = snapshot_version(r.min_reader_version)
+        fail Error { message: "cannot read workspace version $version written by R $writer; need R $minimum or newer" }
+    }
     if version == 3 {
         let n = read_int(mut r)?
-        let _ = read_stream_string(mut r,n)?
+        r.encoding = read_stream_string(mut r,n)?
     }
-    read_object(mut r,0)?
+    r
+}
+
+// A failed stream must not leak partially installed function declarations.
+// Neither installation nor reference decoding invokes R code.
+priv fn decode_snapshot(mut s: Runtime, mut r: RReader) -> Value fails { Error } {
+    let code = s.code.len()
+    let closures = s.closures.len()
+    let literals = s.literals.len()
+    let captures = s.captures
+    let complete = false
+    defer {
+        if !complete {
+            s.code.truncate(code)
+            s.closures.truncate(closures)
+            s.literals.truncate(literals)
+            s.captures = captures
+        }
+    }
+    let value = read_object(mut s,mut r,0)?
+    complete = true
+    value
+}
+
+priv fn decode_r(move bytes: Vec<u8>, workspace: bool) -> Value fails { Error } {
+    let s = Runtime {}
+    let reader = read_snapshot_header(move bytes,workspace,false)?
+    decode_snapshot(mut s,mut reader)?
 }

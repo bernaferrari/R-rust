@@ -7,7 +7,10 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
     if call.kind != .Call { fail Error { message: "invalid .Internal() argument" } }
     let name = s.code[call.args[0]].text.clone()
     if name == "delayedAssign" { return delayed_assign(mut s,env,call)? }
-    if !(name is "stop" | ".dfltStop" | "warning" | ".dfltWarn" | "gettext" | "ngettext" | "bindtextdomain" |
+    if name == "all.names" && call.args.len() != 5 {
+        fail Error { message: "${call.args.len()-1} arguments passed to .Internal(all.names) which requires 4" }
+    }
+    if !(name is "all.names" | "stop" | ".dfltStop" | "warning" | ".dfltWarn" | "gettext" | "ngettext" | "bindtextdomain" |
         "geterrmessage" | "seterrmessage" | "printDeferredWarnings" | "interruptsSuspended" |
         "mean" | "eval" | "length" | "typeof" | "is.na" | "cbind" | "rbind" | "class" | "match" | "pmatch" |
         "charmatch" | "inherits" | "anyNA" | "is.vector" | "paste" | "paste0" | "identical" | "which") {

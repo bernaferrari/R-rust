@@ -2,7 +2,7 @@ namespace rblood
 
 priv fn predictor(mut s: Runtime, scope: u64, expr: Value) -> Value fails { Error, Jump } {
     if expr.kind is .Symbol { return lookup_symbol(mut s, scope, expr.text(0), false)? }
-    if expr.kind is .Language { return eval_text(mut s, scope, deparse_value(expr))? }
+    if expr.kind is .Language { return eval_language(mut s,scope,expr)? }
     expr.clone()
 }
 

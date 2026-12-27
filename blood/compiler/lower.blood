@@ -53,6 +53,10 @@ priv fn lower_node(s: Runtime, mut plan: CompiledBody, id: u64, depth: u64) fail
     if depth >= 160 { fail Error { message: "expression nested too deeply" } }
     let node = s.code[id]
     match node.kind {
+        .Constant => {
+            emit_constant(mut plan,id,s.literals[node.literal].clone())
+            return
+        }
         .Number | .Integer | .Imaginary | .String | .Missing => {
             emit_constant(mut plan,id,literal_value(node)?)
             return

@@ -64,6 +64,7 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     }
     if family == .NegativeBinomial && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'mu' or 'prob', not both" } }
     if family == .Gamma && slots[2].is_some() && slots[3].is_some() { fail Error { message: "specify 'rate' or 'scale', not both" } }
+    if family == .Beta && slots[3].is_some() { return sample_noncentral_beta(mut s.random,n,args,slots) }
     for i in 0..n {
         let values = defaults
         for k in 1..keys.len() {
@@ -74,10 +75,9 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
             }
         }
         if family == .Gamma { values[2] = if slots[3].is_some() { values[3] } else { 1.0/values[2] } }
-        if family == .NegativeBinomial && slots[3].is_some() {
-            values[2] = if values[1] == 0.0 { 1.0 } else { values[1]/(values[1]+values[3]) }
-        }
-        let result = draw_variate(mut s.random,family,values[1],values[2],values[3])
+        let result = if family == .NegativeBinomial && slots[3].is_some() {
+            draw_negative_binomial_mu(mut s.random,values[1],values[3])
+        } else { draw_variate(mut s.random,family,values[1],values[2],values[3]) }
         if discrete && result.is_nan() { append_na(mut out) }
         else {
             if discrete && !fits_integer(result) { out.kind = .Double }

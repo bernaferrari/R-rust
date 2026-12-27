@@ -6,6 +6,10 @@ priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } 
     let parsed = rblood.syntax.parse(source) catch {
         rblood.syntax.Error { message, offset } => fail Error { message: "at byte $offset: $message" }
     }
+    install_program(mut s,move parsed)
+}
+
+priv fn install_program(mut s: Runtime, move parsed: rblood.syntax.Program) -> Vec<u64> {
     let base = s.code.len()
     for node in move parsed.nodes {
         for child in mut node.args { child += base }
@@ -78,7 +82,7 @@ priv fn deparse_value(v: Value) -> str {
         }
         fields.push(argument_text(v.names.get_cloned(i) ?? "", text))
     }
-    if v.kind is .List { return call_text("list", fields) }
+    if v.kind is .List { return call_text(if v.pairlist { "pairlist" } else { "list" }, fields) }
     if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
     if v.kind is .Integer && v.names.is_empty() && v.na.is_empty() && v.len() > 1 {
         let by = v.nums[1] - v.nums[0]
@@ -110,7 +114,9 @@ priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { E
     for i in 1..items.len() {
         fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
     }
-    let text = call_text(deparse_value(items[0]), fields)
+    let text = if items.len() >= 3 && items[0].kind == .Symbol && items[0].text(0) == "function" {
+        function_text(items[1],items[2])
+    } else { call_text(deparse_value(items[0]), fields) }
     let result = Value { kind: .Language, items, strings: [text] }
     for name in names { if !name.is_empty() { result.names = names.clone(); break } }
     result
@@ -132,6 +138,7 @@ priv fn symbol(text: str) -> Value { Value { kind: .Symbol, strings: [text.clone
 priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value fails { Error, Jump } {
     if depth > 160 { fail Error { message: "expression nested too deeply" } }
     let node = s.code[id].clone()
+    if node.kind == .Constant { return s.literals[node.literal].clone() }
     if node.kind is .Symbol | .Quoted {
         if mode == "substitute" && env != 0 && s.frames[env].locals.lookup(node.text) is .Some(binding) {
             match binding {
@@ -148,14 +155,15 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
             "NA_integer_" | "NA_real_" | "NA_character_" | "NA_complex_") { return symbol(node.text) }
     }
     if node.kind is .Function {
-        let fields: Vec<str> = []
-        for i in 0..node.names.len() {
-            if s.code[node.args[i]].kind is .Missing { fields.push(node.names[i].clone()) }
-            else { fields.push(argument_text(node.names[i], deparse_value(quoted(mut s, env, node.args[i], mode, depth+1)?))) }
+        let params = Value {}
+        if !node.names.is_empty() {
+            params = Value { kind: .List, pairlist: true, names: node.names.clone() }
+            for i in 0..node.names.len() {
+                params.items.push(quoted(mut s,env,node.args[i],mode,depth+1)?)
+            }
         }
-        let body = quoted(mut s, env, node.args[node.names.len()], mode, depth+1)?
-        let text = "function (${std.text.join(fields, ", ")}) ${deparse_value(body)}"
-        return Value { kind: .Language, strings: [text], items: [symbol("function"), Value {}, body] }
+        let body = quoted(mut s,env,node.args[node.names.len()],mode,depth+1)?
+        return as_call([symbol("function"),params,body],[])?
     }
     if node.kind is .Call {
         if mode == "bquote" && node.args.len() == 2 && s.code[node.args[0]].text == "." {
@@ -224,35 +232,23 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             if x.kind != .Closure { return Value {} }
             let fun = s.code[s.closures[x.id].node].clone()
             if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
-            let params = Value { kind: .List, names: fun.names.clone() }
+            if fun.names.is_empty() { return Value {} }
+            let params = Value { kind: .List, pairlist: true, names: fun.names.clone() }
             for i in 0..fun.names.len() {
                 params.items.push(quoted(mut s,env,fun.args[i],"quote",0)?)
             }
             params
         }
-        "parse" => {
-            let source = if argument(names, "text", std.u64.MAX) is .Some(j) {
-                std.text.join(args[j].strings, "\n")
-            } else if argument(names, "file", 0) is .Some(j) {
-                if args[j].classes.contains("connection") {
-                    let lines = read_text_data(mut s.files,true,[args[j].clone()],[""])?
-                    std.text.join(lines.strings,"\n")
-                } else { file_text(s.files,args[j].text(0))? }
-            } else { fail Error { message: "parse requires text or a file" } }
-            let roots = install_source(mut s, source)?
-            let items: Vec<Value> = []
-            for id in roots { items.push(quoted(mut s, env, id, "quote", 0)?) }
-            as_expression(move items, [])
-        }
+        "parse" => parse_input(mut s,env,args,names)?
         "eval" => {
             let scope = if args.len() > 1 { data_mask(mut s, env, args[1])? } else { env }
-            if x.plan is .Some(id) { return execute_plan(mut s,scope,id)? }
+            if x.kind == .Expression && x.plan is .Some(id) { return execute_plan(mut s,scope,id)? }
             if x.kind is .Expression {
                 let result = Value {}
-                for item in x.items { result = eval_text(mut s, scope, deparse_value(item))? }
+                for item in x.items { result = eval_language(mut s,scope,item)? }
                 return result
             }
-            if x.kind is .Symbol | .Language { return eval_text(mut s, scope, deparse_value(x))? }
+            if x.kind is .Symbol | .Language { return eval_language(mut s,scope,x)? }
             x.clone()
         }
         "call" => {
@@ -322,6 +318,7 @@ priv fn syntax_text(s: Runtime, id: u64, depth: u64) -> str {
             }
             "function (${std.text.join(fields, ", ")}) ${syntax_text(s, node.args[node.names.len()], depth+1)}"
         }
+        .Constant => deparse_value(s.literals[node.literal])
         .String => quote_string(node.text)
         .Integer => "${node.text}L"
         .Imaginary => "${node.text}i"

@@ -1,0 +1,136 @@
+namespace rblood
+
+// Inversion for small means and Kachitvichyanukul-Schmeiser BTPE for
+// larger means, as in crates/r-math/src/dist/binomial.rs.
+priv fn binomial_zero(n: f64, p: f64) -> f64 {
+    if p <= 0.25 { return (n*(-p).log1p()).exp() }
+    // Match the multiplication order in R_pow_di(1-p,n).
+    let q = 1.0-p
+    let e = n.to_u64()
+    let result: f64 = 1.0
+    while e > 0 {
+        if (e & 1) != 0 { result *= q }
+        e >>= 1
+        if e != 0 { q *= q }
+    }
+    result
+}
+
+priv fn binomial_inverse(mut rng: Random, n: f64, p: f64) -> f64 {
+    let odds = p/(1.0-p)
+    let g = odds*(n+1.0)
+    let mass = binomial_zero(n,p)
+    let u = uniform(mut rng)
+    let x: f64 = 0.0
+    while x <= 110.0 && u >= mass {
+        u -= mass
+        x += 1.0
+        mass *= g/x-odds
+    }
+    x
+}
+
+priv struct BtpeEnvelope {
+    n: f64
+    p: f64
+    variance: f64
+    mode: f64
+    center: f64
+    left: f64
+    right: f64
+    slope_left: f64
+    slope_right: f64
+    height: f64
+    triangle: f64
+    middle: f64
+    left_area: f64
+    total: f64
+}
+
+priv fn btpe_envelope(n: f64, p: f64) -> BtpeEnvelope {
+    let q = 1.0-p
+    let mean = n*p
+    let variance = mean*q
+    let peak = mean+p
+    let mode = peak.trunc()
+    let triangle = (2.195*variance.sqrt()-4.6*q).trunc()+0.5
+    let center = mode+0.5
+    let left = center-triangle
+    let right = center+triangle
+    let height = 0.134+20.5/(15.3+mode)
+    let a = (peak-left)/(peak-left*p)
+    let b = (right-peak)/(right*q)
+    let slope_left = a*(1.0+0.5*a)
+    let slope_right = b*(1.0+0.5*b)
+    let middle = triangle*(1.0+height+height)
+    let left_area = middle+height/slope_left
+    BtpeEnvelope { n,p,variance,mode,center,left,right,slope_left,slope_right,
+        height,triangle,middle,left_area,total: left_area+height/slope_right }
+}
+
+priv fn btpe_stirling(x: f64) -> f64 {
+    let z = x*x
+    (13860.0-(462.0-(132.0-(99.0-140.0/z)/z)/z)/z)/x
+}
+
+priv fn btpe_accept(env: BtpeEnvelope, candidate: f64, v: f64) -> bool {
+    let distance = (candidate-env.mode).abs()
+    let p = env.p
+    let q = 1.0-p
+    if distance <= 20.0 || distance >= env.variance/2.0-1.0 {
+        // Compute P(X = candidate) / P(X = mode) as an exact recurrence.
+        let odds = p/q
+        let g = odds*(env.n+1.0)
+        let ratio: f64 = 1.0
+        let i = env.mode.min(candidate)
+        while i < candidate {
+            i += 1.0
+            ratio *= g/i-odds
+        }
+        while i < env.mode {
+            i += 1.0
+            ratio /= g/i-odds
+        }
+        return v <= ratio
+    }
+    let bound = (distance/env.variance)*((distance*(distance/3.0+0.625)+0.16666666666666666)/env.variance+0.5)
+    let normal = -(distance*distance)/(2.0*env.variance)
+    let log_v = v.ln()
+    if log_v < normal-bound { return true }
+    if log_v > normal+bound { return false }
+    // The candidate's two Stirling corrections enter with a negative
+    // sign, following R's PR#19049 fix.
+    let x = candidate+1.0
+    let f = env.mode+1.0
+    let z = env.n+1.0-env.mode
+    let w = env.n-candidate+1.0
+    let threshold = env.center*(f/x).ln()+(env.n-env.mode+0.5)*(z/w).ln()+
+        (candidate-env.mode)*(w*p/(x*q)).ln()+
+        (btpe_stirling(f)+btpe_stirling(z))/166320.0-
+        (btpe_stirling(x)+btpe_stirling(w))/166320.0
+    log_v <= threshold
+}
+
+priv fn draw_btpe(mut rng: Random, env: BtpeEnvelope) -> f64 {
+    loop {
+        let u = uniform(mut rng)*env.total
+        let v = uniform(mut rng)
+        if u <= env.triangle { return (env.center-env.triangle*v+u).trunc() }
+        let candidate: f64 = 0.0
+        if u <= env.middle {
+            let x = env.left+(u-env.triangle)/env.height
+            v = v*env.height+1.0-(env.center-x).abs()/env.triangle
+            if v > 1.0 || v <= 0.0 { continue }
+            candidate = x.trunc()
+        } else if u > env.left_area {
+            candidate = (env.right-v.ln()/env.slope_right).trunc()
+            if candidate > env.n { continue }
+            v = v*(u-env.left_area)*env.slope_right
+        } else {
+            candidate = (env.left+v.ln()/env.slope_left).trunc()
+            if candidate < 0.0 { continue }
+            v = v*(u-env.middle)*env.slope_left
+        }
+        if btpe_accept(env,candidate,v) { return candidate }
+    }
+}

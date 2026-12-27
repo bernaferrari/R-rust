@@ -64,25 +64,104 @@ priv fn stream_symbol(mut w: RWriter, key: str) {
     stream_char(mut w,key,false,false)
 }
 
-priv fn stream_pairs(mut w: RWriter, pairs: Value, call: bool, depth: u64) fails { Error } {
+// The first cell carries attributes. Its name, like every other name,
+// is a tag on the cell, never a second "names" attribute.
+priv fn stream_pairs(mut s: Runtime, mut w: RWriter, pairs: Value, call: bool, depth: u64) fails { Error, Jump } {
+    if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
+    let metadata = Value { kind: .List }
+    if !pairs.attrs.is_empty() || !pairs.classes.is_empty() || !pairs.dim.is_empty() || !pairs.levels.is_empty() {
+        let attrs = attributes(pairs)
+        for k in 0..attrs.items.len() {
+            if attrs.names[k] == "names" { continue }
+            metadata.names.push(attrs.names[k].clone())
+            metadata.items.push(attrs.items[k].clone())
+        }
+    }
+    if pairs.items.is_empty() && (call || !metadata.items.is_empty()) {
+        fail Error { message: "invalid empty serialized pairlist" }
+    }
     for i in 0..pairs.items.len() {
         let tag = pairs.names.get_cloned(i) ?? ""
         let code: i64 = if call && i == 0 { 6 } else { 2 }
+        if i == 0 && !metadata.items.is_empty() { code += 512 }
+        if i == 0 && !pairs.classes.is_empty() { code += 256 }
         stream_int(mut w, if tag.is_empty() { code } else { code+1024 })
+        if i == 0 && !metadata.items.is_empty() { stream_pairs(mut s,mut w,metadata,false,depth+1)? }
         if !tag.is_empty() { stream_symbol(mut w,tag) }
-        stream_object(mut w,pairs.items[i],depth+1)?
+        stream_object(mut s,mut w,pairs.items[i],depth+1)?
     }
     stream_int(mut w,254)
 }
 
-priv fn stream_object(mut w: RWriter, x: Value, depth: u64) fails { Error } {
+// Session references have a portable meaning only for R's distinguished
+// environments. Serializing an arbitrary frame as the global environment
+// would silently change lexical scope.
+priv fn stream_environment(mut w: RWriter, env: u64) fails { Error } {
+    let code: i64 = match env {
+        0 => 253
+        1 => 242
+        2 => 241
+        _ => fail Error { message: "cannot serialize a captured or private environment" }
+    }
+    stream_int(mut w,code)
+}
+
+priv fn stream_closure(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
+    if x.id >= s.closures.len() { fail Error { message: "closure requires its owning session" } }
+    let closure = s.closures[x.id]
+    if closure.env > 2 { fail Error { message: "cannot serialize a closure with a captured environment" } }
+    if closure.node >= s.code.len() || s.code[closure.node].kind != .Function {
+        fail Error { message: "invalid closure body" }
+    }
+    let declaration = quoted(mut s,closure.env,closure.node,"quote",0)?
+    if declaration.kind != .Language || declaration.items.len() != 3 ||
+        declaration.items[0].kind != .Symbol || declaration.items[0].text(0) != "function" {
+        fail Error { message: "invalid closure declaration" }
+    }
+    let formals = declaration.items[1]
+    let arity = s.code[closure.node].names.len()
+    if formals.len() != arity || (arity > 0 && (formals.kind != .List || !formals.pairlist)) {
+        fail Error { message: "invalid closure formals" }
+    }
+    // CLOSXP uses the same attribute, tag, CAR, CDR ordering as LISTSXP.
+    // Its tag contains the enclosure. The CAR is the formal pairlist.
+    let attrs = attributes(x)
+    let code: i64 = 3+1024
+    if !attrs.items.is_empty() { code += 512 }
+    if !x.classes.is_empty() { code += 256 }
+    stream_int(mut w,code)
+    if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
+    stream_environment(mut w,closure.env)?
+    stream_object(mut s,mut w,formals,depth+1)?
+    stream_object(mut s,mut w,declaration.items[2],depth+1)?
+}
+
+priv fn stream_object(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fails { Error, Jump } {
     if depth > 100 { fail Error { message: "object is too deeply nested to serialize" } }
+    if x.classes.contains("connection") { fail Error { message: "cannot serialize a live connection" } }
+    if x.kind == .Environment && (!x.classes.is_empty() || !x.attrs.is_empty() || !x.names.is_empty()) {
+        fail Error { message: "cannot serialize an attributed environment reference" }
+    }
     if x.s4 { fail Error { message: "serialization of S4 objects is unsupported" } }
     let code: i64 = match x.kind {
         .Null => { stream_int(mut w,254); return }
         .Missing => { stream_int(mut w,251); return }
         .Symbol => { stream_symbol(mut w,x.text(0)); return }
-        .Language => { stream_pairs(mut w,x,true,depth)?; return }
+        .Language => { stream_pairs(mut s,mut w,x,true,depth)?; return }
+        .Environment => { stream_environment(mut w,x.id)?; return }
+        .Closure => { stream_closure(mut s,mut w,x,depth)?; return }
+        .Builtin => {
+            let key = x.strings.get_cloned(0) ?? ""
+            if !is_builtin(key) && !is_special(key) { fail Error { message: "unknown primitive '$key'" } }
+            if !x.attrs.is_empty() || !x.classes.is_empty() { fail Error { message: "cannot serialize attributed primitive" } }
+            // Some primitives use a dedicated evaluator path in GNU R
+            // even when this interpreter implements their calls directly.
+            let special = is_special(key) || (key is "[" | "[[" | "$" | "@" | "[<-" | "[[<-" | "$<-" | "@<-")
+            stream_int(mut w,if special { 7 } else { 8 })
+            stream_string(mut w,key)
+            return
+        }
+        .List if x.pairlist => { stream_pairs(mut s,mut w,x,false,depth)?; return }
         .Logical => 10
         .Integer => 13
         .Double => 14
@@ -105,7 +184,7 @@ priv fn stream_object(mut w: RWriter, x: Value, depth: u64) fails { Error } {
                 stream_real(mut w,x.nums[i],x.is_na(i))
                 if x.kind is .Complex { stream_real(mut w,x.imag[i],x.is_na(i)) }
             }
-            .List | .Expression => stream_object(mut w,x.items[i],depth+1)?
+            .List | .Expression => stream_object(mut s,mut w,x.items[i],depth+1)?
             .Character => stream_char(mut w,x.strings[i],x.is_na(i),byte_mark(x,i))
             .Raw => {
                 if w.ascii { stream_text(mut w,"${x.text(i)}\n") }
@@ -114,10 +193,10 @@ priv fn stream_object(mut w: RWriter, x: Value, depth: u64) fails { Error } {
             _ => fail Error { message: "invalid R stream type" }
         }
     }
-    if !attrs.items.is_empty() { stream_pairs(mut w,attrs,false,depth)? }
+    if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
 }
 
-priv fn encode_r(x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error } {
+priv fn encode_snapshot(mut s: Runtime, x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error, Jump } {
     if version != 2 && version != 3 { fail Error { message: "version $version not supported" } }
     let w = RWriter { ascii,big }
     let format = if ascii { "A" } else if big { "X" } else { "B" }
@@ -128,7 +207,17 @@ priv fn encode_r(x: Value, version: i64, ascii: bool, big: bool, workspace: bool
     stream_int(mut w,263936)
     stream_int(mut w,if version == 3 { 197888 } else { 131840 })
     if version == 3 { stream_string(mut w,"UTF-8") }
-    if workspace { stream_pairs(mut w,x,false,0)? }
-    else { stream_object(mut w,x,0)? }
+    if workspace { stream_pairs(mut s,mut w,x,false,0)? }
+    else { stream_object(mut s,mut w,x,0)? }
     w.bytes
+}
+
+
+// Standalone data archives have no session owning closure identifiers.
+priv fn encode_r(x: Value, version: i64, ascii: bool, big: bool, workspace: bool) -> Vec<u8> fails { Error } {
+    let s = Runtime {}
+    encode_snapshot(mut s,x,version,ascii,big,workspace) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer during serialization" }
+    }
 }

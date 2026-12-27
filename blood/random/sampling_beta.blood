@@ -1,0 +1,124 @@
+namespace rblood
+
+// Cheng's BC and BB algorithms, following crates/r-math/src/dist/beta.rs.
+// These use the two uniform draws of each proposal for all acceptance
+// paths. The reflected return values avoid loss of precision near zero.
+priv fn draw_beta(mut rng: Random, shape1: f64, shape2: f64) -> f64 {
+    if shape1.is_nan() || shape2.is_nan() || shape1 < 0.0 || shape2 < 0.0 { return std.f64.NAN }
+    if shape1.is_infinite() && shape2.is_infinite() { return 0.5 }
+    if shape1 == 0.0 && shape2 == 0.0 { return if uniform(mut rng) < 0.5 { 0.0 } else { 1.0 } }
+    if shape1.is_infinite() || shape2 == 0.0 { return 1.0 }
+    if shape2.is_infinite() || shape1 == 0.0 { return 0.0 }
+    let a = shape1.min(shape2)
+    let b = shape1.max(shape2)
+    if a <= 1.0 { return draw_beta_bc(mut rng,a,b,shape1 == a) }
+    draw_beta_bb(mut rng,a,b,shape1 == a)
+}
+
+priv fn beta_proposal(beta: f64, u: f64, shape: f64) -> (f64,f64) {
+    let v = beta*(u/(1.0-u)).ln()
+    if v > 709.782712893384 { return (v,std.f64.MAX) }
+    let w = shape*v.exp()
+    (v,if w.is_finite() { w } else { std.f64.MAX })
+}
+
+priv fn draw_beta_bc(mut rng: Random, a: f64, b: f64, smaller_first: bool) -> f64 {
+    let alpha = a+b
+    let beta = 1.0/a
+    let delta = 1.0+b-a
+    let k1 = delta*(0.0416667*a+0.0138889)/(b*beta-0.777778)
+    let k2 = (0.5+0.25/delta)*a+0.25
+    loop {
+        let u1 = uniform(mut rng)
+        let u2 = uniform(mut rng)
+        let z: f64 = 0.0
+        let immediate = false
+        if u1 < 0.5 {
+            let y = u1*u2
+            z = u1*y
+            if 0.25*u2+z-y >= k1 { continue }
+        } else {
+            z = u1*u1*u2
+            immediate = z <= 0.25
+            if !immediate && z >= k2 { continue }
+        }
+        let (v,w) = beta_proposal(beta,u1,b)
+        if immediate || alpha*((alpha/(a+w)).ln()+v)-1.3862944 >= z.ln() {
+            return if smaller_first { a/(a+w) } else { w/(a+w) }
+        }
+    }
+}
+
+// For a,b just above 1 the denominator 2*a*b-(a+b) loses significant
+// bits. Recover the multiplication error with Dekker's split before
+// adding it to the small, exactly representable difference.
+priv fn beta_bb_denominator(a: f64, b: f64, alpha: f64) -> f64 {
+    let x = 2.0*a
+    let product = x*b
+    if b >= 2.0 { return product-alpha }
+    let split_x = 134217729.0*x
+    let split_b = 134217729.0*b
+    let xh = split_x-(split_x-x)
+    let bh = split_b-(split_b-b)
+    let xl = x-xh
+    let bl = b-bh
+    let residual = ((xh*bh-product)+xh*bl+xl*bh)+xl*bl
+    (product-alpha)+residual
+}
+
+priv fn draw_beta_bb(mut rng: Random, a: f64, b: f64, smaller_first: bool) -> f64 {
+    let alpha = a+b
+    let denominator = beta_bb_denominator(a,b,alpha)
+    let beta = if denominator.is_finite() { ((alpha-2.0)/denominator).sqrt() }
+        else { ((1.0+(a-2.0)/b)/(2.0*a-1.0-a/b)).sqrt() }
+    let gamma = a+1.0/beta
+    loop {
+        let u1 = uniform(mut rng)
+        let u2 = uniform(mut rng)
+        let (v,w) = beta_proposal(beta,u1,a)
+        let z = u1*u1*u2
+        let r = gamma*v-1.3862944
+        let s = a+r-w
+        if !(s+2.609438 >= 5.0*z) {
+            let t = z.ln()
+            if !(s > t) && r+alpha*(alpha/(b+w)).ln() < t { continue }
+        }
+        if (b+w).is_infinite() {
+            let ratio = w/b
+            return if smaller_first { ratio/(1.0+ratio) } else { 1.0/(1.0+ratio) }
+        }
+        return if smaller_first { w/(b+w) } else { b/(b+w) }
+    }
+}
+
+priv fn beta_parameter(args: Vec<Value>, slot: Option<u64>, i: u64, fallback: f64) -> f64 {
+    let .Some(index) = slot else { return fallback }
+    let column = args[index]
+    let j = i%column.len()
+    if column.is_na(j) { std.f64.NAN } else { column.nums[j] }
+}
+
+// stats::rbeta with an explicit ncp is a pair of vector calls to
+// rchisq, even for ncp=0. Consume the complete numerator stream first.
+priv fn sample_noncentral_beta(mut rng: Random, n: u64, args: Vec<Value>, slots: Vec<Option<u64>>) -> Value {
+    let out = Value { kind: .Double, nums: Vec.with_capacity(n) }
+    if n == 0 { return out }
+    for k in 1..4 {
+        if slots[k] is .Some(index) && args[index].len() == 0 {
+            for _ in 0..n { append_na(mut out) }
+            return out
+        }
+    }
+    for i in 0..n {
+        let df = 2.0*beta_parameter(args,slots[1],i,1.0)
+        let ncp = beta_parameter(args,slots[3],i,0.0)
+        out.nums.push(draw_chisq(mut rng,df,ncp))
+    }
+    for i in 0..n {
+        let df = 2.0*beta_parameter(args,slots[2],i,1.0)
+        let denominator = if df.is_finite() { draw_chisq(mut rng,df,0.0) } else { std.f64.NAN }
+        let numerator = out.nums[i]
+        out.nums[i] = numerator/(numerator+denominator)
+    }
+    out
+}

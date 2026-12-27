@@ -1,0 +1,240 @@
+namespace rblood
+
+// Tags belong to pairlist cells and call nodes. An untagged chain has
+// NULL names, even if it was assembled from a vector of empty labels.
+priv fn cell_tags(labels: Vec<str>) -> Vec<str> {
+    for label in labels { if !label.is_empty() { return labels.clone() } }
+    []
+}
+
+priv fn make_pairs(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { return Value {} }
+    for i in 0..args.len() {
+        if args[i].kind==.Missing { fail Error { message:"argument ${i+1} is empty" } }
+    }
+    Value { kind:.List,pairlist:true,items:args.clone(),names:cell_tags(names) }
+}
+
+priv fn pairs_from_vector(x: Value) -> Value fails { Error } {
+    if x.pairlist { return x.clone() }
+    if x.len()==0 { return Value {} }
+    if x.is_reference() { fail Error { message:"cannot coerce type '${storage_name(x.kind)}' to vector of type 'pairlist'" } }
+    let result = Value { kind:.List,pairlist:true,names:cell_tags(x.names) }
+    for i in 0..x.len() { result.items.push(x.at(i)) }
+    result
+}
+
+priv fn list_from_vector(x: Value) -> Value {
+    if x.kind==.List && !x.pairlist && !x.classes.contains("data.frame") { return x.clone() }
+    if x.kind==.Builtin { return Value { kind:.List,items:[Value {}] } }
+    if x.kind is .Language | .Expression | .List {
+        return Value { kind:.List,items:x.items.clone(),names:x.names.clone() }
+    }
+    let result = Value { kind:.List,names:x.names.clone(),name_na:x.name_na.clone(),name_bytes:x.name_bytes.clone() }
+    for i in 0..x.len() {
+        if x.classes.contains("factor") || x.classes.contains("Date") || x.classes.contains("POSIXct") || x.classes.contains("difftime") {
+            result.items.push(gather(x,[i],false))
+        } else { result.items.push(x.at(i)) }
+    }
+    result
+}
+
+// Atomic singleton strings keep their encoding and NA marker. Other
+// cells use the deparser, which also handles nested lists and language.
+priv fn character_cell(cell: Value, tagged: bool) -> str {
+    if cell.kind==.Missing { return "" }
+    if cell.kind==.Symbol { return cell.text(0) }
+    if cell.kind==.Character && cell.len()==1 { return cell.text(0) }
+    if cell.kind==.List {
+        let fields: Vec<str> = []
+        for i in 0..cell.items.len() {
+            let child = cell.items[i]
+            let text = if child.kind==.Character && child.len()==1 && !child.is_na(0) {
+                quote_string(child.strings[0])
+            } else { character_cell(child,cell.pairlist) }
+            fields.push(argument_text(cell.names.get_cloned(i) ?? "",text))
+        }
+        return call_text(if cell.pairlist { "pairlist" } else { "list" },fields)
+    }
+    if cell.len()==1 && (cell.is_numeric() || cell.kind is .Complex | .Raw) {
+        let text = if cell.kind==.Raw { "0x${cell.text(0)}" } else { cell.text(0) }
+        if !tagged && !cell.names.is_empty() { text=call_text("c",[argument_text(cell.names[0],text)]) }
+        if cell.kind==.Raw { return "as.raw($text)" }
+        return text
+    }
+    deparse_value(cell)
+}
+
+priv fn recursive_characters(x: Value) -> Value {
+    let out = Value { kind:.Character }
+    for cell in x.items {
+        if cell.kind==.Character && cell.len()==1 { append_element(mut out,cell,0) }
+        else { out.strings.push(character_cell(cell,x.pairlist)) }
+    }
+    out
+}
+
+// R calls and expression vectors carry cached source text alongside
+// their child values. Updating any tag or child must refresh that text.
+priv fn refresh_syntax(mut x: Value) {
+    if x.kind==.Language {
+        if x.items.is_empty() { x=Value {}; return }
+        x.names=cell_tags(x.names)
+        let call = as_call(x.items.clone(),x.names.clone()) ?? Value {}
+        x.strings = move call.strings
+    } else if x.kind==.Expression {
+        let expr = as_expression(x.items.clone(),x.names.clone())
+        x.strings = move expr.strings
+    } else if x.pairlist {
+        if x.items.is_empty() { x=Value {}; return }
+        x.names=cell_tags(x.names)
+    }
+}
+
+priv fn recursive_value(v: Value) -> bool { v.kind is .List | .Language | .Expression }
+
+// Name metadata is separate from element metadata. A missing name and a
+// literal "NA" are distinct on vectors, but pairlist tags are symbols.
+priv fn vector_names(x: Value) -> Value {
+    if x.dim.len()==1 && x.attrs.get_view("dimnames") is .Some(labels) && !labels.items.is_empty() {
+        return labels.items[0].clone()
+    }
+    if x.names.is_empty() { return Value {} }
+    Value { kind:.Character,strings:x.names.clone(),na:x.name_na.clone(),bytes:x.name_bytes.clone() }
+}
+
+priv fn reset_vector_names(mut x: Value) {
+    x.names.clear()
+    x.name_na.clear()
+    x.name_bytes.clear()
+}
+
+priv fn set_vector_names(mut x: Value, data: Value, direct: bool) fails { Error } {
+    let tags = x.pairlist || x.kind==.Language
+    if data.kind==.Null {
+        if x.dim.len()==1 {
+            let _ = x.attrs.shift_remove("dimnames")
+            if x.pairlist { return }
+        }
+        reset_vector_names(mut x)
+        refresh_syntax(mut x)
+        return
+    }
+    let n = x.len()
+    let attr_pairs = data.pairlist && !direct
+    if data.len()>n && !attr_pairs {
+        fail Error { message:"'names' attribute [${data.len()}] must be the same length as the vector [$n]" }
+    }
+    let labels = Value { kind:.Character }
+    if attr_pairs {
+        for i in 0..std.num.min(n,data.items.len()) {
+            let cell = data.items[i]
+            if cell.len()>1 && cell.kind!=.Language { fail Error { message:"incompatible 'names' argument" } }
+            if cell.len()==0 { append_na(mut labels) }
+            else if cell.kind==.List {
+                let text = recursive_characters(cell)
+                append_element(mut labels,text,0)
+            } else if cell.kind==.Language { labels.strings.push(deparse_value(cell)) }
+            else { append_element(mut labels,cell,0) }
+        }
+    } else { labels=coerce_vector(data,.Character) }
+    while labels.len()<n {
+        if attr_pairs { labels.strings.push("") } else { append_na(mut labels) }
+    }
+    if n==0 { reset_vector_names(mut x); return }
+    if x.dim.len()==1 {
+        if tags && attr_pairs && data.len()<n { fail Error { message:"attempt to use zero-length variable name" } }
+        x.attrs.insert("dimnames",Value { kind:.List,items:[labels.clone()] })
+        if !tags { reset_vector_names(mut x); return }
+    }
+    if tags {
+        for i in 0..labels.len() {
+            if byte_mark(labels,i) { fail reject_bytes() }
+            if labels.is_na(i) { labels.strings[i]="NA" }
+            if labels.strings[i].len()>10000 { fail Error { message:"variable names are limited to 10000 bytes" } }
+        }
+        x.names=cell_tags(labels.strings)
+        x.name_na.clear()
+        x.name_bytes.clear()
+    } else {
+        x.names=move labels.strings
+        x.name_na=move labels.na
+        x.name_bytes=move labels.bytes
+    }
+    refresh_syntax(mut x)
+}
+
+priv fn copy_selected_name(mut out: Value, x: Value, i: u64) {
+    let target = out.names.len()
+    out.names.push(x.names.get_cloned(i) ?? "")
+    if (i>=x.names.len() || (x.name_na.get_cloned(i) ?? false)) && x.kind!=.Language {
+        while out.name_na.len()<target { out.name_na.push(false) }
+        out.name_na.push(true)
+    }
+    if x.name_bytes.get_cloned(i) ?? false {
+        while out.name_bytes.len()<target { out.name_bytes.push(false) }
+        out.name_bytes.push(true)
+    }
+}
+
+priv fn pair_replacement(v: Value, name: str, args: Vec<Value>) -> Value fails { Error } {
+    // The vector replacement primitive works on a list copy of the
+    // chain. Double brackets and $ instead edit individual cells.
+    let single = name!="[<-"
+    let values = args.clone()
+    let as_list = Value { kind:.List,items:v.items.clone(),names:v.names.clone() }
+    if single {
+        as_list.attrs=v.attrs.clone()
+        as_list.classes=v.classes.clone()
+        as_list.dim=v.dim.clone()
+        as_list.s4=v.s4
+    }
+    values[0]=move as_list
+    let index = args[1]
+    let remove = args[args.len()-1].kind==.Null
+    let head_removed = false
+    if name=="[[<-" && args.len()==3 && index.len()==1 {
+        if index.kind is .Integer | .Double | .Logical {
+            if index.is_na(0) || !index.nums[0].is_finite() || index.nums[0]==0.0 { return v.clone() }
+            if index.kind==.Logical {
+                if remove { return Value {} }
+                fail Error { message:"invalid subscript in list assign" }
+            }
+        }
+        if remove {
+            let positions = subscripts(index,v.len(),v.names)?
+            if positions.len()!=1 || positions[0]>=v.len() { fail Error { message:"subscript out of bounds" } }
+            head_removed=positions[0]==0
+        }
+    } else if name=="$<-" && remove {
+        let at = name_index(v.names,index.text(0),false)
+        if at==NA_INDEX { return v.clone() }
+        head_removed=at==0
+    }
+    let out = replace_subset(name,values)?
+    if v.kind==.Language && !head_removed {
+        if out.items.is_empty() { fail Error { message:"result is zero-length and so cannot be a language object" } }
+        out.kind=.Language
+    } else if single { out.pairlist=true }
+    refresh_syntax(mut out)
+    out
+}
+
+priv fn replace_nested(v: Value, path: Value, rhs: Value) -> Value fails { Error } {
+    if path.len()>160 { fail Error { message:"recursive indexing nested too deeply" } }
+    let parents: Vec<Value> = []
+    let obj = v.clone()
+    for i in 0..(path.len()-1) {
+        if !recursive_value(obj) { fail Error { message:"recursive indexing failed at level ${i+1}" } }
+        let child = subset("[[",[obj.clone(),path.at(i)],["",""])?
+        if child.kind==.Null { fail Error { message:"no such index at level ${i+1}" } }
+        parents.push(move obj)
+        obj=move child
+    }
+    let result = replace_subset("[[<-",[obj,path.at(path.len()-1),rhs.clone()])?
+    while !parents.is_empty() {
+        let parent = parents.pop() ?? Value {}
+        result=replace_subset("[[<-",[parent,path.at(parents.len()),result.clone()])?
+    }
+    result
+}

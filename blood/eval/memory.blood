@@ -62,6 +62,7 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         for x in plan.constants { cells += value_cells(x) }
     }
     cells += s.random.words.len()
+    for x in s.literals { cells += value_cells(x) }
     for frame in s.frames {
         nodes += frame.locals.len()
         for key in frame.locals.keys_view() {

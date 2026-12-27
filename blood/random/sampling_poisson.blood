@@ -1,0 +1,78 @@
+namespace rblood
+
+// Ahrens and Dieter's modified normal proposal, following
+// crates/r-math/src/dist/poisson.rs. All state here depends only on mu.
+// Delay the Hermite correction until both fast acceptance tests fail.
+priv struct PoissonEnvelope {
+    scale: f64
+    omega: f64
+    c0: f64
+    c1: f64
+    c2: f64
+    c3: f64
+}
+
+priv fn poisson_envelope(mu: f64, scale: f64) -> PoissonEnvelope {
+    let b1 = 0.0416666666666666667/mu
+    let b2 = 0.3*b1*b1
+    let c3 = 0.1428571428571428571*b1*b2
+    PoissonEnvelope {
+        scale,
+        omega: 0.39894228040143267794/scale,
+        c0: 1.0-b1+3.0*b2-15.0*c3,
+        c1: b1-6.0*b2+45.0*c3,
+        c2: b2-15.0*c3,
+        c3
+    }
+}
+
+priv fn poisson_log_factor(mu: f64, candidate: f64) -> (f64,f64) {
+    if candidate < 10.0 {
+        let factorials: [f64;10] = [1.0,1.0,2.0,6.0,24.0,120.0,720.0,5040.0,40320.0,362880.0]
+        return (-mu,mu.pow(candidate)/factorials[candidate.to_u64()])
+    }
+    let correction = 0.0833333333333333333/candidate
+    correction *= 1.0-4.8*correction*correction
+    let difference = mu-candidate
+    let v = difference/candidate
+    // Near the mode, evaluate log(1+v)-v without cancellation.
+    let exponent = if v.abs() <= 0.25 {
+        let polynomial = ((((((0.1250060*v-0.1384794)*v+0.1421878)*v-0.1661269)*v+0.2000118)*v-0.2500068)*v+0.3333333)*v-0.5
+        candidate*v*v*polynomial-correction
+    } else { candidate*(1.0+v).ln()-difference-correction }
+    (exponent,0.39894228040143267794/candidate.sqrt())
+}
+
+// Quotient and hat tests share the Poisson and normal density factors.
+priv fn poisson_accept(env: PoissonEnvelope, mu: f64, candidate: f64, u: f64, e: f64, hat: bool) -> bool {
+    let (px,py) = poisson_log_factor(mu,candidate)
+    let z = (0.5-(mu-candidate))/env.scale
+    let x = z*z
+    let fx = -0.5*x
+    let fy = env.omega*(((env.c3*x+env.c2)*x+env.c1)*x+env.c0)
+    if hat { return (0.1069/mu)*u.abs() <= py*(px+e).exp()-fy*(fx+e).exp() }
+    fy-u*fy <= py*(px-fx).exp()
+}
+
+priv fn draw_large_poisson(mut rng: Random, mu: f64) -> f64 {
+    let scale = mu.sqrt()
+    let g = mu+scale*draw_normal(mut rng)
+    let candidate = g.floor()
+    let squeeze: f64 = 0.0
+    if g >= 0.0 {
+        if candidate >= (mu-1.1484).floor() { return candidate }
+        let difference = mu-candidate
+        squeeze = uniform(mut rng)
+        if 6.0*mu*mu*squeeze >= difference*difference*difference { return candidate }
+    }
+    let env = poisson_envelope(mu,scale)
+    if g >= 0.0 && poisson_accept(env,mu,candidate,squeeze,0.0,false) { return candidate }
+    loop {
+        let e = draw_exponential(mut rng)
+        let u = 2.0*uniform(mut rng)-1.0
+        let t = if u < 0.0 { 1.8-e } else { 1.8+e }
+        if t <= -0.6744 { continue }
+        let k = (mu+scale*t).floor()
+        if poisson_accept(env,mu,k,u,e,true) { return k }
+    }
+}

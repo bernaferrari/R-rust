@@ -76,8 +76,9 @@ priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
     }
     for i in indices {
         append_element(mut out, v, i)
-        if named && !v.names.is_empty() { out.names.push(v.names.get_cloned(i) ?? "") }
+        if named && !v.names.is_empty() { copy_selected_name(mut out,v,i) }
     }
+    refresh_syntax(mut out)
     out
 }
 
@@ -130,6 +131,10 @@ priv fn matrix_subset(v: Value, a: Value, b: Value, drop: bool) -> Value fails {
 }
 
 priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len()==1 && name=="[" {
+        if args[0].pairlist { return list_from_vector(args[0]) }
+        return args[0].clone()
+    }
     if args.len() < 2 { fail Error { message: "no index specified" } }
     let v = args[0]
     if v.kind is .Null { return Value {} }
@@ -167,7 +172,8 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             let index = args[1].at(j)
             let i = if index.kind is .Character {
                 let partial = numeric_arg(args, names, "exact", std.u64.MAX, 1.0) == 0.0
-                name_index(current.names, index.text(0), partial)
+                let labels = if current.dim.len()==1 { axis_labels(current,0) } else { current.names.clone() }
+                name_index(labels, index.text(0), partial)
             } else if index.kind is .Logical {
                 if index.is_na(0) || index.nums[0] == 0.0 { NA_INDEX } else { 0 }
             } else {
@@ -175,7 +181,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
                 if selected.len() != 1 { fail Error { message: "subscript out of bounds" } }
                 selected[0]
             }
-            if i == NA_INDEX && current.kind is .List { return Value {} }
+            if i == NA_INDEX && recursive_value(current) { return Value {} }
             if i >= current.len() { fail Error { message: "subscript out of bounds" } }
             let item = if current.classes.contains("factor") { gather(current, [i], false) } else { current.at(i) }
             current = move item
@@ -186,7 +192,23 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     if v.classes.contains("factor") && io_flag(args, names, "drop", std.u64.MAX, false) {
         return grouped_factor(gather(v, subscripts(args[1], v.len(), v.names)?, true), true)?
     }
-    if args[1].kind is .Missing { return v.clone() }
+    if args[1].kind is .Missing {
+        if v.pairlist { return list_from_vector(v) }
+        return v.clone()
+    }
+    if v.dim.len()==1 {
+        let labels = vector_names(v)
+        let idx = subscripts(args[1],v.len(),labels.strings)?
+        let result = gather(v,idx,false)
+        if !drop || result.len()!=1 {
+            result.dim=[result.len()]
+            if labels.kind!=.Null {
+                let selected = gather(labels,idx,false)
+                result.attrs.insert("dimnames",Value { kind:.List,items:[selected] })
+            }
+        }
+        return result
+    }
     gather(v, subscripts(args[1], v.len(), v.names)?, true)
 }
 
@@ -216,21 +238,40 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
     if v.classes.contains("data.frame") { return replace_frame(name, args)? }
+    if name=="[[<-" && args.len()==3 && args[1].len()>1 && recursive_value(v) {
+        return replace_nested(v,args[1],args[2])?
+    }
+    if v.pairlist || v.kind==.Language { return pair_replacement(v,name,args)? }
+    if v.is_reference() { fail Error { message:"object of type '${storage_name(v.kind)}' is not subsettable" } }
     let rhs = args[args.len() - 1]
-    let labels = v.names.clone()
+    let labels = if v.dim.len()==1 { axis_labels(v,0) } else { v.names.clone() }
     let idx = replacement_indices(v, args, mut labels)?
     let single = name != "[<-"
     if single && v.classes.contains("factor") && rhs.len() != 1 { fail Error { message: "invalid factor replacement" } }
     if single && idx.len() != 1 { fail Error { message: "subscript out of bounds" } }
-    if v.kind is .List && rhs.kind is .Null {
+    if recursive_value(v) && rhs.kind is .Null {
+        if args.len()==4 && single { fail Error { message:"incompatible types (from list to NULL) in [[ assignment" } }
+        if single && (idx.is_empty() || idx[0]>=v.len()) { return v.clone() }
+        let deleted: Set<u64> = Set.new()
+        let any_deleted=false
+        for i in idx { if i<v.len() { let _ = deleted.insert(i); any_deleted=true } }
+        if !any_deleted { return v.clone() }
         let keep: Vec<u64> = []
-        for i in 0..v.len() { if !idx.contains(i) { keep.push(i) } }
-        let out = gather(v, keep, true)
+        for i in 0..v.len() { if !deleted.contains(i) { keep.push(i) } }
+        let out = gather(v,keep,true)
+        if v.dim.len()==1 && !labels.is_empty() {
+            out.names.clear()
+            for i in keep { out.names.push(labels.get_cloned(i) ?? "") }
+        }
         out.classes = v.classes.clone()
         out.attrs = v.attrs.clone()
+        out.s4 = v.s4
+        let _ = out.attrs.remove("dimnames")
+        refresh_syntax(mut out)
         return out
     }
-    let boxed = single && (name == "$<-" || v.kind is .List)
+    let boxed = (single && (name == "$<-" || recursive_value(v))) ||
+        (recursive_value(v) && (rhs.is_reference() || rhs.kind==.Language))
     if !boxed && rhs.len() == 0 && !idx.is_empty() {
         fail Error { message: "replacement has length zero" }
     }
@@ -248,9 +289,13 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     let factor = v.classes.contains("factor")
     let codes = if factor { factor_replacement(v.levels, rhs) } else { Value {} }
-    let kind = if factor { Type.Integer } else if boxed { Type.List } else { common_type(v.kind, rhs.kind) }
-    let out = Value { kind, names: move labels, classes: v.classes.clone(), levels: v.levels.clone(), missing_level: v.missing_level, attrs: v.attrs.clone() }
-    if v.len() == n { out.dim = v.dim.clone() }
+    let kind = if factor { Type.Integer } else if v.kind==.Expression { Type.Expression } else if boxed { Type.List } else { common_type(v.kind, rhs.kind) }
+    let out = Value { kind, names: move labels, classes: v.classes.clone(), levels: v.levels.clone(),
+        missing_level:v.missing_level,attrs:v.attrs.clone(),s4:v.s4,name_na:v.name_na.clone(),name_bytes:v.name_bytes.clone() }
+    if v.len()==n {
+        out.dim=v.dim.clone()
+        if v.dim.len()==1 { reset_vector_names(mut out) }
+    } else { let _ = out.attrs.remove("dimnames") }
     if !out.names.is_empty() && out.names.len() < n {
         out.names.reserve(n - out.names.len())
         while out.names.len() < n { out.names.push("") }
@@ -262,6 +307,7 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
             else { append_element(mut out, rhs, j % rhs.len()) }
         } else { append_element(mut out, v, i) }
     }
+    refresh_syntax(mut out)
     out
 }
 

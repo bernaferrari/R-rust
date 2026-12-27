@@ -64,10 +64,11 @@ priv fn format_general(x: f64, precision: u64, alternate: bool) -> str {
 priv fn format_conversion(spec: Conversion, x: Value, i: u64) -> str fails { Error } {
     if x.is_na(i) { return field("NA", "", spec, false) }
     if spec.code == 's' {
-        let s = factor_label(x, i)
+        let s = if x.kind is .List | .Expression { character_cell(x.items[i],x.pairlist) } else { factor_label(x,i) }
         let n = std.num.min(s.len(), spec.precision ?? s.len())
         return field(s[0..s.floor_char_boundary(n)], "", spec, false)
     }
+    if x.kind is .List | .Expression { fail Error { message:"unsupported type" } }
     if i >= x.nums.len() { fail Error { message: "invalid format for character argument" } }
     let value = x.nums[i]
     let sign = if value.to_bits() >= std.f64.SIGN { "-" } else if spec.plus { "+" } else if spec.space { " " } else { "" }
@@ -151,6 +152,11 @@ priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
     if args[0].kind != .Character { fail Error { message: "'fmt' is not a character vector" } }
     let result = Value { kind: .Character }
     let n: u64 = 0
+    for k in 1..args.len() {
+        if args[k].kind is .Language | .Symbol | .Closure | .Builtin | .Environment {
+            fail Error { message:"invalid type of argument[$k]: '${storage_name(args[k].kind)}'" }
+        }
+    }
     for arg in args {
         if arg.len() == 0 { return result }
         n = std.num.max(n, arg.len())

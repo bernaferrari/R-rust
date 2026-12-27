@@ -1,0 +1,168 @@
+namespace rblood
+
+// Symmetry reduces sampling without replacement to the smaller colour
+// and the smaller of the two complementary samples. HIN and H2PE then
+// work with exactly representable integer-valued doubles, following
+// crates/r-math/src/dist/hypergeometric.rs.
+priv struct HyperSample {
+    first: f64
+    second: f64
+    count: f64
+    mode: f64
+    low: f64
+    high: f64
+}
+
+priv fn hyper_log_factorial(n: f64) -> f64 {
+    if n < 0.0 { return -1.0 }
+    if n <= 7.0 {
+        let small: [f64;8] = [0.0,0.0,0.6931471805599453,1.791759469228055,
+            3.1780538303479456,4.787491742782046,6.579251212010101,8.525161361065415]
+        return small[n.to_u64()]
+    }
+    (n+0.5)*n.ln()-n+0.9189385332046727+(0.0833333333333333-0.00277777777777778/(n*n))/n
+}
+
+priv fn hyper_inverse(mut rng: Random, h: HyperSample) -> f64 {
+    let total = h.first+h.second
+    let log_start = if h.count < h.second {
+        hyper_log_factorial(h.second)+hyper_log_factorial(total-h.count)-
+            hyper_log_factorial(h.second-h.count)-hyper_log_factorial(total)
+    } else {
+        hyper_log_factorial(h.first)+hyper_log_factorial(h.count)-
+            hyper_log_factorial(h.count-h.second)-hyper_log_factorial(total)
+    }
+    let start = (log_start+57.5646273248511421).exp()
+    if !(start > 0.0) { return std.f64.NAN }
+    loop {
+        let mass = start
+        let x = h.low
+        let u = uniform(mut rng)*1e25
+        while u > mass {
+            u -= mass
+            mass *= (h.first-x)*(h.count-x)
+            x += 1.0
+            if x > h.high { break }
+            mass = mass/x/(h.second-h.count+x)
+        }
+        if x <= h.high { return x }
+    }
+}
+
+priv fn hyper_log_ratio(h: HyperSample, at_mode: f64, y: f64) -> f64 {
+    at_mode-hyper_log_factorial(y)-hyper_log_factorial(h.first-y)-
+        hyper_log_factorial(h.count-y)-hyper_log_factorial(h.second-h.count+y)
+}
+
+priv fn hyper_term(x: f64, scale: f64) -> f64 {
+    let value = scale*(x*x*x*x)
+    if x < 0.0 { value/(1.0+x) } else { value }
+}
+
+// Compare with a ratio of neighboring masses for small arguments. At
+// larger modes use the two polynomial bounds before evaluating logs.
+priv fn hyper_accept(h: HyperSample, at_mode: f64, y: f64, v: f64) -> bool {
+    let m = h.mode
+    if m < 100.0 || y <= 50.0 {
+        let ratio: f64 = 1.0
+        let i = m.min(y)
+        while i < y {
+            i += 1.0
+            ratio = ratio*(h.first-i+1.0)*(h.count-i+1.0)/(h.second-h.count+i)/i
+        }
+        while i < m {
+            i += 1.0
+            ratio = ratio*i*(h.second-h.count+i)/(h.first-i+1.0)/(h.count-i+1.0)
+        }
+        return v <= ratio
+    }
+    let delta = y-m
+    let y1 = y+1.0
+    let yn = h.first-y+1.0
+    let yk = h.count-y+1.0
+    let nk = h.second-h.count+y+1.0
+    let r = -delta/y1
+    let s = delta/yn
+    let t = delta/yk
+    let e = -delta/nk
+    let g = yn*yk/(y1*nk)-1.0
+    let dg = if g < 0.0 { 1.0+g } else { 1.0 }
+    let gu = g*(1.0+g*(-0.5+g/3.0))
+    let gl = gu-0.25*(g*g*g*g)/dg
+    let xm = m+0.5
+    let xn = h.first-m+0.5
+    let xk = h.count-m+0.5
+    let nm = h.second-h.count+xm
+    let upper = y*gu-m*gl+0.0034+
+        xm*r*(1.0+r*(-0.5+r/3.0))+
+        xn*s*(1.0+s*(-0.5+s/3.0))+
+        xk*t*(1.0+t*(-0.5+t/3.0))+
+        nm*e*(1.0+e*(-0.5+e/3.0))
+    let log_v = v.ln()
+    if log_v > upper { return false }
+    let correction = hyper_term(r,xm)+hyper_term(s,xn)+hyper_term(t,xk)+hyper_term(e,nm)
+    let lower = upper-0.25*correction+(y+m)*(gl-gu)-0.0078
+    if log_v < lower { return true }
+    log_v <= hyper_log_ratio(h,at_mode,y)
+}
+
+priv fn hyper_h2pe(mut rng: Random, h: HyperSample) -> f64 {
+    let total = h.first+h.second
+    let scale = ((total-h.count)*h.count*h.first*h.second/(total-1.0)/total/total).sqrt()
+    let d = (1.5*scale).trunc()+0.5
+    let left = h.mode-d+0.5
+    let right = h.mode+d+0.5
+    let at_mode = hyper_log_factorial(h.mode)+hyper_log_factorial(h.first-h.mode)+
+        hyper_log_factorial(h.count-h.mode)+hyper_log_factorial(h.second-h.count+h.mode)
+    let kl = hyper_log_ratio(h,at_mode,left).exp()
+    let kr = hyper_log_ratio(h,at_mode,right-1.0).exp()
+    let rate_left = -(left*(h.second-h.count+left)/(h.first-left+1.0)/(h.count-left+1.0)).ln()
+    let rate_right = -((h.first-right+1.0)*(h.count-right+1.0)/right/(h.second-h.count+right)).ln()
+    let rectangle = d+d
+    let area_left = rectangle+kl/rate_left
+    let area = area_left+kr/rate_right
+    for proposal in 1..=10000 {
+        let u = uniform(mut rng)*area
+        let v = uniform(mut rng)
+        if proposal == 10000 { return std.f64.NAN }
+        let x: f64 = 0.0
+        if u < rectangle {
+            x = (left+u).trunc()
+        } else if u <= area_left {
+            x = (left+v.ln()/rate_left).trunc()
+            if x < h.low { continue }
+            v = v*(u-rectangle)*rate_left
+        } else {
+            x = (right-v.ln()/rate_right).trunc()
+            if x > h.high { continue }
+            v = v*(u-area_left)*rate_right
+        }
+        if hyper_accept(h,at_mode,x,v) { return x }
+    }
+    std.f64.NAN
+}
+
+priv fn draw_hypergeometric(mut rng: Random, m: f64, n: f64, k: f64) -> f64 {
+    if !m.is_finite() || !n.is_finite() || !k.is_finite() { return std.f64.NAN }
+    let white = m.round_ties_even()
+    let black = n.round_ties_even()
+    let draws = k.round_ties_even()
+    let total = white+black
+    if white < 0.0 || black < 0.0 || draws < 0.0 || draws > total { return std.f64.NAN }
+    if total > 2147483647.0 || draws >= 2147483647.0 {
+        if draws == 1.0 { return draw_binomial(mut rng,1.0,white/total) }
+        let law = Law { family: .Hypergeometric, a: white, b: black, c: draws }
+        return law.quantile(uniform(mut rng),false,false)
+    }
+    let complement = draws+draws >= total
+    let count = if complement { total-draws } else { draws }
+    let first = white.min(black)
+    let second = white.max(black)
+    let mode = ((count+1.0)*(first+1.0)/(total+2.0)).trunc()
+    let h = HyperSample { first, second, count, mode, low: (count-second).max(0.0), high: first.min(count) }
+    let x = if h.low == h.high { h.high }
+        else if mode-h.low < 10.0 { hyper_inverse(mut rng,h) }
+        else { hyper_h2pe(mut rng,h) }
+    if complement { return if white > black { draws-black+x } else { white-x } }
+    if white > black { draws-x } else { x }
+}
