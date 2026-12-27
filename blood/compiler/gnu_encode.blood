@@ -1,6 +1,6 @@
 namespace rblood
 
-// Compile a portable companion to the local plan. Operand indices address
+// Emit the same instruction stream that the VM will execute. Operand indices address
 // the pool, jump offsets are absolute word offsets including the version,
 // and constant zero is always the unevaluated expression.
 priv fn bc_add(mut out: GnuCode, x: Value) -> u64 {
@@ -25,7 +25,16 @@ priv fn bc_operator(name: str, n: u64) -> u64 {
             "log" => 116
             "seq_along" => 121
             "seq_len" => 122
-            _ => 0
+            "is.null" => 75
+            "is.logical" => 76
+            "is.integer" => 77
+            "is.double" => 78
+            "is.complex" => 79
+            "is.character" => 80
+            "is.symbol" | "is.name" => 81
+            "is.object" => 82
+            "is.numeric" => 83
+            _ => if math1_names().contains(name) { 118 } else { 0 }
         }
     }
     if n != 2 { return 0 }
@@ -43,102 +52,53 @@ priv fn bc_operator(name: str, n: u64) -> u64 {
         ">" => 56
         "&" => 57
         "|" => 58
+        "log" => 117
         ":" => 120
         _ => 0
     }
 }
 
-priv fn bc_emit_expression(mut out: GnuCode, expr: Value, index: u64, depth: u64) fails { Error } {
-    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
-    if expr.kind == .Null { out.words.nums.push(17.0); return }
-    if expr.kind == .Symbol {
-        let name = expr.text(0)
-        if name == "..." { out.words.nums.push(60.0); return }
-        let dots = name.len() > 2 && name.starts_with("..") &&
-            (for b in std.bytes.of_str(name[2..name.len()]) { if b < '0' || b > '9' { break false } } else { true })
-        bc_put(mut out,if dots { 21 } else { 20 },index)
-        return
-    }
-    if expr.kind != .Language { bc_put(mut out,16,index); return }
-    if expr.items.is_empty() { fail bc_invalid() }
-    let head = expr.items[0]
-    let name = if head.kind == .Symbol { head.text(0) } else { "" }
-    let n = expr.items.len()-1
-    let op = bc_operator(name,n)
-    for i in 1..expr.items.len() {
-        if expr.items[i].kind == .Missing || (expr.items[i].kind == .Symbol && expr.items[i].text(0) == "...") ||
-            !(expr.names.get_cloned(i) ?? "").is_empty() { op = 0 }
-    }
-    if op != 0 {
-        bc_put(mut out,123,index)
-        let patch = out.words.nums.len()
-        out.words.nums.push(0.0)
-        for i in 1..expr.items.len() {
-            let k = bc_add(mut out,expr.items[i])
-            bc_emit_expression(mut out,expr.items[i],k,depth+1)?
-        }
-        bc_put(mut out,op,index)
-        let after = out.words.nums.len()
-        out.words.nums[patch] = after.to_f64()
-        return
-    }
-    if name == "{" && n > 0 {
-        for i in 1..expr.items.len() {
-            if i > 1 { out.words.nums.push(4.0) }
-            let k = bc_add(mut out,expr.items[i])
-            bc_emit_expression(mut out,expr.items[i],k,depth+1)?
-        }
-        return
-    }
-    if name == "if" && (n == 2 || n == 3) {
-        let cond = bc_add(mut out,expr.items[1])
-        bc_emit_expression(mut out,expr.items[1],cond,depth+1)?
-        bc_put(mut out,3,index)
-        let otherwise = out.words.nums.len()
-        out.words.nums.push(0.0)
-        let yes = bc_add(mut out,expr.items[2])
-        bc_emit_expression(mut out,expr.items[2],yes,depth+1)?
-        bc_put(mut out,2,0)
-        let target = out.words.nums.len()
-        out.words.nums[otherwise] = target.to_f64()
-        if n == 3 {
-            let no = bc_add(mut out,expr.items[3])
-            bc_emit_expression(mut out,expr.items[3],no,depth+1)?
-        } else {
-            out.words.nums.push(17.0)
-            out.words.nums.push(15.0)
-        }
-        let end = out.words.nums.len()
-        out.words.nums[target-1] = end.to_f64()
-        return
-    }
-    if (name is "<-" | "=" | "<<-") && n == 2 && expr.items[1].kind == .Symbol {
-        let rhs = bc_add(mut out,expr.items[2])
-        bc_emit_expression(mut out,expr.items[2],rhs,depth+1)?
-        let lhs = bc_add(mut out,expr.items[1])
-        bc_put(mut out,if name == "<<-" { 95 } else { 22 },lhs)
-        out.words.nums.push(15.0)
-        return
-    }
-    // MAKEPROM accepts unevaluated language objects, including calls and
-    // symbols. The receiving GNU interpreter chooses when to force them.
-    let fn_index = bc_add(mut out,head)
-    if head.kind == .Symbol { bc_put(mut out,23,fn_index) }
-    else {
-        bc_emit_expression(mut out,head,fn_index,depth+1)?
-        out.words.nums.push(28.0)
-    }
-    bc_emit_arguments(mut out,expr,index)
+priv fn bc_placeholder(mut out: GnuCode) -> u64 {
+    let word = out.words.nums.len()
+    out.words.nums.push(0.0)
+    word
 }
 
-priv fn bc_emit_arguments(mut out: GnuCode, expr: Value, index: u64) {
+priv fn bc_patch(mut out: GnuCode, word: u64) {
+    let here = out.words.nums.len()
+    out.words.nums[word] = here.to_f64()
+}
+
+priv fn bc_child(mut s: Runtime, mut out: GnuCode, expr: Value, depth: u64) fails { Error } {
+    let index = bc_add(mut out,expr)
+    bc_emit_expression(mut s,mut out,expr,index,depth+1)?
+}
+
+priv fn bc_plain_logical(x: Value) -> bool {
+    x.kind == .Logical && x.len() == 1 && !x.is_na(0) && x.names.is_empty() &&
+        x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty()
+}
+
+priv fn bc_emit_arguments(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64,
+        depth: u64, compile_args: bool) fails { Error } {
     for i in 1..expr.items.len() {
         let arg = expr.items[i]
         if arg.kind == .Missing { out.words.nums.push(30.0) }
         else if arg.kind == .Symbol && arg.text(0) == "..." { out.words.nums.push(32.0); continue }
-        else {
-            let k = bc_add(mut out,arg)
+        else if arg.kind == .Null { out.words.nums.push(35.0) }
+        else if bc_plain_logical(arg) { out.words.nums.push(if arg.nums[0] == 0.0 { 37.0 } else { 36.0 }) }
+        else if arg.kind is .Language | .Symbol {
+            // A nested plan retains constant zero as its promise expression.
+            // Even a compiled argument remains inspectable by substitute().
+            let promise = if compile_args {
+                let id = bc_emit_body(mut s,arg,depth+1)?
+                bytecode_value(s,id)?
+            } else { arg.clone() }
+            let k = bc_add(mut out,promise)
             bc_put(mut out,29,k)
+        } else {
+            let k = bc_add(mut out,arg)
+            bc_put(mut out,34,k)
         }
         let key = expr.names.get_cloned(i) ?? ""
         if !key.is_empty() {
@@ -149,16 +109,99 @@ priv fn bc_emit_arguments(mut out: GnuCode, expr: Value, index: u64) {
     bc_put(mut out,38,index)
 }
 
-priv fn emit_gnu_code(mut s: Runtime, expr: Value) -> u64 fails { Error } {
-    let out = GnuCode { constants: [expr.clone()] }
-    let level = s.compiler_options.lookup("optimize") ?? integer(2)
-    if level.nums[0] == 0.0 && expr.kind == .Language && !expr.items.is_empty() && expr.items[0].kind == .Symbol {
-        let fun = bc_add(mut out,expr.items[0])
+priv fn bc_emit_call(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64, optimize: bool) fails { Error } {
+    let head = expr.items[0]
+    let name = if head.kind is .Symbol | .Character { head.text(0) } else { "" }
+    if !name.is_empty() {
+        let fun = bc_add(mut out,symbol(name))
         bc_put(mut out,23,fun)
-        bc_emit_arguments(mut out,expr,0)
-    } else { bc_emit_expression(mut out,expr,0,0)? }
+    } else {
+        bc_child(mut s,mut out,head,depth)?
+        out.words.nums.push(28.0)
+    }
+    // GETFUN also handles masked specials and non-standard evaluation.
+    bc_emit_arguments(mut s,mut out,expr,index,depth,optimize && !vm_syntax_call(name))?
+}
+
+priv fn bc_emit_operator(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64, op: u64) fails { Error } {
+    bc_put(mut out,123,index)
+    let guard = bc_placeholder(mut out)
+    for i in 1..expr.items.len() { bc_child(mut s,mut out,expr.items[i],depth)? }
+    if op >= 75 && op <= 83 { out.words.nums.push(op.to_f64()) }
+    else {
+        bc_put(mut out,op,index)
+        if op == 118 {
+            let names = math1_names()
+            let .Ok(k) = try names.index_of(expr.items[0].text(0)) else { fail bc_invalid() }
+            out.words.nums.push(k.to_f64())
+        }
+    }
+    bc_patch(mut out,guard)
+}
+
+priv fn bc_emit_expression(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64) fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    if out.words.nums.len() >= MAX_LENGTH || out.constants.len() > MAX_LENGTH { fail bc_invalid() }
+    if expr.kind == .Null { out.words.nums.push(17.0); return }
+    if bc_plain_logical(expr) { out.words.nums.push(if expr.nums[0] == 0.0 { 19.0 } else { 18.0 }); return }
+    if expr.kind == .Symbol {
+        let name = expr.text(0)
+        if name == "..." { out.words.nums.push(60.0); return }
+        bc_put(mut out,if dots_number(name).is_some() { 21 } else { 20 },index)
+        return
+    }
+    if expr.kind != .Language { bc_put(mut out,16,index); return }
+    if expr.items.is_empty() { fail bc_invalid() }
+    let head = expr.items[0]
+    let name = if head.kind == .Symbol { head.text(0) } else { "" }
+    let n = expr.items.len()-1
+    let level = s.compiler_options.lookup("optimize") ?? integer(2)
+    let optimize = level.numeric_at(0) > 0.0
+    if name == "function" && (n == 2 || n == 3) {
+        let plan = bc_emit_body(mut s,expr.items[2],depth+1)?
+        let parts = [expr.items[1].clone(),bytecode_value(s,plan)?]
+        if n == 3 { parts.push(expr.items[3].clone()) }
+        let declaration = bc_add(mut out,Value { kind: .List,items: move parts })
+        bc_put(mut out,41,declaration)
+        return
+    }
+    if !optimize { bc_emit_call(mut s,mut out,expr,index,depth,false)?; return }
+    if bc_emit_vector(mut s,mut out,expr,index,depth)? { return }
+    if bc_emit_control(mut s,mut out,expr,index,depth,name)? { return }
+    let op = bc_operator(name,n)
+    if op != 0 && expr.names.is_empty() {
+        for i in 1..expr.items.len() {
+            if expr.items[i].kind == .Missing || (expr.items[i].kind == .Symbol && expr.items[i].text(0) == "...") { op = 0 }
+        }
+        if op != 0 { bc_emit_operator(mut s,mut out,expr,index,depth,op)?; return }
+    }
+    if bc_emit_eager(mut s,mut out,expr,index,depth,name)? { return }
+    if primitive_special(name) && name != "function" {
+        bc_put(mut out,123,index)
+        let guard = bc_placeholder(mut out)
+        bc_put(mut out,40,index)
+        bc_patch(mut out,guard)
+        return
+    }
+    bc_emit_call(mut s,mut out,expr,index,depth,true)?
+}
+
+priv fn bc_emit_body(mut s: Runtime, expr: Value, depth: u64) -> u64 fails { Error } {
+    let out = GnuCode { constants: [expr.clone()] }
+    bc_emit_expression(mut s,mut out,expr,0,depth)?
     out.words.nums.push(1.0)
-    let id = s.gnu_code.len()
-    s.gnu_code.push(move out)
-    id
+    install_bytecode(mut s,move out)?
+}
+
+// A rejected nested body must not leave executable children in the arenas.
+priv fn emit_gnu_code(mut s: Runtime, expr: Value) -> u64 fails { Error } {
+    let before = s.gnu_code.len()
+    let plans = s.plans.len()
+    bc_emit_body(mut s,expr,0) catch {
+        Error { message,call } => {
+            s.gnu_code.truncate(before)
+            s.plans.truncate(plans)
+            fail Error { message,call }
+        }
+    }
 }

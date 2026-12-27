@@ -138,8 +138,12 @@ priv fn validate_import_code(s: Runtime, plan: Option<u64>, bytecode: Option<u64
     if plan is .Some(id) && (id >= s.plans.len() || s.plans[id].code.is_empty()) {
         fail Error { message: "invalid compiled expression reference" }
     }
-    if bytecode is .Some(id) && (id >= s.gnu_code.len() || s.gnu_code[id].constants.is_empty()) {
-        fail Error { message: "invalid bytecode reference" }
+    if bytecode is .Some(id) {
+        if id >= s.gnu_code.len() || s.gnu_code[id].constants.is_empty() { fail Error { message: "invalid bytecode reference" } }
+        if s.gnu_code[id].plan != plan { fail Error { message: "bytecode and execution plan do not match" } }
+    }
+    if plan is .Some(id) && bytecode != .Some(s.plans[id].bytecode) {
+        fail Error { message: "execution plan requires its original bytecode" }
     }
 }
 

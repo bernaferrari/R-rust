@@ -1,63 +1,183 @@
 namespace rblood
 
-// Restart invocation unwinds to the dynamic frame that installed it. The
-// handler runs after uninstalling the restart, even if it raises an error.
+// Restart IDs share a namespace with exiting handlers. The name is for
+// lookup only: a saved restart can never target a newer one of that name.
 priv struct Restart {
     id: u64
     name: str
-    handler: Value
+    handler: Value = Value {}
+    description: str = ""
+    predicate: Value = Value {}
+    interactive: Value = Value {}
+    exit: Value = Value {}
+    original: Value = Value {}
+    owner: Option<u64> = .None
 }
 
-priv fn restart_value(r: Restart) -> Value {
-    Value { kind: .List, classes: ["restart"], id: r.id,
+priv fn restart_text(x: Value) -> str {
+    if x.items.is_empty() { return "<restart: >\n" }
+    "<restart: ${x.items[0].text(0)} >\n"
+}
+
+// Materialize the R-visible environment and default closures only when
+// someone actually asks for a restart object. Repeated lookups of the
+// same dynamic restart must expose the same environment.
+priv fn restart_at(mut s: Runtime, rank: u64) -> Value fails { Error, Jump } {
+    if rank == 0 || rank > s.restarts.len()+1 { return Value {} }
+    if rank == s.restarts.len()+1 {
+        return Value { kind: .List,classes: ["restart"],items: [string("abort"),Value {}] }
+    }
+    let index = s.restarts.len()-rank
+    if s.restarts[index].owner.is_some() {
+        // The exit environment is now visible to guest code and may be
+        // saved for a stale-restart check after this activation returns.
+        s.captures += 1
+        return s.restarts[index].original.clone()
+    }
+    if s.restarts[index].exit.kind == .Null {
+        let visible = s.visible
+        defer { s.visible = visible }
+        let scope = s.frames.len()
+        s.frames.push(Frame { parent: .Some(2) })
+        s.captures += 1
+        let handler = if s.restarts[index].handler.kind == .Null { eval_text(mut s,scope,"function(...) NULL")? }
+            else { s.restarts[index].handler.clone() }
+        let predicate = if s.restarts[index].predicate.kind == .Null { eval_text(mut s,scope,"function(c) TRUE")? }
+            else { s.restarts[index].predicate.clone() }
+        s.restarts[index].handler = move handler
+        s.restarts[index].predicate = move predicate
+        s.restarts[index].exit = Value { kind: .Environment,id: scope }
+    }
+    let r = s.restarts[index]
+    Value { kind: .List,classes: ["restart"],id: r.id,
         names: ["name","exit","handler","description","test","interactive"],
-        items: [string(r.name),Value {},r.handler.clone(),string(""),Value {},Value {}] }
+        items: [string(r.name),r.exit.clone(),r.handler.clone(),string(r.description),r.predicate.clone(),r.interactive.clone()] }
+}
+
+priv fn restart_spec(mut s: Runtime, name: str, spec: Value) -> Restart fails { Error } {
+    let r = Restart { id: next_target(mut s)?,name: name.clone() }
+    match spec.kind {
+        .Builtin | .Closure => { r.handler = spec.clone() }
+        .Character => { r.description = spec.strings.get_cloned(0) ?? "" }
+        .List => {
+            let slots = match_evaluated(["name","handler","description","test","interactive"],spec.items,spec.names)?
+            if slots[1] is .Some(i) { r.handler = spec.items[i].clone() }
+            if slots[2] is .Some(i) { r.description = spec.items[i].text(0) }
+            if slots[3] is .Some(i) { r.predicate = spec.items[i].clone() }
+            if slots[4] is .Some(i) { r.interactive = spec.items[i].clone() }
+        }
+        _ => fail Error { message: "not a valid restart specification" }
+    }
+    r
 }
 
 priv fn with_restarts(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
-    let start = s.restarts.len()
-    defer { s.restarts.truncate(start) }
-    for i in 2..call.args.len() {
-        let fun = eval(mut s,env,call.args[i])?
-        if !(fun.kind is .Builtin | .Closure) { fail Error { message: "invalid restart specification" } }
-        s.restart_id += 1
-        s.restarts.push(Restart { id: s.restart_id, name: call.names[i-1].clone(), handler: fun })
+    let select = handler_expr(call)?
+    let specs = handler_arguments(mut s,env,call,select,false)?
+    let entries: Vec<Restart> = []
+    for i in 0..specs.items.len() {
+        entries.push(restart_spec(mut s,specs.names.get_cloned(i) ?? "",specs.items[i])?)
     }
-    eval(mut s,env,call.args[1]) catch {
-        Jump.Resume { id, args, names } => {
-            for i in start..s.restarts.len() {
-                if s.restarts[i].id == id {
-                    let handler = s.restarts[i].handler.clone()
-                    s.restarts.truncate(start)
-                    return invoke_values(mut s,env,handler,args,names)?
-                }
-            }
-            fail Jump.Resume { id, args, names }
+    restart_layer(mut s,env,call.args[select],entries,entries.len())?
+}
+
+// A handler runs outside the restart it selected, inside any later
+// restart in the same withRestarts call. Nested cleanup runs before it.
+priv fn restart_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Restart>, n: u64) -> Value fails { Error, Jump } {
+    if n == 0 { return eval(mut s,env,expr)? }
+    if n > 160 { fail Error { message: "too many nested restarts" } }
+    let r = entries[n-1]
+    let base = s.restarts.len()
+    s.restarts.push(r.clone())
+    defer { s.restarts.truncate(base) }
+    restart_layer(mut s,env,expr,entries,n-1) catch {
+        Jump.Resume { id,args,names } if id == r.id => {
+            s.restarts.truncate(base)
+            if r.handler.kind == .Null { s.visible = true; return Value {} }
+            let fun = function_value(mut s,env,r.handler)?
+            invoke_values(mut s,env,fun,args,names)?
         }
         _ => ?
     }
 }
 
-priv fn restart_builtin(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if name == "computeRestarts" {
-        let items: Vec<Value> = []
-        for i in 0..s.restarts.len() { items.push(restart_value(s.restarts[s.restarts.len()-1-i])) }
-        return Value { kind: .List,items }
+priv fn applicable_restart(mut s: Runtime, env: u64, rank: u64, cond: Value) -> bool fails { Error, Jump } {
+    if cond.kind == .Null || rank > s.restarts.len() { return true }
+    let predicate = s.restarts[s.restarts.len()-rank].predicate.clone()
+    if predicate.kind == .Null { return true }
+    let visible = s.visible
+    defer { s.visible = visible }
+    condition_true(invoke_values(mut s,env,predicate,[cond.clone()],[""])?)?
+}
+
+priv fn available_restarts(mut s: Runtime, env: u64, find: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = if find { match_evaluated(["name","cond"],args,names)? }
+        else { match_evaluated(["cond"],args,names)? }
+    let key = if find {
+        let .Some(i) = slots[0] else { fail Error { message: "argument \"name\" is missing, with no default" } }
+        args[i].text(0)
+    } else { "" }
+    let cond = if slots[slots.len()-1] is .Some(i) { args[i].clone() } else { Value {} }
+    let listed = Value { kind: .List }
+    let n = s.restarts.len()
+    for rank in 1..=n+1 {
+        if find {
+            let label = if rank <= n { s.restarts[n-rank].name.clone() } else { "abort" }
+            if key != label { continue }
+        }
+        if !applicable_restart(mut s,env,rank,cond)? { continue }
+        let value = restart_at(mut s,rank)?
+        if find { return value }
+        listed.items.push(move value)
     }
+    if find { Value {} } else { listed }
+}
+
+priv fn restart_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "computeRestarts" | "findRestart" {
+        return available_restarts(mut s,env,name == "findRestart",args,names)?
+    }
+    if name == "invokeRestartInteractively" { fail Error { message: "not an interactive session" } }
     if args.is_empty() { fail Error { message: "no restart available" } }
-    let x = args[0]
+    let selected = if name == ".invokeRestart" { 0u64 } else { argument(names,"r",0) ?? 0 }
+    let x = args[selected]
     if name == "isRestart" { return logical(x.classes.contains("restart")) }
-    if name == "restartDescription" { return x.items.get_cloned(3) ?? Value {} }
-    let key = x.text(0)
-    if name != "findRestart" && !s.restart.is_empty() && key == s.restart { fail Jump.Muffle }
-    for i in 0..s.restarts.len() {
-        let r = s.restarts[s.restarts.len()-1-i]
-        if x.classes.contains("restart") {
-            if x.id != r.id { continue }
-        } else if key != r.name { continue }
-        if name == "findRestart" { return restart_value(r) }
-        fail Jump.Resume { id: r.id, args: args.slice(1,args.len()), names: names.slice(1,names.len()) }
+    if name == "restartDescription" { return condition_field(x,"description") }
+    if name == "restartFormals" { return language_builtin(mut s,env,"formals",[condition_field(x,"handler")],[""])? }
+    if name == "print.restart" {
+        emit_output(mut s,restart_text(x))?
+        s.visible = false
+        return x.clone()
     }
-    if name is "tryInvokeRestart" | "findRestart" { return Value {} }
+    let object = name == ".invokeRestart" || x.classes.contains("restart")
+    if object && x.items.len() < 2 { fail Error { message: "bad restart" } }
+    let key = if object { x.items[0].text(0) } else { x.text(0) }
+    let i = s.restarts.len()
+    while i > 0 {
+        i -= 1
+        let r = s.restarts[i]
+        if object {
+            if r.exit.kind != .Environment || x.items[1].kind != .Environment || r.exit.id != x.items[1].id { continue }
+            if r.owner.is_none() && x.id != r.id { continue }
+        } else if key != r.name { continue }
+        let supplied: Vec<Value> = []
+        let tags: Vec<str> = []
+        for j in 0..args.len() {
+            if j == selected { continue }
+            supplied.push(args[j].clone())
+            tags.push(names.get_cloned(j) ?? "")
+        }
+        if r.owner.is_some() {
+            let target = r.exit.id
+            if stack_position(s,target,s.stack.len()) == 0 { fail Error { message: "restart not on stack" } }
+            let result = Value { kind: .List,items: move supplied }
+            for tag in tags { if !tag.is_empty() { result.names = tags.clone(); break } }
+            fail Jump.Return { target,value: result }
+        }
+        fail Jump.Resume { id: r.id,args: supplied,names: tags }
+    }
+    if key == "abort" && (!object || x.id == 0) { fail Jump.Reported(Error { message: "execution halted" }) }
+    if object { fail Error { message: "restart not on stack" } }
+    if name == "tryInvokeRestart" { s.visible = false; return Value {} }
     fail Error { message: "no 'restart' '$key' found" }
 }

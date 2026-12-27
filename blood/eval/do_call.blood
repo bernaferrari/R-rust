@@ -1,0 +1,81 @@
+namespace rblood
+
+// enquote uses base::quote, so a local binding called quote cannot change
+// the meaning of a call assembled in another environment.
+priv fn quote_head() -> Value fails { Error } {
+    as_call([symbol("::"),symbol("base"),symbol("quote")],[])?
+}
+
+priv fn enquote_value(value: Value) -> Value fails { Error } {
+    as_call([quote_head()?,value.clone()],[])?
+}
+
+priv fn do_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["what","args","quote","envir"],args,names)?
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"what\" is missing, with no default" } }
+    let .Some(j) = slots[1] else { fail Error { message: "argument \"args\" is missing, with no default" } }
+    if args[j].kind != .List { fail Error { message: "second argument must be a list" } }
+    let quote = if slots[2] is .Some(k) && args[k].kind != .Missing { condition_true(args[k])? } else { false }
+    let scope = if slots[3] is .Some(k) && args[k].kind != .Missing { args[k].clone() } else { Value { kind: .Environment,id: env } }
+    eval_constructed_call(mut s,args[i],args[j],quote,scope)?
+}
+
+priv fn internal_do_call(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
+    if args.len() != 3 { fail Error { message: "invalid number of arguments to 'do.call'" } }
+    let scope = if args[2].kind == .Missing { Value { kind: .Environment,id: env } } else { args[2].clone() }
+    eval_constructed_call(mut s,args[0],args[1],false,scope)?
+}
+
+// Install a real call and let the usual evaluator choose between a special,
+// a strict primitive and a lazy closure. A character target is resolved at
+// the call site; a function target retains its own lexical environment.
+// Constants stay typed, and shared argument nodes need no string parsing.
+priv fn eval_constructed_call(mut s: Runtime, what: Value, supplied: Value, quote: bool, scope: Value) -> Value fails { Error, Jump } {
+    let head = if what.kind == .Character && what.len() == 1 { symbol(what.text(0)) }
+        else if what.kind is .Closure | .Builtin { what.clone() }
+        else { fail Error { message: "'what' must be a function or character string" } }
+    if !(supplied.kind is .List | .Null) || (supplied.pairlist && !quote) {
+        fail Error { message: "'args' must be a list" }
+    }
+    if scope.kind != .Environment || scope.id >= s.frames.len() { fail Error { message: "'envir' must be an environment" } }
+    if head.kind is .Symbol | .Builtin && head.strings.get_cloned(0) == .Some(".Internal") { fail Error { message: "illegal usage" } }
+    let target = install_language(mut s,head,0)?
+    let call = rblood.syntax.Node { kind: .Call,offset: 0,args: [target] }
+    let enquote = if quote { install_language(mut s,quote_head()?,0)? } else { 0u64 }
+    for i in 0..supplied.items.len() {
+        let arg = install_language(mut s,supplied.items[i],1)?
+        if quote {
+            let wrapper = s.code.len()
+            s.code.push(rblood.syntax.Node { kind: .Call,offset: 0,args: [enquote,arg],names: [""] })
+            call.args.push(wrapper)
+        } else { call.args.push(arg) }
+        call.names.push(supplied.names.get_cloned(i) ?? "")
+    }
+    let root = s.code.len()
+    s.code.push(move call)
+    eval(mut s,scope.id,root)?
+}
+
+test "do.call creates lazy promises in envir, preserving argument expressions and names" {
+    let s = Session.new()
+    let x = s.run("e <- new.env(); e$$value <- 20; e$$f <- function(x, unused) list(x+x, substitute(x), names(as.list(match.call()))); do.call(envir=e, args=alist(x=value+1, unused=stop('unused')), what='f')")?
+    assert x.items[0].text(0) == "42"
+    assert x.items[1].kind == .Language
+    assert x.items[1].items[0].text(0) == "+"
+    assert x.items[2].strings == ["","x","unused"]
+    let y = s.run("f <- function(x) x; e$$f <- function(x) 0; do.call(f, list(quote(value+22)), envir=e)")?
+    assert y.text(0) == "42"
+}
+
+test "do.call quote protects language and symbols, and specials retain laziness" {
+    let s = Session.new()
+    let x = s.run("do.call(list, alist(a=unknown, b=stop('error')), quote=TRUE)")?
+    assert x.names == ["a","b"]
+    assert x.items[0].kind == .Symbol
+    assert x.items[1].kind == .Language
+    let y = s.run("do.call('if', alist(TRUE, 42L, stop('unused')))")?
+    assert y.text(0) == "42"
+    assert s.run("do.call('quote', alist(not_bound))")?.kind == .Symbol
+    assert s.run(".Internal(do.call('+',list(21L,21L), globalenv()))")?.text(0) == "42"
+    assert (try s.run("do.call('.Internal', list(quote(gc())))")).is_err()
+}

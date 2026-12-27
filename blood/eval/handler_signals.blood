@@ -1,0 +1,166 @@
+namespace rblood
+
+// Enter the condition machinery before a failed evaluator frame unwinds.
+// A signalled error that has already visited calling handlers travels as
+// Reported. Ordinary errors may still acquire a call from the enclosing
+// syntax node if no matching handler has seen them yet.
+priv fn raise_eval_error(mut s: Runtime, env: u64, e: Error) -> Value fails { Error, Jump } {
+    s.last_error = e.message.clone()
+    if s.handlers.is_empty() && s.global_handlers.is_empty() { fail e.clone() }
+    // Evaluating a callback must never recurse indefinitely while handling
+    // the evaluator's own resource limit.
+    if s.depth >= 160 || s.steps >= 5_000_000 { fail e.clone() }
+    let location = Value {}
+    if !e.call.is_empty() {
+        let roots = install_source(mut s,e.call) ?? []
+        if !roots.is_empty() { location = quoted(mut s,env,roots[0],"quote",0)? }
+    }
+    let cond = simple_condition("error",string(e.message),move location)
+    if dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)? { fail Jump.Reported(e.clone()) }
+    fail e.clone()
+}
+
+// Invoking a primitive directly bypasses eval's syntax wrapper. Route
+// failures while the selected calling handler is still suspended.
+priv fn invoke_handler(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    invoke_values(mut s,env,fun,args,names) catch {
+        Error { message,call } => {
+            let error = Error { message,call }
+            raise_eval_error(mut s,env,error) catch {
+                Error { message,call } => fail Jump.Reported(Error { message,call })
+                _ => ?
+            }
+        }
+        _ => ?
+    }
+}
+
+priv fn condition_origin(mut s: Runtime, env: u64, node: Option<u64>) -> Value fails { Error, Jump } {
+    if node is .Some(id) && id < s.code.len() { return quoted(mut s,env,id,"quote",0)? }
+    Value {}
+}
+
+priv fn signal_option(kind: str, key: str) -> bool {
+    if key == "domain" { return true }
+    if kind is "message" | "packageStartupMessage" { return key == "appendLF" }
+    key == "call." || (kind == "warning" && (key is "immediate." | "noBreaks."))
+}
+
+priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let parts: Vec<u64> = []
+    for i in 0..args.len() {
+        if !signal_option(name,names.get_cloned(i) ?? "") { parts.push(i) }
+    }
+    let message = name is "message" | "packageStartupMessage"
+    let custom = name != "packageStartupMessage" && parts.len() == 1 && args[parts[0]].classes.contains("condition")
+    let cond = Value {}
+    let text = ""
+    let location = Value {}
+    if custom {
+        cond = args[parts[0]].clone()
+        if args.len() > 1 {
+            let extra = "additional arguments ignored in $name()"
+            if name == "warning" { emit_diagnostic(mut s,"$extra\n")? }
+            else { signal(mut s,"warning",extra)? }
+        }
+        let msg = condition_access(mut s,env,cond,"conditionMessage")?
+        for i in 0..msg.len() { text.push(msg.text(i)) }
+        location = condition_access(mut s,env,cond,"conditionCall")?
+    } else {
+        for i in parts {
+            let x = coerce_vector(args[i],.Character)
+            for j in 0..x.len() { text.push(x.text(j)) }
+        }
+        if message && io_flag(args,names,"appendLF",std.u64.MAX,true) { text.push("\n") }
+        let site = if message { s.current_call }
+            else if io_flag(args,names,"call.",std.u64.MAX,true) { s.frames[env].invocation }
+            else { .None }
+        location = condition_origin(mut s,env,site)?
+        let kind = if name == "stop" { "error" } else { name.clone() }
+        cond = simple_condition(kind,string(text),location.clone())
+    }
+    if name == "stop" {
+        s.last_error = text.clone()
+        let origin = if location.kind == .Null { "" } else { deparse_value(location) }
+        let reported = dispatch_condition_at(mut s,cond,location,!custom)?
+        if reported || custom { fail Jump.Reported(Error { message: text,call: origin }) }
+        fail Error { message: text,call: origin }
+    }
+    let immediate = !custom && io_flag(args,names,"immediate.",std.u64.MAX,false)
+    signal_resumable(mut s,cond,name == "warning",text,location,immediate)?
+    s.visible = false
+    if message { Value {} } else { string(text) }
+}
+
+// Shared by primitive diagnostics, warning(), message(), and startup
+// messages. The muffle restart is visible to findRestart() throughout the
+// signal, including when no specific warning handler was installed.
+priv fn signal_resumable(mut s: Runtime, cond: Value, warning: bool, text: str, location: Value, immediate: bool) fails { Error, Jump } {
+    let base = s.restarts.len()
+    let id = next_target(mut s)?
+    let name = if warning { "muffleWarning" } else { "muffleMessage" }
+    s.restarts.push(Restart { id,name })
+    defer { s.restarts.truncate(base) }
+    let _ = dispatch_condition_at(mut s,cond,location,false) catch {
+        Jump.Resume { id: selected,.. } if selected == id => return
+        Jump.Muffle => return
+        _ => ?
+    }
+    if warning { default_warning(mut s,text,location,immediate)? }
+    else { emit_diagnostic(mut s,text)? }
+}
+
+priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
+    let visible = s.visible
+    defer { s.visible = visible }
+    let env = stack_environment(s,s.stack.len())
+    let site = s.current_call
+    let location = condition_origin(mut s,env,site)?
+    let warning = kind == "warning"
+    let msg = if warning || text.ends_with("\n") { text.clone() } else { "$text\n" }
+    let cond = simple_condition(kind,string(msg),location.clone())
+    signal_resumable(mut s,cond,warning,msg,location,false)?
+}
+
+priv fn default_warning(mut s: Runtime, text: str, location: Value, immediate: bool) fails { Error, Jump } {
+    let warn = s.options.lookup("warn") ?? integer(0)
+    let level = warn.nums.get_cloned(0) ?? 0.0
+    if level < 0.0 { return }
+    let call = if location.kind == .Null { "" } else { deparse_value(location) }
+    if level >= 2.0 { fail Error { message: "(converted from warning) $text",call } }
+    if level == 1.0 || immediate {
+        if call.is_empty() { emit_diagnostic(mut s,"Warning: $text\n")? }
+        else { emit_diagnostic(mut s,"Warning in $call : $text\n")? }
+        return
+    }
+    let limit = s.options.lookup("nwarnings") ?? integer(50)
+    let n = limit.nums.get_cloned(0) ?? 50.0
+    if s.warning_log.len().to_f64() < n && s.warning_log.len() < MAX_LENGTH {
+        s.warning_log.push(simple_condition("warning",string(text),location.clone()))
+    }
+    if call.is_empty() { emit_diagnostic(mut s,"Warning message:\n$text \n")? }
+    else { emit_diagnostic(mut s,"Warning message:\nIn $call : $text\n")? }
+}
+
+priv fn warning_list(s: Runtime) -> Value {
+    if s.warning_log.is_empty() { return Value {} }
+    let list = Value { kind: .List,classes: ["warnings"] }
+    for item in s.warning_log {
+        list.names.push(condition_field(item,"message").text(0))
+        list.items.push(condition_field(item,"call"))
+    }
+    list
+}
+
+priv fn format_warnings(x: Value) -> str {
+    if x.items.is_empty() { return "" }
+    let single = x.items.len() == 1
+    let out = if single { "Warning message:\n" } else { "Warning messages:\n" }
+    for i in 0..x.items.len() {
+        if !single { out.push("${i+1}: ") }
+        if x.items[i].kind != .Null { out.push("In ${deparse_value(x.items[i])} : ") }
+        out.push(x.names.get_cloned(i) ?? "")
+        out.push("\n")
+    }
+    out
+}

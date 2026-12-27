@@ -1,0 +1,160 @@
+namespace rblood
+
+priv fn vm_vector_name(op: u64) -> str fails { Error } {
+    match op {
+        63 | 64 | 84 | 85 | 104 | 112 => "["
+        65 | 66 | 86 | 87 | 105 | 114 => "[<-"
+        67 | 68 => "c"
+        69 | 70 | 106 | 107 | 110 | 113 => "[["
+        71 | 72 | 108 | 109 | 111 | 115 => "[[<-"
+        73 => "$"
+        74 => "$<-"
+        _ => fail bc_invalid()
+    }
+}
+
+priv fn vm_vector_call(mut s: Runtime, vm: GnuVm, index: u64, name: str) -> u64 fails { Error } {
+    let id = vm_node(mut s,vm,index)?
+    if id >= s.code.len() { fail bc_invalid() }
+    let call = s.code[id]
+    if call.kind != .Call || call.args.len() < 2 || call.names.len()+1 != call.args.len() ||
+        call.args[0] >= s.code.len() || s.code[call.args[0]].text != name ||
+        (name.ends_with("<-") && call.args.len() < 3) {
+        fail bc_invalid()
+    }
+    id
+}
+
+// A complex assignment evaluates the RHS first. Its original value stays
+// below a marker and the working LHS/RHS pair. Nested getters and setters
+// use only the pair above the marker and leave a single updated object.
+priv fn vm_assign_start(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) fails { Error, Jump } {
+    let symbol = vm_pool(s,vm,index)?
+    if symbol.kind != .Symbol || symbol.text(0).is_empty() || vm.stack.is_empty() { fail bc_invalid() }
+    let key = symbol.text(0)
+    let lhs = replacement_receiver(mut s,vm.env,key,outer)?
+    let rhs = vm.stack.copy_slot(vm.stack.len()-1)?
+    vm.stack.slots.push(.Assignment(VmTarget { name: key.clone(),outer }))
+    vm.stack.push(move lhs)
+    vm.stack.slots.push(move rhs)
+}
+
+priv fn vm_assign_end(mut s: Runtime, mut vm: GnuVm, index: u64, outer: bool) fails { Error, Jump } {
+    if vm.stack.len() < 3 { fail bc_invalid() }
+    let symbol = vm_pool(s,vm,index)?
+    let value = take_operand(s.heap,mut vm.stack)?
+    let .Assignment(marker) = vm.stack.pop_slot()? else { fail bc_invalid() }
+    if symbol.kind != .Symbol || marker.name != symbol.text(0) || outer != marker.outer { fail bc_invalid() }
+    let key = symbol.text(0)
+    let target = if outer { locate_binding(s,s.frames[vm.env].parent ?? 0,key) ?? 0 } else { vm.env }
+    let before: Option<Sexp> = .None
+    if s.frames[target].locals.get_view(key) is .Some(.Stored(handle)) { before = .Some(handle) }
+    bind_value(mut s,target,key,move value)?
+    trace_replacement(mut s,before,target,key)?
+}
+
+// START*/DFLT* build arguments in the ordinary VM call stack. The
+// rank-specialized instructions instead leave their indices on the value
+// stack. Both protocols branch past all index code on a successful method.
+priv fn vm_vector_start(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, target: u64) fails { Error, Jump } {
+    let name = vm_vector_name(op)?
+    let id = vm_vector_call(mut s,vm,index,name)?
+    let write = name.ends_with("<-")
+    let width: u64 = if write { 2 } else { 1 }
+    if vm.stack.len() < width { fail bc_invalid() }
+    let base = vm.stack.len()-width
+    let rhs: Option<Value> = if write { .Some(vm.stack.read(s.heap,base+1)?) } else { .None }
+    let receiver = vm.stack.read(s.heap,base)?
+    if dispatch_subset(mut s,vm.env,id,name,receiver,rhs)? is .Some(result) {
+        vm.stack.truncate(base)
+        vm.stack.push(result.clone())
+        vm.pc = target
+        return
+    }
+    if op < 104 {
+        let frame = VmCall { dispatch: op,source: index,base: vm.stack.len(),
+            eager: [move receiver],names: [s.code[id].names[0].clone()] }
+        vm.calls.push(move frame)
+    }
+}
+
+priv fn vm_vector_default(mut s: Runtime, mut vm: GnuVm, op: u64) fails { Error, Jump } {
+    let .Ok(frame) = try vm.calls.pop() else { fail bc_invalid() }
+    if frame.dispatch != op-1 || frame.base != vm.stack.len() || frame.eager.is_empty() ||
+        frame.names.len() != frame.eager.len() { fail bc_invalid() }
+    let name = vm_vector_name(op)?
+    let id = vm_vector_call(mut s,vm,frame.source,name)?
+    if name.ends_with("<-") {
+        frame.eager.push(take_operand(s.heap,mut vm.stack)?)
+        frame.names.push("value")
+    }
+    let _ = take_operand(s.heap,mut vm.stack)?
+    let previous = s.current_call
+    s.current_call = .Some(id)
+    defer { s.current_call = previous }
+    let value = default_primitive(mut s,vm.env,name,frame.eager,frame.names)?
+    vm.stack.push(move value)
+}
+
+priv fn vm_dollar(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, field: u64) fails { Error, Jump } {
+    let name = vm_vector_name(op)?
+    let id = vm_vector_call(mut s,vm,index,name)?
+    let key = vm_pool(s,vm,field)?
+    let count: u64 = if op == 74 { 3 } else { 2 }
+    if key.kind != .Symbol || s.code[id].names.len() != count || vm.stack.len() < count-1 { fail bc_invalid() }
+    let base = vm.stack.len()-(count-1)
+    // '$' never looks the field up in the calling environment.
+    let args = [vm.stack.read(s.heap,base)?,string(key.text(0))]
+    let labels = s.code[id].names.clone()
+    if op == 74 {
+        args.push(take_operand(s.heap,mut vm.stack)?)
+        labels[2] = "value"
+    }
+    vm.stack.truncate(base)
+    let previous = s.current_call
+    s.current_call = .Some(id)
+    defer { s.current_call = previous }
+    let value = builtin(mut s,vm.env,name,args,labels)?
+    if op == 73 { s.visible = true }
+    vm.stack.push(move value)
+}
+
+priv fn vm_ranked_subset(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, rank: u64) fails { Error, Jump } {
+    let name = vm_vector_name(op)?
+    let write = name.ends_with("<-")
+    let width: u64 = if write { 2 } else { 1 }
+    if rank == 0 || rank > MAX_LENGTH || vm.stack.len() < rank+width { fail bc_invalid() }
+    let id = vm_vector_call(mut s,vm,index,name)?
+    if s.code[id].names.len() != rank+width { fail bc_invalid() }
+    let labels = s.code[id].names.clone()
+    // Stack order is LHS, optional RHS, i, j, ... . Move the RHS to the
+    // final argument without evaluating any of the operands again.
+    let args: Vec<Value> = []
+    for _ in 0..rank { args.push(take_operand(s.heap,mut vm.stack)?) }
+    let rhs = if write { take_operand(s.heap,mut vm.stack)? } else { Value {} }
+    args.push(take_operand(s.heap,mut vm.stack)?)
+    args.reverse()
+    if write {
+        args.push(move rhs)
+        labels[rank+1] = "value"
+    }
+    let previous = s.current_call
+    s.current_call = .Some(id)
+    defer { s.current_call = previous }
+    let value = default_primitive(mut s,vm.env,name,args,labels)?
+    vm.stack.push(move value)
+}
+
+priv fn vm_vector_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) fails { Error, Jump } {
+    match op {
+        61 | 96 => vm_assign_start(mut s,mut vm,a,op == 96)?
+        62 | 97 => vm_assign_end(mut s,mut vm,a,op == 97)?
+        63 | 65 | 67 | 69 | 71 | 104 | 105 | 110 | 111 => vm_vector_start(mut s,mut vm,op,a,b)?
+        64 | 66 | 68 | 70 | 72 => vm_vector_default(mut s,mut vm,op)?
+        73 | 74 => vm_dollar(mut s,mut vm,op,a,b)?
+        84 | 86 | 106 | 108 => vm_ranked_subset(mut s,mut vm,op,a,1)?
+        85 | 87 | 107 | 109 => vm_ranked_subset(mut s,mut vm,op,a,2)?
+        112 | 113 | 114 | 115 => vm_ranked_subset(mut s,mut vm,op,a,b)?
+        _ => fail bc_invalid()
+    }
+}

@@ -1,0 +1,159 @@
+namespace rblood
+
+// Substitution is a single lookup in the requested frame. Do not chase
+// parent bindings or recursively replace symbols inside a replacement.
+priv fn substitution_binding(mut s: Runtime, env: u64, key: str) -> Option<Value> fails { Error, Jump } {
+    if env == 0 { return .None }
+    let .Some(binding) = s.frames[env].locals.lookup(key) else { return .None }
+    match binding {
+        .Stored(handle) => .Some(heap_value(s.heap,handle)?)
+        .Lazy(id) => {
+            if s.promises[id].lazy_record.is_some() { return .None }
+            .Some(promise_expression(mut s,id)?)
+        }
+        .Active(fun) => .Some(invoke_values(mut s,env,fun,[],[])?)
+    }
+}
+
+// An unbound ellipsis stays literal. An empty DOTSXP contributes no
+// arguments. A bound ordinary value cannot masquerade as a DOTSXP.
+priv fn substitution_dots(mut s: Runtime, env: u64) -> Option<Vec<Actual>> fails { Error, Jump } {
+    if env == 0 { return .None }
+    if s.frames[env].has_dots { return .Some(s.frames[env].dots.clone()) }
+    let .Some(value) = substitution_binding(mut s,env,"...")? else { return .None }
+    if value.kind is .Null | .Missing { return .Some([]) }
+    fail Error { message: "'...' used in an incorrect context" }
+}
+
+priv fn substitution_scope(mut s: Runtime, data: Value) -> u64 fails { Error } {
+    if data.kind == .Null { return 0 }
+    if data.kind == .Environment { return data.id }
+    if data.kind != .List { fail Error { message: "invalid environment specified" } }
+    let frame = Frame { parent: .Some(2) }
+    for i in 0..std.num.min(data.items.len(),data.names.len()) {
+        let key = data.names[i]
+        if !key.is_empty() && !frame.locals.contains(key) {
+            frame.locals.insert(key.clone(),stored_binding(mut s.heap,data.items[i].clone())?)
+        }
+    }
+    let id = s.frames.len()
+    s.frames.push(move frame)
+    id
+}
+
+priv fn substitute_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    // This is a special primitive. Match the raw argument list, leaving
+    // substitute(...) untouched until the substitution frame is known.
+    let actuals: Vec<Actual> = []
+    for i in 1..call.args.len() {
+        let node = call.args[i]
+        actuals.push(Actual { name: call.names[i-1].clone(),promise: s.promises.len() })
+        s.promises.push(Promise { node,env,absent: s.code[node].kind == .Missing })
+    }
+    let slots = match_formals(s,["expr","env"],actuals)?
+    let scope = env
+    if slots[1] is .Some(j) && s.code[call.args[j+1]].kind != .Missing {
+        let data = eval(mut s,env,call.args[j+1])?
+        scope = substitution_scope(mut s,data)?
+    }
+    let .Some(i) = slots[0] else { return Value { kind: .Missing } }
+    quoted(mut s,scope,call.args[i+1],"substitute",0)?
+}
+
+priv fn quote_macro(s: Runtime, node: rblood.syntax.Node, key: str) -> bool {
+    if node.kind != .Call || node.args.is_empty() { return false }
+    let head = s.code[node.args[0]]
+    (head.kind is .Symbol | .Quoted) && head.text == key
+}
+
+priv fn backquote_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = collect_actuals(mut s,env,call)?
+    let slots = match_formals(s,["expr","where","splice"],actuals)?
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"expr\" is missing, with no default" } }
+    let scope = env
+    if slots[1] is .Some(j) && !s.promises[actuals[j].promise].absent {
+        let data = force_promise(mut s,actuals[j].promise,"where",env)?
+        if data.kind == .Environment { scope = data.id }
+        else { scope = as_environment(mut s,"as.environment",[data])?.id }
+    }
+    let p = s.promises[actuals[i].promise].clone()
+    if p.absent { fail missing_argument(s,env,"expr") }
+    let expr = p.node
+    if direct_promise_value(p) is .Some(handle) {
+        let value = heap_value(s.heap,handle)?
+        expr = install_language(mut s,value,0)?
+    }
+    if expr >= s.code.len() { fail stale_sexp() }
+    let mode = "bquote"
+    if slots[2] is .Some(k) && !s.promises[actuals[k].promise].absent &&
+        (s.code[expr].kind is .Call | .Function) && !quote_macro(s,s.code[expr],".") {
+        let splice = force_promise(mut s,actuals[k].promise,"splice",env)?
+        if condition_true(splice)? { mode = "splice" }
+    }
+    quoted(mut s,scope,expr,mode,0)?
+}
+
+priv fn unquote_argument(mut s: Runtime, env: u64, node: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    if node.args.len() < 2 { fail Error { message: "subscript out of bounds" } }
+    eval(mut s,env,node.args[1])?
+}
+
+priv fn splice_arguments(mut items: Vec<Value>, mut names: Vec<str>, x: Value) fails { Error } {
+    let expression = x.kind == .Expression && x.bytecode.is_none()
+    let vector = (x.kind is .Raw | .Logical | .Integer | .Double | .Complex | .Character | .List) &&
+        !x.pairlist && x.classes.is_empty() && x.dim.is_empty() && x.attrs.is_empty() && x.levels.is_empty()
+    if !expression && !vector { fail Error { message: "can only splice vectors" } }
+    if x.len() > MAX_LENGTH || items.len() > MAX_LENGTH-x.len() { fail Error { message: "expression too large" } }
+    for i in 0..x.len() {
+        items.push(x.at(i))
+        names.push(x.names.get_cloned(i) ?? "")
+    }
+}
+
+priv fn quote_arguments(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode: str, depth: u64,
+        begin: u64, end: u64, mut items: Vec<Value>, mut names: Vec<str>) fails { Error, Jump } {
+    for i in begin..end {
+        let child = node.args[i]
+        if mode == "substitute" && (s.code[child].kind is .Symbol | .Quoted) && s.code[child].text == "..." &&
+            substitution_dots(mut s,env)? is .Some(dots) {
+            if dots.len() > MAX_LENGTH || items.len() > MAX_LENGTH-dots.len() {
+                fail Error { message: "expression too large" }
+            }
+            for arg in dots {
+                items.push(promise_expression(mut s,arg.promise)?)
+                names.push(arg.name.clone())
+            }
+            continue
+        }
+        if items.len() >= MAX_LENGTH { fail Error { message: "expression too large" } }
+        items.push(quoted(mut s,env,child,mode,depth+1)?)
+        names.push(if i == 0 { "" } else { node.names[i-1].clone() })
+    }
+}
+
+priv fn quoted_call(mut s: Runtime, env: u64, node: rblood.syntax.Node, mode: str, depth: u64) -> Value fails { Error, Jump } {
+    if (mode is "bquote" | "splice") && quote_macro(s,node,".") { return unquote_argument(mut s,env,node)? }
+    if mode == "splice" && quote_macro(s,node,"..") { fail Error { message: "can only splice inside a call" } }
+    let items: Vec<Value> = []
+    let names: Vec<str> = []
+    let begin: u64 = 0
+    if mode == "splice" {
+        // As in base::bquote, evaluate each splice before processing the
+        // preceding run of ordinary arguments. A splice may have effects.
+        for i in 0..node.args.len() {
+            if !quote_macro(s,s.code[node.args[i]],"..") { continue }
+            let splice = s.code[node.args[i]].clone()
+            let values = unquote_argument(mut s,env,splice)?
+            quote_arguments(mut s,env,node,mode,depth,begin,i,mut items,mut names)?
+            splice_arguments(mut items,mut names,values)?
+            begin = i+1
+        }
+    }
+    quote_arguments(mut s,env,node,mode,depth,begin,node.args.len(),mut items,mut names)?
+    if items.is_empty() { return Value {} }
+    as_call(move items,move names)?
+}

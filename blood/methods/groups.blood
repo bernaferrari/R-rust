@@ -9,7 +9,7 @@ priv fn s3_group_name(name: str) -> str {
 }
 
 priv fn s3_primitive(name: str) -> bool {
-    name is "format" | "print" | "summary" | "as.character" | "as.numeric" | "as.double" |
+    name is "conditionMessage" | "conditionCall" | "format" | "print" | "summary" | "as.character" | "as.numeric" | "as.double" |
         "as.integer" | "as.logical" | "as.complex" | "as.raw" | "as.list" | "as.vector" |
         "as.matrix" | "as.data.frame" | "as.factor" | "as.environment" | "is.na" |
         "is.na<-" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" | "is.numeric" |

@@ -1,0 +1,215 @@
+namespace rblood
+
+// Split the original column-major layout into the axes visible to FUN
+// and the axes retained in the result. Neither side needs a transposed
+// copy of X. Only non-singleton extents participate in address arithmetic.
+priv struct ApplyAxes {
+    dims: Vec<u64> = []
+    labels: Value = Value {}
+    count: u64 = 1
+    extents: Vec<u64> = []
+    strides: Vec<u64> = []
+}
+
+priv fn apply_margins(x: Value, margin: Value) -> (Vec<u64>,Vec<u64>) fails { Error } {
+    if margin.len() == 0 || margin.len() > x.dim.len() {
+        fail Error { message: "'MARGIN' does not match dim(X)" }
+    }
+    let labels = attribute(x,"dimnames")
+    let chosen: Vec<u64> = []
+    let used: Set<u64> = Set.new()
+    let negative = false
+    for j in 0..margin.len() {
+        if margin.is_na(j) { fail Error { message: "'MARGIN' does not match dim(X)" } }
+        let axis = if margin.kind == .Character {
+            if labels.names.is_empty() { fail Error { message: "'X' must have named dimnames" } }
+            let .Ok(i) = try labels.names.index_of(margin.strings[j]) else {
+                fail Error { message: "not all elements of 'MARGIN' are names of dimensions" }
+            }
+            i
+        } else {
+            if !margin.is_numeric() { fail Error { message: "invalid 'MARGIN'" } }
+            let value = margin.numeric_at(j)
+            if !value.is_finite() || value != value.trunc() || value == 0.0 || value.abs() > x.dim.len().to_f64() {
+                fail Error { message: "'MARGIN' does not match dim(X)" }
+            }
+            if j == 0 { negative = value < 0.0 }
+            if negative != (value < 0.0) { fail Error { message: "only 0's may be mixed with negative subscripts" } }
+            value.abs().to_u64()-1
+        }
+        if axis >= x.dim.len() || !used.insert(axis) { fail Error { message: "invalid 'MARGIN'" } }
+        chosen.push(axis)
+    }
+    let other: Vec<u64> = []
+    for i in 0..x.dim.len() { if !used.contains(i) { other.push(i) } }
+    if negative {
+        if other.is_empty() { fail Error { message: "invalid 'MARGIN'" } }
+        return (move chosen,move other)
+    }
+    (move other,move chosen)
+}
+
+priv fn apply_axes(x: Value, axes: Vec<u64>, strides: Vec<u64>) -> ApplyAxes fails { Error } {
+    let layout = ApplyAxes {}
+    let labels = attribute(x,"dimnames")
+    if labels.kind == .List { layout.labels.kind = .List }
+    for axis in axes {
+        if axis >= x.dim.len() || axis >= strides.len() { fail Error { message: "invalid 'MARGIN'" } }
+        let width = x.dim[axis]
+        if width > MAX_LENGTH || (width > 0 && layout.count > MAX_LENGTH/width) {
+            fail Error { message: "result too large to materialize" }
+        }
+        layout.count *= width
+        layout.dims.push(width)
+        if width > 1 {
+            layout.extents.push(width)
+            layout.strides.push(strides[axis])
+        }
+        if labels.kind == .List {
+            layout.labels.items.push(labels.items.get_cloned(axis) ?? Value {})
+            if !labels.names.is_empty() { copy_selected_name(mut layout.labels,labels,axis) }
+        }
+    }
+    layout
+}
+
+priv fn apply_offset(layout: ApplyAxes, pos: u64) -> u64 {
+    let rest = pos
+    let offset: u64 = 0
+    for i in 0..layout.extents.len() {
+        let width = layout.extents[i]
+        offset += (rest%width)*layout.strides[i]
+        rest /= width
+    }
+    offset
+}
+
+priv fn apply_shape(mut x: Value, layout: ApplyAxes) {
+    reset_vector_names(mut x)
+    if layout.dims.len() < 2 {
+        if !layout.labels.items.is_empty() {
+            let labels = layout.labels.items[0]
+            x.names = labels.strings.clone()
+            x.name_na = labels.na.clone()
+            x.name_bytes = labels.bytes.clone()
+        }
+    } else {
+        x.dim = layout.dims.clone()
+        if layout.labels.kind == .List { x.attrs.insert("dimnames",layout.labels.clone()) }
+    }
+}
+
+priv fn apply_slice(x: Value, slice: ApplyAxes, base: u64) -> Value fails { Error } {
+    let out = Value { kind: x.kind }
+    for i in 0..slice.count {
+        let at = base+apply_offset(slice,i)
+        if at >= x.len() { fail Error { message: "invalid array dimensions" } }
+        append_element(mut out,x,at)
+    }
+    apply_shape(mut out,slice)
+    out
+}
+
+priv fn apply_result(move values: Value, slice: ApplyAxes, margins: ApplyAxes, simplify: bool) -> Value fails { Error } {
+    if values.items.is_empty() { fail Error { message: "invalid array dimensions" } }
+    let width = values.items[0].len()
+    let names = vector_names(values.items[0])
+    let flatten = simplify
+    for item in values.items {
+        if !flatten || item.len() != width || recursive_value(item) || item.is_reference() {
+            flatten = false
+            break
+        }
+        if names.kind != .Null && !same_value(names,vector_names(item)) { names = Value {} }
+    }
+    if !flatten {
+        apply_shape(mut values,margins)
+        return values
+    }
+    if width > MAX_LENGTH/values.len() { fail Error { message: "result too large to materialize" } }
+    let out = concatenate(values.items,[])?
+    if width == 0 { return out }
+    if width == 1 {
+        apply_shape(mut out,margins)
+        return out
+    }
+    reset_vector_names(mut out)
+    out.dim = [width]
+    let labels = Value { kind: .List,items: [names.clone()] }
+    let first = slice.labels.names.get_cloned(0) ?? ""
+    if slice.labels.items.is_empty() || names.len() != slice.labels.items[0].len() { first = "" }
+    let named = !first.is_empty() || !margins.labels.names.is_empty()
+    if named { labels.names.push(move first) }
+    let any = named || names.kind != .Null
+    for j in 0..margins.dims.len() {
+        out.dim.push(margins.dims[j])
+        let label = margins.labels.items.get_cloned(j) ?? Value {}
+        if label.kind != .Null { any = true }
+        labels.items.push(move label)
+        if named { labels.names.push(margins.labels.names.get_cloned(j) ?? "") }
+    }
+    if any { out.attrs.insert("dimnames",move labels) }
+    out
+}
+
+priv fn apply_array(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let slots = match_formals(s,["X","MARGIN","FUN","...","simplify"],actuals)?
+    let .Some(f) = slots[2] else { fail Error { message: "argument \"FUN\" is missing, with no default" } }
+    let .Some(a) = slots[0] else { fail Error { message: "argument \"X\" is missing, with no default" } }
+    let .Some(b) = slots[1] else { fail Error { message: "argument \"MARGIN\" is missing, with no default" } }
+    let fun = mapping_function(mut s,env,actuals[f].promise,"FUN")?
+    let simplify = true
+    if slots[4] is .Some(k) && !s.promises[actuals[k].promise].absent {
+        let flag = force_promise(mut s,actuals[k].promise,"simplify",env)?
+        simplify = flag.kind == .Logical && flag.len() == 1 && !flag.is_na(0) && flag.numeric_at(0) != 0.0
+    }
+    let x = force_promise(mut s,actuals[a].promise,"X",env)?
+    if x.classes.contains("data.frame") || (x.dim.len() == 2 && (x.s4 || !x.classes.is_empty())) {
+        x = builtin(mut s,env,"as.matrix",[x.clone()],[""])?
+    }
+    if x.dim.is_empty() { fail Error { message: "dim(X) must have a positive length" } }
+    let strides = array_strides(x)?
+    let margin = force_promise(mut s,actuals[b].promise,"MARGIN",env)?
+    let (inside,retained) = apply_margins(x,margin)?
+    let slice = apply_axes(x,inside,strides)?
+    let margins = apply_axes(x,retained,strides)?
+    let plan = Mapping { fun: move fun,tags: [""] }
+    for j in 0..actuals.len() { if !slots.contains(.Some(j)) { plan.extras.push(actuals[j].clone()) } }
+    let saved = begin_mapping(mut s)
+    defer end_mapping(mut s,saved)
+    if plan.fun.kind == .Closure {
+        let column = as_call([symbol("["),symbol("newX"),Value { kind: .Missing },symbol("i")],[])?
+        let source = if slice.dims.len() < 2 { column } else {
+            as_call([symbol("array"),column,symbol("d.call"),symbol("dn.call")],[])?
+        }
+        let call = as_call([symbol("FUN"),source,symbol("...")],[])?
+        plan.invocation = .Some(install_language(mut s,call,0)?)
+    }
+    if margins.count == 0 {
+        // One synthetic slice determines the storage mode of an empty
+        // answer, including the case in which FUN itself returns NULL.
+        let sample = empty_vector(x.kind,slice.count)
+        if slice.dims.len() > 1 { apply_shape(mut sample,slice) }
+        let answer = mapping_arguments(mut s,env,plan,[move sample])?
+        s.visible = true
+        if answer.kind == .Null { return Value {} }
+        if answer.is_reference() { fail Error { message: "cannot construct an empty array from this result" } }
+        let out = gather(answer,[],false)
+        if margins.dims.len() > 1 { apply_shape(mut out,margins) }
+        return out
+    }
+    let answers = Value { kind: .List }
+    let budget = MAX_LENGTH
+    for row in 0..margins.count {
+        evaluation_step(mut s)?
+        trim_binding_heap(mut s)
+        let input = apply_slice(x,slice,apply_offset(margins,row))?
+        let item = mapping_arguments(mut s,env,plan,[move input])?
+        let size = value_cells(item)
+        if size > budget { fail Error { message: "result too large to materialize" } }
+        budget -= size
+        answers.items.push(move item)
+    }
+    s.visible = true
+    apply_result(move answers,slice,margins,simplify)?
+}

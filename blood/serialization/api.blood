@@ -135,7 +135,7 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         // may mutate existing bindings. Only those operations need a full
         // transactional snapshot in addition to the arena high-water marks.
         let mark = graph_mark(s)
-        let callbacks = hook.is_some() || !s.handlers.is_empty()
+        let callbacks = hook.is_some() || !s.handlers.is_empty() || !s.global_handlers.is_empty()
         if workspace && !callbacks {
             let scope = if argument(names,"envir",1) is .Some(j) && args[j].kind == .Environment { args[j].id } else { env }
             if scope >= s.frames.len() { fail Error { message: "invalid 'envir' argument" } }

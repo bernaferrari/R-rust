@@ -1,28 +1,13 @@
 namespace rblood
 
-priv fn disassemble_plan(s: Runtime, id: u64) -> Value fails { Error } {
-    if id >= s.plans.len() { fail Error { message: "expired compiled expression" } }
-    let plan = s.plans[id]
-    let instructions = Value { kind: .Character }
-    let operands = Value { kind: .Integer }
-    let offsets = Value { kind: .Integer }
-    for inst in plan.code {
-        instructions.strings.push(std.text.show(inst.op))
-        operands.nums.push(inst.operand.to_f64())
-        let offset = if inst.node < s.code.len() { s.code[inst.node].offset } else { 0 }
-        offsets.nums.push(offset.to_f64())
-    }
-    let constants = Value { kind: .List, items: plan.constants.clone() }
-    Value { kind: .List, names: ["opcode","operand","offset","constants"], items: [instructions, operands, offsets, constants] }
-}
-
 priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]
     if name == "isByteCode" { return logical(x.kind == .Expression && x.plan.is_some()) }
     if name == "enableJIT" {
         let previous = s.jit_level
-        let n = x.nums.get_cloned(0) ?? -1.0
+        if x.len() != 1 || !x.is_numeric() { fail Error { message: "invalid JIT level" } }
+        let n = x.numeric_at(0)
         if x.is_na(0) || n.is_nan() || n > 3.0 || n != n.trunc() { fail Error { message: "invalid JIT level" } }
         if n >= 0.0 { s.jit_level = n.to_u64() }
         s.visible = false
@@ -38,17 +23,17 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         }
         let plan = if x.kind is .Closure { s.closures[x.id].plan } else { x.plan }
         let .Some(id) = plan else { fail Error { message: "function is not compiled" } }
-        return disassemble_plan(s,id)?
+        if id >= s.plans.len() { fail bc_invalid() }
+        return gnu_listing(s,s.plans[id].bytecode,0,true)?
     }
     if name == "cmpfun" {
         if x.kind is .Builtin { return x.clone() }
         if x.kind != .Closure { fail Error { message: "argument is not a function" } }
         let fun = s.closures[x.id]
-        if fun.plan.is_some() { return x.clone() }
         let body = s.code[fun.node].args[s.code[fun.node].names.len()]
         let source = quoted(mut s,fun.env,body,"quote",0)?
         let encoded = emit_gnu_code(mut s,source)?
-        let plan = compile_roots(mut s,[body])?
+        let .Some(plan) = s.gnu_code[encoded].plan else { fail bc_invalid() }
         let result = x.clone()
         result.id = s.closures.len()
         result.plan = .Some(plan)
@@ -60,18 +45,13 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         return result
     }
     let expressions = if x.kind is .Expression { x.items.clone() } else { [x.clone()] }
-    let roots: Vec<u64> = []
-    for expr in expressions {
-        roots.push(install_language(mut s,expr,0)?)
-    }
-    let id = compile_roots(mut s,roots)?
     let source = if expressions.len() == 1 { expressions[0].clone() } else {
         let block = expressions.clone()
         block.insert(0,symbol("{")) catch { std.NotFound { .. } => fail bc_invalid() }
         as_call(move block,[])?
     }
     let encoded = emit_gnu_code(mut s,source)?
-    Value { kind: .Expression, plan: .Some(id), bytecode: .Some(encoded), items: expressions, classes: ["bytecode"], strings: [deparse_value(x)] }
+    Value { kind: .Expression, plan: s.gnu_code[encoded].plan, bytecode: .Some(encoded), items: expressions, classes: ["bytecode"], strings: [deparse_value(x)] }
 }
 
 // Expose a stable session-local identity without disclosing host addresses.
@@ -85,4 +65,28 @@ priv fn plan_label(id: u64) -> str {
         value /= 16
     }
     label
+}
+
+// The compiler's per-call options must not escape into the session. All
+// nested argument and closure plans see the same optimization setting.
+priv fn compiler_apply(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if !(name is "cmpfun" | "compile") { return compiler_builtin(mut s,name,args)? }
+    let formals = if name == "cmpfun" { ["f","options"] } else { ["e","env","options","srcref"] }
+    let slots = match_evaluated(formals,args,names)?
+    let .Some(input) = slots[0] else { fail Error { message: "missing argument to '$name'" } }
+    if name == "compile" && slots[1] is .Some(i) && args[i].kind != .Environment {
+        fail Error { message: "'env' must be an environment" }
+    }
+    let saved = s.compiler_options.clone()
+    defer { s.compiler_options = move saved }
+    let option: u64 = if name == "compile" { 2 } else { 1 }
+    if slots[option] is .Some(i) && args[i].kind != .Null {
+        let options = args[i]
+        if options.kind != .List || options.names.len() != options.items.len() {
+            fail Error { message: "compiler options must be a named list" }
+        }
+        let _ = compiler_settings(mut s,"setCompilerOptions",options.items,options.names)?
+    }
+    s.visible = true
+    compiler_builtin(mut s,name,[args[input].clone()])?
 }

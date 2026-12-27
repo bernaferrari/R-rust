@@ -23,6 +23,7 @@ priv struct Runtime {
     stack: Vec<u64> = []
     closures: Vec<Closure> = []
     plans: Vec<CompiledBody> = []
+    vm_roots: Vec<Sexp> = []
     gnu_code: Vec<GnuCode> = []
     jit_level: u64 = 0
     compile_packages: bool = false
@@ -51,10 +52,10 @@ priv struct Runtime {
     device: Device = Device {}
     random: Random = Random {}
     seed_changed: bool = false
-    quiet_warnings: bool = false
-    quiet_messages: bool = false
     handlers: Vec<Handler> = []
-    restart: str = ""
+    global_handlers: Vec<Handler> = []
+    interrupts_suspended: bool = false
+    warning_log: Vec<Value> = []
     restarts: Vec<Restart> = []
     restart_id: u64 = 0
 }
@@ -69,6 +70,8 @@ priv struct Closure {
 }
 
 priv struct Frame {
+    caller: u64 = 0
+    return_value: Option<Value> = .None
     label: str = ""
     parent: Option<u64> = .None
     locals: Map<str, Binding> = Map.new()
@@ -95,16 +98,26 @@ priv struct Actual {
     promise: u64
 }
 
+@derive(Copy, Eq)
+priv enum PromiseState {
+    Pending
+    Forcing
+    Interrupted
+}
+
 priv struct Promise {
+    plan: Option<u64> = .None
+    bytecode: Option<u64> = .None
     lazy_record: Option<u64> = .None
     node: u64 = 0
     env: u64 = 0
     absent: bool = false
-    forcing: bool = false
+    state: PromiseState = .Pending
     result: Option<Sexp> = .None
 }
 
 priv enum Jump {
+    Reported(Error)
     Muffle
     Resume { id: u64, args: Vec<Value>, names: Vec<str> }
     Return { target: u64, value: Value }
@@ -148,7 +161,9 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     defer { s.runtime.program_roots.clear() }
     let value = Value {}
     for root in roots {
-        value = eval(mut s.runtime, 0, root) catch {
+        defer unwind_internal(mut s.runtime,0)
+        value = eval_submission(mut s.runtime,root) catch {
+            Jump.Reported(e) => fail e
             Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
             Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
@@ -158,6 +173,18 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         if heap_due(s.runtime.heap) { s.runtime.resources.pending = true }
         resource_safepoint(mut s.runtime,value)
         if s.runtime.visible {
+            if value.classes.contains("condition") {
+                print_condition(mut s.runtime,0,value)?
+                continue
+            }
+            if value.classes.contains("warnings") {
+                emit_output(mut s.runtime,format_warnings(value))?
+                continue
+            }
+            if value.classes.contains("restart") {
+                emit_output(mut s.runtime,restart_text(value))?
+                continue
+            }
             if value.s4 && show_formal_result(mut s.runtime,value)? { continue }
             if value.classes.contains("object_size") {
                 let _ = size_builtin(mut s.runtime,"print.object_size",[value],[""])?
@@ -194,27 +221,35 @@ priv fn bind_value(mut s: Runtime, env: u64, name: str, move value: Value) fails
 }
 
 priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value fails { Error, Jump } {
+    if id >= s.promises.len() { fail stale_sexp() }
     if s.promises[id].result is .Some(handle) { return heap_value(s.heap,handle)? }
-    if s.promises[id].forcing {
+    let state = s.promises[id].state
+    if state == .Forcing {
         fail Error { message: "promise already under evaluation: recursive default argument reference or earlier problems?" }
     }
+    let node = s.promises[id].node
+    let env = s.promises[id].env
+    if s.promises[id].lazy_record.is_none() {
+        if node >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
+        if s.code[node].kind == .Missing { fail missing_argument(s,caller,name) }
+    }
+    // Guard the warning handler too. It may recursively force the same
+    // promise or transfer control before evaluation has even restarted.
+    s.promises[id].state = .Forcing
+    defer {
+        s.promises[id].state = if s.promises[id].result.is_some() { .Pending } else { .Interrupted }
+    }
+    if state == .Interrupted { signal(mut s,"warning","restarting interrupted promise evaluation")? }
     if s.promises[id].lazy_record is .Some(record) {
-        s.promises[id].forcing = true
-        defer { s.promises[id].forcing = false }
         let result = force_package_record(mut s,record)?
         let handle = heap_store(mut s.heap,result.clone(),0)?
         s.promises[id].result = .Some(handle)
         return result
     }
-    let node = s.promises[id].node
-    let env = s.promises[id].env
-    if s.code[node].kind is .Missing {
-        fail missing_argument(s, caller, name)
-    }
-    s.promises[id].forcing = true
-    defer { s.promises[id].forcing = false }
-    let result = eval(mut s, env, node)?
-    let handle = if stored_symbol(s,env,node) is .Some(x) { x }
+    let compiled = s.promises[id].plan
+    let result = if compiled is .Some(plan) { execute_plan(mut s,env,plan)? }
+        else { eval(mut s, env, node)? }
+    let handle = if compiled.is_none() && stored_symbol(s,env,node) is .Some(x) { x }
         else { heap_store(mut s.heap,result.clone(),0)? }
     s.promises[id].result = .Some(handle)
     result
@@ -301,7 +336,13 @@ priv fn named_constant(node: rblood.syntax.Node) -> Option<Value> {
 }
 
 priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
-    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    eval_inner(mut s,env,id) catch {
+        Error { message,call } => raise_eval_error(mut s,env,Error { message,call })?
+        _ => ?
+    }
+}
+
+priv fn evaluation_step(mut s: Runtime) fails { Error } {
     if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
     if s.memory.interval > 0 {
         if s.memory.until <= 1 {
@@ -311,9 +352,15 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
         } else { s.memory.until -= 1 }
     }
     s.steps += 1
+}
+
+priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
+    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    evaluation_step(mut s)?
     s.depth += 1
     defer { s.depth -= 1 }
     s.visible = true
+    if id >= s.code.len() || env >= s.frames.len() { fail stale_sexp() }
     let node = s.code[id].clone()
     let text = node.text
     match node.kind {
@@ -347,7 +394,7 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
         }
         .Symbol | .Quoted => {
             if named_constant(node) is .Some(value) { return value.clone() }
-            let result = lookup_symbol(mut s, env, text, false)?
+            let result = eval_variable(mut s,env,text,false,false)?
             s.visible = true
             result
         }

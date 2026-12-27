@@ -1,0 +1,73 @@
+namespace rblood
+
+// BCODESXP handles always address the owning session's validated stream.
+// The public view is a snapshot, never a mutable reference to executable
+// storage. Both closures and promises can expose their code this way.
+priv fn host_bytecode(s: Runtime, x: Sexp) -> u64 fails { Error } {
+    if heap_type(s.heap,x)? != .Bytecode { fail Error { message: "expected a bytecode object" } }
+    let .Some(meta) = s.heap.metadata.get_view(x.slot) else { fail stale_sexp() }
+    let .Some(id) = meta.shape.bytecode else { fail stale_sexp() }
+    validate_import_code(s,meta.shape.plan,meta.shape.bytecode)?
+    id
+}
+
+pub fn Session.bytecode_words(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = host_bytecode(s.runtime,x)?
+    let words = s.runtime.gnu_code[id].words.clone()
+    s.sexp(move words)?
+}
+
+pub fn Session.bytecode_constants(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = host_bytecode(s.runtime,x)?
+    let items = s.runtime.gnu_code[id].constants.clone()
+    s.sexp(Value { kind: .List,items })?
+}
+
+pub fn Session.bytecode_expr(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let id = host_bytecode(s.runtime,x)?
+    let expression = bc_pool_entry(s.runtime.gnu_code[id],0)?
+    s.sexp(move expression)?
+}
+
+/// Build code without executing any of its operands. A failed import
+/// does not publish a plan, even if importing the final SEXP fails.
+pub fn Session.make_bytecode(mut s: Session, words: Sexp, constants: Sexp) -> Sexp fails { Error } {
+    if s.type_of(words)? != .Integer || s.type_of(constants)? != .Vector { fail bc_invalid() }
+    let code = s.value(words)?
+    let pool = s.value(constants)?
+    let mark = graph_mark(s.runtime)
+    let committed = false
+    defer { if !committed { discard_graph(mut s.runtime,mark) } }
+    let value = register_gnu_code(mut s.runtime,GnuCode { words: move code,constants: move pool.items })?
+    let result = s.sexp(move value)?
+    committed = true
+    result
+}
+
+/// Compiling a closure preserves its environment and leaves the original
+/// function unchanged. Compiling an expression returns an unforced BCODESXP.
+pub fn Session.compile_sexp(mut s: Session, x: Sexp) -> Sexp fails { Error } {
+    let kind = s.type_of(x)?
+    if kind == .Bytecode { let _ = host_bytecode(s.runtime,x)?; return x }
+    if kind is .Special | .Builtin { return x }
+    let expr = s.value(x)?
+    let mark = graph_mark(s.runtime)
+    let committed = false
+    let visible = s.runtime.visible
+    let steps = s.runtime.steps
+    s.runtime.steps = 0
+    defer {
+        s.runtime.steps = steps
+        s.runtime.visible = visible
+        if !committed { discard_graph(mut s.runtime,mark) }
+    }
+    let op = if kind == .Closure { "cmpfun" } else { "compile" }
+    let value = compiler_builtin(mut s.runtime,op,[move expr]) catch {
+        Error { message,call } => fail Error { message,call }
+        Jump.Reported(error) => fail error
+        _ => fail Error { message: "invalid control transfer during compilation" }
+    }
+    let result = s.sexp(move value)?
+    committed = true
+    result
+}

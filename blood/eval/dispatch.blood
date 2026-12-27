@@ -147,7 +147,8 @@ priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> V
         }
     }
     let actuals = state.actuals.clone()
-    enter_closure(mut s,method.id,actuals,.Some(move state))?
+    let caller = state.call_env
+    enter_closure(mut s,caller,method.id,actuals,.Some(move state))?
 }
 
 // Skip only the immediate redispatch into the default primitive. The
@@ -184,7 +185,7 @@ priv fn dispatch_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: 
     }
     let key = generic.text(0)
     let classes = s3_classes(s,object)
-    let caller = if s.stack.len() > 1 { s.stack[s.stack.len()-2] } else { 0 }
+    let caller = s.frames[env].caller
     let definition = s.frames[env].parent ?? 2
     let selection = s3_select(mut s,caller,key,"",classes,0,true)?
     let .Some(selected) = selection else {

@@ -25,11 +25,17 @@ priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fail
     if p.result is .Some(handle) {
         let value = heap_value(s.heap,handle)?
         stream_object(mut s,mut w,value,depth+1)?
-        if direct_promise_value(p).is_some() {
+        if p.bytecode.is_none() && direct_promise_value(p).is_some() {
             stream_object(mut s,mut w,value,depth+1)?
             return
         }
     } else { stream_int(mut w,252) }
+    if p.bytecode is .Some(code) {
+        if code >= s.gnu_code.len() { fail stream_error() }
+        let compiled = Value { kind: .Expression,bytecode: .Some(code),plan: p.plan }
+        stream_object(mut s,mut w,compiled,depth+1)?
+        return
+    }
     if p.node >= s.code.len() { fail stream_error() }
     let expression = quoted(mut s,p.env,p.node,"quote",0)?
     stream_object(mut s,mut w,expression,depth+1)?

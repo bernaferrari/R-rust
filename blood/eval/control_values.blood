@@ -1,0 +1,84 @@
+namespace rblood
+
+priv fn check_loop_sequence(x: Value) fails { Error } {
+    if x.is_reference() || x.kind is .Language | .Missing || x.bytecode.is_some() {
+        fail Error { message: "invalid for() loop sequence" }
+    }
+}
+
+priv fn loop_element(x: Value, i: u64) -> Value fails { Error } {
+    if i >= x.len() { fail Error { message: "invalid loop index" } }
+    if x.kind != .Integer || !x.classes.contains("factor") { return x.at(i) }
+    if x.is_na(i) { return missing(.Character) }
+    let level = x.numeric_at(i)
+    if !fits_integer(level) || level < 1.0 || level > x.levels.len().to_f64() {
+        fail Error { message: "malformed factor" }
+    }
+    let k = level.to_u64()-1
+    if x.missing_level == .Some(k) { return missing(.Character) }
+    string(x.levels[k])
+}
+
+priv fn logic_scalar(x: Value, either: bool, first: bool) -> Value fails { Error } {
+    let op = if either { "||" } else { "&&" }
+    let side = if first { "x" } else { "y" }
+    if !x.is_numeric() && x.kind != .Complex {
+        fail Error { message: "invalid '$side' type in 'x $op y'" }
+    }
+    if x.len() > 1 { fail Error { message: "'length = ${x.len()}' in coercion to 'logical(1)'" } }
+    if x.len() == 0 || x.is_na(0) || x.is_nan(0) { return missing(.Logical) }
+    if x.kind == .Complex { return logical(x.nums[0] != 0.0 || x.imag[0] != 0.0) }
+    logical(x.numeric_at(0) != 0.0)
+}
+
+priv fn check_switch_key(mut s: Runtime, key: Value) fails { Error, Jump } {
+    if key.len() != 1 || key.is_reference() || key.pairlist || key.kind == .Language || key.bytecode.is_some() {
+        fail Error { message: "EXPR must be a length 1 vector" }
+    }
+    if key.classes.contains("factor") {
+        signal(mut s,"warning","EXPR is a \"factor\", treated as integer.\n Consider using 'switch(as.character( * ), ...)' instead.")?
+    }
+}
+
+priv fn numeric_switch_case(key: Value, n: u64) -> Option<u64> {
+    if key.is_na(0) || key.is_nan(0) { return .None }
+    let k = if key.is_numeric() { key.numeric_at(0) }
+        else if key.kind is .Raw | .Complex { key.nums[0] }
+        else { return .None }
+    if k < 1.0 || k >= n.to_f64()+1.0 || !fits_integer(k.trunc()) { return .None }
+    .Some(k.to_u64()-1)
+}
+
+// Expand dots into promise references only. Alternatives can be missing,
+// have side effects, or come from a different lexical environment.
+priv fn select_switch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let key = eval(mut s,env,call.args[1])?
+    check_switch_key(mut s,key)?
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let rest = call.clone()
+    let _ = rest.args.remove(1) ?? 0
+    let _ = rest.names.remove(0) ?? ""
+    let cases = collect_actuals(mut s,env,rest)?
+    let n = cases.len()
+    let selected = n
+    if n == 0 { signal(mut s,"warning","'switch' with no alternatives")? }
+    else if key.kind == .Character {
+        let fallback = n
+        for i in 0..n {
+            if cases[i].name.is_empty() {
+                if fallback != n { fail Error { message: "duplicate 'switch' defaults" } }
+                fallback = i
+            } else if selected == n && cases[i].name == key.text(0) { selected = i }
+        }
+        if selected == n { selected = fallback }
+        else {
+            while selected < n && s.promises[cases[selected].promise].absent { selected += 1 }
+        }
+    } else if numeric_switch_case(key,n) is .Some(i) {
+        if s.promises[cases[i].promise].absent { fail Error { message: "empty alternative in numeric switch" } }
+        selected = i
+    }
+    if selected == n { s.visible = false; return Value {} }
+    force_promise(mut s,cases[selected].promise,cases[selected].name,env)?
+}

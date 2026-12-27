@@ -1,0 +1,35 @@
+namespace rblood
+
+test "missing follows forwarded symbols without forcing a default or a dots promise" {
+    let s = Session.new()
+    let answer = s.run("probe <- function(x) missing(x); relay <- compiler::cmpfun(function(x=stop('default'),...) c(missing(x),probe(x),missing(..1),missing(..2),probe(..1))); relay(, , stop('unused'))")?
+    assert answer.nums == [1.0,1.0,1.0,0.0,1.0]
+}
+
+test "a nested closure reads the nearest dots and forces each promise once" {
+    let s = Session.new()
+    let answer = s.run("n <- 0L; make <- compiler::cmpfun(function(...) function() ..2); h <- make(stop('unused'),{ n <<- n+1L; 7L }); c(h(),h(),n)")?
+    assert answer.nums == [7.0,7.0,1.0]
+    assert (try s.run("f <- function(...) ..99999999999999999999999999999; f(1)")).is_err()
+}
+
+test "missing subscript permits an absent formal but evaluates a supplied default" {
+    let s = Session.new()
+    let value = s.run("x <- c(10L,20L); f <- function(i) x[i]; g <- compiler::cmpfun(function(i=2L) x[i]); c(f(),g(),compiler::cmpfun(f)())")?
+    assert value.nums == [10.0,20.0,20.0,10.0,20.0]
+}
+
+test "restarting an interrupted promise warns once and memoizes the successful value" {
+    let s = Session.new()
+    let answer = s.run("n <- 0L; w <- 0L; delayedAssign('a', { n <<- n+1L; if (n == 1L) stop('first'); 9L }); tryCatch(a,error=function(e) NULL); withCallingHandlers(a,warning=function(c) { w <<- w+1L; invokeRestart('muffleWarning') }); c(a,n,w)")?
+    assert answer.nums == [9.0,2.0,1.0]
+}
+
+test "factor iteration yields labels and missing values in interpreted and compiled loops" {
+    let s = Session.new()
+    let answer = s.run("f <- function(x) { result <- character(); for (i in x) result <- c(result,i); result }; x <- factor(c('b',NA,'a')); c(f(x),compiler::cmpfun(f)(x))")?
+    assert answer.len() == 6 && answer.kind == .Character
+    for i in [0u64,3] {
+        assert answer.text(i) == "b" && answer.is_na(i+1) && answer.text(i+2) == "a"
+    }
+}

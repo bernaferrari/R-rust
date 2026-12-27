@@ -1,99 +1,220 @@
 namespace rblood
 
-// Direct calls with unevaluated arguments retain the complete call as
-// CALL's operand. Lower the whole sequence as one evaluator instruction,
-// keeping tags, dots, missing arguments and lexical promises intact.
-priv fn bc_call_end(code: GnuCode, indices: Vec<u64>, start: u64) -> Option<u64> fails { Error } {
-    let key = code.constants[bc_index(code,indices[start]+1)?]
-    if key.kind != .Symbol { fail bc_invalid() }
-    let count: u64 = 0
-    for j in start+1..indices.len() {
-        let pc = indices[j]
-        let op = bc_word(code,pc)?
-        match op {
-            29 | 34 => { let _ = bc_index(code,pc+1)?; count += 1 }
-            30 | 32 | 35 | 36 | 37 => { count += 1 }
-            31 => {
-                let tag = code.constants[bc_index(code,pc+1)?]
-                if tag.kind != .Symbol || count == 0 { fail bc_invalid() }
-            }
-            38 | 39 => {
-                let call = code.constants[bc_index(code,pc+1)?]
-                if call.kind != .Language || call.items.len() != count+1 ||
-                    call.items[0].kind != .Symbol || call.items[0].text(0) != key.text(0) { return .None }
-                return .Some(j)
-            }
-            _ => return .None
-        }
-    }
-    .None
-}
-
-priv fn bc_collapse_calls(code: GnuCode, indices: Vec<u64>, mut calls: Map<u64,u64>) -> Vec<u64> fails { Error } {
-    let result: Vec<u64> = []
-    let i: u64 = 0
-    while i < indices.len() {
-        let pc = indices[i]
-        result.push(pc)
-        let op = bc_word(code,pc)?
-        if (op is 23 | 24 | 25 | 26) && bc_call_end(code,indices,i)? is .Some(end) {
-            calls.insert(pc,bc_index(code,indices[end]+1)?)
-            i = end
-        }
-        i += 1
-    }
-    result
+// Persistent control stacks. An open frame is represented by the word
+// offset that created it. The state recorded on entry to that instruction
+// holds the enclosing frame, so branches do not copy entire stack prefixes.
+@derive(Copy, Eq)
+priv struct BcState {
+    height: u64 = 0
+    calls: u64 = 0
+    loops: u64 = 0
+    iterator: u64 = 0
+    assignment: u64 = 0
+    links: u64 = 0
+    protected: u64 = 0
+    taggable: bool = false
 }
 
 @derive(Copy)
 priv struct BcEdge {
     pc: u64
-    height: u64
+    state: BcState
 }
 
-// Validate reachable stack heights and control-flow joins before the
-// first lookup. A guard skips its entire call with one result pushed.
-priv fn bc_stack_shape(plan: CompiledBody) fails { Error } {
-    let heights = Vec.filled<u64>(plan.code.len(),std.u64.MAX)
-    let todo: Vec<BcEdge> = [BcEdge { pc: 0,height: 0 }]
+priv fn bc_previous(plan: CompiledBody, states: Vec<Option<BcState>>, pc: u64) -> (Instruction,BcState) fails { Error } {
+    let i = bc_target(plan,pc)?
+    let .Some(state) = states[i] else { fail bc_invalid() }
+    (plan.code[i],state)
+}
+
+priv fn bc_pop(mut state: BcState, n: u64) fails { Error } {
+    if state.height < n { fail bc_invalid() }
+    state.height -= n
+}
+
+priv fn bc_switch_edges(mut todo: Vec<BcEdge>, offsets: Value, state: BcState) fails { Error } {
+    if todo.len()+offsets.len() > MAX_LENGTH { fail bc_invalid() }
+    for i in 0..offsets.len() { todo.push(BcEdge { pc: offsets.numeric_at(i).to_u64(),state }) }
+}
+
+priv fn bc_stack_shape(code: GnuCode, plan: CompiledBody) fails { Error } {
+    let states = Vec.filled<Option<BcState>>(plan.code.len(),.None)
+    let todo: Vec<BcEdge> = [BcEdge { pc: 1,state: BcState {} }]
     while (try todo.pop()) is .Ok(edge) {
-        let pc = edge.pc
-        if pc >= plan.code.len() { fail bc_invalid() }
-        let h = edge.height
-        if heights[pc] != std.u64.MAX {
-            if heights[pc] != h { fail bc_invalid() }
+        let i = bc_target(plan,edge.pc)?
+        let state = edge.state
+        if states[i] is .Some(old) {
+            if old != state { fail bc_invalid() }
             continue
         }
-        heights[pc] = h
-        let inst = plan.code[pc]
-        match inst.op {
-            .Literal | .Lookup | .Interpret | .InvisibleNull => { h += 1 }
-            .ReturnTop => {
-                if h == 0 { fail bc_invalid() }
+        states[i] = .Some(state)
+        let inst = plan.code[i]
+        let op = inst.op
+        match op {
+            1 | 103 => {
+                bc_pop(mut state,1)?
+                // RETURNJMP is allowed to cross unfinished argument lists
+                // and loops. An ordinary return ends this activation.
+                if op == 1 && (state.calls != 0 || state.assignment != 0 ||
+                    state.links != 0 || state.protected != 0) { fail bc_invalid() }
                 continue
             }
-            .Duplicate => {
-                if h < inst.operand { fail bc_invalid() }
-                h += 1
+            2 => { todo.push(BcEdge { pc: inst.a,state }); continue }
+            3 | 88 | 90 => {
+                if op == 3 { bc_pop(mut state,1)? }
+                else if state.height == 0 { fail bc_invalid() }
+                todo.push(BcEdge { pc: inst.b,state })
             }
-            .Swap => { if h < 2 { fail bc_invalid() } }
-            .Bind | .Store => { if h == 0 { fail bc_invalid() } }
-            .Invoke => {
-                if h < inst.operand { fail bc_invalid() }
-                h = h-inst.operand+1
+            4 | 6 => bc_pop(mut state,1)?
+            5 | 101 => {
+                if state.height < (if op == 5 { 1 } else { 2 }) { fail bc_invalid() }
+                state.height += 1
             }
-            .Discard | .IfFalse => {
-                if h == 0 { fail bc_invalid() }
-                h -= 1
-                if inst.op is .IfFalse { todo.push(BcEdge { pc: inst.operand,height: h }) }
+            7 => {
+                if inst.a == 1 && state.iterator == 0 { fail bc_invalid() }
+                state.loops = edge.pc
+                // Non-local break restores this precise state before ENDLOOPCNTXT.
+                todo.push(BcEdge { pc: inst.b,state })
             }
-            .Guard => todo.push(BcEdge { pc: inst.operand,height: h+1 })
-            .GoTo => {
-                todo.push(BcEdge { pc: inst.operand,height: h })
+            8 => {
+                let (open,outer) = bc_previous(plan,states,state.loops)?
+                if open.op != 7 || open.a != inst.a || open.b != edge.pc { fail bc_invalid() }
+                state.loops = outer.loops
+                if state != outer { fail bc_invalid() }
+            }
+            9 | 10 | 60 => continue
+            11 => {
+                bc_pop(mut state,1)?
+                state.iterator = edge.pc
+                todo.push(BcEdge { pc: inst.c,state })
                 continue
             }
-            .Visible | .Invisible => {}
+            12 | 13 => {
+                let (_,outer) = bc_previous(plan,states,state.iterator)?
+                if state.height+1 != outer.height { fail bc_invalid() }
+                if op == 12 { todo.push(BcEdge { pc: inst.a,state }) }
+                else {
+                    state.iterator = outer.iterator
+                    state.height += 1
+                    if state != outer { fail bc_invalid() }
+                }
+            }
+            14 => { bc_pop(mut state,2)?; state.height += 1 }
+            15 | 94 => {}
+            124 => {
+                if state.height == 0 { fail bc_invalid() }
+                state.protected = edge.pc
+            }
+            125 | 126 => {
+                let count: u64 = if op == 125 { 1 } else { inst.a }
+                if count >= state.height { fail bc_invalid() }
+                for j in 0..count {
+                    let (open,outer) = bc_previous(plan,states,state.protected)?
+                    if open.op != 124 || outer.height+j+1 != state.height { fail bc_invalid() }
+                    state.protected = outer.protected
+                }
+            }
+            16 | 17 | 18 | 19 | 20 | 21 | 40 | 41 | 92 | 93 => { state.height += 1 }
+            22 | 95 => { if state.height == 0 { fail bc_invalid() } }
+            23 | 24 | 25 | 26 | 27 | 28 => {
+                if op == 28 { bc_pop(mut state,1)? }
+                state.calls = edge.pc
+                state.taggable = false
+            }
+            29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 => {
+                if state.calls == 0 { fail bc_invalid() }
+                if op == 33 { bc_pop(mut state,1)? }
+                let (open,outer) = bc_previous(plan,states,state.calls)?
+                if state.height+(if open.op == 28 { 1 } else { 0 }) != outer.height { fail bc_invalid() }
+                if op == 31 && !state.taggable { fail bc_invalid() }
+                state.taggable = op != 31 && op != 32
+            }
+            38 | 39 | 98 | 99 | 64 | 66 | 68 | 70 | 72 => {
+                let (open,outer) = bc_previous(plan,states,state.calls)?
+                let base = outer.height - (if open.op == 28 { 1 } else { 0 })
+                if state.height != base { fail bc_invalid() }
+                state.calls = outer.calls
+                state.taggable = outer.taggable
+                if op >= 64 && op <= 72 {
+                    if open.op+1 != op { fail bc_invalid() }
+                    if op == 66 || op == 72 { bc_pop(mut state,1)? }
+                } else {
+                    if open.op < 23 || open.op > 28 { fail bc_invalid() }
+                    if op == 98 || op == 99 {
+                        if base < 2 { fail bc_invalid() }
+                        if op == 98 { bc_pop(mut state,2)? }
+                    }
+                    state.height += 1
+                }
+            }
+            42 | 43 | 49 | 50 | 59 | 73 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 |
+            116 | 118 | 121 | 122 => { if state.height == 0 { fail bc_invalid() } }
+            44 | 45 | 46 | 47 | 48 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 74 |
+            84 | 89 | 91 | 106 | 117 | 120 => { bc_pop(mut state,2)?; state.height += 1 }
+            61 | 96 => {
+                if state.height == 0 { fail bc_invalid() }
+                state.height += 3
+                state.assignment = edge.pc
+            }
+            62 | 97 => {
+                let (open,outer) = bc_previous(plan,states,state.assignment)?
+                if open.op+1 != op || state.height != outer.height+2 ||
+                    code.constants[open.a].text(0) != code.constants[inst.a].text(0) { fail bc_invalid() }
+                state.assignment = outer.assignment
+                bc_pop(mut state,2)?
+            }
+            63 | 65 | 67 | 69 | 71 | 104 | 105 | 110 | 111 => {
+                let write = op is 65 | 71 | 105 | 111
+                if state.height < (if write { 2 } else { 1 }) { fail bc_invalid() }
+                let dispatched = state
+                if write { dispatched.height -= 1 }
+                todo.push(BcEdge { pc: inst.b,state: dispatched })
+                if op < 100 {
+                    state.calls = edge.pc
+                    state.taggable = true
+                }
+            }
+            85 | 86 | 107 | 108 => { bc_pop(mut state,3)?; state.height += 1 }
+            87 | 109 => { bc_pop(mut state,4)?; state.height += 1 }
+            100 => { if state.height < 2 { fail bc_invalid() } }
+            102 => {
+                bc_pop(mut state,1)?
+                if code.constants[inst.b].kind != .Null { bc_switch_edges(mut todo,code.constants[inst.c],state)? }
+                bc_switch_edges(mut todo,code.constants[inst.d],state)?
+                continue
+            }
+            112 | 113 | 114 | 115 | 119 => {
+                let extra: u64 = if op == 114 || op == 115 { 2 } else { 1 }
+                bc_pop(mut state,inst.b+extra)?
+                state.height += 1
+            }
+            123 => {
+                let skipped = state
+                skipped.height += 1
+                todo.push(BcEdge { pc: inst.b,state: skipped })
+            }
+            127 => { state.links = edge.pc }
+            128 => {
+                let (_,outer) = bc_previous(plan,states,state.links)?
+                state.links = outer.links
+                bc_pop(mut state,1)?
+                if state != outer { fail bc_invalid() }
+                state.height += 1
+            }
+            _ => fail bc_invalid()
         }
-        todo.push(BcEdge { pc: pc+1,height: h })
+        if state.calls != 0 {
+            let (open,outer) = bc_previous(plan,states,state.calls)?
+            if state.height+(if open.op == 28 { 1 } else { 0 }) < outer.height { fail bc_invalid() }
+        }
+        if state.protected != 0 {
+            let (_,outer) = bc_previous(plan,states,state.protected)?
+            if state.height < outer.height { fail bc_invalid() }
+        }
+        if state.loops != 0 {
+            let (_,outer) = bc_previous(plan,states,state.loops)?
+            if state.height < outer.height { fail bc_invalid() }
+        }
+        todo.push(BcEdge { pc: inst.next,state })
     }
 }

@@ -1,0 +1,60 @@
+namespace rblood
+
+test "substitute expands tagged dots without forcing or recursing into the supplied code" {
+    let s = Session.new()
+    let result = s.run("capture <- function(x, ...) substitute(expression(x, ..., last=x)); capture(a, first=stop('unused'), , x + 1L)")?
+    assert result.kind == .Language
+    assert result.names == ["","","first","","","last"]
+    assert same_value(result.items[0],symbol("expression"))
+    assert same_value(result.items[1],symbol("a"))
+    assert result.items[2].items[0].text(0) == "stop"
+    assert result.items[3].kind == .Missing
+    assert same_value(result.items[4].items[1],symbol("x"))
+    assert same_value(result.items[5],symbol("a"))
+    let empty = s.run("capture(z)")?
+    assert empty.items.len() == 3
+}
+
+test "literal expression preserves dots while compiled substitute extracts argument syntax" {
+    let s = Session.new()
+    let result = s.run("f <- compiler::cmpfun(function(...) list(expression(x=...), substitute(...), substitute(list(...)))); f(value=unknown)")?
+    assert result.items[0].kind == .Expression
+    assert result.items[0].names == ["x"]
+    assert same_value(result.items[0].items[0],symbol("..."))
+    assert same_value(result.items[1],symbol("unknown"))
+    assert result.items[2].names == ["","value"]
+    assert same_value(result.items[2].items[1],symbol("unknown"))
+}
+
+test "substitute searches only the supplied frame and preserves formal pairlists" {
+    let s = Session.new()
+    let result = s.run("x <- 90L; outer <- function(x) { inner <- function() substitute(x); list(inner(), substitute(x, NULL), substitute(x, globalenv()), substitute(env=list(x=quote(y), y=42L), expr=x), substitute(function(a=x) a+x, list(x=3L))) }; outer(stop('unused'))")?
+    for i in 0..3 { assert same_value(result.items[i],symbol("x")) }
+    assert same_value(result.items[3],symbol("y"))
+    assert same_value(result.items[4].items[1].items[0],symbol("x"))
+    assert same_value(result.items[4].items[2].items[2],integer(3))
+    assert (try s.run("substitute(x, 1L)")).is_err()
+}
+
+test "bquote supports explicit scope, function defaults and vector splicing" {
+    let s = Session.new()
+    let result = s.run("x <- 100L; bquote(f(.(x), ..(args), end=.(x)), where=list(x=3L, args=expression(a=alpha, beta)), splice=TRUE)")?
+    assert result.names == ["","","a","","end"]
+    assert same_value(result.items[1],integer(3))
+    assert same_value(result.items[2],symbol("alpha"))
+    assert same_value(result.items[3],symbol("beta"))
+    assert same_value(result.items[4],integer(3))
+    let fn_value = s.run("bquote(function(x=.(x)) x)")?
+    assert same_value(fn_value.items[1].items[0],integer(100))
+    assert (try s.run("bquote(..(1:2), splice=TRUE)")).is_err()
+    assert (try s.run("bquote(f(..(quote(x))), splice=TRUE)")).is_err()
+}
+
+test "quote accepts a named expression and a named missing argument" {
+    let s = Session.new()
+    let head = s.run("quote(expr=not_bound)")?
+    assert same_value(head,symbol("not_bound"))
+    let absent = s.run("quote(expr=)")?
+    assert absent.kind == .Missing
+    assert (try s.run("quote(wrong=1L)")).is_err()
+}

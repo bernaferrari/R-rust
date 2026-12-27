@@ -1,0 +1,192 @@
+namespace rblood
+
+priv fn condition_builtin_name(name: str) -> bool {
+    name is "simpleCondition" | "simpleError" | "simpleWarning" | "simpleMessage" |
+        "errorCondition" | "warningCondition" | "messageCondition" | "conditionMessage" |
+        "conditionMessage.condition" | "conditionCall" | "conditionCall.condition" |
+        "signalCondition" | "globalCallingHandlers" | "packageStartupMessage" |
+        "warnings" | "print.warnings" | "print.condition" | "as.character.condition" |
+        "as.character.error" | "sys.on.exit" | "returnValue"
+}
+
+priv fn internal_condition_name(name: str) -> bool {
+    internal_registration_name(name) || (name is ".signalCondition" | ".getRestart" | ".invokeRestart" | "interruptsSuspended" | ".dfltWarn" | ".dfltStop")
+}
+
+priv fn condition_field(cond: Value, key: str) -> Value {
+    let .Ok(i) = try cond.names.index_of(key) else { return Value {} }
+    cond.items.get_cloned(i) ?? Value {}
+}
+
+priv fn simple_condition(kind: str, move message: Value, move location: Value) -> Value {
+    let classes: Vec<str> = match kind {
+        "error" | "simpleError" => ["simpleError","error","condition"]
+        "warning" | "simpleWarning" => ["simpleWarning","warning","condition"]
+        "message" | "simpleMessage" => ["simpleMessage","message","condition"]
+        "packageStartupMessage" => ["packageStartupMessage","simpleMessage","message","condition"]
+        _ => ["simpleCondition","condition"]
+    }
+    Value { kind: .List,names: ["message","call"],items: [move message,move location],classes }
+}
+
+priv fn make_condition(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let simple = name.starts_with("simple")
+    let slots = if simple { match_evaluated(["message","call"],args,names)? }
+        else { match_evaluated(["message","...","class","call"],args,names)? }
+    let .Some(k) = slots[0] else { fail Error { message: "argument \"message\" is missing, with no default" } }
+    let call = slots[slots.len()-1]
+    let location = if call is .Some(i) { args[i].clone() } else { Value {} }
+    let text = if name == "simpleMessage" { args[k].clone() } else { coerce_vector(args[k],.Character) }
+    if simple { return simple_condition(name,move text,move location) }
+    let label = slots[2]
+    let classes: Vec<str> = []
+    if label is .Some(i) && args[i].kind != .Null {
+        if args[i].kind != .Character { fail Error { message: "invalid class attribute" } }
+        classes = args[i].strings.clone()
+    }
+    classes.push(if name == "errorCondition" { "error" } else if name == "warningCondition" { "warning" } else { "message" })
+    classes.push("condition")
+    let cond = Value { kind: .List,items: [move text,move location],names: ["message","call"],classes }
+    for i in 0..args.len() {
+        if i == k || call == .Some(i) || label == .Some(i) { continue }
+        cond.items.push(args[i].clone())
+        cond.names.push(names.get_cloned(i) ?? "")
+    }
+    cond
+}
+
+priv fn condition_access(mut s: Runtime, env: u64, cond: Value, name: str) -> Value fails { Error, Jump } {
+    // Use the ordinary S3 path so methods receive .Generic, .Class and
+    // NextMethod's dispatch cursor, including from inside stop or print.
+    builtin(mut s,env,name,[cond.clone()],[""])?
+}
+
+priv fn condition_display(cond: Value, as_text: bool) -> str {
+    let error = as_text && cond.classes.contains("error")
+    let label = if error { "Error" } else { cond.classes.get_cloned(0) ?? "condition" }
+    let call = condition_field(cond,"call")
+    let prefix = if call.kind == .Null { label.clone() } else { "$label in ${deparse_value(call)}" }
+    let message = condition_field(cond,"message")
+    let text = if message.len() == 0 { "" } else { message.text(0) }
+    if as_text { "$prefix: $text\n" } else { "<$prefix: $text>\n" }
+}
+
+priv fn format_condition(mut s: Runtime, env: u64, cond: Value, as_text: bool) -> str fails { Error, Jump } {
+    let visible = s.visible
+    defer { s.visible = visible }
+    let text = condition_access(mut s,env,cond,"conditionMessage")?
+    let call = condition_access(mut s,env,cond,"conditionCall")?
+    let display = Value { kind: .List,names: ["message","call"],items: [move text,move call],classes: cond.classes.clone() }
+    condition_display(display,as_text)
+}
+
+priv fn write_condition(mut s: Runtime, env: u64, cond: Value) fails { Error, Jump } {
+    let display = format_condition(mut s,env,cond,false)?
+    emit_output(mut s,display)?
+}
+
+// Only the top-level printer is outside the evaluator's control contexts.
+priv fn print_condition(mut s: Runtime, env: u64, cond: Value) fails { Error } {
+    write_condition(mut s,env,cond) catch {
+        Error { message,call } => fail Error { message,call }
+        Jump.Reported(e) => fail e
+        _ => fail Error { message: "invalid control transfer while printing a condition" }
+    }
+}
+
+priv fn condition_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "globalCallingHandlers" { return global_handlers(mut s,args,names)? }
+    if name == "packageStartupMessage" { return signal_output(mut s,env,name,args,names)? }
+    if name == "warnings" { return warning_list(s) }
+    if name == "returnValue" { return exit_result(s,args) }
+    if name == "sys.on.exit" { return current_exits(mut s,env)? }
+    if name.starts_with("simple") || (name is "errorCondition" | "messageCondition" | "warningCondition") {
+        return make_condition(name,args,names)?
+    }
+    if args.is_empty() { fail Error { message: "missing condition argument" } }
+    let x = args[0]
+    match name {
+        "conditionMessage" | "conditionCall" | "conditionMessage.condition" | "conditionCall.condition" => {
+            if !x.classes.contains("condition") { fail Error { message: "invalid condition" } }
+            condition_field(x,if name.starts_with("conditionCall") { "call" } else { "message" })
+        }
+        "signalCondition" => {
+            let cond = if x.classes.contains("condition") { x.clone() }
+                else { simple_condition("condition",coerce_vector(x,.Character),Value {}) }
+            let _ = condition_access(mut s,env,cond,"conditionMessage")?
+            let location = condition_access(mut s,env,cond,"conditionCall")?
+            let _ = dispatch_condition_at(mut s,cond,location,false)?
+            s.visible = false
+            Value {}
+        }
+        "print.condition" => {
+            write_condition(mut s,env,x)?
+            s.visible = false
+            x.clone()
+        }
+        "print.warnings" => {
+            emit_output(mut s,format_warnings(x))?
+            s.visible = false
+            x.clone()
+        }
+        "as.character" | "as.character.error" | "as.character.condition" => string(format_condition(mut s,env,x,true)?)
+        _ => fail Error { message: "invalid condition primitive" }
+    }
+}
+
+priv fn internal_condition(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if internal_registration_name(name) { return internal_registration(mut s,name,args)? }
+    if name == "interruptsSuspended" {
+        let old = s.interrupts_suspended
+        if !args.is_empty() { s.interrupts_suspended = condition_true(args[0])? }
+        return logical(old)
+    }
+    if args.is_empty() { fail Error { message: "missing internal condition argument" } }
+    if name == ".getRestart" {
+        if args.len() != 1 || args[0].len() != 1 || args[0].is_na(0) || !args[0].is_numeric() { fail Error { message: "bad restart index" } }
+        let rank = args[0].numeric_at(0)
+        if !rank.is_finite() || rank < 1.0 || rank > (s.restarts.len()+1).to_f64() { return Value {} }
+        return restart_at(mut s,rank.trunc().to_u64())?
+    }
+    if name == ".invokeRestart" {
+        if args.len() != 2 || args[0].kind != .List || args[0].items.len() < 2 ||
+            !(args[1].kind is .List | .Null) { fail Error { message: "bad restart" } }
+        // Registered R-level handlers consume the supplied list itself.
+        // Preserve its names, attributes and NULL exactly across the jump.
+        let exit = args[0].items[1]
+        if exit.kind == .Environment {
+            let i = s.restarts.len()
+            while i > 0 {
+                i -= 1
+                let r = s.restarts[i]
+                if r.exit.kind != .Environment || r.exit.id != exit.id { continue }
+                if r.owner.is_none() { break }
+                if stack_position(s,exit.id,s.stack.len()) == 0 { fail Error { message: "restart not on stack" } }
+                fail Jump.Return { target: exit.id,value: args[1].clone() }
+            }
+        }
+        let supplied = [args[0].clone()]
+        let tags = [""]
+        for i in 0..args[1].items.len() {
+            supplied.push(args[1].items[i].clone())
+            tags.push(args[1].names.get_cloned(i) ?? "")
+        }
+        return restart_builtin(mut s,env,".invokeRestart",supplied,tags)?
+    }
+    if name == ".signalCondition" {
+        if args.len() != 3 || !args[0].classes.contains("condition") { fail Error { message: "invalid condition" } }
+        let _ = dispatch_condition_at(mut s,args[0],args[2],false)?
+        return Value {}
+    }
+    if args.len() != 2 { fail Error { message: "invalid number of arguments to '$name'" } }
+    if args[0].kind != .Character || args[0].len() != 1 { fail Error { message: "bad error message" } }
+    let text = args[0].text(0)
+    if name == ".dfltStop" {
+        let origin = if args[1].kind == .Null { "" } else { deparse_value(args[1]) }
+        s.last_error = text.clone()
+        // The condition has already been signalled by .signalCondition.
+        fail Jump.Reported(Error { message: text,call: origin })
+    }
+    default_warning(mut s,text,args[1],io_flag(args,names,"immediate.",std.u64.MAX,false))?
+    Value {}
+}

@@ -140,53 +140,45 @@ priv fn symbol(text: str) -> Value { Value { kind: .Symbol, strings: [text.clone
 /// original code even if an earlier expression has already forced its value.
 priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Value fails { Error, Jump } {
     if depth > 160 { fail Error { message: "expression nested too deeply" } }
+    if id >= s.code.len() { fail stale_sexp() }
     let node = s.code[id].clone()
     if node.kind == .Constant { return s.literals[node.literal].clone() }
     if node.kind is .Symbol | .Quoted {
-        if mode == "substitute" && env != 0 && s.frames[env].locals.lookup(node.text) is .Some(binding) {
-            match binding {
-                .Lazy(p) => {
-                    if direct_promise_value(s.promises[p]) is .Some(handle) { return heap_value(s.heap,handle)? }
-                    if s.promises[p].lazy_record.is_some() { return symbol(node.text) }
-                    let source = s.promises[p].node
-                    if source >= s.code.len() { fail stale_sexp() }
-                    return quoted(mut s, env, source, "quote", depth + 1)?
-                }
-                .Active(_) => return symbol(node.text)
-                .Stored(handle) => return heap_value(s.heap,handle)?
+        if named_constant(node) is .Some(x) { return x.clone() }
+        if mode == "substitute" && env != 0 {
+            if node.text == "..." && substitution_dots(mut s,env)? is .Some(dots) {
+                if dots.is_empty() { return Value {} }
+                return promise_expression(mut s,dots[0].promise)?
             }
+            if substitution_binding(mut s,env,node.text)? is .Some(x) { return x.clone() }
         }
-        if node.kind is .Quoted || !(node.text is "NULL" | "TRUE" | "FALSE" | "NA" | "NaN" | "Inf" |
-            "NA_integer_" | "NA_real_" | "NA_character_" | "NA_complex_") { return symbol(node.text) }
+        return symbol(node.text)
     }
     if node.kind is .Function {
         let params = Value {}
         if !node.names.is_empty() {
             params = Value { kind: .List, pairlist: true, names: node.names.clone() }
+            // substitute() leaves the formal pairlist untouched. bquote()
+            // traverses defaults, including a single formal argument.
+            let defaults = if mode == "substitute" { "quote" } else { mode.clone() }
             for i in 0..node.names.len() {
-                params.items.push(quoted(mut s,env,node.args[i],mode,depth+1)?)
+                params.items.push(quoted(mut s,env,node.args[i],defaults,depth+1)?)
             }
         }
         let body = quoted(mut s,env,node.args[node.names.len()],mode,depth+1)?
         return as_call([symbol("function"),params,body],[])?
     }
-    if node.kind is .Call {
-        if mode == "bquote" && node.args.len() == 2 && s.code[node.args[0]].text == "." {
-            return eval(mut s, env, node.args[1])?
-        }
-        let items: Vec<Value> = []
-        let names: Vec<str> = [""]
-        for child in node.args { items.push(quoted(mut s, env, child, mode, depth+1)?) }
-        for tag in node.names { names.push(tag.clone()) }
-        return as_call(move items, move names)?
-    }
-    eval(mut s, env, id)?
+    if node.kind is .Call { return quoted_call(mut s,env,node,mode,depth)? }
+    literal_value(node)?
 }
 
 priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
     if name == "expression" {
+        // A literal expression(...) keeps the symbol. It is substitute()
+        // around such a call that splices a function's tagged promises.
         let items: Vec<Value> = []
         for i in 1..call.args.len() { items.push(quoted(mut s, env, call.args[i], "quote", 0)?) }
+        s.visible = true
         return as_expression(move items, call.names.clone())
     }
     if name == "~" {
@@ -199,25 +191,9 @@ priv fn language_special(mut s: Runtime, env: u64, call: rblood.syntax.Node, nam
         return x
     }
     if call.args.len() < 2 { fail Error { message: "argument is missing, with no default" } }
-    let scope = env
-    let expr = call.args[1]
-    if name == "substitute" {
-        let mark = checkpoint(s)
-        defer release_call(mut s,mark)
-        let actuals = collect_actuals(mut s,env,call)?
-        let slots = match_formals(s,["expr","env"],actuals)?
-        let .Some(i) = slots[0] else { fail Error { message: "argument \"expr\" is missing, with no default" } }
-        if s.promises[actuals[i].promise].lazy_record.is_some() { return promise_expression(mut s,actuals[i].promise)? }
-        expr = s.promises[actuals[i].promise].node
-        if slots[1] is .Some(j) {
-            let data = force_promise(mut s,actuals[j].promise,"env",env)?
-            scope = data_mask(mut s,env,data)?
-        }
-        let x = quoted(mut s,scope,expr,name,0)?
-        s.visible = true
-        return x
-    }
-    let x = quoted(mut s, scope, expr, name, 0)?
+    let x = if name == "substitute" { substitute_call(mut s,env,call)? }
+        else if name == "bquote" { backquote_call(mut s,env,call)? }
+        else { quoted(mut s,env,call.args[1],"quote",0)? }
     s.visible = true
     x
 }
@@ -246,17 +222,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             params
         }
         "parse" => parse_input(mut s,env,args,names)?
-        "eval" => {
-            let scope = if args.len() > 1 { data_mask(mut s, env, args[1])? } else { env }
-            if x.kind == .Expression && x.plan is .Some(id) { return execute_plan(mut s,scope,id)? }
-            if x.kind is .Expression {
-                let result = Value {}
-                for item in x.items { result = eval_language(mut s,scope,item)? }
-                return result
-            }
-            if x.kind is .Symbol | .Language { return eval_language(mut s,scope,x)? }
-            x.clone()
-        }
+        "eval" => eval_in_scope(mut s,env,args,names)?
         "call" => {
             let items = args.clone()
             items[0] = symbol(x.text(0))

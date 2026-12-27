@@ -1,0 +1,113 @@
+namespace rblood
+
+@derive(Copy)
+priv struct VmLoop {
+    start: u64
+    end: u64
+    values: u64
+    calls: u64
+    iterators: u64
+    mark: Checkpoint
+}
+
+priv struct VmIterator {
+    name: str
+    sequence: Value
+    position: u64 = 0
+}
+
+priv fn vm_unwind_loop(mut s: Runtime, mut vm: GnuVm, stop: bool) fails { Error } {
+    if vm.loops.is_empty() { fail bc_invalid() }
+    let context = vm.loops[vm.loops.len()-1]
+    if vm.stack.len() < context.values || vm.calls.len() < context.calls ||
+        vm.iterators.len() < context.iterators { fail bc_invalid() }
+    vm.stack.truncate(context.values)
+    vm.calls.truncate(context.calls)
+    vm.iterators.truncate(context.iterators)
+    release_call(mut s,context.mark)
+    vm.pc = if stop { context.end } else { context.start }
+}
+
+priv fn vm_loop_op(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+    match inst.op {
+        7 => {
+            if inst.a == 1 && vm.iterators.is_empty() { fail bc_invalid() }
+            vm.loops.push(VmLoop { start: inst.next,end: inst.b,values: vm.stack.len(),
+                calls: vm.calls.len(),iterators: vm.iterators.len(),mark: checkpoint(s) })
+        }
+        8 => {
+            let .Ok(context) = try vm.loops.pop() else { fail bc_invalid() }
+            if context.values != vm.stack.len() || context.calls != vm.calls.len() ||
+                context.iterators != vm.iterators.len() { fail bc_invalid() }
+        }
+        9 => fail Jump.Next(vm.env)
+        10 => fail Jump.Break(vm.env)
+        11 => {
+            let sequence = take_operand(s.heap,mut vm.stack)?
+            check_loop_sequence(sequence)?
+            let name = vm_pool(s,vm,inst.b)?.text(0)
+            bind_value(mut s,vm.env,name,Value {})?
+            vm.iterators.push(VmIterator { name,sequence })
+            vm.pc = inst.c
+        }
+        12 => {
+            if vm.iterators.is_empty() { fail bc_invalid() }
+            let i = vm.iterators.len()-1
+            let j = vm.iterators[i].position
+            if j < vm.iterators[i].sequence.len() {
+                let item = loop_element(vm.iterators[i].sequence,j)?
+                vm.iterators[i].position += 1
+                bind_value(mut s,vm.env,vm.iterators[i].name,move item)?
+                vm.pc = inst.a
+            }
+        }
+        13 => {
+            if (try vm.iterators.pop()).is_err() { fail bc_invalid() }
+            vm.stack.push(Value {})
+        }
+        14 => {
+            let _ = take_operand(s.heap,mut vm.stack)?
+            let _ = take_operand(s.heap,mut vm.stack)?
+            vm.stack.push(Value {})
+        }
+        _ => fail bc_invalid()
+    }
+}
+
+priv fn vm_logic(s: Runtime, mut vm: GnuVm, op: u64, target: u64) fails { Error } {
+    let first = op == 88 || op == 90
+    let either = op == 90 || op == 91
+    let x = take_operand(s.heap,mut vm.stack)?
+    let bit = logic_scalar(x,either,first)?
+    if first {
+        if !bit.is_na(0) && (bit.nums[0] != 0.0) == either { vm.pc = target }
+        vm.stack.push(move bit)
+    } else {
+        let left = take_operand(s.heap,mut vm.stack)?
+        if bit.is_na(0) || (bit.nums[0] != 0.0) == either { vm.stack.push(move bit) }
+        else { vm.stack.push(move left) }
+    }
+}
+
+// Switch tables contain absolute word offsets. The last element of each
+// table is the default. Character alternatives can share a fallthrough.
+priv fn vm_switch(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+    let key = take_operand(s.heap,mut vm.stack)?
+    check_switch_key(mut s,key)?
+    let by_name = key.kind == .Character && s.gnu_code[vm.code].constants[inst.b].kind != .Null
+    let index = if by_name { inst.c } else { inst.d }
+    let n = s.gnu_code[vm.code].constants[index].len()
+    if n == 0 { fail bc_invalid() }
+    let which = n-1
+    if by_name {
+        let names = s.gnu_code[vm.code].constants[inst.b]
+        for j in 0..n-1 {
+            if key.text(0) == names.text(j) { which = j; break }
+        }
+    } else {
+        if n == 1 { signal(mut s,"warning","'switch' with no alternatives")? }
+        else if key.kind == .Character { fail Error { message: "numeric EXPR required for 'switch' without named alternatives" } }
+        else if numeric_switch_case(key,n-1) is .Some(i) { which = i }
+    }
+    vm.pc = s.gnu_code[vm.code].constants[index].numeric_at(which).to_u64()
+}

@@ -144,7 +144,6 @@ priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, d
         fail Error { message: "invalid promise environment" }
     }
     let value = read_int(mut r)?
-    let promise = Promise { env: scope.id,absent }
     if value == 252 && scope.kind != .Environment {
         fail Error { message: "unevaluated promise has no environment" }
     }
@@ -152,15 +151,8 @@ priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, d
     // the result local until we can publish its handle on the promise.
     let cached = if value == 252 { Value {} } else { read_body(mut s,mut r,value,depth+1)? }
     let expression = read_object(mut s,mut r,depth+1)?
-    let source = if expression.kind == .Expression && expression.bytecode.is_some() { restore_bytecode(mut s,expression)? } else { move expression }
-    if source.kind != .Closure {
-        source.plan = .None
-        source.bytecode = .None
-    }
-    // Node zero denotes a synthetic argument. Reserve it even when the
-    // first object read into a new session is a forced symbol promise.
-    if s.code.is_empty() { s.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 }) }
-    promise.node = install_language(mut s,source,0)?
+    let promise = install_promise_source(mut s,scope.id,expression)?
+    promise.absent = absent
     if value != 252 { promise.result = .Some(heap_store(mut s.heap,move cached,0)?) }
     let id = s.promises.len()
     s.promises.push(move promise)

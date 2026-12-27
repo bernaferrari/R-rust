@@ -1,0 +1,85 @@
+namespace rblood
+
+test "SWITCH follows its offset tables even when saved syntax would throw" {
+    let s = Session.new()
+    let x = s.run("pick <- function(k) { w <- c(12L,16L,1L,102L,2L,3L,4L,5L,16L,6L,1L,16L,7L,1L,17L,15L,1L); p <- list(quote(stop('source')),k,quote(switch(k)),c('one','two',''),c(11L,8L,14L),c(8L,11L,14L),17L,23L); eval(.Internal(mkCode(w,p))) }; c(pick('one'),pick(1L),pick('two'),pick(2L))")?
+    assert x.nums == [23.0,17.0,17.0,23.0]
+    assert s.run("pick('other')")?.kind == .Null
+    assert !s.visible()
+}
+
+test "compiled switch retains empty alternatives and evaluates only the selected arm" {
+    let s = Session.new()
+    let x = s.run("f <- compiler::cmpfun(function(k) switch(k, foo=, bar=42L, baz=stop('unused'), 9L)); c(f('foo'), f('bar'), f('other'), f(2.7))")?
+    assert x.nums == [42.0,42.0,9.0,42.0]
+    assert (try s.run("f(1L)")).is_err()
+    assert s.run("f(NA_integer_)")?.kind == .Null && !s.visible()
+}
+
+test "nested loop contexts restore the outer iterator across next and break" {
+    let s = Session.new()
+    let x = s.run("f <- compiler::cmpfun(function() { n <- 0L; for (i in 1:4) { if (i == 2) next; j <- 0L; repeat { j <- j + 1L; if (j > 2) break; n <- n + i } }; while (n < 20) n <- n + 1L; n }); f()")?
+    assert x.nums == [20.0]
+    let .Some(plan) = s.runtime.closures[1].plan else { fail bc_invalid() }
+    let ops: Vec<u64> = []
+    for item in s.runtime.plans[plan].code { ops.push(item.op) }
+    for op in [7u64,8,9,10,11,12,13] { assert ops.contains(op) }
+}
+
+test "control transfers from compiled promises unwind to the owning frame" {
+    let s = Session.new()
+    let value = s.run("force_it <- compiler::cmpfun(function(z) z); f <- compiler::cmpfun(function() { n <- 0L; on.exit(saved <<- n); for (i in 1:7) { if (i == 2L) force_it(next); if (i == 5L) force_it(break); n <- n+i }; force_it(return(n)); stop('unreachable') }); c(f(), saved)")?
+    assert value.nums == [8.0,8.0]
+    assert s.runtime.stack.is_empty() && s.runtime.vm_roots.is_empty()
+}
+
+test "short circuit opcodes use three-valued logic and skip right-hand effects" {
+    let s = Session.new()
+    let x = s.run("f <- compiler::cmpfun(function(a,b) a && b); g <- compiler::cmpfun(function(a,b) a || b); c(f(FALSE,stop('unused')),g(TRUE,stop('unused')),f(NA,FALSE),g(NA,TRUE),f(TRUE,NA),g(FALSE,NA))")?
+    assert x.nums.slice(0,4) == [0.0,1.0,0.0,1.0]
+    assert x.is_na(4) && x.is_na(5)
+    assert (try s.run("f(c(TRUE,FALSE),TRUE)")).is_err()
+}
+
+test "MAKECLOSURE captures each lexical frame and keeps nested plans after serialization" {
+    let s = Session.new()
+    let x = s.run("maker <- compiler::cmpfun(function(x) function(y=2L) x+y); a <- maker(10L); b <- maker(20L); h <- unserialize(serialize(a,NULL)); c(a(),b(1L),h(3L),compiler::isByteCode(.Internal(bodyCode(h))))")?
+    assert x.nums == [12.0,21.0,13.0,1.0]
+}
+
+test "compiled direct assignment shares a handle until replacement" {
+    let s = Session.new()
+    let x = s.run_sexp("x <- list(1:3,4L)")?
+    let _ = s.run("copy <- compiler::cmpfun(function() y <<- x); copy()")?
+    assert binding_handle(s.runtime,0,"y") == .Some(x)
+    let _ = s.run("edit <- compiler::cmpfun(function() y[[2L]] <<- 99L); edit()")?
+    assert binding_handle(s.runtime,0,"y") != .Some(x)
+    assert s.value(x)?.items[1].nums == [4.0]
+    assert s.runtime.vm_roots.is_empty()
+}
+
+test "a suspended operand remains live while an inner call rebinds its name" {
+    let s = Session.new()
+    let _ = s.run("x <- 41L; replace <- function() { x <<- 100L; for (i in 1:3) i; 1L }; f <- compiler::cmpfun(function() x + replace())")?
+    s.runtime.heap.allocations = 1000000
+    assert s.run("f()")?.nums == [42.0]
+    assert s.run("x")?.nums == [100.0]
+    assert s.runtime.vm_roots.is_empty()
+}
+
+test "incompatible branch states and incomplete calls fail while installing a plan" {
+    let s = Session.new()
+    for words in ["12L,18L,3L,0L,7L,17L,17L,1L","12L,23L,1L,17L,1L","12L,23L,1L,31L,1L,38L,0L,1L",
+            "12L,17L,125L,1L","12L,127L,17L,1L","12L,17L,13L,1L","12L,17L,8L,0L,1L","12L,129L,1L"] {
+        let n = s.runtime.plans.len()
+        let m = s.runtime.gnu_code.len()
+        assert (try s.run(".Internal(mkCode(c($words),list(quote(f()),quote(f))))")).is_err()
+        assert s.runtime.plans.len() == n && s.runtime.gnu_code.len() == m
+    }
+}
+
+test "per-call options leave JIT and session compiler settings intact" {
+    let s = Session.new()
+    let result = s.run("f <- compiler::cmpfun(options=list(optimize=0L), f=function(x) x + 3L); compiler::enableJIT(3L); n <- 0L; for (i in 1:4) n <- n + i; c(f(n),compiler::getCompilerOption('optimize'))")?
+    assert result.nums == [13.0,2.0]
+}

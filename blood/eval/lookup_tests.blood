@@ -1,0 +1,77 @@
+namespace rblood
+
+test "mode-aware lookup continues past a mismatched local binding only when inherited" {
+    let s = Session.new()
+    let result = s.run("p <- list2env(list(x=7L, f=function() 42L), parent=emptyenv()); e <- list2env(list(x='local', f=1L, z=NULL), parent=p); list(get('x',e), get('x',e,mode='double'), exists('x',e,mode='integer',inherits=FALSE), get('f',e,mode='function')(), get0('z',e,ifnotfound=2L), get0('unknown',e,ifnotfound=3L))")?
+    assert same_value(result.items[0],string("local"))
+    assert same_value(result.items[1],integer(7))
+    assert same_value(result.items[2],logical(false))
+    assert same_value(result.items[3],integer(42))
+    assert result.items[4].kind == .Null
+    assert same_value(result.items[5],integer(3))
+    assert (try s.run("get('x',e,mode='not-a-mode')")).is_err()
+    assert (try s.run("exists('x',e,inherits=NA)")).is_err()
+    assert (try s.run("get('f',e,mode='function',inherits=FALSE)")).is_err()
+}
+
+test "untyped exists observes active and delayed bindings without evaluating them" {
+    let s = Session.new()
+    let result = s.run("hits <- 0L; e <- new.env(); makeActiveBinding('a',function() { hits <<- hits+1L; 3L },e); delayedAssign('b',{hits <<- hits+1L; 4L},assign.env=e); list(exists('a',e), exists('b',e), hits, exists('a',e,mode='numeric'), get('b',e), get('b',e), hits)")?
+    assert same_value(result.items[0],logical(true))
+    assert same_value(result.items[1],logical(true))
+    assert same_value(result.items[2],integer(0))
+    assert same_value(result.items[3],logical(true))
+    assert same_value(result.items[4],integer(4))
+    assert same_value(result.items[5],integer(4))
+    assert same_value(result.items[6],integer(2))
+    let error = try s.run("delayedAssign('bad',stop('forced'),assign.env=e); exists('bad',e,mode='numeric')")
+    assert error.is_err()
+}
+
+test "mget preserves duplicates, per-name modes and callback fallbacks" {
+    let s = Session.new()
+    let result = s.run("e <- list2env(list(a=2L, z=NULL)); mget(c('a','missing','a','z'),e,mode=c('numeric','any','character','any'),ifnotfound=list(function(key) paste0('absent-',key)))")?
+    assert result.names == ["a","missing","a","z"]
+    assert same_value(result.items[0],integer(2))
+    assert same_value(result.items[1],string("absent-missing"))
+    assert same_value(result.items[2],string("absent-a"))
+    assert result.items[3].kind == .Null
+    assert (try s.run("mget(c('a','b'),e,mode=c('any','any','any'))")).is_err()
+    assert (try s.run("mget(c('a','b'),e,ifnotfound=list())")).is_err()
+    let empty = s.run("mget(character(),e)")?
+    assert empty.kind == .List && empty.items.is_empty()
+}
+
+test "dynGet searches active callers and delays its fallback" {
+    let s = Session.new()
+    let result = s.run("needle <- 99L; read.it <- function() list(dynGet('needle',stop('unused')), dynGet('needle',0L,minframe=2L), dynGet('needle',0L,inherits=TRUE)); outer <- function() { needle <- 7L; read.it() }; outer()")?
+    assert same_value(result.items[0],integer(7))
+    assert same_value(result.items[1],integer(0))
+    assert same_value(result.items[2],integer(99))
+    let global = s.run("dynGet('needle',0L,minframe=0L)")?
+    assert same_value(global,integer(99))
+}
+
+test "list2env checks locks and only forces constructor arguments for a new environment" {
+    let s = Session.new()
+    let result = s.run("e <- list2env(list(b=2L,a=1L,.hidden=4L),parent=emptyenv()); list2env(list(b=3L,b=5L),envir=e,parent=stop('unused')); as.list(e,all.names=TRUE,sorted=TRUE)")?
+    assert result.names == [".hidden","a","b"]
+    assert same_value(result.items[2],integer(5))
+    let ordinary = s.run(".Internal(env2list(e,FALSE,TRUE))")?
+    assert ordinary.names == ["a","b"]
+    assert (try s.run("lockBinding('a',e); list2env(list(a=10L),envir=e)")).is_err()
+    assert (try s.run("list2env(list(1L))")).is_err()
+}
+
+test "eapply takes a value snapshot and shares lazy extra arguments across rows" {
+    let s = Session.new()
+    let answer = s.run("e <- list2env(list(a=2L,b=4L,.hidden=9L)); hits <- 0L; f <- function(x,k,bad) { assign('b',100L,envir=e); x+k }; r <- eapply(e,f,{hits <<- hits+1L; 1L},stop('unused')); list(r[['a']],r[['b']],hits,length(r))")?
+    assert same_value(answer.items[0],integer(3))
+    assert same_value(answer.items[1],integer(5))
+    assert same_value(answer.items[2],integer(1))
+    assert same_value(answer.items[3],integer(2))
+    let unlabelled = s.run("eapply(e,identity,all.names=TRUE,USE.NAMES=FALSE)")?
+    assert unlabelled.names.is_empty() && unlabelled.items.len() == 3
+    let internal = s.run("wrapper <- function(env,FUN,...) .Internal(eapply(env,FUN,FALSE,TRUE)); wrapper(e,function(x,y) x+y,3L)[['a']]")?
+    assert same_value(internal,integer(5))
+}

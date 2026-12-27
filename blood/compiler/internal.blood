@@ -17,7 +17,7 @@ priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>)
     if name == "enableJIT" { return compiler_builtin(mut s,name,args)? }
     let first = args[0]
     if name == "mkCode" {
-        if first.kind != .Integer || first.nums.is_empty() || first.is_na(0) ||
+        if first.kind != .Integer || first.len() == 0 || first.is_na(0) ||
             args[1].kind != .List || args[1].items.is_empty() { fail bc_invalid() }
         return register_gnu_code(mut s,GnuCode { words: first.clone(),constants: args[1].items.clone() })?
     }

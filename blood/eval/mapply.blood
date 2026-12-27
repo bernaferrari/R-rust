@@ -1,0 +1,418 @@
+namespace rblood
+
+priv fn mapping_name(name: str) -> bool {
+    functional_name(name) || name is "apply" | "lapply" | "sapply" | "vapply" | "mapply" | ".mapply" | "Map" | "Vectorize"
+}
+
+// Each row gets fresh, forced element promises. Extra arguments retain
+// their original promise IDs across all rows, including forwarded dots.
+priv struct Mapping {
+    fun: Value
+    inputs: Vec<Value> = []
+    tags: Vec<str> = []
+    extras: Vec<Actual> = []
+    multi: bool = false
+    simplify: bool = false
+    higher: bool = false
+    use_names: bool = true
+    character_names: bool = true
+    prototype: Option<Value> = .None
+    invocation: Option<u64> = .None
+}
+
+priv fn mapping_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = collect_actuals(mut s,env,call)?
+    mapping_actuals(mut s,env,name,actuals)?
+}
+
+priv fn mapping_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals: Vec<Actual> = []
+    for i in 0..args.len() {
+        actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())?)
+    }
+    mapping_actuals(mut s,env,name,actuals)?
+}
+
+priv fn mapping_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let n: u64 = match name {
+        "lapply" => 2
+        "vapply" => 4
+        "mapply" => 3
+        _ => fail Error { message: "invalid internal mapping function" }
+    }
+    if args.len() != n { fail Error { message: "invalid number of arguments to '$name'" } }
+    if name == "mapply" { return mapping_values(mut s,env,".mapply",args,[])? }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals: Vec<Actual> = []
+    for i in 0..args.len() {
+        actuals.push(value_actual(mut s,if i == 3 { "USE.NAMES" } else { "" },args[i].clone())?)
+    }
+    if dots_scope(s,env) is .Some(scope) {
+        for arg in s.frames[scope].dots { actuals.push(arg.clone()) }
+    }
+    mapping_actuals(mut s,env,name,actuals)?
+}
+
+priv fn mapping_formals(name: str) -> Vec<str> fails { Error } {
+    match name {
+        "lapply" => ["X","FUN","..."]
+        "sapply" => ["X","FUN","...","simplify","USE.NAMES"]
+        "vapply" => ["X","FUN","FUN.VALUE","...","USE.NAMES"]
+        "mapply" => ["FUN","...","MoreArgs","SIMPLIFY","USE.NAMES"]
+        ".mapply" => ["FUN","dots","MoreArgs"]
+        "Map" => ["f","...","MoreArgs","SIMPLIFY","USE.NAMES"]
+        "Vectorize" => ["FUN","vectorize.args","SIMPLIFY","USE.NAMES"]
+        _ => fail Error { message: "invalid mapping function" }
+    }
+}
+
+priv fn mapping_function(mut s: Runtime, env: u64, formal: u64, field: str) -> Value fails { Error, Jump } {
+    let target = force_promise(mut s,formal,field,env)?
+    if target.kind == .Symbol { lookup_symbol(mut s,env,target.text(0),true)? }
+        else if !(target.kind is .Character | .Closure | .Builtin) && direct_promise_value(s.promises[formal]).is_none() {
+            let source = promise_expression(mut s,formal)?
+            if source.kind == .Symbol { lookup_symbol(mut s,env,source.text(0),true)? }
+            else { function_value(mut s,env,target)? }
+        } else { function_value(mut s,env,target)? }
+}
+
+priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+    if x.len() > MAX_LENGTH { fail Error { message: "result too large to materialize" } }
+    if x.kind == .Closure { return function_list(mut s,x)? }
+    if x.kind == .Builtin { return list_from_vector(x) }
+    if x.kind == .Environment { return lookup_values(mut s,env,"as.list.environment",[x.clone()],[""])? }
+    if x.s4 || !x.classes.is_empty() { return builtin(mut s,env,"as.list",[x.clone()],[""])? }
+    x.clone()
+}
+
+priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    if name == "apply" { return apply_array(mut s,env,actuals)? }
+    if functional_name(name) { return functional_apply(mut s,env,name,actuals)? }
+    let fields = mapping_formals(name)?
+    let slots = match_formals(s,fields,actuals)?
+    let single = name is "sapply" | "lapply" | "vapply"
+    let f: u64 = if single { 1 } else { 0 }
+    let .Some(index) = slots[f] else { fail Error { message: "argument \"${fields[f]}\" is missing, with no default" } }
+    let fun = mapping_function(mut s,env,actuals[index].promise,fields[f])?
+    let plan = Mapping { fun: move fun,multi: !single,simplify: name is "sapply" | "mapply" | "Vectorize",
+        character_names: name != "lapply",use_names: name != ".mapply" }
+    let selection: Option<Value> = .None
+    for i in 0..actuals.len() {
+        if slots.contains(.Some(i)) { continue }
+        let arg = actuals[i]
+        if single { plan.extras.push(arg.clone()) }
+        else {
+            plan.inputs.push(force_promise(mut s,arg.promise,arg.name,env)?)
+            plan.tags.push(arg.name.clone())
+        }
+    }
+    let more = Value {}
+    for i in 0..fields.len() {
+        if i == f || fields[i] == "..." { continue }
+        let .Some(j) = slots[i] else {
+            if (fields[i] is "X" | "FUN.VALUE") || name == ".mapply" {
+                fail Error { message: "argument \"${fields[i]}\" is missing, with no default" }
+            }
+            continue
+        }
+        if s.promises[actuals[j].promise].absent && !(fields[i] is "X" | "FUN.VALUE") && name != ".mapply" { continue }
+        let x = force_promise(mut s,actuals[j].promise,fields[i],env)?
+        match fields[i] {
+            "X" => {
+                plan.inputs.push(mapping_input(mut s,env,x)?)
+                plan.tags.push("")
+            }
+            "FUN.VALUE" => { plan.prototype = .Some(move x) }
+            "USE.NAMES" => { plan.use_names = condition_true(x)? }
+            "SIMPLIFY" | "simplify" => {
+                if name == "Map" { fail Error { message: "formal argument \"SIMPLIFY\" matched by multiple actual arguments" } }
+                plan.higher = x.kind == .Character && x.len() == 1 && x.text(0) == "array"
+                plan.simplify = plan.higher || condition_true(x)?
+            }
+            "vectorize.args" => { selection = .Some(move x) }
+            "MoreArgs" => { more = move x }
+            "dots" => {
+                if x.len() > MAX_LENGTH { fail Error { message: "too many arguments to 'mapply'" } }
+                let dots = list_from_vector(x)
+                for k in 0..dots.items.len() {
+                    plan.inputs.push(dots.items[k].clone())
+                    plan.tags.push(dots.names.get_cloned(k) ?? "")
+                }
+            }
+            _ => fail Error { message: "invalid mapping argument" }
+        }
+    }
+    if name == "Vectorize" { return vectorized_function(mut s,plan,selection)? }
+    if !(more.kind is .Null | .List) { fail Error { message: "argument 'MoreArgs' of 'mapply' is not a list or pairlist" } }
+    for i in 0..more.items.len() {
+        plan.extras.push(value_actual(mut s,more.names.get_cloned(i) ?? "",more.items[i].clone())?)
+    }
+    let result = mapping_run(mut s,env,move plan)?
+    s.visible = true
+    result
+}
+
+priv fn mapping_length(mut s: Runtime, env: u64, x: Value, multi: bool) -> u64 fails { Error, Jump } {
+    if multi && (x.s4 || !x.classes.is_empty()) {
+        let n = builtin(mut s,env,"length",[x.clone()],[""])?
+        if n.len() != 1 || !n.is_numeric() || n.is_na(0) { fail Error { message: "invalid length" } }
+        return checked_count(n.numeric_at(0))?
+    }
+    x.len()
+}
+
+priv fn mapping_element(mut s: Runtime, env: u64, x: Value, i: u64, multi: bool) -> Value fails { Error, Jump } {
+    if multi && (x.s4 || !x.classes.is_empty()) {
+        return builtin(mut s,env,"[[",[x.clone(),integer(i.to_i64()+1)],["",""])?
+    }
+    let item = x.at(i)
+    if item.kind == .Missing { return symbol("") }
+    item
+}
+
+// Preserve the element expression for substitute() and the callback's
+// own call for match.call(). The values themselves are bound per row.
+priv fn mapping_invocation(mut s: Runtime, plan: Mapping) -> u64 fails { Error } {
+    let items = [symbol("FUN")]
+    let names: Vec<str> = [""]
+    for j in 0..plan.inputs.len() {
+        let input = if plan.multi {
+            as_call([symbol("[["),symbol("dots"),integer(j.to_i64()+1)],[])?
+        } else { symbol("X") }
+        items.push(as_call([symbol("[["),input,symbol("i")],[])?)
+        names.push(plan.tags[j].clone())
+    }
+    if !plan.multi || !plan.extras.is_empty() { items.push(symbol("...")); names.push("") }
+    install_language(mut s,as_call(move items,move names)?,0)?
+}
+
+priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>, row: u64) -> Value fails { Error, Jump } {
+    let args: Vec<Value> = []
+    for j in 0..plan.inputs.len() {
+        args.push(mapping_element(mut s,env,plan.inputs[j],row%lengths[j],plan.multi)?)
+    }
+    mapping_arguments(mut s,env,plan,move args)?
+}
+
+priv fn mapping_arguments(mut s: Runtime, env: u64, plan: Mapping, move args: Vec<Value>) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    if plan.tags.len() != args.len() { fail Error { message: "invalid mapping arguments" } }
+    let mapped = plan.fun.kind == .Builtin && mapping_name(plan.fun.strings.get_cloned(0) ?? "")
+    if plan.fun.kind == .Closure || mapped {
+        let actuals: Vec<Actual> = []
+        for j in 0..args.len() {
+            let actual = value_actual(mut s,plan.tags[j],args[j].clone())?
+            if plan.invocation is .Some(node) {
+                s.promises[actual.promise].node = s.code[node].args[j+1]
+                s.promises[actual.promise].env = env
+            }
+            actuals.push(move actual)
+        }
+        for extra in plan.extras { actuals.push(extra.clone()) }
+        if mapped { return mapping_actuals(mut s,env,plan.fun.strings[0],actuals)? }
+        let previous = s.current_call
+        s.current_call = plan.invocation
+        defer { s.current_call = previous }
+        return invoke_closure(mut s,env,plan.fun.id,actuals)?
+    }
+    let tags = plan.tags.clone()
+    for extra in plan.extras {
+        args.push(force_promise(mut s,extra.promise,extra.name,env)?)
+        tags.push(extra.name.clone())
+    }
+    invoke_values(mut s,env,plan.fun,args,tags)?
+}
+
+priv fn mapping_labels(plan: Mapping, n: u64) -> Value {
+    if plan.inputs.is_empty() || n == 0 { return Value {} }
+    if !plan.use_names && (plan.multi || plan.prototype.is_some()) { return Value {} }
+    let x = plan.inputs[0]
+    let labels = vector_names(x)
+    if labels.kind == .Null && plan.use_names && plan.character_names && x.kind == .Character {
+        labels = Value { kind: .Character,strings: x.strings.clone(),na: x.na.clone(),bytes: x.bytes.clone() }
+    }
+    if labels.kind != .Null && labels.len() != n { return gather(labels,positions(n),false) }
+    labels
+}
+
+priv fn mapping_row_names(x: Value, array: bool) -> Value {
+    if array { return x.attrs.lookup("dimnames") ?? Value {} }
+    vector_names(x)
+}
+
+priv fn mapping_shape(mut out: Value, n: u64, width: u64, dim: Vec<u64>,
+        rows: Value, columns: Value) fails { Error } {
+    if width == 1 {
+        if columns.kind != .Null {
+            out.names = columns.strings.clone()
+            out.name_na = columns.na.clone()
+            out.name_bytes = columns.bytes.clone()
+        }
+        return
+    }
+    reset_vector_names(mut out)
+    out.dim = if dim.is_empty() { [width] } else { dim.clone() }
+    let rank = out.dim.len()
+    out.dim.push(n)
+    if rows.kind == .Null && columns.kind == .Null { return }
+    let labels = Value { kind: .List }
+    if !dim.is_empty() && rows.kind != .Null {
+        if rows.kind != .List || rows.items.len() != rank { fail Error { message: "invalid dimnames for mapped array" } }
+        labels = rows.clone()
+        if !labels.names.is_empty() { labels.names.push("") }
+    } else {
+        labels.items.push(rows.clone())
+        while labels.items.len() < rank { labels.items.push(Value {}) }
+    }
+    labels.items.push(columns.clone())
+    out.attrs.insert("dimnames",move labels)
+}
+
+priv fn mapping_type_accepts(kind: Type, actual: Type) -> bool {
+    if kind == actual { return true }
+    match kind {
+        .Integer => actual == .Logical
+        .Double => actual is .Logical | .Integer
+        .Complex => actual is .Logical | .Integer | .Double
+        _ => false
+    }
+}
+
+priv fn mapping_typed(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>,
+        n: u64, template: Value, columns: Value) -> Value fails { Error, Jump } {
+    if template.pairlist || !(template.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) {
+        fail Error { message: "'FUN.VALUE' must be a vector" }
+    }
+    let width = template.len()
+    if width > MAX_LENGTH || (width > 0 && n > MAX_LENGTH/width) {
+        fail Error { message: "result too large to materialize" }
+    }
+    let array = !template.dim.is_empty()
+    if array { validate_import_metadata(template,width)? }
+    let rows = if plan.use_names { mapping_row_names(template,array) } else { Value {} }
+    let out = Value { kind: template.kind }
+    for i in 0..n {
+        evaluation_step(mut s)?
+        trim_binding_heap(mut s)
+        let x = mapping_invoke(mut s,env,plan,lengths,i)?
+        if x.len() != width {
+            fail Error { message: "values must be length $width,\n but FUN(X[[${i+1}]]) result is length ${x.len()}" }
+        }
+        if x.pairlist || !mapping_type_accepts(template.kind,x.kind) {
+            fail Error { message: "values must be type '${storage_name(template.kind)}',\n but FUN(X[[${i+1}]]) result is type '${storage_name(x.kind)}'" }
+        }
+        if i == 0 && plan.use_names && rows.kind == .Null { rows = mapping_row_names(x,array) }
+        for j in 0..width { append_element(mut out,x,j) }
+    }
+    mapping_shape(mut out,n,width,template.dim,rows,columns)?
+    out
+}
+
+// A callback may retain the generated call syntax in a captured
+// promise. Reclaim temporary syntax only when no such reference escaped.
+@derive(Copy)
+priv struct MappingScope {
+    call: Option<u64>
+    syntax: u64
+    literals: u64
+    captures: u64
+    plans: u64
+}
+
+priv fn begin_mapping(mut s: Runtime) -> MappingScope {
+    let saved = MappingScope { call: s.current_call,syntax: s.code.len(),literals: s.literals.len(),
+        captures: s.captures,plans: s.plans.len() }
+    s.current_call = .None
+    saved
+}
+
+priv fn end_mapping(mut s: Runtime, saved: MappingScope) {
+    s.current_call = saved.call
+    if saved.captures == s.captures && saved.plans == s.plans.len() {
+        s.code.truncate(saved.syntax)
+        s.literals.truncate(saved.literals)
+    }
+}
+
+priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails { Error, Jump } {
+    let saved = begin_mapping(mut s)
+    defer end_mapping(mut s,saved)
+    let lengths: Vec<u64> = []
+    let n: u64 = 0
+    let empty = false
+    for x in plan.inputs {
+        let length = mapping_length(mut s,env,x,plan.multi)?
+        if length == 0 { empty = true }
+        lengths.push(length)
+        n = std.num.max(n,length)
+    }
+    if empty { n = 0 }
+    if n > MAX_LENGTH { fail Error { message: "result too large to materialize" } }
+    if n > 0 && plan.fun.kind == .Closure { plan.invocation = .Some(mapping_invocation(mut s,plan)?) }
+    let names = mapping_labels(plan,n)
+    if plan.prototype is .Some(template) { return mapping_typed(mut s,env,plan,lengths,n,template,names)? }
+    let result = Value { kind: .List,names: names.strings.clone(),name_na: names.na.clone(),name_bytes: names.bytes.clone() }
+    let budget = MAX_LENGTH
+    for i in 0..n {
+        evaluation_step(mut s)?
+        trim_binding_heap(mut s)
+        let item = mapping_invoke(mut s,env,plan,lengths,i)?
+        let cells = value_cells(item)
+        if cells > budget { fail Error { message: "result too large to materialize" } }
+        budget -= cells
+        result.items.push(move item)
+    }
+    for length in lengths {
+        if length > 0 && n%length != 0 { signal(mut s,"warning","longer argument not a multiple of length of shorter")? }
+    }
+    if plan.simplify { return simplify_list(result,plan.higher)? }
+    result
+}
+
+// Construct an ordinary closure, using the original formal pairlist. A
+// missing argument is left out of mapply entirely so FUN evaluates its
+// own default on each invocation. There is no wrapper registry to persist.
+priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Value>) -> Value fails { Error, Jump } {
+    let params = if plan.fun.kind == .Closure { closure_parts(mut s,plan.fun)?.items[1].clone() } else { Value {} }
+    let fields: Vec<str> = []
+    for name in params.names { if name != "..." { fields.push(name.clone()) } }
+    let selected = fields.clone()
+    if requested is .Some(names) {
+        if names.len() > MAX_LENGTH { fail Error { message: "too many vectorized arguments" } }
+        selected = coerce_vector(names,.Character).strings
+    }
+    if selected.is_empty() { return plan.fun.clone() }
+    for name in selected {
+        if !fields.contains(name) { fail Error { message: "must specify names of formal arguments for 'vectorize'" } }
+    }
+    for name in fields {
+        if name is "FUN" | "SIMPLIFY" | "USE.NAMES" | "vectorize.args" {
+            fail Error { message: "'FUN' may not have an argument named '$name'" }
+        }
+    }
+    let varying = [symbol("c"),as_call([symbol("list"),symbol("FUN")],["","FUN"])?]
+    let fixed = [symbol("c")]
+    for name in params.names {
+        if name == "..." { fixed.push(as_call([symbol("list"),symbol("...")],[])?); continue }
+        let absent = as_call([symbol("missing"),symbol(name)],[])?
+        let supplied = as_call([symbol("list"),symbol(name)],["",name.clone()])?
+        let piece = as_call([symbol("if"),absent,Value {},supplied],[])?
+        if selected.contains(name) { varying.push(move piece) }
+        else { fixed.push(move piece) }
+    }
+    let more = if fixed.len() == 1 { Value {} } else { as_call(move fixed,[])? }
+    let simplify = if plan.higher { string("array") } else { logical(plan.simplify) }
+    varying.push(as_call([symbol("list"),more,simplify,logical(plan.use_names)],["","MoreArgs","SIMPLIFY","USE.NAMES"])?)
+    let args = as_call(move varying,[])?
+    let body = as_call([symbol("do.call"),string("mapply"),args,logical(true)],["","","","quote"])?
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(2) })
+    store_local(mut s,scope,"FUN",plan.fun.clone())?
+    build_function(mut s,scope,params,body)?
+}

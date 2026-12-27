@@ -86,6 +86,8 @@ priv fn trace_handles(s: Runtime, mut t: ResourceTrace, move handles: Vec<Sexp>)
 }
 
 priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
+    if frame.return_value is .Some(value) { trace_value(mut t,value) }
+    if frame.caller != 0 { trace_edge(mut t,.Frame(frame.caller)) }
     if frame.parent is .Some(parent) { trace_edge(mut t,.Frame(parent)) }
     if frame.function_id is .Some(id) { trace_edge(mut t,.Closure(id)) }
     if frame.invocation is .Some(node) { trace_edge(mut t,.Node(node)) }
@@ -109,6 +111,8 @@ priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
 }
 
 priv fn trace_promise(s: Runtime, mut t: ResourceTrace, p: Promise) {
+    if p.plan is .Some(id) { trace_edge(mut t,.Plan(id)) }
+    if p.bytecode is .Some(id) { trace_edge(mut t,.Bytecode(id)) }
     // substitute() can still read the expression after forcing. Forcing
     // releases the evaluation environment, even if the result is NULL.
     if p.result is .Some(handle) {
@@ -180,14 +184,28 @@ priv fn trace_roots(s: Runtime, mut t: ResourceTrace, result: Value) {
     if s.current_call is .Some(node) { trace_edge(mut t,.Node(node)) }
     trace_value(mut t,result)
     trace_handles(s,mut t,heap_handles(s.heap))
+    trace_handles(s,mut t,s.vm_roots.clone())
     trace_value(mut t,s.datasets)
     trace_value_map(mut t,s.options)
     trace_value_map(mut t,s.compiler_options)
     for handler in s.handlers {
         trace_edge(mut t,.Frame(handler.env))
+        if handler.target is .Some(id) { trace_edge(mut t,.Frame(id)) }
         trace_value(mut t,handler.fun)
     }
-    for restart in s.restarts { trace_value(mut t,restart.handler) }
+    for handler in s.global_handlers {
+        trace_edge(mut t,.Frame(handler.env))
+        if handler.target is .Some(id) { trace_edge(mut t,.Frame(id)) }
+        trace_value(mut t,handler.fun)
+    }
+    for warning in s.warning_log { trace_value(mut t,warning) }
+    for restart in s.restarts {
+        trace_value(mut t,restart.original)
+        trace_value(mut t,restart.exit)
+        trace_value(mut t,restart.handler)
+        trace_value(mut t,restart.predicate)
+        trace_value(mut t,restart.interactive)
+    }
     for sink in s.streams.output { trace_value(mut t,sink.con) }
     if s.streams.messages is .Some(con) { trace_value(mut t,con) }
     for id in s.streams.bindings.keys_view() {
@@ -270,21 +288,20 @@ priv fn trace_for_sweep(s: Runtime, result: Value, hold_registered: bool) -> Res
             }
             .Plan(id) => {
                 if id >= s.plans.len() { continue }
-                let plan = s.plans[id]
-                for x in plan.constants { trace_value(mut t,x) }
-                for inst in plan.code {
-                    // The branch destination and argument count operands
-                    // are instruction metadata. Store's operand is an AST.
-                    if inst.op is .Lookup | .Store | .Guard | .Invoke | .Bind | .Interpret {
-                        trace_edge(mut t,.Node(inst.node))
-                    }
-                    if inst.op is .Store { trace_edge(mut t,.Node(inst.operand)) }
-                }
+                trace_edge(mut t,.Bytecode(s.plans[id].bytecode))
             }
             .Bytecode(id) => {
                 if id >= s.gnu_code.len() { continue }
                 if t.code_waiters.lookup(id) is .Some(first) { trace_waiters(s,mut t,first) }
-                trace_value(mut t,s.gnu_code[id].words)
+                let code = s.gnu_code[id]
+                if code.plan is .Some(index) { trace_edge(mut t,.Plan(index)) }
+                for k in code.nodes.keys_view() {
+                    if code.nodes.lookup(k) is .Some(node) { trace_edge(mut t,.Node(node)) }
+                }
+                for k in code.declarations.keys_view() {
+                    if code.declarations.lookup(k) is .Some(node) { trace_edge(mut t,.Node(node)) }
+                }
+                trace_value(mut t,code.words)
                 for constant in s.gnu_code[id].constants { trace_value(mut t,constant) }
             }
             .Database(id) => {

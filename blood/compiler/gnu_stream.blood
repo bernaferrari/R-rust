@@ -157,7 +157,7 @@ priv fn bc_constant_tag(x: Value) -> i64 {
         .Environment => 4
         .ExternalPtr => 22
         .WeakRef => 23
-        .Builtin => if is_special(x.text(0)) { 7 } else { 8 }
+        .Builtin => if primitive_special(x.strings.get_cloned(0) ?? "") { 7 } else { 8 }
         .Logical => 10
         .Integer => 13
         .Double => 14

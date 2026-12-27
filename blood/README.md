@@ -74,24 +74,27 @@ and export flags. The interpreter decodes this data itself. The file contains
   may have restored reachability. External pointer tokens are opaque.
 * `syntax/` turns UTF-8 source into an arena of nodes with byte offsets.
   Roots and child links are indices. The parser has no runtime dependencies.
-* `eval/` owns each session's code, lexical frames, lazy promises, closures,
-  options, handlers, random stream, files and graphics device. A closure can
-  refer to an earlier submission. Calls release temporary frames and promises
-  when no captured scope escapes. Control transfers and R errors are distinct.
-  Quoted calls retain argument tags and formals. Evaluation and compilation
-  rebuild syntax directly from language objects. A literal pool retains
-  values with no source representation, including environment handles.
-* `compiler/` lowers R expressions to session-local stack instructions.
-  The GNU R bridge retains a separate integer instruction vector and
-  constant pool for persistence. The reader handles nested code, repeated
-  language objects and argument tags. The decoder maps common operations,
-  branches and calls into local plans and checks branch destinations and
-  stack heights. For other instructions it compiles the saved expression
-  before execution. Incompatible versions revert to the saved expression.
-  `cmpfun`, `compile` and JIT compilation emit version 12 code. The default
-  JIT level is zero. The compiler package reads and writes compiled scripts
-  through `loadcmp` and `cmpfile`. `compiler::disassemble` exposes the GNU instruction
-  names and constants. `.Internal(disassemble(code))` returns numeric words.
+* `eval/` owns syntax, lexical frames, promises, closures, and dynamic
+  evaluation contexts. A closure retains its defining environment. Each
+  invocation records its caller separately for stack inspection and
+  nonlocal returns. A promise keeps its original expression for
+  `substitute()` and may also hold compiled code. Forwarded dots share
+  promises, including their cached results. Calling handlers run at the
+  signal site. Exiting handlers and restarts identify their destination
+  with a session-local token. Cleanup runs as the activation unwinds.
+* `compiler/` emits version 12 GNU R bytecode. Local compilation, JIT,
+  `.Internal(mkCode)` and deserialization use the same decoder. It checks
+  constant indices, instruction boundaries, switch tables and stack state
+  at branch joins before installing a plan. Execution keeps values, open
+  calls, iterators and loop contexts separate. Direct variable loads can
+  retain immutable SEXP handles across callbacks. The collector sees the
+  live handles of each suspended activation.
+  The instruction stream and pool remain available for serialization,
+  `compiler::disassemble` and `.Internal(disassemble(code))`. A version
+  mismatch can use the saved expression. Unknown instructions in supported
+  streams are errors. Explicit guards handle masked functions and special
+  forms keep access to the original call. JIT defaults to off. Level 3
+  includes top-level loops. `cmpfile` and `loadcmp` use guest files.
 * `packages/` reads source trees, installed package metadata and lazy-load
   databases from guest library directories. Each namespace has its own
   imports, exports, methods and hooks. Bindings imported or attached from
@@ -172,6 +175,12 @@ session.unprotect(1)?
   its result. `promise_expr` retains the original expression. Inspect the
   formal pairlist, body and lexical scope with `closure_formals`,
   `closure_body` and `closure_env`. `eval_sexp` takes an explicit environment.
+* `compile_sexp` returns a compiled closure or a bytecode object.
+  `bytecode_words`, `bytecode_constants` and `bytecode_expr` expose snapshots
+  of a bytecode object's instructions, pool and saved expression.
+  `make_bytecode` takes an integer vector and a list. The first pool entry
+  is the saved expression and instruction offsets count the version word.
+  Protect returned handles before keeping them across a collection.
 * Simple assignments share the original object. For ordinary nested lists,
   replacing an existing literal `$` or `[[` selection copies the changed
   path. Untouched children stay shared. Class methods, computed subscripts
@@ -251,8 +260,12 @@ implementations. Namespace conditionals and package catalogs are partial.
 The lazy-load writer uses additional metadata for active bindings, locks
 and omitted arguments that other readers may ignore.
 
-GNU bytecode versions 9 through 12 share an instruction table. Some
-operations rely on the original R expression and its supported primitives.
+GNU bytecode versions 9 through 12 share an instruction table. Opcode
+coverage does not imply full compatibility with every primitive a program
+can call. `.Call` resolves only routines implemented in Blood. Compiler
+optimizations, source references, error formatting, interactive restarts
+and the visible frames of callbacks can differ from GNU R. The virtual base
+environment enumerates the available export catalog and interned names.
 Live connections, custom ALTREP classes and arbitrary self-referential
 attributes are outside the supported stream format. External resources
 need host-side reconstruction after loading. The methods package has

@@ -1,0 +1,137 @@
+namespace rblood
+
+// Deliberately make the source disagree with the program. Neither a
+// saved expression nor the call used for reflection is executable here.
+test "CALL uses the resolved function and MAKEPROM uses the nested program" {
+    let s = Session.new()
+    let result = s.run("f <- function(x, y) list(x + x, substitute(x)); a <- .Internal(mkCode(c(12L,16L,1L,1L),list(quote(not_bound),21L))); b <- .Internal(mkCode(c(12L,23L,1L,29L,2L,29L,3L,38L,4L,1L),list(quote(stop('source')),quote(f),a,quote(stop('unused')),quote(f(0,0))))); eval(b)")?
+    assert result.kind == .List
+    assert result.items[0].nums == [42.0]
+    assert same_value(result.items[1],symbol("not_bound"))
+}
+
+test "compiled promises survive closure capture and graph serialization without forcing" {
+    let s = Session.new()
+    let result = s.run("hold <- function(x) function() list(substitute(x), x); arg <- .Internal(mkCode(c(12L,16L,1L,1L),list(quote(unbound),17L))); b <- .Internal(mkCode(c(12L,23L,1L,29L,2L,38L,3L,1L),list(NULL,quote(hold),arg,quote(hold(unbound))))); h <- unserialize(serialize(eval(b),NULL)); h()")?
+    assert same_value(result.items[0],symbol("unbound"))
+    assert same_value(result.items[1],integer(17))
+    let forced = s.run("k <- unserialize(serialize(h,NULL)); k()")?
+    assert same_value(forced,result)
+}
+
+test "CHECKFUN with DOMISSING and SETTAG keeps a default in the callee" {
+    let s = Session.new()
+    let result = s.run("f <- function(x = y + 1L, y) c(x, y, missing(x)); b <- .Internal(mkCode(c(12L,20L,1L,28L,34L,2L,31L,3L,30L,31L,4L,38L,5L,1L),list(NULL,quote(f),8L,quote(y),quote(x),quote(f(y=1,x=3))))); eval(b)")?
+    assert result.nums == [9.0,8.0,1.0]
+}
+
+test "DODOTS forwards names and shares evaluation with the original binding" {
+    let s = Session.new()
+    let result = s.run("n <- 0L; take <- function(x,...) x; b <- .Internal(mkCode(c(12L,24L,1L,32L,38L,2L,1L),list(NULL,quote(take),quote(take(...))))); relay <- function(...) { take <- function(...) stop('masked'); c(eval(b), ..2, n) }; relay(bad=stop('unused'), x={n <<- n+1L; 8L})")?
+    assert result.nums == [8.0,8.0,1.0]
+}
+
+test "nested builtin calls and the internal namespace bypass local masks" {
+    let s = Session.new()
+    let result = s.run("bcVersion <- function() stop('masked'); b <- .Internal(mkCode(c(12L,26L,1L,27L,2L,39L,3L,33L,31L,4L,35L,36L,37L,39L,5L,1L),list(NULL,quote(list),quote(bcVersion),quote(bcVersion()),quote(v),quote(list())))); list <- function(...) stop('masked'); eval(b)")?
+    assert result.names == ["v","","",""]
+    assert same_value(result.items[0],integer(12))
+    assert result.items[1].kind == .Null
+    assert same_value(result.items[2],logical(true))
+    assert same_value(result.items[3],logical(false))
+}
+
+test "GETSYMFUN forces a compiled argument before the next one" {
+    let s = Session.new()
+    let result = s.run("a <- .Internal(mkCode(c(12L,16L,1L,22L,2L,1L),list(quote(stop('source')),7L,quote(x)))); b <- .Internal(mkCode(c(12L,25L,1L,29L,2L,29L,3L,38L,4L,1L),list(NULL,quote(c),a,quote(x),quote(c(1,2))))); c <- function(...) stop('masked'); eval(b)")?
+    assert result.nums == [7.0,7.0]
+}
+
+test "special forms receive syntax without evaluating unused argument programs" {
+    let s = Session.new()
+    let value = s.run("b <- .Internal(mkCode(c(12L,23L,1L,29L,2L,38L,3L,1L),list(NULL,quote(quote),quote(stop('unused')),quote(quote(saved))))); eval(b)")?
+    assert same_value(value,symbol("saved"))
+    let direct = s.run("eval(.Internal(mkCode(c(12L,40L,1L,1L),list(NULL,quote(if (FALSE) stop('unused') else 7L)))))")?
+    assert same_value(direct,integer(7))
+}
+
+test "MAKECLOSURE caches syntax but captures a fresh lexical environment" {
+    let s = Session.new()
+    let result = s.run("bodycode <- .Internal(mkCode(c(12L,20L,1L,1L),list(quote(stop('source')),quote(a)))); make <- .Internal(mkCode(c(12L,41L,1L,1L),list(NULL,list(NULL,bodycode,NULL)))); factory <- function(a) eval(make); x <- factory(3L); y <- factory(9L); c(y(),x(),y())")?
+    assert result.nums == [9.0,3.0,9.0]
+    let body = s.run(".Internal(bodyCode(x))")?
+    assert body.bytecode.is_some()
+}
+
+test "GETTER_CALL and SETTER_CALL preserve operands and replacement expressions" {
+    let s = Session.new()
+    let result = s.run("getval <- function(x) x * 2; setval <- function(x,value) list(x, value, substitute(value)); b <- .Internal(mkCode(c(12L,16L,1L,16L,2L,23L,3L,35L,99L,4L,100L,23L,5L,35L,98L,6L,7L,100L,4L,1L),list(NULL,5L,11L,quote(getval),quote(getval(dummy)),quote(setval),quote(setval(dummy,value=rhs)),quote(rhs)))); eval(b)")?
+    assert result.items[0].nums == [10.0]
+    assert same_value(result.items[1],integer(11))
+    assert same_value(result.items[2],symbol("rhs"))
+}
+
+test "bad call frames fail without corrupting later evaluations" {
+    let s = Session.new()
+    let orphan = try s.run("eval(.Internal(mkCode(c(12L,35L,1L),list(NULL))))")
+    assert orphan.is_err()
+    let nonfunction = try s.run("eval(.Internal(mkCode(c(12L,18L,28L,38L,1L,1L),list(NULL,quote(f())))))")
+    assert nonfunction.is_err()
+    let tag = try s.run("eval(.Internal(mkCode(c(12L,23L,1L,31L,2L,38L,3L,1L),list(NULL,quote(c),quote(x),quote(c())))))")
+    assert tag.is_err()
+    let result = s.run("eval(.Internal(mkCode(c(12L,26L,1L,36L,39L,2L,1L),list(NULL,quote(length),quote(length(NULL))))))")?
+    assert same_value(result,integer(1))
+}
+
+test "forceAndCall forces the prefix in supplied order and keeps the remaining promises" {
+    let s = Session.new()
+    let result = s.run("n <- 0L; record <- function(x) { n <<- n + 1L; x }; f <- function(a, b, c) list(n, b, substitute(b), n); forceAndCall(1L, f, b=record(5L), a=stop('unused'), c=stop('unused'))")?
+    assert same_value(result.items[0],integer(1))
+    assert same_value(result.items[1],integer(5))
+    assert result.items[2].kind == .Language
+    assert result.items[2].items[0].text(0) == "record"
+    assert same_value(result.items[3],integer(1))
+    let special = s.run("forceAndCall(1L, quote, unknown_symbol)")?
+    assert same_value(special,symbol("unknown_symbol"))
+    let missing = try s.run("forceAndCall(1L, f, , 2L)")
+    assert missing.is_err()
+}
+
+test "compiled Recall uses the active closure after its original name is rebound" {
+    let s = Session.new()
+    let result = s.run("f <- compiler::cmpfun(function(n, unused) { if (n == 5L) f <<- function(...) stop('masked'); if (n == 0L) 1L else n * Recall(n - 1L, stop('unused')) }); f(5L, stop('unused'))")?
+    assert result.nums == [120.0]
+    let invalid = try s.run("Recall()")
+    assert invalid.is_err()
+    let declaration = s.run("declare(stop('unused'))")?
+    assert declaration.kind == .Null
+}
+
+test "the internal delayedAssign builtin evaluates the expression object once" {
+    let s = Session.new()
+    let result = s.run("a <- 1L; .Internal(delayedAssign('x', quote(a + 1L), globalenv(), globalenv())); a <- 8L; b <- x; a <- 20L; c(b, x)")?
+    assert result.nums == [9.0,9.0]
+    let pasted = s.run(".Internal(paste(list('a', 'b'), '-', NULL, FALSE))")?
+    assert same_value(pasted,string("a-b"))
+}
+
+test "PRCODE exposes the nested bytecode before and after forcing a host promise" {
+    let s = Session.new()
+    let code = s.run_sexp(".Internal(mkCode(c(12L,16L,1L,1L),list(quote(stop('source')),42L)))")?
+    let env = s.global_env()
+    let p = s.promise(code,env)?
+    let _ = s.protect(p)?
+    let bytes = s.serialize_sexp(p)?
+    let t = Session.new()
+    let copy = t.unserialize_sexp(move bytes)?
+    let before = t.promise_expr(copy)?
+    assert t.type_of(before)? == .Bytecode
+    assert !t.promise_forced(copy)?
+    let value = t.force(copy)?
+    assert t.integer_elt(value,0)? == 42
+    let after = t.promise_expr(copy)?
+    assert t.type_of(after)? == .Bytecode
+    assert t.promise_forced(copy)?
+    t.unprotect(1)?
+    s.unprotect(2)?
+}

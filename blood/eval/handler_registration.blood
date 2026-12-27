@@ -1,0 +1,174 @@
+namespace rblood
+
+// Low-level registration is scoped to the active evaluator context. A
+// promise may run in a different environment, so key lifetime to the
+// activation that installed the entry, independently of its jump target.
+priv fn internal_owner(s: Runtime) -> u64 {
+    if s.stack.is_empty() { return 0 }
+    s.stack[s.stack.len()-1]
+}
+
+priv fn unwind_internal(mut s: Runtime, owner: u64) {
+    while !s.handlers.is_empty() {
+        let i = s.handlers.len()-1
+        if s.handlers[i].owner != .Some(owner) { break }
+        s.handlers.truncate(i)
+    }
+    while !s.restarts.is_empty() {
+        let i = s.restarts.len()-1
+        if s.restarts[i].owner != .Some(owner) { break }
+        s.restarts.truncate(i)
+    }
+}
+
+priv fn internal_registration_name(name: str) -> bool {
+    name is ".addCondHands" | ".addGlobHands" | ".resetCondHands" | ".addRestart" | ".addTryHandlers"
+}
+
+priv fn handler_record(h: Handler) -> Value {
+    let target = if h.target is .Some(id) { Value { kind: .Environment,id } } else { Value {} }
+    let result = Value { kind: .List,items: [Value {},Value {},Value {},Value {}] }
+    Value { kind: .List,id: h.id,items: [string(h.name),Value { kind: .Environment,id: h.env },h.fun.clone(),target,result] }
+}
+
+// GNU returns a pairlist, most recent registration first. A reset may
+// restore a live prefix, never recreate a stale control target from data
+// supplied by guest code.
+priv fn internal_handler_stack(mut s: Runtime) -> Value {
+    if s.handlers.is_empty() && s.global_handlers.is_empty() { return Value {} }
+    // A saved stack is visible R data and can outlive the active calls.
+    // Keep the environments it exposes reachable after ordinary cleanup.
+    s.captures += 1
+    let out = Value { kind: .List,pairlist: true }
+    let i = s.handlers.len()
+    while i > 0 { i -= 1; out.items.push(handler_record(s.handlers[i])) }
+    i = s.global_handlers.len()
+    while i > 0 { i -= 1; out.items.push(handler_record(s.global_handlers[i])) }
+    out
+}
+
+priv fn reset_handlers(mut s: Runtime, saved: Value) fails { Error } {
+    if saved.kind != .Null && !(saved.kind == .List && saved.pairlist) { fail Error { message: "bad handler stack" } }
+    let globals = s.global_handlers.len()
+    if saved.items.len() < globals || saved.items.len() > s.handlers.len()+globals {
+        fail Error { message: "bad handler stack" }
+    }
+    let keep = saved.items.len()-globals
+    let owner = internal_owner(s)
+    for i in keep..s.handlers.len() {
+        if s.handlers[i].owner != .Some(owner) { fail Error { message: "bad handler stack" } }
+    }
+    for i in 0..saved.items.len() {
+        let h = if i < keep { s.handlers[keep-i-1].clone() } else { s.global_handlers[saved.items.len()-i-1].clone() }
+        let entry = saved.items[i]
+        if entry.kind != .List || entry.items.len() != 5 || entry.id != h.id ||
+            entry.items[0].text(0) != h.name || entry.items[1].kind != .Environment || entry.items[1].id != h.env {
+            fail Error { message: "bad handler stack" }
+        }
+    }
+    s.handlers.truncate(keep)
+}
+
+priv fn register_handlers(mut s: Runtime, args: Vec<Value>, global: bool) -> Value fails { Error } {
+    if global && !s.handlers.is_empty() { fail Error { message: "should not be called with handlers on the stack" } }
+    let classes = args[0]
+    let handlers = args[1]
+    let previous = if global { Value {} } else { internal_handler_stack(mut s) }
+    if classes.kind == .Null || handlers.kind == .Null {
+        if global { s.global_handlers.clear() }
+        return previous
+    }
+    if classes.kind != .Character || handlers.kind != .List || classes.len() != handlers.items.len() ||
+        args[2].kind != .Environment || args[2].id >= s.frames.len() {
+        fail Error { message: "bad handler data" }
+    }
+    let calling = condition_true(args[4])?
+    if !calling && (global || args[3].kind != .Environment || stack_position(s,args[3].id,s.stack.len()) == 0) {
+        fail Error { message: "invalid handler target" }
+    }
+    let owner: Option<u64> = if global { .None } else { .Some(internal_owner(s)) }
+    let target: Option<u64> = if calling { .None } else { .Some(args[3].id) }
+    let mode = if calling { HandlerMode.Calling } else { HandlerMode.Returning }
+    let entries: Vec<Handler> = []
+    let i = classes.len()
+    while i > 0 {
+        i -= 1
+        if classes.is_na(i) || !(handlers.items[i].kind is .Builtin | .Closure) {
+            fail Error { message: "bad handler data" }
+        }
+        entries.push(Handler { id: next_target(mut s)?,name: classes.strings[i].clone(),env: args[2].id,
+            fun: handlers.items[i].clone(),mode,owner,target })
+    }
+    if global {
+        if args[2].id > 2 { s.captures += 1 }
+        s.global_handlers = move entries
+    }
+    else { for h in move entries { s.handlers.push(move h) } }
+    previous
+}
+
+// The base tryCatch wrapper invokes the function in slot three only
+// after the target frame has returned and its on.exit actions have run.
+// A simple error normally uses geterrmessage(). Materialize the string
+// before cleanup if user code could overwrite the session error buffer.
+priv fn return_to_handler(s: Runtime, h: Handler, cond: Value, location: Value, simple_error: bool) -> bool fails { Error, Jump } {
+    let .Some(target) = h.target else { fail Error { message: "invalid handler target" } }
+    let pos = stack_position(s,target,s.stack.len())
+    if pos == 0 { fail Error { message: "invalid handler target" } }
+    if h.mode == .TryRestart { fail Jump.Return { target,value: Value {} } }
+    let payload = if simple_error { Value {} } else { cond.clone() }
+    if simple_error {
+        for i in pos-1..s.stack.len() {
+            if !s.frames[s.stack[i]].exits.is_empty() { payload = condition_field(cond,"message"); break }
+        }
+    }
+    let result = Value { kind: .List,items: [move payload,location.clone(),h.fun.clone(),Value {}] }
+    fail Jump.Return { target,value: result }
+}
+
+priv fn register_restart(mut s: Runtime, spec: Value) fails { Error } {
+    if spec.kind != .List || spec.items.len() < 2 || spec.items[0].kind != .Character ||
+        spec.items[0].len() != 1 || spec.items[0].is_na(0) || spec.items[1].kind != .Environment ||
+        stack_position(s,spec.items[1].id,s.stack.len()) == 0 {
+        fail Error { message: "bad restart" }
+    }
+    let owner = internal_owner(s)
+    let r = Restart { id: next_target(mut s)?,name: spec.items[0].text(0),exit: spec.items[1].clone(),
+        handler: condition_field(spec,"handler"),predicate: condition_field(spec,"test"),
+        interactive: condition_field(spec,"interactive"),owner: .Some(owner),original: spec.clone() }
+    s.restarts.push(move r)
+}
+
+priv fn install_try_handlers(mut s: Runtime) fails { Error } {
+    if s.stack.is_empty() { fail Error { message: "not in a try context" } }
+    let owner = internal_owner(s)
+    let target = stack_environment(s,s.stack.len())
+    let fun = s.options.lookup("browser.error.handler") ?? Value {}
+    let mode = if fun.kind is .Closure | .Builtin { HandlerMode.Calling } else { HandlerMode.TryRestart }
+    let handler = Handler { name: "error",env: target,id: next_target(mut s)?,mode,fun,
+        owner: .Some(owner),target: .Some(target) }
+    let spec = Value { kind: .List,classes: ["restart"],items: [string("tryRestart"),Value { kind: .Environment,id: target }] }
+    register_restart(mut s,spec)?
+    s.handlers.push(move handler)
+}
+
+priv fn internal_registration(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+    let expected: u64 = match name {
+        ".addCondHands" | ".addGlobHands" => 5
+        ".addTryHandlers" => 0
+        _ => 1
+    }
+    if args.len() != expected { fail Error { message: "invalid number of arguments to '$name'" } }
+    s.visible = false
+    match name {
+        ".addCondHands" | ".addGlobHands" => return register_handlers(mut s,args,name == ".addGlobHands")?
+        ".resetCondHands" => reset_handlers(mut s,args[0])?
+        ".addRestart" => {
+            register_restart(mut s,args[0])?
+            s.visible = true
+        }
+        ".addTryHandlers" => install_try_handlers(mut s)?
+        _ => fail Error { message: "invalid condition registration" }
+    }
+    Value {}
+}

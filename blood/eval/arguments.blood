@@ -1,0 +1,83 @@
+namespace rblood
+
+// Keep the original spelling in diagnostics. An overflow is still a dots
+// reference, never an ordinary name or a wrapped vector index.
+priv fn dots_number(name: str) -> Option<u64> {
+    if !name.starts_with("..") || name.len() < 3 { return .None }
+    for b in std.bytes.of_str(name[2..name.len()]) {
+        if b < '0' || b > '9' { return .None }
+    }
+    .Some(std.num.parse_u64(name[2..name.len()]) ?? std.u64.MAX)
+}
+
+priv fn dots_scope(s: Runtime, env: u64) -> Option<u64> {
+    let frame = env
+    loop {
+        if s.frames[frame].has_dots { return .Some(frame) }
+        let .Some(parent) = s.frames[frame].parent else { return .None }
+        frame = parent
+    }
+}
+
+// missing() tests whether a formal was supplied, even when its default
+// has a value. GETVAR_MISSOK instead wants a value if one can be forced.
+// Follow only unforced symbol promises, without touching active bindings.
+priv fn promise_missing(s: Runtime, id: u64, supplied: bool) -> bool fails { Error } {
+    let seen: Set<u64> = Set.new()
+    let i = id
+    loop {
+        if i >= s.promises.len() { fail stale_sexp() }
+        if !seen.insert(i) { return supplied }
+        let p = s.promises[i]
+        if supplied && (p.absent || p.state == .Forcing) { return true }
+        if p.result.is_some() || p.lazy_record.is_some() { return false }
+        if p.node >= s.code.len() || p.env >= s.frames.len() { fail stale_sexp() }
+        let node = s.code[p.node]
+        if node.kind == .Missing { return true }
+        if !(node.kind is .Symbol | .Quoted) { return false }
+        if dots_number(node.text) is .Some(k) && s.frames[p.env].has_dots {
+            let dots = s.frames[p.env].dots
+            if k == 0 || k > dots.len() { return true }
+            i = dots[k-1].promise
+        } else if s.frames[p.env].locals.get_view(node.text) is .Some(.Lazy(next)) {
+            i = next
+        } else { return false }
+    }
+}
+
+priv fn is_missing_argument(s: Runtime, env: u64, key: str) -> bool fails { Error } {
+    let frame = s.frames[env]
+    if frame.has_dots {
+        if key == "..." { return frame.dots.is_empty() }
+        if dots_number(key) is .Some(k) {
+            if k == 0 || k > frame.dots.len() { return true }
+            return promise_missing(s,frame.dots[k-1].promise,true)?
+        }
+    }
+    let .Some(binding) = frame.locals.get_view(key) else {
+        fail Error { message: "'missing' can only be used for arguments" }
+    }
+    if binding is .Lazy(p) { return promise_missing(s,p,true)? }
+    false
+}
+
+priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_only: bool) -> Value fails { Error, Jump } {
+    if key == "..." { fail Error { message: "'...' used in an incorrect context" } }
+    if dots_number(key) is .Some(k) {
+        if dots_scope(s,env) is .Some(scope) {
+            if k == 0 { fail Error { message: "indexing '...' with non-positive index 0" } }
+            if k > s.frames[scope].dots.len() {
+                fail Error { message: "the ... list contains fewer than $k elements" }
+            }
+            let id = s.frames[scope].dots[k-1].promise
+            if miss_ok && promise_missing(s,id,false)? { return Value { kind: .Missing } }
+            return force_promise(mut s,id,key,env)?
+        }
+        fail Error { message: "$key used in an incorrect context, no ... to look in" }
+    } else if dots_only { fail bc_invalid() }
+    if miss_ok && locate_binding(s,env,key) is .Some(frame) &&
+        s.frames[frame].locals.get_view(key) is .Some(.Lazy(p)) && promise_missing(s,p,false)? {
+        return Value { kind: .Missing }
+    }
+    lookup_symbol(mut s,env,key,false)?
+}

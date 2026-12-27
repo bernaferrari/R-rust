@@ -1,0 +1,131 @@
+namespace rblood
+
+test "lazy list mapping shares forwarded extras across callbacks and skips them on empty input" {
+    let s = Session.new()
+    let values = s.run("hits <- 0L; f <- function(x, amount, unused) x+amount; g <- function(...) sapply(1:3, f, ...); g(amount={hits <<- hits+1L; 10L},unused=stop('forced'))")?
+    assert values.nums == [11.0,12.0,13.0]
+    assert same_value(s.run("hits")?,integer(1))
+    assert s.run("lapply(integer(), f, stop('forced'))")?.len() == 0
+    let compiled = s.run("h <- compiler::cmpfun(function(...) vapply(1:2, f, 0L, ...)); h(2L,stop('unused'))")?
+    assert compiled.nums == [3.0,4.0] && compiled.kind == .Integer
+}
+
+test "mapply recycles inputs, passes named constants and keeps the first input labels" {
+    let s = Session.new()
+    let values = s.run("f <- function(a,b,k) (a+b)*k; mapply(f, b=c(first=2,second=3), a=10, MoreArgs=list(k=2))")?
+    assert values.names == ["first","second"] && values.nums == [24.0,26.0]
+    let raw = s.run(".mapply(f, list(1:2, 10L), list(k=2L))")?
+    assert raw.kind == .List && raw.items[1].text(0) == "24" && raw.names.is_empty()
+    let mapped = s.run("Map(paste0,c('x','y'),1:2)")?
+    assert mapped.names == ["x","y"] && mapped.items[0].text(0) == "x1"
+    let empty = s.run("mapply(function(x,y) stop('forced'),1:5,integer())")?
+    assert empty.kind == .List && empty.len() == 0
+    let unsimplified = s.run("mapply(paste0,c('a','b'),1:2,SIMPLIFY=FALSE,USE.NAMES=FALSE)")?
+    assert unsimplified.kind == .List && unsimplified.names.is_empty()
+    assert (try s.run("mapply(f, 1L, 2L, MoreArgs=3L)")).is_err()
+}
+
+test "vapply checks every result before the next call and promotes to the requested storage" {
+    let s = Session.new()
+    let values = s.run("vapply(c('a','b'),function(x) c(left=TRUE,right=FALSE),numeric(2))")?
+    assert values.kind == .Double && values.dim == [2,2] && values.nums == [1.0,0.0,1.0,0.0]
+    assert axis_labels(values,0) == ["left","right"] && axis_labels(values,1) == ["a","b"]
+    assert (try s.run("i <- 0L; vapply(1:3,function(x) { i <<- i+1L; if(x==2L) 2.5 else x },integer(1))")).is_err()
+    assert same_value(s.run("i")?,integer(2))
+    let zero = s.run("vapply(integer(0), identity, integer(0))")?
+    assert zero.kind == .Integer && zero.dim == [0,0]
+}
+
+test "array valued mapping preserves template extents and names with zero iterations" {
+    let s = Session.new()
+    let empty = s.run("prototype <- matrix(0,2L,2L,dimnames=list(c('a','b'),c('u','v'))); vapply(list(),identity,prototype)")?
+    assert empty.kind == .Double && empty.dim == [2,2,0]
+    assert axis_labels(empty,0) == ["a","b"] && axis_labels(empty,1) == ["u","v"]
+    let x = s.run("vapply(c(x=1L,y=2L),function(k) rep(k,4L),prototype)")?
+    assert x.dim == [2,2,2] && axis_labels(x,2) == ["x","y"]
+    let y = s.run("sapply(1:3,function(k) matrix(k,2L,2L),simplify='array')")?
+    assert y.dim == [2,2,3]
+}
+
+test "Vectorize builds an ordinary closure and leaves omitted defaults to the original function" {
+    let s = Session.new()
+    let result = s.run("f <- function(x, y=x+1, k=1) (x+y)*k; g <- Vectorize(f,'x'); h <- unserialize(serialize(g,NULL)); h(1:3,k=2)")?
+    assert result.nums == [6.0,10.0,14.0]
+    assert same_value(s.run("identical(formals(f),formals(g))")?,logical(true))
+    assert (try s.run("Vectorize(f,'unknown')")).is_err()
+    let raw = s.run("Vectorize(f,'x',SIMPLIFY=FALSE)(1:2)")?
+    assert raw.kind == .List && raw.items[1].text(0) == "5"
+}
+
+test "mapping internals share the enclosing dots and mapply skips simplification" {
+    let s = Session.new()
+    let result = s.run("f <- function(X,FUN,...) .Internal(lapply(X,FUN)); f(1:2,function(x,k) x+k, k=10)")?
+    assert result.kind == .List && result.items[1].text(0) == "12"
+    let raw = s.run(".Internal(mapply(paste0,list(1:2,'!'),NULL))")?
+    assert raw.kind == .List && raw.items[0].text(0) == "1!"
+}
+
+test "Reduce handles operand order, explicit init, and unsimplified accumulated values" {
+    let s = Session.new()
+    let right = s.run("Reduce('-',1:4,right=TRUE,accumulate=TRUE)")?
+    assert right.nums == [-2.0,3.0,-1.0,4.0]
+    let forward = s.run("Reduce(x=1:3,f='+',init=10L,accumulate=TRUE,simplify=FALSE)")?
+    assert forward.kind == .List && forward.len() == 4 && forward.items[0].text(0) == "10"
+    assert forward.items[3].text(0) == "16"
+    let nested = s.run("Reduce(c,1:3,accumulate=TRUE)")?
+    assert nested.kind == .List && nested.items[2].len() == 3
+    assert same_value(s.run("Reduce(stop('unused'),integer(),init=7L)")?,integer(7))
+}
+
+test "Find and Position stop on the first match from either end and force nomatch lazily" {
+    let s = Session.new()
+    let position = s.run("Position(function(x) x>2,1:5,right=TRUE,nomatch=stop('unused'))")?
+    assert same_value(position,integer(5))
+    let value = s.run("Find(function(x) x>2,1:5)")?
+    assert value.text(0) == "3"
+    assert s.run("Position(is.na,1:3)")?.is_na(0)
+    assert s.run("Find(is.na,1:3,nomatch='absent')")?.text(0) == "absent"
+}
+
+test "Negate captures the resolved function and forwards unused dots lazily" {
+    let s = Session.new()
+    let result = s.run("pred <- function(x,...) x>1; inv <- Negate(pred); pred <- function(x) TRUE; inv(0,stop('unused'))")?
+    assert same_value(result,logical(true))
+    let selected = s.run("Filter(Negate(is.na),c(1L,NA_integer_,3L))")?
+    assert selected.nums == [1.0,3.0]
+}
+
+test "apply visits reordered and named margins in column major order" {
+    let s = Session.new()
+    let y = s.run("x <- array(1:24,c(2L,3L,4L),dimnames=list(row=c('a','b'),column=c('u','v','w'),page=c('p','q','r','s'))); apply(x,c('page','row'),sum)")?
+    assert y.dim == [4,2] && y.nums == [9.0,27.0,45.0,63.0,12.0,30.0,48.0,66.0]
+    assert attribute(y,"dimnames").names == ["page","row"]
+    assert axis_labels(y,0) == ["p","q","r","s"] && axis_labels(y,1) == ["a","b"]
+    let z = s.run("apply(X=x,FUN=identity,MARGIN=c(3L,1L))")?
+    assert z.dim == [3,4,2] && axis_labels(z,0) == ["u","v","w"]
+    assert attribute(z,"dimnames").names == ["column","page","row"]
+    assert (try s.run("apply(x,c(1L,1L),sum)")).is_err()
+    assert (try s.run("apply(x,'absent',sum)")).is_err()
+}
+
+test "apply preserves slice shape, unflattened list arrays and shared lazy extra arguments" {
+    let s = Session.new()
+    let y = s.run("x <- array(1:12,c(2L,3L,2L)); apply(x,3L,dim)")?
+    assert y.dim == [2,2] && y.nums == [2.0,3.0,2.0,3.0]
+    let raw = s.run("apply(x,c(2L,1L),identity,simplify=FALSE)")?
+    assert raw.kind == .List && raw.dim == [3,2]
+    assert raw.items[0].nums == [1.0,7.0] && raw.items[3].nums == [2.0,8.0]
+    let values = s.run("hits <- 0L; f <- compiler::cmpfun(function(x,...) apply(x,3L,function(z,k,unused) sum(z)+k,...)); f(x,k={hits <<- hits+1L; 5L},unused=stop('unused'))")?
+    assert values.nums == [26.0,62.0]
+    assert same_value(s.run("hits")?,integer(1))
+}
+
+test "apply distinguishes an empty result from a nonempty series of empty slices" {
+    let s = Session.new()
+    let empty = s.run("x <- array(integer(0),c(0L,2L,3L)); apply(x,c(1L,3L),length)")?
+    assert empty.kind == .Integer && empty.dim == [0,3] && empty.len() == 0
+    let slices = s.run("apply(x,c(3L,2L),length)")?
+    assert slices.dim == [3,2] && slices.nums == [0.0,0.0,0.0,0.0,0.0,0.0]
+    let singleton = s.run("apply(array(1:3,3L),1L,identity)")?
+    assert singleton.dim.is_empty() && singleton.nums == [1.0,2.0,3.0]
+}

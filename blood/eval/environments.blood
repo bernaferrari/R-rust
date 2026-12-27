@@ -65,47 +65,34 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
         s.frames[x.id].parent = .Some(args[1].id)
         return x.clone()
     }
+    if name == "pos.to.env" || (x.kind is .Integer | .Double && x.len() == 1 && x.numeric_at(0) == -1.0) {
+        if x.len() == 0 || x.len() > MAX_LENGTH { fail Error { message: "invalid 'pos' argument" } }
+        let out = Value { kind: .List }
+        for i in 0..x.len() {
+            let position = stack_index(x.at(i),"pos")?
+            let id = if position == -1 {
+                if s.stack.is_empty() { fail Error { message: "no enclosing environment" } }
+                s.captures += 1
+                s.frames[s.stack[s.stack.len()-1]].caller
+            } else {
+                if position <= 0 || position.to_u64() > s.search.len() { fail Error { message: "invalid 'pos' argument" } }
+                s.search[position.to_u64()-1]
+            }
+            out.items.push(Value { kind: .Environment,id })
+        }
+        if x.len() == 1 { return out.items[0].clone() }
+        return out
+    }
     if x.kind == .Environment { return x.clone() }
     if x.kind == .List {
         if x.names.len() != x.items.len() { fail Error { message: "names(x) must be a character vector of the same length as x" } }
         let id = s.frames.len()
         s.captures += 1
         s.frames.push(Frame { parent: .Some(1) })
-        for i in 0..x.len() { bind_value(mut s,id,x.names[i],x.items[i].clone())? }
-        return Value { kind: .Environment, id }
+        return list_environment(mut s,x,id)?
     }
     let pos = search_index(s,x)?
     Value { kind: .Environment, id: s.search[pos] }
-}
-
-// Dynamic callers are separate from lexical parents. sys.frame() exposes an
-// environment, so requesting one keeps it alive past ordinary stack cleanup.
-priv fn stack_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
-    let depth = s.stack.len().to_i64()
-    if name == "sys.nframe" { return integer(depth) }
-    if name == "nargs" {
-        if depth == 0 { return missing(.Integer) }
-        return integer(s.frames[s.stack[s.stack.len()-1]].actuals.len().to_i64())
-    }
-    let parent = name is "parent.frame" | "sys.parent"
-    let which = if args.is_empty() { if parent { 1 } else { 0 } }
-        else { (args[0].nums.get_cloned(0) ?? 0.0).to_i64() }
-    if which < -depth || which > depth+1 { fail Error { message: "not that many frames on the stack" } }
-    let pos = if parent { std.num.max(0,depth-which) }
-        else if which < 0 || (which == 0 && name != "sys.frame") { depth+which } else { which }
-    if pos < 0 || pos > depth { fail Error { message: "not that many frames on the stack" } }
-    if name == "sys.parent" { return integer(pos) }
-    let id = if pos == 0 { 0 } else { s.stack[pos.to_u64()-1] }
-    if name is "sys.frame" | "parent.frame" {
-        s.captures += 1
-        return Value { kind: .Environment,id }
-    }
-    if name == "sys.function" {
-        let .Some(fun) = s.frames[id].function_id else { return Value {} }
-        return Value { kind: .Closure,id: fun, strings: [syntax_text(s,s.closures[fun].node,0)] }
-    }
-    let .Some(node) = s.frames[id].invocation else { return Value {} }
-    quoted(mut s,env,node,"quote",0)?
 }
 
 priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
@@ -130,6 +117,10 @@ priv fn delayed_assign(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
 }
 
 priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let arity = if name == "...elt" { 1u64 } else { 0u64 }
+    if args.len() != arity {
+        fail Error { message: "${args.len()} arguments passed to '$name' which requires $arity" }
+    }
     let scope = dots_frame(s,env)?
     let n = s.frames[scope].dots.len()
     if name == "...length" { return integer(n.to_i64()) }
@@ -143,11 +134,20 @@ priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
         if !named { return Value {} }
         return Value { kind: .Character,strings: labels }
     }
-    if args.is_empty() || args[0].len() != 1 || !args[0].is_numeric() || args[0].is_na(0) {
-        fail Error { message: "invalid 'n' value" }
+    let index = args[0]
+    if index.len() != 1 || !index.is_numeric() || index.is_na(0) || index.classes.contains("factor") {
+        fail Error { message: "indexing '...' with an invalid index" }
     }
-    let k = args[0].nums[0]
-    if !(k >= 1.0 && k <= n.to_f64()) { fail Error { message: "the ... list contains fewer than ${k.to_i64()} elements" } }
+    let raw = index.numeric_at(0)
+    if !raw.is_finite() || raw <= -2147483648.0 || raw >= 2147483648.0 {
+        fail Error { message: "indexing '...' with an invalid index" }
+    }
+    let k = raw.trunc().to_i64()
+    if k <= 0 { fail Error { message: "indexing '...' with non-positive index $k" } }
+    if k.to_u64() > n {
+        let noun = if k == 1 { "element" } else { "elements" }
+        fail Error { message: "the ... list contains fewer than $k $noun" }
+    }
     let item = s.frames[scope].dots[k.to_u64()-1].clone()
     force_promise(mut s,item.promise,item.name,env)?
 }

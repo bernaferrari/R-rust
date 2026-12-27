@@ -1,0 +1,197 @@
+namespace rblood
+
+// The single-derivative branch of Amos' Algorithm 610, as used by
+// src/nmath/polygamma.c. Work with (-1)^(n+1) psi^(n)(x) / n! until the
+// final step so the intermediate series stays well scaled.
+priv fn psi_bernoulli(index: u64) -> f64 {
+    match index {
+        2 => 1.66666666666666667e-1
+        4 => -3.33333333333333333e-2
+        6 => 2.38095238095238095e-2
+        8 => -3.33333333333333333e-2
+        10 => 7.57575757575757576e-2
+        12 => -2.53113553113553114e-1
+        14 => 1.16666666666666667
+        16 => -7.09215686274509804
+        18 => 5.49711779448621554e1
+        20 => -5.29124242424242424e2
+        22 => 6.19212318840579710e3
+        24 => -8.65802531135531136e4
+        26 => 1.42551716666666667e6
+        28 => -2.72982310678160920e7
+        30 => 6.01580873900642368e8
+        32 => -1.51163157670921569e10
+        34 => 4.29614643061166667e11
+        36 => -1.37116552050883328e13
+        38 => 4.88332318973593167e14
+        40 => -1.92965793419400681e16
+        _ => 0.0
+    }
+}
+
+priv fn psi_tail(z: f64, order: f64, tolerance: f64) -> f64 {
+    let half = 0.5/z
+    let threshold = tolerance*half
+    let inverse_square = 1.0/(z*z)
+    let weight = (order+1.0)*(0.5*inverse_square)
+    let sum = weight*psi_bernoulli(2)
+    if sum.abs() >= threshold {
+        for i in 2..=20 {
+            let k = (2*i-2).to_f64()
+            weight = weight*((k+order+1.0)/(k+1.0))*((k+order)/(k+2.0))*inverse_square
+            let term = weight*psi_bernoulli(2*i)
+            if term.abs() < threshold { break }
+            sum += term
+        }
+    }
+    if order == 0.0 { return sum+half }
+    (sum+(half+1.0/order))*(-order*z.ln()).exp()
+}
+
+priv fn psi_positive(x: f64, n: u64) -> f64 {
+    let order = n.to_f64()
+    let log_x = x.ln()
+    let large = 0.5/std.f64.EPSILON
+    if n == 0 && x*log_x > large { return -log_x }
+    if n != 0 && x > order*large { return (-order*log_x).exp()/order }
+    let tolerance = 0.5*std.f64.EPSILON
+    let log_two: f64 = 0.30102999566398119521
+    let limit = 2.302*(1021.0*log_two-3.0)
+    let exponent = (order+1.0)*log_x
+    if exponent < -limit { return std.f64.NAN }
+    if exponent > limit { return 0.0 }
+    if x < tolerance { return x.pow(-order-1.0) }
+
+    let digits = 53.0*log_two
+    let d = digits-3.0
+    let slope = 0.21+d*(0.0006038*d+0.008677)
+    let minimum = (3.5+0.4*d+slope*order).floor()+1.0
+    // High derivatives near zero converge faster by direct summation.
+    if n > 0 && minimum-x > 7.0 {
+        let log_ratio = ((-2.302*digits-log_x.min(0.0))/order).min(0.0)
+        let ratio = log_ratio.exp()
+        let delta = if log_ratio.abs() < 1.0e-3 { -log_ratio } else { 1.0-ratio }
+        let count = x*delta/ratio
+        if count < 15.0 {
+            let total = (-exponent).exp()
+            let den = x
+            for _ in 0..(count.to_u64()+1) {
+                den += 1.0
+                total += den.pow(-order-1.0)
+            }
+            return total
+        }
+    }
+
+    let shift: u64 = if x < minimum { (minimum-x.floor()).to_u64() } else { 0 }
+    let z = x+shift.to_f64()
+    let log_z = z.ln()
+    if (order+1.0).max(2.0)*log_z > limit { return 0.0 }
+    let total = psi_tail(z,order,tolerance)
+    let remaining = shift
+    while remaining > 0 {
+        remaining -= 1
+        // Reconstruct from x, avoiding cancellation when x is tiny.
+        let arg = x+remaining.to_f64()
+        total += if n == 0 { 1.0/arg } else { arg.pow(-order-1.0) }
+    }
+    if n == 0 { total-log_z } else { total }
+}
+
+// Reduce modulo pi before taking sin and cos. The paired signs cancel
+// in every derivative and exact half-integers need no range reduction.
+priv fn psi_cot_derivative(x: f64, n: u64) -> f64 {
+    let fraction = x-x.round_ties_even()
+    let angle = fraction*std.f64.PI
+    let sine = if fraction.abs() == 0.5 { fraction.signum() } else { angle.sin() }
+    let cosine = if fraction.abs() == 0.5 { 0.0 } else { angle.cos() }
+    let ss = sine*sine
+    let cc = cosine*cosine
+    match n {
+        0 => cosine/sine
+        1 => -1.0/ss
+        2 => 2.0*cosine/(sine*ss)
+        3 => -2.0*(3.0-2.0*ss)/(ss*ss)
+        4 => 8.0*cosine*(cc+2.0)/(sine*ss*ss)
+        5 => -8.0*(2.0*cc*cc+11.0*cc+2.0)/(ss*ss*ss)
+        _ => std.f64.NAN
+    }
+}
+
+priv fn psi_value(x: f64, deriv: f64) -> f64 {
+    if x.is_nan() || !deriv.is_finite() { return std.f64.NAN }
+    let rounded = deriv.round_ties_even()
+    if rounded < 0.0 || rounded > 100.0 { return std.f64.NAN }
+    let n = rounded.to_u64()
+    let scaled = if x > 0.0 { psi_positive(x,n) }
+    else {
+        if x == x.trunc() { return if n%2 == 1 { std.f64.INFINITY } else { std.f64.NAN } }
+        if n > 5 { return std.f64.NAN }
+        let power = std.f64.PI
+        let factorial: f64 = 1.0
+        for k in 1..=n {
+            power *= std.f64.PI
+            factorial *= k.to_f64()
+        }
+        let reflected = psi_positive(1.0-x,n)+power/factorial*psi_cot_derivative(x,n)
+        if n%2 == 0 { reflected } else { -reflected }
+    }
+    let result = -scaled
+    for k in 1..=n { result *= -k.to_f64() }
+    result
+}
+
+// Keep the numerical entry point independent of evaluator state. Only
+// NaNs introduced by the operation generate the domain warning.
+priv fn psi_vector(name: str, args: Vec<Value>, names: Vec<str>) -> (Value,bool,Option<f64>) fails { Error } {
+    if args.len() != names.len() { fail Error { message: "missing argument names" } }
+    let params: Vec<str> = if name == "psigamma" { ["x","deriv"] } else { ["x"] }
+    let slots = match_evaluated(params,args,names)?
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[i]
+    if x.kind == .Missing { fail Error { message: "argument \"x\" is missing, with no default" } }
+    if x.kind == .Complex { fail Error { message: "unimplemented complex function '$name'" } }
+    if !x.is_numeric() { fail Error { message: "non-numeric argument to mathematical function" } }
+    let count = x.len()
+    let longest = i
+    let index: Option<u64> = .None
+    if name == "psigamma" && slots[1] is .Some(j) && args[j].kind != .Missing {
+        if !args[j].is_numeric() { fail Error { message: "non-numeric argument to mathematical function" } }
+        if count == 0 || args[j].len() == 0 { return (Value { kind: .Double },false,.None) }
+        if args[j].len() > count { longest = j; count = args[j].len() }
+        index = .Some(j)
+    }
+    if count > MAX_LENGTH { fail Error { message: "result too long" } }
+    let out = numeric_like(args[longest],.Double)
+    let domain = false
+    let excess: Option<f64> = .None
+    for k in 0..count {
+        let j = k%x.len()
+        let value = x.numeric_at(j)
+        let na = x.is_na(j)
+        let deriv: f64 = 0.0
+        if index is .Some(pos) {
+            let offset = k%args[pos].len()
+            deriv = args[pos].numeric_at(offset)
+            na = na || args[pos].is_na(offset)
+        }
+        if na { math_push(mut out,0.0,true); continue }
+        let result = math_scalar(name,value,deriv)
+        if result.is_nan() && !value.is_nan() && !deriv.is_nan() {
+            domain = true
+            if deriv.is_finite() && deriv.round_ties_even() > 100.0 && excess.is_none() {
+                excess = .Some(deriv.round_ties_even())
+            }
+        }
+        math_push(mut out,result,false)
+    }
+    (out,domain,excess)
+}
+
+priv fn psi_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let (out,domain,excess) = psi_vector(name,args,names)?
+    if excess is .Some(n) { signal(mut s,"warning","deriv = $n > 100 (= n_max)")? }
+    if domain { signal(mut s,"warning","NaNs produced")? }
+    s.visible = true
+    out
+}

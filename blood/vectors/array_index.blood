@@ -1,0 +1,142 @@
+namespace rblood
+
+// Both x[i,j,...] and x[coordinates] use these column-major strides.
+// Validate every non-zero extent, even after a zero-length dimension.
+priv fn array_strides(x: Value) -> Vec<u64> fails { Error } {
+    if x.dim.is_empty() || x.dim.len() > MAX_LENGTH { fail Error { message: "invalid dimensions" } }
+    validate_import_metadata(x,x.len())?
+    let strides: Vec<u64> = []
+    let stride: u64 = 1
+    for extent in x.dim {
+        strides.push(stride)
+        stride *= extent
+    }
+    strides
+}
+
+priv fn array_axis(x: Value, axis: u64, index: Value, single: bool, partial: bool) -> Vec<u64> fails { Error } {
+    let extent = x.dim[axis]
+    if single && (index.len() != 1 || index.is_na(0)) { fail Error { message: "subscript out of bounds" } }
+    if index.kind == .Logical {
+        if single {
+            if extent == 0 || index.numeric_at(0) == 0.0 { fail Error { message: "subscript out of bounds" } }
+            return [0]
+        }
+        if index.len() > extent { fail Error { message: "(subscript) logical subscript too long" } }
+    }
+    let labels = if index.kind == .Character { axis_labels(x,axis) } else { [] }
+    if index.kind == .Character && index.len() > 0 && labels.is_empty() {
+        fail Error { message: "no 'dimnames' attribute for array" }
+    }
+    let selected = if single && partial && index.kind == .Character {
+        [name_index(labels,index.text(0),true)]
+    } else { subscripts(index,extent,labels)? }
+    if single && selected.len() != 1 { fail Error { message: "subscript out of bounds" } }
+    for position in selected {
+        if position == NA_INDEX && !single && index.kind != .Character { continue }
+        if position >= extent { fail Error { message: "subscript out of bounds" } }
+    }
+    selected
+}
+
+priv struct ArraySelection {
+    axes: Vec<Vec<u64>> = []
+    offsets: Vec<u64> = []
+}
+
+// Resolve selectors once, before touching the source or replacement. Fold
+// singleton axes into one base offset. The remaining axes form a mixed
+// radix counter, with the leftmost index changing fastest.
+priv fn array_selection(x: Value, args: Vec<Value>, selectors: Vec<u64>, single: bool,
+        partial: bool) -> ArraySelection fails { Error } {
+    if selectors.len() != x.dim.len() { fail Error { message: "incorrect number of dimensions" } }
+    let strides = array_strides(x)?
+    let out = ArraySelection {}
+    let varying: Vec<u64> = []
+    let base: u64 = 0
+    let count: u64 = 1
+    let budget = MAX_LENGTH
+    for axis in 0..selectors.len() {
+        let j = selectors[axis]
+        if j >= args.len() { fail Error { message: "invalid subscript" } }
+        let selected = array_axis(x,axis,args[j],single,partial)?
+        let n = selected.len()
+        if n > 1 {
+            if n > budget || count > MAX_LENGTH / n { fail Error { message: "selection too large to materialize" } }
+            budget -= n
+            varying.push(axis)
+        } else if n == 1 && base != NA_INDEX {
+            if selected[0] == NA_INDEX { base = NA_INDEX }
+            else { base += selected[0] * strides[axis] }
+        }
+        count *= n
+        out.axes.push(move selected)
+    }
+    out.offsets.reserve(count)
+    for position in 0..count {
+        let offset = base
+        let remaining = position
+        if base != NA_INDEX {
+            for axis in varying {
+                let choices = out.axes[axis]
+                let index = choices[remaining % choices.len()]
+                if index == NA_INDEX { offset = NA_INDEX; break }
+                offset += index * strides[axis]
+                remaining /= choices.len()
+            }
+        }
+        out.offsets.push(offset)
+    }
+    out
+}
+
+priv fn array_subset(x: Value, args: Vec<Value>, selectors: Vec<u64>, single: bool, drop: bool,
+        partial: bool) -> Value fails { Error } {
+    let selection = array_selection(x,args,selectors,single,partial)?
+    if single {
+        if selection.offsets.len() != 1 || selection.offsets[0] >= x.len() { fail Error { message: "subscript out of bounds" } }
+        return x.at(selection.offsets[0])
+    }
+    let out = gather(x,selection.offsets,false)
+    let keep: Vec<u64> = []
+    for axis in 0..selection.axes.len() {
+        let n = selection.axes[axis].len()
+        if !drop || n != 1 { keep.push(axis) }
+    }
+    let vector = drop && keep.len() <= 1
+    if !vector {
+        for axis in keep { out.dim.push(selection.axes[axis].len()) }
+    }
+    let .Some(labels) = x.attrs.get_view("dimnames") else { return out }
+    if labels.kind == .Null { return out }
+    // A scalar keeps its name only when exactly one axis supplied it.
+    if keep.is_empty() {
+        for i in 0..labels.items.len() {
+            if labels.items[i].kind == .Character { keep.push(i) }
+        }
+        if keep.len() != 1 { return out }
+    }
+    let names = Value { kind: .List }
+    let named = false
+    for axis in keep {
+        let item = Value {}
+        if axis < labels.items.len() && labels.items[axis].kind == .Character {
+            item = gather(labels.items[axis],selection.axes[axis],false)
+            named = true
+        }
+        if vector {
+            out.names = item.strings.clone()
+            out.name_na = item.na.clone()
+            out.name_bytes = item.bytes.clone()
+            return out
+        }
+        if !labels.names.is_empty() { copy_selected_name(mut names,labels,axis) }
+        names.items.push(move item)
+    }
+    if named || keep.len() == x.dim.len() { out.attrs.insert("dimnames",move names) }
+    out
+}
+
+priv fn matrix_subset(v: Value, a: Value, b: Value, drop: bool) -> Value fails { Error } {
+    array_subset(v,[a.clone(),b.clone()],[0,1],false,drop,false)?
+}

@@ -1,141 +1,136 @@
 namespace rblood
 
-/// Plans hold indices into the session's syntax arena. A guarded call keeps
-/// the original, unevaluated argument nodes for lazy or redefined functions.
-@derive(Copy, Show)
-priv enum Opcode {
-    Literal
-    Lookup
-    Discard
-    ReturnTop
-    Duplicate
-    Swap
-    Invisible
-    Bind
-    Visible
-    InvisibleNull
-    Store
-    IfFalse
-    GoTo
-    Guard
-    Invoke
-    Interpret
-}
-
+// One decoder for local compilation, JIT, .Internal(mkCode), and streams.
+// Branches retain GNU word offsets. Only offsets in the instruction table
+// can be destinations, so a jump can never reinterpret an operand as code.
 @derive(Copy)
 priv struct Instruction {
-    op: Opcode
-    node: u64
-    operand: u64 = 0
+    op: u64
+    next: u64
+    a: u64 = 0
+    b: u64 = 0
+    c: u64 = 0
+    d: u64 = 0
 }
 
 priv struct CompiledBody {
+    bytecode: u64 = 0
     code: Vec<Instruction> = []
-    constants: Vec<Value> = []
+    positions: Vec<u64> = []
 }
 
-priv fn emit_constant(mut plan: CompiledBody, id: u64, move value: Value) {
-    plan.code.push(Instruction { op: .Literal, node: id, operand: plan.constants.len() })
-    plan.constants.push(move value)
+priv fn bc_target(plan: CompiledBody, pc: u64) -> u64 fails { Error } {
+    if pc >= plan.positions.len() || plan.positions[pc] >= plan.code.len() { fail bc_invalid() }
+    plan.positions[pc]
 }
 
-// Only lower calls whose complete argument policy is eager. In particular,
-// a promise in ... can be forwarded without forcing and must stay lazy.
-priv fn eager_call(s: Runtime, node: rblood.syntax.Node, head: str) -> bool {
-    if !(head is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | ":" | "%*%" |
-        "<" | ">" | "<=" | ">=" | "==" | "!=" | "!" | "&" | "|" | "[" | "[[" |
-        "length" | "abs" | "sqrt" | "log" | "exp" | "cos" | "sin" | "tan" |
-        "sum" | "min" | "max" | "prod" | "mean" | "c" | "list" | "is.na") { return false }
-    for i in 1..node.args.len() {
-        let child = s.code[node.args[i]]
-        if child.kind is .Symbol && child.text == "..." { return false }
-        if child.kind is .Missing && !(head is "[" | "[[") { return false }
+priv fn bc_pool_entry(code: GnuCode, index: u64) -> Value fails { Error } {
+    if index >= code.constants.len() { fail bc_invalid() }
+    code.constants[index].clone()
+}
+
+priv fn bc_require_symbol(code: GnuCode, index: u64) fails { Error } {
+    if index >= code.constants.len() || code.constants[index].kind != .Symbol ||
+        code.constants[index].text(0).is_empty() { fail bc_invalid() }
+}
+
+priv fn bc_check_offsets(plan: CompiledBody, offsets: Value) fails { Error } {
+    if offsets.kind != .Integer || offsets.len() == 0 || offsets.len() > MAX_LENGTH { fail bc_invalid() }
+    for i in 0..offsets.len() {
+        let value = offsets.numeric_at(i)
+        if offsets.is_na(i) || !fits_integer(value) || value < 1.0 { fail bc_invalid() }
+        let _ = bc_target(plan,value.to_u64())?
     }
-    is_builtin(head)
 }
 
-priv fn lower_node(s: Runtime, mut plan: CompiledBody, id: u64, depth: u64) fails { Error } {
-    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
-    let node = s.code[id]
-    match node.kind {
-        .Constant => {
-            emit_constant(mut plan,id,s.literals[node.literal].clone())
-            return
-        }
-        .Number | .Integer | .Imaginary | .String | .Missing => {
-            emit_constant(mut plan,id,literal_value(node)?)
-            return
-        }
-        .Symbol | .Quoted => {
-            if named_constant(node) is .Some(x) { emit_constant(mut plan,id,x.clone()) }
-            else { plan.code.push(Instruction { op: .Lookup, node: id }) }
-            return
-        }
-        .Function => {
-            plan.code.push(Instruction { op: .Interpret, node: id })
-            return
-        }
-        .Call => {}
-    }
-    let ids = node.args
-    let head = s.code[ids[0]]
-    if head.kind is .Symbol | .Quoted | .String {
-        let name = head.text
-        if name == "{" {
-            if ids.len() == 1 { plan.code.push(Instruction { op: .InvisibleNull, node: id }) }
-            for i in 1..ids.len() {
-                lower_node(s,mut plan,ids[i],depth+1)?
-                if i+1 < ids.len() { plan.code.push(Instruction { op: .Discard, node: id }) }
+priv fn bc_check_operand(code: GnuCode, plan: CompiledBody, inst: Instruction) fails { Error } {
+    let op = inst.op
+    let a = inst.a
+    let b = inst.b
+    match op {
+        0 => fail bc_invalid()
+        2 | 12 => { let _ = bc_target(plan,a)? }
+        7 | 8 => {
+            if a > 1 { fail bc_invalid() }
+            if op == 7 {
+                let close = plan.code[bc_target(plan,b)?]
+                if close.op != 8 || close.a != a { fail bc_invalid() }
             }
-            return
         }
-        if name == "(" && ids.len() == 2 {
-            lower_node(s,mut plan,ids[1],depth+1)?
-            plan.code.push(Instruction { op: .Visible, node: id })
-            return
+        11 => {
+            if a >= code.constants.len() { fail bc_invalid() }
+            bc_require_symbol(code,b)?
+            let _ = bc_target(plan,inst.c)?
         }
-        if name is "<-" | "=" | "<<-" && ids.len() == 3 {
-            lower_node(s,mut plan,ids[2],depth+1)?
-            plan.code.push(Instruction { op: .Store, node: id, operand: ids[1] })
-            return
+        20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 31 | 61 | 62 | 92 | 93 | 95 | 96 | 97 => {
+            bc_require_symbol(code,a)?
+            if (op == 21 || op == 93) && dots_number(code.constants[a].text(0)).is_none() { fail bc_invalid() }
         }
-        if name == "if" && (ids.len() == 3 || ids.len() == 4) {
-            lower_node(s,mut plan,ids[1],depth+1)?
-            let branch = plan.code.len()
-            plan.code.push(Instruction { op: .IfFalse, node: id })
-            lower_node(s,mut plan,ids[2],depth+1)?
-            let end = plan.code.len()
-            plan.code.push(Instruction { op: .GoTo, node: id })
-            plan.code[branch].operand = end+1
-            if ids.len() == 4 { lower_node(s,mut plan,ids[3],depth+1)? }
-            else { plan.code.push(Instruction { op: .InvisibleNull, node: id }) }
-            let after = plan.code.len()
-            plan.code[end].operand = after
-            return
+        16 | 29 | 34 => { if a >= code.constants.len() { fail bc_invalid() } }
+        41 => {
+            let body = bc_pool_entry(code,a)?
+            if body.kind != .List || body.items.len() < 2 || body.items.len() > 3 { fail bc_invalid() }
+            let formals = body.items[0]
+            if formals.kind != .Null && !(formals.kind == .List && formals.pairlist &&
+                formals.names.len() == formals.items.len()) { fail bc_invalid() }
+            let seen: Set<str> = Set.new()
+            for name in formals.names {
+                if name.is_empty() || !seen.insert(name.clone()) { fail bc_invalid() }
+            }
         }
-        if eager_call(s,node,name) {
-            let guard = plan.code.len()
-            plan.code.push(Instruction { op: .Guard, node: id })
-            for i in 1..ids.len() { lower_node(s,mut plan,ids[i],depth+1)? }
-            plan.code.push(Instruction { op: .Invoke, node: id, operand: ids.len()-1 })
-            let after = plan.code.len()
-            plan.code[guard].operand = after
-            return
+        102 => {
+            if a >= code.constants.len() || b >= code.constants.len() ||
+                inst.c >= code.constants.len() || inst.d >= code.constants.len() { fail bc_invalid() }
+            let names = code.constants[b]
+            if names.kind != .Null {
+                if names.kind != .Character || names.len() != code.constants[inst.c].len() { fail bc_invalid() }
+                bc_check_offsets(plan,code.constants[inst.c])?
+            }
+            bc_check_offsets(plan,code.constants[inst.d])?
+        }
+        126 => { if a > MAX_LENGTH { fail bc_invalid() } }
+        _ => {
+            let (_,width) = gnu_opcode(op)?
+            if width == 0 { return }
+            if a >= code.constants.len() { fail bc_invalid() }
+            let call = code.constants[a]
+            if op != 3 && (call.kind != .Language || call.items.is_empty()) { fail bc_invalid() }
+            if op is 3 | 63 | 65 | 67 | 69 | 71 | 88 | 90 | 104 | 105 | 110 | 111 | 123 {
+                let _ = bc_target(plan,b)?
+            }
+            if op == 123 && call.items[0].kind != .Symbol { fail bc_invalid() }
+            if op is 73 | 74 { bc_require_symbol(code,b)? }
+            if op == 98 && b >= code.constants.len() { fail bc_invalid() }
+            if op >= 112 && op <= 115 && (b == 0 || b > MAX_LENGTH) { fail bc_invalid() }
+            if op == 119 && b > MAX_LENGTH { fail bc_invalid() }
+            if op == 118 && (b >= 24 || call.items[0].text(0) != math1_name(b)?) { fail bc_invalid() }
         }
     }
-    // Function calls, loops, non-local control and reflective forms share
-    // the evaluator's original promise creation and stack unwinding paths.
-    plan.code.push(Instruction { op: .Interpret, node: id })
 }
 
-priv fn compile_roots(mut s: Runtime, roots: Vec<u64>) -> u64 fails { Error } {
-    let plan = CompiledBody {}
-    if roots.is_empty() { plan.code.push(Instruction { op: .InvisibleNull, node: 0 }) }
-    for i in 0..roots.len() {
-        if i > 0 { plan.code.push(Instruction { op: .Discard, node: roots[i-1] }) }
-        lower_node(s,mut plan,roots[i],0)?
+priv fn decode_body(code: GnuCode, id: u64) -> CompiledBody fails { Error } {
+    let plan = CompiledBody { bytecode: id,positions: Vec.filled(code.words.len(),std.u64.MAX) }
+    for pc in bc_instructions(code)? {
+        let op = bc_word(code,pc)?
+        let (_,width) = gnu_opcode(op)?
+        let inst = Instruction { op,next: pc+1+width }
+        if width > 0 { inst.a = bc_word(code,pc+1)? }
+        if width > 1 { inst.b = bc_word(code,pc+2)? }
+        if width > 2 { inst.c = bc_word(code,pc+3)? }
+        if width > 3 { inst.d = bc_word(code,pc+4)? }
+        plan.positions[pc] = plan.code.len()
+        plan.code.push(inst)
     }
-    let id = s.plans.len()
-    s.plans.push(move plan)
-    id
+    // Reusing one very large switch table from many instructions must
+    // not turn validation into unbounded repeated traversals.
+    let edges: u64 = 0
+    for inst in plan.code {
+        if inst.op == 102 && inst.c < code.constants.len() && inst.d < code.constants.len() {
+            edges += code.constants[inst.c].len() + code.constants[inst.d].len()
+            if edges > MAX_LENGTH { fail bc_invalid() }
+        }
+        bc_check_operand(code,plan,inst)?
+    }
+    bc_stack_shape(code,plan)?
+    plan
 }

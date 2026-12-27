@@ -13,7 +13,8 @@ priv fn math_group(name: str) -> MathGroup {
         "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
         "asin" | "acos" | "atan" | "atan2" | "sinpi" | "cospi" | "tanpi" |
         "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" |
-        "gamma" | "lgamma" | "factorial" | "lfactorial" | "choose" | "lchoose" |
+        "gamma" | "lgamma" | "digamma" | "trigamma" | "psigamma" |
+        "factorial" | "lfactorial" | "choose" | "lchoose" |
         "beta" | "lbeta" | "Re" | "Im" | "Arg" | "Mod" | "Conj" => .Math
         "sum" | "prod" | "min" | "max" | "range" | "mean" | "mean.default" |
         "median" | "median.default" | "sd" | "var" | "cor" | "cov" | "weighted.mean" |

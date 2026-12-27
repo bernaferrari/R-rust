@@ -66,15 +66,16 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
         "cat" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
         "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "makeActiveBinding" => .Some(.Binding)
-        "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
+        "sys.frames" | "sys.calls" | "sys.parents" | "sys.status" | "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
-        "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Map" => .Some(.Apply)
+        "mapply" | ".mapply" | "Vectorize" | "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Find" | "Position" | "Negate" | "Map" => .Some(.Apply)
         "identity" | "force" | "I" => .Some(.Identity)
         "...length" | "...names" | "...elt" => .Some(.Dots)
-        "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" => .Some(.Restarts)
-        "conditionMessage" | "conditionCall" => .Some(.Condition)
+        "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" | "restartFormals" | "print.restart" | "invokeRestartInteractively" => .Some(.Restarts)
         _ => {
+            if lookup_builtin_name(name) { return .Some(.Environment) }
+            if condition_builtin_name(name) { return .Some(.Condition) }
             if is_resource_builtin(name) { return .Some(.Resource) }
             if sexp_builtin_name(name) { return .Some(.SexpTools) }
             if is_reflection_builtin(name) { return .Some(.Reflection) }
@@ -120,6 +121,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
+        return condition_builtin(mut s,env,name,args,names)?
+    }
     if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
         return size_builtin(mut s,"$name.object_size",args,names)?
     }
@@ -128,6 +132,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
         else if is_series_dispatch(name,args) { PrimitiveGroup.Series }
         else if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    if name == "as.list" && !args.is_empty() && args[0].kind == .Environment {
+        return lookup_values(mut s,env,"as.list.environment",args,names)?
+    }
     if name == "as.list" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
         return function_list(mut s,args[0])?
     }
@@ -183,7 +190,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return x
         }
         .Serialization => return persistence(mut s, env, name, args, names)?
-        .Restarts => return restart_builtin(s,name,args,names)?
+        .Restarts => return restart_builtin(mut s,env,name,args,names)?
         .Dots => return dots_builtin(mut s,env,name,args)?
         .Modify => {
             if args.len() < 2 { fail Error { message: "missing list" } }
@@ -206,7 +213,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             if name is "compilePKGS" | "getCompilerOption" | "setCompilerOptions" {
                 return compiler_settings(mut s,name,args,names)?
             }
-            return compiler_builtin(mut s,name,args)?
+            return compiler_apply(mut s,name,args,names)?
         }
         .Packages => return package_builtin(mut s,env,name,args,names)?
         .Binding => return binding_builtin(mut s,name,args)?
@@ -220,6 +227,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Language => return language_builtin(mut s, env, name, args, names)?
         .Random => return random_with_conditions(mut s, name, args, names)?
         .Numeric => {
+            if name is "digamma" | "trigamma" | "psigamma" { return psi_with_conditions(mut s,name,args,names)? }
             if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
                 args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
                 let resolved = args.clone()
@@ -237,30 +245,29 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         .Vector => vectors(name, args, names)?
         .Distribution => distribution(name, args, names)?
-        .Output => return output_builtin(mut s, name, args, names)?
+        .Output => return output_builtin(mut s,env,name,args,names)?
         .Environment => return environment_builtin(mut s, env, name, args, names)?
-        .Apply => return apply_builtin(mut s, env, name, args, names)?
+        .Apply => {
+            if mapping_name(name) { return mapping_values(mut s,env,name,args,names)? }
+            return apply_builtin(mut s,env,name,args,names)?
+        }
         .Identity => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
             let x = args[0].clone()
             if name == "I" { x.classes = ["AsIs"] }
             return x
         }
-        .Condition => {
-            if args.is_empty() || args[0].items.len() < 2 { fail Error { message: "invalid condition" } }
-            let i: u64 = if name == "conditionMessage" { 0 } else { 1 }
-            return args[0].items[i].clone()
-        }
+        .Condition => return condition_builtin(mut s,env,name,args,names)?
     }
     let .Some(value) = result else { fail Error { message: "unimplemented primitive '$name'" } }
     value
 }
 
 priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if lookup_builtin_name(name) { return lookup_values(mut s,env,name,args,names)? }
     let target = env
     if name is "parent.env<-" | "as.environment" | "pos.to.env" { return as_environment(mut s,name,args)? }
     let pos: u64 = match name {
-        "exists" | "get" => 1
         "assign" => 2
         "ls" | "objects" => 0
         _ => std.u64.MAX
@@ -329,31 +336,15 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         }
         _ => {}
     }
-    if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "invalid first argument" } }
+    if name != "assign" { fail Error { message: "unknown environment operation '$name'" } }
+    if args.is_empty() || args[0].kind != .Character || args[0].len() != 1 || args[0].is_na(0) {
+        fail Error { message: "invalid first argument" }
+    }
     let key = args[0].strings[0]
-    let inherits = if argument(names, "inherits", std.u64.MAX) is .Some(i) { condition_true(args[i])? } else { name != "assign" }
-    if name == "assign" {
-        if args.len() < 2 { fail Error { message: "argument \"value\" is missing, with no default" } }
-        if inherits { target = locate_binding(s, target, key) ?? 0 }
-        if target == 1 { fail Error { message: "cannot assign values in the empty environment" } }
-        bind_value(mut s, target, key, args[1].clone())?
-        s.visible = false
-        return args[1].clone()
-    }
-    let found = if inherits { locate_binding(s,target,key).is_some() || (reaches_frame(s,target,2) && base_symbol(key)) }
-        else { s.frames[target].locals.contains(key) || (target == 2 && base_symbol(key)) }
-    if name == "exists" {
-        if !found { return logical(false) }
-        if argument(names, "mode", std.u64.MAX) is .Some(i) && args[i].text(0) != "any" {
-            let requested = args[i].text(0)
-            let x = lookup_symbol(mut s, target, key, requested == "function") catch {
-                Error { .. } => return logical(false)
-                _ => ?
-            }
-            return logical(storage_name(x.kind) == requested || class_names(x).contains(requested))
-        }
-        return logical(true)
-    }
-    if !found { fail Error { message: "object '$key' not found" } }
-    lookup_symbol(mut s, target, key, false)?
+    if args.len() < 2 { fail Error { message: "missing value for assignment" } }
+    if io_flag(args,names,"inherits",4,false) { target = locate_binding(s,target,key) ?? 0 }
+    if target == 1 { fail Error { message: "cannot assign values in the empty environment" } }
+    bind_value(mut s,target,key,args[1].clone())?
+    s.visible = false
+    args[1].clone()
 }

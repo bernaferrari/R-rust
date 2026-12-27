@@ -1,0 +1,226 @@
+namespace rblood
+
+// Both interpreters dispatch before the first subscript. A selected
+// method receives the receiver and replacement value as forced promises
+// and decides which index expressions to force in the calling environment.
+priv fn subset_promises(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str,
+        x: Value, rhs: Option<Value>) -> Vec<Actual> fails { Error } {
+    if call.kind != .Call || call.args.len() < 2 || call.names.len()+1 != call.args.len() ||
+        (rhs.is_some() && call.args.len() < 3) { fail Error { message: "invalid subscript call" } }
+    let actuals: Vec<Actual> = []
+    let indexed = name is "[" | "[[" | "[<-" | "[[<-"
+    for j in 1..call.args.len() {
+        let node = call.args[j]
+        if node >= s.code.len() { fail Error { message: "invalid subscript call" } }
+        let tag = call.names[j-1].clone()
+        let promise = Promise { node,env }
+        if j == 1 {
+            promise.result = .Some(heap_store(mut s.heap,x.clone(),0)?)
+        } else if j+1 == call.args.len() && rhs is .Some(value) {
+            promise.result = .Some(heap_store(mut s.heap,value.clone(),0)?)
+            tag = "value"
+        } else if j == 2 && (name is "$" | "$<-" | "@" | "@<-") && (s.code[node].kind is .Symbol | .Quoted) {
+            let key = string(s.code[node].text)
+            promise.result = .Some(heap_store(mut s.heap,move key,0)?)
+        } else if s.code[node].kind == .Symbol && s.code[node].text == "..." {
+            let frame = dots_frame(s,env)?
+            for arg in s.frames[frame].dots {
+                if indexed && promise_missing(s,arg.promise,false)? && !s.promises[arg.promise].absent {
+                    // Keep the original promise intact for other consumers of ... .
+                    let forwarded = s.promises[arg.promise].clone()
+                    forwarded.absent = true
+                    actuals.push(Actual { name: arg.name.clone(),promise: s.promises.len() })
+                    s.promises.push(move forwarded)
+                } else { actuals.push(arg.clone()) }
+            }
+            continue
+        } else { promise.absent = s.code[node].kind == .Missing }
+        let id = s.promises.len()
+        s.promises.push(move promise)
+        if j > 1 && indexed && promise_missing(s,id,false)? {
+            s.promises[id].absent = true
+        }
+        actuals.push(Actual { name: move tag,promise: id })
+    }
+    actuals
+}
+
+priv fn dispatch_subset(mut s: Runtime, env: u64, node: u64, name: str, x: Value,
+        rhs: Option<Value>) -> Option<Value> fails { Error, Jump } {
+    if (!x.s4 && x.classes.is_empty()) || name == s.methods.s3_bypass || name == s.methods.bypass { return .None }
+    if node >= s.code.len() { fail Error { message: "invalid subscript call" } }
+    let call = s.code[node].clone()
+    let previous = s.current_call
+    s.current_call = .Some(node)
+    defer { s.current_call = previous }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = subset_promises(mut s,env,call,name,x,rhs)?
+    dispatch_subset_actuals(mut s,env,node,name,x,actuals)?
+}
+
+priv fn dispatch_subset_actuals(mut s: Runtime, env: u64, node: u64, name: str, x: Value,
+        actuals: Vec<Actual>) -> Option<Value> fails { Error, Jump } {
+    let forced_index = false
+    if x.s4 && s.methods.generics.contains(name) {
+        let generic = effective_primitive(s,name)
+        if generic.primitive {
+            let names: Vec<str> = []
+            for a in actuals { names.push(a.name.clone()) }
+            let target: Vec<str> = []
+            for i in 0..generic.signature.len() {
+                let .Some(j) = argument(names,generic.signature[i],i) else { target.push("missing"); continue }
+                let arg = actuals[j]
+                if s.promises[arg.promise].absent { target.push("missing"); continue }
+                if s.promises[arg.promise].result.is_none() { forced_index = true }
+                let value = force_promise(mut s,arg.promise,arg.name,env)?
+                target.push(class_names(value).get_cloned(0) ?? "ANY")
+            }
+            let methods = inherited_methods(s,generic,target,true)
+            if !methods.is_empty() {
+                methods.push(FormalMethod { classes: [],definition: Value { kind: .Builtin,strings: [name.clone()] } })
+                return .Some(invoke_formal_method(mut s,env,name,target,actuals,move methods)?)
+            }
+        }
+    }
+    let classes = dispatch_classes(s,x)
+    if s3_primitive(name) && !classes.is_empty() && s3_select(mut s,env,name,"",classes,0,true)? is .Some(selected) {
+        let state = Dispatch { generic: name.clone(),classes,actuals: actuals.clone(),call_env: env,invocation: .Some(node),primitive: true }
+        return .Some(s3_invoke(mut s,move state,selected)?)
+    }
+    // Formal method selection can force a signature argument even when
+    // no method wins. Complete the default call from these same promises
+    // so that side effects in the index cannot run a second time.
+    if forced_index {
+        let (args,labels) = force_method_values(mut s,env,actuals)?
+        return .Some(default_primitive(mut s,env,name,args,labels)?)
+    }
+    .None
+}
+
+// EnsureLocal makes an inherited binding local before an index or a
+// replacement closure can inspect the environment. For <<- only the
+// receiver is looked up in the parent. The index stays in the caller.
+priv fn replacement_receiver(mut s: Runtime, env: u64, name: str, outer: bool) -> Value fails { Error, Jump } {
+    let search = if outer { s.frames[env].parent ?? 0 } else { env }
+    let x = lookup_symbol(mut s,search,name,false)?
+    if !outer && !s.frames[env].locals.contains(name) { bind_value(mut s,env,name,x.clone())? }
+    x
+}
+
+priv fn replacement_name(s: Runtime, id: u64) -> str fails { Error } {
+    let head = s.code[id]
+    if head.kind is .Symbol | .Quoted | .String { return head.text.clone() }
+    if head.kind == .Call && head.args.len() == 3 && (s.code[head.args[0]].text is "::" | ":::") {
+        return s.code[head.args[2]].text.clone()
+    }
+    fail Error { message: "invalid function in complex assignment" }
+}
+
+priv fn replacement_symbol(mut s: Runtime, name: str) -> u64 {
+    let id = s.code.len()
+    s.code.push(rblood.syntax.Node { kind: .Symbol,text: name.clone(),offset: 0 })
+    id
+}
+
+// The call node carries the original syntax for sys.call and substitute.
+// The actuals carry the receiver and RHS values, and share subscript
+// promises between the getter and setter for each level of the path.
+priv fn replacement_call(mut s: Runtime, env: u64, source: u64, receiver: u64,
+        value: Option<u64>, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let call = s.code[source].clone()
+    let head = s.code[call.args[0]].clone()
+    let key = replacement_name(s,call.args[0])?
+    call.args[1] = receiver
+    if value is .Some(expr) {
+        key = "${key}<-"
+        let setter = replacement_symbol(mut s,key)
+        if head.kind == .Call {
+            let qualified = head.clone()
+            qualified.args[2] = setter
+            call.args[0] = s.code.len()
+            s.code.push(move qualified)
+        } else { call.args[0] = setter }
+        call.args.push(expr)
+        call.names.push("value")
+    }
+    let node = s.code.len()
+    s.code.push(move call)
+    let previous = s.current_call
+    s.current_call = .Some(node)
+    defer { s.current_call = previous }
+    let fun = if head.kind == .Call {
+        let package = s.code[head.args[1]].text.clone()
+        let internal = s.code[head.args[0]].text == ":::"
+        package_export(mut s,env,package,key,internal)?
+    } else { lookup_symbol(mut s,env,key,true)? }
+    if fun.kind == .Closure { return invoke_closure(mut s,env,fun.id,actuals)? }
+    if fun.kind != .Builtin || fun.strings.is_empty() || actuals.is_empty() {
+        fail Error { message: "attempt to apply non-function" }
+    }
+    let name = fun.strings[0]
+    let x = force_promise(mut s,actuals[0].promise,actuals[0].name,env)?
+    let dispatch = (x.s4 || !x.classes.is_empty()) && name != s.methods.s3_bypass && name != s.methods.bypass
+    if dispatch && dispatch_subset_actuals(mut s,env,node,name,x,actuals)? is .Some(selected) {
+        return selected.clone()
+    }
+    let (args,names) = force_method_values(mut s,env,actuals)?
+    if dispatch { return default_primitive(mut s,env,name,args,names)? }
+    builtin(mut s,env,name,args,names)?
+}
+
+priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, expr: u64, rhs: Value) fails { Error, Jump } {
+    let path: Vec<u64> = []
+    let root = lhs
+    while s.code[root].kind == .Call && s.code[root].args.len() >= 2 {
+        path.push(root)
+        root = s.code[root].args[1]
+    }
+    if !(s.code[root].kind is .Symbol | .Quoted | .String) { fail Error { message: "invalid (do_set) left-hand side to assignment" } }
+    let name = s.code[root].text.clone()
+    let target = if outer { locate_binding(s,s.frames[env].parent ?? 0,name) ?? 0 } else { env }
+    if path.is_empty() { bind_value(mut s,target,name,rhs.clone())?; return }
+    let before = stored_symbol(s,target,root)
+    if before is .Some(handle) && replace_list_path(mut s,env,target,name,handle,path,rhs)? {
+        trace_replacement(mut s,before,target,name)?
+        return
+    }
+
+    let mark = checkpoint(s)
+    let syntax = s.code.len()
+    let literals = s.literals.len()
+    let plans = s.plans.len()
+    defer {
+        release_call(mut s,mark)
+        if mark.captures == s.captures && plans == s.plans.len() {
+            s.code.truncate(syntax)
+            s.literals.truncate(literals)
+        }
+    }
+    let tmp = replacement_symbol(mut s,"*tmp*")
+    let parents: Vec<Vec<Actual>> = []
+    let value = replacement_receiver(mut s,env,name,outer)?
+    let j = path.len()
+    while j > 0 {
+        j -= 1
+        let call = s.code[path[j]].clone()
+        let key = replacement_name(s,call.args[0])?
+        call.args[1] = tmp
+        let args = subset_promises(mut s,env,call,key,value,.None)?
+        if j > 0 { value = replacement_call(mut s,env,path[j],tmp,.None,args)? }
+        parents.push(move args)
+    }
+    value = rhs.clone()
+    let source = expr
+    for i in 0..path.len() {
+        let .Ok(args) = try parents.pop() else { fail Error { message: "invalid replacement path" } }
+        if i == 1 { source = replacement_symbol(mut s,"*vtmp*") }
+        let item = value_actual(mut s,"value",move value)?
+        s.promises[item.promise].node = source
+        s.promises[item.promise].env = env
+        args.push(move item)
+        value = replacement_call(mut s,env,path[i],tmp,.Some(source),args)?
+    }
+    bind_value(mut s,target,name,move value)?
+    trace_replacement(mut s,before,target,name)?
+}

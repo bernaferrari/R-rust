@@ -1,0 +1,338 @@
+namespace rblood
+
+// GETFUN resolves a binding exactly once, before any argument runs. The
+// resolved target determines how MAKEPROM and DODOTS consume their input.
+@derive(Copy, Eq)
+priv enum VmPolicy {
+    Eager
+    Internal
+    Special
+    Closure
+}
+
+priv struct VmCall {
+    base: u64
+    fun: Value = Value {}
+    policy: VmPolicy = .Eager
+    mark: Option<Checkpoint> = .None
+    actuals: Vec<Actual> = []
+    eager: Vec<Value> = []
+    names: Vec<str> = []
+    // STARTSUBSET and friends also build eager arguments on this stack.
+    dispatch: u64 = 0
+    source: u64 = 0
+}
+
+// Some base R wrappers with nonstandard evaluation are implemented as
+// primitives in Blood. They need the same syntax as the tree evaluator.
+priv fn vm_syntax_call(name: str) -> bool {
+    if name is "nargs" | "standardGeneric" { return false }
+    lookup_syntax_name(name) || mapping_name(name) || primitive_special(name) || is_special(name) || name is "callNextMethod" | "callGeneric" |
+        "library" | "require" | "lm" | "glm" | "model.frame" | "model.frame.default" |
+        "loess" | "model.extract" | "rm" | "save" | "data" | "data.frame"
+}
+
+priv fn vm_call_symbol(s: Runtime, vm: GnuVm, index: u64) -> str fails { Error } {
+    let entry = vm_pool(s,vm,index)?
+    if entry.kind != .Symbol || entry.strings.is_empty() || entry.strings[0].is_empty() { fail bc_invalid() }
+    entry.strings[0].clone()
+}
+
+priv fn vm_function(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) -> Value fails { Error, Jump } {
+    if op == 28 { return take_operand(s.heap,mut vm.stack)? }
+    let name = vm_call_symbol(s,vm,index)?
+    if op == 27 { require_internal(name)? }
+    if op == 26 && name != "(" && (!is_builtin(name) || vm_syntax_call(name)) {
+        fail Error { message: "not a BUILTIN function" }
+    }
+    if op == 26 || op == 27 {
+        return Value { kind: .Builtin,strings: [name] }
+    }
+    let env: u64 = match op {
+        23 => vm.env
+        24 => 0
+        25 => 2
+        _ => fail bc_invalid()
+    }
+    if name == "function" && locate_binding(s,env,name).is_none() && reaches_frame(s,env,2) {
+        return Value { kind: .Builtin,strings: [name] }
+    }
+    lookup_symbol(mut s,env,name,true)?
+}
+
+priv fn vm_begin_call(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) fails { Error, Jump } {
+    let fun = vm_function(mut s,mut vm,op,index)?
+    let policy: VmPolicy = if fun.kind == .Closure {
+        if fun.id >= s.closures.len() { fail bc_invalid() }
+        .Closure
+    } else if fun.kind == .Builtin {
+        if fun.strings.is_empty() { fail bc_invalid() }
+        if op == 27 { .Internal }
+        else if op != 26 && vm_syntax_call(fun.strings[0]) { .Special }
+        else { .Eager }
+    } else { fail Error { message: "attempt to apply non-function" } }
+    vm.calls.push(VmCall { base: vm.stack.len(),fun: move fun,policy,mark: .Some(checkpoint(s)) })
+}
+
+priv fn vm_push_argument(mut s: Runtime, mut frame: VmCall, move value: Value) fails { Error } {
+    if frame.policy == .Closure {
+        frame.actuals.push(value_actual(mut s,"",move value)?)
+    } else if frame.policy != .Special {
+        frame.eager.push(move value)
+        frame.names.push("")
+    }
+}
+
+priv fn vm_make_promise(mut s: Runtime, vm: GnuVm, mut frame: VmCall, index: u64) fails { Error, Jump } {
+    let entry = vm_pool(s,vm,index)?
+    let promise = Promise { env: vm.env,absent: entry.kind == .Missing }
+    if entry.kind == .Expression && entry.bytecode is .Some(code) {
+        if code >= s.gnu_code.len() { fail bc_invalid() }
+        promise.plan = s.gnu_code[code].plan
+        promise.bytecode = .Some(code)
+    }
+    if frame.policy == .Closure {
+        promise.node = vm_node(mut s,vm,index)?
+        frame.actuals.push(Actual { name: "",promise: s.promises.len() })
+        s.promises.push(move promise)
+    } else {
+        let x = if promise.plan is .Some(id) { execute_plan(mut s,vm.env,id)? }
+            else {
+                let node = vm_node(mut s,vm,index)?
+                eval(mut s,vm.env,node)?
+            }
+        vm_push_argument(mut s,mut frame,move x)?
+    }
+}
+
+// DOMISSING has no pool index. Reserve a key outside the set of GNU
+// integer operands and reuse this syntax node across loop iterations.
+priv fn vm_missing_node(mut s: Runtime, vm: GnuVm) -> u64 {
+    if s.gnu_code[vm.code].nodes.lookup(std.u64.MAX) is .Some(node) { return node }
+    let node = s.code.len()
+    s.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 })
+    s.gnu_code[vm.code].nodes.insert(std.u64.MAX,node)
+    s.captures += 1
+    node
+}
+
+priv fn vm_forward_dots(mut s: Runtime, env: u64, mut frame: VmCall) fails { Error, Jump } {
+    let owner = dots_frame(s,env)?
+    let dots = s.frames[owner].dots.clone()
+    for item in dots {
+        if frame.policy == .Closure {
+            // Preserve the identity and source of each forwarded promise.
+            frame.actuals.push(item.clone())
+        } else {
+            frame.eager.push(force_promise(mut s,item.promise,item.name,env)?)
+            frame.names.push(item.name.clone())
+        }
+    }
+}
+
+priv fn vm_argument(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64) fails { Error, Jump } {
+    let .Ok(frame) = try vm.calls.pop() else { fail bc_invalid() }
+    if op == 33 {
+        if vm.stack.len() <= frame.base { fail bc_invalid() }
+        let x = take_operand(s.heap,mut vm.stack)?
+        vm_push_argument(mut s,mut frame,move x)?
+    }
+    if vm.stack.len() != frame.base { fail bc_invalid() }
+    if frame.policy != .Special {
+        match op {
+            29 => vm_make_promise(mut s,vm,mut frame,index)?
+            30 => {
+                if frame.policy == .Closure {
+                    let node = vm_missing_node(mut s,vm)
+                    frame.actuals.push(Actual { name: "",promise: s.promises.len() })
+                    s.promises.push(Promise { node,env: vm.env,absent: true })
+                } else { vm_push_argument(mut s,mut frame,Value { kind: .Missing })? }
+            }
+            31 => {
+                let label = vm_call_symbol(s,vm,index)?
+                if frame.policy == .Closure {
+                    let n = frame.actuals.len()
+                    if n == 0 { fail bc_invalid() }
+                    frame.actuals[n-1].name = move label
+                } else {
+                    let n = frame.names.len()
+                    if n == 0 { fail bc_invalid() }
+                    frame.names[n-1] = move label
+                }
+            }
+            32 => vm_forward_dots(mut s,vm.env,mut frame)?
+            33 => {}
+            34 => {
+                let x = vm_pool(s,vm,index)?
+                vm_push_argument(mut s,mut frame,move x)?
+            }
+            35 => vm_push_argument(mut s,mut frame,Value {})?
+            36 | 37 => vm_push_argument(mut s,mut frame,logical(op == 36))?
+            _ => fail bc_invalid()
+        }
+    }
+    vm.calls.push(move frame)
+}
+
+// Replacement arguments arrive as values, but substitute() must still
+// see the expressions associated with the pre-evaluated promises.
+priv fn vm_cached_actual(mut s: Runtime, env: u64, node: u64, name: str, x: Value) -> Actual fails { Error } {
+    let actual = value_actual(mut s,name,x.clone())?
+    s.promises[actual.promise].node = node
+    s.promises[actual.promise].env = env
+    actual
+}
+
+priv fn vm_accessor_arguments(mut s: Runtime, vm: GnuVm, mut frame: VmCall,
+        node: u64, setter: bool, vexpr: u64) fails { Error } {
+    let n = frame.base
+    if n < 2 || s.code[node].args.len() < 2 || (setter && s.code[node].args.len() < 3) { fail bc_invalid() }
+    let lhs = vm.stack.read(s.heap,n-2)?
+    if frame.policy == .Closure {
+        if frame.actuals.is_empty() { fail bc_invalid() }
+        let first = s.code[node].args[1]
+        let tag = frame.actuals[0].name.clone()
+        frame.actuals[0] = vm_cached_actual(mut s,vm.env,first,tag,lhs)?
+        if setter {
+            let last = vm_node(mut s,vm,vexpr)?
+            let rhs = vm.stack.read(s.heap,n-1)?
+            frame.actuals.push(vm_cached_actual(mut s,vm.env,last,"value",rhs)?)
+        }
+    } else if frame.policy == .Eager {
+        if frame.eager.is_empty() { fail bc_invalid() }
+        frame.eager[0] = lhs.clone()
+        if setter {
+            frame.eager.push(vm.stack.read(s.heap,n-1)?)
+            frame.names.push("value")
+        }
+    } else if frame.policy != .Special { fail bc_invalid() }
+}
+
+// A special accessor can dispatch without forcing the subscripts. Only
+// the default path evaluates them. Never re-evaluate the receiver or RHS.
+priv fn vm_special_accessor(mut s: Runtime, vm: GnuVm, node: u64, key: str, setter: bool) -> Value fails { Error, Jump } {
+    let n = vm.stack.len()
+    let lhs = vm.stack.read(s.heap,n-2)?
+    let rhs: Option<Value> = if setter { .Some(vm.stack.read(s.heap,n-1)?) } else { .None }
+    if dispatch_subset(mut s,vm.env,node,key,lhs,rhs)? is .Some(value) { return value.clone() }
+    let call = s.code[node].clone()
+    let args = VmCall { base: n,eager: [lhs.clone()],names: [call.names[0].clone()] }
+    let stop = if setter { call.args.len()-1 } else { call.args.len() }
+    for i in 2..stop {
+        let expr = call.args[i]
+        let child = s.code[expr].clone()
+        if child.kind == .Symbol && child.text == "..." {
+            vm_forward_dots(mut s,vm.env,mut args)?
+            continue
+        }
+        if i == 2 && key is "$" | "$<-" | "@" | "@<-" && child.kind is .Symbol | .Quoted {
+            args.eager.push(string(child.text))
+        } else { args.eager.push(eval(mut s,vm.env,expr)?) }
+        args.names.push(call.names[i-1].clone())
+    }
+    if rhs is .Some(value) {
+        args.eager.push(value.clone())
+        args.names.push("value")
+    }
+    default_primitive(mut s,vm.env,key,args.eager,args.names)?
+}
+
+priv fn vm_finish_call(mut s: Runtime, vm: GnuVm, move frame: VmCall,
+        op: u64, index: u64, vexpr: u64) -> Value fails { Error, Jump } {
+    if frame.dispatch != 0 || frame.base != vm.stack.len() { fail bc_invalid() }
+    let mark = frame.mark ?? checkpoint(s)
+    defer release_call(mut s,mark)
+    let node = vm_node(mut s,vm,index)?
+    let saved = s.current_call
+    s.current_call = .Some(node)
+    defer { s.current_call = saved }
+    s.visible = true
+    if op == 39 && !(frame.policy is .Eager | .Internal) { fail Error { message: "not a BUILTIN function" } }
+    if s.code[node].kind == .Function && frame.policy == .Special &&
+        (op == 40 || (op == 38 && frame.fun.strings[0] == "function")) { return eval(mut s,vm.env,node)? }
+    if s.code[node].kind != .Call || s.code[node].args.is_empty() ||
+        s.code[node].args.len() != s.code[node].names.len()+1 { fail bc_invalid() }
+    if op == 98 || op == 99 { vm_accessor_arguments(mut s,vm,mut frame,node,op == 98,vexpr)? }
+    if frame.policy == .Closure { return invoke_closure(mut s,vm.env,frame.fun.id,frame.actuals)? }
+    if frame.policy == .Special {
+        let call = s.code[node].clone()
+        let name = if op == 40 { s.code[call.args[0]].text.clone() } else { frame.fun.strings[0].clone() }
+        if !vm_syntax_call(name) { fail bc_invalid() }
+        if op == 98 || op == 99 { return vm_special_accessor(mut s,vm,node,name,op == 98)? }
+        return eval_primitive_call(mut s,vm.env,call,name)?
+    }
+    if frame.names.len() != frame.eager.len() { fail bc_invalid() }
+    let name = frame.fun.strings[0]
+    if op != 39 {
+        for i in 0..frame.eager.len() {
+            if frame.eager[i].kind == .Missing { fail Error { message: "argument ${i+1} is empty" } }
+        }
+    }
+    if frame.policy == .Internal { return internal_values(mut s,vm.env,name,frame.eager,frame.names)? }
+    if name == "(" {
+        if frame.eager.len() != 1 { fail bc_invalid() }
+        return frame.eager[0].clone()
+    }
+    builtin(mut s,vm.env,name,frame.eager,frame.names)?
+}
+
+// The declaration is immutable across executions of MAKECLOSURE. Capture
+// the current lexical frame afresh even on a declaration cache hit.
+priv fn vm_make_closure(mut s: Runtime, vm: GnuVm, index: u64) -> Value fails { Error } {
+    let entry = vm_pool(s,vm,index)?
+    if entry.kind != .List || entry.items.len() < 2 { fail bc_invalid() }
+    let stored = entry.items[1]
+    let body = if stored.kind == .Expression && stored.bytecode.is_some() {
+        restore_bytecode(mut s,stored)?
+    } else { stored.clone() }
+    let plan: Option<u64> = if body.kind == .Closure { .None } else { body.plan }
+    let bytecode: Option<u64> = if body.kind == .Closure { .None } else { body.bytecode }
+    let node = if s.gnu_code[vm.code].declarations.lookup(index) is .Some(cached) { cached }
+    else {
+        if body.kind != .Closure {
+            body.plan = .None
+            body.bytecode = .None
+        }
+        let declaration = as_call([symbol("function"),entry.items[0].clone(),body],[])?
+        let root = install_language(mut s,declaration,0)?
+        if s.code[root].kind != .Function { fail bc_invalid() }
+        s.gnu_code[vm.code].declarations.insert(index,root)
+        root
+    }
+    let id = s.closures.len()
+    s.closures.push(Closure { node,env: vm.env,plan,bytecode })
+    s.captures += 1
+    let fun = Value { kind: .Closure,id,plan,bytecode,strings: [syntax_text(s,node,0)] }
+    if entry.items.len() > 2 && entry.items[2].kind != .Null {
+        fun.attrs.insert("srcref",entry.items[2].clone())
+    }
+    s.visible = true
+    fun
+}
+
+priv fn vm_call_op(mut s: Runtime, mut vm: GnuVm, op: u64, a: u64, b: u64) fails { Error, Jump } {
+    match op {
+        23 | 24 | 25 | 26 | 27 | 28 => vm_begin_call(mut s,mut vm,op,a)?
+        29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 => vm_argument(mut s,mut vm,op,a)?
+        38 | 39 | 98 | 99 => {
+            let .Ok(frame) = try vm.calls.pop() else { fail bc_invalid() }
+            let result = vm_finish_call(mut s,vm,move frame,op,a,b)?
+            if op == 98 {
+                let base = vm.stack.len()-2
+                vm.stack.truncate(base)
+            }
+            vm.stack.push(move result)
+        }
+        40 => {
+            let frame = VmCall { base: vm.stack.len(),policy: .Special }
+            let result = vm_finish_call(mut s,vm,move frame,op,a,b)?
+            vm.stack.push(move result)
+        }
+        41 => {
+            let fun = vm_make_closure(mut s,vm,a)?
+            vm.stack.push(move fun)
+        }
+        60 => fail Error { message: "'...' used in an incorrect context" }
+        _ => fail bc_invalid()
+    }
+}

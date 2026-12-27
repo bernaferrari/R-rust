@@ -1,0 +1,80 @@
+namespace rblood
+
+// Recall uses the closure that established the frame. Its original name
+// may no longer be bound, or the caller may have used an anonymous closure.
+priv fn recall_invocation(mut s: Runtime, scope: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    if scope >= s.frames.len() || !s.stack.contains(scope) {
+        fail Error { message: "'Recall' called from outside a closure" }
+    }
+    let .Some(id) = s.frames[scope].function_id else {
+        fail Error { message: "'Recall' called from outside a closure" }
+    }
+    let saved = s.current_call
+    s.current_call = s.frames[scope].invocation
+    defer { s.current_call = saved }
+    let caller = s.frames[scope].caller
+    invoke_closure(mut s,caller,id,actuals)?
+}
+
+// When running the R-level wrapper itself its arguments are already
+// promises. The closure to re-enter is the caller of that wrapper.
+priv fn internal_recall(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
+    let n = s.stack.len()
+    if n < 2 || s.stack[n-1] != env { fail Error { message: "'Recall' called from outside a closure" } }
+    let scope = s.frames[env].caller
+    let actuals = s.frames[env].actuals.clone()
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    recall_invocation(mut s,scope,actuals)?
+}
+
+priv fn force_prefix(x: Value) -> u64 {
+    if x.len() == 0 || x.is_na(0) { return 0 }
+    let n = if x.kind == .Character { std.num.parse_f64(x.text(0).trim()) ?? 0.0 }
+        else if x.is_numeric() || x.kind is .Raw | .Complex { x.numeric_at(0) }
+        else { 0.0 }
+    if !n.is_finite() || n < 1.0 || n >= 2147483648.0 { return 0 }
+    n.trunc().to_u64()
+}
+
+priv fn explicit_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    if name == "declare" {
+        s.visible = false
+        return Value {}
+    }
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    if name == "Recall" {
+        let actuals = collect_actuals(mut s,env,call)?
+        return recall_invocation(mut s,env,actuals)?
+    }
+    if call.args.len() < 3 || call.names.len()+1 != call.args.len() {
+        fail Error { message: "too few arguments to 'forceAndCall'" }
+    }
+    let n = force_prefix(eval(mut s,env,call.args[1])?)
+    let head = s.code[call.args[2]].clone()
+    let fun = if head.kind is .Symbol | .Quoted { lookup_symbol(mut s,env,head.text,true)? }
+        else { eval(mut s,env,call.args[2])? }
+    if !(fun.kind is .Closure | .Builtin) { fail Error { message: "attempt to apply non-function" } }
+    // Reflect only FUN(...), omitting the count and the wrapper. Share
+    // child node IDs so substitute() still sees the original expressions.
+    let target = rblood.syntax.Node { kind: .Call,offset: call.offset,
+        args: call.args.slice(2,call.args.len()),names: call.names.slice(2,call.names.len()) }
+    let saved = s.current_call
+    let root = s.code.len()
+    s.code.push(target.clone())
+    s.current_call = .Some(root)
+    defer {
+        s.current_call = saved
+        if s.captures == mark.captures && s.code.len() == root+1 { s.code.truncate(root) }
+    }
+    s.visible = true
+    if fun.kind == .Builtin { return eval_primitive_call(mut s,env,target,fun.strings[0])? }
+    let actuals = collect_actuals(mut s,env,target)?
+    for i in 0..std.num.min(n,actuals.len()) {
+        let arg = actuals[i]
+        if s.promises[arg.promise].absent { fail Error { message: "argument ${i+1} is empty" } }
+        let _ = force_promise(mut s,arg.promise,arg.name,env)?
+    }
+    invoke_closure(mut s,env,fun.id,actuals)?
+}

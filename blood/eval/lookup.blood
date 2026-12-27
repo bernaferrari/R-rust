@@ -1,0 +1,462 @@
+namespace rblood
+
+priv fn lookup_builtin_name(name: str) -> bool {
+    name is "exists" | "get" | "get0" | "mget" | "dynGet" | "as.list.environment" | "list2env" | "eapply"
+}
+
+priv fn lookup_syntax_name(name: str) -> bool {
+    name is "dynGet" | "eapply" | "list2env"
+}
+
+priv fn lookup_internal_name(name: str) -> bool {
+    name is "exists" | "get" | "get0" | "mget" | "env2list" | "list2env"
+}
+
+// GNU findVar1mode compares storage modes. An integer and a double have
+// the same numeric mode, and closures and both primitive types are callable.
+priv fn lookup_mode(x: Value, index: u64) -> str fails { Error } {
+    if x.kind != .Character || index >= x.len() || x.is_na(index) {
+        fail Error { message: "invalid 'mode' argument" }
+    }
+    let key = x.text(index)
+    match key {
+        "numeric" | "integer" | "double" => "numeric"
+        "function" | "closure" | "builtin" | "special" => "function"
+        "name" | "symbol" => "symbol"
+        "NULL" | "any" | "logical" | "complex" | "character" | "list" | "pairlist" |
+        "language" | "environment" | "expression" | "bytecode" | "raw" | "externalptr" |
+        "weakref" | "promise" | "char" | "..." | "S4" | "object" => key.clone()
+        _ => fail Error { message: "invalid 'mode' argument '$key'" }
+    }
+}
+
+priv fn lookup_accepts(mode: str, x: Value) -> bool {
+    if mode == "any" { return true }
+    if x.formal { return if x.s4 { mode == "S4" } else { mode == "object" } }
+    if x.pairlist { return mode == "pairlist" }
+    if x.kind == .Expression && x.bytecode.is_some() { return mode == "bytecode" }
+    if x.kind is .Closure | .Builtin { return mode == "function" }
+    if x.kind is .Integer | .Double { return mode == "numeric" }
+    mode == storage_name(x.kind)
+}
+
+priv fn lookup_flag(value: Value, name: str, missing_false: bool) -> bool fails { Error } {
+    if value.kind == .Character && value.len() > 0 && !value.is_na(0) {
+        let key = value.text(0)
+        if key is "T" | "TRUE" | "True" | "true" { return true }
+        if key is "F" | "FALSE" | "False" | "false" { return false }
+    }
+    if value.is_numeric() && value.len() > 0 && !value.is_na(0) && !value.is_nan(0) {
+        return value.numeric_at(0) != 0.0
+    }
+    if missing_false { return false }
+    fail Error { message: "invalid '$name' argument" }
+}
+
+priv fn lookup_environment(s: Runtime, x: Value) -> u64 fails { Error } {
+    if x.kind == .Null { fail Error { message: "use of NULL environment is defunct" } }
+    if x.kind == .Environment && x.id < s.frames.len() { return x.id }
+    if x.s4 && x.attrs.lookup(".xData") is .Some(slot) && slot.kind == .Environment && slot.id < s.frames.len() {
+        return slot.id
+    }
+    fail Error { message: "invalid 'envir' argument" }
+}
+
+priv fn lookup_position(mut s: Runtime, caller: u64, x: Value) -> u64 fails { Error, Jump } {
+    if x.is_numeric() {
+        if x.len() != 1 { fail Error { message: "invalid 'pos' argument" } }
+        let pos = stack_index(x,"pos")?
+        if pos == -1 { return caller }
+        if pos <= 0 || pos.to_u64() > s.search.len() { fail Error { message: "invalid 'pos' argument" } }
+        return s.search[pos.to_u64()-1]
+    }
+    if x.kind is .Environment | .List { return as_environment(mut s,"as.environment",[x.clone()])?.id }
+    let i = search_index(s,x)?
+    s.search[i]
+}
+
+priv fn lookup_frame(s: Runtime, caller: u64, x: Value) -> u64 fails { Error } {
+    if x.kind != .Integer && x.kind != .Double { return lookup_environment(s,x)? }
+    let which = stack_index(x,"frame")?
+    let depth = stack_position(s,caller,s.stack.len())
+    // The R wrapper normally supplies one additional frame.
+    let pos = stack_offset(depth,if which < 0 { which+1 } else { which },which == 0)?
+    stack_environment(s,pos)
+}
+
+priv fn lookup_dots(mut s: Runtime, scope: u64) -> Value fails { Error, Jump } {
+    let dots = s.frames[scope].dots.clone()
+    if dots.is_empty() { return Value { kind: .Missing } }
+    let values = Value { kind: .List,pairlist: true }
+    for arg in dots {
+        values.items.push(promise_expression(mut s,arg.promise)?)
+        values.names.push(arg.name.clone())
+    }
+    values
+}
+
+// A present binding to NULL is distinct from an absent binding. Untyped
+// exists() needs only the binding cell, so it never calls an active getter
+// or forces a promise. A mode mismatch can continue in the parent frame.
+priv fn lookup_object(mut s: Runtime, caller: u64, start: u64, key: str,
+        mode: str, inherits: bool, presence_only: bool) -> Option<Value> fails { Error, Jump } {
+    let scope = start
+    let left = s.frames.len()
+    let present = presence_only && mode == "any"
+    loop {
+        if scope >= s.frames.len() || left == 0 { fail Error { message: "invalid environment chain" } }
+        left -= 1
+        if s.frames[scope].locals.lookup(key) is .Some(binding) {
+            if present { return .Some(Value {}) }
+            let value = match binding {
+                .Stored(handle) => heap_value(s.heap,handle)?
+                .Active(fun) => invoke_values(mut s,caller,fun,[],[])?
+                .Lazy(id) => force_promise(mut s,id,key,scope)?
+            }
+            if value.kind == .Missing { fail missing_argument(s,scope,key) }
+            if lookup_accepts(mode,value) { return .Some(move value) }
+        } else if key == "..." && s.frames[scope].has_dots {
+            if present || (presence_only && mode == "...") { return .Some(Value {}) }
+            if mode is "any" | "..." { return .Some(lookup_dots(mut s,scope)?) }
+        } else if scope == 2 && base_symbol(key) {
+            if present { return .Some(Value {}) }
+            let value = lookup_symbol(mut s,scope,key,false)?
+            if lookup_accepts(mode,value) { return .Some(move value) }
+        }
+        if !inherits { return .None }
+        let .Some(parent) = s.frames[scope].parent else { return .None }
+        scope = parent
+    }
+}
+
+priv fn lookup_key(x: Value) -> str fails { Error } {
+    if x.kind == .Symbol { return x.text(0) }
+    if x.kind != .Character || x.len() == 0 || x.is_na(0) || x.text(0).is_empty() {
+        fail Error { message: "invalid first argument" }
+    }
+    if x.len() > 1 { fail Error { message: "first argument has length > 1" } }
+    x.text(0)
+}
+
+priv fn lookup_one(mut s: Runtime, caller: u64, name: str, x: Value, scope: u64,
+        requested: Value, inherit: Value, fallback: Value) -> Value fails { Error, Jump } {
+    let key = lookup_key(x)?
+    let mode = lookup_mode(requested,0)?
+    let inherits = lookup_flag(inherit,"inherits",false)?
+    let object = lookup_object(mut s,caller,scope,key,mode,inherits,name == "exists")?
+    if name == "exists" { return logical(object.is_some()) }
+    if object is .Some(value) { return value.clone() }
+    if name == "get0" { return fallback.clone() }
+    if mode != "any" {
+        fail Error { message: "object '$key' of mode '${requested.text(0)}' was not found" }
+    }
+    fail Error { message: "object '$key' not found" }
+}
+
+priv fn lookup_many(mut s: Runtime, caller: u64, x: Value, scope: u64, modes: Value,
+        fallback: Option<Value>, inherit: Value) -> Value fails { Error, Jump } {
+    if x.kind != .Character { fail Error { message: "invalid first argument" } }
+    for i in 0..x.len() {
+        if x.is_na(i) || x.text(i).is_empty() { fail Error { message: "invalid name in position ${i+1}" } }
+    }
+    if modes.kind != .Character { fail Error { message: "invalid 'mode' argument" } }
+    if modes.len() != 1 && modes.len() != x.len() { fail Error { message: "wrong length for 'mode' argument" } }
+    if fallback is .Some(values) && values.len() != 1 && values.len() != x.len() {
+        fail Error { message: "wrong length for 'ifnotfound' argument" }
+    }
+    let inherits = lookup_flag(inherit,"inherits",false)?
+    let result = Value { kind: .List,names: x.strings.clone(),name_bytes: x.bytes.clone() }
+    let budget = MAX_LENGTH
+    for i in 0..x.len() {
+        let key = x.text(i)
+        let mode = lookup_mode(modes,i%modes.len())?
+        let value = if lookup_object(mut s,caller,scope,key,mode,inherits,false)? is .Some(found) { found.clone() }
+        else {
+            let .Some(values) = fallback else { fail Error { message: "value for '$key' not found" } }
+            let item = values.at(i%values.len())
+            if item.kind is .Closure | .Builtin { invoke_values(mut s,caller,item,[string(key)],[""])? }
+            else { move item }
+        }
+        let cells = value_cells(value)
+        if cells > budget { fail Error { message: "result too large to materialize" } }
+        budget -= cells
+        result.items.push(move value)
+    }
+    if x.len() == 0 { result.attrs.insert("names",Value { kind: .Character }) }
+    result
+}
+
+priv fn lookup_option(args: Vec<Value>, slot: Option<u64>, move fallback: Value) -> Value {
+    if slot is .Some(i) && args[i].kind != .Missing { return args[i].clone() }
+    fallback
+}
+
+priv fn lookup_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if lookup_syntax_name(name) {
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let actuals: Vec<Actual> = []
+        for i in 0..args.len() {
+            actuals.push(value_actual(mut s,names.get_cloned(i) ?? "",args[i].clone())?)
+        }
+        return lookup_actuals(mut s,env,name,actuals)?
+    }
+    let fields: Vec<str> = match name {
+        "get" => ["x","pos","envir","mode","inherits"]
+        "get0" => ["x","envir","mode","inherits","ifnotfound"]
+        "exists" => ["x","where","envir","frame","mode","inherits"]
+        "mget" => ["x","envir","mode","ifnotfound","inherits","pos"]
+        "as.list.environment" => ["x","all.names","sorted","..."]
+        _ => fail Error { message: "invalid lookup operation" }
+    }
+    let slots = match_evaluated(fields,args,names)?
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[i]
+    if name == "as.list.environment" {
+        let all = lookup_option(args,slots[1],logical(false))
+        let sorted = lookup_option(args,slots[2],logical(false))
+        return environment_list(mut s,env,x,all,sorted)?
+    }
+    let target: u64 = if name is "get" | "exists" { 2 } else { 1 }
+    let scope = env
+    if slots[target] is .Some(k) && args[k].kind != .Missing {
+        scope = if name == "mget" { lookup_environment(s,args[k])? } else { lookup_frame(s,env,args[k])? }
+    } else if name == "exists" && slots[3] is .Some(k) && args[k].kind != .Missing {
+        scope = lookup_frame(s,env,args[k])?
+    } else if name != "get0" {
+        let pos: u64 = if name == "mget" { 5 } else { 1 }
+        if slots[pos] is .Some(k) && args[k].kind != .Missing { scope = lookup_position(mut s,env,args[k])? }
+    }
+    let index: u64 = if name == "exists" { 4 } else if name == "get" { 3 } else { 2 }
+    let modes = lookup_option(args,slots[index],string("any"))
+    let answer = if name == "mget" {
+        let fallback: Option<Value> = if slots[3] is .Some(k) && args[k].kind != .Missing {
+            .Some(args[k].clone())
+        } else { .None }
+        let inherits = lookup_option(args,slots[4],logical(false))
+        lookup_many(mut s,env,x,scope,modes,fallback,inherits)?
+    } else {
+        let inherits = lookup_option(args,slots[index+1],logical(true))
+        let fallback = if name == "get0" { lookup_option(args,slots[4],Value {}) } else { Value {} }
+        lookup_one(mut s,env,name,x,scope,modes,inherits,fallback)?
+    }
+    s.visible = true
+    answer
+}
+
+priv fn lookup_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+    let count: u64 = match name {
+        "get" | "exists" => 4
+        "get0" | "mget" => 5
+        "env2list" => 3
+        "list2env" => 2
+        _ => fail Error { message: "invalid internal lookup" }
+    }
+    if args.len() != count { fail Error { message: "invalid number of arguments to '$name'" } }
+    let answer = match name {
+        "list2env" => {
+            let id = lookup_environment(s,args[1])?
+            list_environment(mut s,args[0],id)?
+        }
+        "env2list" => environment_list(mut s,env,args[0],args[1],args[2])?
+        "mget" => {
+            let id = lookup_environment(s,args[1])?
+            lookup_many(mut s,env,args[0],id,args[2],.Some(args[3].clone()),args[4])?
+        }
+        _ => {
+            let scope = lookup_frame(s,env,args[1])?
+            let fallback = if name == "get0" { args[4].clone() } else { Value {} }
+            lookup_one(mut s,env,name,args[0],scope,args[2],args[3],fallback)?
+        }
+    }
+    s.visible = true
+    answer
+}
+
+// Discover all keys before forcing bindings. Active getters and promises
+// may grow the frame arena or remove other bindings while being read.
+priv fn environment_keys(s: Runtime, id: u64, all: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    for key in s.frames[id].locals.keys_view() {
+        if all || !key.starts_with(".") { keys.push(key.clone()) }
+    }
+    if all && s.frames[id].has_dots && !s.frames[id].locals.contains("...") { keys.push("...") }
+    if id == 2 {
+        // Base primitives are virtual bindings. Include registered exports,
+        // constants and interned primitives alongside ordinary binding cells.
+        let candidates = package_standard_keys("base")
+        for key in ["letters","LETTERS","T","F",".GlobalEnv",".Machine","p.adjust.methods"] {
+            candidates.push(key.clone())
+        }
+        for key in s.heap.symbols.keys_view() {
+            if base_symbol(key) { candidates.push(key.clone()) }
+        }
+        let seen: Set<str> = Set.new()
+        for key in keys { let _ = seen.insert(key.clone()) }
+        for key in candidates {
+            if (all || !key.starts_with(".")) && seen.insert(key.clone()) { keys.push(key.clone()) }
+        }
+    }
+    keys
+}
+
+priv fn environment_list(mut s: Runtime, caller: u64, env: Value, all: Value,
+        sorted: Value) -> Value fails { Error, Jump } {
+    let scope = lookup_environment(s,env)?
+    let hidden = lookup_flag(all,"all.names",true)?
+    let sort_names = lookup_flag(sorted,"sorted",true)?
+    let keys = environment_keys(s,scope,hidden)
+    let out = Value { kind: .List }
+    let budget = MAX_LENGTH
+    for key in keys {
+        if s.frames[scope].locals.get_view(key) is .Some(.Lazy(id)) {
+            let p = s.promises[id]
+            if p.lazy_record.is_none() && p.result.is_none() && p.node < s.code.len() && s.code[p.node].kind == .Missing {
+                out.items.push(Value { kind: .Missing })
+                out.names.push(key.clone())
+                continue
+            }
+        }
+        let .Some(value) = lookup_object(mut s,caller,scope,key,"any",false,false)? else { continue }
+        let cells = value_cells(value)
+        if cells > budget { fail Error { message: "result too large to materialize" } }
+        budget -= cells
+        out.items.push(move value)
+        out.names.push(key.clone())
+    }
+    s.visible = true
+    if sort_names && out.names.len() > 1 {
+        let order = positions(out.names.len())
+        order.sort_by { i,j => out.names[i].cmp(out.names[j]) }
+        return gather(out,order,true)
+    }
+    out
+}
+
+// Validate the complete name vector before mutating an existing frame.
+// bind_value handles active setters, duplicate keys and lock checks.
+priv fn list_environment(mut s: Runtime, x: Value, target: u64) -> Value fails { Error, Jump } {
+    if x.kind != .List || x.pairlist { fail Error { message: "first argument must be a named list" } }
+    if x.items.len() != x.names.len() {
+        fail Error { message: "names(x) must be a character vector of the same length as x" }
+    }
+    for i in 0..x.items.len() {
+        if x.names[i].is_empty() { fail Error { message: "attempt to use zero-length variable name" } }
+        check_binding(s,target,x.names[i])?
+    }
+    for i in 0..x.items.len() { bind_value(mut s,target,x.names[i],x.items[i].clone())? }
+    s.visible = true
+    Value { kind: .Environment,id: target }
+}
+
+priv fn lookup_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals = collect_actuals(mut s,env,call)?
+    lookup_actuals(mut s,env,name,actuals)?
+}
+
+priv fn lookup_argument(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Option<u64>,
+        name: str, move fallback: Value) -> Value fails { Error, Jump } {
+    if slot is .Some(i) && !s.promises[actuals[i].promise].absent {
+        return force_promise(mut s,actuals[i].promise,name,env)?
+    }
+    if fallback.kind == .Missing { fail Error { message: "argument \"$name\" is missing, with no default" } }
+    fallback
+}
+
+priv fn lookup_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let answer = match name {
+        "dynGet" => dynamic_get(mut s,env,actuals)?
+        "eapply" => environment_apply(mut s,env,actuals)?
+        "list2env" => {
+            let slots = match_formals(s,["x","envir","parent","hash","size"],actuals)?
+            let dest = lookup_argument(mut s,env,actuals,slots[1],"envir",Value {})?
+            let scope = if dest.kind == .Null {
+                let parent = lookup_argument(mut s,env,actuals,slots[2],"parent",Value { kind: .Environment,id: env })?
+                let enclosure = lookup_environment(s,parent)?
+                // The storage representation is shared, but explicitly
+                // supplied constructor arguments must still be evaluated.
+                let hash = lookup_argument(mut s,env,actuals,slots[3],"hash",logical(false))?
+                let _ = lookup_flag(hash,"hash",false)?
+                let size = lookup_argument(mut s,env,actuals,slots[4],"size",integer(29))?
+                let _ = stack_index(size,"size")?
+                let id = s.frames.len()
+                s.frames.push(Frame { parent: .Some(enclosure) })
+                s.captures += 1
+                id
+            } else { lookup_environment(s,dest)? }
+            let x = lookup_argument(mut s,env,actuals,slots[0],"x",Value { kind: .Missing })?
+            list_environment(mut s,x,scope)?
+        }
+        _ => fail Error { message: "invalid lookup operation" }
+    }
+    s.visible = true
+    answer
+}
+
+priv fn dynamic_get(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let slots = match_formals(s,["x","ifnotfound","minframe","inherits"],actuals)?
+    let minframe = lookup_argument(mut s,env,actuals,slots[2],"minframe",integer(1))?
+    let first = stack_index(minframe,"minframe")?
+    if first < 0 { fail Error { message: "invalid 'minframe' argument" } }
+    let position = stack_position(s,env,s.stack.len())
+    let x = lookup_argument(mut s,env,actuals,slots[0],"x",Value { kind: .Missing })?
+    let key = lookup_key(x)?
+    if position >= first.to_u64() {
+        let inherit = lookup_argument(mut s,env,actuals,slots[3],"inherits",logical(false))?
+        let inherits = lookup_flag(inherit,"inherits",false)?
+        loop {
+            let scope = stack_environment(s,position)
+            if lookup_object(mut s,env,scope,key,"any",inherits,false)? is .Some(value) { return value.clone() }
+            if position == first.to_u64() { break }
+            position -= 1
+        }
+    }
+    if slots[1] is .Some(i) && !s.promises[actuals[i].promise].absent {
+        return force_promise(mut s,actuals[i].promise,"ifnotfound",env)?
+    }
+    fail Error { message: "'$key' not found" }
+}
+
+priv fn environment_apply(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let slots = match_formals(s,["env","FUN","...","all.names","USE.NAMES"],actuals)?
+    let target = lookup_argument(mut s,env,actuals,slots[1],"FUN",Value { kind: .Missing })?
+    let fun = if target.kind == .Symbol { lookup_symbol(mut s,env,target.text(0),true)? }
+        else { function_value(mut s,env,target)? }
+    let source = lookup_argument(mut s,env,actuals,slots[0],"env",Value { kind: .Missing })?
+    let all = lookup_argument(mut s,env,actuals,slots[3],"all.names",logical(false))?
+    let labels = lookup_argument(mut s,env,actuals,slots[4],"USE.NAMES",logical(true))?
+    let extra: Vec<Actual> = []
+    for i in 0..actuals.len() {
+        if !slots.contains(.Some(i)) { extra.push(actuals[i].clone()) }
+    }
+    environment_map(mut s,env,source,move fun,all,labels,move extra)?
+}
+
+// eapply converts the whole frame before invoking FUN. Each row receives
+// its own forced first argument and shares the caller's lazy extra promises.
+priv fn environment_map(mut s: Runtime, env: u64, source: Value, move fun: Value,
+        all: Value, labels: Value, move extras: Vec<Actual>) -> Value fails { Error, Jump } {
+    let use_names = lookup_flag(labels,"USE.NAMES",true)?
+    let entries = environment_list(mut s,env,source,all,logical(false))?
+    if !use_names { entries.names.clear() }
+    let plan = Mapping { fun: move fun,inputs: [entries],tags: [""],extras: move extras,character_names: false,use_names }
+    let result = mapping_run(mut s,env,move plan)?
+    if use_names && result.items.is_empty() { result.attrs.insert("names",Value { kind: .Character }) }
+    s.visible = true
+    result
+}
+
+priv fn internal_eapply(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    if call.args.len() != 5 { fail Error { message: "invalid number of arguments to 'eapply'" } }
+    let source = eval(mut s,env,call.args[1])?
+    let head = s.code[call.args[2]].clone()
+    if !(head.kind is .Symbol | .Quoted) { fail Error { message: "arguments must be symbolic" } }
+    let fun = lookup_symbol(mut s,env,head.text,true)?
+    let all = eval(mut s,env,call.args[3])?
+    let labels = eval(mut s,env,call.args[4])?
+    let extra: Vec<Actual> = []
+    if dots_scope(s,env) is .Some(scope) { extra = s.frames[scope].dots.clone() }
+    environment_map(mut s,env,source,move fun,all,labels,move extra)?
+}

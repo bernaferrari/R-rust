@@ -69,9 +69,9 @@ pub fn Sexptype.code(t: Sexptype) -> i64 {
 
 priv fn primitive_special(name: str) -> bool {
     name is "if" | "while" | "for" | "repeat" | "break" | "next" | "return" | "function" |
-        "quote" | "substitute" | "switch" | "missing" | "nargs" | "on.exit" | "forceAndCall" |
+        "quote" | "substitute" | "switch" | "missing" | "call" | "declare" | "on.exit" | "forceAndCall" |
         "{" | "(" | "[" | "[[" | "$" | "@" | "[<-" | "[[<-" | "$<-" | "@<-" | "<-" | "=" |
-        "<<-" | "&&" | "||" | "~" | ".Internal" | "UseMethod" | "standardGeneric" | "expression"
+        "<<-" | "&&" | "||" | "~" | ".Internal" | "UseMethod" | "expression"
 }
 
 pub fn Value.sexptype(v: Value) -> Sexptype {

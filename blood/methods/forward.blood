@@ -92,7 +92,7 @@ priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, sup
         else { supplied.clone() }
     if repeat_generic {
         let function = lookup_symbol(mut s,env,state.generic,true)?
-        if function.kind == .Closure { return invoke_closure(mut s,function.id,actuals)? }
+        if function.kind == .Closure { return invoke_closure(mut s,env,function.id,actuals)? }
         let (values,tags) = force_method_values(mut s,env,actuals)?
         return invoke_values(mut s,env,function,values,tags)?
     }

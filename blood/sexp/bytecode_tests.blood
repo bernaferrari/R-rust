@@ -1,0 +1,34 @@
+namespace rblood
+
+test "a host can transfer compiled expressions as checked words and constants" {
+    let s = Session.new()
+    let expression = s.parse_sexp("x <- 6L; x * 7L")?
+    let compiled = s.compile_sexp(expression)?
+    assert s.type_of(compiled)? == .Bytecode
+    assert binding_handle(s.runtime,0,"x").is_none()
+    let words = s.bytecode_words(compiled)?
+    let constants = s.bytecode_constants(compiled)?
+    let source = s.bytecode_expr(compiled)?
+    assert s.type_of(source)? == .Language
+    let restored = s.make_bytecode(words,constants)?
+    let env = s.global_env()
+    let answer = s.eval_sexp(restored,env)?
+    assert s.value(answer)?.nums == [42.0]
+    let foreign = Session.new()
+    assert (try foreign.bytecode_words(compiled)).is_err()
+    assert (try s.make_bytecode(constants,words)).is_err()
+}
+
+test "host compilation keeps lexical scope without changing the source closure" {
+    let s = Session.new()
+    let original = s.run_sexp("local({ k <- 11L; function(i) i+k })")?
+    let compiled = s.compile_sexp(original)?
+    assert s.closure_env(original)? == s.closure_env(compiled)?
+    let raw = s.closure_body(original)?
+    let code = s.closure_body(compiled)?
+    assert s.type_of(raw)? == .Language && s.type_of(code)? == .Bytecode
+    let root = s.global_env()
+    let name = s.install("f")?
+    s.define_var(name,compiled,root)?
+    assert s.run("f(31L)")?.nums == [42.0]
+}

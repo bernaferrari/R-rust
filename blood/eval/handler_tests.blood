@@ -1,0 +1,190 @@
+namespace rblood
+
+test "typed conditions keep their class, call and additional fields through unwinding" {
+    let s = Session.new()
+    let x = s.run("e <- errorCondition('broken', id=42L, class=c('invalid_input','domain'), call=quote(check(x))); tryCatch(stop(e), invalid_input=function(c) list(conditionMessage(c), conditionCall(c), c$$id), error=function(c) 0L)")?
+    assert x.items[0].text(0) == "broken"
+    assert x.items[1].kind == .Language
+    assert x.items[1].items[0].text(0) == "check"
+    assert x.items[2].text(0) == "42"
+    let y = s.run("conditionMessage.domain <- function(c) paste(c$$id, c$$message); conditionMessage(e)")?
+    assert y.text(0) == "42 broken"
+}
+
+test "calling handlers resume outside themselves in argument order" {
+    let s = Session.new()
+    let result = s.run("seen <- ''; withCallingHandlers(signalCondition(simpleCondition('outer')), simpleCondition=function(c) { seen <<- paste0(seen,'A'); signalCondition('inner') }, condition=function(c) seen <<- paste0(seen, conditionMessage(c))); seen")?
+    assert result.text(0) == "Ainnerouter"
+    assert s.runtime.handlers.is_empty()
+    assert s.diagnostics().is_empty()
+}
+
+test "error handlers run on the correct side of cleanup and finally" {
+    let s = Session.new()
+    let result = s.run("seen <- ''; f <- function() { on.exit(seen <<- paste0(seen,'B')); missing_object }; tryCatch(withCallingHandlers(f(), error=function(c) seen <<- paste0(seen,'A')), error=function(c) seen <<- paste0(seen,'C'), finally=seen <- paste0(seen,'D')); seen")?
+    assert result.text(0) == "ABCD"
+    let sibling = s.run("tryCatch(stop(errorCondition('first', class='specific')), specific=function(e) stop('second'), error=conditionMessage)")?
+    assert sibling.text(0) == "second"
+    assert s.runtime.handlers.is_empty()
+}
+
+test "muffle restarts are discoverable and vanish on normal and nonlocal exits" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; withCallingHandlers(warning('quiet'), warning=function(w) { seen <<- conditionMessage(w); invokeRestart(findRestart('muffleWarning')) }); c(seen, as.character(is.null(findRestart('muffleWarning'))))")?
+    assert x.strings == ["quiet","TRUE"]
+    assert s.diagnostics().is_empty()
+    let y = s.run("tryCatch(warning(warningCondition('captured', code=19L, class='specific')), specific=function(c) c$$code)")?
+    assert y.text(0) == "19"
+    assert s.runtime.restarts.is_empty()
+    assert s.runtime.warning_log.is_empty()
+}
+
+test "restart filters, named arguments and stale objects preserve dynamic scope" {
+    let s = Session.new()
+    let x = s.run("withRestarts({ r <- findRestart('repair', simpleError('x')); invokeRestart(r, b=5L, a=2L) }, repair=list(handler=function(a,b) a*10L+b, description='recover', test=function(c) inherits(c,'error')) )")?
+    assert x.text(0) == "25"
+    assert s.run("restartDescription(r)")?.text(0) == "recover"
+    assert s.run("tryCatch(withRestarts(invokeRestart(r), repair=function() 42), error=conditionMessage)")?.text(0) == "restart not on stack"
+    let y = s.run("withRestarts(is.null(findRestart('repair', simpleMessage('x'))), repair=list(test=function(c) inherits(c,'error')))")?
+    assert y.text(0) == "TRUE"
+    assert s.run("withRestarts(invokeRestart('a'), a=function() invokeRestart('b', 42L), b=identity)")?.text(0) == "42"
+    assert s.run("computeRestarts()[[1]][[1]]")?.text(0) == "abort"
+}
+
+test "finally executes for nonlocal return and exit actions can inspect the result" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; f <- function() { on.exit(seen <<- paste0(seen,returnValue('failed'))); on.exit(seen <<- paste0(seen,'B'),add=TRUE,after=FALSE); tryCatch(return(42),finally=seen <<- paste0(seen,'A')) }; f(); seen")?
+    assert x.text(0) == "AB42"
+    let y = s.run("f <- function() { on.exit(stop('cleanup')); on.exit(seen <<- 'continued', add=TRUE); 1 }; tryCatch(f(), error=conditionMessage); seen")?
+    assert y.text(0) == "continued"
+}
+
+test "try preserves condition object, silent output and visibility" {
+    let s = Session.new()
+    let x = s.run("try(stop(errorCondition('bad', code=17L, class='payload')), silent=TRUE)")?
+    assert x.classes == ["try-error"]
+    assert (x.attrs.lookup("condition") ?? Value {}).classes.contains("payload")
+    assert !s.visible()
+    assert s.diagnostics().is_empty()
+}
+
+test "suppression filters and global handlers retain the original condition" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; globalCallingHandlers(warning=function(w) seen <<- conditionMessage(w)); suppressWarnings(warning(warningCondition('filtered', class='quiet')),classes='quiet'); suppressWarnings(warning('other'),classes='quiet'); globalCallingHandlers(NULL); seen")?
+    assert x.text(0) == "other"
+    assert s.run("names(warnings())")?.strings == ["other"]
+    let _ = s.run("suppressPackageStartupMessages({ packageStartupMessage('quiet'); message('normal',appendLF=FALSE) })")?
+    assert s.diagnostics() == "normal"
+    assert s.runtime.global_handlers.is_empty()
+}
+
+test "stopifnot and interrupt scopes restore state without evaluating later expressions" {
+    let s = Session.new()
+    let x = s.run("seen <- FALSE; tryCatch(stopifnot('expected'=FALSE, { seen <- TRUE; TRUE }), error=conditionMessage)")?
+    assert x.text(0) == "expected"
+    assert s.run("seen")?.text(0) == "FALSE"
+    let y = s.run("suspendInterrupts(c(.Internal(interruptsSuspended(TRUE)), allowInterrupts(.Internal(interruptsSuspended(FALSE)))))")?
+    assert y.nums == [1.0,0.0]
+    assert !s.runtime.interrupts_suspended
+}
+
+test "stack parents follow the caller that supplied a forced promise" {
+    let s = Session.new()
+    let x = s.run("outer <- function() { value <- 42; force_it(inner()) }; force_it <- function(x) x; inner <- function() list(sys.nframe(), sys.parent(), sys.parents(), eval.parent(quote(value)), sys.status()); outer()")?
+    assert x.items[0].text(0) == "3"
+    assert x.items[1].text(0) == "1"
+    assert x.items[2].nums == [0.0,1.0,1.0]
+    assert x.items[3].text(0) == "42"
+    assert x.items[4].names == ["sys.calls","sys.parents","sys.frames"]
+    assert x.items[4].items[0].items.len() == 3
+    assert x.items[4].items[2].items.len() == 3
+}
+
+test "evalq maps list enclosures and isolates returns and exit registration" {
+    let s = Session.new()
+    let x = s.run("e <- new.env(); e$$base <- 40; evalq(base + increment,list(increment=2), e)")?
+    assert x.text(0) == "42"
+    let y = s.run("seen <- ''; f <- function() { z <- evalq({on.exit(seen <<- 'done'); return(20)}); z+22 }; f()")?
+    assert y.text(0) == "42"
+    assert s.run("seen")?.text(0) == "done"
+    assert s.runtime.stack.is_empty()
+}
+
+test "condition accessors expose S3 method context and the inherited message" {
+    let s = Session.new()
+    let x = s.run("conditionMessage.failure <- function(c) paste(.Generic,NextMethod()); conditionMessage(errorCondition('detail', class='failure'))")?
+    assert x.text(0) == "conditionMessage detail"
+}
+
+test "match.call accepts a supplied definition and leaves dots unforced" {
+    let s = Session.new()
+    let x = s.run("f <- function(alpha, ..., flag=TRUE) NULL; match.call(f, quote(f(flag=FALSE, al=42, extra=stop('unused'))), expand.dots=FALSE)")?
+    assert x.names == ["","alpha","...","flag"]
+    assert x.items[2].pairlist
+    assert x.items[2].names == ["extra"]
+    assert x.items[2].items[0].kind == .Language
+}
+
+test "dots indexing bounds are checked before conversion and forcing" {
+    let s = Session.new()
+    let x = s.run("pick <- function(n, ...) ...elt(n); pick(1:1, 42, stop('unused'))")?
+    assert x.text(0) == "42"
+    for n in ["NA_integer_","NaN","Inf","1e100","0","-1","1:2"] {
+        let msg = s.run("tryCatch(pick($n, stop('forced')), error=conditionMessage)")?
+        assert msg.text(0).contains("indexing '...'")
+    }
+}
+
+test "internal handler snapshots reset only registrations in the active context" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; f <- function() { a <- .Internal(.addCondHands('condition',list(function(c) seen <<- paste0(seen,'A')),globalenv(),NULL,TRUE)); b <- .Internal(.addCondHands('condition',list(function(c) seen <<- paste0(seen,'B')),globalenv(),NULL,TRUE)); signalCondition('both'); .Internal(.resetCondHands(b)); signalCondition('one'); .Internal(.resetCondHands(a)); signalCondition('none') }; f(); signalCondition('after'); seen")?
+    assert x.text(0) == "BAA"
+    assert s.runtime.handlers.is_empty()
+}
+
+test "low-level exiting handlers deliver the condition, call and callback after cleanup" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; f <- function(expr) { on.exit(seen <<- 'cleaned'); .Internal(.addCondHands('custom', list(function(c) c$$id), parent.frame(), environment(), FALSE)); expr }; cnd <- errorCondition('message',id=42L,class='custom'); result <- f(.Internal(.signalCondition(cnd,'message',quote(original())))); list(seen,result[[3]](result[[1]]),result[[2]])")?
+    assert x.items[0].text(0) == "cleaned"
+    assert x.items[1].text(0) == "42"
+    assert x.items[2].items[0].text(0) == "original"
+    assert s.runtime.handlers.is_empty()
+    let y = s.run("g <- function() { .Internal(.addCondHands('error',list(conditionMessage),globalenv(),environment(),FALSE)); stop('simple') }; r <- g(); list(is.null(r[[1]]), .Internal(geterrmessage()))")?
+    assert y.items[0].text(0) == "TRUE"
+    assert y.items[1].text(0) == "simple"
+}
+
+test "raw restart invocation transfers a named argument list to its installed target" {
+    let s = Session.new()
+    let x = s.run("go <- function(expr) { r <- structure(list(name='take',exit=environment(),handler=identity,description='recover', test=function(c) inherits(c,'warning'),interactive=NULL),class='restart'); .Internal(.addRestart(r)); expr }; go({ r <- findRestart('take',simpleWarning('x')); .Internal(.invokeRestart(r,list(r=42L,label='result'))) })")?
+    assert x.names == ["r","label"]
+    assert x.items[0].text(0) == "42"
+    assert x.items[1].text(0) == "result"
+    assert s.runtime.restarts.is_empty()
+    let y = s.run("tryCatch(.Internal(.invokeRestart(r,list())), error=conditionMessage)")?
+    assert y.text(0) == "restart not on stack"
+    assert s.run("go(invokeRestart('take', value=17L))$$value")?.text(0) == "17"
+    assert s.run("go(42L)")?.text(0) == "42"
+    assert s.runtime.restarts.is_empty()
+}
+
+test "internal global handler replacement and try restart registration unwind independently" {
+    let s = Session.new()
+    let x = s.run("seen <- ''; .Internal(.addGlobHands('message',list(function(c) seen <<- conditionMessage(c)),globalenv(),NULL,TRUE)); signalCondition(simpleMessage('global')); .Internal(.addGlobHands(NULL,list(),globalenv(),NULL,TRUE)); signalCondition(simpleMessage('ignored')); seen")?
+    assert x.text(0) == "global"
+    assert s.runtime.global_handlers.is_empty()
+    let y = s.run("f <- function() { .Internal(.addTryHandlers()); isRestart(findRestart('tryRestart')) }; c(f(), is.null(findRestart('tryRestart')))")?
+    assert y.nums == [1.0,1.0]
+    assert s.runtime.handlers.is_empty()
+    assert s.runtime.restarts.is_empty()
+    assert (try s.run(".Internal(.addTryHandlers())")).is_err()
+}
+
+test "invalid internal registrations leave dynamic stacks intact" {
+    let s = Session.new()
+    assert (try s.run(".Internal(.addCondHands(c('a','b'),list(identity),globalenv(),NULL,TRUE))")).is_err()
+    assert (try s.run(".Internal(.resetCondHands(list(1)))")).is_err()
+    assert (try s.run(".Internal(.addRestart(list('x',globalenv())))")).is_err()
+    assert s.runtime.handlers.is_empty()
+    assert s.runtime.restarts.is_empty()
+}

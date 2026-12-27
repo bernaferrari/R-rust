@@ -1,0 +1,205 @@
+namespace rblood
+
+// An inline replacement also depends on the functions hidden inside
+// the assignment target. A masked setter (or nested getter) must take
+// the original call path before we start evaluating the RHS.
+priv fn bc_masked_assignment(s: Runtime, env: u64, node: u64) -> bool {
+    if node >= s.code.len() { return false }
+    let expr = s.code[node]
+    if expr.kind != .Call || expr.args.len() != 3 || expr.args[0] >= s.code.len() ||
+        !(s.code[expr.args[0]].text is "<-" | "=" | "<<-") { return false }
+    let id = expr.args[1]
+    let getter = false
+    while id < s.code.len() {
+        let place = s.code[id]
+        if place.kind != .Call || place.args.len() < 2 || place.args[0] >= s.code.len() { break }
+        let key = s.code[place.args[0]].text
+        if key is "[" | "[[" | "$" {
+            if locate_binding(s,env,"${key}<-").is_some() || (getter && locate_binding(s,env,key).is_some()) { return true }
+        }
+        getter = true
+        id = place.args[1]
+    }
+    false
+}
+
+priv fn bc_direct_subset(place: Value) -> bool {
+    if place.kind != .Language || place.items.len() < 2 || place.items[0].kind != .Symbol ||
+        place.items[1].kind == .Missing { return false }
+    let name = place.items[0].text(0)
+    if !(name is "[" | "[[" | "$") { return false }
+    for j in 1..place.items.len() {
+        if place.items[j].kind == .Symbol && place.items[j].text(0) == "..." { return false }
+    }
+    if name != "$" { return true }
+    if place.items.len() != 3 { return false }
+    let field = place.items[2]
+    (field.kind is .Symbol | .Character) && field.len() == 1 && !field.is_na(0) && !field.text(0).is_empty()
+}
+
+priv fn bc_subset_ops(single: bool, write: bool, ranked: bool, rank: u64) -> (u64,u64) {
+    if !ranked {
+        if write { return if single { (71,72) } else { (65,66) } }
+        return if single { (69,70) } else { (63,64) }
+    }
+    if write {
+        if single { return (111,if rank == 1 { 108 } else if rank == 2 { 109 } else { 115 }) }
+        return (105,if rank == 1 { 86 } else if rank == 2 { 87 } else { 114 })
+    }
+    if single { return (110,if rank == 1 { 106 } else if rank == 2 { 107 } else { 113 }) }
+    (104,if rank == 1 { 84 } else if rank == 2 { 85 } else { 112 })
+}
+
+priv fn bc_index_tag(mut out: GnuCode, place: Value, slot: u64) {
+    let name = place.names.get_cloned(slot) ?? ""
+    if !name.is_empty() {
+        let index = bc_add(mut out,symbol(name))
+        bc_put(mut out,31,index)
+    }
+}
+
+priv fn bc_emit_index(mut s: Runtime, mut out: GnuCode, x: Value, depth: u64) fails { Error } {
+    let id = bc_add(mut out,x)
+    if x.kind != .Symbol { bc_emit_expression(mut s,mut out,x,id,depth+1)?; return }
+    // A missing formal used as an index denotes a full dimension.
+    bc_put(mut out,if dots_number(x.text(0)).is_some() { 93 } else { 92 },id)
+}
+
+// The receiver is already on the stack. For a setter, the RHS is
+// immediately above it, and the pool call includes a final 'value' tag.
+priv fn bc_emit_subset(mut s: Runtime, mut out: GnuCode, place: Value, index: u64,
+        write: bool, depth: u64) fails { Error } {
+    let name = place.items[0].text(0)
+    if name == "$" {
+        let key = bc_add(mut out,symbol(place.items[2].text(0)))
+        bc_put(mut out,if write { 74 } else { 73 },index)
+        out.words.nums.push(key.to_f64())
+        return
+    }
+    let rank = place.items.len()-2
+    let ranked = rank > 0 && place.names.is_empty()
+    for i in 2..place.items.len() {
+        if place.items[i].kind == .Missing { ranked = false }
+    }
+    let (start,finish) = bc_subset_ops(name == "[[",write,ranked,rank)
+    bc_put(mut out,start,index)
+    let patch = bc_placeholder(mut out)
+    for i in 2..place.items.len() {
+        if place.items[i].kind == .Missing { out.words.nums.push(30.0) }
+        else {
+            bc_emit_index(mut s,mut out,place.items[i],depth)?
+            if !ranked { out.words.nums.push(33.0) }
+            else if i+1 < place.items.len() { out.words.nums.push(124.0) }
+        }
+        if !ranked { bc_index_tag(mut out,place,i) }
+    }
+    if ranked {
+        if rank == 2 { out.words.nums.push(125.0) }
+        else if rank > 2 { bc_put(mut out,126,rank-1) }
+        bc_put(mut out,finish,index)
+        if rank > 2 { out.words.nums.push(rank.to_f64()) }
+    } else { out.words.nums.push(finish.to_f64()) }
+    bc_patch(mut out,patch)
+}
+
+// Flatten only the receiver chain. The remaining arguments keep their
+// original syntax so user-defined accessors can inspect promises.
+priv fn bc_collect_places(place: Value, mut path: Vec<Value>, depth: u64) -> Option<Value> fails { Error } {
+    if depth >= 160 { fail Error { message: "expression nested too deeply" } }
+    if place.kind == .Symbol && !place.text(0).is_empty() { return .Some(place.clone()) }
+    if place.kind != .Language || place.items.len() < 2 || place.items[0].kind != .Symbol ||
+        place.items[0].text(0).is_empty() { return .None }
+    // A nested getter is followed by the corresponding setter. GNU
+    // specialized instructions don't retain their selector promises
+    // between the two calls. Keep effectful selectors on the shared
+    // promise path instead of compiling a second evaluation.
+    if !path.is_empty() && !(place.items[0].text(0) is "$" | "@") {
+        for i in 2..place.items.len() {
+            if place.items[i].kind is .Language | .Symbol { return .None }
+        }
+    }
+    let items = [place.items[0].clone(),symbol("*tmp*")]
+    for i in 2..place.items.len() { items.push(place.items[i].clone()) }
+    path.push(as_call(move items,place.names.clone())?)
+    bc_collect_places(place.items[1],mut path,depth+1)?
+}
+
+priv fn bc_accessor_call(place: Value, write: bool, rhs: Value) -> Value fails { Error } {
+    if !write { return place.clone() }
+    let items = place.items.clone()
+    let names: Vec<str> = []
+    for i in 0..items.len() { names.push(place.names.get_cloned(i) ?? "") }
+    items[0] = symbol("${place.items[0].text(0)}<-")
+    items.push(rhs.clone())
+    names.push("value")
+    as_call(move items,move names)?
+}
+
+priv fn bc_emit_accessor(mut s: Runtime, mut out: GnuCode, place: Value,
+        write: bool, rhs: Value, depth: u64) fails { Error } {
+    let call = bc_accessor_call(place,write,rhs)?
+    let index = bc_add(mut out,call)
+    if bc_direct_subset(place) {
+        if !write { out.words.nums.push(101.0) }
+        bc_emit_subset(mut s,mut out,place,index,write,depth)?
+    } else {
+        let fun = bc_add(mut out,call.items[0])
+        bc_put(mut out,23,fun)
+        out.words.nums.push(35.0)
+        bc_index_tag(mut out,place,1)
+        for j in 2..place.items.len() {
+            let arg = place.items[j]
+            if arg.kind == .Missing { out.words.nums.push(30.0) }
+            else if arg.kind == .Symbol && arg.text(0) == "..." { out.words.nums.push(32.0); continue }
+            else {
+                let expr = bc_add(mut out,arg)
+                bc_put(mut out,29,expr)
+            }
+            bc_index_tag(mut out,place,j)
+        }
+        bc_put(mut out,if write { 98 } else { 99 },index)
+        if write {
+            let expr = bc_add(mut out,rhs)
+            out.words.nums.push(expr.to_f64())
+        }
+    }
+    if !write { out.words.nums.push(100.0) }
+}
+
+priv fn bc_emit_vector(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64) -> bool fails { Error } {
+    if expr.kind != .Language || expr.items.len() < 2 || expr.items[0].kind != .Symbol { return false }
+    let name = expr.items[0].text(0)
+    let write = name is "<-" | "=" | "<<-"
+    let path: Vec<Value> = []
+    let root = Value {}
+    if write {
+        if expr.items.len() != 3 || expr.items[1].kind != .Language { return false }
+        let .Some(target) = bc_collect_places(expr.items[1],mut path,depth+1)? else { return false }
+        root = target.clone()
+    } else if !bc_direct_subset(expr) { return false }
+    bc_put(mut out,123,index)
+    let guard = bc_placeholder(mut out)
+    if write {
+        out.words.nums.push(127.0)
+        bc_child(mut s,mut out,expr.items[2],depth)?
+        let lhs = bc_add(mut out,root)
+        bc_put(mut out,if name == "<<-" { 96 } else { 61 },lhs)
+        let j = path.len()
+        while j > 1 {
+            j -= 1
+            bc_emit_accessor(mut s,mut out,path[j],false,Value {},depth+1)?
+        }
+        for i in 0..path.len() {
+            let value = if i == 0 { expr.items[2].clone() } else { symbol("*vtmp*") }
+            bc_emit_accessor(mut s,mut out,path[i],true,value,depth+1)?
+        }
+        bc_put(mut out,if name == "<<-" { 97 } else { 62 },lhs)
+        out.words.nums.push(128.0)
+        out.words.nums.push(15.0)
+    } else {
+        bc_child(mut s,mut out,expr.items[1],depth)?
+        bc_emit_subset(mut s,mut out,expr,index,false,depth)?
+    }
+    bc_patch(mut out,guard)
+    true
+}

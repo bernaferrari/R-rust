@@ -124,6 +124,10 @@ priv fn host_promise(s: Runtime, x: Sexp) -> u64 fails { Error } {
 pub fn Session.promise_expr(mut s: Session, x: Sexp) -> Sexp fails { Error } {
     let id = host_promise(s.runtime,x)?
     let p = s.runtime.promises[id]
+    if p.bytecode is .Some(code) {
+        let compiled = bytecode_value(s.runtime,code)?
+        return s.sexp(move compiled)?
+    }
     if direct_promise_value(p) is .Some(handle) {
         if !s.alive(handle) { fail stale_sexp() }
         return handle

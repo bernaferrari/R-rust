@@ -1,0 +1,97 @@
+namespace rblood
+
+// Reading a stored binding places its immutable handle on the value
+// stack. Assignment can publish the same handle. Arithmetic and other
+// consumers request the materialized value only when they need it.
+priv struct VmTarget {
+    name: str
+    outer: bool
+}
+
+priv enum VmOperand {
+    Shared(Sexp)
+    Local(Value)
+    Assignment(VmTarget)
+}
+
+priv struct VmStack {
+    slots: Vec<VmOperand> = []
+    synced: u64 = 0
+}
+
+priv fn VmStack.len(stack: VmStack) -> u64 { stack.slots.len() }
+priv fn VmStack.is_empty(stack: VmStack) -> bool { stack.slots.is_empty() }
+
+priv fn VmStack.push(mut stack: VmStack, move x: Value) {
+    stack.slots.push(.Local(move x))
+}
+
+priv fn VmStack.truncate(mut stack: VmStack, n: u64) {
+    stack.slots.truncate(n)
+    stack.synced = std.num.min(stack.synced,n)
+}
+
+priv fn VmStack.pop_slot(mut stack: VmStack) -> VmOperand fails { Error } {
+    let .Ok(x) = try stack.slots.pop() else { fail bc_invalid() }
+    stack.synced = std.num.min(stack.synced,stack.len())
+    x
+}
+
+priv fn VmStack.copy_slot(stack: VmStack, i: u64) -> VmOperand fails { Error } {
+    if i >= stack.len() { fail bc_invalid() }
+    if stack.slots[i] is .Assignment(_) { fail bc_invalid() }
+    stack.slots[i].clone()
+}
+
+priv fn VmStack.read(stack: VmStack, heap: SexpHeap, i: u64) -> Value fails { Error } {
+    if i >= stack.len() { fail bc_invalid() }
+    match stack.slots[i] {
+        .Local(x) => x.clone()
+        .Shared(h) => heap_value(heap,h)?
+        .Assignment(_) => fail bc_invalid()
+    }
+}
+
+priv fn take_operand(heap: SexpHeap, mut stack: VmStack) -> Value fails { Error } {
+    let slot = stack.pop_slot()?
+    match slot {
+        .Local(x) => x
+        .Shared(h) => heap_value(heap,h)?
+        .Assignment(_) => fail bc_invalid()
+    }
+}
+
+// Each activation has a private suffix of the root vector. A reentrant
+// evaluator can sweep discarded bindings while the caller is suspended.
+// Refresh only changed slots between instructions and before back edges.
+priv fn vm_sync_roots(mut roots: Vec<Sexp>, base: u64, mut stack: VmStack) {
+    roots.truncate(base+stack.synced)
+    for i in stack.synced..stack.len() {
+        if stack.slots[i] is .Shared(h) { roots.push(h) }
+        else { roots.push(Sexp {}) }
+    }
+    stack.synced = stack.len()
+}
+
+priv fn vm_load(mut s: Runtime, mut vm: GnuVm, op: u64, key: str) fails { Error, Jump } {
+    let dots = op == 21 || op == 93
+    let miss_ok = op == 92 || op == 93
+    if !dots && key != "..." && dots_number(key).is_none() &&
+        binding_handle(s,vm.env,key) is .Some(h) {
+        if !heap_valid(s.heap,h) { fail stale_sexp() }
+        if h.is_nil() || h != s.heap.missing_arg || miss_ok {
+            vm.stack.slots.push(.Shared(h))
+            return
+        }
+    }
+    let x = eval_variable(mut s,vm.env,key,miss_ok,dots)?
+    vm.stack.push(move x)
+}
+
+priv fn vm_store(mut s: Runtime, vm: GnuVm, target: u64, key: str) fails { Error, Jump } {
+    let n = vm.stack.len()
+    if n == 0 { fail bc_invalid() }
+    if vm.stack.slots[n-1] is .Shared(h) && share_handle(mut s,target,key,h)? { return }
+    let x = vm.stack.read(s.heap,n-1)?
+    bind_value(mut s,target,key,move x)?
+}

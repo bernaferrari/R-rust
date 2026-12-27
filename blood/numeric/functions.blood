@@ -1,6 +1,10 @@
 namespace rblood
 
 priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "digamma" | "trigamma" | "psigamma" {
+        let (out,_,_) = psi_vector(name,args,names)?
+        return out
+    }
     let key = match name {
         "round" | "signif" => "digits"
         "log" => "base"
@@ -108,6 +112,9 @@ priv fn math_scalar(name: str, x: f64, y: f64) -> f64 {
         "atanh" => 0.5 * (x.log1p() - (-x).log1p())
         "lgamma" => log_gamma(x)
         "gamma" => signed_gamma(x)
+        "digamma" => psi_value(x,0.0)
+        "trigamma" => psi_value(x,1.0)
+        "psigamma" => psi_value(x,y)
         "lfactorial" => log_gamma(x + 1.0)
         "factorial" => signed_gamma(x + 1.0)
         "choose" | "lchoose" => choose_value(x, y, name == "lchoose")

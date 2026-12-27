@@ -1,0 +1,84 @@
+namespace rblood
+
+// MATH1's second operand uses the order of math1funs in the R compiler.
+priv fn math1_names() -> Vec<str> {
+    ["floor","ceiling","sign","expm1","log1p","cos","sin","tan","acos","asin","atan",
+        "cosh","sinh","tanh","acosh","asinh","atanh","lgamma","gamma","digamma",
+        "trigamma","cospi","sinpi","tanpi"]
+}
+
+priv fn math1_name(i: u64) -> str fails { Error } {
+    let names = math1_names()
+    if i >= names.len() { fail bc_invalid() }
+    names[i].clone()
+}
+
+priv fn vm_primitive_name(op: u64, b: u64) -> str fails { Error } {
+    match op {
+        42 | 45 => "-"
+        43 | 44 => "+"
+        46 => "*"
+        47 => "/"
+        48 => "^"
+        49 => "sqrt"
+        50 => "exp"
+        51 => "=="
+        52 => "!="
+        53 => "<"
+        54 => "<="
+        55 => ">="
+        56 => ">"
+        57 => "&"
+        58 => "|"
+        59 => "!"
+        116 | 117 => "log"
+        118 => math1_name(b)?
+        119 => ".Call"
+        120 => ":"
+        121 => "seq_along"
+        122 => "seq_len"
+        _ => fail bc_invalid()
+    }
+}
+
+priv fn vm_primitive(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error, Jump } {
+    let name = vm_primitive_name(inst.op,inst.b)?
+    let argc: u64 = match inst.op {
+        42 | 43 | 49 | 50 | 59 | 116 | 118 | 121 | 122 => 1
+        119 => inst.b+1
+        _ => 2
+    }
+    let node = vm_node(mut s,vm,inst.a)?
+    if s.code[node].kind != .Call || vm.stack.len() < argc { fail bc_invalid() }
+    let labels = if s.code[node].names.len() == argc { s.code[node].names.clone() }
+        else { Vec.filled(argc,"") }
+    let args = Vec.with_capacity<Value>(argc)
+    for _ in 0..argc { args.push(take_operand(s.heap,mut vm.stack)?) }
+    args.reverse()
+    let saved = s.current_call
+    s.current_call = .Some(node)
+    defer { s.current_call = saved }
+    let result = builtin(mut s,vm.env,name,args,labels) catch {
+        Error { message,call } => {
+            if !call.is_empty() { fail Error { message,call } }
+            fail Error { message,call: syntax_text(s,node,0) }
+        }
+        _ => ?
+    }
+    vm.stack.push(move result)
+}
+
+priv fn vm_predicate(op: u64, x: Value) -> bool fails { Error } {
+    match op {
+        75 => x.kind == .Null
+        76 => x.kind == .Logical
+        77 => x.kind == .Integer && !x.classes.contains("factor")
+        78 => x.kind == .Double
+        79 => x.kind == .Complex
+        80 => x.kind == .Character
+        81 => x.kind is .Symbol | .Missing
+        82 => !x.classes.is_empty()
+        83 => (x.kind is .Integer | .Double) && !x.classes.contains("factor")
+        _ => fail bc_invalid()
+    }
+}

@@ -64,7 +64,7 @@ test "a nested replacement copies the changed path and retains untouched childre
     assert s.find_var(b,global,false)? == original
     let old_left = s.vector_elt(original,0)?
     let right = s.vector_elt(original,1)?
-    let _ = s.run("b$left[[2L]] <- 55L; invisible(gc())")?
+    let _ = s.run("b$$left[[2L]] <- 55L; invisible(gc())")?
     let changed = s.find_var(b,global,false)?
     assert changed != original
     let new_left = s.vector_elt(changed,0)?

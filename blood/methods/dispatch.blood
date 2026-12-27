@@ -97,7 +97,7 @@ priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec
     defer { s.methods.active.truncate(depth) }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
-    let result = invoke_closure(mut s,fun.id,actuals)?
+    let result = invoke_closure(mut s,env,fun.id,actuals)?
     result
 }
 
@@ -177,6 +177,7 @@ priv fn show_formal_result(mut s: Runtime, x: Value) -> bool fails { Error } {
     let visible = s.visible
     defer { s.visible=visible }
     let _ = builtin(mut s,0,"show",[x.clone()],[""]) catch {
+        Jump.Reported(e) => fail e
         Jump.Resume { .. } | Jump.Muffle => fail Error { message:"no restart available" }
         Jump.Return { .. } | Jump.Break(_) | Jump.Next(_) => fail Error { message:"invalid control transfer in show method" }
         Error { message,call } => fail Error { message,call }

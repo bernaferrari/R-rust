@@ -1,0 +1,58 @@
+namespace rblood
+
+// Only primitives whose arguments are always evaluated use CALLBUILTIN.
+// GETFUN remains responsible for closures, non-standard evaluation and
+// call sites where the head cannot be resolved until runtime.
+priv fn bc_eager_builtin(name: str) -> bool {
+    name is "list" | "length" | "typeof" | "is.na" | "is.nan" | "is.finite" | "is.infinite" |
+        "sum" | "prod" | "min" | "max" | "any" | "all" | "abs" | "log10" | "log2" | "%%" |
+        "%/%" | "%*%" | "length<-" | "names" | "dim" | "dimnames" | "attributes" | "class" |
+        "as.character" | "as.integer" | "as.double" | "as.logical" | "is.list" | "is.environment"
+}
+
+priv fn bc_emit_eager(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64,
+        name: str) -> bool fails { Error } {
+    let internal = name == ".Internal"
+    let native = name == ".Call"
+    let call = expr
+    if internal {
+        if expr.items.len() != 2 || expr.items[1].kind != .Language { return false }
+        call = expr.items[1]
+        if call.items.is_empty() || call.items[0].kind != .Symbol { return false }
+        let key = call.items[0].text(0)
+        if !internal_value_name(key) || (key is "eapply" | "lapply" | "vapply" | "Recall") { return false }
+    } else if native {
+        if expr.items.len() < 2 || !expr.names.is_empty() { return false }
+    } else if !bc_eager_builtin(name) || !is_builtin(name) || vm_syntax_call(name) { return false }
+    for i in 1..call.items.len() {
+        let x = call.items[i]
+        if x.kind == .Missing || (x.kind == .Symbol && x.text(0) == "...") { return false }
+    }
+    bc_put(mut out,123,index)
+    let guard = bc_placeholder(mut out)
+    if native {
+        for i in 1..call.items.len() { bc_child(mut s,mut out,call.items[i],depth)? }
+        bc_put(mut out,119,index)
+        out.words.nums.push((call.items.len()-2).to_f64())
+    } else {
+        let fn_index = bc_add(mut out,call.items[0])
+        bc_put(mut out,if internal { 27 } else { 26 },fn_index)
+        for i in 1..call.items.len() {
+            let x = call.items[i]
+            if x.kind is .Language | .Symbol {
+                bc_child(mut s,mut out,x,depth)?
+                out.words.nums.push(33.0)
+            } else if x.kind == .Null { out.words.nums.push(35.0) }
+            else if bc_plain_logical(x) { out.words.nums.push(if x.nums[0] == 0.0 { 37.0 } else { 36.0 }) }
+            else {
+                let k = bc_add(mut out,x)
+                bc_put(mut out,34,k)
+            }
+            bc_index_tag(mut out,call,i)
+        }
+        let site = if internal { bc_add(mut out,call) } else { index }
+        bc_put(mut out,39,site)
+    }
+    bc_patch(mut out,guard)
+    true
+}

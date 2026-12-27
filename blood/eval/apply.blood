@@ -8,19 +8,36 @@ priv fn function_value(mut s: Runtime, env: u64, value: Value) -> Value fails { 
     fail Error { message: "argument 'FUN' is not a function, character or symbol" }
 }
 
-priv fn simplify_list(values: Value) -> Value fails { Error } {
+priv fn simplify_list(values: Value, higher: bool) -> Value fails { Error } {
     if values.items.is_empty() { return values.clone() }
-    let n = values.items[0].len()
-    if n == 0 { return values.clone() }
-    for x in values.items {
-        if x.len() != n || x.kind is .List | .Environment | .Closure | .Builtin { return values.clone() }
+    let first = values.items[0]
+    let width = first.len()
+    if width == 0 { return values.clone() }
+    let array = higher && !first.dim.is_empty()
+    for item in values.items {
+        if item.len() != width || item.is_reference() || item.kind is .Language | .Expression | .Missing {
+            return values.clone()
+        }
+        if item.dim != first.dim { array = false }
     }
-    let result = concatenate(values.items, [])?
-    if n > 1 {
-        result.dim = [n, values.len()]
-        result.names = []
-    } else if !values.names.is_empty() { result.names = values.names.clone() }
-    result
+    if width > MAX_LENGTH/values.len() { fail Error { message: "result too large to materialize" } }
+    let out = concatenate(values.items,[])?
+    if out.len() != width*values.len() { return values.clone() }
+    if width == 1 {
+        if !values.names.is_empty() {
+            let inner = out.names.clone()
+            reset_vector_names(mut out)
+            for i in 0..values.len() {
+                copy_selected_name(mut out,values,i)
+                let label = inner.get_cloned(i) ?? ""
+                if !label.is_empty() { out.names[i] = element_name(values.names.get_cloned(i) ?? "",label,1,0) }
+            }
+        }
+        return out
+    }
+    let dims = if array { first.dim.clone() } else { [] }
+    mapping_shape(mut out,values.len(),width,dims,mapping_row_names(first,array),vector_names(values))?
+    out
 }
 
 // Each evaluation has its own function scope. Assignment stays local and
@@ -32,9 +49,11 @@ priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     if count.len() != 1 || !count.is_numeric() || count.is_na(0) { fail Error { message: "invalid 'n'" } }
     let n = checked_count(count.nums[0])?
     let simplify = true
+    let higher = true
     if argument(call.names, "simplify", 2) is .Some(k) {
         let x = eval(mut s, env, call.args[k+1])?
-        simplify = x.text(0) == "array" || condition_true(x)?
+        higher = x.kind == .Character && x.len() == 1 && x.text(0) == "array"
+        simplify = higher || condition_true(x)?
     }
     let results = Value { kind: .List }
     for _ in 0..n {
@@ -45,113 +64,152 @@ priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
         results.items.push(eval(mut s, scope, call.args[j+1])?)
     }
     s.visible = true
-    if simplify { return simplify_list(results)? }
+    if simplify { return simplify_list(results,higher)? }
     results
 }
 
 priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "do.call" { return do_call(mut s,env,args,names)? }
     if name is "tapply" | "by" {
         let answer = tapply(mut s, env, args, names)?
         if name == "by" { answer.classes = ["by"] }
         return answer
     }
-    let matrix = name == "apply"
-    let minimum: u64 = if matrix || name == "vapply" { 3 } else { 2 }
-    if args.len() < minimum { fail Error { message: "too few arguments to '$name'" } }
-    let first = name is "Reduce" | "Filter" | "Map" | "do.call"
-    let f: u64 = if first { 0 } else if matrix { 2 } else { 1 }
-    let fun = function_value(mut s, env, args[f])?
-    if name == "do.call" {
-        if !(args[1].kind is .List) { fail Error { message: "second argument must be a list" } }
-        let tags = args[1].names.clone()
-        if tags.is_empty() { tags = Vec.filled(args[1].len(), "") }
-        return invoke_values(mut s, env, fun, args[1].items, tags)?
-    }
-    let x_index: u64 = if first { 1 } else { 0 }
-    let x = args[x_index].clone()
-    if x.kind == .Closure && name is "sapply" | "lapply" | "vapply" {
-        let params = language_builtin(mut s,env,"formals",[x.clone()],[""])?
-        let body = language_builtin(mut s,env,"body",[x.clone()],[""])?
-        params.items.push(move body)
-        params.names.push("")
-        x = move params
-    } else if x.kind == .Builtin && name is "sapply" | "lapply" | "vapply" {
-        x = Value { kind: .List, items: [Value {}] }
-    }
-    if name == "Reduce" {
-        let init = argument(names, "init", 2)
-        if x.len() == 0 && init.is_none() { return Value {} }
-        let acc = if init is .Some(j) { args[j].clone() } else { x.at(0) }
-        let start: u64 = if init.is_some() { 0 } else { 1 }
-        for i in start..x.len() { acc = invoke_values(mut s, env, fun, [acc.clone(), x.at(i)], ["", ""])? }
-        s.visible = true
-        return acc
-    }
-    let result = Value { kind: .List }
-    let count = x.len()
-    let rows = false
-    if matrix {
-        if x.dim.len() != 2 || args[1].len() != 1 || !args[1].is_numeric() || !(args[1].nums[0] == 1.0 || args[1].nums[0] == 2.0) {
-            fail Error { message: "invalid 'MARGIN' or matrix dimensions" }
-        }
-        rows = args[1].nums[0] == 1.0
-        count = if rows { x.dim[0] } else { x.dim[1] }
-    } else if name == "Map" {
-        for j in 1..args.len() {
-            if args[j].len() == 0 { return result }
-            count = std.num.max(count, args[j].len())
-        }
-    } else {
-        result.names = x.names.clone()
-        if x.kind is .Character && x.names.is_empty() && name != "lapply" { result.names = x.strings.clone() }
-    }
+    if name != "Filter" || args.len() < 2 { fail Error { message: "too few arguments to '$name'" } }
+    let fun = function_value(mut s,env,args[0])?
+    let x = args[1]
+    if x.len() > MAX_LENGTH { fail Error { message: "result too large to materialize" } }
     let keep = Value { kind: .Logical }
-    let simplify = !(name is "lapply" | "Map")
-    for i in 0..count {
-        let params: Vec<Value> = []
-        let tags: Vec<str> = []
-        if name == "Map" {
-            for j in 1..args.len() {
-                params.push(args[j].at(i % args[j].len()))
-                tags.push(names[j].clone())
-            }
-        } else {
-            if matrix {
-                let slice: Vec<Value> = []
-                let width = if rows { x.dim[1] } else { x.dim[0] }
-                for j in 0..width {
-                    let pos = if rows { j*x.dim[0]+i } else { i*x.dim[0]+j }
-                    slice.push(x.at(pos))
-                }
-                params.push(concatenate(slice, [])?)
-            } else {
-                let item = x.at(i)
-                params.push(if item.kind is .Missing { symbol("") } else { item.clone() })
-            }
-            tags.push("")
-            for k in minimum..args.len() {
-                if name == "sapply" && names[k] == "simplify" { simplify = condition_true(args[k])?; continue }
-                if names[k] == "USE.NAMES" { if !condition_true(args[k])? { result.names = [] }; continue }
-                params.push(args[k].clone())
-                tags.push(names[k].clone())
-            }
+    for i in 0..x.len() {
+        let item = mapping_element(mut s,env,x,i,false)?
+        let params = [move item]
+        let tags: Vec<str> = [""]
+        for k in 2..args.len() {
+            let tag = names.get_cloned(k) ?? ""
+            if tag == "USE.NAMES" { continue }
+            params.push(args[k].clone())
+            tags.push(move tag)
         }
-        let answer = invoke_values(mut s, env, fun, params, tags)?
-        if name == "vapply" && (answer.len() != args[2].len() || (answer.kind != args[2].kind &&
-            !(args[2].kind is .Double && answer.is_numeric()))) {
-            fail Error { message: "values must match the type and length of FUN.VALUE" }
+        let answer = invoke_values(mut s,env,fun,params,tags)?
+        keep.nums.push(if condition_true(answer) ?? false { 1.0 } else { 0.0 })
+    }
+    builtin(mut s,env,"[",[x.clone(),keep],["",""])?
+}
+
+priv fn functional_name(name: str) -> bool {
+    name is "Reduce" | "Find" | "Position" | "Negate"
+}
+
+priv fn functional_flag(mut s: Runtime, env: u64, actuals: Vec<Actual>, slot: Option<u64>,
+        field: str, fallback: bool) -> bool fails { Error, Jump } {
+    let .Some(i) = slot else { return fallback }
+    if s.promises[actuals[i].promise].absent { return fallback }
+    let x = force_promise(mut s,actuals[i].promise,field,env)?
+    condition_true(x)?
+}
+
+// Return an ordinary closure so ... is forwarded without forcing or
+// relabeling the arguments, including after a serialization round trip.
+priv fn negate_function(mut s: Runtime, f: Value) -> Value fails { Error, Jump } {
+    let params = Value { kind: .List,pairlist: true,items: [Value { kind: .Missing }],names: ["..."] }
+    let inner = as_call([symbol("f"),symbol("...")],[])?
+    let body = as_call([symbol("!"),inner],[])?
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(2) })
+    store_local(mut s,scope,"f",f.clone())?
+    build_function(mut s,scope,params,body)?
+}
+
+priv fn functional_apply(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    let fields: Vec<str> = match name {
+        "Negate" => ["f"]
+        "Reduce" => ["f","x","init","right","accumulate","simplify"]
+        "Find" | "Position" => ["f","x","right","nomatch"]
+        _ => fail Error { message: "invalid functional" }
+    }
+    let slots = match_formals(s,fields,actuals)?
+    if name == "Reduce" { return reduce_values(mut s,env,actuals,slots)? }
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"f\" is missing, with no default" } }
+    let fun = mapping_function(mut s,env,actuals[i].promise,"f")?
+    if name == "Negate" { return negate_function(mut s,fun)? }
+    let .Some(j) = slots[1] else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let right = functional_flag(mut s,env,actuals,slots[2],"right",false)?
+    let x = force_promise(mut s,actuals[j].promise,"x",env)?
+    let n = mapping_length(mut s,env,x,true)?
+    for k in 0..n {
+        evaluation_step(mut s)?
+        trim_binding_heap(mut s)
+        let pos = if right { n-1-k } else { k }
+        let item = mapping_element(mut s,env,x,pos,true)?
+        let result = invoke_values(mut s,env,fun,[item.clone()],[""])?
+        if condition_true(result)? {
+            s.visible = true
+            return if name == "Position" { range_position(pos+1) } else { item }
         }
-        if name == "Filter" {
-            keep.nums.push(if condition_true(answer) ?? false { 1.0 } else { 0.0 })
-        } else { result.items.push(move answer) }
     }
     s.visible = true
-    if name == "Filter" { return builtin(mut s, env, "[", [x.clone(), keep], ["", ""])? }
-    if name == "vapply" && count == 0 {
-        let empty = Value { kind: args[2].kind }
-        if args[2].len() > 1 { empty.dim = [args[2].len(),0] }
-        return empty
+    if slots[3] is .Some(k) && !s.promises[actuals[k].promise].absent {
+        return force_promise(mut s,actuals[k].promise,"nomatch",env)?
     }
-    if simplify { return simplify_list(result)? }
-    result
+    if name == "Position" { missing(.Integer) } else { Value {} }
+}
+
+// Fold directly over input positions. Right folds swap operand order
+// and reverse the accumulated list so positions stay aligned with x.
+priv fn reduce_values(mut s: Runtime, env: u64, actuals: Vec<Actual>, slots: Vec<Option<u64>>) -> Value fails { Error, Jump } {
+    let .Some(j) = slots[1] else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let input = force_promise(mut s,actuals[j].promise,"x",env)?
+    let init = slots[2]
+    if init is .Some(k) && promise_missing(s,actuals[k].promise,true)? { init = .None }
+    if input.len() == 0 {
+        s.visible = true
+        if init is .Some(k) { return force_promise(mut s,actuals[k].promise,"init",env)? }
+        return Value {}
+    }
+    let .Some(i) = slots[0] else { fail Error { message: "argument \"f\" is missing, with no default" } }
+    let fun = mapping_function(mut s,env,actuals[i].promise,"f")?
+    let x = mapping_input(mut s,env,input)?
+    let n = x.len()
+    let right = functional_flag(mut s,env,actuals,slots[3],"right",false)?
+    let accumulate = functional_flag(mut s,env,actuals,slots[4],"accumulate",false)?
+    let start: u64 = if init.is_some() { 0 } else { 1 }
+    if accumulate && (n > MAX_LENGTH || (start == 0 && n == MAX_LENGTH)) {
+        fail Error { message: "result too large to materialize" }
+    }
+    let acc = if init is .Some(k) { force_promise(mut s,actuals[k].promise,"init",env)? }
+        else {
+            if n == 0 { return Value {} }
+            mapping_element(mut s,env,x,if right { n-1 } else { 0 },false)?
+        }
+    let values = Value { kind: .List }
+    let scalar = acc.len() == 1
+    let budget = MAX_LENGTH
+    if accumulate {
+        let size = value_cells(acc)
+        if size > budget { fail Error { message: "result too large to materialize" } }
+        budget -= size
+        values.items.push(acc.clone())
+    }
+    for k in start..n {
+        evaluation_step(mut s)?
+        trim_binding_heap(mut s)
+        let at = if right { n-1-k } else { k }
+        let element = mapping_element(mut s,env,x,at,false)?
+        let args = if right { [move element,move acc] } else { [move acc,move element] }
+        acc = invoke_values(mut s,env,fun,args,["",""])?
+        if accumulate {
+            let size = value_cells(acc)
+            if size > budget { fail Error { message: "result too large to materialize" } }
+            budget -= size
+            if acc.len() != 1 { scalar = false }
+            values.items.push(acc.clone())
+        }
+    }
+    s.visible = true
+    if !accumulate { return acc }
+    if right { values.items.reverse() }
+    if scalar && functional_flag(mut s,env,actuals,slots[5],"simplify",true)? {
+        return simplify_list(values,false)?
+    }
+    values
 }

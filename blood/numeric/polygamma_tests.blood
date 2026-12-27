@@ -1,0 +1,51 @@
+namespace rblood
+
+test "psi recurrence, reflection and the large-argument limit" {
+    let euler: f64 = 0.57721566490153286061
+    let half = -euler-2.0*std.f64.ln(2.0)
+    let pi2 = std.f64.PI*std.f64.PI
+    assert (psi_value(1.0,0.0)+euler).abs() < 2e-15
+    assert (psi_value(0.5,0.0)-half).abs() < 3e-15
+    assert (psi_value(-0.5,0.0)-half-2.0).abs() < 3e-15
+    assert (psi_value(1.0,1.0)-pi2/6.0).abs() < 2e-15
+    assert (psi_value(-0.5,1.0)-pi2/2.0-4.0).abs() < 3e-15
+    assert (psi_value(1e18,1.0)*1e18-1.0).abs() < 1e-14
+    assert psi_value(std.f64.INFINITY,0.0) == std.f64.INFINITY
+    assert psi_value(std.f64.INFINITY,1.0) == 0.0
+}
+
+test "psi poles and higher derivatives use R's supported order range" {
+    for x in [0.0,-1.0,-23.0] {
+        assert psi_value(x,0.0).is_nan()
+        assert psi_value(x,1.0) == std.f64.INFINITY
+        assert psi_value(x,2.0).is_nan()
+        assert psi_value(x,3.0) == std.f64.INFINITY
+    }
+    assert (psi_value(1.0,2.0)+2.4041138063191886).abs() < 4e-15
+    assert (psi_value(1.0,3.0)-6.493939402266829).abs() < 1e-14
+    assert (psi_value(1.0,100.0)/(-9.332621544394415e157)-1.0).abs() < 1e-14
+    assert psi_value(1.0,101.0).is_nan()
+    assert psi_value(-0.5,6.0).is_nan()
+    assert psi_value(1.0,-1.0).is_nan()
+    assert psi_value(1.0,2.5) == psi_value(1.0,2.0)
+}
+
+test "psigamma recycles named derivative orders and distinguishes NA from NaN" {
+    let s = Session.new()
+    let result = s.run("psigamma(deriv=c(a=0L,b=1L,c=2L), x=1)")?
+    assert result.names == ["a","b","c"]
+    assert (result.nums[1]-1.6449340668482264).abs() < 2e-15
+    assert (result.nums[2]+2.4041138063191886).abs() < 4e-15
+    let flags = s.run("suppressWarnings(digamma(c(NA_real_, NaN, 0, Inf)))")?
+    assert flags.is_na(0) && flags.is_nan(1) && flags.is_nan(2)
+    assert flags.nums[3] == std.f64.INFINITY
+    let equivalent = s.run("identical(psigamma(1:4), digamma(1:4)) && identical(.Internal(psigamma(1:4,1L)),trigamma(1:4))")?
+    assert same_value(equivalent,logical(true))
+}
+
+test "MATH1 reaches the digamma and trigamma implementations" {
+    let s = Session.new()
+    let result = s.run("b <- .Internal(mkCode(c(12L,26L,1L,16L,2L,118L,3L,19L,33L,16L,2L,118L,4L,20L,33L,39L,5L,1L),list(NULL,quote(c),1,quote(digamma(x)),quote(trigamma(x)),quote(c())))); eval(b)")?
+    assert (result.nums[0]+0.5772156649015329).abs() < 2e-15
+    assert (result.nums[1]-1.6449340668482264).abs() < 2e-15
+}

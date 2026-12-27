@@ -68,8 +68,8 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     for id in live.plans.items_view() {
         if id >= s.plans.len() { continue }
         let plan = s.plans[id]
-        nodes += plan.code.len()+plan.constants.len()
-        for x in plan.constants { cells += value_cells(x) }
+        nodes += plan.code.len()
+        cells += plan.positions.len()
     }
     for id in live.gnu_code.items_view() {
         if id >= s.gnu_code.len() { continue }

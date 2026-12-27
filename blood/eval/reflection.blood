@@ -3,7 +3,7 @@ namespace rblood
 priv fn is_reflection_builtin(name: str) -> bool {
     name is "body<-" | "formals<-" | "environment<-" | "as.function" | "as.function.default" | "as.list.function" |
         "asOneSidedFormula" | "all.names" | "all.vars" | "get_all_vars" | "removeSource" |
-        "eval.parent" | "match.call" | "match.fun" | "args" | "formalArgs" | "sys.calls" | "sys.frames" | "sys.parents"
+        "eval.parent" | "match.call" | "match.fun" | "enquote" | "args" | "formalArgs"
 }
 
 priv fn walk_symbols(x: Value, functions: bool, unique: bool, limit: u64, mut result: Value, depth: u64) fails { Error } {
@@ -99,23 +99,36 @@ priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump 
 }
 
 priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    let .Some(active) = s.frames[env].function_id else { fail Error { message: "invalid 'definition' argument" } }
-    let definition = if argument(names,"definition",0) is .Some(i) && args[i].kind == .Closure { args[i].id } else { active }
+    let parameters = match_evaluated(["definition","call","expand.dots","envir"],args,names)?
+    let definition = if parameters[0] is .Some(i) && !(args[i].kind is .Null | .Missing) {
+        if args[i].kind != .Closure { fail Error { message: "invalid 'definition' argument" } }
+        args[i].id
+    } else {
+        let .Some(active) = s.frames[env].function_id else { fail Error { message: "invalid 'definition' argument" } }
+        active
+    }
+    if definition >= s.closures.len() { fail stale_sexp() }
     let formals = s.code[s.closures[definition].node].names.clone()
-    let expand = io_flag(args,names,"expand.dots",2,true)
+    let expand = if parameters[2] is .Some(i) && args[i].kind != .Missing { condition_true(args[i])? } else { true }
+    let caller = if parameters[3] is .Some(i) && args[i].kind != .Missing {
+        if args[i].kind != .Environment || args[i].id >= s.frames.len() { fail Error { message: "'envir' must be an environment" } }
+        args[i].id
+    } else { caller_scope(s,env,1) }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = s.frames[env].actuals.clone()
     let invocation = s.frames[env].invocation
-    if argument(names,"call",1) is .Some(i) {
-        if args[i].kind != .Language { fail Error { message: "invalid 'call' argument" } }
-        let root = install_language(mut s,args[i],0)?
+    if parameters[1] is .Some(i) && args[i].kind != .Missing {
+        let source = if args[i].kind == .Expression { args[i].items.get_cloned(0) ?? Value {} } else { args[i].clone() }
+        if source.kind != .Language { fail Error { message: "invalid 'call' argument" } }
+        let root = install_language(mut s,source,0)?
         let node = s.code[root].clone()
         if node.kind != .Call { fail Error { message: "invalid 'call' argument" } }
-        actuals = collect_actuals(mut s,env,node)?
+        actuals = collect_actuals(mut s,caller,node)?
         invocation = .Some(root)
     }
     let .Some(id) = invocation else { fail Error { message: "missing call" } }
+    if id >= s.code.len() || s.code[id].kind != .Call || s.code[id].args.is_empty() { fail Error { message: "invalid 'call' argument" } }
     let head = s.code[id].args[0]
     let items: Vec<Value> = [quoted(mut s,env,head,"quote",0)?]
     let labels: Vec<str> = [""]
@@ -142,22 +155,10 @@ priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
 
 priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "match.call" { return matched_invocation(mut s,env,args,names)? }
-    if name is "sys.calls" | "sys.frames" | "sys.parents" {
-        if name == "sys.parents" { return Value { kind: .Integer, nums: Vec.from_fn(s.stack.len()) { i => i.to_f64() } } }
-        let result = Value { kind: .List, pairlist: true }
-        let frames = s.stack.clone()
-        for scope in frames {
-            if name == "sys.frames" {
-                s.captures += 1
-                result.items.push(Value { kind: .Environment, id: scope })
-            } else if s.frames[scope].invocation is .Some(id) { result.items.push(quoted(mut s,scope,id,"quote",0)?) }
-        }
-        if result.items.is_empty() { return Value {} }
-        return result
-    }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     let x = args[0]
     match name {
+        "enquote" => enquote_value(x)?
         "all.vars" | "all.names" => language_symbols(name,args,names)?
         "removeSource" => {
             let copy = x.clone()
@@ -165,10 +166,12 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
             copy
         }
         "eval.parent" => {
-            let n = checked_count(io_number(args,names,"n",1,1.0))?
-            let depth = s.stack.len()
-            let scope = if n >= depth { 0 } else { s.stack[depth-n-1] }
-            language_builtin(mut s,scope,"eval",[x.clone()],[""])?
+            let slots = match_evaluated(["expr","n"],args,names)?
+            let .Some(i) = slots[0] else { fail Error { message: "missing 'expr' argument" } }
+            let n = if slots[1] is .Some(j) { stack_index(args[j],"n")? } else { 1i64 }
+            if n < 0 { fail Error { message: "invalid 'n' value" } }
+            let scope = caller_scope(s,env,n.to_u64())
+            eval_in_scope(mut s,env,[args[i].clone(),Value { kind: .Environment,id: scope }],["",""])?
         }
         "match.fun" => {
             if x.kind is .Closure | .Builtin { return x.clone() }

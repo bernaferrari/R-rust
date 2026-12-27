@@ -96,47 +96,6 @@ priv fn axis_labels(v: Value, axis: u64) -> Vec<str> {
     []
 }
 
-priv fn matrix_indices(v: Value, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u64> fails { Error } {
-    if cols.len() > 0 && rows.len() > MAX_LENGTH / cols.len() {
-        fail Error { message: "vector too large" }
-    }
-    let indices: Vec<u64> = []
-    for j in cols {
-        if j != NA_INDEX && j >= v.dim[1] { fail Error { message: "subscript out of bounds" } }
-        for i in rows {
-            if i != NA_INDEX && i >= v.dim[0] { fail Error { message: "subscript out of bounds" } }
-            indices.push(if i == NA_INDEX || j == NA_INDEX { NA_INDEX } else { j * v.dim[0] + i })
-        }
-    }
-    indices
-}
-
-priv fn matrix_subset(v: Value, a: Value, b: Value, drop: bool) -> Value fails { Error } {
-    let row_labels = axis_labels(v, 0)
-    let col_labels = axis_labels(v, 1)
-    let rows = subscripts(a, v.dim[0], row_labels)?
-    let cols = subscripts(b, v.dim[1], col_labels)?
-    let result = gather(v, matrix_indices(v, rows, cols)?, false)
-    if !drop || (rows.len() != 1 && cols.len() != 1) { result.dim = [rows.len(), cols.len()] }
-    if !row_labels.is_empty() || !col_labels.is_empty() {
-        let labels = Value { kind: .List }
-        for axis in 0..2 {
-            let label = Value {}
-            if axis == 0 && !row_labels.is_empty() {
-                label = gather(Value { kind: .Character, strings: row_labels.clone() }, rows, false)
-            } else if axis == 1 && !col_labels.is_empty() {
-                label = gather(Value { kind: .Character, strings: col_labels.clone() }, cols, false)
-            }
-            if result.dim.is_empty() && label.len() == result.len() && label.len() > 1 {
-                result.names = label.strings.clone()
-            }
-            labels.items.push(move label)
-        }
-        if !result.dim.is_empty() { result.attrs.insert("dimnames", move labels) }
-    }
-    result
-}
-
 priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len()==1 && name=="[" {
         if args[0].pairlist { return list_from_vector(args[0]) }
@@ -153,32 +112,41 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         let i = name_index(v.names, args[1].text(0), true)
         return v.at(i)
     }
-    let two_axes = args.len() > 2 && names.get_cloned(2) != .Some("drop") && names.get_cloned(2) != .Some("exact")
+    // Named controls may precede, follow, or separate the indices.
+    // Keep the original argument slots so large selectors stay borrowed.
+    let selectors: Vec<u64> = []
+    for j in 1..args.len() {
+        let label = names.get_cloned(j) ?? ""
+        if label != "drop" && !(name == "[[" && label == "exact") { selectors.push(j) }
+    }
+    if selectors.is_empty() {
+        if name == "[" { return v.clone() }
+        fail Error { message: "no index specified" }
+    }
+    let two_axes = selectors.len() > 1
     let drop = numeric_arg(args, names, "drop", std.u64.MAX, 1.0) != 0.0
-    if name == "[[" && two_axes && v.classes.contains("data.frame") {
-        let selected = frame_subset(args, true, true)?
-        if selected.len() != 1 { fail Error { message: "subscript out of bounds" } }
-        return selected.at(0)
-    }
-    if name == "[" && v.classes.contains("data.frame") {
-        return frame_subset(args, two_axes, drop)?
-    }
-    if two_axes {
-        if v.dim.len() != 2 { fail Error { message: "incorrect number of dimensions" } }
-        let result = matrix_subset(v, args[1], args[2], drop)?
+    let partial = numeric_arg(args, names, "exact", std.u64.MAX, 1.0) == 0.0
+    if v.classes.contains("data.frame") && (name == "[" || two_axes) {
+        if selectors.len() > 2 { fail Error { message: "incorrect number of dimensions" } }
+        let data = [v.clone()]
+        for j in selectors { data.push(args[j].clone()) }
+        let result = frame_subset(data,two_axes,drop || name == "[[")?
         if name == "[[" {
             if result.len() != 1 { fail Error { message: "subscript out of bounds" } }
             return result.at(0)
         }
         return result
     }
+    if two_axes { return array_subset(v,args,selectors,name == "[[",drop,partial)? }
+    let sub = args[selectors[0]]
     if name == "[[" {
-        if args[1].len() == 0 { fail Error { message: "attempt to select less than one element in get1index" } }
+        if sub.len() == 0 { fail Error { message: "attempt to select less than one element in get1index" } }
+        if sub.len() > 160 { fail Error { message: "recursive indexing nested too deeply" } }
         let current = v.clone()
-        for j in 0..args[1].len() {
-            let index = args[1].at(j)
+        for j in 0..sub.len() {
+            if j+1 < sub.len() && !recursive_value(current) { fail Error { message: "attempt to select more than one element in get1index" } }
+            let index = sub.at(j)
             let i = if index.kind is .Character {
-                let partial = numeric_arg(args, names, "exact", std.u64.MAX, 1.0) == 0.0
                 let labels = if current.dim.len()==1 { axis_labels(current,0) } else { current.names.clone() }
                 name_index(labels, index.text(0), partial)
             } else if index.kind is .Logical {
@@ -195,17 +163,17 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         }
         return current
     }
-    if coordinate_matrix(v, args[1]) { return gather(v, coordinate_indices(v, args[1])?, false) }
+    if coordinate_matrix(v, sub) { return gather(v, coordinate_indices(v, sub)?, false) }
     if v.classes.contains("factor") && io_flag(args, names, "drop", std.u64.MAX, false) {
-        return grouped_factor(gather(v, subscripts(args[1], v.len(), v.names)?, true), true)?
+        return grouped_factor(gather(v, subscripts(sub, v.len(), v.names)?, true), true)?
     }
-    if args[1].kind is .Missing {
+    if sub.kind is .Missing {
         if v.pairlist { return list_from_vector(v) }
         return v.clone()
     }
     if v.dim.len()==1 {
         let labels = vector_names(v)
-        let idx = subscripts(args[1],v.len(),labels.strings)?
+        let idx = subscripts(sub,v.len(),labels.strings)?
         let result = gather(v,idx,false)
         if !drop || result.len()!=1 {
             result.dim=[result.len()]
@@ -216,24 +184,32 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         }
         return result
     }
-    gather(v, subscripts(args[1], v.len(), v.names)?, true)
+    gather(v, subscripts(sub, v.len(), v.names)?, true)
 }
 
-priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>) -> Vec<u64> fails { Error } {
-    if args.len() == 4 && v.dim.len() == 2 {
-        let rows = subscripts(args[1], v.dim[0], axis_labels(v, 0))?
-        let cols = subscripts(args[2], v.dim[1], axis_labels(v, 1))?
-        return matrix_indices(v, rows, cols)?
+priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>, single: bool) -> Vec<u64> fails { Error } {
+    if args.len() > 3 {
+        let selectors: Vec<u64> = []
+        for i in 1..(args.len()-1) { selectors.push(i) }
+        return array_selection(v,args,selectors,single,false)?.offsets
     }
     if args.len() != 3 { fail Error { message: "incorrect number of subscripts" } }
-    if coordinate_matrix(v, args[1]) { return coordinate_indices(v, args[1])? }
+    if !single && coordinate_matrix(v, args[1]) { return coordinate_indices(v, args[1])? }
+    if single && args[1].kind == .Logical {
+        if args[1].len() != 1 || args[1].is_na(0) || args[1].numeric_at(0) == 0.0 {
+            fail Error { message: "subscript out of bounds" }
+        }
+        return [0]
+    }
     if args[1].kind != .Character { return subscripts(args[1], v.len(), labels)? }
+    if args[1].len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }
     let idx: Vec<u64> = []
     while labels.len() < v.len() { labels.push("") }
     for i in 0..args[1].len() {
         let key = args[1].text(i)
         let existing = name_index(labels, key, false)
         if existing == NA_INDEX {
+            if labels.len() >= MAX_LENGTH { fail Error { message: "vector too large" } }
             idx.push(labels.len())
             labels.push(move key)
         } else { idx.push(existing) }
@@ -242,22 +218,32 @@ priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>) ->
 }
 
 priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
+    if args.len() == 2 && name == "[<-" {
+        return replace_subset(name,[args[0].clone(),Value { kind: .Missing },args[1].clone()])?
+    }
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
+    if v.len() > MAX_LENGTH { fail Error { message: "vector too large" } }
     if v.classes.contains("data.frame") { return replace_frame(name, args)? }
     if name=="[[<-" && args.len()==3 && args[1].len()>1 && recursive_value(v) {
         return replace_nested(v,args[1],args[2])?
+    }
+    if name == "[[<-" && args.len() == 3 && args[1].len() != 1 {
+        fail Error { message: "subscript out of bounds" }
     }
     if v.pairlist || v.kind==.Language { return pair_replacement(v,name,args)? }
     if v.is_reference() { fail Error { message:"object of type '${storage_name(v.kind)}' is not subsettable" } }
     let rhs = args[args.len() - 1]
     let labels = if v.dim.len()==1 { axis_labels(v,0) } else { v.names.clone() }
-    let idx = replacement_indices(v, args, mut labels)?
     let single = name != "[<-"
+    let idx = replacement_indices(v,args,mut labels,single)?
     if single && v.classes.contains("factor") && rhs.len() != 1 { fail Error { message: "invalid factor replacement" } }
     if single && idx.len() != 1 { fail Error { message: "subscript out of bounds" } }
     if recursive_value(v) && rhs.kind is .Null {
-        if args.len()==4 && single { fail Error { message:"incompatible types (from list to NULL) in [[ assignment" } }
+        if args.len()>3 {
+            if single { fail Error { message:"incompatible types (from list to NULL) in [[ assignment" } }
+            if !idx.is_empty() { fail Error { message: "replacement has length zero" } }
+        }
         if single && (idx.is_empty() || idx[0]>=v.len()) { return v.clone() }
         let deleted: Set<u64> = Set.new()
         let any_deleted=false
@@ -279,8 +265,12 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     let boxed = (single && (name == "$<-" || recursive_value(v))) ||
         (recursive_value(v) && (rhs.is_reference() || rhs.kind==.Language))
+    if single && !boxed && rhs.len() > 1 { fail Error { message: "more elements supplied than there are to replace" } }
     if !boxed && rhs.len() == 0 && !idx.is_empty() {
         fail Error { message: "replacement has length zero" }
+    }
+    if args.len() > 3 && !boxed && rhs.len() > 0 && idx.len() % rhs.len() != 0 {
+        fail Error { message: "number of items to replace is not a multiple of replacement length" }
     }
     let n = v.len()
     let replacements: Map<u64, u64> = Map.new()
@@ -326,12 +316,16 @@ priv fn coordinate_matrix(x: Value, sub: Value) -> bool {
 }
 
 priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
+    if !coordinate_matrix(x,sub) { fail Error { message: "invalid subscript matrix" } }
+    let strides = array_strides(x)?
     let n = sub.dim[0]
+    if n > MAX_LENGTH / x.dim.len() || sub.len() != n*x.dim.len() {
+        fail Error { message: "invalid subscript matrix" }
+    }
     let positions: Vec<u64> = Vec.filled(n, 0)
     let omit = Vec.filled(n, false)
-    let stride: u64 = 1
     for axis in 0..x.dim.len() {
-        let labels = axis_labels(x, axis)
+        let labels = if sub.kind == .Character { axis_labels(x,axis) } else { [] }
         for i in 0..n {
             let k = axis*n+i
             if k >= sub.len() { fail Error { message: "invalid subscript matrix" } }
@@ -345,9 +339,8 @@ priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
                     v.to_u64()-1
                 }
             if offset >= x.dim[axis] { fail Error { message: "subscript out of bounds" } }
-            if positions[i] != NA_INDEX { positions[i] += offset*stride }
+            if positions[i] != NA_INDEX { positions[i] += offset*strides[axis] }
         }
-        stride *= x.dim[axis]
     }
     let out: Vec<u64> = []
     for i in 0..n { if !omit[i] { out.push(positions[i]) } }

@@ -4,8 +4,13 @@ priv fn stored_symbol(s: Runtime, env: u64, node: u64) -> Option<Sexp> {
     if node >= s.code.len() { return .None }
     let symbol = s.code[node]
     if !(symbol.kind is .Symbol | .Quoted) || named_constant(symbol).is_some() { return .None }
-    let .Some(scope) = locate_binding(s,env,symbol.text) else { return .None }
-    let .Some(binding) = s.frames[scope].locals.get_view(symbol.text) else { return .None }
+    if dots_number(symbol.text).is_some() && dots_scope(s,env).is_some() { return .None }
+    binding_handle(s,env,symbol.text)
+}
+
+priv fn binding_handle(s: Runtime, env: u64, key: str) -> Option<Sexp> {
+    let .Some(scope) = locate_binding(s,env,key) else { return .None }
+    let .Some(binding) = s.frames[scope].locals.get_view(key) else { return .None }
     match binding {
         .Stored(handle) => .Some(handle)
         .Lazy(id) => s.promises[id].result
@@ -18,11 +23,16 @@ priv fn share_assignment(mut s: Runtime, env: u64, lhs: u64, rhs: u64, outer: bo
     if !(node.kind is .Symbol | .Quoted) { return false }
     let .Some(handle) = stored_symbol(s,env,rhs) else { return false }
     let target = if outer { locate_binding(s,s.frames[env].parent ?? 0,node.text) ?? 0 } else { env }
-    if s.frames[target].locals.get_view(node.text) is .Some(.Active(_)) { return false }
-    check_binding(s,target,node.text)?
-    if target == 0 && node.text == ".Random.seed" { s.seed_changed = true }
-    let _ = heap_symbol(mut s.heap,node.text)
-    s.frames[target].locals.insert(node.text.clone(),.Stored(handle))
+    share_handle(mut s,target,node.text,handle)?
+}
+
+priv fn share_handle(mut s: Runtime, target: u64, key: str, handle: Sexp) -> bool fails { Error } {
+    if !heap_valid(s.heap,handle) { fail stale_sexp() }
+    if s.frames[target].locals.get_view(key) is .Some(.Active(_)) { return false }
+    check_binding(s,target,key)?
+    if target == 0 && key == ".Random.seed" { s.seed_changed = true }
+    let _ = heap_symbol(mut s.heap,key)
+    s.frames[target].locals.insert(key.clone(),.Stored(handle))
     true
 }
 
@@ -31,7 +41,7 @@ priv fn share_assignment(mut s: Runtime, env: u64, lhs: u64, rhs: u64, outer: bo
 // pass only releases immutable vector storage and never runs guest code.
 priv fn trim_binding_heap(mut s: Runtime) {
     if s.heap.allocations < std.num.max(65536,s.heap.threshold*2) { return }
-    let handles: Vec<Sexp> = []
+    let handles = s.vm_roots.clone()
     for frame in s.frames {
         for key in frame.locals.keys_view() {
             if frame.locals.get_view(key) is .Some(.Stored(h)) { handles.push(h) }
@@ -138,16 +148,30 @@ pub fn Session.define_var(mut s: Session, symbol: Sexp, value: Sexp, environment
     s.runtime.frames[env].locals.insert(move name,move binding)
 }
 
+// PRCODE can be either syntax or an executable BCODESXP. The expression
+// used for substitute() remains distinct from the code used for forcing.
+priv fn install_promise_source(mut s: Runtime, env: u64, expr: Value) -> Promise fails { Error } {
+    let p = Promise { env }
+    // A forced argument with node and environment zero has no syntax.
+    if s.code.is_empty() { s.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 }) }
+    if expr.kind == .Expression && expr.bytecode is .Some(id) {
+        if id >= s.gnu_code.len() || s.gnu_code[id].constants.is_empty() { fail bc_invalid() }
+        let syntax = s.gnu_code[id].constants[0].clone()
+        p.node = install_language(mut s,syntax,0)?
+        p.plan = s.gnu_code[id].plan
+        if p.plan.is_some() { p.bytecode = .Some(id) }
+    } else {
+        p.node = install_language(mut s,expr,0)?
+    }
+    p
+}
+
 pub fn Session.promise(mut s: Session, expression: Sexp, environment: Sexp) -> Sexp fails { Error } {
     let env = sexp_index(s.runtime.heap,environment,.Environment)?
     let expr = s.value(expression)?
-    // Zero is reserved for the synthetic node of an already evaluated argument.
-    if s.runtime.code.is_empty() {
-        s.runtime.code.push(rblood.syntax.Node { kind: .Missing,offset: 0 })
-    }
-    let node = install_language(mut s.runtime,expr,0)?
+    let p = install_promise_source(mut s.runtime,env,expr)?
     let id = s.runtime.promises.len()
-    s.runtime.promises.push(Promise { node,env })
+    s.runtime.promises.push(move p)
     heap_reference(mut s.runtime.heap,.Promise,id)
 }
 
@@ -170,6 +194,7 @@ pub fn Session.force(mut s: Session, x: Sexp) -> Sexp fails { Error } {
     s.runtime.steps = 0
     let _ = force_promise(mut s.runtime,id,"",0) catch {
         Error { message,call } => fail Error { message,call }
+        Jump.Reported(error) => fail error
         _ => fail Error { message: "invalid control transfer from a promise" }
     }
     s.promise_value(x)?
@@ -184,6 +209,7 @@ pub fn Session.eval_sexp(mut s: Session, x: Sexp, environment: Sexp) -> Sexp fai
     s.runtime.steps = 0
     let value = language_builtin(mut s.runtime,env,"eval",[expr],[""]) catch {
         Error { message,call } => fail Error { message,call }
+        Jump.Reported(error) => fail error
         _ => fail Error { message: "invalid non-local control transfer" }
     }
     s.sexp(move value)?
@@ -195,7 +221,7 @@ priv fn result_binding(s: Runtime, root: u64) -> Option<Sexp> {
     let node = s.code[root]
     if node.kind == .Call && node.args.len() == 3 {
         let op = s.code[node.args[0]]
-        if (op.kind is .Symbol | .Quoted) && (op.text is "<-" | "=" | "<<-") {
+        if (op.kind is .Symbol | .Quoted) && (op.text is "<-" | "=" | "<<-") && locate_binding(s,0,op.text).is_none() {
             return stored_symbol(s,0,node.args[1])
         }
     }

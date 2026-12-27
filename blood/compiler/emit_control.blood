@@ -1,0 +1,197 @@
+namespace rblood
+
+priv fn bc_branch(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64) fails { Error } {
+    bc_child(mut s,mut out,expr.items[1],depth)?
+    bc_put(mut out,3,index)
+    let other = bc_placeholder(mut out)
+    bc_child(mut s,mut out,expr.items[2],depth)?
+    out.words.nums.push(2.0)
+    let end = bc_placeholder(mut out)
+    bc_patch(mut out,other)
+    if expr.items.len() == 4 { bc_child(mut s,mut out,expr.items[3],depth)? }
+    else {
+        out.words.nums.push(17.0)
+        out.words.nums.push(15.0)
+    }
+    bc_patch(mut out,end)
+}
+
+// Keep a real loop context even for syntactically simple bodies. A
+// promise or an eval() may target the loop from a different VM activation.
+priv fn bc_loop(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64, name: str) fails { Error } {
+    let iteration = name == "for"
+    let flag: u64 = if iteration { 1 } else { 0 }
+    if iteration {
+        bc_child(mut s,mut out,expr.items[2],depth)?
+        let variable = bc_add(mut out,expr.items[1])
+        bc_put(mut out,11,index)
+        out.words.nums.push(variable.to_f64())
+        let context = out.words.nums.len()+1
+        out.words.nums.push(context.to_f64())
+    }
+    bc_put(mut out,7,flag)
+    let exit = bc_placeholder(mut out)
+    let start = out.words.nums.len()
+    let branch: u64 = 0
+    if iteration {
+        out.words.nums.push(2.0)
+        branch = bc_placeholder(mut out)
+    } else if name == "while" {
+        bc_child(mut s,mut out,expr.items[1],depth)?
+        bc_put(mut out,3,index)
+        branch = bc_placeholder(mut out)
+    }
+    let body = out.words.nums.len()
+    bc_child(mut s,mut out,expr.items[expr.items.len()-1],depth)?
+    out.words.nums.push(4.0)
+    if iteration {
+        bc_patch(mut out,branch)
+        bc_put(mut out,12,body)
+    } else {
+        bc_put(mut out,2,start)
+        if name == "while" { bc_patch(mut out,branch) }
+    }
+    bc_patch(mut out,exit)
+    bc_put(mut out,8,flag)
+    out.words.nums.push(if iteration { 13.0 } else { 17.0 })
+    out.words.nums.push(15.0)
+}
+
+priv fn bc_switch_static(expr: Value) -> bool {
+    let defaults: u64 = 0
+    let named = false
+    for i in 2..expr.items.len() {
+        let x = expr.items[i]
+        if x.kind == .Symbol && x.text(0) == "..." { return false }
+        if (expr.names.get_cloned(i) ?? "").is_empty() { defaults += 1 } else { named = true }
+    }
+    // With multiple unnamed alternatives the interpreted special can
+    // distinguish duplicate defaults from legitimate numeric switches.
+    !named || defaults <= 1
+}
+
+priv fn bc_switch(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64) fails { Error } {
+    bc_child(mut s,mut out,expr.items[1],depth)?
+    bc_put(mut out,102,index)
+    let keys = bc_placeholder(mut out)
+    let chars = bc_placeholder(mut out)
+    let nums = bc_placeholder(mut out)
+    let exits: Vec<u64> = []
+    let positions = Value { kind: .Integer }
+    let empty: Option<u64> = .None
+    for i in 2..expr.items.len() {
+        let here = out.words.nums.len()
+        if expr.items[i].kind == .Missing {
+            positions.nums.push((empty ?? here).to_f64())
+            if empty.is_some() { continue }
+            empty = .Some(here)
+            let error = as_call([symbol("stop"),string("empty alternative in numeric switch")],[])?
+            bc_child(mut s,mut out,error,depth)?
+        } else {
+            positions.nums.push(here.to_f64())
+            bc_child(mut s,mut out,expr.items[i],depth)?
+        }
+        out.words.nums.push(2.0)
+        exits.push(bc_placeholder(mut out))
+    }
+    let none = out.words.nums.len()
+    positions.nums.push(none.to_f64())
+    out.words.nums.push(17.0)
+    out.words.nums.push(15.0)
+    for label in exits { bc_patch(mut out,label) }
+
+    // Numeric alternatives count empty slots. Character alternatives
+    // fall through to the first following nonempty expression.
+    let next = none.to_f64()
+    let fallback = next
+    let n = expr.items.len()-2
+    let offsets = Vec.filled(n,next)
+    let j = n
+    while j > 0 {
+        j -= 1
+        if expr.items[j+2].kind != .Missing { next = positions.nums[j] }
+        offsets[j] = next
+    }
+    let labels = Value { kind: .Character }
+    let named = Value { kind: .Integer }
+    for i in 0..n {
+        let key = expr.names.get_cloned(i+2) ?? ""
+        if key.is_empty() { fallback = offsets[i] }
+        else {
+            labels.strings.push(key.clone())
+            named.nums.push(offsets[i])
+        }
+    }
+    if labels.strings.is_empty() {
+        labels = Value {}
+        named = Value {}
+    } else {
+        labels.strings.push("")
+        named.nums.push(fallback)
+    }
+    let a = bc_add(mut out,labels)
+    let b = bc_add(mut out,named)
+    let c = bc_add(mut out,positions)
+    out.words.nums[keys] = a.to_f64()
+    out.words.nums[chars] = b.to_f64()
+    out.words.nums[nums] = c.to_f64()
+}
+
+priv fn bc_emit_control(mut s: Runtime, mut out: GnuCode, expr: Value, index: u64, depth: u64, name: str) -> bool fails { Error } {
+    let n = expr.items.len()-1
+    let supported = match name {
+        "{" => true
+        "(" | "repeat" => n == 1
+        "if" => n == 2 || n == 3
+        "while" | "&&" | "||" => n == 2
+        "for" => n == 3 && expr.items[1].kind == .Symbol
+        "return" => n <= 1
+        "next" | "break" => n == 0
+        "switch" => n >= 1 && bc_switch_static(expr)
+        "<-" | "=" | "<<-" => n == 2 && expr.items[1].kind == .Symbol
+        _ => false
+    }
+    if !supported { return false }
+    bc_put(mut out,123,index)
+    let guard = bc_placeholder(mut out)
+    match name {
+        "{" => {
+            if n == 0 { out.words.nums.push(17.0); out.words.nums.push(15.0) }
+            for i in 1..expr.items.len() {
+                if i > 1 { out.words.nums.push(4.0) }
+                bc_child(mut s,mut out,expr.items[i],depth)?
+            }
+        }
+        "(" => {
+            bc_child(mut s,mut out,expr.items[1],depth)?
+            out.words.nums.push(94.0)
+        }
+        "if" => bc_branch(mut s,mut out,expr,index,depth)?
+        "for" | "repeat" | "while" => bc_loop(mut s,mut out,expr,index,depth,name)?
+        "next" | "break" => out.words.nums.push(if name == "next" { 9.0 } else { 10.0 })
+        "return" => {
+            if n == 0 { out.words.nums.push(17.0) }
+            else { bc_child(mut s,mut out,expr.items[1],depth)? }
+            out.words.nums.push(103.0)
+        }
+        "&&" | "||" => {
+            let op: u64 = if name == "&&" { 88 } else { 90 }
+            bc_child(mut s,mut out,expr.items[1],depth)?
+            bc_put(mut out,op,index)
+            let end = bc_placeholder(mut out)
+            bc_child(mut s,mut out,expr.items[2],depth)?
+            bc_put(mut out,op+1,index)
+            bc_patch(mut out,end)
+        }
+        "switch" => bc_switch(mut s,mut out,expr,index,depth)?
+        "<-" | "=" | "<<-" => {
+            bc_child(mut s,mut out,expr.items[2],depth)?
+            let lhs = bc_add(mut out,expr.items[1])
+            bc_put(mut out,if name == "<<-" { 95 } else { 22 },lhs)
+            out.words.nums.push(15.0)
+        }
+        _ => fail bc_invalid()
+    }
+    bc_patch(mut out,guard)
+    true
+}
