@@ -102,7 +102,12 @@ pub fn Session.complex_elt(s: Session, x: Sexp, i: u64) -> RComplex fails { Erro
     items[i]
 }
 
-pub fn Session.vector_elt(s: Session, x: Sexp, i: u64) -> Sexp fails { Error } {
+pub fn Session.vector_elt(mut s: Session, x: Sexp, i: u64) -> Sexp fails { Error } {
+    if s.type_of(x)? == .String { return s.string_elt(x,i)? }
+    child_handle(s,x,i)?
+}
+
+priv fn child_handle(s: Session, x: Sexp, i: u64) -> Sexp fails { Error } {
     if i >= s.xlength(x)? { fail Error { message: "subscript out of bounds" } }
     let .Children(items) = s.runtime.heap.slots[x.slot-1].payload else { fail Error { message: "not a vector of handles" } }
     items[i]

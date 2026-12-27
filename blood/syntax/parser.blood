@@ -10,8 +10,15 @@ pub fn parse(source: str) -> Program fails { Error } {
 /// Top-level expression limits apply after a complete statement. Nested
 /// blocks and separators inside literals are handled by the normal grammar.
 pub fn parse_count(source: str, limit: u64) -> (Program,u64) fails { Error } {
+    parse_recorded(source,limit,false)?
+}
+
+/// Capture terminal spellings and completed expression spans in one pass.
+/// The normal evaluator leaves both buffers empty.
+pub fn parse_recorded(source: str, limit: u64, capture: bool) -> (Program,u64) fails { Error } {
     if limit == 0 { return (Program {},0) }
-    let p = Parser { tokens: lex(source)?, limit }
+    let tokens: Vec<SourceToken> = []
+    let p = Parser { tokens: scan_tokens(source,capture,mut tokens)?,limit,capture }
     let roots = p.statements(false)?
     if p.placeholders != 0 {
         for n in p.nodes {
@@ -21,11 +28,17 @@ pub fn parse_count(source: str, limit: u64) -> (Program,u64) fails { Error } {
         }
     }
     let next = p.current().offset
-    (Program { nodes: p.nodes, spans: p.spans, roots },next)
+    if capture {
+        while !tokens.is_empty() && tokens[tokens.len()-1].start >= next { let _ = try tokens.pop() }
+        label_calls(mut tokens)
+    }
+    (Program { nodes: p.nodes, spans: p.spans,roots,tokens,reductions: p.reductions },next)
 }
 
 priv struct Parser {
     tokens: Vec<Token>
+    capture: bool = false
+    reductions: Vec<(u64,u64)> = []
     pos: u64 = 0
     limit: u64 = std.u64.MAX
     nodes: Vec<Node> = []
@@ -122,11 +135,21 @@ priv fn precedence(op: str) -> u64 {
 
 // Parentheses and subscripts ignore newlines; scripts and blocks stop at
 // a newline after a complete expression. After an operator, both continue.
+// Store the first and last token offsets, including delimiters. Reducing
+// each left operand before extending it retains left-associative trees.
+priv fn Parser.reduce(mut p: Parser, start: u64) {
+    let end = p.pos
+    while end > 0 && p.tokens[end-1].text == "\n" { end -= 1 }
+    if end > 0 { p.reductions.push((start,p.tokens[end-1].offset)) }
+}
+
 priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fails { Error } {
     if p.depth >= 128 { fail p.error("expression nested too deeply") }
     p.depth += 1
     p.newlines()
+    let start = p.current().offset
     let lhs = p.prefix(joined)?
+    if p.capture { p.reduce(start) }
     let compared = false
     loop {
         if joined { p.newlines() }
@@ -157,6 +180,7 @@ priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fail
                 _ => p.call(op, offset, [lhs, rhs]),
             }
         }
+        if p.capture { p.reduce(start) }
     }
     p.depth -= 1
     lhs

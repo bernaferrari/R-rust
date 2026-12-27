@@ -14,7 +14,7 @@ priv fn range_match(name: str, args: Vec<Value>, names: Vec<str>, table: Compact
         let value = 0.0
         if text_table || query.kind == .Character {
             let label = query.text(i)
-            if std.num.parse_i64(label) is .Some(n) && std.text.show(n) == label { value = n.to_f64() }
+            if (try std.num.parse_i64(label)) is .Ok(n) && std.text.show(n) == label { value = n.to_f64() }
             else { canonical = false }
         } else { value = query.numeric_at(i) }
         let offset = (value-table.first)*table.step
@@ -92,6 +92,10 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
     if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") &&
         args[1].classes.is_empty() && (args[1].kind == .Integer || args[0].kind != .Character || args[1].kind == .Character) {
         return range_match(name,args,names,table)?
+    }
+    if args[0].mapping.is_some() && args.len() == 2 && args[0].classes.is_empty() && args[0].names.is_empty() &&
+        args[0].dim.is_empty() && !args[0].s4 && (name is "[" | "[[" | ".subset" | ".subset2") {
+        return .Some(mapping_select(args[0],args[1],name is "[[" | ".subset2")?)
     }
     if wrapper_query(name,args[0],args,names) is .Some(result) { return .Some(result.clone()) }
     for x in args {

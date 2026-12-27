@@ -79,23 +79,27 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
             std.text.join(lines.strings,"\n")
         } else { file_text(s.files,args[j].text(0))? }
     } else { fail Error { message: "parse requires text or a file" } }
-    let (parsed,consumed) = rblood.syntax.parse_count(source,limit) catch {
-        rblood.syntax.Error { message, offset } => fail Error { message: "at byte $offset: $message" }
+    let keep = s.options.lookup("keep.source") ?? logical(false)
+    let retain = io_flag(args,names,"keep.source",6,condition_true(keep)?)
+    let data = s.options.lookup("keep.parse.data") ?? logical(true)
+    let capture = retain && condition_true(data)?
+    let (parsed,consumed) = rblood.syntax.parse_recorded(source,limit,capture) catch {
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
     }
     if connection is .Some(id) && consumed < source.len() {
         s.files.connections[id].pending.push("${source[consumed..]}\n")
     }
-    let spans = parsed.spans.clone()
+    let spans = std.mem.take(mut parsed.spans)
+    let tokens = std.mem.take(mut parsed.tokens)
+    let reductions = std.mem.take(mut parsed.reductions)
     let roots = install_program(mut s,move parsed)
     let items: Vec<Value> = []
     for id in roots { items.push(quoted(mut s,env,id,"quote",0)?) }
     s.visible = true
     let out = as_expression(move items,[])
-    let keep = s.options.lookup("keep.source") ?? logical(false)
-    if io_flag(args,names,"keep.source",6,condition_true(keep)?) {
+    if retain {
         let filename = io_string(args,names,"file",0,"<text>")
-        let data = s.options.lookup("keep.parse.data") ?? logical(true)
-        attach_source(mut out,source[0..consumed],spans,filename,condition_true(data)?)?
+        attach_source(mut out,source[0..consumed],spans,filename,capture,tokens,reductions)?
     }
     out
 }

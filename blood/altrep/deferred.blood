@@ -79,6 +79,10 @@ priv fn deferred_operation(name: str, x: Value, args: Vec<Value>, names: Vec<str
         let single = name is "[[" | ".subset2"
         if x.sequence.is_none() {
             let sub = args[1].materialized()?
+            if single && sub.kind == .Logical {
+                if sub.len() != 1 || !condition_true(sub)? || x.len() == 0 { fail Error { message: "subscript out of bounds" } }
+                return .Some(x.at(0))
+            }
             let indices = subscripts(sub,x.len(),[])?
             if single && (sub.len() != 1 || indices.len() != 1 || indices[0] >= x.len()) {
                 fail Error { message: "subscript out of bounds" }
@@ -121,7 +125,7 @@ pub fn Session.string_region(mut s: Session, x: Sexp, start: u64, count: u64) ->
                 labels.strings.push(std.text.show(number.to_i64()))
             }
         }
-        _ => return s.vector_region(x,start,count)?
+        _ => return child_handles(s,x,start,count)?
     }
     let result: Vec<Sexp> = []
     for i in 0..count {

@@ -42,6 +42,7 @@ pub struct Value {
     pub compact: bool = false
     pub sequence: Option<CompactRange> = .None
     pub deferred: Option<DeferredText> = .None
+    priv mapping: Option<FileMapping> = .None
     pub wrapper: Option<WrapperMeta> = .None
     pub formal: bool = false
     pub missing_level: Option<u64> = .None
@@ -58,6 +59,7 @@ pub struct Error {
 }
 
 pub fn Value.len(v: Value) -> u64 {
+    if v.mapping is .Some(m) { return m.count() }
     if v.sequence is .Some(seq) { return seq.count }
     if v.deferred is .Some(fmt) { return fmt.data.len() }
     match v.kind {
@@ -69,7 +71,10 @@ pub fn Value.len(v: Value) -> u64 {
     }
 }
 
-pub fn Value.is_na(v: Value, i: u64) -> bool { i < v.na.len() && v.na[i] }
+pub fn Value.is_na(v: Value, i: u64) -> bool {
+    if v.mapping is .Some(m) { return i < m.count() && is_na_real(m.number(i)) }
+    i < v.na.len() && v.na[i]
+}
 pub fn Value.is_numeric(v: Value) -> bool { v.kind is .Logical | .Integer | .Double }
 // These scalar objects carry identity or a name, not a vector payload.
 pub fn Value.is_reference(v: Value) -> bool { v.kind is .ExternalPtr | .WeakRef | .Closure | .Builtin | .Environment | .Symbol }
@@ -104,6 +109,7 @@ pub fn argument(names: Vec<str>, key: str, position: u64) -> Option<u64> {
 }
 
 pub fn Value.is_nan(v: Value, i: u64) -> bool {
+    if v.mapping is .Some(m) { return i < m.count() && !v.is_na(i) && m.number(i).is_nan() }
     !v.is_na(i) && ((i < v.nums.len() && v.nums[i].is_nan()) ||
         (i < v.imag.len() && v.imag[i].is_nan()))
 }
@@ -113,7 +119,7 @@ pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
     if v.is_na(i) { return missing(v.kind) }
     if v.kind == .Character && (v.sequence.is_some() || v.deferred.is_some()) { return string(v.text(i)) }
-    if v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
+    if v.mapping.is_some() || v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
     match v.kind {
         .List | .Expression | .Language => v.items[i].clone()
         .Character => {

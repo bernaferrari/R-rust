@@ -4,9 +4,9 @@ namespace rblood
 // before evaluating any argument, including when GETINTLBUILTIN opens
 // a frame that will be completed later by CALLBUILTIN.
 priv fn internal_value_name(name: str) -> bool {
-    if name is "wrap_meta" | "tryWrap" { return true }
+    if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" { return true }
     if inspection_name(name) && !(name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getSrcref" |
-        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" | "browser" | ".primTrace" | ".primUntrace") { return true }
+        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" | "browser" | "debuggingState" | "tracingState" | ".primTrace" | ".primUntrace") { return true }
     if name is "lapply" | "vapply" | "mapply" { return true }
     if compiler_internal_name(name) || internal_condition_name(name) || lookup_internal_name(name) ||
         is_resource_builtin(name) || sexp_builtin_name(name) || is_lazy_builtin(name) { return true }
@@ -74,7 +74,9 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
 
 priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
-    if name is "wrap_meta" | "tryWrap" { return wrap_vector(name,args)? }
+    if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" {
+        return internal_altrep(mut s,name,args)?
+    }
     if name == "traceback" { return inspection_builtin(mut s,env,name,args,[".internal"])? }
     if name is "besselI" | "besselK" { return bessel_vector(name,args,names,true)? }
     if name is "lapply" | "vapply" | "mapply" { return mapping_internal(mut s,env,name,args)? }

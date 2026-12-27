@@ -203,6 +203,7 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
 // Level three also compiles loops entered directly from the top level.
 // Nested loops are part of the surrounding plan, including their targets.
 priv fn eval_submission(mut s: Runtime, node: u64) -> Value fails { Error, Jump } {
+    if s.frames[0].stepping || debugging_source(s) { return eval_statement(mut s,0,node)? }
     if s.jit_level == 3 && s.code[node].kind == .Call && !s.code[node].args.is_empty() {
         let head = s.code[s.code[node].args[0]]
         if head.kind == .Symbol && (head.text is "while" | "repeat" | "for") {

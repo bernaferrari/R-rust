@@ -11,6 +11,8 @@ priv fn heap_length(heap: SexpHeap, x: Sexp) -> u64 fails { Error } {
         .Complex(v) => v.len()
         .Raw(v) => v.len()
         .Children(v) => v.len()
+        .Unmapped => fail Error { message: "file mapping is no longer valid" }
+        .Mapped(m) => { check_mapping(heap,m)?; m.count() }
         .Sequence(r) => r.count
         .Deferred { source,sequence,.. } => if sequence is .Some(seq) { seq.count } else { source.data.len() }
         .Cons(node) => node.length
@@ -122,6 +124,12 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
             }
         }
         .Raw(values) => { out.kind = .Raw; out.nums = values.map { b => b.to_f64() } }
+        .Unmapped => fail Error { message: "file mapping is no longer valid" }
+        .Mapped(m) => {
+            check_mapping(heap,m)?
+            out.kind = if m.real { .Double } else { .Integer }
+            out.mapping = .Some(m.clone())
+        }
         .Deferred { source,missing,sequence } => {
             out.kind = .Character
             out.deferred = .Some(source.clone())
@@ -168,6 +176,7 @@ priv fn heap_number(heap: SexpHeap, x: Sexp, i: u64) -> f64 fails { Error } {
     if i >= heap_length(heap,x)? { fail Error { message: "subscript out of bounds" } }
     match heap.slots[x.slot-1].payload {
         .Sequence(_) if heap.slots[x.slot-1].kind == .String => fail Error { message: "expected a numeric SEXP" }
+        .Mapped(m) => m.number(i)
         .Sequence(range) => range.first + range.step*i.to_f64()
         .Real(values) => values[i]
         .Logical(values) => if values[i] == NA_INTEGER { std.f64.from_bits(NA_REAL_BITS) } else { values[i].to_f64() }

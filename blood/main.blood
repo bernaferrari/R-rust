@@ -1,6 +1,6 @@
 namespace rblood
 
-priv const USAGE: str = "Usage: rblood [--datasets FILE] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
+priv const USAGE: str = "Usage: rblood [--datasets FILE] [--debug] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -]"
 
 // Copy a directory into the virtual filesystem before guest code runs.
 // A package's symlinks and special files do not grant extra host access.
@@ -48,7 +48,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
     }
-    while i < args.len() && args[i] is "--import" | "--import-dir" | "--export" {
+    while i < args.len() && args[i] is "--import" | "--import-dir" | "--export" | "--debug" {
+        if args[i] == "--debug" {
+            session.runtime.debugger.terminal = true
+            i += 1
+            continue
+        }
         if args.len() - i < 3 { std.sys.Stdio.eprintln(USAGE); return 2 }
         if args[i] == "--import-dir" {
             import_directory(mut session,args[i+1],args[i+2],0) catch {
@@ -65,6 +70,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     let remaining = args.len() - i
     let source = if remaining == 0 || (remaining == 1 && args[i] == "-") {
+        if session.runtime.debugger.terminal {
+            std.sys.Stdio.eprintln("rblood: --debug reserves stdin for browser commands. Use -e or a script file.")
+            return 2
+        }
         std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() catch {
             std.Malformed { .. } => { std.sys.Stdio.eprintln("rblood: expected UTF-8 on stdin"); return 1 }
             _ => ?
@@ -98,4 +107,34 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         std.sys.Fs.write(args[j+2], bytes)?
     }
     0
+}
+
+// The terminal is opt-in and confined to the CLI. Only read through the
+// current newline so a subsequent stop retains its input, even on a pipe.
+priv fn read_debug_line(mut s: Runtime, prompt: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Error } {
+    std.sys.Stdio.write_out(s.output)?
+    s.output = ""
+    std.sys.Stdio.write_err_bytes(s.diagnostics)?
+    s.diagnostics = ""
+    std.sys.Stdio.write_out(prompt)?
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Stdio.read_in_max(mut bytes,1)? == 0 {
+            if bytes.len() == 0 { return "c" }
+            break
+        }
+        if bytes.byte(bytes.len()-1) == '\n' { break }
+        if bytes.len() > 1048576 { fail Error { message: "browser input exceeds 1 MiB" } }
+    }
+    bytes.to_str()?
+}
+
+priv fn terminal_debug_line(mut s: Runtime, prompt: str) -> str fails { Error } {
+    provide { std.sys.SystemStdio } {
+        read_debug_line(mut s,prompt) catch {
+            std.sys.IoError { .. } => fail Error { message: "browser terminal I/O failed" }
+            std.Malformed { .. } => fail Error { message: "expected UTF-8 in browser command" }
+            _ => ?
+        }
+    }
 }

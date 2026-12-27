@@ -109,7 +109,7 @@ priv fn attribute_entries(s: Session, data: Sexp) -> Vec<AttributeEntry> fails {
             if key.is_empty() || (meta.shape.name_na.get_cloned(i) ?? false) {
                 fail Error { message: "all attributes must be named" }
             }
-            entries.push(AttributeEntry { key: key.clone(),value: s.vector_elt(data,i)? })
+            entries.push(AttributeEntry { key: key.clone(),value: child_handle(s,data,i)? })
         }
         return entries
     }
@@ -296,7 +296,7 @@ priv fn edit_row_names(s: Session, mut draft: AttributeEdit, data: Sexp) fails {
     let count = if draft.meta.attrs.lookup("row.names") is .Some(old) { s.xlength(old)? }
         else if draft.count == 0 { 0 }
         else if draft.kind == .Pairlist { s.xlength(s.car(draft.source)?)? }
-        else { s.xlength(s.vector_elt(draft.source,0)?)? }
+        else { s.xlength(child_handle(s,draft.source,0)?)? }
     if !data.is_nil() && s.xlength(data)? != count { fail Error { message: "invalid 'row.names' length" } }
     attribute_edge(mut draft.meta.attrs,"row.names",data)
 }

@@ -22,13 +22,15 @@ priv fn task_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str
         }
         return logical(false)
     }
-    if !(args[0].kind is .Closure | .Builtin) { fail Error { message: "callback must be a function" } }
+    let slots = match_evaluated(["f","data","name"],args,names)?
+    let .Some(f) = slots[0] else { fail Error { message: "missing callback argument" } }
+    if !(args[f].kind is .Closure | .Builtin) { fail Error { message: "callback must be a function" } }
     let index = s.tasks.len()+1
-    let label = string_arg(args,names,"name",2,"$index")
-    let slot = argument(names,"data",1)
+    let label = if slots[2] is .Some(k) && args[k].len() > 0 { args[k].text(0) } else { "$index" }
+    let slot = slots[1]
     let data = if slot is .Some(i) { args[i].clone() } else { Value {} }
     s.next_task += 1
-    s.tasks.push(TaskCallback { id: s.next_task,name: label.clone(),fun: args[0].clone(),data,extra: slot.is_some() })
+    s.tasks.push(TaskCallback { id: s.next_task,name: label.clone(),fun: args[f].clone(),data,extra: slot.is_some() })
     s.captures += 1
     let value = integer(index.to_i64())
     value.names = [label]
@@ -40,7 +42,9 @@ priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, 
     let args = [expr,result.clone(),logical(true),logical(visible)]
     if task.extra { args.push(task.data.clone()) }
     let keep = invoke_values(mut s,0,task.fun,args,Vec.filled(args.len(),""))?
-    condition_true(keep)?
+    if keep.kind != .Logical { s.diagnostics.push("top-level task callback did not return a logical value\n") }
+    if keep.len() == 0 || keep.is_na(0) { return false }
+    condition_true(keep.at(0))?
 }
 
 // Snapshot IDs, allowing a callback to remove itself or register its
@@ -50,7 +54,13 @@ priv fn finish_tasks(mut s: Runtime, node: u64, result: Value) {
     let visible = s.visible
     let error = s.last_error.clone()
     let binding = s.last_binding
-    defer { s.visible = visible; s.last_error = move error; s.last_binding = binding }
+    let trace = std.mem.take(mut s.pending_trace)
+    defer {
+        s.visible = visible
+        s.last_error = move error
+        s.last_binding = binding
+        s.pending_trace = move trace
+    }
     let ids = s.tasks.map { task => task.id }
     for id in ids {
         let i: u64 = 0
@@ -59,6 +69,7 @@ priv fn finish_tasks(mut s: Runtime, node: u64, result: Value) {
         let callback = s.tasks[i].clone()
         let keep = call_task(mut s,callback,node,result,visible) catch {
             Error { message,.. } => { s.diagnostics.push("callback '${callback.name}': $message\n"); false }
+            Jump.Reported(e) => { s.diagnostics.push("callback '${callback.name}': ${e.message}\n"); false }
             _ => { s.diagnostics.push("error in callback '${callback.name}'\n"); false }
         }
         if !keep {

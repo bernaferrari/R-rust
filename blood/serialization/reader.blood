@@ -308,6 +308,11 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         let n = compact_count(state.nums[0])?
         let kind: Type = if key == "compact_intseq" { .Integer } else { .Double }
         x = range_value(kind,state.nums[1],state.nums[2],n)?
+    } else if key is "mmap_integer" | "mmap_real" {
+        if !r.session { fail Error { message: "mapped vectors require a session" } }
+        x = restore_mapping(mut s,key,state)?
+        if x.len() > r.remaining { fail stream_error() }
+        r.remaining -= x.len()
     } else if key.starts_with("wrap_") {
         if state.items.len() != 2 { fail stream_error() }
         let words = state.items[1]
@@ -324,7 +329,7 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
         let mark = options.attrs.lookup("OutDec") ?? string(".")
         if mark.kind != .Character || mark.len() != 1 || mark.is_na(0) || mark.text(0).char_count() != 1 { fail stream_error() }
         let format = DeferredText { real: input.kind == .Double,mark: mark.text(0),scipen: options.numeric_at(0).to_i32() }
-        x = defer_text(input,format)
+        x = if input.mapping.is_some() { defer_text(input.materialized()?,format) } else { defer_text(input,format) }
     } else { fail Error { message: "unsupported ALTREP class '$key'" } }
     if info.items.len() >= 3 {
         let type_id = info.items[2]

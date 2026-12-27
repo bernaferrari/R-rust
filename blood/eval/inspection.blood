@@ -5,6 +5,7 @@ priv fn inspection_name(name: str) -> bool {
         "forcedBindingExpression" | "dotsExist" | "getDotType" | "dotDelayedExpression" |
         "dotDelayedEnvironment" | "dotForcedExpression" | "dotsLength" | "dotsNames" | "dotsElt" |
         "debug" | "debugonce" | "undebug" | "isdebugged" | ".primTrace" | ".primUntrace" |
+        "browserSetDebug" | "tracingState" | "debuggingState" | "traceOnOff" | "debugOnOff" |
         "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename"
 }
 
@@ -50,13 +51,15 @@ priv fn record_trace_frame(mut s: Runtime) {
     if call.kind != .Null { s.pending_trace.push(deparse_value(call)) }
 }
 
-priv fn debug_entry(mut s: Runtime, id: u64) fails { Error, Jump } {
-    let f = s.closures[id]
-    if !f.debug && !f.once && !f.traced { return }
-    s.closures[id].once = false
-    let call = stack_call(mut s,s.stack.len())?
-    let prefix = if f.traced { "trace" } else { "debugging in" }
-    emit_output(mut s,"$prefix: ${deparse_value(call)}\n")?
+// Publish only when an error leaves the submission. Handled conditions
+// and failed browser commands must not destroy the last uncaught stack.
+priv fn publish_traceback(mut s: Runtime) {
+    s.traceback = std.mem.take(mut s.pending_trace)
+    let value = if s.traceback.is_empty() { Value {} }
+        else { Value { kind: .List,items: s.traceback.map { call => string(call) } } }
+    if (try heap_store(mut s.heap,move value,0)) is .Ok(handle) {
+        s.frames[2].locals.insert(".Traceback",.Stored(handle))
+    }
 }
 
 priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -65,6 +68,16 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
     if name == "traceback" {
         let internal = names.contains(".internal")
+        if !internal && !args.is_empty() && args[0].kind == .List {
+            let calls = args[0]
+            for i in 0..calls.items.len() {
+                let item = calls.items[i]
+                let text = if item.kind == .Character { std.text.join(item.strings,"\n") } else { deparse_value(item) }
+                emit_output(mut s,"${calls.items.len()-i}: $text\n")?
+            }
+            s.visible = false
+            return calls.clone()
+        }
         let skip = if internal {
             if args.len() != 1 { fail Error { message: "invalid traceback skip count" } }
             let n = stack_index(args[0],"skip")?
@@ -82,16 +95,9 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
         if out.items.is_empty() { return Value {} }
         return out
     }
-    if name == "browserText" { return string("") }
-    if name == "browserCondition" { return Value {} }
-    if name == "browser" {
-        if io_flag(args,names,"expr",2,true) && !s.stack.is_empty() {
-            let call = stack_call(mut s,s.stack.len())?
-            emit_output(mut s,"Called from: ${deparse_value(call)}\n")?
-        }
-        s.visible = false
-        return Value {}
-    }
+    if name is "debugOnOff" | "traceOnOff" | "debuggingState" | "tracingState" { return debugger_state(mut s,name,args)? }
+    if name is "browserText" | "browserCondition" | "browserSetDebug" { return browser_query(mut s,name,args)? }
+    if name == "browser" { return browser_call(mut s,env,args,names)? }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
     if name == "getSrcLines" { return source_lines(args,names)? }
@@ -101,14 +107,7 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
         let b = s.frames[scope].locals.lookup(args[0].text(0))
         return inspect_binding(mut s,name,b)?
     }
-    let f = if args[0].kind == .Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
-    if f.kind != .Closure { fail Error { message: "argument must be a function" } }
-    if name == "isdebugged" { return logical(s.closures[f.id].debug || s.closures[f.id].once) }
-    if name is ".primTrace" | ".primUntrace" { s.closures[f.id].traced = name == ".primTrace" }
-    else {
-        s.closures[f.id].debug = name == "debug"
-        s.closures[f.id].once = name == "debugonce"
-    }
-    s.visible = false
-    Value {}
+    let pos = argument(names,"fun",0) ?? 0
+    let f = if args[pos].kind == .Character { lookup_symbol(mut s,env,args[pos].text(0),true)? } else { args[pos].clone() }
+    debugger_flag(mut s,name,f)?
 }

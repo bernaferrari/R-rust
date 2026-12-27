@@ -224,7 +224,7 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
     if v.len() > MAX_LENGTH { fail Error { message: "vector too large" } }
-    if v.wrapper.is_some() || v.deferred.is_some() || v.sequence.is_some() {
+    if v.mapping.is_some() || v.wrapper.is_some() || v.deferred.is_some() || v.sequence.is_some() {
         let detached = args.clone()
         detached[0] = v.materialized()?
         detached[0].wrapper = .None

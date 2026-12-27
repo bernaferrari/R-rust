@@ -5,6 +5,8 @@ namespace rblood.syntax
 pub struct Program {
     pub nodes: Vec<Node> = []
     pub spans: Vec<(u64,u64)> = []
+    pub tokens: Vec<SourceToken> = []
+    pub reductions: Vec<(u64,u64)> = []
     pub roots: Vec<u64> = []
 }
 

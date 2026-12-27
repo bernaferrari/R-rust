@@ -199,6 +199,11 @@ priv fn trace_roots(s: Runtime, mut t: ResourceTrace, result: Value) {
         if handler.target is .Some(id) { trace_edge(mut t,.Frame(id)) }
         trace_value(mut t,handler.fun)
     }
+    for context in s.debugger.contexts {
+        trace_edge(mut t,.Frame(context.env))
+        trace_value(mut t,context.text)
+        trace_value(mut t,context.condition)
+    }
     for callback in s.tasks { trace_value(mut t,callback.fun); trace_value(mut t,callback.data) }
     for warning in s.warning_log { trace_value(mut t,warning) }
     for restart in s.restarts {

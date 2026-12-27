@@ -33,7 +33,7 @@ priv fn request_loop_jump(s: Runtime, env: u64, stop: bool) fails { Error, Jump 
 
 priv fn activation_body(mut s: Runtime, env: u64, body: ActivationBody) -> Completion fails { Error, Jump } {
     let value = match body {
-        .Closure { id,body: node } => { debug_entry(mut s,id)?; execute_body(mut s,env,id,node)? }
+        .Closure { id,body: node } => debug_body(mut s,env,id,node)?
         .Expression(x) => eval_expression_value(mut s,env,x)?
         .Syntax(node) => eval(mut s,env,node)?
         .Cleanup(node) => {
@@ -56,6 +56,7 @@ priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Co
         Jump.Break(target) => .Transfer(.Break(target))
         Jump.Next(target) => .Transfer(.Next(target))
         Jump.Tail(request) => .Transfer(.Tail(request))
+        Jump.AbortBrowser => .Transfer(.AbortBrowser)
         Jump.Muffle => .Transfer(.Muffle)
     }
 }
@@ -65,6 +66,8 @@ priv fn run_activation(mut s: Runtime, frame: u64, env: u64, body: ActivationBod
     defer {
         unwind_internal(mut s,frame)
         let _ = s.stack.pop() ?? 0
+        s.frames[frame].stepping = false
+        s.frames[frame].finish_depth = 0
         s.frames[frame].caller = 0
         s.frames[frame].return_value = .None
         s.frames[frame].exits.clear()

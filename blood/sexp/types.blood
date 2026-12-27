@@ -137,6 +137,8 @@ priv enum Payload {
     Real(Vec<f64>)
     Complex(Vec<RComplex>)
     Raw(Vec<u8>)
+    Mapped(FileMapping)
+    Unmapped
     Sequence(CompactRange)
     Deferred { source: DeferredText, missing: Vec<bool>, sequence: Option<CompactRange> }
     Children(Vec<Sexp>)
@@ -166,6 +168,8 @@ priv struct Retained {
 }
 
 priv struct SexpHeap {
+    last_mapping: u64 = 0
+    unmapped: Set<u64> = Set.new()
     slots: Vec<HeapCell> = []
     free: Vec<u64> = []
     metadata: Map<u64,HeapMetadata> = Map.new()

@@ -231,6 +231,7 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     let head = s.code[call.args[0]].clone()
     let symbol = head.kind is .Symbol | .Quoted | .String
     if symbol && is_special(head.text) && locate_binding(s,env,head.text).is_none() && reaches_frame(s,env,2) {
+        debug_primitive(mut s,env,head.text)?
         return special(mut s, env, call, head.text)?
     }
     let fun = if symbol { lookup_symbol(mut s, env, head.text, true)? } else { eval(mut s, env, call.args[0])? }
@@ -245,6 +246,7 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
 }
 
 priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    debug_primitive(mut s,env,name)?
     if lookup_syntax_name(name) { return lookup_call(mut s,env,call,name)? }
     if mapping_name(name) { return mapping_call(mut s,env,call,name)? }
     if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }

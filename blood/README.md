@@ -30,6 +30,28 @@ or stdin. Each invocation starts a new session. Visible expressions and
 explicit output go to stdout. Diagnostics go to stderr. The process exits
 with status 1 for a script error and 2 for incorrect usage.
 
+### Debug a script
+
+Use `--debug` with a script file or `-e` to reserve stdin for browser commands.
+For example, the following script stops before the assignment to `y`.
+
+```sh
+./rblood --debug -e 'f <- function(x) { y <- x + 1; y * 2 }; debugonce(f); f(3)'
+```
+
+At the first prompt, enter `x <- 10`, then `n`, then `y` to inspect the new
+local value. Use `s` to step into a closure, `f` to finish the current loop
+or function, `where` to show the call stack, `c` to continue, or `Q` to quit
+the current submission. Each input line is one submission. A paused frame
+shares its bindings with the command evaluator. Debugging can execute
+arbitrary R expressions with the same guest access as the script.
+
+Embedded sessions can supply a sequence with
+`session.set_debug_commands(["x <- 10", "n", "y", "c"])`. An empty queue
+continues automatically unless terminal input is enabled. Debug stops use
+the interpreter while retaining the function's compiled plan. Terminal mode
+also routes calls through source so explicit `browser()` calls can step.
+
 R file paths belong to the session. To move data across the host boundary,
 give the CLI a pair of paths for each file or use `--import-dir HOST GUEST`
 to copy a directory tree. Directory imports skip symbolic links and special
@@ -67,7 +89,15 @@ and export flags. The interpreter decodes this data itself. The file contains
 * `altrep/` stores long integer and real unit-step ranges as a start,
   step and count. Ranges of 64 or more elements can stay compact through
   indexing, contiguous slices, selected arithmetic, summaries and version
-  3 serialization. Dense kernels request bounded expansion when needed.
+  3 serialization. Deferred numeric strings retain their decimal mark and
+  scientific notation penalty. String region reads intern only the requested
+  atoms. Base wrappers retain their sort and missingness metadata until a
+  write detaches the vector. Dense kernels request bounded expansion.
+* Guest file mappings use read-only snapshots of little-endian integer or
+  double data. Access decodes individual words. A version 3 mapping with
+  serialization enabled reopens its path in the receiving virtual filesystem
+  and checks its size. Otherwise the stream contains ordinary vector data.
+  Writable mappings and host pointers are unsupported.
 * `resources/` traces lexical scopes, closures, promises, code, heap
   handles and external resources. A weak value becomes reachable through
   its key. The collector queues finalizers, then traces again if a callback

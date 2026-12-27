@@ -12,6 +12,14 @@ priv fn validate_host_value(s: Runtime, x: Value, depth: u64) fails { Error } {
     }
     if x.pairlist && x.kind != .List { fail Error { message: "invalid pairlist storage" } }
     if x.kind == .Language && x.items.is_empty() { fail Error { message: "invalid empty call" } }
+    if x.mapping is .Some(m) {
+        check_mapping(s.heap,m)?
+        let expected: Type = if m.real { .Double } else { .Integer }
+        if x.kind != expected || x.sequence.is_some() || x.deferred.is_some() ||
+            !x.nums.is_empty() || !x.na.is_empty() || x.formal || x.classes.contains("factor") {
+            fail Error { message: "invalid mapped vector" }
+        }
+    }
     validate_import_payload(x,n)?
     validate_import_metadata(x,n)?
     validate_import_references(s,x)?
@@ -72,6 +80,7 @@ priv fn validate_import_payload(x: Value, n: u64) fails { Error } {
         }
         return
     }
+    if x.mapping.is_some() { return }
     // Dense, previously materialized ranges can still carry the compact
     // provenance flag. Validate them as ordinary dense vectors.
     if !(x.kind is .Raw | .Logical | .Integer) { return }

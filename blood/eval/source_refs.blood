@@ -2,11 +2,12 @@ namespace rblood
 
 // Top-level spans come from the parser, so a semicolon inside a quoted
 // string, function body or raw literal never splits a source reference.
-priv fn attach_source(mut out: Value, source: str, spans: Vec<(u64,u64)>, filename: str, keep_data: bool) fails { Error } {
+priv fn attach_source(mut out: Value, source: str, spans: Vec<(u64,u64)>, filename: str, keep_data: bool,
+    tokens: Vec<rblood.syntax.SourceToken>, reductions: Vec<(u64,u64)>) fails { Error } {
     let file = Value { kind: .Character,classes: ["srcfilecopy","srcfile"] }
     for line in source.split("\n") { file.strings.push(line.clone()) }
     file.attrs.insert("filename",string(filename))
-    if keep_data { file.attrs.insert("parseData",parse_table(source)?) }
+    if keep_data { file.attrs.insert("parseData",parse_table(source,tokens,reductions)?) }
     let refs = Value { kind: .List }
     let pos: u64 = 0
     let row: u64 = 1
@@ -53,13 +54,11 @@ priv fn source_lines(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     lines
 }
 
-// Terminal records preserve the spelling of constants, escaped strings
-// and comments. An unrecorded reduction has the root parent ID zero.
-priv fn parse_table(source: str) -> Value fails { Error } {
-    let tokens = rblood.syntax.source_tokens(source) catch {
-        rblood.syntax.Error { message,offset } => fail Error { message: "at byte $offset: $message" }
-    }
-    if tokens.len() > MAX_LENGTH { fail Error { message: "parse data too large" } }
+// Reduction rows follow their children. The stack stores only unparented
+// rows. Each row is pushed and popped once, including long operator chains.
+priv fn parse_table(source: str, tokens: Vec<rblood.syntax.SourceToken>, reductions: Vec<(u64,u64)>) -> Value fails { Error } {
+    let count = tokens.len()+reductions.len()
+    if count > MAX_LENGTH { fail Error { message: "parse data too large" } }
     let table = Value { kind: .List,classes: ["data.frame"],
         names: ["line1","col1","line2","col2","id","parent","token","terminal","text"] }
     for i in 0..9 {
@@ -68,51 +67,171 @@ priv fn parse_table(source: str) -> Value fails { Error } {
     let pos: u64 = 0
     let row: u64 = 1
     let col: u64 = 1
-    for i in 0..tokens.len() {
-        let t = tokens[i]
-        for bound in [t.start,t.end] {
-            while pos < bound {
-                let b = source.byte(pos)
-                pos += 1
-                if b == '\n' { row += 1; col = 1 }
-                else if b == '\t' { col += 8-(col-1)%8 }
-                else if (b & 192) != 128 { col += 1 }
+    let pending: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    for k in 0..count {
+        let id = (k+1).to_f64()
+        let terminal = j == reductions.len() || (i < tokens.len() && tokens[i].start <= reductions[j].1)
+        if terminal {
+            let t = tokens[i]
+            for bound in [t.start,t.end] {
+                while pos < bound {
+                    let b = source.byte(pos)
+                    pos += 1
+                    if b == '\n' || (b == '\r' && (pos == source.len() || source.byte(pos) != '\n')) { row += 1; col = 1 }
+                    else if b == '\t' { col += 8-(col-1)%8 }
+                    else if (b & 192) != 128 { col += 1 }
+                }
+                let index: u64 = if bound == t.start { 0 } else { 2 }
+                table.items[index].nums.push(row.to_f64())
+                table.items[index+1].nums.push(col.to_f64()-math_truth(index == 2))
             }
-            let k: u64 = if bound == t.start { 0 } else { 2 }
-            table.items[k].nums.push(row.to_f64())
-            table.items[k+1].nums.push(col.to_f64()-math_truth(k == 2))
+            starts.push(t.start)
+            ends.push(t.end)
+            table.items[6].strings.push(t.token.clone())
+            table.items[8].strings.push(source[t.start..t.end].clone())
+            i += 1
+        } else {
+            let (start,_) = reductions[j]
+            let first = k
+            while !pending.is_empty() && starts[pending[pending.len()-1]] >= start {
+                first = pending.pop() ?? k
+                table.items[5].nums[first] = id
+            }
+            if first == k { fail Error { message: "invalid parse reduction" } }
+            for field in 0..4 {
+                let child = if field < 2 { first } else { k-1 }
+                let coordinate = table.items[field].nums[child]
+                table.items[field].nums.push(coordinate)
+            }
+            starts.push(start)
+            let end = ends[k-1]
+            ends.push(end)
+            table.items[6].strings.push("expr")
+            table.items[8].strings.push("")
+            j += 1
         }
-        table.items[4].nums.push((i+1).to_f64())
+        pending.push(k)
+        table.items[4].nums.push(id)
         table.items[5].nums.push(0.0)
-        table.items[6].strings.push(t.token.clone())
-        table.items[7].nums.push(1.0)
-        table.items[8].strings.push(source[t.start..t.end].clone())
+        table.items[7].nums.push(math_truth(terminal))
     }
-    table.attrs.insert("row.names",row_numbers(tokens.len()))
+    // Source order places an enclosing call before its children. IDs
+    // remain stable references into the original reduction order.
+    let order = positions(count)
+    order.sort_by { a,b =>
+        if starts[a] < starts[b] || (starts[a] == starts[b] && ends[a] > ends[b]) { .Less }
+        else if starts[a] > starts[b] || (starts[a] == starts[b] && ends[a] < ends[b]) { .Greater }
+        else { .Equal }
+    }
+    for column in mut table.items { column = gather(column,order,false) }
+    table.attrs.insert("row.names",table.items[4].clone())
     table
+}
+
+// Tabs advance to the next eight-column stop. Byte offsets remain useful
+// to embedders even when the display column differs from the byte count.
+priv fn parse_diagnostic(source: str, offset: u64, message: str) -> Error {
+    let row: u64 = 1
+    let col: u64 = 1
+    let end = std.num.min(source.len(),offset)
+    for i in 0..end {
+        let b = source.byte(i)
+        if b == '\n' || (b == '\r' && (i+1 == source.len() || source.byte(i+1) != '\n')) { row += 1; col = 1 }
+        else if b == '\t' { col += 8-(col-1)%8 }
+        else if (b & 192) != 128 { col += 1 }
+    }
+    Error { message: "line $row, column $col (at byte $offset): $message" }
+}
+
+priv fn source_column(line: str, target: u64) -> u64 {
+    let pos: u64 = 0
+    let col: u64 = 1
+    while pos < line.len() && col < target {
+        if line.byte(pos) == '\t' { col += 8-(col-1)%8 } else { col += 1 }
+        pos += line.decode_char(pos).len
+    }
+    pos
+}
+
+// Read text lazily, so an n-term left-associative expression does not
+// allocate every prefix unless the caller explicitly asks for them.
+priv fn parse_text_at(data: Value, file: Value, i: u64, mut budget: u64) -> str fails { Error } {
+    if data.items.len() >= 9 && i < data.items[8].len() {
+        let text = data.items[8].text(i)
+        if !text.is_empty() {
+            if text.len() > budget { fail Error { message: "parse text too large" } }
+            budget -= text.len()
+            return text
+        }
+    }
+    if file.kind != .Character || data.items.len() < 4 { return "" }
+    let coords: Vec<u64> = []
+    for field in 0..4 {
+        let column = data.items[field]
+        if !column.is_numeric() || i >= column.len() || column.is_na(i) { return "" }
+        let n = column.numeric_at(i)
+        if !n.is_finite() || n < 1.0 || n > 2147483647.0 { return "" }
+        coords.push(n.to_u64())
+    }
+    if coords[2] < coords[0] || coords[2] > file.len() { return "" }
+    let result = ""
+    let first = coords[0]-1
+    for row in first..coords[2] {
+        let line = file.text(row)
+        let start = if row+1 == coords[0] { source_column(line,coords[1]) } else { 0u64 }
+        let end = if row+1 == coords[2] { source_column(line,coords[3]+1) } else { line.len() }
+        if start > end { return "" }
+        if row+1 != coords[0] {
+            if budget == 0 { fail Error { message: "parse text too large" } }
+            budget -= 1
+            result.push("\n")
+        }
+        if end-start > budget { fail Error { message: "parse text too large" } }
+        budget -= end-start
+        result.push(line[start..end])
+    }
+    result
 }
 
 priv fn parse_information(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let file = args[0].attrs.lookup("srcfile") ?? args[0].clone()
     if name == "getSrcFilename" { return file.attrs.lookup("filename") ?? string("") }
-    let data = if file.classes.contains("data.frame") { file.clone() } else { file.attrs.lookup("parseData") ?? Value {} }
+    let data = if args[0].classes.contains("data.frame") { args[0].clone() } else { file.attrs.lookup("parseData") ?? Value {} }
+    let budget: u64 = MAX_LENGTH
     if name == "getParseData" {
-        if data.kind != .Null && !io_flag(args,names,"includeText",1,true) && data.names.len() == 9 && data.items.len() == 9 {
-            data.names.truncate(8)
-            data.items.truncate(8)
+        if data.kind == .Null { return data }
+        let _ = file.attrs.remove("parseData")
+        data.attrs.insert("srcfile",file.clone())
+        if argument(names,"includeText",1) is .Some(k) && args[k].len() > 0 && !args[k].is_na(0) &&
+            data.names.len() == 9 && data.items.len() == 9 {
+            if condition_true(args[k])? {
+                for i in 0..data.items[8].len() {
+                    if data.items[8].text(i).is_empty() && i < data.items[8].strings.len() {
+                        let label = parse_text_at(data,file,i,mut budget)?
+                        data.items[8].strings[i] = move label
+                    }
+                }
+            } else {
+                data.names.truncate(8)
+                data.items.truncate(8)
+            }
         }
         return data
     }
     if args.len() < 2 { fail Error { message: "missing parse ID" } }
     let ids = model_field(data,"id")?
-    let text = model_field(data,"text")?
     let requested = args[1]
     let result = Value { kind: .Character }
     let by_id: Map<str,u64> = Map.new()
     for i in 0..ids.len() { by_id.insert(ids.text(i),i) }
     for i in 0..requested.len() {
         let j = by_id.lookup(requested.text(i)) ?? std.u64.MAX
-        if j >= text.len() { append_na(mut result) } else { result.strings.push(text.text(j)) }
+        if j >= ids.len() { append_na(mut result) }
+        else { result.strings.push(parse_text_at(data,file,j,mut budget)?) }
     }
     result
 }

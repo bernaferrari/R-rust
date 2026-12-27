@@ -63,7 +63,7 @@ priv fn run_loop(mut s: Runtime, env: u64, ids: Vec<u64>, name: str) -> Value fa
             }
             if !condition_true(condition)? { break }
         }
-        let _ = eval(mut s, env, ids[ids.len()-1]) catch {
+        let _ = eval_statement(mut s,env,ids[ids.len()-1]) catch {
             Jump.Break(target) if target == env => break
             Jump.Next(target) if target == env => continue
             _ => ?
@@ -122,7 +122,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
         "{" => {
             let value = Value {}
             s.visible = false
-            for i in 1..ids.len() { value = eval(mut s, env, ids[i])? }
+            for i in 1..ids.len() { value = eval_statement(mut s,env,ids[i])? }
             value
         }
         "<-" | "=" | "<<-" => {
@@ -134,8 +134,8 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
             rhs
         }
         "if" => {
-            if condition_true(eval(mut s, env, ids[1])?)? { return eval(mut s, env, ids[2])? }
-            if n == 3 { return eval(mut s, env, ids[3])? }
+            if condition_true(eval(mut s, env, ids[1])?)? { return eval_statement(mut s,env,ids[2])? }
+            if n == 3 { return eval_statement(mut s,env,ids[3])? }
             s.visible = false
             Value {}
         }

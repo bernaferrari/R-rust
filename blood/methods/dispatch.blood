@@ -178,6 +178,7 @@ priv fn show_formal_result(mut s: Runtime, x: Value) -> bool fails { Error } {
     defer { s.visible=visible }
     let _ = builtin(mut s,0,"show",[x.clone()],[""]) catch {
         Jump.Reported(e) => fail e
+        Jump.AbortBrowser => fail Error { message: "browser quit" }
         Jump.Resume { .. } | Jump.Muffle => fail Error { message:"no restart available" }
         Jump.Tail(_) | Jump.Return { .. } | Jump.Break(_) | Jump.Next(_) => fail Error { message:"invalid control transfer in show method" }
         Error { message,call } => fail Error { message,call }

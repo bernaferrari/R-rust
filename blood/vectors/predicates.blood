@@ -58,7 +58,7 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
         let .Some(y) = b.attrs.get_view(key) else { return false }
         if !identical_with(x,y,options,same_function) { return false }
     }
-    if a.sequence.is_some() || b.sequence.is_some() { return compact_identical(a,b,options) }
+    if a.mapping.is_some() || b.mapping.is_some() || a.sequence.is_some() || b.sequence.is_some() { return compact_identical(a,b,options) }
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) { return false }
         if a.is_na(i) { continue }

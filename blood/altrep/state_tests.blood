@@ -11,6 +11,8 @@ test "deferred real strings freeze the conversion options and preserve missingne
     let handle = s.sexp(move y)?
     let labels = s.string_region(handle,1,2)?
     assert labels[0] == s.na_string() && s.value(labels[1])?.text(0) == "0,0000001"
+    assert s.vector_elt(handle,2)? == labels[1]
+    assert s.vector_region(handle,1,2)? == labels
     let edited = s.with_vector_region(handle,0,[labels[1]])?
     assert s.altrep_class(edited)?.is_empty() && s.value(handle)?.text(0) == "1,25"
 }
@@ -38,4 +40,29 @@ test "all base wrappers preserve type and metadata in version three" {
     let h = s.sexp(move original)?
     let edited = s.with_integer_elt(h,0,NA_INTEGER)?
     assert s.altrep_class(h)? == "wrap_integer" && s.altrep_class(edited)?.is_empty()
+}
+
+test "virtual integer maps share invalidation but detach replacement and serialized copies" {
+    let s = Session.new()
+    s.write_file("words",[1,0,0,0,0,0,0,128,255,255,255,255])?
+    let x = s.run("x <- .Internal(mmap_file('words','integer',TRUE,FALSE,TRUE)); alias <- x; x")?
+    assert x.nums.is_empty() && x.region(1,2)?.is_na(0)
+    let h = s.sexp(move x)?
+    assert s.integer_region(h,0,3)? == [1,NA_INTEGER,-1]
+    assert s.run(".Internal(altrep_class(x))")?.strings == ["mmap_integer","base"]
+    let _ = s.run("y <- unserialize(serialize(x,NULL)); z <- x; z[1] <- 7L; .Internal(munmap_file(alias))")?
+    assert (try s.numeric_elt(h,0)).is_err()
+    assert (try s.run("x[1]")).is_err()
+    assert s.run("c(y[1],z[1],y[3])")?.nums == [1.0,7.0,-1.0]
+}
+
+test "mapped doubles are snapshots and ordinary serialization needs no file" {
+    let s = Session.new()
+    s.write_file("d",[0,0,0,0,0,0,248,63])?
+    let _ = s.run("x <- .Internal(mmap_file('d')); raw <- serialize(x,NULL)")?
+    s.write_file("d",[0,0,0,0,0,0,0,0])?
+    assert s.run("x[[1]]")?.text(0) == "1.5"
+    let restored = s.run("unserialize(raw)")?
+    assert restored.altrep_class().is_empty() && restored.nums == [1.5]
+    assert (try s.run(".Internal(mmap_file('d','double',TRUE,TRUE))")).is_err()
 }

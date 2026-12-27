@@ -24,6 +24,7 @@ priv fn publish_vector(mut heap: SexpHeap, source: Sexp, kind: Sexptype, move pa
         meta.shape.compact = false
         meta.shape.deferred = .None
         meta.shape.wrapper = .None
+        meta.shape.mapping = .None
         if kind == .Expression {
             meta.shape.strings = []
             meta.shape.plan = .None
@@ -170,7 +171,12 @@ pub fn Session.complex_region(s: Session, x: Sexp, start: u64, count: u64) -> Ve
     values.slice(start,start+count)
 }
 
-pub fn Session.vector_region(s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
+pub fn Session.vector_region(mut s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
+    if s.type_of(x)? == .String { return s.string_region(x,start,count)? }
+    child_handles(s,x,start,count)?
+}
+
+priv fn child_handles(s: Session, x: Sexp, start: u64, count: u64) -> Vec<Sexp> fails { Error } {
     let kind = s.type_of(x)?
     if !(kind is .String | .Vector | .Expression) { fail Error { message: "not a vector of handles" } }
     let _ = vector_span(s.runtime.heap,x,start,count)?
@@ -184,6 +190,10 @@ pub fn Session.integer_region(s: Session, x: Sexp, start: u64, count: u64) -> Ve
     let _ = vector_span(s.runtime.heap,x,start,count)?
     match s.runtime.heap.slots[x.slot-1].payload {
         .Logical(items) => items.slice(start,start+count)
+        .Mapped(m) => Vec.from_fn(count) { i =>
+            let z = m.number(start+i)
+            if is_na_real(z) { NA_INTEGER } else { z.to_i32() }
+        }
         .Integer(items) => items.slice(start,start+count)
         .Sequence(seq) => {
             check_compact_vector(kind,seq)?
@@ -200,6 +210,7 @@ pub fn Session.numeric_region(s: Session, x: Sexp, start: u64, count: u64) -> Ve
     if !(kind is .Integer | .Logical | .Real | .Raw) { fail Error { message: "expected a numeric SEXP" } }
     let _ = vector_span(s.runtime.heap,x,start,count)?
     match s.runtime.heap.slots[x.slot-1].payload {
+        .Mapped(m) => Vec.from_fn(count) { i => m.number(start+i) }
         .Real(values) => values.slice(start,start+count)
         .Sequence(seq) => {
             check_compact_vector(kind,seq)?
@@ -249,7 +260,7 @@ pub fn Session.with_vector_region(mut s: Session, x: Sexp, start: u64, items: Ve
     let n = vector_span(s.runtime.heap,x,start,items.len())?
     check_children(s.runtime.heap,kind,items)?
     if items.is_empty() { return x }
-    let data = if kind == .String { s.string_region(x,0,n)? } else { s.vector_region(x,0,n)? }
+    let data = s.vector_region(x,0,n)?
     for i in 0..items.len() { data[start+i] = items[i] }
     publish_vector(mut s.runtime.heap,x,kind,.Children(move data),n)?
 }

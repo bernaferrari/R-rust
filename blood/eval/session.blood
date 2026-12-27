@@ -7,6 +7,7 @@ pub struct Session {
 }
 
 priv struct Runtime {
+    debugger: Debugger = Debugger {}
     heap: SexpHeap = SexpHeap {}
     resources: ResourceHeap = ResourceHeap {}
     program_roots: Vec<u64> = []
@@ -79,6 +80,8 @@ priv struct Closure {
 }
 
 priv struct Frame {
+    stepping: bool = false
+    finish_depth: u64 = 0
     caller: u64 = 0
     return_value: Option<Value> = .None
     label: str = ""
@@ -128,6 +131,7 @@ priv struct Promise {
 }
 
 priv enum Jump {
+    AbortBrowser
     Tail(TailRequest)
     Reported(Error)
     Muffle
@@ -151,6 +155,11 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     s.runtime.output = ""
     s.runtime.diagnostics = ""
     s.runtime.steps = 0
+    defer {
+        s.runtime.debugger.step_into = false
+        s.runtime.frames[0].stepping = false
+        s.runtime.frames[0].finish_depth = 0
+    }
     initialize_files(mut s.runtime.files)
     s.runtime.visible = false
     // A submission with no escaping promise or function can release its
@@ -177,11 +186,12 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         defer unwind_internal(mut s.runtime,0)
         s.runtime.pending_trace.clear()
         value = eval_submission(mut s.runtime,root) catch {
-            Jump.Reported(e) => { s.runtime.traceback = std.mem.take(mut s.runtime.pending_trace); fail e }
+            Jump.Reported(e) => { publish_traceback(mut s.runtime); fail e }
+            Jump.AbortBrowser => fail Error { message: "browser quit" }
             Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
             Jump.Tail(_) | Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }
-            Error { message, call } => { s.runtime.traceback = std.mem.take(mut s.runtime.pending_trace); fail Error { message, call } }
+            Error { message, call } => { publish_traceback(mut s.runtime); fail Error { message, call } }
         }
         s.runtime.last_binding = result_binding(s.runtime,root)
         defer finish_tasks(mut s.runtime,root,value)

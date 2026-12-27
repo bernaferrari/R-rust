@@ -412,7 +412,7 @@ priv fn render_print(args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
             options.na = .Some(arg.strings[0].clone())
             continue
         }
-        let x = if arg.sequence.is_some() { arg.numeric_at(0) } else { arg.nums.get_cloned(0) ?? std.f64.NAN }
+        let x = if arg.mapping.is_some() || arg.sequence.is_some() { arg.numeric_at(0) } else { arg.nums.get_cloned(0) ?? std.f64.NAN }
         if !x.is_finite() || arg.is_na(0) { fail Error { message: "invalid '$key' argument" } }
         match key {
             "digits" => {

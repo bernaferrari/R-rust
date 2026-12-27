@@ -1,0 +1,240 @@
+namespace rblood
+
+priv struct BrowserContext {
+    env: u64
+    depth: u64
+    text: Value
+    condition: Value
+}
+
+priv struct Debugger {
+    commands: Vec<str> = []
+    cursor: u64 = 0
+    terminal: bool = false
+    contexts: Vec<BrowserContext> = []
+    enabled: bool = true
+    tracing: bool = true
+    step_into: bool = false
+    command: bool = false
+    primitives: Set<str> = Set.new()
+    once: Set<str> = Set.new()
+    traced: Set<str> = Set.new()
+}
+
+/// Each command is one browser submission. A session without a terminal
+/// resumes automatically after the last command, including on later runs.
+pub fn Session.set_debug_commands(mut s: Session, move commands: Vec<str>) {
+    s.runtime.debugger.commands = move commands
+    s.runtime.debugger.cursor = 0
+}
+
+priv fn debugger_state(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+    let trace = name is "traceOnOff" | "tracingState"
+    let old = if trace { s.debugger.tracing } else { s.debugger.enabled }
+    if args.len() > 1 { fail Error { message: "too many arguments to '$name'" } }
+    if !args.is_empty() && args[0].len() > 0 {
+        let on = condition_true(args[0].at(0))?
+        if trace { s.debugger.tracing = on } else { s.debugger.enabled = on }
+    }
+    logical(old)
+}
+
+priv fn debugger_flag(mut s: Runtime, name: str, fun: Value) -> Value fails { Error } {
+    if fun.kind == .Closure {
+        if name == "isdebugged" { return logical(s.closures[fun.id].debug) }
+        if name == "debugonce" { s.closures[fun.id].once = true }
+        else if name is "debug" | "undebug" { s.closures[fun.id].debug = name == "debug" }
+        else { s.closures[fun.id].traced = name == ".primTrace" }
+    } else if fun.kind == .Builtin {
+        let key = fun.strings.get_cloned(0) ?? ""
+        if name == "isdebugged" { return logical(s.debugger.primitives.contains(key)) }
+        if name == "debugonce" { let _ = s.debugger.once.insert(key.clone()) }
+        else if name == "debug" { let _ = s.debugger.primitives.insert(key.clone()) }
+        else if name == "undebug" { let _ = s.debugger.primitives.remove(key) }
+        else if name == ".primTrace" { let _ = s.debugger.traced.insert(key.clone()) }
+        else { let _ = s.debugger.traced.remove(key) }
+    } else { fail Error { message: "argument must be a function" } }
+    s.visible = false
+    Value {}
+}
+
+priv fn browser_query(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+    let n = if args.is_empty() { 1 } else { stack_index(args[0],"n")? }
+    if n < 1 { fail Error { message: "number of contexts must be positive" } }
+    let count = s.debugger.contexts.len()
+    if count == 0 { fail Error { message: "no browser context to query" } }
+    if name == "browserSetDebug" {
+        let depth = s.debugger.contexts[count-1].depth
+        if n.to_u64() >= depth { fail Error { message: "not that many functions on the call stack" } }
+        let target = s.stack[depth-n.to_u64()-1]
+        s.frames[target].stepping = true
+        s.visible = false
+        return Value {}
+    }
+    if n.to_u64() > count { fail Error { message: "not that many calls to browser are active" } }
+    let context = s.debugger.contexts[count-n.to_u64()]
+    if name == "browserText" { return context.text.clone() }
+    context.condition.clone()
+}
+
+priv fn browser_where(mut s: Runtime) fails { Error, Jump } {
+    for offset in 0..s.stack.len() {
+        let call = stack_call(mut s,s.stack.len()-offset)?
+        emit_output(mut s,"where ${offset+1}: ${deparse_value(call)}\n")?
+    }
+}
+
+// Evaluate in the live frame. Bindings and side effects persist, but the
+// paused expression keeps its visibility, call site and error history.
+priv fn browser_eval(mut s: Runtime, env: u64, line: str) fails { Error, Jump } {
+    let command = s.debugger.command
+    let call = s.current_call
+    let visible = s.visible
+    let error = std.mem.take(mut s.last_error)
+    let trace = std.mem.take(mut s.pending_trace)
+    let roots = s.program_roots.len()
+    s.debugger.command = true
+    s.current_call = .None
+    defer {
+        s.debugger.command = command
+        s.current_call = call
+        s.visible = visible
+        s.last_error = move error
+        s.pending_trace = move trace
+        s.program_roots.truncate(roots)
+    }
+    let nodes = install_source(mut s,line)?
+    for node in nodes { s.program_roots.push(node) }
+    for node in nodes {
+        let value = eval(mut s,env,node)?
+        if s.visible { emit_output(mut s,render(value))? }
+    }
+}
+
+priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition: Value) fails { Error, Jump } {
+    let level = s.debugger.contexts.len()
+    if level >= 50 { fail Error { message: "browser nested too deeply" } }
+    s.debugger.contexts.push(BrowserContext { env,depth: s.stack.len(),text,condition })
+    defer { s.debugger.contexts.truncate(level) }
+    let prompt = "Browse[${level+1}]> "
+    loop {
+        let i = s.debugger.cursor
+        let input = if i < s.debugger.commands.len() {
+            let submitted = std.mem.take(mut s.debugger.commands[i])
+            s.debugger.cursor += 1
+            emit_output(mut s,"$prompt$submitted\n")?
+            submitted
+        } else if s.debugger.terminal { terminal_debug_line(mut s,prompt)? }
+        else { "c" }
+        let line = input.trim()
+        match line {
+            "c" | "cont" | "continue" => {
+                s.frames[env].stepping = false
+                s.frames[env].finish_depth = 0
+                s.debugger.step_into = false
+                return
+            }
+            "n" | "" | "s" | "f" => {
+                let depth = s.loop_scopes.len()
+                let finish = line == "f" && depth > 0 && s.loop_scopes[depth-1] == env
+                s.frames[env].stepping = line != "f" || finish
+                s.frames[env].finish_depth = if finish { depth } else { 0 }
+                s.debugger.step_into = line == "s"
+                return
+            }
+            "where" => browser_where(mut s)?
+            "Q" => fail Jump.AbortBrowser
+            "help" | "h" | "?" => emit_output(mut s,"n next, s step into, f finish loop or function, c continue, where stack, Q quit, or enter an R expression\n")?
+            _ => {
+                browser_eval(mut s,env,line) catch {
+                    Error { message,call } => {
+                        let diagnostic = error_text(Error { message,call })
+                        emit_output(mut s,"$diagnostic\n")?
+                    }
+                    Jump.Reported(e) => emit_output(mut s,"${error_text(e)}\n")?
+                    _ => ?
+                }
+            }
+        }
+    }
+}
+
+priv fn browser_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["text","condition","expr","skipCalls"],args,names)?
+    s.visible = false
+    if slots[2] is .Some(k) && !condition_true(args[k])? { return Value {} }
+    let skip = if slots[3] is .Some(k) { stack_index(args[k],"skipCalls")? } else { 0 }
+    if skip < 0 || skip.to_u64() > s.stack.len() { fail Error { message: "invalid 'skipCalls' argument" } }
+    let text = if slots[0] is .Some(k) { args[k].clone() } else { string("") }
+    let condition = if slots[1] is .Some(k) { args[k].clone() } else { Value {} }
+    if skip.to_u64() < s.stack.len() {
+        let call = stack_call(mut s,s.stack.len()-skip.to_u64())?
+        emit_output(mut s,"Called from: ${deparse_value(call)}\n")?
+    }
+    browser_stop(mut s,env,move text,move condition)?
+    s.visible = false
+    Value {}
+}
+
+priv fn eval_statement(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+    if !s.frames[env].stepping || s.debugger.command { return eval(mut s,env,node)? }
+    debug_statement(mut s,env,node)?
+    defer { s.debugger.step_into = false }
+    eval(mut s,env,node)?
+}
+
+priv fn debug_statement(mut s: Runtime, env: u64, node: u64) fails { Error, Jump } {
+    if !s.frames[env].stepping || s.debugger.command || !s.debugger.enabled { return }
+    if s.frames[env].finish_depth > 0 {
+        if s.loop_scopes.len() >= s.frames[env].finish_depth { return }
+        s.frames[env].finish_depth = 0
+    }
+    // Braces group statements. The first child supplies the actual stop.
+    if s.code[node].kind == .Call && s.code[s.code[node].args[0]].text == "{" { return }
+    s.debugger.step_into = false
+    emit_output(mut s,"debug: ${syntax_text(s,node,0)}\n")?
+    browser_stop(mut s,env,string(""),Value {})?
+}
+
+priv fn debug_primitive(mut s: Runtime, env: u64, name: str) fails { Error, Jump } {
+    if s.debugger.command || (s.debugger.traced.is_empty() && s.debugger.primitives.is_empty() && s.debugger.once.is_empty()) { return }
+    let trace = s.debugger.tracing && s.debugger.traced.contains(name)
+    let pause = s.debugger.enabled && (s.debugger.primitives.contains(name) || s.debugger.once.contains(name))
+    if !pause && !trace { return }
+    let call = if s.current_call is .Some(node) { syntax_text(s,node,0) } else { name.clone() }
+    if trace { emit_output(mut s,"trace: $call\n")? }
+    if pause {
+        let _ = s.debugger.once.remove(name)
+        emit_output(mut s,"debug: $call\n")?
+        browser_stop(mut s,env,string(""),Value {})?
+    }
+}
+
+priv fn debugging_source(s: Runtime) -> bool {
+    !s.debugger.command && (s.debugger.terminal || s.debugger.cursor < s.debugger.commands.len() ||
+        (s.debugger.enabled && (!s.debugger.primitives.is_empty() || !s.debugger.once.is_empty())) ||
+        (s.debugger.tracing && !s.debugger.traced.is_empty()))
+}
+
+priv fn debug_body(mut s: Runtime, env: u64, id: u64, node: u64) -> Value fails { Error, Jump } {
+    let f = s.closures[id]
+    let trace = s.debugger.tracing && f.traced && !s.debugger.command
+    let pause = s.debugger.enabled && !s.debugger.command && (f.debug || f.once || s.debugger.step_into)
+    if trace || pause {
+        let call = stack_call(mut s,s.stack.len())?
+        if trace { emit_output(mut s,"trace: ${deparse_value(call)}\n")? }
+        if pause {
+            s.closures[id].once = false
+            s.debugger.step_into = false
+            s.frames[env].stepping = true
+            emit_output(mut s,"debugging in: ${deparse_value(call)}\n")?
+            return eval_statement(mut s,env,node)?
+        }
+    }
+    // Primitive fast paths in compiled code elide the call boundary.
+    // Keep the plan attached, and use its source while hooks are active.
+    if debugging_source(s) {
+        return eval(mut s,env,node)?
+    }
+    execute_body(mut s,env,id,node)?
+}

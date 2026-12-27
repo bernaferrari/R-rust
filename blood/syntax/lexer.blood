@@ -169,8 +169,13 @@ priv fn source_label(t: Token) -> str {
 pub fn source_tokens(source: str) -> Vec<SourceToken> fails { Error } {
     let spans: Vec<SourceToken> = []
     let _ = scan_tokens(source,true,mut spans)?
+    label_calls(mut spans)
+    spans
+}
+
+priv fn label_calls(mut spans: Vec<SourceToken>) {
+    if spans.is_empty() { return }
     for i in 1..spans.len() {
         if spans[i].token == "'('" && spans[i-1].token == "SYMBOL" { spans[i-1].token = "SYMBOL_FUNCTION_CALL" }
     }
-    spans
 }

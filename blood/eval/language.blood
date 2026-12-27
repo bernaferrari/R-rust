@@ -4,7 +4,7 @@ namespace rblood
 /// Rebase every edge exactly once, including defaults and nested calls.
 priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } {
     let parsed = rblood.syntax.parse(source) catch {
-        rblood.syntax.Error { message, offset } => fail Error { message: "at byte $offset: $message" }
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
     }
     install_program(mut s,move parsed)
 }

@@ -25,6 +25,11 @@ priv fn heap_chain(mut heap: SexpHeap, kind: Sexptype, move values: Vec<Value>, 
 }
 
 priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u64) -> Sexp fails { Error } {
+    if std.mem.replace(mut x.mapping,.None) is .Some(m) {
+        check_mapping(heap,m)?
+        let cells = (m.bytes.len()+7)/8+4
+        return heap_alloc(mut heap,kind,.Mapped(move m),cells)
+    }
     if std.mem.replace(mut x.deferred,.None) is .Some(source) {
         let cells = source.data.len()+x.na.len()/8+4
         let missing = std.mem.take(mut x.na)

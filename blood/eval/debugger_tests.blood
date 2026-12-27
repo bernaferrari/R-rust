@@ -1,0 +1,73 @@
+namespace rblood
+
+test "debugonce edits an unforced argument in a compiled closure and restores the plan" {
+    let s = Session.new()
+    let f = s.run("f <- compiler::cmpfun(function(x) { y <- x+1; y*2 }); f")?
+    let plan = s.runtime.closures[f.id].plan
+    assert plan.is_some()
+    s.set_debug_commands(["where","x <- 4","n","y <- y+2","c"])
+    assert s.run("debugonce(f); f(stop('should stay lazy'))")?.text(0) == "14"
+    assert s.output().contains("where 1:") && s.output().contains("debugging in:")
+    assert s.runtime.closures[f.id].plan == plan
+    assert s.run("f(2)")?.text(0) == "6" && !s.output().contains("debugging in:")
+}
+
+test "browser expressions share the current frame and nested contexts unwind" {
+    let s = Session.new()
+    s.set_debug_commands(["browser('inner')","tag <- browserText(2)","c","bad(","code <- browserCondition()","c"])
+    let result = s.run("f <- function() { browser('outer',42); list(tag,code) }; f()")?
+    assert result.items[0].text(0) == "outer" && result.items[1].text(0) == "42"
+    assert s.output().contains("Browse[2]") && s.output().contains("column")
+    assert (try s.run("browserText()")).is_err()
+    assert s.runtime.debugger.contexts.is_empty()
+}
+
+test "debug and trace state are independent and a disabled stop is not consumed" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x; debugonce(f); .primTrace(f); debuggingState(FALSE); f(1)")?
+    assert s.output().contains("trace:") && !s.output().contains("debugging in:")
+    s.set_debug_commands(["x <- 9","c"])
+    assert s.run("tracingState(FALSE); debuggingState(TRUE); f(1)")?.text(0) == "9"
+    assert !s.output().contains("trace:")
+    assert s.run("debug(f); debugonce(f); f(1); isdebugged(f)")?.text(0) == "TRUE"
+    assert s.run("undebug(f); isdebugged(f)")?.text(0) == "FALSE"
+}
+
+test "stepping into a call and finishing a loop stop in the intended frame" {
+    let s = Session.new()
+    s.set_debug_commands(["s","x <- 10","c","n","f","z <- z+1","c"])
+    let result = s.run("g <- function(x) x+1; f <- function() { z <- g(0); for(i in 1:3) z <- z+i; z }; debugonce(f); f()")?
+    assert result.text(0) == "18"
+    assert s.output().contains("debugging in: g")
+}
+
+test "quit runs cleanup without a stale command or step in the next submission" {
+    let s = Session.new()
+    s.set_debug_commands(["Q"])
+    assert (try s.run("done <- FALSE; f <- function() { on.exit(done <<- TRUE); browser() }; f()")).is_err()
+    assert s.runtime.stack.is_empty() && s.runtime.debugger.contexts.is_empty()
+    assert s.run("done")?.text(0) == "TRUE"
+}
+
+test "a browser return targets the paused activation and respects expr" {
+    let s = Session.new()
+    s.set_debug_commands(["return(19)"])
+    assert s.run("f <- function() { browser(expr=FALSE); browser(); 0 }; f()")?.text(0) == "19"
+}
+
+test "primitive hooks are scoped to a session and do not recurse in commands" {
+    let s = Session.new()
+    s.set_debug_commands(["x <- sum(4,5)","c"])
+    assert s.run("x <- 1; debugonce(sum); sum(x,1)")?.text(0) == "10"
+    assert s.runtime.debugger.once.is_empty()
+}
+
+test "only uncaught errors replace the published traceback" {
+    let s = Session.new()
+    assert (try s.run("outer <- function() inner(); inner <- function() stop('fail'); outer()")).is_err()
+    let trace = s.run(".Traceback")?
+    assert trace.items.len() >= 2 && trace.items[0].text(0).contains("inner")
+    s.set_debug_commands(["stop('in browser')","c"])
+    let later = s.run("browser(); traceback()")?
+    assert same_value(trace,later)
+}
