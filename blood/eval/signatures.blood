@@ -4,6 +4,19 @@ namespace rblood
 // counts evaluated arguments after dots expansion. -1 denotes varargs.
 priv fn adapter_arity(name: str) -> Option<i64> {
     match name {
+        "Cstack_info" | "La_library" | "La_version" | "Sys.getpid" | "Sys.info" |
+        "Version" | "compilerVersion" | "curlVersion" | "eSoftVersion" | "internalsID" |
+        "objsxp" | "pcre_config" => .Some(0)
+        "Sys.sleep" | "address" | "env.profile" | "icuGetCollate" | "load.from.file" |
+        "loadInfoFromConn2" | "mem.maxNSize" | "mem.maxVSize" | "mkUnbound" | "named" |
+        "readRenviron" | "refcnt" | "setMaxNumMathThreads" | "setNumMathThreads" => .Some(1)
+        "setSessionTimeLimit" => .Some(2)
+        "abbreviate" | "getVarsFromFrame" | "quit" | "recordGraphics" | "setTimeLimit" |
+        "sorted_fpass" | "unz" => .Some(3)
+        "gzcon" | "save.to.file" | "zstdfile" => .Some(4)
+        "dump" | "file.show" | "makeLazy" => .Some(5)
+        "prmatrix" => .Some(6)
+        "C_tryCatchHelper" | "icuSetCollate" | "vhash" => .Some(-1)
         "bcprofcounts" | "bcprofstart" | "bcprofstop" | "tzone_name" => .Some(0)
         "unregisterNamespace" => .Some(1)
         "registerNamespace" | "topenv" | "compareNumericVersion" => .Some(2)

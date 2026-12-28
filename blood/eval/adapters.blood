@@ -67,6 +67,7 @@ priv fn internal_list_factor(x: Value, recursive: bool) -> bool {
 }
 
 priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    if internal_extra_name(name) { return internal_extra(mut s,env,name,input,labels)? }
     if name is "getSymbolInfo" | "getLoadedDLLs" | "getRegisteredRoutines" | "is.loaded" {
         return routine_query(s,name,input,labels)?
     }

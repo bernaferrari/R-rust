@@ -1,0 +1,201 @@
+namespace rblood
+
+// Pure Blood ZIP archive reader backed by std.compress.deflate.inflate_raw.
+// Supports stored (method 0) and deflate (method 8) entries.
+priv struct ZipEntry {
+    name: str
+    method: u64
+    compressed_size: u64
+    uncompressed_size: u64
+    local_offset: u64
+    crc32: u64
+}
+
+priv fn zip_u16_le(bytes: Vec<u8>, off: u64) -> u64 {
+    if off + 2 > bytes.len() { return 0 }
+    bytes[off].to_u64() | (bytes[off + 1].to_u64() << 8)
+}
+
+priv fn zip_u32_le(bytes: Vec<u8>, off: u64) -> u64 {
+    if off + 4 > bytes.len() { return 0 }
+    bytes[off].to_u64() |
+        (bytes[off + 1].to_u64() << 8) |
+        (bytes[off + 2].to_u64() << 16) |
+        (bytes[off + 3].to_u64() << 24)
+}
+
+priv fn zip_list_entries(bytes: Vec<u8>) -> Vec<ZipEntry> fails { Error } {
+    if bytes.len() < 22 { fail Error { message: "corrupt or truncated zip file" } }
+    let search_start = if bytes.len() > 65557 { bytes.len() - 65557 } else { 0 }
+    let eocd: Option<u64> = .None
+    let pos = bytes.len() - 22
+    loop {
+        if zip_u32_le(bytes, pos) == 0x06054b50 {
+            eocd = .Some(pos)
+            break
+        }
+        if pos <= search_start { break }
+        pos -= 1
+    }
+    let .Some(end_off) = eocd else { fail Error { message: "zip end-of-central-directory record not found" } }
+    let count = zip_u16_le(bytes, end_off + 10)
+    let cd_off = zip_u32_le(bytes, end_off + 16)
+    let entries: Vec<ZipEntry> = []
+    let cursor = cd_off
+    for _ in 0..count {
+        if cursor + 46 > bytes.len() || zip_u32_le(bytes, cursor) != 0x02014b50 {
+            fail Error { message: "corrupt zip central directory" }
+        }
+        let method = zip_u16_le(bytes, cursor + 10)
+        let crc = zip_u32_le(bytes, cursor + 16)
+        let comp = zip_u32_le(bytes, cursor + 20)
+        let uncomp = zip_u32_le(bytes, cursor + 24)
+        let name_len = zip_u16_le(bytes, cursor + 28)
+        let extra_len = zip_u16_le(bytes, cursor + 30)
+        let comment_len = zip_u16_le(bytes, cursor + 32)
+        let local_off = zip_u32_le(bytes, cursor + 42)
+        if cursor + 46 + name_len > bytes.len() { fail Error { message: "truncated zip entry name" } }
+        let raw_name = bytes.slice(cursor + 46, cursor + 46 + name_len)
+        let name = std.text.from_utf8(raw_name) catch {
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in zip entry name" }
+        }
+        entries.push(ZipEntry {
+            name, method, compressed_size: comp, uncompressed_size: uncomp, local_offset: local_off, crc32: crc
+        })
+        cursor += 46 + name_len + extra_len + comment_len
+    }
+    entries
+}
+
+priv fn zip_read_entry_data(bytes: Vec<u8>, entry: ZipEntry) -> Vec<u8> fails { Error } {
+    let off = entry.local_offset
+    if off + 30 > bytes.len() || zip_u32_le(bytes, off) != 0x04034b50 {
+        fail Error { message: "corrupt zip local header for '${entry.name}'" }
+    }
+    let name_len = zip_u16_le(bytes, off + 26)
+    let extra_len = zip_u16_le(bytes, off + 28)
+    let start = off + 30 + name_len + extra_len
+    if start + entry.compressed_size > bytes.len() {
+        fail Error { message: "truncated zip entry '${entry.name}'" }
+    }
+    let slice = bytes[start..start + entry.compressed_size]
+    if entry.method == 0 {
+        return slice.to_vec()
+    }
+    if entry.method == 8 {
+        let max_out = std.num.max(entry.uncompressed_size + 1024, MAX_LENGTH)
+        return std.compress.deflate.inflate_raw(slice, max_out) catch {
+            _ => fail Error { message: "failed to decompress zip entry '${entry.name}'" }
+        }
+    }
+    fail Error { message: "unsupported zip compression method ${entry.method}" }
+}
+
+priv fn zip_extract_member(bytes: Vec<u8>, member: str) -> Vec<u8> fails { Error } {
+    let entries = zip_list_entries(bytes)?
+    for entry in entries {
+        if entry.name == member { return zip_read_entry_data(bytes, entry)? }
+    }
+    fail Error { message: "file '$member' not found in zip archive" }
+}
+
+priv fn zip_extract_all(mut fs: Files, zip_path: str, selected: Vec<str>, list_only: bool, overwrite: bool, junkpaths: bool, exdir: str) -> Value fails { Error } {
+    initialize_files(mut fs)
+    let .Some(id) = entry_id(fs, zip_path) else { fail Error { message: "zip file '$zip_path' cannot be opened" } }
+    let bytes = fs.entries[id].bytes.clone()
+    let entries = zip_list_entries(bytes)?
+    if list_only {
+        let names_col = Value { kind: .Character }
+        let len_col = Value { kind: .Double }
+        let date_col = Value { kind: .Character }
+        for e in entries {
+            names_col.strings.push(e.name.clone())
+            len_col.nums.push(e.uncompressed_size.to_f64())
+            date_col.strings.push("1970-01-01 00:00:00")
+        }
+        let rows: Vec<Value> = [names_col, len_col, date_col]
+        return build_data_frame(rows, ["Name", "Length", "Date"])?
+    }
+    let out = Value { kind: .Character }
+    let base = if exdir.is_empty() || exdir == "." { fs.cwd.clone() } else { canonical(fs, exdir) }
+    if !directory_exists(fs, base) { let _ = create_dir(mut fs, base, true, 493) }
+    for e in entries {
+        if !selected.is_empty() && !selected.contains(e.name) { continue }
+        if e.name.contains("..") { continue }
+        let rel = if junkpaths {
+            let parts = e.name.split("/")
+            parts[parts.len() - 1].clone()
+        } else { e.name.clone() }
+        if rel.is_empty() { continue }
+        let dest = std.path.normalize(std.path.join(base, rel))
+        if e.name.ends_with("/") {
+            if !junkpaths { let _ = create_dir(mut fs, dest, true, 493) }
+            continue
+        }
+        let parent = std.path.parent(dest) ?? base.clone()
+        if !directory_exists(fs, parent) { let _ = create_dir(mut fs, parent, true, 493) }
+        if !overwrite && entry_id(fs, dest).is_some() { continue }
+        let data = zip_read_entry_data(bytes, e)?
+        let fid = write_target(mut fs, dest, false)?
+        fs.entries[fid].bytes = move data
+        out.strings.push(move dest)
+    }
+    out
+}
+
+priv fn unz_connection(mut fs: Files, zip_path: str, member: str, mode: str) -> Value fails { Error } {
+    initialize_files(mut fs)
+    let .Some(id) = entry_id(fs, zip_path) else { fail Error { message: "cannot open zip file '$zip_path'" } }
+    let bytes = fs.entries[id].bytes.clone()
+    let data = zip_extract_member(bytes, member)?
+    let entry = fs.entries.len()
+    fs.entries.push(FileEntry { bytes: move data })
+    let open_mode = if mode.is_empty() { "r" } else { mode.clone() }
+    let cid = fs.connections.len()
+    fs.connections.push(Connection {
+        path: "$zip_path:$member",
+        mode: open_mode.clone(),
+        entry: .Some(entry),
+        position: 0,
+        codec: "unz",
+    })
+    Value { kind: .Integer, nums: [(cid + 3).to_f64()], classes: ["unz", "connection"], id: cid }
+}
+
+priv fn gzcon_connection(mut fs: Files, con: Value) -> Value fails { Error } {
+    let id = handle(fs, con)?
+    let c = fs.connections[id].clone()
+    let .Some(entry) = c.entry else { fail Error { message: "gzcon requires an open connection" } }
+    let bytes = fs.entries[entry].bytes.clone()
+    let data = if bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139 {
+        decompress_input(bytes)?
+    } else if bytes.len() >= 6 && get_word(bytes, 0, 6, false) == 0x005a587a37fd {
+        xz_unpack(bytes)?
+    } else if is_bzip2(bytes) {
+        decompress_bzip2(bytes, MAX_LENGTH)?
+    } else {
+        bytes
+    }
+    let out_entry = fs.entries.len()
+    fs.entries.push(FileEntry { bytes: move data })
+    let cid = fs.connections.len()
+    fs.connections.push(Connection {
+        path: c.path.clone(),
+        mode: c.mode.clone(),
+        entry: .Some(out_entry),
+        position: 0,
+        codec: "gzcon",
+        compressed: true,
+        backing: .Some(entry),
+    })
+    Value { kind: .Integer, nums: [(cid + 3).to_f64()], classes: ["gzcon", "connection"], id: cid }
+}
+
+priv fn build_data_frame(columns: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let nrows = if columns.is_empty() { 0 } else { columns[0].len() }
+    let out = Value { kind: .List, classes: ["data.frame"], items: columns, names }
+    let row_names = Value { kind: .Integer, nums: [std.f64.NAN, -(nrows.to_f64())] }
+    row_names.mark_na(0)
+    out.attrs.insert("row.names", move row_names)
+    out
+}

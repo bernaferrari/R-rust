@@ -73,6 +73,15 @@ priv fn tukey_probability(q: f64, means: f64, df: f64, ranges: f64) -> f64 {
     std.num.min(prob, 1.0)
 }
 
+priv fn tukey_density(q: f64, means: f64, df: f64, ranges: f64) -> f64 {
+    if q <= 0.0 || !q.is_finite() { return 0.0 }
+    let h = std.num.max(1e-5, q * 1e-5)
+    let left = std.num.max(0.0, q - h)
+    let right = q + h
+    let deriv = (tukey_probability(right, means, df, ranges) - tukey_probability(left, means, df, ranges)) / (right - left)
+    std.num.max(0.0, deriv)
+}
+
 priv fn tukey_quantile(p: f64, means: f64, df: f64, ranges: f64) -> f64 {
     if p == 0.0 { return 0.0 }
     if p == 1.0 { return std.f64.INFINITY }

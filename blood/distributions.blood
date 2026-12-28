@@ -197,7 +197,10 @@ priv fn Law.density(law: Law, x: f64) -> f64 {
     if law.ncp != 0.0 { return noncentral_value(law,x,true,true) }
     match law.family {
         .SignedRank | .Wilcoxon => rank_probability(law,x,true,true),
-        .Tukey => std.f64.NAN,
+        .Tukey => {
+            let d = tukey_density(x, law.a, law.b, law.c)
+            if d <= 0.0 { -std.f64.INFINITY } else { d.ln() }
+        },
         .Normal | .LogNormal => {
             let logged = law.family == .LogNormal
             if logged && x <= 0.0 { return -std.f64.INFINITY }
@@ -491,7 +494,7 @@ priv fn family_of(name: str) -> Option<Family> {
         "hyper" => .Some(.Hypergeometric),
         "signrank" => .Some(.SignedRank),
         "wilcox" => .Some(.Wilcoxon),
-        "tukey" if name.byte(0) != 'd' => .Some(.Tukey),
+        "tukey" => .Some(.Tukey),
         _ => .None,
     }
 }

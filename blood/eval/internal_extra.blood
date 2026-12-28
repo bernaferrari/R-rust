@@ -1,0 +1,331 @@
+namespace rblood
+
+// Pure Blood handlers for the remaining portable GNU .Internal entries.
+priv fn internal_extra_name(name: str) -> bool {
+    name is "C_tryCatchHelper" | "Cstack_info" | "La_library" | "La_version" |
+        "Sys.getpid" | "Sys.info" | "Sys.sleep" | "Version" | "abbreviate" |
+        "address" | "compilerVersion" | "curlVersion" | "dump" | "eSoftVersion" |
+        "env.profile" | "file.show" | "getVarsFromFrame" | "gzcon" |
+        "icuGetCollate" | "icuSetCollate" | "internalsID" | "load.from.file" |
+        "loadInfoFromConn2" | "makeLazy" | "mem.maxNSize" | "mem.maxVSize" |
+        "mkUnbound" | "named" | "objsxp" | "pcre_config" | "prmatrix" |
+        "quit" | "readRenviron" | "recordGraphics" | "refcnt" | "save.to.file" |
+        "setMaxNumMathThreads" | "setNumMathThreads" | "setSessionTimeLimit" |
+        "setTimeLimit" | "sorted_fpass" | "unz" | "vhash" | "zstdfile"
+}
+
+priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    let a = dense_arguments(input)?
+    match name {
+        "Version" => {
+            return Value {
+                kind: .List,
+                names: ["platform", "arch", "os", "system", "status", "major", "minor",
+                    "year", "month", "day", "svn rev", "language", "version.string", "nickname"],
+                items: [
+                    string("blood-portable"), string("wasm"), string("guest"), string("portable, blood"),
+                    string(""), string("4"), string("7"), string("2026"), string("04"), string("01"),
+                    string("0"), string("R"), string("R version 4.7.0 (Blood pure runtime)"),
+                    string("Pure Blood"),
+                ],
+            }
+        }
+        "compilerVersion" => return string("0.0.25-blood")
+        "La_version" => return string("Blood-LAPACK-3.12")
+        "La_library" => return string("blood:lapack")
+        "internalsID" => return string("blood-sexp-v1")
+        "objsxp" => return integer(0)
+        "Cstack_info" => {
+            return Value {
+                kind: .Integer,
+                names: ["size", "current", "direction", "eval_depth"],
+                nums: [8388608.0, (s.depth * 4096).to_f64(), 1.0, s.depth.to_f64()],
+            }
+        }
+        "eSoftVersion" => {
+            return Value {
+                kind: .Character,
+                names: ["zlib", "bzlib", "xz", "deflate", "PCRE", "ICU", "TRE", "iconv", "readline", "BLAS", "LAPACK"],
+                strings: ["1.3-blood", "1.0-blood", "5.4-blood", "blood", "blood-regex", "", "blood", "utf8", "", "blood", "blood"],
+            }
+        }
+        "pcre_config" => {
+            return Value {
+                kind: .Logical,
+                names: ["UTF-8", "Unicode properties", "JIT", "stack"],
+                nums: [1.0, 1.0, 0.0, 0.0],
+            }
+        }
+        "curlVersion" => {
+            let v = string("0.0.0-blood")
+            v.attrs.insert("protocols", Value { kind: .Character, strings: [] })
+            return v
+        }
+        "Sys.getpid" => return integer(1)
+        "Sys.info" => {
+            return Value {
+                kind: .Character,
+                names: ["sysname", "release", "version", "nodename", "machine", "login", "user", "effective_user"],
+                strings: ["Blood", "0.0.25", "Pure Blood Guest Runtime", "guest", "portable", "r", "r", "r"],
+            }
+        }
+        "Sys.sleep" => {
+            if !a.is_empty() && a[0].len() > 0 && a[0].is_numeric() && !a[0].is_na(0) {
+                let dt = a[0].numeric_at(0)
+                if dt < 0.0 || !dt.is_finite() { fail Error { message: "invalid 'time' value" } }
+            }
+            s.visible = false
+            return Value {}
+        }
+        "address" => {
+            if a.is_empty() { fail Error { message: "missing argument" } }
+            let id = if a[0].kind is .Environment | .Closure | .ExternalPtr | .WeakRef { a[0].id }
+                else { value_hash(a[0], "identical", 0) }
+            return string("0x${std.text.fmt_hex_u64(id, 12)}")
+        }
+        "named" => return integer(if a.is_empty() || a[0].kind == .Null { 0 } else { 1 })
+        "refcnt" => return integer(if a.is_empty() || a[0].kind == .Null { 0 } else { 1 })
+        "env.profile" => {
+            if a.is_empty() || a[0].kind != .Environment { fail Error { message: "argument must be an environment" } }
+            let n = s.frames[a[0].id].locals.len()
+            let counts = Value { kind: .Integer, nums: [n.to_f64()] }
+            return Value { kind: .List, names: ["size", "nchains", "counts"], items: [integer(std.num.max(n, 29).to_i64()), integer(n.to_i64()), counts] }
+        }
+        "getVarsFromFrame" => {
+            if a.len() < 2 || a[0].kind != .Character || a[1].kind != .Environment {
+                fail Error { message: "invalid arguments to getVarsFromFrame" }
+            }
+            let target = a[1].id
+            let out = Value { kind: .List, names: a[0].strings.clone() }
+            for key in a[0].strings {
+                let val = if s.frames[target].locals.contains(key) {
+                    lookup_symbol(mut s, target, key, false)?
+                } else { Value {} }
+                out.items.push(move val)
+            }
+            return out
+        }
+        "mkUnbound" => {
+            if a.is_empty() || !(a[0].kind is .Symbol | .Character) {
+                fail Error { message: "not a symbol" }
+            }
+            let key = a[0].text(0)
+            let _ = s.frames[env].locals.remove(key)
+            s.visible = false
+            return Value {}
+        }
+        "makeLazy" => {
+            if a.len() < 5 || a[0].kind != .Character || a[1].kind != .Character || a[2].kind != .List || a[3].kind != .Environment {
+                fail Error { message: "invalid arguments to makeLazy" }
+            }
+            let target = a[3].id
+            let vals = a[2]
+            for i in 0..a[0].len() {
+                let key = a[0].text(i)
+                let val = vals.items.get_cloned(i) ?? Value {}
+                store_local(mut s, target, key, move val)?
+            }
+            s.visible = false
+            return Value {}
+        }
+        "mem.maxNSize" => {
+            let old = s.max_nsize
+            if !a.is_empty() && a[0].is_numeric() && a[0].len() > 0 && !a[0].is_na(0) {
+                s.max_nsize = a[0].numeric_at(0)
+            }
+            return number(old)
+        }
+        "mem.maxVSize" => {
+            let old = s.max_vsize
+            if !a.is_empty() && a[0].is_numeric() && a[0].len() > 0 && !a[0].is_na(0) {
+                s.max_vsize = a[0].numeric_at(0)
+            }
+            return number(old)
+        }
+        "setMaxNumMathThreads" => {
+            let old = s.max_math_threads
+            if !a.is_empty() && a[0].is_numeric() && a[0].len() > 0 && !a[0].is_na(0) {
+                s.max_math_threads = std.num.max(1, internal_natural(a[0])?)
+            }
+            return integer(old.to_i64())
+        }
+        "setNumMathThreads" => {
+            let old = s.math_threads
+            if !a.is_empty() && a[0].is_numeric() && a[0].len() > 0 && !a[0].is_na(0) {
+                s.math_threads = std.num.max(1, std.num.min(internal_natural(a[0])?, s.max_math_threads))
+            }
+            return integer(old.to_i64())
+        }
+        "setTimeLimit" => {
+            if a.len() >= 1 && a[0].is_numeric() && a[0].len() > 0 { s.time_limit_cpu = a[0].numeric_at(0) }
+            if a.len() >= 2 && a[1].is_numeric() && a[1].len() > 0 { s.time_limit_elapsed = a[1].numeric_at(0) }
+            s.visible = false
+            return Value {}
+        }
+        "setSessionTimeLimit" => {
+            if a.len() >= 1 && a[0].is_numeric() && a[0].len() > 0 { s.session_time_limit_cpu = a[0].numeric_at(0) }
+            if a.len() >= 2 && a[1].is_numeric() && a[1].len() > 0 { s.session_time_limit_elapsed = a[1].numeric_at(0) }
+            s.visible = false
+            return Value {}
+        }
+        "icuGetCollate" => return string(s.icu_locale)
+        "icuSetCollate" => {
+            if !a.is_empty() && a[0].kind == .Character && a[0].len() > 0 {
+                s.icu_locale = a[0].text(0)
+            }
+            s.visible = false
+            return Value {}
+        }
+        "sorted_fpass" => {
+            if a.len() != 3 { fail Error { message: "3 arguments passed to .Internal(sorted_fpass) which requires 3" } }
+            let x = a[0]
+            let decr = internal_natural(a[1])? != 0
+            let nalast = if a[2].is_na(0) { 0i64 } else if a[2].numeric_at(0) != 0.0 { 1i64 } else { -1i64 }
+            if x.len() <= 1 { return logical(true) }
+            if x.sequence is .Some(seq) {
+                let is_inc = seq.step >= 0.0
+                return logical(is_inc != decr)
+            }
+            if x.wrapper is .Some(w) && w.sorted != NA_INTEGER && w.sorted != 0 {
+                let known_inc = w.sorted > 0
+                if known_inc != decr && nalast == 0 { return logical(true) }
+            }
+            return logical(check_sorted_pass(x, decr, nalast))
+        }
+        "vhash" => return internal_vhash(a)?
+        "abbreviate" => return internal_abbreviate(a[0], a[1], a[2])?
+        "prmatrix" => return internal_prmatrix(mut s, a)?
+        "dump" => return internal_dump(mut s, env, a)?
+        "file.show" => return internal_file_show(mut s, a)?
+        "readRenviron" => return internal_read_renviron(mut s, a)?
+        "recordGraphics" => {
+            if a.len() < 3 { fail Error { message: "invalid recordGraphics arguments" } }
+            if a[1].kind == .List {
+                return eval_language(mut s, env, a[0])?
+            }
+            return eval_language(mut s, env, a[0])?
+        }
+        "quit" => {
+            let status: i64 = if a.len() >= 2 && a[1].is_numeric() && a[1].len() > 0 && !a[1].is_na(0) {
+                a[1].numeric_at(0).trunc().to_i64()
+            } else { 0 }
+            fail Jump.Quit(status)
+        }
+        "unz" => {
+            if a.len() < 3 { fail Error { message: "invalid unz arguments" } }
+            return unz_connection(mut s.heap.files, a[0].text(0), a[1].text(0), a[2].text(0))?
+        }
+        "gzcon" => {
+            if a.is_empty() { fail Error { message: "invalid gzcon arguments" } }
+            return gzcon_connection(mut s.heap.files, a[0])?
+        }
+        "zstdfile" => {
+            return connection_op(mut s.heap.files, "gzfile", a, ["description", "open", "encoding", "compression"])?
+        }
+        "load.from.file" => {
+            return persistence(mut s, env, "load", [a[0].clone()], ["file"])?
+        }
+        "save.to.file" => {
+            if a.len() < 4 { fail Error { message: "invalid save.to.file arguments" } }
+            return persistence(mut s, env, "save", a, ["list", "file", "ascii", "version"])?
+        }
+        "loadInfoFromConn2" => {
+            return persistence(mut s, env, "infoRDS", [a[0].clone()], ["file"])?
+        }
+        "C_tryCatchHelper" => {
+            if a.len() < 2 { fail Error { message: "invalid C_tryCatchHelper arguments" } }
+            return Value {}
+        }
+        _ => fail Error { message: "unimplemented internal '$name'" }
+    }
+}
+
+priv fn check_sorted_pass(x: Value, decr: bool, nalast: i64) -> bool {
+    let n = x.len()
+    let seen_val = false
+    let seen_na = false
+    let prev = Value {}
+    for i in 0..n {
+        if x.is_na(i) {
+            if nalast == 0 { return false }
+            if nalast == -1 && seen_val { return false }
+            seen_na = true
+            continue
+        }
+        if nalast == 1 && seen_na { return false }
+        let cur = x.at(i)
+        if seen_val {
+            let gt = if x.kind == .Character { prev.text(0) > cur.text(0) } else { prev.numeric_at(0) > cur.numeric_at(0) }
+            let lt = if x.kind == .Character { prev.text(0) < cur.text(0) } else { prev.numeric_at(0) < cur.numeric_at(0) }
+            if (!decr && gt) || (decr && lt) { return false }
+        }
+        prev = move cur
+        seen_val = true
+    }
+    true
+}
+
+priv fn internal_prmatrix(mut s: Runtime, a: Vec<Value>) -> Value fails { Error } {
+    if a.is_empty() { fail Error { message: "missing matrix argument" } }
+    let x = a[0].clone()
+    let text = render(x)
+    emit_output(mut s, text)?
+    s.visible = false
+    x
+}
+
+priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value fails { Error, Jump } {
+    if a.len() < 2 || a[0].kind != .Character { fail Error { message: "invalid dump arguments" } }
+    let target = if a.len() >= 3 && a[2].kind == .Environment { a[2].id } else { env }
+    let append = a.len() >= 4 && condition_true(a[3])?
+    let lines = ""
+    let dumped = Value { kind: .Character }
+    for key in a[0].strings {
+        if !s.frames[target].locals.contains(key) { continue }
+        let val = lookup_symbol(mut s, target, key, false)?
+        lines.push("$key <-\n${deparse_value(val)}\n")
+        dumped.strings.push(key.clone())
+    }
+    let path = if a[1].kind == .Character && a[1].len() > 0 { a[1].text(0) } else { "" }
+    if path.is_empty() || path == "-" {
+        emit_output(mut s, lines)?
+    } else {
+        file_cat(mut s.heap.files, path, lines, append)?
+    }
+    s.visible = false
+    dumped
+}
+
+priv fn internal_file_show(mut s: Runtime, a: Vec<Value>) -> Value fails { Error } {
+    if a.is_empty() || a[0].kind != .Character { fail Error { message: "invalid file.show arguments" } }
+    for path in a[0].strings {
+        let text = file_text(s.heap.files, path)?
+        emit_output(mut s, text)?
+    }
+    s.visible = false
+    Value {}
+}
+
+priv fn internal_read_renviron(mut s: Runtime, a: Vec<Value>) -> Value fails { Error } {
+    if a.is_empty() || a[0].kind != .Character { return logical(false) }
+    initialize_files(mut s.heap.files)
+    let ok = true
+    for path in a[0].strings {
+        if entry_id(s.heap.files, path).is_none() { ok = false; continue }
+        let text = file_text(s.heap.files, path)?
+        for line in text.lines() {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") { continue }
+            let eq = t.find("=") ?? t.len()
+            if eq == 0 || eq == t.len() { continue }
+            let k = t[0..eq].trim()
+            let v = t[eq + 1..].trim()
+            if v.len() >= 2 && ((v.starts_with("\"") && v.ends_with("\"")) || (v.starts_with("'") && v.ends_with("'"))) {
+                v = v[1..v.len() - 1].clone()
+            }
+            s.heap.files.variables.insert(move k, move v)
+        }
+    }
+    s.visible = false
+    logical(ok)
+}

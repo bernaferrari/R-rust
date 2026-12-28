@@ -1,0 +1,157 @@
+namespace rblood
+
+// Pure Blood port of GNU R's do_abbrev / stripchars (src/main/character.c).
+priv fn is_ascii_vowel(b: u8) -> bool {
+    b is 'a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U'
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b is ' ' | '\t' | '\n' | '\r'
+}
+
+priv fn is_ascii_upper_b(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn is_ascii_lower_b(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
+    let trimmed = input.trim()
+    if trimmed.char_count() <= minlen { return trimmed.clone() }
+    let chars: Vec<u32> = []
+    for c in trimmed.chars() { chars.push(c) }
+    let n = chars.len()
+    if n <= minlen { return trimmed.clone() }
+    let keep = Vec.filled(n, true)
+    let kept = n
+
+    // Pass 1: drop non-leading spaces and turn word starts into clues.
+    let i = n
+    while i > 0 && kept > minlen {
+        i -= 1
+        let c = chars[i]
+        if c < 128 && is_ascii_space(c.to_u8()) {
+            keep[i] = false
+            kept -= 1
+        }
+    }
+    if kept <= minlen || !use_classes {
+        let out = ""
+        for j in 0..n {
+            if keep[j] && out.char_count() < std.num.max(minlen, kept) {
+                out.push(std.text.from_scalar(chars[j]))
+            }
+        }
+        return out
+    }
+
+    // Pass 2: remove lowercase vowels from right to left (keep word starts).
+    i = n
+    while i > 0 && kept > minlen {
+        i -= 1
+        if !keep[i] { continue }
+        let c = chars[i]
+        let word_start = i == 0 || (chars[i - 1] < 128 && is_ascii_space(chars[i - 1].to_u8()))
+        if !word_start && c < 128 && is_ascii_lower_b(c.to_u8()) && is_ascii_vowel(c.to_u8()) {
+            keep[i] = false
+            kept -= 1
+        }
+    }
+
+    // Pass 3: remove remaining lowercase consonants from right to left.
+    i = n
+    while i > 0 && kept > minlen {
+        i -= 1
+        if !keep[i] { continue }
+        let c = chars[i]
+        let word_start = i == 0 || (chars[i - 1] < 128 && is_ascii_space(chars[i - 1].to_u8()))
+        if !word_start && c < 128 && is_ascii_lower_b(c.to_u8()) {
+            keep[i] = false
+            kept -= 1
+        }
+    }
+
+    // Pass 4: remove uppercase vowels (except word starts) then remaining chars.
+    i = n
+    while i > 0 && kept > minlen {
+        i -= 1
+        if !keep[i] { continue }
+        let c = chars[i]
+        let word_start = i == 0 || (chars[i - 1] < 128 && is_ascii_space(chars[i - 1].to_u8()))
+        if !word_start && c < 128 && is_ascii_upper_b(c.to_u8()) && is_ascii_vowel(c.to_u8()) {
+            keep[i] = false
+            kept -= 1
+        }
+    }
+
+    i = n
+    while i > 0 && kept > minlen {
+        i -= 1
+        if keep[i] {
+            keep[i] = false
+            kept -= 1
+        }
+    }
+
+    let out = ""
+    for j in 0..n {
+        if keep[j] { out.push(std.text.from_scalar(chars[j])) }
+    }
+    out
+}
+
+priv fn internal_abbreviate(x: Value, minlen_val: Value, use_classes_val: Value) -> Value fails { Error } {
+    if x.kind != .Character { fail Error { message: "the first argument must be a character vector" } }
+    let minlen_f = if minlen_val.len() == 0 || minlen_val.is_na(0) {
+        fail Error { message: "invalid 'minlength' argument" }
+    } else { minlen_val.numeric_at(0) }
+    if !minlen_f.is_finite() || minlen_f < 0.0 {
+        fail Error { message: "invalid 'minlength' argument" }
+    }
+    let minlen = minlen_f.trunc().to_u64()
+    if use_classes_val.len() == 0 || use_classes_val.is_na(0) {
+        fail Error { message: "invalid 'use.classes' argument" }
+    }
+    let use_classes = condition_true(use_classes_val)?
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        let s = strip_string(x.text(i), minlen, use_classes)
+        out.strings.push(move s)
+    }
+    out
+}
+
+priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"names.arg\" is missing, with no default" } }
+    let x = coerce_vector(args[0], .Character)
+    let minlen = if argument(names, "minlength", 1) is .Some(i) { args[i].clone() } else { integer(4) }
+    let use_classes = if argument(names, "use.classes", 2) is .Some(i) { args[i].clone() } else { logical(true) }
+    let named = io_flag(args, names, "named", 5, true)
+    let result = internal_abbreviate(x, minlen, use_classes)?
+    // Ensure uniqueness across non-NA entries by appending digits when needed.
+    let seen: Set<str> = Set.new()
+    for i in 0..result.len() {
+        if result.is_na(i) { continue }
+        let cand = result.strings[i].clone()
+        if !seen.insert(cand.clone()) {
+            let suffix: u64 = 1
+            loop {
+                let next = "$cand$suffix"
+                if seen.insert(next.clone()) {
+                    result.strings[i] = move next
+                    break
+                }
+                suffix += 1
+            }
+        }
+    }
+    if named && result.names.is_empty() && result.dim.is_empty() {
+        result.names = x.strings.clone()
+    } else if !named {
+        result.names.clear()
+    }
+    result
+}

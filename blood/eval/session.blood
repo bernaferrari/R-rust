@@ -67,6 +67,44 @@ priv struct Runtime {
     warning_log: Vec<Value> = []
     restarts: Vec<Restart> = []
     restart_id: u64 = 0
+    hashtabs: Vec<HashTab> = []
+    starma_models: Vec<StarmaModel> = []
+    icu_locale: str = "C"
+    math_threads: u64 = 1
+    max_math_threads: u64 = 1
+    max_nsize: f64 = 0.0
+    max_vsize: f64 = 0.0
+    time_limit_cpu: f64 = std.f64.INFINITY
+    time_limit_elapsed: f64 = std.f64.INFINITY
+    session_time_limit_cpu: f64 = std.f64.INFINITY
+    session_time_limit_elapsed: f64 = std.f64.INFINITY
+    history: Vec<str> = []
+    rprof_file: str = ""
+    rprof_active: bool = false
+    rprofmem_file: str = ""
+    rprofmem_active: bool = false
+    graphics_event_env: Option<u64> = .None
+    graphics_ask_new_page: bool = false
+}
+
+priv struct StarmaModel {
+    p: u64 = 0
+    q: u64 = 0
+    r: u64 = 0
+    sp: u64 = 0
+    sq: u64 = 0
+    speriod: u64 = 1
+    n: u64 = 0
+    phi: Vec<f64> = []
+    theta: Vec<f64> = []
+    sphi: Vec<f64> = []
+    stheta: Vec<f64> = []
+    x: Vec<f64> = []
+    resid: Vec<f64> = []
+    s2: f64 = 0.0
+    trans: bool = true
+    method: i64 = 0
+    allocated: bool = true
 }
 
 @derive(Copy)
@@ -137,6 +175,7 @@ priv struct Promise {
 
 priv enum Jump {
     AbortBrowser
+    Quit(i64)
     Tail(TailRequest)
     Reported(Error)
     Muffle
@@ -193,6 +232,10 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         value = eval_submission(mut s.runtime,root) catch {
             Jump.Reported(e) => { publish_traceback(mut s.runtime); fail e }
             Jump.AbortBrowser => fail Error { message: "browser quit" }
+            Jump.Quit(status) => {
+                if status != 0 { fail Error { message: "R exited with status $status" } }
+                return Value {}
+            }
             Jump.Resume { .. } | Jump.Muffle => fail Error { message: "no restart available" }
             Jump.Tail(_) | Jump.Return { .. } => fail Error { message: "no function to return from, jumping to top level" }
             Jump.Break(_) | Jump.Next(_) => fail Error { message: "no loop for break/next, jumping to top level" }

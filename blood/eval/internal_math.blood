@@ -16,7 +16,7 @@ priv fn internal_law(name: str) -> Option<str> {
         "geom" | "hyper" | "signrank" | "wilcox" | "tukey" => suffix.clone()
         _ => return .None
     }
-    if family == "tukey" && !(name.byte(0) is 'p' | 'q') { return .None }
+    if family == "tukey" && !(name.byte(0) is 'd' | 'p' | 'q') { return .None }
     if name.byte(0) == 'r' && (suffix is "nt" | "nf" | "nbeta") { return .None }
     .Some("${name[..1]}$family")
 }

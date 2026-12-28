@@ -226,6 +226,7 @@ priv fn trace_roots(s: Runtime, mut t: ResourceTrace, result: Value) {
     }
     trace_value_map(mut t,s.device.current.parameters)
     for surface in s.device.idle { trace_value_map(mut t,surface.parameters) }
+    trace_hashtabs(s,mut t)
     trace_registry(s,mut t)
 }
 
