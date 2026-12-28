@@ -65,6 +65,20 @@ priv fn deparse_value(v: Value) -> str {
     if v.kind == .WeakRef { return "<weak reference>" }
     if v.kind is .Null { return "NULL" }
     if v.kind is .Missing { return "" }
+    if v.kind == .Language && v.strings.is_empty() && !v.items.is_empty() {
+        let op = v.items[0].text(0)
+        if v.items.len() == 2 {
+            let arg = deparse_value(v.items[1])
+            if op == "-" || op == "+" { return "$op$arg" }
+            return "$op($arg)"
+        }
+        if v.items.len() == 3 {
+            let lhs = deparse_value(v.items[1])
+            let rhs = deparse_value(v.items[2])
+            if op == "^" || op == "/" { return "$lhs$op$rhs" }
+            return "$lhs $op $rhs"
+        }
+    }
     if v.kind is .Language | .Expression | .Symbol | .Closure { return v.strings.get_cloned(0) ?? "" }
     if v.kind is .Builtin { return ".Primitive(${quote_string(v.strings[0])})" }
     if v.len() == 0 { return "${storage_name(v.kind)}(0)" }

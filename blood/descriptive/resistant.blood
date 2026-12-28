@@ -110,7 +110,7 @@ priv fn spline_knots(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if n < 50.0 { return args[0].clone() }
     if n >= 3200.0 { return number((200.0+(n-3200.0).pow(0.2)).trunc()) }
     let sizes: Vec<f64> = [50.0,200.0,800.0,3200.0]
-    let counts: Vec<f64> = [50.0,100.0,140.0,200.0]
+    let counts: Vec<f64> = [49.0,99.0,140.0,200.0]
     for i in 1..sizes.len() {
         if n < sizes[i] {
             let ratio = (n-sizes[i-1])/(sizes[i]-sizes[i-1])

@@ -278,9 +278,15 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return number(rss)
         }
         "extractAIC" => {
-            let (rss, _, n) = model_rss(args[0])?
-            let k = if args.len() >= 3 { args[2].numeric_at(0) } else { 2.0 }
-            let df = (model_field(args[0], "rank") ?? integer(1)).numeric_at(0)
+            let fit = args[0]
+            let (rss, _, n) = model_rss(fit)?
+            let k = io_number(args, names, "k", 2, 2.0)
+            if fit.classes.contains("glm") && fit.names.contains("aic") && fit.names.contains("df.residual") {
+                let df = n.to_f64() - model_field(fit, "df.residual")?.numeric_at(0)
+                let aic = model_field(fit, "aic")?.numeric_at(0) + (k - 2.0) * df
+                return Value { kind: .Double, nums: [df, aic] }
+            }
+            let df = (model_field(fit, "rank") ?? integer(1)).numeric_at(0)
             let aic = n.to_f64() * (rss / n.to_f64()).ln() + k * df
             return Value { kind: .Double, nums: [df, aic] }
         }
@@ -363,12 +369,21 @@ priv fn format_str_value(x: Value, depth: u64) -> str {
         return " Factor w/ ${x.levels.len()} levels: ${x.len()} items"
     }
     let prefix = if !x.classes.is_empty() { " '${x.classes[0]}'" } else { "" }
+    let short_kind = match x.kind {
+        .Double => "num"
+        .Integer => "int"
+        .Logical => "logi"
+        .Character => "chr"
+        .Complex => "cplx"
+        .Raw => "raw"
+        _ => storage_name(x.kind)
+    }
     let type_tag = if !x.dim.is_empty() {
-        "${storage_name(x.kind)} [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
+        "$short_kind [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
     } else if x.len() == 1 {
-        storage_name(x.kind)
+        short_kind
     } else {
-        "${storage_name(x.kind)} [1:${x.len()}]"
+        "$short_kind [1:${x.len()}]"
     }
     let preview = ""
     let show_n = std.num.min(x.len(), 8)

@@ -49,16 +49,31 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         "contr.treatment" | "contr.SAS" => {
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
-            let base = if name == "contr.SAS" { n } else { 1 }
+            let rnames: Vec<str> = if args[0].kind == .Character { args[0].strings.clone() }
+                else { Vec.from_fn(n) { i => "${i + 1}" } }
+            let use_contrasts = io_flag(args, names, "contrasts", 2, true)
+            if !use_contrasts {
+                let id_m = Vec.filled(n * n, 0.0f64)
+                for i in 0..n { id_m[i + i * n] = 1.0 }
+                let out = Value { kind: .Double, dim: [n, n], nums: id_m }
+                label_matrix(mut out, rnames.clone(), rnames)
+                return out
+            }
+            let base = if name == "contr.SAS" { n } else { internal_natural(args[argument(names, "base", 1) ?? 0]) catch { _ => 1 } }
+            if argument(names, "base", 1).is_none() && name != "contr.SAS" { base = 1 }
             let cols = n - 1
             let mat = Vec.filled(n * cols, 0.0f64)
+            let cnames: Vec<str> = []
             let c: u64 = 0
             for j in 1..=n {
                 if j == base { continue }
                 mat[(j - 1) + c * n] = 1.0
+                cnames.push(rnames[j - 1].clone())
                 c += 1
             }
-            return Value { kind: .Double, dim: [n, cols], nums: mat }
+            let out = Value { kind: .Double, dim: [n, cols], nums: mat }
+            label_matrix(mut out, rnames, cnames)
+            return out
         }
         "contr.sum" => {
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
@@ -74,13 +89,25 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         "contr.helmert" => {
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
+            let rnames: Vec<str> = if args[0].kind == .Character { args[0].strings.clone() }
+                else { Vec.from_fn(n) { i => "${i + 1}" } }
+            let use_contrasts = io_flag(args, names, "contrasts", 1, true)
+            if !use_contrasts {
+                let id_m = Vec.filled(n * n, 0.0f64)
+                for i in 0..n { id_m[i + i * n] = 1.0 }
+                let out = Value { kind: .Double, dim: [n, n], nums: id_m }
+                label_matrix(mut out, rnames.clone(), rnames)
+                return out
+            }
             let cols = n - 1
             let mat = Vec.filled(n * cols, 0.0f64)
             for j in 0..cols {
                 for i in 0..=j { mat[i + j * n] = -1.0 }
                 mat[(j + 1) + j * n] = (j + 1).to_f64()
             }
-            return Value { kind: .Double, dim: [n, cols], nums: mat }
+            let out = Value { kind: .Double, dim: [n, cols], nums: mat }
+            label_matrix(mut out, rnames, Vec.from_fn(cols) { j => "${j + 1}" })
+            return out
         }
         "contr.poly" => {
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
@@ -88,13 +115,22 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let cols = n - 1
             let mat = Vec.filled(n * cols, 0.0f64)
             for j in 0..cols {
-                let norm = 0.0
+                let mean: f64 = 0.0
                 for i in 0..n {
                     let x = i.to_f64() - 0.5 * (n - 1).to_f64()
                     let v = x.pow((j + 1).to_f64())
                     mat[i + j * n] = v
-                    norm += v * v
+                    mean += v
                 }
+                mean /= n.to_f64()
+                for i in 0..n { mat[i + j * n] -= mean }
+                for k in 0..j {
+                    let dot: f64 = 0.0
+                    for i in 0..n { dot += mat[i + k * n] * mat[i + j * n] }
+                    for i in 0..n { mat[i + j * n] -= dot * mat[i + k * n] }
+                }
+                let norm: f64 = 0.0
+                for i in 0..n { norm += mat[i + j * n] * mat[i + j * n] }
                 let s_val = if norm > 0.0 { norm.sqrt() } else { 1.0 }
                 for i in 0..n { mat[i + j * n] /= s_val }
             }
@@ -106,15 +142,17 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             if f.attrs.lookup("contrasts") is .Some(c) { return c.clone() }
             let k = f.levels.len()
             if k < 2 { return Value { kind: .Double, dim: [k, 0] } }
-            return models_extra_builtin(mut s, env, "contr.treatment", [integer(k.to_i64())], ["n"])?
+            return models_extra_builtin(mut s, env, "contr.treatment", [Value { kind: .Character, strings: f.levels.clone() }], ["n"])?
         }
         "napredict" | "naresid" => {
             if args.len() < 2 { fail Error { message: "missing arguments" } }
             return args[1].clone()
         }
         "naprint" => {
-            if args.is_empty() { return string("") }
-            return string("(${args[0].len()} observations deleted due to missingness)")
+            if args.is_empty() || args[0].kind == .Null || args[0].len() == 0 { return string("") }
+            let n = args[0].len()
+            let word = if n == 1 { "observation" } else { "observations" }
+            return string("$n $word deleted due to missingness")
         }
         "printCoefmat" => {
             if args.is_empty() { fail Error { message: "missing coefficient matrix" } }
@@ -125,12 +163,17 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "symnum" => {
             let x = args[0]
+            let nr = x.dim.get_cloned(0) ?? x.len()
+            let nc = x.dim.get_cloned(1) ?? 1
             let out = Value { kind: .Character, dim: x.dim.clone(), names: x.names.clone() }
             for i in 0..x.len() {
+                let r = i % nr
+                let c = i / nr
+                if x.dim.len() == 2 && nr == nc && c > r { out.strings.push(""); continue }
                 if x.is_na(i) { out.strings.push("?"); continue }
                 let v = x.numeric_at(i).abs()
-                let sym = if v > 0.9 { "B" } else if v > 0.8 { "*" } else if v > 0.6 { "+" }
-                    else if v > 0.3 { "," } else if v > 0.1 { "." } else { " " }
+                let sym = if v >= 1.0 { "1" } else if v > 0.9 { "B" } else if v > 0.8 { "*" }
+                    else if v > 0.6 { "+" } else if v > 0.3 { "." } else { " " }
                 out.strings.push(sym)
             }
             out.classes = ["noquote"]

@@ -111,7 +111,7 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
             let z = sums.nums[i]/df.nums[i]/variance
             let d = df.nums[i].abs()
             f.nums.push(z)
-            probabilities.nums.push(beta_probability(residual_df/(residual_df+d*z),0.5*residual_df,0.5*d,true))
+            probabilities.nums.push(beta_probability(residual_df/(residual_df+d*z),0.5*residual_df,0.5*d,true).exp())
         }
         let out = Value { kind: .List,classes: ["anova","data.frame"],names: ["Res.Df","RSS","Df","Sum of Sq","F","Pr(>F)"],
             items: [means,ratios,df,sums,f,probabilities] }
@@ -139,7 +139,7 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
         sums.nums.push(sum)
         means.nums.push(sum/count)
         ratios.nums.push(f)
-        probabilities.nums.push(beta_probability(residual_df/(residual_df+count*f),0.5*residual_df,0.5*count,true))
+        probabilities.nums.push(beta_probability(residual_df/(residual_df+count*f),0.5*residual_df,0.5*count,true).exp())
     }
     labels.push("Residuals")
     df.nums.push(residual_df)

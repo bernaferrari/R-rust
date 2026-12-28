@@ -382,7 +382,8 @@ priv fn rcont2_sample(mut rng: Random, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u6
 
 priv fn symbolic_d_routine(expr: Value, name_val: Value) -> Value fails { Error } {
     let var = name_val.text(0)
-    symbolic_diff(expr, var)
+    let e = if expr.kind == .Expression && !expr.items.is_empty() { expr.items[0] } else { expr }
+    symbolic_diff(e, var)?
 }
 
 priv fn is_const_num(x: Value, target: f64) -> bool {
@@ -420,17 +421,17 @@ priv fn make_div(a: Value, b: Value) -> Value {
     make_lang("/", [a.clone(), b.clone()])
 }
 
-priv fn symbolic_diff(expr: Value, var: str) -> Value {
+priv fn symbolic_diff(expr: Value, var: str) -> Value fails { Error } {
     if expr.kind is .Double | .Integer | .Logical { return number(0.0) }
     if expr.kind == .Symbol {
         return number(if expr.text(0) == var { 1.0 } else { 0.0 })
     }
     if expr.kind == .Language && expr.items.len() >= 2 {
         let op = expr.items[0].text(0)
-        if op == "(" { return symbolic_diff(expr.items[1], var) }
+        if op == "(" { return symbolic_diff(expr.items[1], var)? }
         if expr.items.len() == 2 {
             let u = expr.items[1].clone()
-            let du = symbolic_diff(u, var)
+            let du = symbolic_diff(u, var)?
             if is_const_num(du, 0.0) { return number(0.0) }
             match op {
                 "-" => return make_lang("-", [du])
@@ -450,22 +451,23 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
                 "log1p" => return make_div(du, make_add(number(1.0), u))
                 "log2" => return make_div(du, make_mul(u, number(2.0f64.ln())))
                 "log10" => return make_div(du, make_mul(u, number(10.0f64.ln())))
-                "sqrt" => return make_div(du, make_mul(number(2.0), make_lang("sqrt", [u.clone()])))
+                "sqrt" => return make_mul(make_mul(number(0.5), make_lang("^", [u.clone(), number(-0.5)])), du)
                 "sinpi" => return make_mul(make_mul(number(std.f64.PI), make_lang("cospi", [u.clone()])), du)
                 "cospi" => return make_mul(make_lang("-", [make_mul(number(std.f64.PI), make_lang("sinpi", [u.clone()]))]), du)
+                "gamma" => return make_mul(make_mul(make_lang("gamma", [u.clone()]), make_lang("digamma", [u.clone()])), du)
                 "lgamma" => return make_mul(make_lang("digamma", [u.clone()]), du)
                 "digamma" => return make_mul(make_lang("trigamma", [u.clone()]), du)
                 "trigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(2)]), du)
                 "pnorm" => return make_mul(make_lang("dnorm", [u.clone()]), du)
                 "dnorm" => return make_mul(make_lang("-", [make_mul(u.clone(), make_lang("dnorm", [u.clone()]))]), du)
-                _ => return number(0.0)
+                _ => fail Error { message: "Function '$op' is not in the derivatives table" }
             }
         }
         if expr.items.len() == 3 {
             let u = expr.items[1].clone()
             let v = expr.items[2].clone()
-            let du = symbolic_diff(u, var)
-            let dv = symbolic_diff(v, var)
+            let du = symbolic_diff(u, var)?
+            let dv = symbolic_diff(v, var)?
             if op == "+" { return make_add(du, dv) }
             if op == "-" { return make_sub(du, dv) }
             if op == "*" { return make_add(make_mul(du, v), make_mul(u, dv)) }
@@ -477,7 +479,8 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
             if op == "^" {
                 if v.is_numeric() && v.len() == 1 {
                     let n = v.numeric_at(0)
-                    let p = make_mul(number(n), make_lang("^", [u.clone(), number(n - 1.0)]))
+                    let pow_node = if n - 1.0 == 1.0 { u.clone() } else { make_lang("^", [u.clone(), number(n - 1.0)]) }
+                    let p = make_mul(number(n), pow_node)
                     return make_mul(p, du)
                 }
                 let term = make_add(make_mul(dv, make_lang("log", [u.clone()])), make_div(make_mul(v.clone(), du), u))
@@ -495,14 +498,20 @@ priv fn make_lang(op: str, args: Vec<Value>) -> Value {
 }
 
 priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value fails { Error, Jump } {
-    let _ = s; let _ = env; let _ = fun_arg; let _ = hessian; let _ = rho
-    let out = Value { kind: .Expression }
-    let e = if expr.kind == .Expression && !expr.items.is_empty() { expr.items[0] } else { expr }
-    out.items.push(e.clone())
-    for i in 0..namevec.len() {
-        out.items.push(symbolic_diff(e, namevec.text(i)))
-    }
-    out
+    let _ = fun_arg; let _ = hessian; let _ = rho
+    let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
+        expr.items[expr.items.len() - 1].clone()
+    } else if expr.kind == .Expression && !expr.items.is_empty() {
+        expr.items[0].clone()
+    } else { expr.clone() }
+    let vname = namevec.text(0)
+    let d1 = symbolic_diff(body, vname)?
+    let expr_s = deparse_value(body)
+    let d1_s = deparse_value(d1)
+    let src = "expression({\n.value <- $expr_s\n.grad <- array(0, c(length(.value), 1L), list(NULL, c(\"$vname\")))\n.grad[, \"$vname\"] <- $d1_s\nattr(.value, \"gradient\") <- .grad\n.value\n})"
+    let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+    let roots = install_program(mut s, move parsed)
+    eval(mut s, env, roots[0])?
 }
 
 priv fn replace_dot_in_formula(expr: Value, replacement: Value) -> Value {
