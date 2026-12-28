@@ -50,12 +50,16 @@ priv fn encoding_name(label: str) -> str fails { Error } {
     match std.text.upper(label) {
         "" | "UTF8" | "UTF-8" => "UTF-8"
         "ASCII" | "US-ASCII" => "ASCII"
+        "LATIN1" | "LATIN-1" | "ISO-8859-1" | "ISO_8859-1" | "ISO8859-1" => "LATIN1"
+        "CP1252" | "WINDOWS-1252" => "CP1252"
         _ => fail Error { message: "unsupported encoding '$label'" }
     }
 }
 
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if name == "iconvlist" { return Value { kind: .Character, strings: ["ASCII", "US-ASCII", "UTF-8", "UTF8"] } }
+    if name == "iconvlist" {
+        return Value { kind: .Character, strings: ["ASCII", "US-ASCII", "UTF-8", "UTF8", "latin1", "ISO-8859-1", "CP1252"] }
+    }
     if args.is_empty() { fail Error { message: "missing character vector" } }
     let x = args[0]
     let from = encoding_name(string_arg(args, names, "from", 1, ""))?
@@ -67,16 +71,39 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         if x.is_na(i) { append_na(mut result); continue }
         let text = x.text(i)
         let out = ""
+        let raw_bytes: Vec<u8> = []
         let invalid = false
         if from == "ASCII" || to == "ASCII" {
             for c in text.chars() {
-                if c < 128 { out.push(std.text.from_scalar(c)); continue }
-                if substitution is .Some(k) && !args[k].is_na(0) { out.push(args[k].text(0)) }
-                else { invalid = true; break }
+                if c < 128 { out.push(std.text.from_scalar(c)); raw_bytes.push(c.to_u8()); continue }
+                if substitution is .Some(k) && !args[k].is_na(0) {
+                    let sub_s = args[k].text(0)
+                    out.push(sub_s)
+                    for b in std.bytes.of_str(sub_s) { raw_bytes.push(b) }
+                } else { invalid = true; break }
             }
-        } else { out = move text }
+        } else if to is "LATIN1" | "CP1252" {
+            for c in text.chars() {
+                if c <= 255 {
+                    raw_bytes.push(c.to_u8())
+                    out.push(std.text.from_scalar(c))
+                } else if substitution is .Some(k) && !args[k].is_na(0) {
+                    let sub_s = args[k].text(0)
+                    out.push(sub_s)
+                    for b in std.bytes.of_str(sub_s) { raw_bytes.push(b) }
+                } else { invalid = true; break }
+            }
+        } else if from is "LATIN1" | "CP1252" {
+            for b in std.bytes.of_str(text) {
+                raw_bytes.push(b)
+                out.push(std.text.from_scalar(b.to_u32()))
+            }
+        } else {
+            out = move text
+            raw_bytes = std.bytes.of_str(out)
+        }
         if invalid { append_na(mut result) }
-        else if raw { result.items.push(Value { kind: .Raw, nums: Vec.from_fn(out.len()) { j => out.byte(j).to_f64() } }) }
+        else if raw { result.items.push(Value { kind: .Raw, nums: raw_bytes.map { b => b.to_f64() } }) }
         else { result.strings.push(move out) }
     }
     result

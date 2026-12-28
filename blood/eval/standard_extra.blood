@@ -24,7 +24,13 @@ priv fn standard_extra_name(name: str) -> bool {
         "napredict" | "naresid" | "naprint" | "printCoefmat" | "symnum" |
         "make.link" | "dmultinom" | "ftable" | "write.ftable" |
         "psmirnov" | "qsmirnov" | "rWishart" | "D" | "deriv" | "reformulate" |
-        "is.leaf" | "extractAIC" | "deviance.lm" | "qr.lm"
+        "is.leaf" | "extractAIC" | "deviance.lm" | "qr.lm" |
+        "StructTS" | "stl" | "poly" | "polym" | "update.formula" |
+        "varimax" | "type.convert" | "attr.all.equal" | "all.equal.character" |
+        "all.equal.list" | "formatDL" | "contrasts<-" | "qr.Q" | "qr.R" |
+        "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
+        "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
+        ".formula2varlist" | ".rangeNum" | ".checkMFClasses"
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -280,11 +286,8 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "str" => {
             if args.is_empty() { fail Error { message: "missing object" } }
-            let x = args[0]
-            let line = " ${storage_name(x.kind)} [1:${x.len()}]"
-            if x.kind == .List { line = "List of ${x.items.len()}" }
-            else if !x.classes.is_empty() { line = " '${x.classes[0]}' ${storage_name(x.kind)} [1:${x.len()}]" }
-            emit_output(mut s, "$line\n")?
+            let out = format_str_value(args[0], 0)
+            emit_output(mut s, "$out\n")?
             s.visible = false
             return Value {}
         }
@@ -328,4 +331,51 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "write.ftable" => return write_ftable(mut s, args, names)?
         _ => return models_extra_builtin(mut s, env, name, args, names)?
     }
+}
+
+priv fn format_str_value(x: Value, depth: u64) -> str {
+    if depth > 4 { return " .." }
+    let pad = "  ".repeat(depth)
+    if x.kind == .Null { return " NULL" }
+    if x.classes.contains("data.frame") {
+        let nrows = if x.items.is_empty() { 0 } else { x.items[0].len() }
+        let out = "'data.frame':\t$nrows obs. of  ${x.items.len()} variables:"
+        let limit = std.num.min(x.items.len(), 20)
+        for i in 0..limit {
+            let nm = x.names.get_cloned(i) ?? "V${i + 1}"
+            out.push("\n$pad $ $nm:${format_str_value(x.items[i], depth + 1)}")
+        }
+        return out
+    }
+    if x.kind == .List {
+        let out = "List of ${x.items.len()}"
+        let limit = std.num.min(x.items.len(), 20)
+        for i in 0..limit {
+            let nm = x.names.get_cloned(i) ?? ""
+            let label = if nm.is_empty() { ".." } else { nm }
+            out.push("\n$pad $ $label:${format_str_value(x.items[i], depth + 1)}")
+        }
+        return out
+    }
+    if x.classes.contains("factor") {
+        return " Factor w/ ${x.levels.len()} levels: ${x.len()} items"
+    }
+    let prefix = if !x.classes.is_empty() { " '${x.classes[0]}'" } else { "" }
+    let type_tag = if !x.dim.is_empty() {
+        "${storage_name(x.kind)} [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
+    } else if x.len() == 1 {
+        storage_name(x.kind)
+    } else {
+        "${storage_name(x.kind)} [1:${x.len()}]"
+    }
+    let preview = ""
+    let show_n = std.num.min(x.len(), 8)
+    for i in 0..show_n {
+        if i > 0 { preview.push(" ") }
+        if x.is_na(i) { preview.push("NA") }
+        else if x.kind == .Character { preview.push("\"${x.text(i)}\"") }
+        else { preview.push(x.text(i)) }
+    }
+    if x.len() > show_n { preview.push(" ...") }
+    "$prefix $type_tag $preview"
 }

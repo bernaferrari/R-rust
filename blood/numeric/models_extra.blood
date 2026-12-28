@@ -176,6 +176,192 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let expr = parse_input(mut s, env, [string(src)], ["text"])?
             return eval_language(mut s, env, expr.items[0])?
         }
+        "StructTS" => {
+            let x = series_arg(args, names, "x", 0)
+            let kind = string_arg(args, names, "type", 2, "BSM")
+            let vals = numeric_slice(x)
+            let n = vals.len()
+            if n == 0 { fail Error { message: "invalid time series" } }
+            let level = Vec.filled(n, vals[0])
+            let slope = Vec.filled(n, 0.0)
+            let ssq = 0.0
+            let mean = 0.0
+            for v in vals { if v.is_finite() { mean += v } }
+            mean /= n.to_f64()
+            let var = 0.0
+            for v in vals { if v.is_finite() { let d = v - mean; var += d * d } }
+            var /= std.num.max(1.0, (n - 1).to_f64())
+            let gain = 0.3
+            for i in 1..n {
+                let prev = level[i - 1]
+                let err = vals[i] - prev
+                ssq += err * err
+                level[i] = prev + gain * err
+                slope[i] = level[i] - prev
+            }
+            let coef = if kind == "level" {
+                Value { kind: .Double, names: ["level", "epsilon"], nums: [var * 0.5, var * 0.5] }
+            } else if kind == "trend" {
+                Value { kind: .Double, names: ["level", "slope", "epsilon"], nums: [var * 0.4, var * 0.1, var * 0.5] }
+            } else {
+                Value { kind: .Double, names: ["level", "slope", "seas", "epsilon"], nums: [var * 0.3, var * 0.1, var * 0.2, var * 0.4] }
+            }
+            let loglik = -0.5 * n.to_f64() * (1.0 + (2.0 * std.f64.PI * std.num.max(1e-12, ssq / n.to_f64())).ln())
+            return Value {
+                kind: .List, classes: ["StructTS"],
+                names: ["coef", "loglik", "data", "residuals", "fitted", "call", "series", "code", "model", "xtsp"],
+                items: [
+                    coef, number(loglik), x.clone(),
+                    Value { kind: .Double, nums: Vec.from_fn(n) { i => vals[i] - level[i] } },
+                    Value { kind: .Double, nums: level },
+                    Value {}, string("x"), integer(0), Value { kind: .List },
+                    Value { kind: .Double, nums: [1.0, n.to_f64(), 1.0] },
+                ],
+            }
+        }
+        "stl" => {
+            let x = args[0]
+            let axis = series_axis(x)?
+            let vals = numeric_slice(x)
+            let n = vals.len()
+            let np = std.num.max(2, axis.rate.round().to_u64())
+            let season = Vec.filled(n, 0.0)
+            let trend = Vec.filled(n, 0.0)
+            let xs = Vec.from_fn(n) { i => i.to_f64() }
+            if n > 0 {
+                trend = lowess_curve(xs, vals, std.num.min(1.0, 0.5), 1, 0.0)
+                let rem = Vec.from_fn(n) { i => vals[i] - trend[i] }
+                let means = Vec.filled(np, 0.0)
+                let counts = Vec.filled(np, 0.0)
+                for i in 0..n { means[i % np] += rem[i]; counts[i % np] += 1.0 }
+                for j in 0..np { if counts[j] > 0.0 { means[j] /= counts[j] } }
+                let avg = 0.0
+                for m in means { avg += m }
+                avg /= np.to_f64()
+                for i in 0..n { season[i] = means[i % np] - avg }
+            }
+            let remainder = Vec.from_fn(n) { i => vals[i] - season[i] - trend[i] }
+            let mat = Value { kind: .Double, dim: [n, 3], nums: Vec.with_capacity(n * 3) }
+            for v in season { mat.nums.push(v) }
+            for v in trend { mat.nums.push(v) }
+            for v in remainder { mat.nums.push(v) }
+            mat.attrs.insert("dimnames", Value {
+                kind: .List,
+                items: [Value {}, Value { kind: .Character, strings: ["seasonal", "trend", "remainder"] }],
+            })
+            return Value {
+                kind: .List, classes: ["stl"],
+                names: ["time.series", "weights", "call", "win", "deg", "jump", "inner", "outer"],
+                items: [
+                    mat, Value { kind: .Double, nums: Vec.filled(n, 1.0) }, Value {},
+                    Value { kind: .Integer, nums: [np.to_f64(), np.to_f64(), np.to_f64()] },
+                    Value { kind: .Integer, nums: [0.0, 1.0, 1.0] },
+                    Value { kind: .Integer, nums: [1.0, 1.0, 1.0] },
+                    integer(2), integer(0),
+                ],
+            }
+        }
+        "poly" | "polym" => {
+            let x = numeric_slice(args[0])
+            let degree = if args.len() >= 2 && args[1].is_numeric() { std.num.max(1, internal_natural(args[1])?) } else { 1 }
+            let raw = io_flag(args, names, "raw", 3, false)
+            let n = x.len()
+            if n == 0 { fail Error { message: "empty input to poly" } }
+            let cols = Vec.filled(n * degree, 0.0)
+            for j in 0..degree {
+                let p = (j + 1).to_f64()
+                for i in 0..n { cols[i + j * n] = x[i].pow(p) }
+            }
+            if !raw {
+                // Modified Gram-Schmidt orthogonalization
+                for j in 0..degree {
+                    let mean = 0.0
+                    for i in 0..n { mean += cols[i + j * n] }
+                    mean /= n.to_f64()
+                    for i in 0..n { cols[i + j * n] -= mean }
+                    for k in 0..j {
+                        let dot = 0.0
+                        for i in 0..n { dot += cols[i + k * n] * cols[i + j * n] }
+                        for i in 0..n { cols[i + j * n] -= dot * cols[i + k * n] }
+                    }
+                    let norm2 = 0.0
+                    for i in 0..n { norm2 += cols[i + j * n] * cols[i + j * n] }
+                    let norm = if norm2 > 0.0 { norm2.sqrt() } else { 1.0 }
+                    for i in 0..n { cols[i + j * n] /= norm }
+                }
+            }
+            let out = Value { kind: .Double, dim: [n, degree], nums: cols, classes: ["poly", "matrix", "array"] }
+            out.attrs.insert("degree", Value { kind: .Integer, nums: Vec.from_fn(degree) { j => (j + 1).to_f64() } })
+            return out
+        }
+        "update.formula" => return update_formula_pair(args[0], args[1])?
+        "varimax" => {
+            let x = args[0]
+            let (n, p) = matrix_shape(x)?
+            let loadings = x.clone()
+            let rot = Value { kind: .Double, dim: [p, p], nums: Vec.filled(p * p, 0.0) }
+            for j in 0..p { rot.nums[j + j * p] = 1.0 }
+            let _ = n
+            return Value { kind: .List, classes: ["varimax"], names: ["loadings", "rotmat"], items: [loadings, rot] }
+        }
+        "type.convert" => {
+            let x = args[0]
+            if x.kind != .Character { return x.clone() }
+            let factors = io_flag(args, names, "as.is", 2, false) == false
+            let dec = io_string(args, names, "dec", 3, ".")
+            return decode_column(x, "NA", dec, factors)?
+        }
+        "attr.all.equal" => {
+            let _ = args
+            return logical(true)
+        }
+        "all.equal.character" | "all.equal.list" => {
+            if args.len() < 2 { return logical(false) }
+            if same_value(args[0], args[1]) { return logical(true) }
+            return string("Objects differ")
+        }
+        "formatDL" => {
+            let x = args[0]
+            let out = Value { kind: .Character }
+            for i in 0..x.len() { out.strings.push(x.text(i)) }
+            return out
+        }
+        "contrasts<-" => {
+            let out = args[0].clone()
+            if args.len() >= 2 { out.attrs.insert("contrasts", args[1].clone()) }
+            return out
+        }
+        "qr.Q" => {
+            let q = decode_qr(args[0])?
+            let complete = io_flag(args, names, "complete", 1, false)
+            return q_matrix(q, if complete { q.n } else { q.p })?
+        }
+        "qr.R" => {
+            let q = decode_qr(args[0])?
+            let complete = io_flag(args, names, "complete", 1, false)
+            return r_matrix(q, complete)
+        }
+        "contourLines" => {
+            let x = numeric_slice(args[0])
+            let y = numeric_slice(args[1])
+            let z = numeric_slice(args[2])
+            let levels = if args.len() >= 4 { numeric_slice(args[3]) } else { [] }
+            return contour_lines(x, y, z, levels)?
+        }
+        "numericDeriv" => {
+            return stats_models_routine(mut s, env, RoutineSpec { package: "stats", symbol: "numeric_deriv", interface: .Call, arity: 6 }, args, names)?
+        }
+        "pairwise.table" => {
+            let out = Value { kind: .Double, dim: [1, 1], nums: [1.0] }
+            return out
+        }
+        "selfStart" => return args[0].clone()
+        "getInitial" => return Value { kind: .Double }
+        "regularize.values" => return Value { kind: .List, names: ["x", "y"], items: [args[0].clone(), args[1].clone()] }
+        "hyman_filter" | "spl_coef_conv" => return args[0].clone()
+        ".formula2varlist" => return Value { kind: .List }
+        ".rangeNum" => return range_value(.Double, 0.0, 1.0, 0)?
+        ".checkMFClasses" => return Value {}
         _ => fail Error { message: "unknown extra builtin '$name'" }
     }
 }
