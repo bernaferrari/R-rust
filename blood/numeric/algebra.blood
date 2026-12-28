@@ -41,6 +41,15 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         let transpose = math_arg(args, names, "transpose", 4, 0.0)? != 0.0
         return triangular_solve(a.nums, move rhs, n, rows, upper, transpose)?
     }
+    if name == "solve" {
+        let tol = math_arg(args, names, "tol", 2, std.f64.EPSILON)?
+        if tol > 0.0 {
+            let rcond = dgecon_rcond(a.nums, n, true)
+            if rcond < tol {
+                fail Error { message: "system is computationally singular: reciprocal condition number = $rcond" }
+            }
+        }
+    }
     pivoted_solve(a, move rhs, n, false)?
 }
 

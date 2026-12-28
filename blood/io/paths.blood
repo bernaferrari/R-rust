@@ -64,7 +64,11 @@ priv fn map_paths(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -
         match name {
             "file.access" => {
                 result.names.push(path.clone())
-                let mode = io_number(args,names,"mode",1,0.0).to_u64()
+                let raw_mode = io_number(args,names,"mode",1,0.0)
+                if !raw_mode.is_finite() || raw_mode < 0.0 || raw_mode > 7.0 || raw_mode != raw_mode.trunc() {
+                    fail Error { message: "invalid 'mode' argument" }
+                }
+                let mode = raw_mode.to_u64()
                 let accessible = if id is .Some(k) { ((fs.entries[k].mode >> 6) & mode) == mode } else { false }
                 result.nums.push(if accessible { 0.0 } else { -1.0 })
             },

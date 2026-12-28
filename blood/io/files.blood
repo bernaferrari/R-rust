@@ -29,6 +29,7 @@ priv fn initialize_files(mut fs: Files) {
     }
     fs.variables.insert("HOME", "/home/r")
     fs.variables.insert("TMPDIR", "/tmp")
+    fs.variables.insert("R_SESSION_TMPDIR", "/tmp")
 }
 
 priv fn expand_home(fs: Files, path: str) -> str {

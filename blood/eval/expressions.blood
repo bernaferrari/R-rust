@@ -100,7 +100,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     if retain {
         let filename = io_string(args,names,"file",0,"<text>")
         let prefix = source[0..consumed].clone()
-        attach_source(mut out,prefix,spans,filename,capture,tokens,reductions)?
+        attach_source(mut s,mut out,prefix,spans,filename,capture,tokens,reductions)?
     }
     out
 }

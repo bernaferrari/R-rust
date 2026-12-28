@@ -107,8 +107,8 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if name == "browser" { return browser_call(mut s,env,args,names)? }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
-    if name == "getSrcLines" { return source_lines(args,names)? }
-    if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(name,args,names)? }
+    if name == "getSrcLines" { return source_lines(s,args,names)? }
+    if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(s,name,args,names)? }
     if name.contains("Binding") {
         let scope = if args.len() > 1 { lookup_environment(s,args[1])? } else { env }
         let b = s.frames[scope].locals.lookup(args[0].text(0))

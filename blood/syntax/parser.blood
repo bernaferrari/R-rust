@@ -255,6 +255,7 @@ priv fn Parser.control(mut p: Parser, op: str, offset: u64, joined: bool) -> u64
     let children: Vec<u64> = []
     if op != "repeat" {
         p.newlines()
+        if op == "if" && p.current().tag is .Eof { fail p.error("unexpected end of input") }
         p.expect("(")?
         if op == "for" {
             p.newlines()

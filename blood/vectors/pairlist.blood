@@ -67,8 +67,10 @@ priv fn character_cell(cell: Value, tagged: bool) -> str {
 
 priv fn recursive_characters(x: Value) -> Value {
     let out = Value { kind:.Character }
-    for cell in x.items {
+    for i in 0..x.items.len() {
+        let cell = x.items[i]
         if cell.kind==.Character && cell.len()==1 { append_element(mut out,cell,0) }
+        else if x.kind==.Language && i>0 && cell.kind==.Symbol { out.strings.push(quote_name(cell.text(0))) }
         else { out.strings.push(character_cell(cell,x.pairlist)) }
     }
     out

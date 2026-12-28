@@ -2,12 +2,20 @@ namespace rblood
 
 // Top-level spans come from the parser, so a semicolon inside a quoted
 // string, function body or raw literal never splits a source reference.
-priv fn attach_source(mut out: Value, source: str, spans: Vec<(u64,u64)>, filename: str, keep_data: bool,
+priv fn attach_source(mut s: Runtime, mut out: Value, source: str, spans: Vec<(u64,u64)>, filename: str, keep_data: bool,
     tokens: Vec<rblood.syntax.SourceToken>, reductions: Vec<(u64,u64)>) fails { Error } {
-    let file = Value { kind: .Character,classes: ["srcfilecopy","srcfile"] }
-    for line in source.split("\n") { file.strings.push(line.clone()) }
-    file.attrs.insert("filename",string(filename))
-    if keep_data { file.attrs.insert("parseData",parse_table(source,tokens,reductions)?) }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1) })
+    let lines = Value { kind: .Character }
+    for line in source.split("\n") { lines.strings.push(line.clone()) }
+    store_local(mut s, scope, "filename", string(filename))?
+    store_local(mut s, scope, "lines", lines)?
+    if keep_data {
+        let pdata = parse_table(source,tokens,reductions)?
+        store_local(mut s, scope, "parseData", pdata)?
+    }
+    let file = Value { kind: .Environment, id: scope, classes: ["srcfilecopy","srcfile"] }
+    s.captures += 1
     let refs = Value { kind: .List }
     let pos: u64 = 0
     let row: u64 = 1
@@ -43,8 +51,19 @@ priv fn attach_source(mut out: Value, source: str, spans: Vec<(u64,u64)>, filena
     out.attrs.insert("srcref",move refs)
 }
 
-priv fn source_lines(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let src = args[0]
+priv fn srcfile_value(s: Runtime, file: Value, key: str) -> Value fails { Error } {
+    if file.kind == .Environment && file.id < s.frames.len() {
+        if s.frames[file.id].locals.get_view(key) is .Some(.Stored(h)) {
+            return heap_value(s.heap, h)?
+        }
+        return Value {}
+    }
+    if key == "lines" && file.kind == .Character { return file.clone() }
+    file.attrs.lookup(key) ?? Value {}
+}
+
+priv fn source_lines(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let src = srcfile_value(s, args[0], "lines")?
     if src.kind != .Character { fail Error { message: "invalid source file" } }
     let first = checked_count(numeric_arg(args,names,"first",1,1.0))?
     let last = checked_count(numeric_arg(args,names,"last",2,src.len().to_f64()))?
@@ -209,10 +228,14 @@ priv fn parse_text_at(data: Value, file: Value, i: u64, mut budget: u64) -> str 
     result
 }
 
-priv fn parse_information(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn parse_information(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let file = args[0].attrs.lookup("srcfile") ?? args[0].clone()
-    if name == "getSrcFilename" { return file.attrs.lookup("filename") ?? string("") }
-    let data = if args[0].classes.contains("data.frame") { args[0].clone() } else { file.attrs.lookup("parseData") ?? Value {} }
+    if name == "getSrcFilename" {
+        let fn_val = srcfile_value(s, file, "filename")?
+        return if fn_val.kind == .Null { string("") } else { fn_val }
+    }
+    let data = if args[0].classes.contains("data.frame") { args[0].clone() } else { srcfile_value(s, file, "parseData")? }
+    let file_lines = srcfile_value(s, file, "lines")?
     let budget: u64 = MAX_LENGTH
     if name == "getParseData" {
         if data.kind == .Null { return data }
@@ -223,7 +246,7 @@ priv fn parse_information(name: str, args: Vec<Value>, names: Vec<str>) -> Value
             if condition_true(args[k])? {
                 for i in 0..data.items[8].len() {
                     if data.items[8].text(i).is_empty() && i < data.items[8].strings.len() {
-                        let label = parse_text_at(data,file,i,mut budget)?
+                        let label = parse_text_at(data,file_lines,i,mut budget)?
                         data.items[8].strings[i] = move label
                     }
                 }
@@ -243,7 +266,7 @@ priv fn parse_information(name: str, args: Vec<Value>, names: Vec<str>) -> Value
     for i in 0..requested.len() {
         let j = by_id.lookup(requested.text(i)) ?? std.u64.MAX
         if j >= ids.len() { append_na(mut result) }
-        else { result.strings.push(parse_text_at(data,file,j,mut budget)?) }
+        else { result.strings.push(parse_text_at(data,file_lines,j,mut budget)?) }
     }
     result
 }

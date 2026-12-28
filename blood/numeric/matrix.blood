@@ -247,6 +247,13 @@ priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
                 if na { append_na(mut out) } else { out.nums.push(re); out.imag.push(im) }
             }
         }
+        let r_labels = if x.dim.len() == 2 { axis_labels(x, if trans_x { 1 } else { 0 }) } else { [] }
+        let c_labels = if y.dim.len() == 2 { axis_labels(y, if trans_y { 0 } else { 1 }) } else { [] }
+        if !r_labels.is_empty() || !c_labels.is_empty() {
+            let rl = if r_labels.is_empty() { Value {} } else { Value { kind: .Character, strings: r_labels } }
+            let cl = if c_labels.is_empty() { Value {} } else { Value { kind: .Character, strings: c_labels } }
+            out.attrs.insert("dimnames", Value { kind: .List, items: [rl, cl] })
+        }
         return out
     }
     let out = Value { kind: .Double, dim: [rows,cols], nums: Vec.with_capacity(size) }

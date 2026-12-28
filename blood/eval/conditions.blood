@@ -171,6 +171,34 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
             if name == "print" && args[0].classes.contains("condition") { write_condition(mut s,env,args[0])? }
+            else if name == "print" && args[0].classes.contains("htest") {
+                let obj = args[0]
+                let mi = name_index(obj.names, "method", false)
+                let method = if mi != NA_INDEX { obj.items[mi].text(0) } else { "" }
+                let di = name_index(obj.names, "data.name", false)
+                let dname = if di != NA_INDEX { obj.items[di].text(0) } else { "" }
+                let out = "\n\t$method\n\ndata:  $dname\n"
+                let parts: Vec<str> = []
+                let si = name_index(obj.names, "statistic", false)
+                if si != NA_INDEX && obj.items[si].len() > 0 {
+                    let st = obj.items[si]
+                    let sname = st.names.get_cloned(0) ?? "statistic"
+                    parts.push("$sname = ${decimal(st.numeric_at(0), 5)}")
+                }
+                let pi = name_index(obj.names, "parameter", false)
+                if pi != NA_INDEX && obj.items[pi].len() > 0 {
+                    let pa = obj.items[pi]
+                    let pname = pa.names.get_cloned(0) ?? "df"
+                    parts.push("$pname = ${decimal(pa.numeric_at(0), 5)}")
+                }
+                let pvi = name_index(obj.names, "p.value", false)
+                if pvi != NA_INDEX && obj.items[pvi].len() > 0 {
+                    let pv = obj.items[pvi]
+                    parts.push("p-value = ${decimal(pv.numeric_at(0), 5)}")
+                }
+                out.push("${std.text.join(parts, ", ")}\n\n")
+                emit_output(mut s, out)?
+            }
             else if name == "print" && args[0].classes.contains("warnings") { emit_output(mut s,format_warnings(args[0]))? }
             else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
             else {

@@ -296,6 +296,23 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
         }
     }
+    if name == "complex" {
+        let bad = false
+        for i in 0..args.len() {
+            let lbl = names.get_cloned(i) ?? ""
+            if lbl is "" | "length.out" | "real" | "imaginary" | "modulus" | "argument" {
+                if args[i].kind == .Character {
+                    for j in 0..args[i].len() {
+                        if args[i].is_na(j) { continue }
+                        let t = args[i].text(j).trim()
+                        if (try std.num.parse_f64(t)).is_err() { bad = true; break }
+                    }
+                }
+            }
+            if bad { break }
+        }
+        if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
+    }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
