@@ -107,6 +107,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     if args.len() < 2 { fail Error { message: "no index specified" } }
     let v = args[0]
     if v.kind is .Null { return Value {} }
+    if v.formal && v.s4 { fail Error { message: "this S4 class is not subsettable" } }
     if v.is_reference() {
         let tname = if v.kind == .Builtin && primitive_special(v.strings.get_cloned(0) ?? "") {
             "special"

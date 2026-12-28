@@ -219,6 +219,18 @@ priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     let select = handler_expr(call)?
     let specs = handler_arguments(mut s,env,call,select,true)?
     let entries = handler_specs(mut s,env,specs,.Exiting)?
+    let stack_base = s.stack.len()
+    if !entries.is_empty() {
+        let prev_caller = env
+        for step in 0..4 {
+            let fid = s.frames.len()
+            let inv: Option<u64> = if step == 0 { s.current_call } else { .None }
+            s.frames.push(Frame { parent: .Some(env), caller: prev_caller, invocation: inv, own_env: true })
+            s.stack.push(fid)
+            prev_caller = fid
+        }
+    }
+    defer { s.stack.truncate(stack_base) }
     catch_layer(mut s,env,call.args[select],entries,entries.len())?
 }
 

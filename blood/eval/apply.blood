@@ -199,13 +199,25 @@ priv fn reduce_values(mut s: Runtime, env: u64, actuals: Vec<Actual>, slots: Vec
         budget -= size
         values.items.push(acc.clone())
     }
+    let init_node = install_language(mut s, symbol("init"), 0)?
+    let elem_node = install_language(mut s, as_call([symbol("[["), symbol("x"), symbol("i")], [])?, 0)?
     for k in start..n {
         evaluation_step(mut s)?
         trim_binding_heap(mut s)
         let at = if right { n-1-k } else { k }
         let element = mapping_element(mut s,env,x,at,false)?
-        let args: Vec<Value> = if right { [move element,move acc] } else { [move acc,move element] }
-        acc = invoke_values(mut s,env,fun,args,["",""])?
+        if fun.kind == .Closure {
+            let a1 = value_actual(mut s, "", if right { element.clone() } else { acc.clone() })?
+            let a2 = value_actual(mut s, "", if right { acc.clone() } else { element.clone() })?
+            s.promises[a1.promise].node = if right { elem_node } else { init_node }
+            s.promises[a1.promise].env = env
+            s.promises[a2.promise].node = if right { init_node } else { elem_node }
+            s.promises[a2.promise].env = env
+            acc = invoke_closure(mut s, env, fun.id, [move a1, move a2])?
+        } else {
+            let args: Vec<Value> = if right { [move element,move acc] } else { [move acc,move element] }
+            acc = invoke_values(mut s,env,fun,args,["",""])?
+        }
         if accumulate {
             let size = value_cells(acc)
             if size > budget { fail Error { message: "result too large to materialize" } }

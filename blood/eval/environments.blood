@@ -136,7 +136,15 @@ priv fn dots_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
     if args.len() != arity {
         fail Error { message: "${args.len()} arguments passed to '$name' which requires $arity" }
     }
-    let scope = dots_frame(s,env)?
+    let .Some(scope) = dots_scope(s, env) else {
+        if name == "...elt" {
+            let k_str = if !args.is_empty() && args[0].is_numeric() && args[0].len() == 1 && !args[0].is_na(0) {
+                "${args[0].numeric_at(0).trunc().to_i64()}"
+            } else { "1" }
+            fail Error { message: "..$k_str used in an incorrect context, no ... to look in" }
+        }
+        fail Error { message: "incorrect context: the current call has no '...' to look in" }
+    }
     let n = s.frames[scope].dots.len()
     if name == "...length" { return integer(n.to_i64()) }
     if name == "...names" {

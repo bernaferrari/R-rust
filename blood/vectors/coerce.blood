@@ -23,6 +23,7 @@ pub fn storage_name(kind: Type) -> str {
 
 pub fn class_names(v: Value) -> Vec<str> {
     if !v.classes.is_empty() { return v.classes.clone() }
+    if v.formal && v.s4 { return ["S4"] }
     if v.pairlist { return ["pairlist"] }
     if v.dim.len() == 2 { return ["matrix", "array"] }
     if !v.dim.is_empty() { return ["array"] }

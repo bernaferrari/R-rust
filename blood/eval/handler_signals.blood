@@ -76,7 +76,9 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             else if io_flag(args,names,"call.",std.u64.MAX,true) { s.frames[env].invocation }
             else { .None }
         location = condition_origin(mut s,env,site)?
-        if location.kind == .Null && (name is "warning" | "stop") && !s.handlers.is_empty() && s.handlers[s.handlers.len() - 1].mode == .Exiting {
+        if location.kind == .Null && (name is "warning" | "stop") && !s.restarts.is_empty() {
+            location = as_call([symbol("doWithOneRestart"), as_call([symbol("return"), symbol("expr")], [])?, symbol("restart")], [])?
+        } else if location.kind == .Null && (name is "warning" | "stop") && !s.handlers.is_empty() && s.handlers[s.handlers.len() - 1].mode == .Exiting {
             location = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
         }
         let kind = if name == "stop" { "error" } else { name.clone() }

@@ -6,7 +6,7 @@ namespace rblood
 priv fn stack_environment(s: Runtime, position: u64) -> u64 {
     if position == 0 { return 0 }
     let id = s.stack[position-1]
-    if s.frames[id].function_id.is_none() { return s.frames[id].parent ?? 0 }
+    if s.frames[id].function_id.is_none() && !s.frames[id].own_env { return s.frames[id].parent ?? 0 }
     id
 }
 

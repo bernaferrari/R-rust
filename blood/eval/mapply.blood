@@ -226,10 +226,27 @@ priv fn mapping_invocation(mut s: Runtime, plan: Mapping) -> u64 fails { Error }
     install_language(mut s,as_call(move items,move names)?,0)?
 }
 
+priv fn mapping_row_invocation(mut s: Runtime, plan: Mapping, lengths: Vec<u64>, row: u64) -> u64 fails { Error } {
+    let items: Vec<Value> = [symbol("FUN")]
+    let names: Vec<str> = [""]
+    for j in 0..plan.inputs.len() {
+        let input = as_call([symbol("[["),symbol("dots"),integer(j.to_i64()+1)],[])?
+        items.push(as_call([symbol("[["),input,integer((row % lengths[j]).to_i64() + 1)],[])?)
+        names.push(plan.tags[j].clone())
+    }
+    if !plan.extras.is_empty() { items.push(symbol("...")); names.push("") }
+    install_language(mut s,as_call(move items,move names)?,0)?
+}
+
 priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64>, row: u64) -> Value fails { Error, Jump } {
     let args: Vec<Value> = []
     for j in 0..plan.inputs.len() {
         args.push(mapping_element(mut s,env,plan.inputs[j],row%lengths[j],plan.multi)?)
+    }
+    if plan.multi {
+        let row_plan = plan.clone()
+        row_plan.invocation = .Some(mapping_row_invocation(mut s, plan, lengths, row)?)
+        return mapping_arguments(mut s,env,row_plan,move args)?
     }
     mapping_arguments(mut s,env,plan,move args)?
 }

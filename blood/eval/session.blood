@@ -122,6 +122,7 @@ priv struct Closure {
 }
 
 priv struct Frame {
+    own_env: bool = false
     binding_attrs: Map<str,Value> = Map.new()
     env_attrs: Map<str,Value> = Map.new()
     env_classes: Vec<str> = []

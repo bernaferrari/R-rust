@@ -38,7 +38,19 @@ priv fn validate_slots(s: Runtime, obj: Value, def: ClassDef) fails { Error } {
         let key = def.slots[i]
         let .Some(x) = obj.attrs.get_view(key) else { fail Error { message:"missing slot '$key'" } }
         let expected = def.types[i]
-        if !class_accepts(s,x,expected) { fail Error { message:"invalid class for slot '$key': expected '$expected'" } }
+        if !class_accepts(s,x,expected) {
+            let obj_cls = obj.classes.get_cloned(0) ?? ""
+            let val_cls = class_names(x)
+            if val_cls.len() <= 1 {
+                let vc = val_cls.get_cloned(0) ?? storage_name(x.kind)
+                fail Error { message: "assignment of an object of class \u{201c}$vc\u{201d} is not valid for @\u{2018}$key\u{2019} in an object of class \u{201c}$obj_cls\u{201d}; is(value, \"$expected\") is not TRUE" }
+            }
+            let msgs = Value { kind: .Character }
+            for vc in val_cls {
+                msgs.strings.push("assignment of an object of class \u{201c}$vc\u{201d} is not valid for @\u{2018}$key\u{2019} in an object of class \u{201c}$obj_cls\u{201d}; is(value, \"$expected\") is not TRUE")
+            }
+            fail Error { message: deparse_value(msgs) }
+        }
     }
 }
 
@@ -220,6 +232,9 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         let kind = vector_type(key)?
         if args.len()==1 { return Value { kind } }
         return coerce_vector(args[1],kind)
+    }
+    if name == "new" && key == "ANY" {
+        fail Error { message: "trying to generate an object from a virtual class (\"ANY\")" }
     }
     let .Some(def) = s.classes.lookup(key) else { fail Error { message:"\"$key\" is not a defined class" } }
     if name=="slotNames" {

@@ -161,12 +161,62 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         "cat" => {
             let d = (s.options.lookup("digits") ?? integer(7)).numeric_at(0).clamp(1.0, 22.0).to_u64()
             let scipen = (s.options.lookup("scipen") ?? integer(0)).numeric_at(0).round_ties_even().to_i32()
-            let text = print_values_opts(args,names," ",d,scipen)?
+            let sep = " "
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") == "sep" { sep = args[i].text(0) }
+            }
             let path = io_string(args,names,"file",std.u64.MAX,"")
-            if argument(names,"file",std.u64.MAX) is .Some(i) && args[i].classes.contains("connection") {
-                stream_write(mut s,args[i],text)?
-            } else if path.is_empty() { emit_output(mut s,text)? }
-            else { file_cat(mut s.heap.files,path,text,io_flag(args,names,"append",std.u64.MAX,false))? }
+            let append_now = io_flag(args,names,"append",std.u64.MAX,false)
+            let conn: Option<Value> = if argument(names,"file",std.u64.MAX) is .Some(ci) && args[ci].classes.contains("connection") {
+                .Some(args[ci].clone())
+            } else { .None }
+            let wrote_any = false
+            let emitted_any = false
+            let iobj: u64 = 0
+            for i in 0..args.len() {
+                let nm = names.get_cloned(i) ?? ""
+                if nm is "sep" | "file" | "append" | "fill" | "labels" | "use.names" { continue }
+                if iobj > 0 && args[i].kind != .Null {
+                    if conn is .Some(c) { stream_write(mut s, c, sep)? }
+                    else if path.is_empty() { emit_output(mut s, sep)? }
+                    else { file_cat(mut s.heap.files, path, sep, append_now)?; append_now = true; wrote_any = true }
+                }
+                let obj_len: u64 = if args[i].kind == .Environment {
+                    if args[i].id < s.frames.len() { s.frames[args[i].id].locals.len() } else { 0u64 }
+                } else if args[i].kind is .Closure | .Builtin { 1u64 }
+                else { args[i].len() }
+                if obj_len > 0 {
+                    if args[i].kind is .List | .Environment | .Closure | .Builtin {
+                        let tname = if args[i].kind == .Builtin && primitive_special(args[i].strings.get_cloned(0) ?? "") {
+                            "special"
+                        } else { storage_name(args[i].kind) }
+                        fail Error { message: "argument ${i+1} (type '$tname') cannot be handled by 'cat'" }
+                    }
+                    let v = args[i]
+                    for j in 0..v.len() {
+                        let piece = if j > 0 { sep.clone() } else { "" }
+                        if v.is_na(j) { piece.push("NA") }
+                        else if v.kind == .Double { piece.push(decimal_penalty(v.numeric_at(j), d, scipen)) }
+                        else if v.kind == .Complex {
+                            let sign = if v.imag[j] < 0.0 { "" } else { "+" }
+                            piece.push("${decimal_penalty(v.nums[j], d, scipen)}$sign${decimal_penalty(v.imag[j], d, scipen)}i")
+                        } else { piece.push(v.text(j)) }
+                        if conn is .Some(c) { stream_write(mut s, c, piece)? }
+                        else if path.is_empty() { emit_output(mut s, piece)? }
+                        else { file_cat(mut s.heap.files, path, piece, append_now)?; append_now = true; wrote_any = true }
+                        emitted_any = true
+                    }
+                }
+                iobj += 1
+            }
+            if emitted_any && sep.contains("\n") {
+                if conn is .Some(c) { stream_write(mut s, c, "\n")? }
+                else if path.is_empty() { emit_output(mut s, "\n")? }
+                else { file_cat(mut s.heap.files, path, "\n", append_now)?; wrote_any = true }
+            }
+            if !wrote_any && conn.is_none() && !path.is_empty() && !append_now {
+                file_cat(mut s.heap.files, path, "", false)?
+            }
         }
         "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }

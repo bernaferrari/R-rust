@@ -107,7 +107,15 @@ priv fn condition_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>,
     let x = args[0]
     match name {
         "conditionMessage" | "conditionCall" | "conditionMessage.condition" | "conditionCall.condition" => {
-            if !x.classes.contains("condition") { fail Error { message: "invalid condition" } }
+            if !x.classes.contains("condition") {
+                if name is "conditionMessage" | "conditionCall" {
+                    fail Error {
+                        message: "no applicable method for '$name' applied to an object of class \"${std.text.join(class_names(x), ", ")}\"",
+                        call: "UseMethod(\"$name\")"
+                    }
+                }
+                fail Error { message: "invalid condition" }
+            }
             condition_field(x,if name.starts_with("conditionCall") { "call" } else { "message" })
         }
         "signalCondition" => {
