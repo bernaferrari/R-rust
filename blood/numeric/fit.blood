@@ -179,6 +179,32 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
             let cases = if y.names.is_empty() { Vec.from_fn<str>(y.len()) { i => "${i+1}" } } else { y.names }
             Value { kind: .Character, strings: cases }
         }
-        _ => restore_excluded(x,model_field(x,"residuals")?)?
+        _ => {
+            let style = if argument(names, "type", 1) is .Some(i) { args[i].text(0) } else { "working" }
+            let r = restore_excluded(x, model_field(x, "residuals")?)?
+            if style == "partial" {
+                let terms = restore_excluded(x, predict_terms(x, [x.clone()], [""])?)?
+                let (n, nt) = matrix_shape(terms)?
+                for g in 0..nt {
+                    for i in 0..n {
+                        if i < r.len() {
+                            if r.is_na(i) || terms.is_na(i + g * n) { terms.mark_na(i + g * n) }
+                            else { terms.nums[i + g * n] += r.nums[i] }
+                        }
+                    }
+                }
+                terms.attrs.remove("constant")
+                return terms
+            }
+            if style is "deviance" | "pearson" && x.kind == .List && x.names.contains("weights") {
+                let w = model_weights(x, false)?
+                if w.is_numeric() && w.len() == r.len() {
+                    for i in 0..r.len() {
+                        if !r.is_na(i) && !w.is_na(i) { r.nums[i] *= w.nums[i].sqrt() }
+                    }
+                }
+            }
+            r
+        }
     }
 }

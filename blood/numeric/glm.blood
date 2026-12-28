@@ -221,10 +221,9 @@ priv fn glm_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
     let scale = string_arg(args,names,"type",2,"link")
     if !(scale is "link" | "response" | "terms") { fail Error { message: "unsupported prediction type" } }
     if scale == "terms" {
-        let eta = model_field(fit,"linear.predictors")?
-        let out = Value { kind: .Double, dim: [eta.len(), 1], nums: eta.nums.clone() }
-        out.attrs.insert("constant", number(0.0))
-        return out
+        let fresh = argument(names,"newdata",1).is_some()
+        let out = predict_terms(fit, args, names)?
+        return if fresh { out } else { restore_excluded(fit, move out)? }
     }
     let standard = io_flag(args,names,"se.fit",3,false)
     let fresh = argument(names,"newdata",1).is_some()
@@ -275,6 +274,21 @@ priv fn glm_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
 priv fn glm_residuals(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let style = if argument(names,"type",1) is .Some(i) { args[i].text(0) } else { "deviance" }
     if style == "working" { return restore_excluded(fit,model_field(fit,"residuals")?)? }
+    if style == "partial" {
+        let r = restore_excluded(fit, model_field(fit,"residuals")?)?
+        let terms = restore_excluded(fit, predict_terms(fit, [fit.clone()], [""])?)?
+        let (n, nt) = matrix_shape(terms)?
+        for g in 0..nt {
+            for i in 0..n {
+                if i < r.len() {
+                    if r.is_na(i) || terms.is_na(i + g * n) { terms.mark_na(i + g * n) }
+                    else { terms.nums[i + g * n] += r.nums[i] }
+                }
+            }
+        }
+        terms.attrs.remove("constant")
+        return terms
+    }
     let name = model_field(model_field(fit,"family")?,"family")?.text(0)
     let y = model_field(fit,"y")?
     let mu = model_field(fit,"fitted.values")?

@@ -424,7 +424,13 @@ priv fn literal_value(node: rblood.syntax.Node) -> Value fails { Error } {
             }
             number(x)
         }
-        .String => string(text)
+        .String => {
+            if !node.raw_bytes.is_empty() {
+                Value { kind: .Character, strings: [""], raw_strings: [node.raw_bytes.clone()] }
+            } else {
+                string(text)
+            }
+        }
         .Missing => Value { kind: .Missing }
         _ => fail Error { message: "invalid literal" }
     }

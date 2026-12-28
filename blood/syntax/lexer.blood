@@ -15,6 +15,7 @@ priv enum Tag {
 priv struct Token {
     tag: Tag
     text: str
+    raw_bytes: Vec<u8> = []
     offset: u64
     l_suffix: bool = false
 }
@@ -129,7 +130,15 @@ priv fn scan_tokens_full(source: str, capture: bool, mut spans: Vec<SourceToken>
         } else if std.text.is_ascii_digit(b) || (b == '.' && std.text.is_ascii_digit(next)) {
             tokens.push(number(source, mut i)?)
         } else if b == '"' || b == '\'' || b == '`' {
-            let text = quoted(source, mut i)?
+            let text = ""
+            let raw_bytes: Vec<u8> = []
+            if b == '`' {
+                text = quoted(source, mut i)?
+            } else {
+                let (t, r) = quoted_raw(source, mut i, true)?
+                text = t
+                raw_bytes = r
+            }
             for p in offset..i {
                 if source.byte(p) == '\n' { phys_line += 1 }
             }
@@ -137,7 +146,7 @@ priv fn scan_tokens_full(source: str, capture: bool, mut spans: Vec<SourceToken>
             if tag is .Quoted && text.is_empty() {
                 fail Error { offset, message: "attempt to use zero-length variable name" }
             }
-            tokens.push(Token { offset, tag, text })
+            tokens.push(Token { offset, tag, text, raw_bytes })
         } else if (b == 'r' || b == 'R') && (next == '\'' || next == '"') {
             let rtext = raw_string(source, mut i)?
             for p in offset..i {

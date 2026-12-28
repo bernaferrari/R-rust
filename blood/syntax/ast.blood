@@ -41,6 +41,7 @@ pub struct Node {
     pub offset: u64
     pub literal: u64 = 0
     pub text: str = ""
+    pub raw_bytes: Vec<u8> = []
     pub l_suffix: bool = false
     pub args: Vec<u64> = []
     pub names: Vec<str> = []

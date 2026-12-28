@@ -135,6 +135,7 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     let decimal_mark = io_string(args, names, "dec", 4, if name.ends_with("2") { "," } else { "." })
     let fill = io_flag(args, names, "fill", std.u64.MAX, name != "read.table")
     let header = io_flag(args, names, "header", 1, name != "read.table")
+    let blank_skip = io_flag(args, names, "blank.lines.skip", std.u64.MAX, true)
     let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     let classes = argument(names, "colClasses", std.u64.MAX)
     let missing_text: Vec<str> = if argument(names, "na.strings", std.u64.MAX) is .Some(i) { args[i].strings.clone() } else { ["NA"] }
@@ -144,10 +145,8 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     let opts = csv.Options { delimiter: if sep.is_empty() { ' ' } else { sep.byte(0) }, strict_quotes: true }
     let cursor = csv.Cursor.new(csv.bom_len(data), 1)
     let record = csv.OwnedRecord.new()
-    let labels: Vec<str> = []
-    let columns: Vec<Value> = []
+    let raw_rows: Vec<(u64, Vec<str>)> = []
     let line: u64 = 0
-    let n: u64 = 0
     loop {
         let next = cursor.next_record(data, opts, mut record) catch {
             e => fail Error { message: "could not parse table: $e" }
@@ -163,12 +162,44 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
             if sep.is_empty() && s.is_empty() { continue }
             fields.push(move s)
         }
-        if fields.is_empty() || (fields.len() == 1 && fields[0].trim().is_empty()) { continue }
-        if columns.is_empty() {
-            columns = Vec.filled(fields.len(), Value { kind: .Character })
-            if header { labels = move fields; continue }
-            labels = Vec.from_fn(fields.len()) { i => "V${i + 1}" }
+        let is_blank = fields.is_empty() || (fields.len() == 1 && fields[0].trim().is_empty())
+        if is_blank {
+            if blank_skip { continue }
+            raw_rows.push((line, []))
+        } else {
+            raw_rows.push((line, move fields))
         }
+    }
+    let labels: Vec<str> = []
+    let columns: Vec<Value> = []
+    let n: u64 = 0
+    let ncols: u64 = 0
+    let start_row: u64 = 0
+    if !raw_rows.is_empty() {
+        let scan_limit = if fill { std.num.min(raw_rows.len(), 5) } else { 1 }
+        for r in 0..scan_limit {
+            if raw_rows[r].1.len() > ncols { ncols = raw_rows[r].1.len() }
+        }
+        if header {
+            let first_fields = raw_rows[0].1
+            if first_fields.len() > 0 {
+                labels = first_fields.clone()
+                columns = Vec.filled(labels.len(), Value { kind: .Character })
+                start_row = 1
+            }
+        }
+        if columns.is_empty() {
+            let width = if ncols > 0 { ncols } else { raw_rows[0].1.len() }
+            if width > 0 {
+                columns = Vec.filled(width, Value { kind: .Character })
+                labels = Vec.from_fn(width) { i => "V${i + 1}" }
+            }
+        }
+    }
+    for r in start_row..raw_rows.len() {
+        let rline = raw_rows[r].0
+        let fields = raw_rows[r].1
+        if columns.is_empty() { break }
         if nrows >= 0.0 && n.to_f64() >= nrows { break }
         if n >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
         let row_offset: u64 = 0
@@ -176,11 +207,11 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
             row_offset = 1
         }
         if row_offset == 0 && (fields.len() > columns.len() || (!fill && fields.len() != columns.len())) {
-            fail Error { message: "line $line did not have ${columns.len()} elements" }
+            fail Error { message: "line $rline did not have ${columns.len()} elements" }
         }
         for i in 0..columns.len() {
             let s = fields.get_cloned(i + row_offset) ?? ""
-            if missing_text.contains(s) { append_na(mut columns[i]) }
+            if missing_text.contains(s) || (fill && i + row_offset >= fields.len()) { append_na(mut columns[i]) }
             else { columns[i].strings.push(move s) }
         }
         n += 1

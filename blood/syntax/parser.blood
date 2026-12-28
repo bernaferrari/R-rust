@@ -210,7 +210,8 @@ priv fn Parser.atom(mut p: Parser, kind: Kind) -> u64 {
     let offset = p.tokens[pos].offset
     let l_suffix = p.tokens[pos].l_suffix
     let text = std.mem.take(mut p.tokens[pos].text)
-    p.store(Node { offset, kind, text, l_suffix })
+    let raw_bytes = std.mem.take(mut p.tokens[pos].raw_bytes)
+    p.store(Node { offset, kind, text, raw_bytes, l_suffix })
 }
 
 priv fn Parser.prefix(mut p: Parser, joined: bool) -> u64 fails { Error } {

@@ -132,6 +132,14 @@ priv fn escape_digits(source: str, mut i: u64, radix: u32, limit: u64) -> u32 fa
 }
 
 priv fn quoted(source: str, mut i: u64) -> str fails { Error } {
+    let (text, raw) = quoted_raw(source, mut i, false)?
+    if !raw.is_empty() {
+        fail Error { offset: i, message: "invalid UTF-8 in string literal" }
+    }
+    text
+}
+
+priv fn quoted_raw(source: str, mut i: u64, allow_raw: bool) -> (str, Vec<u8>) fails { Error } {
     let offset = i
     let delimiter = source.byte(i)
     i += 1
@@ -142,9 +150,17 @@ priv fn quoted(source: str, mut i: u64) -> str fails { Error } {
         let b = source.byte(i)
         i += 1
         if b == delimiter {
-            return bytes.to_str() catch {
-                std.Malformed { .. } => fail Error { offset, message: "invalid UTF-8 in string literal" },
+            let text = bytes.to_str() catch {
+                std.Malformed { .. } => {
+                    if allow_raw && delimiter != '`' && !unicode {
+                        let raw: Vec<u8> = []
+                        for k in 0..bytes.len() { raw.push(bytes.byte(k)) }
+                        return ("", raw)
+                    }
+                    fail Error { offset, message: "invalid UTF-8 in string literal" }
+                }
             }
+            return (text, [])
         }
         if b == 0 { fail Error { offset: i - 1, message: "nul character not allowed" } }
         if b != '\\' {

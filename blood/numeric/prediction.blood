@@ -56,7 +56,86 @@ priv fn prediction_design(fit: Value, coef: Value, args: Vec<Value>, names: Vec<
     design
 }
 
+priv fn predict_terms(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let coef = model_field(fit,"coefficients")?
+    if !coef.is_numeric() || !coef.dim.is_empty() { fail Error { message: "invalid coefficients or multiple responses" } }
+    let train = model_field(fit,"x")?
+    let (tn, tp) = matrix_shape(train)?
+    let design = prediction_design(fit,coef,args,names)?
+    let (n,p) = matrix_shape(design)?
+    if !design.is_numeric() || p != coef.len() || tp != p { fail Error { message: "non-conformable arguments" } }
+    let assign_ids = if fit.kind == .List && fit.names.contains("assign") { model_field(fit,"assign")? } else { Value {} }
+    let terms_obj = if fit.kind == .List && fit.names.contains("terms") { model_field(fit,"terms")? } else { Value {} }
+    let term_labels = if terms_obj.attrs.get_view("term.labels") is .Some(tl) { tl.strings.clone() } else { [] }
+    let has_intercept = false
+    if terms_obj.attrs.get_view("intercept") is .Some(iv) && iv.is_numeric() && iv.len() > 0 {
+        has_intercept = iv.nums[0] > 0.0
+    } else if assign_ids.is_numeric() && assign_ids.len() > 0 && assign_ids.nums[0] == 0.0 {
+        has_intercept = true
+    } else if !coef.names.is_empty() && coef.names[0] == "(Intercept)" {
+        has_intercept = true
+    }
+    let avx: Vec<f64> = Vec.filled(p, 0.0)
+    let terms_const: f64 = 0.0
+    if has_intercept && tn > 0 {
+        for j in 0..p {
+            let sum = 0.0
+            for i in 0..tn { sum += train.nums[i + j * tn] }
+            avx[j] = sum / tn.to_f64()
+            if !coef.is_na(j) { terms_const += avx[j] * coef.nums[j] }
+        }
+    }
+    // Group non-intercept columns by assign id (1-based term index).
+    let col_groups: Vec<Vec<u64>> = []
+    let group_ids: Vec<i64> = []
+    let group_names: Vec<str> = []
+    for j in 0..p {
+        let aid: i64 = if assign_ids.is_numeric() && j < assign_ids.len() {
+            assign_ids.nums[j].to_i64()
+        } else if coef.names.get_cloned(j) == .Some("(Intercept)") { 0 } else { (j + 1).to_i64() }
+        if has_intercept && aid == 0 { continue }
+        let slot = group_ids.len()
+        for g in 0..group_ids.len() {
+            if group_ids[g] == aid { slot = g; break }
+        }
+        if slot == group_ids.len() {
+            group_ids.push(aid)
+            col_groups.push([j])
+            let lbl = if aid >= 1 && (aid - 1).to_u64() < term_labels.len() {
+                term_labels[(aid - 1).to_u64()].clone()
+            } else {
+                coef.names.get_cloned(j) ?? "X${j+1}"
+            }
+            group_names.push(move lbl)
+        } else {
+            col_groups[slot].push(j)
+        }
+    }
+    let nterms = col_groups.len()
+    let out = Value { kind: .Double, dim: [n, nterms], nums: Vec.with_capacity(matrix_count([n, nterms])?) }
+    for g in 0..nterms {
+        let cols = col_groups[g]
+        for i in 0..n {
+            let sum = 0.0
+            let na = false
+            for j in cols {
+                if coef.is_na(j) { continue }
+                let xij = design.nums[i + j * n]
+                na = na || design.is_na(i + j * n)
+                sum += (xij - avx[j]) * coef.nums[j]
+            }
+            math_push(mut out, sum, na)
+        }
+    }
+    label_matrix(mut out, axis_labels(design, 0), group_names)
+    out.attrs.insert("constant", number(if has_intercept { terms_const } else { 0.0 }))
+    out
+}
+
 priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if argument(names,"type",std.u64.MAX) is .Some(ti) && args[ti].text(0) == "terms" {
+        return restore_excluded(fit, predict_terms(fit, args, names)?)?
+    }
     let interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
     let standard = math_flag(args,names,"se.fit",false)?
     let new_data = argument(names,"newdata",1).is_some()

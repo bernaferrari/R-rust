@@ -22,6 +22,18 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let .Some(a) = argument(names, first, 0) else { fail Error { message: "argument \"$first\" is missing, with no default" } }
     let x = args[a]
     let b: Option<u64> = if key.is_empty() { .None } else { argument(names, key, 1) }
+    if b.is_none() && key == "digits" && args.len() == 2 {
+        let hit: Option<u64> = .None
+        for i in 0..args.len() {
+            if i == a { continue }
+            let lbl = names.get_cloned(i) ?? ""
+            if !lbl.is_empty() && key.starts_with(lbl) {
+                if hit.is_some() { fail Error { message: "formal argument \"digits\" matched by multiple actual arguments" } }
+                hit = .Some(i)
+            }
+        }
+        b = hit
+    }
     let fallback: f64 = match name {
         "signif" => 6.0
         "log" => std.f64.E
@@ -34,8 +46,9 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         fail Error { message: "argument \"$key\" is missing, with no default" }
     }
     if !x.is_numeric() && x.kind != .Complex { fail Error { message: "non-numeric argument to mathematical function" } }
+    let b_complex = b is .Some(bi) && args[bi].kind == .Complex
     let kind: Type = if (name == "abs" && x.kind is .Integer | .Logical) { .Integer }
-        else if x.kind == .Complex && name is "Conj" | "round" | "signif" | "log" | "log2" | "log10" | "exp" | "sqrt" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "atan" | "asin" | "acos" | "asinh" | "atanh" | "acosh" | "log1p" | "expm1" { .Complex }
+        else if (x.kind == .Complex || (name == "atan2" && b_complex)) && name is "Conj" | "round" | "signif" | "log" | "log2" | "log10" | "exp" | "sqrt" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh" | "atan" | "atan2" | "asin" | "acos" | "asinh" | "atanh" | "acosh" | "log1p" | "expm1" { .Complex }
         else { .Double }
     if x.kind == .Complex && kind != .Complex && name != "Re" && name != "Im" && name != "Mod" && name != "Arg" && name != "abs" {
         fail Error { message: "unimplemented complex function '$name'" }
@@ -43,7 +56,9 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let n = x.len()
     let out = numeric_like(x, kind)
     if b is .Some(k) {
-        if !args[k].is_numeric() { fail Error { message: "non-numeric argument to mathematical function" } }
+        if !args[k].is_numeric() && !(name == "atan2" && args[k].kind == .Complex) {
+            fail Error { message: "non-numeric argument to mathematical function" }
+        }
         if args[k].len() == 0 || x.len() == 0 { return Value { kind } }
         if args[k].len() > n {
             n = args[k].len()
@@ -56,12 +71,22 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         let im = if x.kind == .Complex { x.imag[j] } else { 0.0 }
         let na = x.is_na(j)
         let param = fallback
+        let param_im = 0.0
+        let param_na = false
         if b is .Some(k) {
             let t = i % args[k].len()
             param = args[k].nums[t]
-            na = na || args[k].is_na(t)
+            if args[k].kind == .Complex { param_im = args[k].imag[t] }
+            param_na = args[k].is_na(t)
+            na = na || param_na
         }
         if kind == .Complex {
+            if name == "atan2" {
+                let (ar, ai, out_na) = complex_atan2(v, im, x.is_na(j), param, param_im, param_na)
+                math_push(mut out, ar, out_na)
+                out.imag.push(if out_na { 0.0 } else { ai })
+                continue
+            }
             let pair = complex_function(name,v,im,param)
             math_push(mut out,pair.0,na)
             out.imag.push(pair.1)
@@ -206,6 +231,34 @@ priv fn round_significant(x: f64, digits: f64) -> f64 {
     let scale = std.f64.pow(10.0, places.min(308.0))
     let extra = std.f64.pow(10.0, (places - 308.0).max(0.0))
     (x * scale * extra).round_ties_even() / scale / extra
+}
+
+priv fn complex_atan2(yr: f64, yi: f64, y_na: bool, xr: f64, xi: f64, x_na: bool) -> (f64, f64, bool) {
+    if y_na && x_na { return (0.0, 0.0, true) }
+    if xr == 0.0 && xi == 0.0 {
+        if yr == 0.0 && yi == 0.0 {
+            return (0.0, 0.0, true)
+        }
+        if yr.is_nan() { return (yr, 0.0, false) }
+        return (if yr >= 0.0 { std.f64.PI / 2.0 } else { -std.f64.PI / 2.0 }, 0.0, false)
+    }
+    let qr: f64 = 0.0
+    let qi: f64 = 0.0
+    if xi.abs() <= xr.abs() {
+        let ratio = xi / xr
+        let denom = xr + xi * ratio
+        qr = (yr + yi * ratio) / denom
+        qi = (yi - yr * ratio) / denom
+    } else {
+        let ratio = xr / xi
+        let denom = xr * ratio + xi
+        qr = (yr * ratio + yi) / denom
+        qi = (yi * ratio - yr) / denom
+    }
+    let (dr, di) = complex_function("atan", qr, qi, 0.0)
+    if xr < 0.0 { dr += std.f64.PI }
+    if dr > std.f64.PI { dr -= 2.0 * std.f64.PI }
+    (dr, di, false)
 }
 
 priv fn complex_function(name: str, x: f64, y: f64, param: f64) -> (f64,f64) {

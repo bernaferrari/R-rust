@@ -172,7 +172,7 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         }
         return schur_eigen(x,io_flag(args,names,"only.values",2,false),io_flag(args,names,"symmetric",1,hermitian))?
     }
-    if !x.is_numeric() { fail Error { message: "numeric matrix required" } }
+    if !x.is_numeric() && !(name == "svd" && x.kind == .Complex) { fail Error { message: "numeric matrix required" } }
     if name == "eigen" { return real_eigen(x,args,names)? }
     if name == "chol2inv" { return chol_inverse(x,checked_count(numeric_arg(args,names,"size",1,p.to_f64()))?)? }
     if name == "norm" {

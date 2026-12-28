@@ -432,6 +432,26 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if name == "inherits" && args.len() >= 2 && args[1].kind != .Character && !class_names(args[1]).is_empty() {
+        let what_val = args[1].clone()
+        let classes = dispatch_classes(s, what_val)
+        let candidate = s3_select(mut s, env, "nameOfClass", "", classes.clone(), 0, true)?
+        let .Some(hit) = candidate else {
+            let cname = classes.get_cloned(0) ?? ""
+            fail Error { message: "no applicable method for 'nameOfClass' applied to an object of class \"$cname\"" }
+        }
+        let mark = checkpoint(s)
+        defer release_call(mut s, mark)
+        let actuals: Vec<Actual> = [value_actual(mut s, "x", what_val)?]
+        let state = Dispatch { generic: "nameOfClass", group: "", classes, actuals, operands: [], call_env: env, invocation: s.current_call, primitive: true }
+        let resolved = s3_invoke(mut s, move state, hit)?
+        if resolved.kind != .Character {
+            fail Error { message: "nameOfClass() must return a character vector" }
+        }
+        let next_args = args.clone()
+        next_args[1] = resolved
+        return vector_predicate("inherits", next_args, names)
+    }
     if name is "any" | "all" {
         let decisive = name == "any"
         // Match exact "na.rm" only (GNU R summary.c does not partial-match na.rm in any/all).

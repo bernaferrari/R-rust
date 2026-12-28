@@ -51,14 +51,28 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "%*%" | "==" | "!=" | "<" | ">" | "<=" | ">=" |
         "&" | "|" | "Ops" | "Compare" | "Arith" | "Logic" => ["e1","e2"]
         "show" | "summary" => ["object"]
+        "predict" | "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
+        "vcov" | "logLik" | "update" | "anova" | "BIC" | "nobs" | "formula" | "terms" | "weights" |
+        "df.residual" => ["object"]
+        "AIC" => ["object","k"]
+        "confint" => ["object","parm","level"]
         "initialize" => [".Object"]
         "!" => ["e1","e2"]
         "signif" | "round" | "Math2" => ["x","digits"]
+        "norm" => ["x","type"]
+        "plot" | "lines" | "points" | "text" | "merge" | "cor" | "cov" | "identical" |
+        "setequal" | "union" | "intersect" | "setdiff" => ["x","y"]
+        "image" | "contour" | "persp" => ["x","y","z"]
+        "arrows" | "segments" => ["x0","y0","x1","y1"]
+        "kronecker" => ["X","Y"]
+        "match" | "%in%" => ["x","table"]
+        "all.equal" => ["target","current"]
         "[" => ["x","i","j","drop"]
         "[[" => ["x","i","j"]
         "[<-" | "[[<-" => ["x","i","j","value"]
         "$" => ["x","name"]
         "$<-" => ["x","name","value"]
+        "dim<-" | "dimnames<-" | "names<-" | "levels<-" | "length<-" => ["x","value"]
         _ if name.ends_with("<-") => ["x","value"]
         _ => ["x"]
     }
