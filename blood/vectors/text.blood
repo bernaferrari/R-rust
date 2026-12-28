@@ -305,6 +305,12 @@ priv fn text_transform(name: str, args: Vec<Value>) -> Value fails { Error } {
     let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone() }
     let map: Map<str, str> = Map.new()
     if name == "chartr" {
+        if args[0].kind != .Character || args[0].len() == 0 || args[0].is_na(0) {
+            fail Error { message: "invalid 'old' argument" }
+        }
+        if args[1].kind != .Character || args[1].len() == 0 || args[1].is_na(0) {
+            fail Error { message: "invalid 'new' argument" }
+        }
         let old = args[0].text(0)
         let new = args[1].text(0)
         let old_c = expand_chartr_range(old)

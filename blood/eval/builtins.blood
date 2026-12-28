@@ -149,10 +149,30 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             let lbl = names.get_cloned(i) ?? ""
             if lbl == "na.rm" { continue }
             let k = args[i].kind
-            if k is .Double | .Integer | .Character && k != .Logical {
-                if k == .Double || k == .Character {
-                    signal(mut s, "warning", "coercing argument of type '${storage_name(k)}' to logical")?
-                }
+            if k is .Logical | .Integer | .Null | .Environment { continue }
+            let tname = if args[i].pairlist { "pairlist" } else { storage_name(k) }
+            signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+        }
+    }
+    if name == "chartr" && args.len() >= 2 {
+        for (idx, lbl) in [(0u64, "old"), (1u64, "new")] {
+            let v = args[idx]
+            if v.kind != .Character || v.len() == 0 || v.is_na(0) {
+                fail Error { message: "invalid '$lbl' argument" }
+            }
+            if v.len() > 1 {
+                signal(mut s, "warning", "argument '$lbl' has length > 1 and only the first element will be used")?
+            }
+        }
+    }
+    if name is "choose" | "lchoose" && args.len() >= 2 && args[1].is_numeric() {
+        for i in 0..args[1].len() {
+            if args[1].is_na(i) || args[1].is_nan(i) { continue }
+            let kv = args[1].numeric_at(i)
+            let rv = kv.round_ties_even()
+            if kv.is_finite() && (kv - rv).abs() > 1e-7 * kv.abs().max(1.0) {
+                let rtxt = if rv == 0.0 && kv < 0.0 { "-0" } else { "${rv.to_i64()}" }
+                signal(mut s, "warning", "'k' (${std.text.fmt_f64_fixed_ties_even(kv, 2)}) must be integer, rounded to $rtxt")?
             }
         }
     }

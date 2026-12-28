@@ -147,7 +147,7 @@ priv fn signed_gamma(x: f64) -> f64 {
 }
 
 priv fn choose_value(n: f64, k: f64, logarithm: bool) -> f64 {
-    let r = k.round()
+    let r = k.round_ties_even()
     if r < 0.0 || (n >= 0.0 && n == n.trunc() && r > n) {
         return if logarithm { std.f64.NEG_INFINITY } else { 0.0 }
     }
