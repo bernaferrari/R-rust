@@ -1,0 +1,165 @@
+namespace rblood
+
+priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    if spec.package == "utils" { return number(object_size_bytes(s,args[0])?.to_f64()) }
+    if spec.package == "tools" { return package_scan_dependencies(args[0])? }
+    if spec.package == "methods" {
+        match key {
+            "R_externalptr_prototype_object" => return resource_shell(mut s,.ExternalPtr)?
+            "Rf_allocS4Object" => return Value { kind: .List,s4: true,formal: true }
+            "R_identC" => return logical(same_value(args[0],args[1]))
+            "R_get_primname" => {
+                if args[0].kind != .Builtin { fail Error { message: "expected primitive" } }
+                return string(args[0].text(0))
+            }
+            "R_set_method_dispatch" => {
+                let previous = s.methods.enabled
+                if args[0].kind != .Null { s.methods.enabled = condition_true(args[0])? }
+                return logical(previous)
+            }
+            "R_el_named" => return subset("[[",args,names)?
+            "R_set_el_named" => return replace_subset("[[<-",args)?
+            _ => {
+                let op = if key == "R_get_slot" { "slot" } else if key == "R_set_slot" { "slot<-" } else { ".hasSlot" }
+                return class_builtin(mut s,env,op,args,names)?
+            }
+        }
+    }
+    if spec.package == "grDevices" {
+        let op = match key {
+            "getSnapshot" => "recordPlot"
+            "playSnapshot" => "replayPlot"
+            "devcur" => "dev.cur"
+            "devprev" => "dev.prev"
+            "devnext" => "dev.next"
+            "devsize" => "dev.size"
+            "devset" => "dev.set"
+            "devoff" => "dev.off"
+            "RGB2hsv" => "rgb2hsv"
+            _ => key.clone()
+        }
+        if op == "palette" && args[0].len() == 0 { return color_builtin(mut s.device,op,[],[])? }
+        return graphics_builtin(mut s.device,mut s.heap.files,op,args,names)?
+    }
+    if internal_law(key) is .Some(target) { return internal_math(mut s,key,target,args)? }
+    if spec.interface is .C | .Fortran { return routine_clusters(key,args,names)? }
+    if key is "signrank_free" | "wilcox_free" { return Value {} }
+    if key is "r2dtable" | "rmultinom" { return random_builtin(mut s,key,args,names)? }
+    if key is "cor" | "cov" { return routine_covariance(key,args)? }
+    if key == "compcases" { return complete_rows("complete.cases",args)? }
+    if key == "Cdqrls" { return regression_builtin(".lm.fit",args,["x","y","tol","check"])? }
+    if key == "SWilk" {
+        let fit = shapiro_test(args[0])?
+        return Value { kind: .Double,nums: [model_field(fit,"statistic")?.numeric_at(0),model_field(fit,"p.value")?.numeric_at(0)] }
+    }
+    if key is "fft" | "mvfft" { return fourier_builtin(key,args,names)? }
+    if key == "ARMAtoMA" { return theoretical_acf(key,args,names)? }
+    if key == "cfilter" {
+        let y = series_filter(args,["x","filter","sides","circular"])?
+        y.classes.clear()
+        y.attrs = Map.new()
+        return y
+    }
+    if key == "rfilter" {
+        let x = args[0]
+        let b = args[1]
+        let out = args[2].clone()
+        if !x.is_numeric() || !finite_design(b) || !out.is_numeric() || out.len() != x.len()+b.len() {
+            fail Error { message: "invalid recursive filter arguments" }
+        }
+        out.kind = .Double
+        for i in 0..x.len() {
+            let j = i+b.len()
+            let z = x.nums[i]
+            let na = x.is_na(i)
+            for k in 0..b.len() {
+                na = na || out.is_na(j-k-1)
+                z += out.nums[j-k-1]*b.nums[k]
+            }
+            out.nums[j] = z
+            if na { out.mark_na(j) }
+        }
+        return out
+    }
+    if key == "TSconv" {
+        let x = args[0]
+        let y = args[1]
+        if !x.is_numeric() || !y.is_numeric() || x.len() == 0 || y.len() == 0 || x.len()+y.len()-1 > MAX_LENGTH {
+            fail Error { message: "invalid convolution arguments" }
+        }
+        let out = empty_vector(.Double,x.len()+y.len()-1)
+        for i in 0..x.len() {
+            for j in 0..y.len() {
+                if x.is_na(i) || y.is_na(j) { out.mark_na(i+j) }
+                else { out.nums[i+j] += x.nums[i]*y.nums[j] }
+            }
+        }
+        return out
+    }
+    if key == "nextn" { return next_smooth(args[0],args[1])? }
+    if key == "DoubleCentre" { return double_center(args[0])? }
+    if key == "pKendall" {
+        let n = internal_natural(args[1])?
+        if n == 0 || n > 500 || !args[0].is_numeric() { fail Error { message: "invalid Kendall distribution arguments" } }
+        let out = Value { kind: .Double }
+        for i in 0..args[0].len() {
+            if args[0].is_na(i) { append_na(mut out) }
+            else { out.nums.push(tau_cdf(n,args[0].nums[i])?) }
+        }
+        return out
+    }
+    if key is "binomial_dev_resids" | "logit_link" | "logit_linkinv" | "logit_mu_eta" {
+        return routine_link(key,args)?
+    }
+    fail Error { message: "unknown routine '$key'" }
+}
+
+priv fn routine_link(key: str, args: Vec<Value>) -> Value fails { Error } {
+    let x = args[0]
+    for a in args {
+        if !a.is_numeric() || (a.len() != 1 && a.len() != x.len()) { fail Error { message: "incompatible link arguments" } }
+    }
+    let out = numeric_like(x,.Double)
+    for i in 0..x.len() {
+        let z = x.nums[i]
+        if x.is_na(i) { append_na(mut out); continue }
+        if key == "binomial_dev_resids" {
+            let j = i%args[1].len()
+            let k = i%args[2].len()
+            if args[1].is_na(j) || args[2].is_na(k) { append_na(mut out); continue }
+            out.nums.push(args[2].nums[k]*unit_deviance("binomial",z,args[1].nums[j]))
+        } else if key == "logit_link" {
+            if z < 0.0 || z > 1.0 { fail Error { message: "argument outside [0,1]" } }
+            out.nums.push((z/(1.0-z)).ln())
+        } else {
+            let mu = glm_inverse("logit",z)
+            out.nums.push(if key == "logit_linkinv" { mu } else { glm_slope("logit",z,mu) })
+        }
+    }
+    out
+}
+
+priv fn double_center(x: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if n != p || !x.is_numeric() { fail Error { message: "square matrix required" } }
+    let out = x.clone()
+    out.kind = .Double
+    for row in [true,false] {
+        for i in 0..n {
+            let sum = Accumulator {}
+            let na = false
+            for j in 0..n {
+                let k = if row { i+n*j } else { j+n*i }
+                na = na || out.is_na(k)
+                accumulate_number(mut sum,out.nums[k])
+            }
+            let mean = accumulated_number(sum)/n.to_f64()
+            for j in 0..n {
+                let k = if row { i+n*j } else { j+n*i }
+                if na { out.mark_na(k) } else { out.nums[k] -= mean }
+            }
+        }
+    }
+    out
+}

@@ -7,6 +7,7 @@ pub struct Session {
 }
 
 priv struct Runtime {
+    routines: Vec<RoutineSpec> = standard_routines()
     debugger: Debugger = Debugger {}
     heap: SexpHeap = SexpHeap {}
     resources: ResourceHeap = ResourceHeap {}

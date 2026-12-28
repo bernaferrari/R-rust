@@ -1,0 +1,100 @@
+namespace rblood
+
+// Pinned namespace exports for additional functions in the Blood registry.
+// package_standard resolves each candidate through the builtin table.
+priv fn additional_exports(package: str) -> Vec<str> {
+    match package {
+        "stats" => [
+            ".getXlevels",".lm.fit",".nknots.smspl","AIC","ARMAacf","ARMAtoMA",
+            "BIC","Box.test","C","D","Gamma","HoltWinters",
+            "KalmanForecast","KalmanLike","KalmanRun","KalmanSmooth","NLSstAsymptotic","NLSstClosestX",
+            "NLSstLfAsymptote","NLSstRtAsymptote","SSasymp","SSasympOff","SSasympOrig","SSbiexp",
+            "SSfol","SSfpl","SSgompertz","SSlogis","SSmicmen","SSweibull",
+            "acf","acf2AR","add.scope","addmargins","aggregate.data.frame","anova",
+            "ansari.test","approxfun","ar","ar.burg","ar.mle","ar.ols",
+            "ar.yw","arima","arima.sim","arima0","as.dist","as.formula",
+            "as.hclust","as.stepfun","as.ts","asOneSidedFormula","ave","bandwidth.kernel",
+            "bartlett.test","binom.test","binomial","bw.SJ","bw.bcv","bw.nrd",
+            "bw.nrd0","bw.ucv","case.names","ccf","chisq.test","coefficients",
+            "complete.cases","confint","confint.default","confint.lm","constrOptim","convolve",
+            "cooks.distance","cov.wt","cov2cor","covratio","cutree","cycle",
+            "dbeta","dbinom","dcauchy","dchisq","decompose","delete.response",
+            "deltat","density","density.default","deriv","deviance","dexp",
+            "df","df.kernel","df.residual","dfbeta","dfbetas","dffits",
+            "dgamma","dgeom","dhyper","diffinv","dist","dlnorm",
+            "dlogis","dnbinom","dpois","drop.scope","drop.terms","dsignrank",
+            "dt","dunif","dweibull","dwilcox","ecdf","effects",
+            "embed","end","expand.model.frame","factor.scope","family","fft",
+            "filter","fitted.values","fivenum","fligner.test","frequency","friedman.test",
+            "gaussian","getCall","get_all_vars","glm.control","glm.fit","hasTsp",
+            "hat","hatvalues","hclust","influence","is.mts","is.stepfun",
+            "is.ts","isoreg","kernapply","kernel","kmeans","knots",
+            "kruskal.test","ksmooth","lag","line","lm.fit","lm.influence",
+            "lm.wfit","loess","loess.control","loess.smooth","logLik","lowess",
+            "mahalanobis","makeARIMA","mantelhaen.test","mcnemar.test","median.default","medpolish",
+            "model.extract","model.frame","model.frame.default","model.matrix.default","model.matrix.lm","model.offset",
+            "model.response","model.weights","mood.test","mvfft","na.action","na.exclude",
+            "na.omit","nextn","nlm","nlminb","nls.control","nobs",
+            "offset","optimHess","optimise","p.adjust","p.adjust.methods","pacf",
+            "pairwise.prop.test","pairwise.t.test","pairwise.wilcox.test","pbeta","pbinom","pcauchy",
+            "pchisq","pexp","pf","pgamma","pgeom","phyper",
+            "plnorm","plogis","plot.ts","pnbinom","poisson","power",
+            "ppoints","ppois","prcomp","predict.glm","predict.lm","prop.test",
+            "prop.trend.test","psignrank","pt","ptukey","punif","pweibull",
+            "pwilcox","qbeta","qbinom","qcauchy","qchisq","qexp",
+            "qf","qgamma","qgeom","qhyper","qlnorm","qlogis",
+            "qnbinom","qpois","qqnorm","qqplot","qr.influence","qsignrank",
+            "qt","qtukey","quade.test","quasibinomial","quasipoisson","qunif",
+            "qweibull","qwilcox","rbeta","rbinom","rcauchy","rchisq",
+            "relevel","reorder","resid","residuals.glm","residuals.lm","rexp",
+            "rf","rgamma","rgeom","rhyper","rlnorm","rlogis",
+            "rmultinom","rnbinom","rpois","rsignrank","rstandard","rstudent",
+            "rt","runmed","rweibull","rwilcox","setNames","sigma",
+            "smooth","smooth.spline","smoothEnds","sortedXyData","spec.taper","splinefun",
+            "splinefunH","start","step","stepfun","summary.glm","summary.lm",
+            "summary.stepfun","terms","terms.formula","time","toeplitz","toeplitz2",
+            "ts","ts.intersect","ts.plot","ts.union","tsp","tsp<-",
+            "update","var.test","variable.names","vcov","weighted.mean","weighted.residuals",
+            "weights","wilcox.test","window","window<-","xtabs",
+        ]
+        "methods" => [
+            ".hasSlot","Arith","Compare","Complex","Logic","Math",
+            "Math2","Ops","S3Class","Summary","as","as<-",
+            "body<-","callGeneric","callNextMethod","className","extends","findMethods",
+            "formalArgs","getClass","getClassDef","getClasses","getDataPart","getGeneric",
+            "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
+            "getValidity","hasMethod","initialize","isClass","isClassDef","isClassUnion",
+            "isGeneric","isGroup","isSealedClass","isVirtualClass","kronecker","matrixOps",
+            "prototype","removeClass","removeGeneric","removeMethod","representation","selectMethod",
+            "selectSuperClasses","setAs","setClassUnion","setDataPart","setGeneric","setGroupGeneric",
+            "setIs","setMethod","setOldClass","setReplaceMethod","setValidity","show",
+            "showClass","showMethods","signature","slot<-",
+        ]
+        "stats4" => [
+            "AIC","BIC","coef","confint","logLik","mle",
+            "nobs","plot","show","summary","update","vcov",
+        ]
+        "grDevices" => [
+            "boxplot.stats","cm","dev.new","dev.next","dev.prev","dev.set",
+            "graphics.off","nclass.FD","nclass.Sturges","nclass.scott",
+        ]
+        "graphics" => [
+            "arrows","axTicks","axis","barplot.default","box","boxplot",
+            "boxplot.default","clip","frame","grconvertX","grconvertY","grid",
+            "hist.default","layout","legend","matlines","matplot","matpoints",
+            "mtext","par","pie","plot.default","plot.new","plot.window",
+            "polygon","rug",
+        ]
+        "utils" => [
+            ".S3methods","?","adist","aregexec","assignInNamespace","capture.output",
+            "compareVersion","find","getParseData","getParseText","getS3method","getSrcFilename",
+            "getSrcref","glob2rx","help","isS3stdGeneric","methods","modifyList",
+            "packageDate","packageName","page","prompt","read.csv2","read.delim2",
+            "read.fwf","removeSource","stack","unstack","write.csv2",
+        ]
+        "tools" => [
+            "R","file_ext","file_path_sans_ext",
+        ]
+        _ => []
+    }
+}

@@ -6,7 +6,7 @@ priv fn device_operation(name: str) -> bool {
 }
 
 priv fn is_graphics_builtin(name: str) -> bool {
-    grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
+    (name is "recordPlot" | "replayPlot" | "dev.control") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
         "plot" | "plot.default" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" |
@@ -15,6 +15,8 @@ priv fn is_graphics_builtin(name: str) -> bool {
 }
 
 priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
+    if name is "dev.control" | "replayPlot" { return false }
+    if name == "recordPlot" { return true }
     if color_operation(name) { return name != "palette" || args.is_empty() }
     if name is "viewport" | "unit" | "gpar" | "current.viewport" { return true }
     if name == "par" {
@@ -29,7 +31,7 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
         "axTicks" | "grconvertX" | "grconvertY" | "pretty" | "pretty.default"
 }
 
-priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if grid_operation(name) { return grid_builtin(mut device,mut files,name,args,names)? }
     if color_operation(name) { return color_builtin(mut device,name,args,names)? }
     if device_operation(name) { return device_builtin(mut device,mut files,name,args,names)? }

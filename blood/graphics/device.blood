@@ -10,6 +10,8 @@ priv struct Device {
 }
 
 priv struct PlotSurface {
+    display: Vec<Value> = []
+    recording: bool = true
     views: Vec<Viewport> = []
     view_specs: Vec<Value> = []
     number: u64 = 2

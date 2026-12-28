@@ -1,0 +1,67 @@
+namespace rblood
+
+// A display list contains evaluated drawing arguments, never closures,
+// raw SVG or device-management calls. Replaying recalculates geometry.
+priv fn display_operation(name: str) -> bool {
+    is_graphics_builtin(name) && !color_operation(name) && !device_operation(name) &&
+        !(name is "recordPlot" | "replayPlot" | "dev.control" | "unit" | "gpar" | "viewport" | "current.viewport" |
+            "pretty" | "pretty.default" | "grconvertX" | "grconvertY" | "axTicks")
+}
+
+priv fn replay_display(mut device: Device, mut files: Files, plot: Value) fails { Error } {
+    if plot.kind != .List || !plot.classes.contains("recordedplot") { fail Error { message: "argument is not a recorded plot" } }
+    for cmd in plot.items {
+        if cmd.kind != .List || cmd.items.len() != 2 || cmd.items[0].kind != .Character || cmd.items[0].len() != 1 ||
+            !display_operation(cmd.items[0].text(0)) || cmd.items[1].kind != .List || cmd.items[1].names.len() != cmd.items[1].items.len() {
+            fail Error { message: "invalid graphics display list" }
+        }
+        check_alt_data(cmd,0)?
+    }
+    // A malformed page must not partly draw or flush the previous device.
+    let pending = device.clone()
+    let store = files.clone()
+    pending.current.display.clear()
+    for cmd in plot.items {
+        let data = cmd.items[1]
+        let fields = dense_arguments(data.items)?
+        let _ = draw_operation(mut pending,mut store,cmd.items[0].text(0),fields,data.names)?
+    }
+    if pending.current.recording { pending.current.display = plot.items.clone() }
+    device = move pending
+    files = move store
+}
+
+priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "recordPlot" {
+        if !device.active { fail Error { message: "no current device to record from" } }
+        return Value { kind: .List,classes: ["recordedplot"],items: device.current.display.clone() }
+    }
+    if name == "replayPlot" {
+        if args.is_empty() { fail Error { message: "missing plot" } }
+        replay_display(mut device,mut files,args[0])?
+        return Value {}
+    }
+    if name == "dev.control" {
+        if !device.active || args.is_empty() || !(args[0].text(0) is "enable" | "inhibit") {
+            fail Error { message: "expected an active device and 'enable' or 'inhibit'" }
+        }
+        device.current.recording = args[0].text(0) == "enable"
+        device.current.display.clear()
+        return Value {}
+    }
+    let before = device.current.page
+    let out = draw_operation(mut device,mut files,name,args,names)?
+    if !device.active || !device.current.recording || !display_operation(name) ||
+        !io_flag(args,names,"plot",std.u64.MAX,true) { return out }
+    if before != 0 && device.current.page != before {
+        let old = std.mem.take(mut device.current.display)
+        for cmd in move old {
+            if cmd.items[0].text(0) is "par" | "layout" { device.current.display.push(move cmd) }
+        }
+    }
+    let payload = Value { kind: .List,items: args.clone(),names: names.clone() }
+    if (try check_alt_data(payload,0)).is_ok() {
+        device.current.display.push(Value { kind: .List,items: [string(name),payload] })
+    }
+    out
+}

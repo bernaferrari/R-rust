@@ -1,0 +1,172 @@
+namespace rblood
+
+// No process-global symbols or foreign pointers. Resolution always checks
+// the calling convention and the package that owns the binding.
+@derive(Copy, Eq)
+pub enum RoutineInterface { Call, External, C, Fortran }
+
+pub struct BloodRoutine {
+    pub package: str
+    pub symbol: str
+    pub interface: RoutineInterface
+    pub arity: u64
+    pub invoke: fn(Vec<Value>,Vec<str>) -> Result<Value,Error>
+}
+
+priv struct RoutineSpec {
+    package: str
+    symbol: str
+    interface: RoutineInterface
+    arity: i64
+    callback: Option<fn(Vec<Value>,Vec<str>) -> Result<Value,Error>> = .None
+}
+
+priv fn routine_label(kind: RoutineInterface) -> str {
+    match kind { .Call => ".Call", .External => ".External", .C => ".C", .Fortran => ".Fortran" }
+}
+
+priv fn routine_interface(name: str) -> Option<RoutineInterface> {
+    match name {
+        ".Call" | ".Call.graphics" | "Call" => .Some(.Call)
+        ".External" | ".External2" | ".External.graphics" | "External" => .Some(.External)
+        ".C" | "C" => .Some(.C)
+        ".Fortran" | "Fortran" => .Some(.Fortran)
+        _ => .None
+    }
+}
+
+pub fn Session.register_routine(mut s: Session, move routine: BloodRoutine) fails { Error } {
+    if !valid_alt_name(routine.package) || !valid_alt_name(routine.symbol) || routine.arity > MAX_LENGTH {
+        fail Error { message: "invalid Blood routine" }
+    }
+    for item in s.runtime.routines {
+        if item.package == routine.package && item.symbol == routine.symbol && item.interface == routine.interface {
+            fail Error { message: "duplicate registered routine" }
+        }
+    }
+    s.runtime.routines.push(RoutineSpec { package: routine.package,symbol: routine.symbol,
+        interface: routine.interface,arity: routine.arity.to_i64(),callback: .Some(routine.invoke) })
+}
+
+priv fn routine_descriptor(item: RoutineSpec) -> Value {
+    let x = string(item.symbol)
+    x.classes = ["NativeSymbolInfo"]
+    x.attrs.insert("package",string(item.package))
+    x.attrs.insert("interface",string(routine_label(item.interface)))
+    x.attrs.insert("numParameters",integer(item.arity))
+    x
+}
+
+priv fn find_routine(s: Runtime, package: str, key: str, kind: Option<RoutineInterface>) -> Option<u64> fails { Error } {
+    let found: Option<u64> = .None
+    for i in 0..s.routines.len() {
+        let item = s.routines[i]
+        if !package.is_empty() && item.package != package { continue }
+        if kind is .Some(k) && k != item.interface { continue }
+        if key != item.symbol && !(key.starts_with("C_") && key[2..] == item.symbol) { continue }
+        if found.is_some() { fail Error { message: "ambiguous routine '$key', specify PACKAGE and interface" } }
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn routine_query(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "getLoadedDLLs" {
+        let out = Value { kind: .List,classes: ["DLLInfoList"] }
+        for spec in s.routines {
+            if out.names.contains(spec.package) { continue }
+            let dll = Value { kind: .List,classes: ["DLLInfo"],names: ["name","dynamicLookup"],items: [string(spec.package),logical(false)] }
+            model_add(mut out,spec.package,move dll)
+        }
+        return out
+    }
+    if args.is_empty() { fail Error { message: "missing symbol or package name" } }
+    if name is "getDLLRegisteredRoutines" | "getRegisteredRoutines" {
+        let package = if args[0].kind == .List { model_field(args[0],"name")?.text(0) } else { args[0].text(0) }
+        let out = Value { kind: .List,classes: ["DLLRegisteredRoutines"] }
+        for kind in [RoutineInterface.C,RoutineInterface.Call,RoutineInterface.Fortran,RoutineInterface.External] {
+            let entries = Value { kind: .List,classes: ["NativeRoutineList"] }
+            for item in s.routines {
+                if item.interface == kind && item.package == package { model_add(mut entries,item.symbol,routine_descriptor(item)) }
+            }
+            model_add(mut out,routine_label(kind),move entries)
+        }
+        return out
+    }
+    let package = io_string(args,names,"PACKAGE",1,"")
+    let type_name = if name == "is.loaded" { io_string(args,names,"type",2,"") } else { "" }
+    let kind = routine_interface(type_name)
+    if !type_name.is_empty() && kind.is_none() { fail Error { message: "invalid routine type" } }
+    let key = args[0].text(0)
+    let index = find_routine(s,package,key,kind)?
+    if name == "is.loaded" { return logical(index.is_some()) }
+    let .Some(i) = index else { fail Error { message: "no such registered symbol '$key'" } }
+    let item = s.routines[i]
+    let dll = Value { kind: .List,classes: ["DLLInfo"],names: ["name","dynamicLookup"],items: [string(item.package),logical(false)] }
+    Value { kind: .List,classes: ["NativeSymbolInfo"],names: ["name","address","dll","numParameters"],
+        items: [string(item.symbol),routine_descriptor(item),dll,integer(item.arity)] }
+}
+
+priv fn routine_call(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    let .Some(kind) = routine_interface(name) else { fail Error { message: "invalid routine interface" } }
+    if input.is_empty() { fail Error { message: "missing native routine name" } }
+    let first = if input[0].kind == .List { model_field(input[0],"address")? } else { input[0].clone() }
+    if first.kind != .Character || first.len() != 1 || first.is_na(0) { fail Error { message: "invalid routine name" } }
+    let key = first.text(0)
+    let package = ""
+    if first.classes.contains("NativeSymbolInfo") {
+        if first.attrs.lookup("package") is .Some(x) { package = x.text(0) }
+        if first.attrs.lookup("interface") is .Some(x) && x.text(0) != routine_label(kind) {
+            fail Error { message: "incorrect routine interface for '$key'" }
+        }
+    }
+    let buffers = kind is .C | .Fortran
+    let allow_na = false
+    let args: Vec<Value> = []
+    let names: Vec<str> = []
+    for j in 1..input.len() {
+        let tag = labels[j]
+        if tag == "PACKAGE" {
+            if input[j].kind != .Character || input[j].len() != 1 || input[j].is_na(0) { fail Error { message: "invalid PACKAGE" } }
+            let owner = input[j].text(0)
+            if !package.is_empty() && package != owner { fail Error { message: "conflicting PACKAGE for '$key'" } }
+            package = owner
+        } else if buffers && tag == "NAOK" { allow_na = condition_true(input[j])? }
+        else if !buffers || !(tag is "DUP" | "ENCODING") {
+            names.push(tag.clone())
+            args.push(input[j].clone())
+        }
+    }
+    let .Some(i) = find_routine(s,package,key,.Some(kind))? else { fail Error { message: "unregistered $name routine '$key'" } }
+    let spec = s.routines[i].clone()
+    if spec.arity >= 0 && args.len() != spec.arity.to_u64() {
+        fail Error { message: "routine '$key' expects ${spec.arity} arguments, got ${args.len()}" }
+    }
+    if buffers {
+        args = dense_arguments(args)?
+        for arg in args {
+            if !arg.is_numeric() && !(arg.kind is .Raw | .Complex | .Character) { fail Error { message: "invalid buffer for '$key'" } }
+            if !allow_na {
+                for j in 0..arg.len() {
+                    if arg.is_na(j) || (arg.kind != .Character && !arg.nums[j].is_finite()) ||
+                        (arg.kind == .Complex && !arg.imag[j].is_finite()) { fail Error { message: "NA/NaN/Inf in foreign function call" } }
+                }
+            }
+        }
+    }
+    if spec.callback is .Some(invoke) {
+        let result = match invoke(args,names) { .Ok(x) => x, .Err(e) => fail e }
+        validate_host_value(s,result,0)?
+        if buffers {
+            if result.kind != .List || result.items.len() != args.len() { fail Error { message: "invalid buffer result" } }
+            for j in 0..args.len() {
+                if result.items[j].kind != args[j].kind || result.items[j].len() != args[j].len() {
+                    fail Error { message: "routine changed buffer type or length" }
+                }
+            }
+            result.names = names
+        }
+        return result
+    }
+    standard_routine(mut s,env,spec,args,names)?
+}

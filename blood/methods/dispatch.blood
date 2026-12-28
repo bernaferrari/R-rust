@@ -121,6 +121,7 @@ priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { E
 }
 
 priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
+    if !s.methods.enabled { return .None }
     if name==s.methods.bypass {
         s.methods.bypass=""
         return .None

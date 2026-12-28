@@ -1,6 +1,7 @@
 namespace rblood
 
 priv struct MethodRegistry {
+    enabled: bool = true
     generics: Map<str,FormalGeneric> = Map.new()
     coercions: Map<str,Map<str,Value>> = Map.new()
     replacements: Map<str,Map<str,Value>> = Map.new()

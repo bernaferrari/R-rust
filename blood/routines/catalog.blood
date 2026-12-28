@@ -1,0 +1,90 @@
+namespace rblood
+
+// Only publish routines that have a Blood implementation. The package,
+// interface and buffer counts follow the shared registration inventory.
+priv fn standard_routines() -> Vec<RoutineSpec> {
+    let table: Vec<RoutineSpec> = []
+    for key in [
+        "colors",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 0 }) }
+    for key in [
+        "RGB2hsv","palette",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    for key in [
+        "col2rgb","gray",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 2 }) }
+    for key in [
+        "hsv",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 4 }) }
+    for key in [
+        "rgb",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 6 }) }
+    for key in [
+        "devcur","devsize","getSnapshot",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .External,arity: 0 }) }
+    for key in [
+        "devnext","devoff","devprev","devset","playSnapshot",
+    ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .External,arity: 1 }) }
+    for key in [
+        "R_externalptr_prototype_object","Rf_allocS4Object",
+    ] { table.push(RoutineSpec { package: "methods",symbol: key.clone(),interface: .Call,arity: 0 }) }
+    for key in [
+        "R_get_primname","R_set_method_dispatch",
+    ] { table.push(RoutineSpec { package: "methods",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    for key in [
+        "R_el_named","R_get_slot","R_hasSlot","R_identC",
+    ] { table.push(RoutineSpec { package: "methods",symbol: key.clone(),interface: .Call,arity: 2 }) }
+    for key in [
+        "R_set_el_named","R_set_slot",
+    ] { table.push(RoutineSpec { package: "methods",symbol: key.clone(),interface: .Call,arity: 3 }) }
+    for key in [
+        "kmeans_Lloyd","kmeans_MacQueen",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .C,arity: 9 }) }
+    for key in [
+        "DoubleCentre","SWilk","logit_link","logit_linkinv","logit_mu_eta",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    for key in [
+        "TSconv","fft","mvfft","nextn","pKendall","rchisq","rexp",
+        "rgeom","rpois","rsignrank","rt",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 2 }) }
+    for key in [
+        "ARMAtoMA","binomial_dev_resids","dchisq","dexp","dgeom","dpois","dsignrank",
+        "dt","r2dtable","rbeta","rbinom","rcauchy","rf","rfilter",
+        "rgamma","rlnorm","rlogis","rmultinom","rnbinom","rnbinom_mu","rnchisq",
+        "rnorm","runif","rweibull","rwilcox",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 3 }) }
+    for key in [
+        "Cdqrls","cfilter","cor","cov","dbeta","dbinom","dcauchy",
+        "df","dgamma","dlnorm","dlogis","dnbinom","dnbinom_mu","dnchisq",
+        "dnorm","dnt","dunif","dweibull","dwilcox","pchisq","pexp",
+        "pgeom","ppois","psignrank","pt","qchisq","qexp","qgeom",
+        "qpois","qsignrank","qt","rhyper",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 4 }) }
+    for key in [
+        "dhyper","dnbeta","dnf","pbeta","pbinom","pcauchy","pf",
+        "pgamma","plnorm","plogis","pnbinom","pnbinom_mu","pnchisq","pnorm",
+        "pnt","punif","pweibull","pwilcox","qbeta","qbinom","qcauchy",
+        "qf","qgamma","qlnorm","qlogis","qnbinom","qnbinom_mu","qnchisq",
+        "qnorm","qnt","qunif","qweibull","qwilcox",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 5 }) }
+    for key in [
+        "phyper","pnbeta","pnf","ptukey","qhyper","qnbeta","qnf",
+        "qtukey",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Call,arity: 6 }) }
+    for key in [
+        "compcases",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .External,arity: -1 }) }
+    for key in [
+        "signrank_free","wilcox_free",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .External,arity: 0 }) }
+    for key in [
+        "kmns",
+    ] { table.push(RoutineSpec { package: "stats",symbol: key.clone(),interface: .Fortran,arity: 17 }) }
+    for key in [
+        "package_dependencies_scan",
+    ] { table.push(RoutineSpec { package: "tools",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    for key in [
+        "objectSize",
+    ] { table.push(RoutineSpec { package: "utils",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    table
+}

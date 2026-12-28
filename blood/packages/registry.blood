@@ -90,7 +90,7 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "compiler" => ["cmpfun","cmpfile","loadcmp","compile","compilePKGS","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
         "grid" => ["grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","gpar","viewport","pushViewport","popViewport","current.viewport"]
         "graphics" => ["rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
-        "grDevices" => ["rgb","hsv","rgb2hsv","col2rgb","palette","palette.colors","colors","colours","rainbow","gray","grey","gray.colors","grey.colors","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list"]
+        "grDevices" => ["rgb","hsv","rgb2hsv","col2rgb","palette","palette.colors","colors","colours","rainbow","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
         "utils" => ["object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
         "tools" => ["package_dependencies"]
@@ -108,25 +108,27 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             ns.symbols.push(move key)
         }
     } else {
-        for key in package_standard_keys(ns.name) {
+        let candidates = package_standard_keys(ns.name)
+        candidates.append_copy(additional_exports(ns.name))
+        for key in candidates {
             if !base_symbol(key) { continue }
             let x = lookup_symbol(mut s,2,key,false)?
             store_local(mut s,ns.scope,key,move x)?
             ns.symbols.push(key.clone())
         }
     }
+    for i in 0..s.routines.len() {
+        if s.routines[i].package != ns.name { continue }
+        let key = "C_${s.routines[i].symbol}"
+        let descriptor = routine_descriptor(s.routines[i])
+        store_local(mut s,ns.scope,key,move descriptor)?
+    }
     ns.symbols.sort()
 }
 
 priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value fails { Error, Jump } {
-    if ns.standard && ns.name == "utils" && internal && key == "C_objectSize" {
-        return Value { kind: .Character,strings: [key.clone()],classes: ["NativeSymbolInfo"] }
-    }
-    if ns.standard && ns.name == "methods" && internal && key == "C_R_externalptr_prototype_object" {
-        return Value { kind: .Character, strings: [key.clone()], classes: ["NativeSymbolInfo"] }
-    }
-    if ns.standard && ns.name == "tools" && internal && key == "C_package_dependencies_scan" {
-        return Value { kind: .Character, strings: [key.clone()], classes: ["NativeSymbolInfo"] }
+    if ns.standard && internal && key.starts_with("C_") {
+        if find_routine(s,ns.name,key,.None)? is .Some(i) { return routine_descriptor(s.routines[i]) }
     }
     if ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
         return lookup_symbol(mut s,data,key,false)?
@@ -199,8 +201,18 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
     package_seal(mut s,ns.imports)
     // An explicit registration is a descriptor, never a pointer. Native
     // calls are still restricted to the pure Blood routine registry.
+    for registration in manifest.registrations {
+        for i in 0..s.routines.len() {
+            if s.routines[i].package != registration[0] { continue }
+            let key = "${registration[1]}${s.routines[i].symbol}${registration[2]}"
+            let item = routine_descriptor(s.routines[i])
+            store_local(mut s,ns.scope,key,move item)?
+        }
+    }
     for key in manifest.native_symbols.keys_view() {
-        let descriptor = Value { kind: .Character, strings: [manifest.native_symbols.lookup(key) ?? ""],classes: ["NativeSymbolInfo"] }
+        let symbol = manifest.native_symbols.lookup(key) ?? ""
+        let .Some(index) = find_routine(s,ns.name,symbol,.None)? else { fail Error { message: "unregistered symbol '$symbol' in '${ns.name}'" } }
+        let descriptor = routine_descriptor(s.routines[index])
         store_local(mut s,ns.scope,key,move descriptor)?
     }
     let base = "${ns.root}/R/${ns.name}"

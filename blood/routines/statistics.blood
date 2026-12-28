@@ -1,0 +1,140 @@
+namespace rblood
+
+// Enumerate products in increasing order, stopping at the first product
+// above the requested bound. This also handles non-prime factors.
+priv fn smooth_candidate(n: u64, factors: Vec<u64>, index: u64, product: u64, bound: u64) -> u64 {
+    if product >= n { return std.num.min(product,bound) }
+    if index == factors.len() { return bound }
+    let best = bound
+    let k = product
+    while k < best {
+        best = smooth_candidate(n,factors,index+1,k,best)
+        if best == n || k > (best-1)/factors[index] { break }
+        k *= factors[index]
+    }
+    best
+}
+
+priv fn next_smooth(x: Value, f: Value) -> Value fails { Error } {
+    if !x.is_numeric() || !f.is_numeric() || f.len() == 0 || f.len() > 32 { fail Error { message: "invalid factors" } }
+    let factors: Vec<u64> = []
+    for i in 0..f.len() {
+        let k = internal_natural(f.at(i))?
+        if k < 2 { fail Error { message: "invalid factors" } }
+        if !factors.contains(k) { factors.push(k) }
+    }
+    let result = Value { kind: if x.kind == .Double { .Double } else { .Integer } }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut result); continue }
+        let n = if x.nums[i] < 1.0 { 1u64 } else { internal_natural(x.at(i))? }
+        let value = smooth_candidate(n,factors,0,1,XLEN_LIMIT+1)
+        if value > XLEN_LIMIT { fail Error { message: "smooth number out of range" } }
+        if value > 2147483647 { result.kind = .Double }
+        result.nums.push(value.to_f64())
+    }
+    result
+}
+
+priv fn routine_clusters(key: str, a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(a[1])?
+    let p = internal_natural(a[2])?
+    let k = internal_natural(a[4])?
+    let hartigan = key == "kmns"
+    let iter: u64 = if hartigan { 14 } else { 6 }
+    let wss: u64 = if hartigan { 15 } else { 8 }
+    let steps = internal_natural(a[iter])?
+    if k == 0 || k > n || p == 0 || steps == 0 || steps > MAX_LENGTH || !finite_design(a[0]) || !finite_design(a[3]) ||
+        a[0].len() != matrix_count([n,p])? || a[3].len() != matrix_count([k,p])? || a[5].len() != n ||
+        a[7].len() != k || a[wss].len() != k || (hartigan && (a[6].len() != n || a[16].len() != 1)) {
+        fail Error { message: "invalid k-means buffers" }
+    }
+    let x = a[0].clone()
+    x.dim = [n,p]
+    let centers = a[3].clone()
+    centers.dim = [k,p]
+    let method = if hartigan { "Hartigan-Wong" } else if key == "kmeans_Lloyd" { "Lloyd" } else { "MacQueen" }
+    let state = km_run(x,centers,method,steps)?
+    let out = a.clone()
+    out[3].nums = state.centers.nums.clone()
+    out[5].nums = state.cluster.map { j => (j+1).to_f64() }
+    out[7].nums = state.size.map { j => j.to_f64() }
+    out[iter] = integer(state.iterations.to_i64())
+    out[wss] = empty_vector(.Double,k)
+    for i in 0..n {
+        let j = state.cluster[i]
+        out[wss].nums[j] += km_distance(x,state.centers,i,j)
+    }
+    if hartigan {
+        out[6].nums = state.second.map { j => (j+1).to_f64() }
+        out[16] = integer(state.fault.to_i64())
+    }
+    Value { kind: .List,items: out,names: names.clone() }
+}
+
+priv fn pair_moment(x: Value, y: Value, correlation: bool, kendall: bool) -> Value fails { Error } {
+    if !kendall { return moments(if correlation { "cor" } else { "cov" },x,[x.clone(),y.clone()],["x","y"],false)? }
+    let concordance = 0.0
+    let count_x = 0.0
+    let count_y = 0.0
+    for i in 0..x.len() {
+        if x.is_na(i) || y.is_na(i) || x.is_nan(i) || y.is_nan(i) { return missing(.Double) }
+        for j in 0..i {
+            let a = x.nums[j]
+            let b = y.nums[j]
+            if x.nums[i] != a { count_x += 1.0 }
+            if y.nums[i] != b { count_y += 1.0 }
+            if x.nums[i] != a && y.nums[i] != b {
+                concordance += if (x.nums[i] > a) == (y.nums[i] > b) { 1.0 } else { -1.0 }
+            }
+        }
+    }
+    if !correlation { return number(2.0*concordance) }
+    if count_x == 0.0 || count_y == 0.0 { return missing(.Double) }
+    number(concordance/(count_x*count_y).sqrt())
+}
+
+priv fn routine_covariance(key: str, a: Vec<Value>) -> Value fails { Error } {
+    let x = a[0]
+    let y = if a[1].kind == .Null { x.clone() } else { a[1].clone() }
+    let mode = internal_natural(a[2])?
+    let kendall = condition_true(a[3])?
+    if !x.is_numeric() || !y.is_numeric() || row_count(x) != row_count(y) || mode < 1 || mode > 5 ||
+        x.dim.len() > 2 || y.dim.len() > 2 { fail Error { message: "invalid covariance arguments" } }
+    let n = row_count(x)
+    let p = x.dim.get_cloned(1) ?? 1
+    let q = y.dim.get_cloned(1) ?? 1
+    let size = matrix_count([p,q])?
+    let omit = Vec.filled(n,false)
+    if mode != 3 && mode != 4 {
+        for field in [x.clone(),y.clone()] {
+            for i in 0..field.len() {
+                if field.is_na(i) || field.is_nan(i) {
+                    if mode == 1 { fail Error { message: "missing observations in cov/cor" } }
+                    omit[i%n] = true
+                }
+            }
+        }
+        if mode == 2 && !omit.contains(false) { fail Error { message: "no complete element pairs" } }
+    }
+    let out = Value { kind: .Double,nums: Vec.with_capacity(size) }
+    for j in 0..q {
+        for i in 0..p {
+            let left = Value { kind: .Double }
+            let right = Value { kind: .Double }
+            for r in 0..n {
+                if omit[r] { continue }
+                let u = r+i*n
+                let v = r+j*n
+                if mode == 3 && (x.is_na(u) || x.is_nan(u) || y.is_na(v) || y.is_nan(v)) { continue }
+                append_element(mut left,x,u)
+                append_element(mut right,y,v)
+            }
+            append_element(mut out,pair_moment(left,right,key == "cor",kendall)?,0)
+        }
+    }
+    if x.dim.len() == 2 || y.dim.len() == 2 {
+        out.dim = [p,q]
+        label_matrix(mut out,axis_labels(x,1),axis_labels(y,1))
+    }
+    out
+}

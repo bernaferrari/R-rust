@@ -1,0 +1,38 @@
+namespace rblood
+
+priv fn routine_identity(args: Vec<Value>, names: Vec<str>) -> Result<Value,Error> { .Ok(args[0].clone()) }
+
+test "symbol ownership and signatures survive namespace lookup" {
+    let s = Session.new()
+    assert s.run("is.loaded('dnorm',PACKAGE='stats',type='Call')")?.text(0) == "TRUE"
+    assert s.run("is.loaded('dnorm',PACKAGE='utils')")?.text(0) == "FALSE"
+    assert s.run(".Call(stats:::C_pnorm,0,0,1,TRUE,FALSE)")?.nums == [0.5]
+    assert (try s.run(".Call(stats:::C_pnorm,0,0)")).is_err()
+    assert (try s.run(".External(stats:::C_pnorm,0,0,1,TRUE,FALSE)")).is_err()
+    assert (try s.run(".Call(stats:::C_pnorm,0,0,1,TRUE,FALSE,PACKAGE='utils')")).is_err()
+    assert s.run(".External2(stats:::C_compcases,c(1,NA,3),c(2,4,NA))")?.nums == [1.0,0.0,0.0]
+}
+
+test "custom Blood routine registrations are local and ambiguous names fail" {
+    let s = Session.new()
+    for owner in ["pkgA","pkgB"] {
+        s.register_routine(BloodRoutine { package: owner.clone(),symbol: "echo",interface: .Call,arity: 1,invoke: routine_identity })?
+    }
+    assert (try s.run(".Call('echo',42)")).is_err()
+    assert s.run(".Call('echo',42,PACKAGE='pkgB')")?.nums == [42.0]
+    let other = Session.new()
+    assert (try other.run(".Call('echo',42,PACKAGE='pkgB')")).is_err()
+}
+
+test "C buffer compatibility keeps source arguments immutable" {
+    let s = Session.new()
+    let result = s.run("x <- c(1,2,10,11); z <- .C(stats:::C_kmeans_Lloyd,x,4L,1L,centers=c(1,11),2L,c1=integer(4),iter=10L,nc=integer(2),wss=double(2)); c(z$$centers,z$$nc,x)")?
+    assert result.nums == [1.5,10.5,2.0,2.0,1.0,2.0,10.0,11.0]
+}
+
+test "a serialized display list can replay on another device" {
+    let s = Session.new()
+    let _ = s.run("svg('one.svg'); plot(1:3); p <- serialize(recordPlot(),NULL); dev.off(); svg('two.svg'); replayPlot(unserialize(p)); dev.off()")?
+    assert !s.read_file("two.svg")?.is_empty()
+    assert (try s.run("replayPlot(structure(list(list('dev.off',list())),class='recordedplot'))")).is_err()
+}

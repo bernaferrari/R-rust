@@ -21,6 +21,7 @@ priv struct PackageManifest {
     export_methods: Vec<str> = []
     dynlibs: Vec<str> = []
     native_symbols: Map<str,str> = Map.new()
+    registrations: Vec<Vec<str>> = []
     patterns: Vec<str> = []
     imports: Vec<PackageImport> = []
     methods: Vec<PackageMethod> = []
@@ -52,10 +53,13 @@ priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax
     }
     if op == "useDynLib" {
         if node.args.len() < 2 { fail Error { message: "missing library name" } }
-        manifest.dynlibs.push(manifest_atom(program,node.args[1])?)
+        let library = manifest_atom(program,node.args[1])?
+        manifest.dynlibs.push(library.clone())
+        let registered = false
         let prefix = ""
         let suffix = ""
         for i in 2..node.args.len() {
+            if node.names[i-1] == ".registration" { registered = program.nodes[node.args[i]].text == "TRUE" }
             if node.names[i-1] == ".fixes" {
                 let fixes = program.nodes[node.args[i]]
                 if fixes.kind == .Call && fixes.args.len() == 3 {
@@ -64,6 +68,7 @@ priv fn manifest_directive(mut manifest: PackageManifest, program: rblood.syntax
                 } else { prefix = manifest_atom(program,node.args[i])? }
             }
         }
+        if registered { manifest.registrations.push([library,prefix.clone(),suffix.clone()]) }
         for i in 2..node.args.len() {
             let tag = node.names[i-1]
             if tag is ".fixes" | ".registration" { continue }
