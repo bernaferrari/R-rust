@@ -1,0 +1,235 @@
+namespace rblood
+
+// Pure Blood implementations of 17 portable tools native routines.
+// (OS-only ps_kill, ps_priority, startHTTPD, stopHTTPD remain outside the guest sandbox.)
+priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "Rmd5" => {
+            let paths = a[0]
+            let out = Value { kind: .Character, names: paths.strings.clone() }
+            initialize_files(mut s.heap.files)
+            for i in 0..paths.len() {
+                if paths.is_na(i) { append_na(mut out); continue }
+                let path = paths.text(i)
+                if entry_id(s.heap.files, path) is .Some(id) && !s.heap.files.entries[id].directory {
+                    out.strings.push(md5_hex(s.heap.files.entries[id].bytes.view_of()))
+                } else {
+                    append_na(mut out)
+                }
+            }
+            return out
+        }
+        "Rsha256" => {
+            let paths = a[0]
+            let out = Value { kind: .Character, names: paths.strings.clone() }
+            initialize_files(mut s.heap.files)
+            for i in 0..paths.len() {
+                if paths.is_na(i) { append_na(mut out); continue }
+                let path = paths.text(i)
+                if entry_id(s.heap.files, path) is .Some(id) && !s.heap.files.entries[id].directory {
+                    out.strings.push(sha256_hex(s.heap.files.entries[id].bytes.view_of()))
+                } else {
+                    append_na(mut out)
+                }
+            }
+            return out
+        }
+        "Renctest" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "check_nonASCII" => {
+            let text = a[0]
+            let ignore_quotes = a[1].len() > 0 && condition_true(a[1])?
+            let _ = ignore_quotes
+            let out = Value { kind: .Logical, nums: Vec.with_capacity(text.len()) }
+            for i in 0..text.len() {
+                if text.is_na(i) { out.nums.push(0.0); continue }
+                out.nums.push(math_truth(has_non_ascii(text.text(i))))
+            }
+            return out
+        }
+        "check_nonASCII2" | "nonASCII" => {
+            let text = a[0]
+            let out = Value { kind: .Logical, nums: Vec.with_capacity(text.len()) }
+            for i in 0..text.len() {
+                if text.is_na(i) { out.nums.push(0.0); continue }
+                out.nums.push(math_truth(has_non_ascii(text.text(i))))
+            }
+            return out
+        }
+        "codeFilesAppend" => {
+            initialize_files(mut s.heap.files)
+            let dest = a[0].text(0)
+            let srcs = a[1]
+            let _ = a[2]
+            let ok = Value { kind: .Logical, nums: Vec.with_capacity(srcs.len()) }
+            for i in 0..srcs.len() {
+                let path = srcs.text(i)
+                if entry_id(s.heap.files, path) is .Some(id) && !s.heap.files.entries[id].directory {
+                    let text = file_text(s.heap.files, path)?
+                    file_cat(mut s.heap.files, dest, "\n#line 1 \"$path\"\n$text\n", true)?
+                    ok.nums.push(1.0)
+                } else {
+                    ok.nums.push(0.0)
+                }
+            }
+            return ok
+        }
+        "delim_match" => {
+            let x = a[0]
+            let delims = a[1]
+            let open = if delims.len() >= 1 { delims.text(0) } else { "{" }
+            let close = if delims.len() >= 2 { delims.text(1) } else { "}" }
+            let out = Value { kind: .Integer, nums: Vec.with_capacity(x.len()) }
+            for i in 0..x.len() {
+                let line = x.text(i)
+                let depth: i64 = 0
+                let unmatched = false
+                for j in 0..line.len() {
+                    let ch = line[j..j + 1]
+                    if ch == open { depth += 1 }
+                    else if ch == close {
+                        if depth == 0 { unmatched = true; break }
+                        depth -= 1
+                    }
+                }
+                if unmatched || depth != 0 { out.nums.push(-1.0) }
+                else { out.nums.push(1.0) }
+            }
+            return out
+        }
+        "deparseRd" => {
+            return deparse_rd(a[0])
+        }
+        "dirchmod" => {
+            initialize_files(mut s.heap.files)
+            let path = a[0].text(0)
+            let group_write = a[1].len() > 0 && condition_true(a[1])?
+            let mode: u64 = if group_write { 509 } else { 493 }
+            if entry_id(s.heap.files, path) is .Some(id) {
+                s.heap.files.entries[id].mode = mode
+            }
+            return Value {}
+        }
+        "doTabExpand" => {
+            let strings = a[0]
+            let tab = std.num.max(1, internal_natural(a[1])?)
+            let out = Value { kind: .Character, names: strings.names.clone() }
+            for i in 0..strings.len() {
+                if strings.is_na(i) { append_na(mut out); continue }
+                out.strings.push(expand_tabs(strings.text(i), tab))
+            }
+            return out
+        }
+        "getfmts" => {
+            let fmt = a[0].text(0)
+            let out = Value { kind: .Character }
+            let i: u64 = 0
+            while i < fmt.len() {
+                if fmt.byte(i) == '%' && i + 1 < fmt.len() {
+                    if fmt.byte(i + 1) == '%' { i += 2; continue }
+                    let start = i
+                    i += 1
+                    while i < fmt.len() && !(std.text.is_ascii_alpha(fmt.byte(i))) { i += 1 }
+                    if i < fmt.len() { i += 1; out.strings.push(fmt[start..i].clone()) }
+                } else { i += 1 }
+            }
+            return out
+        }
+        "remove_dot_segments_wrapper" => {
+            let paths = a[0]
+            let out = Value { kind: .Character, names: paths.names.clone() }
+            for i in 0..paths.len() {
+                if paths.is_na(i) { append_na(mut out); continue }
+                out.strings.push(std.path.normalize(paths.text(i)))
+            }
+            return out
+        }
+        "splitString" => {
+            let text = a[0].text(0)
+            let delims = a[1].text(0)
+            let out = Value { kind: .Character }
+            let cur = ""
+            for i in 0..text.len() {
+                let ch = text[i..i + 1]
+                if delims.contains(ch) {
+                    out.strings.push(cur.clone())
+                    cur = ""
+                } else {
+                    cur.push(ch)
+                }
+            }
+            out.strings.push(cur)
+            return out
+        }
+        "ps_sigs" => {
+            let _ = a[0]
+            return Value {
+                kind: .Integer,
+                names: ["SIGHUP", "SIGINT", "SIGQUIT", "SIGKILL", "SIGTERM", "SIGSTOP", "SIGCONT"],
+                nums: [1.0, 2.0, 3.0, 9.0, 15.0, 19.0, 18.0],
+            }
+        }
+        "parseRd" => {
+            let src = a[0]
+            let text = if src.kind == .Character { std.text.join(src.strings, "\n") }
+                else { file_text(s.heap.files, src.text(0)) catch { _ => "" } }
+            let out = Value { kind: .List, classes: ["Rd"] }
+            let item = string(text)
+            item.attrs.insert("Rd_tag", string("TEXT"))
+            out.items.push(item)
+            return out
+        }
+        "parseLatex" => {
+            let src = a[0]
+            let text = if src.kind == .Character { std.text.join(src.strings, "\n") } else { "" }
+            let out = Value { kind: .List, classes: ["LaTeX"] }
+            let item = string(text)
+            item.attrs.insert("latex_tag", string("TEXT"))
+            out.items.push(item)
+            return out
+        }
+        _ => fail Error { message: "unknown tools routine '$key'" }
+    }
+}
+
+priv fn has_non_ascii(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 { return true }
+    }
+    false
+}
+
+priv fn expand_tabs(s: str, tab: u64) -> str {
+    let out = ""
+    let col: u64 = 0
+    for c in s.chars() {
+        if c == 9 {
+            let spaces = tab - (col % tab)
+            for _ in 0..spaces { out.push(" "); col += 1 }
+        } else if c == 10 || c == 13 {
+            out.push(std.text.from_scalar(c))
+            col = 0
+        } else {
+            out.push(std.text.from_scalar(c))
+            col += 1
+        }
+    }
+    out
+}
+
+priv fn deparse_rd(x: Value) -> Value {
+    if x.kind == .Character { return string(std.text.join(x.strings, "")) }
+    if x.kind == .List {
+        let out = ""
+        for item in x.items {
+            let part = deparse_rd(item)
+            out.push(part.text(0))
+        }
+        return string(out)
+    }
+    string("")
+}

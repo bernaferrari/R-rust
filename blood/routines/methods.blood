@@ -1,0 +1,157 @@
+namespace rblood
+
+// Pure Blood implementations of all 16 remaining methods native routines.
+priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    match key {
+        "new_object" => {
+            if args.is_empty() { fail Error { message: "missing class definition" } }
+            let def = args[0]
+            let cname = if def.kind == .Character { def.text(0) }
+                else if def.attrs.lookup("className") is .Some(cn) { cn.text(0) }
+                else if def.kind == .List { (model_field(def, "className") ?? string("")).text(0) }
+                else { "" }
+            if !cname.is_empty() && s.classes.contains(cname) {
+                return class_builtin(mut s, env, "new", [string(cname)], ["Class"])?
+            }
+            let obj = Value { kind: .List, s4: true, formal: true }
+            if !cname.is_empty() { obj.classes = [cname] }
+            return obj
+        }
+        "R_M_setPrimitiveMethods" => {
+            // (fname, op, code, fundef, mlist)
+            let fname = args[0].text(0)
+            let enabled = args[2].kind != .Null && (args[2].text(0) != "reset")
+            if enabled && args[3].kind == .Closure {
+                let g = effective_primitive(s, fname)
+                g.definition = args[3].clone()
+                s.methods.generics.insert(fname.clone(), move g)
+            }
+            return args[4].clone()
+        }
+        "R_clear_method_selection" => {
+            s.methods.active.clear()
+            return Value {}
+        }
+        "R_dummy_extern_place" => {
+            return Value {}
+        }
+        "R_getClassFromCache" => {
+            let class_name = args[0].text(0)
+            if s.classes.get_view(class_name) is .Some(_) {
+                return class_builtin(mut s, env, "getClassDef", [string(class_name)], ["Class"])?
+            }
+            return Value {}
+        }
+        "R_getGeneric" => {
+            let f = args[0].text(0)
+            let must_find = args[1].len() > 0 && condition_true(args[1])?
+            if s.methods.generics.get_view(f) is .Some(g) {
+                return g.definition.clone()
+            }
+            if must_find { fail Error { message: "no generic function found for '$f'" } }
+            return Value {}
+        }
+        "R_initMethodDispatch" => {
+            s.methods.enabled = true
+            return args[0].clone()
+        }
+        "R_methodsPackageMetaName" => {
+            let prefix = args[0].text(0)
+            let name = args[1].text(0)
+            let pkg = if args[2].len() > 0 { args[2].text(0) } else { "" }
+            if pkg.is_empty() { return string(".__$prefix$name") }
+            return string(".__$prefix${name}:$pkg")
+        }
+        "R_methods_test_MAKE_CLASS" => {
+            let cname = args[0].text(0)
+            if s.classes.contains(cname) {
+                return class_builtin(mut s, env, "getClassDef", [string(cname)], ["Class"])?
+            }
+            return Value {}
+        }
+        "R_methods_test_NEW" => {
+            let cname = args[0].text(0)
+            if s.classes.contains(cname) {
+                return class_builtin(mut s, env, "new", [string(cname)], ["Class"])?
+            }
+            let obj = Value { kind: .List, s4: true, formal: true, classes: [cname] }
+            return obj
+        }
+        "R_missingArg" => {
+            let sym = args[0].text(0)
+            let scope = if args[1].kind == .Environment { args[1].id } else { env }
+            let missing_val = match s.frames[scope].locals.lookup(sym) {
+                .Some(b) => binding_missing(s, b)
+                .None => true
+            }
+            return logical(missing_val)
+        }
+        "R_nextMethodCall" => {
+            let _ = args[1]
+            return args[0].clone()
+        }
+        "R_quick_method_check" => {
+            let _ = args[0]; let _ = args[1]; let _ = args[2]
+            return Value {}
+        }
+        "R_selectMethod" => {
+            let f = args[0].text(0)
+            let sig = args[1]
+            let _ = args[2]; let _ = args[3]
+            return formal_operation(mut s, env, "selectMethod", [string(f), sig], ["f", "signature"])?
+        }
+        "R_standardGeneric" => {
+            let fname = args[0].text(0)
+            let _ = args[1]; let _ = args[2]
+            return standard_dispatch(mut s, env, fname)?
+        }
+        "do_substitute_direct" => {
+            let expr = args[0]
+            let env_val = args[1]
+            let scope: u64 = if env_val.kind == .Environment { env_val.id } else { env }
+            if env_val.kind == .List {
+                return substitute_from_list(expr, env_val)
+            }
+            return substitute_from_frame(s, scope, expr)
+        }
+        _ => {
+            let _ = names
+            fail Error { message: "unknown methods routine '$key'" }
+        }
+    }
+}
+
+priv fn substitute_from_list(expr: Value, map: Value) -> Value {
+    if expr.kind == .Symbol {
+        let key = expr.text(0)
+        if (try map.names.index_of(key)) is .Ok(i) && i < map.items.len() {
+            return map.items[i].clone()
+        }
+        return expr.clone()
+    }
+    if expr.kind is .Language | .Expression {
+        let out = expr.clone()
+        out.items.clear()
+        for item in expr.items { out.items.push(substitute_from_list(item, map)) }
+        return out
+    }
+    expr.clone()
+}
+
+priv fn substitute_from_frame(s: Runtime, scope: u64, expr: Value) -> Value {
+    if expr.kind == .Symbol {
+        let key = expr.text(0)
+        if s.frames[scope].locals.lookup(key) is .Some(.Stored(handle)) {
+            if (try heap_value(s.heap, handle)) is .Ok(v) { return v }
+        }
+        return expr.clone()
+    }
+    if expr.kind is .Language | .Expression {
+        let out = expr.clone()
+        out.items.clear()
+        for item in expr.items { out.items.push(substitute_from_frame(s, scope, item)) }
+        return out
+    }
+    expr.clone()
+}

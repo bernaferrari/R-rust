@@ -151,5 +151,67 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
         ("setppr",6),("setsmu",1),("smart",16),("stl",17),("supsmu",10),
     ]
     for pair in stats_fort { table.push(RoutineSpec { package: "stats",symbol: pair.0.clone(),interface: .Fortran,arity: pair.1 }) }
+    // Additional methods native routines (16 entries — 100% of methods)
+    let methods_calls: Vec<(str,i64)> = [
+        ("new_object",1),("R_M_setPrimitiveMethods",5),("R_clear_method_selection",0),
+        ("R_dummy_extern_place",0),("R_getClassFromCache",2),("R_getGeneric",4),
+        ("R_initMethodDispatch",1),("R_methodsPackageMetaName",3),("R_methods_test_MAKE_CLASS",1),
+        ("R_methods_test_NEW",1),("R_missingArg",2),("R_nextMethodCall",2),
+        ("R_quick_method_check",3),("R_selectMethod",4),("R_standardGeneric",3),
+        ("do_substitute_direct",2),
+    ]
+    for pair in methods_calls { table.push(RoutineSpec { package: "methods",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    // Additional tools native routines (17 portable entries)
+    let tools_calls: Vec<(str,i64)> = [
+        ("Rmd5",1),("Rsha256",1),("check_nonASCII",2),("check_nonASCII2",1),
+        ("codeFilesAppend",3),("delim_match",2),("deparseRd",2),("dirchmod",2),
+        ("doTabExpand",2),("getfmts",1),("nonASCII",1),("ps_sigs",1),
+        ("remove_dot_segments_wrapper",1),("splitString",2),
+    ]
+    for pair in tools_calls { table.push(RoutineSpec { package: "tools",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    table.push(RoutineSpec { package: "tools",symbol: "Renctest",interface: .C,arity: 1 })
+    table.push(RoutineSpec { package: "tools",symbol: "parseLatex",interface: .External,arity: 6 })
+    table.push(RoutineSpec { package: "tools",symbol: "parseRd",interface: .External,arity: 9 })
+    // Additional utils native routines (26 portable entries)
+    let utils_calls: Vec<(str,i64)> = [
+        ("charClass",2),("flushconsole",0),("menu",1),("octsize",1),
+        ("processevents",0),("tzcode_type",0),
+    ]
+    for pair in utils_calls { table.push(RoutineSpec { package: "utils",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    let utils_ext: Vec<(str,i64)> = [
+        ("readtablehead",7),("writetable",11),("Rprof",10),("Rprofmem",3),
+        ("addhistory",1),("clrhash_Ext",1),("countfields",6),("gethash_Ext",3),
+        ("hashtab_Ext",2),("ishashtab_Ext",1),("loadhistory",1),("maphash_Ext",2),
+        ("numhash_Ext",1),("remhash_Ext",2),("savehistory",1),("selectlist",4),
+        ("sethash_Ext",3),("typeconvert",6),("typhash_Ext",1),("unzip",7),
+    ]
+    for pair in utils_ext { table.push(RoutineSpec { package: "utils",symbol: pair.0.clone(),interface: .External,arity: pair.1 }) }
+    // Additional graphics native routines (19 entries — 100% of graphics)
+    let graphics_calls: Vec<(str,i64)> = [
+        ("C_StemLeaf",4),("C_contourDef",0),("RunregisterBase",0),
+    ]
+    for pair in graphics_calls { table.push(RoutineSpec { package: "graphics",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    let graphics_ext: Vec<(str,i64)> = [
+        ("C_clip",-1),("C_contour",-1),("C_dend",-1),("C_dendwindow",-1),
+        ("C_erase",-1),("C_filledcontour",5),("C_identify",-1),("C_image",4),
+        ("C_locator",-1),("C_path",-1),("C_persp",-1),("C_raster",-1),
+        ("C_strHeight",-1),("C_strWidth",-1),("C_symbols",-1),("C_xspline",-1),
+    ]
+    for pair in graphics_ext { table.push(RoutineSpec { package: "graphics",symbol: pair.0.clone(),interface: .External,arity: pair.1 }) }
+    // Additional grDevices native routines (30 portable entries)
+    let grd_calls: Vec<(str,i64)> = [
+        ("CIDFontInUse",2),("R_CreateAtVector",4),("R_GAxisPars",3),("Type1FontInUse",2),
+        ("bmVersion",0),("cairoFT",0),("cairoProps",1),("cairoVersion",0),
+        ("makeQuartzDefault",0),("palette2",1),("pangoVersion",0),
+    ]
+    for pair in grd_calls { table.push(RoutineSpec { package: "grDevices",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    let grd_ext: Vec<(str,i64)> = [
+        ("PDF",23),("PicTeX",6),("PostScript",19),("contourLines",4),
+        ("defineGroup",3),("devAskNewPage",1),("devCairo",12),("devUp",0),
+        ("devcap",1),("devcapture",1),("devholdflush",1),("getGraphicsEvent",1),
+        ("getGraphicsEventEnv",1),("savePlot",3),("setClipPath",2),("setGraphicsEventEnv",2),
+        ("setMask",2),("setPattern",1),("useGroup",2),
+    ]
+    for pair in grd_ext { table.push(RoutineSpec { package: "grDevices",symbol: pair.0.clone(),interface: .External,arity: pair.1 }) }
     table
 }

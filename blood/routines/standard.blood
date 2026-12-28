@@ -9,8 +9,10 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
         return bspline_evaluate(a[0],internal_natural(a[2])?,a[3],a[4],a[1],key,false)?
     }
     if spec.package == "utils" && key == "crc64" { return string_crc64(args[0])? }
-    if spec.package == "utils" { return number(object_size_bytes(s,args[0])?.to_f64()) }
-    if spec.package == "tools" { return package_scan_dependencies(args[0])? }
+    if spec.package == "utils" && key == "objectSize" { return number(object_size_bytes(s,args[0])?.to_f64()) }
+    if spec.package == "utils" { return utils_routine(mut s,env,spec,args,names)? }
+    if spec.package == "tools" && key == "package_dependencies_scan" { return package_scan_dependencies(args[0])? }
+    if spec.package == "tools" { return tools_routine(mut s,spec,args,names)? }
     if spec.package == "methods" {
         match key {
             "R_externalptr_prototype_object" => return resource_shell(mut s,.ExternalPtr)?
@@ -27,14 +29,23 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
             }
             "R_el_named" => return subset("[[",args,names)?
             "R_set_el_named" => return replace_subset("[[<-",args)?
-            _ => {
+            "R_get_slot" | "R_set_slot" | "R_hasSlot" => {
                 let op = if key == "R_get_slot" { "slot" } else if key == "R_set_slot" { "slot<-" } else { ".hasSlot" }
                 return class_builtin(mut s,env,op,args,names)?
             }
+            _ => return methods_extra_routine(mut s,env,spec,args,names)?
         }
     }
     if spec.package == "graphics" { return graphics_routine(mut s,key,args,names)? }
     if spec.package == "grDevices" {
+        if key is "CIDFontInUse" | "R_CreateAtVector" | "R_GAxisPars" | "Type1FontInUse" |
+            "bmVersion" | "cairoFT" | "cairoProps" | "cairoVersion" | "makeQuartzDefault" |
+            "palette2" | "pangoVersion" | "PDF" | "PicTeX" | "PostScript" | "contourLines" |
+            "defineGroup" | "devAskNewPage" | "devCairo" | "devUp" | "devcap" | "devcapture" |
+            "devholdflush" | "getGraphicsEvent" | "getGraphicsEventEnv" | "savePlot" |
+            "setClipPath" | "setGraphicsEventEnv" | "setMask" | "setPattern" | "useGroup" {
+            return grdevices_extra_routine(mut s,spec,args,names)?
+        }
         if key == "devcopy" { return device_copy(mut s,internal_natural(args[0])?)? }
         if key == "devdisplaylist" { return logical(s.device.active && s.device.current.recording) }
         if key == "devcontrol" {

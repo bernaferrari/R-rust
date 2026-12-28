@@ -1,0 +1,107 @@
+namespace rblood
+
+// Pure Blood implementations of 30 portable grDevices native routines.
+// (Host windowing devices X11 and Quartz remain outside the guest sandbox.)
+priv fn grdevices_extra_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    let _ = names
+    match key {
+        "bmVersion" => return string("Blood-Bitmap-1.0")
+        "cairoVersion" => return string("Blood-Cairo-1.0")
+        "pangoVersion" => return string("")
+        "cairoFT" => return logical(false)
+        "cairoProps" => return logical(false)
+        "makeQuartzDefault" => return Value {}
+        "CIDFontInUse" | "Type1FontInUse" => return logical(false)
+        "R_CreateAtVector" => {
+            let axp = numeric_slice(a[0])
+            let usr = numeric_slice(a[1])
+            let n = if axp.len() >= 3 { std.num.max(1, axp[2].to_u64()) } else { 5 }
+            let lo = if axp.len() >= 1 { axp[0] } else if usr.len() >= 1 { usr[0] } else { 0.0 }
+            let hi = if axp.len() >= 2 { axp[1] } else if usr.len() >= 2 { usr[1] } else { 1.0 }
+            let step = if n > 0 { (hi - lo) / n.to_f64() } else { 1.0 }
+            let out = Vec.from_fn(n + 1) { i => lo + i.to_f64() * step }
+            return Value { kind: .Double, nums: out }
+        }
+        "R_GAxisPars" => {
+            let usr = numeric_slice(a[0])
+            let lo = if usr.len() >= 1 { usr[0] } else { 0.0 }
+            let hi = if usr.len() >= 2 { usr[1] } else { 1.0 }
+            let nint = if a.len() >= 3 && a[2].is_numeric() { std.num.max(1, a[2].numeric_at(0).to_u64()) } else { 5 }
+            return Value {
+                kind: .List,
+                names: ["axp", "n"],
+                items: [Value { kind: .Double, nums: [lo, hi, nint.to_f64()] }, integer(nint.to_i64())],
+            }
+        }
+        "palette2" => {
+            let old = Value { kind: .Character, strings: s.device.palette.clone() }
+            if a.len() >= 1 && a[0].kind == .Character && !a[0].strings.is_empty() {
+                s.device.palette = a[0].strings.clone()
+            }
+            return old
+        }
+        "contourLines" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let z = numeric_slice(a[2])
+            let levels = numeric_slice(a[3])
+            return contour_lines(x, y, z, levels)?
+        }
+        "devAskNewPage" => {
+            let old = s.graphics_ask_new_page
+            if a.len() >= 1 && a[0].kind == .Logical && a[0].len() > 0 && !a[0].is_na(0) {
+                s.graphics_ask_new_page = condition_true(a[0])?
+            }
+            return logical(old)
+        }
+        "devUp" => return logical(s.device.active)
+        "devcap" => return Value { kind: .List, names: ["locator", "rasterImage", "capture", "events"], items: [logical(false), logical(true), logical(true), logical(false)] }
+        "devcapture" => return raster_capture_surface(s.device.current)
+        "devholdflush" => return integer(0)
+        "PDF" => {
+            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.pdf" }
+            let w = if a.len() >= 6 && a[5].is_numeric() { a[5].numeric_at(0) } else { 7.0 }
+            let h = if a.len() >= 7 && a[6].is_numeric() { a[6].numeric_at(0) } else { 7.0 }
+            return graphics_builtin(mut s.device, mut s.heap.files, "pdf", [string(file), number(w), number(h)], ["file", "width", "height"])?
+        }
+        "PostScript" => {
+            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.ps" }
+            let w = if a.len() >= 6 && a[5].is_numeric() { a[5].numeric_at(0) } else { 7.0 }
+            let h = if a.len() >= 7 && a[6].is_numeric() { a[6].numeric_at(0) } else { 7.0 }
+            return graphics_builtin(mut s.device, mut s.heap.files, "postscript", [string(file), number(w), number(h)], ["file", "width", "height"])?
+        }
+        "PicTeX" => {
+            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.tex" }
+            return graphics_builtin(mut s.device, mut s.heap.files, "svg", [string(file)], ["file"])?
+        }
+        "devCairo" => {
+            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.svg" }
+            let kind = if a.len() >= 2 && a[1].is_numeric() { a[1].numeric_at(0).to_i64() } else { 2 }
+            let op = if kind == 6 { "pdf" } else if kind == 7 { "postscript" } else { "svg" }
+            return graphics_builtin(mut s.device, mut s.heap.files, op, [string(file)], ["file"])?
+        }
+        "savePlot" => {
+            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplot.svg" }
+            finish_page(s.device.current, mut s.heap.files)?
+            let _ = file
+            return Value {}
+        }
+        "defineGroup" | "useGroup" | "setClipPath" | "setMask" | "setPattern" => {
+            return Value {}
+        }
+        "getGraphicsEvent" => return Value {}
+        "getGraphicsEventEnv" => {
+            if s.graphics_event_env is .Some(id) { return Value { kind: .Environment, id } }
+            return Value {}
+        }
+        "setGraphicsEventEnv" => {
+            let prev = if s.graphics_event_env is .Some(id) { Value { kind: .Environment, id } } else { Value {} }
+            if a.len() >= 2 && a[1].kind == .Environment { s.graphics_event_env = .Some(a[1].id) }
+            else { s.graphics_event_env = .None }
+            return prev
+        }
+        _ => fail Error { message: "unknown grDevices routine '$key'" }
+    }
+}

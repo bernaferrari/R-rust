@@ -1,0 +1,153 @@
+namespace rblood
+
+// Pure Blood implementations of 26 portable utils native routines.
+// (Network/GUI/external-editor routines remain outside the guest sandbox.)
+priv fn utils_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "hashtab_Ext" => {
+            let variant = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "identical" }
+            return hashtab_new(mut s, variant)?
+        }
+        "ishashtab_Ext" => return logical(hashtab_is(s, a[0]))
+        "gethash_Ext" => {
+            let nomatch = if a.len() >= 3 { a[2].clone() } else { Value {} }
+            return hashtab_get(s, a[0], a[1], nomatch)?
+        }
+        "sethash_Ext" => return hashtab_set(mut s, a[0], a[1], a[2])?
+        "remhash_Ext" => return logical(hashtab_rem(mut s, a[0], a[1])?)
+        "clrhash_Ext" => { hashtab_clr(mut s, a[0])?; return Value {} }
+        "numhash_Ext" => return integer(hashtab_num(s, a[0])?.to_i64())
+        "typhash_Ext" => return string(hashtab_type(s, a[0])?)
+        "maphash_Ext" => return hashtab_map(mut s, env, a[1], a[0])?
+        "flushconsole" | "processevents" => return Value {}
+        "tzcode_type" => return integer(0)
+        "octsize" => {
+            let x = a[0]
+            if x.kind == .Character {
+                let out = Value { kind: .Double, nums: Vec.with_capacity(x.len()) }
+                for i in 0..x.len() { out.nums.push(x.text(i).len().to_f64()) }
+                return out
+            }
+            return number(object_size_bytes(s, x)?.to_f64())
+        }
+        "charClass" => {
+            let x = a[0].text(0)
+            let cls = a[1].text(0)
+            let ok = char_class_match(x, cls)
+            return logical(ok)
+        }
+        "addhistory" => {
+            if a[0].kind == .Character {
+                for line in a[0].strings { s.history.push(line.clone()) }
+            }
+            return Value {}
+        }
+        "savehistory" => {
+            let path = if a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { ".Rhistory" }
+            file_cat(mut s.heap.files, path, "${std.text.join(s.history, "\n")}\n", false)?
+            return Value {}
+        }
+        "loadhistory" => {
+            let path = if a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { ".Rhistory" }
+            if entry_id(s.heap.files, path).is_some() {
+                let text = file_text(s.heap.files, path)?
+                s.history = text.lines()
+            }
+            return Value {}
+        }
+        "Rprof" => {
+            let filename = if a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "" }
+            if filename.is_empty() {
+                s.rprof_active = false
+                s.rprof_file = ""
+            } else {
+                s.rprof_active = true
+                s.rprof_file = filename
+            }
+            return Value {}
+        }
+        "Rprofmem" => {
+            let filename = if a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "" }
+            if filename.is_empty() {
+                s.rprofmem_active = false
+                s.rprofmem_file = ""
+            } else {
+                s.rprofmem_active = true
+                s.rprofmem_file = filename
+            }
+            return Value {}
+        }
+        "menu" => {
+            let _ = a[0]
+            return integer(0)
+        }
+        "selectlist" => {
+            let _ = a
+            return Value { kind: .Character }
+        }
+        "unzip" => {
+            // (zipname, files, exdir, list, overwrite, junkpaths, unzip)
+            let zip_path = a[0].text(0)
+            let selected = if a[1].kind == .Character { a[1].strings.clone() } else { [] }
+            let exdir = if a[2].kind == .Character && a[2].len() > 0 { a[2].text(0) } else { "." }
+            let list_only = a[3].len() > 0 && condition_true(a[3])?
+            let overwrite = a[4].len() > 0 && condition_true(a[4])?
+            let junkpaths = a[5].len() > 0 && condition_true(a[5])?
+            return zip_extract_all(mut s.heap.files, zip_path, selected, list_only, overwrite, junkpaths, exdir)?
+        }
+        "readtablehead" => {
+            let con = a[0]
+            let nlines = if a[1].is_numeric() { internal_natural(a[1])? } else { 5 }
+            let text = table_text(mut s.heap.files, [con], ["file"])?
+            let lines = text.lines()
+            let take = std.num.min(nlines, lines.len())
+            return Value { kind: .Character, strings: lines.slice(0, take) }
+        }
+        "writetable" => {
+            return table_builtin(mut s.heap.files, "write.table", a, names)?
+        }
+        "countfields" => {
+            let text = table_text(mut s.heap.files, [a[0].clone()], ["file"])?
+            let sep = if a[1].kind == .Character && a[1].len() > 0 { a[1].text(0) } else { "" }
+            let out = Value { kind: .Integer }
+            for line in text.lines() {
+                let t = line.trim()
+                if t.is_empty() { out.nums.push(0.0); continue }
+                let parts = if sep.is_empty() { t.split(" ") } else { t.split(sep) }
+                let count: u64 = 0
+                for p in parts { if !sep.is_empty() || !p.is_empty() { count += 1 } }
+                out.nums.push(count.to_f64())
+            }
+            return out
+        }
+        "typeconvert" => {
+            let x = a[0]
+            if x.kind != .Character { return x.clone() }
+            let dec = if a.len() >= 4 && a[3].kind == .Character && a[3].len() > 0 { a[3].text(0) } else { "." }
+            let factors = a.len() >= 3 && condition_true(a[2])?
+            return decode_column(x, "NA", dec, factors)?
+        }
+        _ => fail Error { message: "unknown utils routine '$key'" }
+    }
+}
+
+priv fn char_class_match(text: str, cls: str) -> bool {
+    if text.is_empty() { return false }
+    for c in text.chars() {
+        let ok = match cls {
+            "alpha" => c < 128 && std.text.is_ascii_alpha(c.to_u8())
+            "digit" => c < 128 && std.text.is_ascii_digit(c.to_u8())
+            "alnum" => c < 128 && std.text.is_ascii_alnum(c.to_u8())
+            "space" => c < 128 && is_ascii_space(c.to_u8())
+            "upper" => c < 128 && is_ascii_upper_b(c.to_u8())
+            "lower" => c < 128 && is_ascii_lower_b(c.to_u8())
+            "xdigit" => c < 128 && std.text.is_ascii_hexdigit(c.to_u8())
+            "print" => c >= 32 && c < 127
+            _ => true
+        }
+        if !ok { return false }
+    }
+    true
+}

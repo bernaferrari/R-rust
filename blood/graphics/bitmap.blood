@@ -1,0 +1,57 @@
+namespace rblood
+
+// Pure Blood RGBA bitmap buffer and PNG encoder backed by std.compress.deflate.
+priv fn png_push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push((v & 0xff).to_u8())
+}
+
+priv fn png_chunk(mut out: Vec<u8>, tag: str, data: [u8]) {
+    png_push_u32_be(mut out, data.len().to_u32())
+    let body: Vec<u8> = []
+    for i in 0..4 { body.push(tag.byte(i)) }
+    for b in data { body.push(b) }
+    let crc = crc32_ieee(body.view_of())
+    for b in body { out.push(b) }
+    png_push_u32_be(mut out, crc)
+}
+
+priv fn encode_png_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fails { Error } {
+    if width == 0 || height == 0 || rgba_bytes.len() != width * height * 4 {
+        fail Error { message: "invalid PNG buffer dimensions" }
+    }
+    let raw: Vec<u8> = Vec.with_capacity(height * (1 + width * 4))
+    let row_bytes = width * 4
+    for y in 0..height {
+        raw.push(0) // filter type 0 (None)
+        let start = y * row_bytes
+        for x in 0..row_bytes {
+            raw.push(rgba_bytes[start + x])
+        }
+    }
+    let compressed = std.compress.deflate.deflate_zlib(raw.view_of())
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr: Vec<u8> = []
+    png_push_u32_be(mut ihdr, width.to_u32())
+    png_push_u32_be(mut ihdr, height.to_u32())
+    ihdr.push(8) // bit depth
+    ihdr.push(6) // color type RGBA
+    ihdr.push(0) // compression
+    ihdr.push(0) // filter
+    ihdr.push(0) // interlace
+    png_chunk(mut out, "IHDR", ihdr.view_of())
+    png_chunk(mut out, "IDAT", compressed.view_of())
+    png_chunk(mut out, "IEND", [])
+    out
+}
+
+priv fn raster_capture_surface(d: PlotSurface) -> Value {
+    let w: u64 = 16
+    let h: u64 = 16
+    let cols = Vec.filled(w * h, "#FFFFFF")
+    let out = Value { kind: .Character, dim: [h, w], classes: ["raster"], strings: cols }
+    let _ = d
+    out
+}

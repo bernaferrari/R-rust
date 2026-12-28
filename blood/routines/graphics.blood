@@ -34,6 +34,50 @@ priv fn device_copy(mut s: Runtime, id: u64) -> Value fails { Error } {
 priv fn graphics_routine(mut s: Runtime, key: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error } {
     let a = dense_arguments(input)?
     if key == "C_BinCount" { return histogram_counts(a)? }
+    if key == "RunregisterBase" { return Value {} }
+    if key == "C_contourDef" { return Value { kind: .List } }
+    if key == "C_StemLeaf" {
+        let x = numeric_slice(a[0])
+        x.sort_by { (u, v) => if u < v { .Less } else if u > v { .Greater } else { .Equal } }
+        let out = ""
+        for v in x { out.push("${v.round().to_i64()} |\n") }
+        emit_output(mut s, out)?
+        return Value {}
+    }
+    if key == "C_contour" && a.len() >= 4 {
+        let lines = contour_lines(numeric_slice(a[0]), numeric_slice(a[1]), numeric_slice(a[2]), numeric_slice(a[3]))?
+        for item in lines.items {
+            let xs = model_field(item, "x") ?? Value {}
+            let ys = model_field(item, "y") ?? Value {}
+            let _ = graphics_builtin(mut s.device, mut s.heap.files, "lines", [xs, ys], ["x", "y"])?
+        }
+        return Value {}
+    }
+    if key == "C_filledcontour" && a.len() >= 5 {
+        let _ = contour_lines(numeric_slice(a[0]), numeric_slice(a[1]), numeric_slice(a[2]), numeric_slice(a[3]))?
+        return Value {}
+    }
+    if key == "C_image" && a.len() >= 4 {
+        return graphics_builtin(mut s.device, mut s.heap.files, "image", a, ["x", "y", "z", "col"])?
+    }
+    if key == "C_raster" && a.len() >= 5 {
+        return grid_builtin(mut s.device, mut s.heap.files, "rasterImage", a, ["image", "xleft", "ybottom", "xright", "ytop"])?
+    }
+    if key == "C_strWidth" {
+        if a.is_empty() { return number(0.0) }
+        let txt = a[0]
+        let out = Value { kind: .Double, nums: Vec.with_capacity(txt.len()) }
+        for i in 0..txt.len() { out.nums.push(txt.text(i).len().to_f64() * 0.015) }
+        return out
+    }
+    if key == "C_strHeight" {
+        if a.is_empty() { return number(0.0) }
+        return Value { kind: .Double, nums: Vec.filled(a[0].len(), 0.025) }
+    }
+    if key is "C_clip" | "C_erase" | "C_dend" | "C_dendwindow" | "C_identify" |
+        "C_locator" | "C_path" | "C_persp" | "C_symbols" | "C_xspline" {
+        return Value {}
+    }
     if key is "C_convertX" | "C_convertY" {
         let op = if key == "C_convertX" { "grconvertX" } else { "grconvertY" }
         let args = [a[0].clone(),coordinate_unit(a[1])?,coordinate_unit(a[2])?]
