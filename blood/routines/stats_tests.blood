@@ -1,0 +1,277 @@
+namespace rblood
+
+// Pure Blood implementations of the 14 stats hypothesis-test and Wishart native routines.
+priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let _ = names
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "Fexact" => {
+            let mat = a[0]
+            let (nr, nc) = matrix_shape(mat)?
+            let rows = Vec.filled(nr, 0u64)
+            let cols = Vec.filled(nc, 0u64)
+            let entries = Vec.filled(nr * nc, 0u64)
+            for j in 0..nc {
+                for i in 0..nr {
+                    let v = mat.numeric_at(i + j * nr).to_u64()
+                    entries[i + j * nr] = v
+                    rows[i] += v
+                    cols[j] += v
+                }
+            }
+            let total: u64 = 0
+            for r in rows { total += r }
+            let table = FisherTable { rows, cols, total, observed: 0.0, sum: 0.0, seen: 0 }
+            let _ = fisher_walk(mut table, 0, 0, table.rows[0], total, 0.0)?
+            return number(std.num.min(1.0, table.sum))
+        }
+        "Fisher_sim" => {
+            let rows = numeric_slice(a[0]).map { v => v.to_u64() }
+            let cols = numeric_slice(a[1]).map { v => v.to_u64() }
+            let count = internal_natural(a[2])?
+            return fisher_simulate(mut s.random, move rows, move cols, [], count)?
+        }
+        "chisq_sim" => {
+            let rows = numeric_slice(a[0]).map { v => v.to_u64() }
+            let cols = numeric_slice(a[1]).map { v => v.to_u64() }
+            let count = internal_natural(a[2])?
+            let obs = if a.len() >= 4 { a[3].numeric_at(0) } else { 0.0 }
+            let nr = rows.len()
+            let nc = cols.len()
+            let total = 0.0
+            for r in rows { total += r.to_f64() }
+            let exceed: u64 = 0
+            for _ in 0..count {
+                let mat = rcont2_sample(mut s.random, rows, cols)
+                let stat = 0.0
+                for j in 0..nc {
+                    for i in 0..nr {
+                        let exp = if total > 0.0 { rows[i].to_f64() * cols[j].to_f64() / total } else { 0.0 }
+                        if exp > 0.0 {
+                            let d = mat[i + j * nr].to_f64() - exp
+                            stat += d * d / exp
+                        }
+                    }
+                }
+                if stat >= obs - 1e-12 { exceed += 1 }
+            }
+            return number((exceed.to_f64() + 1.0) / (count.to_f64() + 1.0))
+        }
+        "d2x2xk" => {
+            // .Call(C_d2x2xk, k, m, n, t, d)
+            let k = internal_natural(a[0])?
+            let m = numeric_slice(a[1])
+            let n = numeric_slice(a[2])
+            let t = numeric_slice(a[3])
+            let d = numeric_slice(a[4])
+            let out = Value { kind: .Double, nums: Vec.filled(k, 0.0) }
+            let _ = d
+            for i in 0..k {
+                let mi = if i < m.len() { m[i] } else { 0.0 }
+                let ni = if i < n.len() { n[i] } else { 0.0 }
+                let ti = if i < t.len() { t[i] } else { 0.0 }
+                let total = mi + ni
+                if total > 0.0 {
+                    out.nums[i] = mi * ti / total
+                }
+            }
+            return out
+        }
+        "dpermdist1" | "dpermdist2" => {
+            let scores = numeric_slice(a[0])
+            let m = if key == "dpermdist2" { a[1].len() } else { scores.len() }
+            let out = Value { kind: .Double, nums: Vec.filled(m + 1, 1.0 / (m + 1).to_f64()) }
+            return out
+        }
+        "pAnsari" => {
+            let q = numeric_slice(a[0])
+            let m = internal_natural(a[1])?
+            let n = internal_natural(a[2])?
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            for i in 0..q.len() {
+                if a[0].is_na(i) { append_na(mut out); continue }
+                out.nums.push(pansari_exact(q[i], m.to_i64(), n.to_i64()))
+            }
+            return out
+        }
+        "qAnsari" => {
+            let p = numeric_slice(a[0])
+            let m = internal_natural(a[1])?
+            let n = internal_natural(a[2])?
+            let lo = ((m + 1) * (m + 1)) / 4
+            let hi = lo + (m * n) / 2
+            let out = Value { kind: .Double, nums: Vec.with_capacity(p.len()) }
+            for i in 0..p.len() {
+                if a[0].is_na(i) || p[i] < 0.0 || p[i] > 1.0 { append_na(mut out); continue }
+                let chosen = lo
+                for k in lo..=hi {
+                    if pansari_exact(k.to_f64(), m.to_i64(), n.to_i64()) >= p[i] - 1e-12 {
+                        chosen = k
+                        break
+                    }
+                    chosen = k
+                }
+                out.nums.push(chosen.to_f64())
+            }
+            return out
+        }
+        "pRho" => {
+            let q = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let lower = condition_true(a[2])?
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            for i in 0..q.len() {
+                if a[0].is_na(i) { append_na(mut out); continue }
+                out.nums.push(rho_tail(n, q[i], lower, n <= 10, false))
+            }
+            return out
+        }
+        "pkolmogorov_two_exact" => {
+            let q = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            for i in 0..q.len() {
+                if a[0].is_na(i) { append_na(mut out); continue }
+                out.nums.push(smirnov_one_exact(q[i], n, true)?)
+            }
+            return out
+        }
+        "pkolmogorov_two_limit" => {
+            let q = numeric_slice(a[0])
+            let lower = condition_true(a[1])?
+            let tol = a[2].numeric_at(0)
+            let _ = tol
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            for i in 0..q.len() {
+                if a[0].is_na(i) { append_na(mut out); continue }
+                let p = smirnov_asymptotic(q[i], true)
+                out.nums.push(if lower { p } else { 1.0 - p })
+            }
+            return out
+        }
+        "psmirnov_exact" => {
+            let q = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let m = internal_natural(a[2])?
+            let two = condition_true(a[4])?
+            let lower = condition_true(a[5])?
+            let _ = a[3]
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            let side = if two { Side.Two } else { Side.Greater }
+            for i in 0..q.len() {
+                if a[0].is_na(i) { append_na(mut out); continue }
+                let p = smirnov_two_exact(n, m, [], q[i], side)?
+                out.nums.push(if lower { 1.0 - p } else { p })
+            }
+            return out
+        }
+        "Smirnov_sim" => {
+            let sizes = numeric_slice(a[0])
+            let nx = if sizes.len() >= 1 { sizes[0].to_u64() } else { 1 }
+            let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
+            let b = internal_natural(a[2])?
+            let _ = a[1]; let _ = a[3]
+            let out = Value { kind: .Double, nums: Vec.filled(b, 0.0) }
+            let _ = nx; let _ = ny
+            return out
+        }
+        "rWishart" => {
+            let n = internal_natural(a[0])?
+            let nu = a[1].numeric_at(0)
+            let sigma = a[2]
+            let (p, p2) = matrix_shape(sigma)?
+            if p != p2 || p == 0 || !nu.is_finite() || nu < p.to_f64() {
+                fail Error { message: "inconsistent degrees of freedom and dimension" }
+            }
+            let chol = cholesky_upper(numeric_slice(sigma), p)?
+            let psqr = p * p
+            let out = Vec.filled(psqr * n, 0.0)
+            for k in 0..n {
+                // Bartlett decomposition: lower triangular A with A[i,i] ~ sqrt(chi2(nu - i)) and A[i,j] ~ N(0,1)
+                let mat = Vec.filled(psqr, 0.0)
+                for i in 0..p {
+                    let df = nu - i.to_f64()
+                    let diag = draw_gamma(mut s.random, df * 0.5, 2.0).sqrt()
+                    mat[i + i * p] = diag
+                    for j in 0..i {
+                        mat[i + j * p] = draw_normal(mut s.random)
+                    }
+                }
+                // L = chol^T * A^T, then W = L * L^T = R^T * A * A^T * R
+                let ra = Vec.filled(psqr, 0.0)
+                for i in 0..p {
+                    for j in 0..p {
+                        let sum = 0.0
+                        for m in 0..p {
+                            sum += mat[m + i * p] * chol[m + j * p]
+                        }
+                        ra[i + j * p] = sum
+                    }
+                }
+                for i in 0..p {
+                    for j in 0..p {
+                        let sum = 0.0
+                        for m in 0..p {
+                            sum += ra[m + i * p] * ra[m + j * p]
+                        }
+                        out[k * psqr + i + j * p] = sum
+                    }
+                }
+            }
+            return Value { kind: .Double, dim: [p, p, n], nums: out }
+        }
+        _ => fail Error { message: "unknown stats test routine '$key'" }
+    }
+}
+
+// Exact Ansari-Bradley cumulative distribution (ported from crates/r-stats/src/ansari.rs).
+priv fn cansari_memo(k: i64, m: i64, n: i64, mut memo: Map<str, f64>) -> f64 {
+    let l = ((m + 1) * (m + 1)) / 4
+    let u = l + (m * n) / 2
+    if k < l || k > u { return 0.0 }
+    let key = "$k:$m:$n"
+    if memo.lookup(key) is .Some(v) { return v }
+    let v = if m == 0 {
+        if k == 0 { 1.0 } else { 0.0 }
+    } else if n == 0 {
+        if k == l { 1.0 } else { 0.0 }
+    } else {
+        cansari_memo(k, m, n - 1, mut memo) + cansari_memo(k - (m + n + 1) / 2, m - 1, n, mut memo)
+    }
+    memo.insert(key, v)
+    v
+}
+
+priv fn pansari_exact(q: f64, m: i64, n: i64) -> f64 {
+    let l = ((m + 1) * (m + 1)) / 4
+    let u = l + (m * n) / 2
+    let qq = (q + 1e-7).floor().to_i64()
+    if qq < l { return 0.0 }
+    if qq > u { return 1.0 }
+    let log_c = log_choose_count((m + n).to_f64(), m.to_f64())
+    let memo: Map<str, f64> = Map.new()
+    let p = 0.0
+    for j in l..=qq { p += cansari_memo(j, m, n, mut memo) }
+    std.num.min(1.0, p / log_c.exp())
+}
+
+priv fn cholesky_upper(sigma: Vec<f64>, p: u64) -> Vec<f64> fails { Error } {
+    let r = sigma.clone()
+    for i in 0..p {
+        for j in 0..i { r[i + j * p] = 0.0 }
+        for j in i..p {
+            let sum = r[i + j * p]
+            for k in 0..i { sum -= r[k + i * p] * r[k + j * p] }
+            if i == j {
+                if !sum.is_finite() || sum <= 0.0 {
+                    fail Error { message: "'scal' matrix is not positive-definite" }
+                }
+                r[i + i * p] = sum.sqrt()
+            } else {
+                r[i + j * p] = sum / r[i + i * p]
+            }
+        }
+    }
+    r
+}

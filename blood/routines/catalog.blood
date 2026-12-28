@@ -111,5 +111,45 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
     for key in [
         "crc64","objectSize",
     ] { table.push(RoutineSpec { package: "utils",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    // Additional stats native routines (104 entries)
+    let stats_calls: Vec<(str,i64)> = [
+        ("ARIMA_CSS",6),("ARIMA_Gradtrans",2),("ARIMA_Invtrans",2),("ARIMA_Like",4),
+        ("ARIMA_transPars",3),("ARIMA_undoPars",2),("Approx",8),("ApproxTest",5),
+        ("BinDist",5),("Burg",2),("Cdist",4),("Dotrans",2),("Fexact",4),
+        ("Fisher_sim",3),("Gradtrans",2),("Invtrans",2),("KalmanFore",3),
+        ("KalmanLike",5),("KalmanSmooth",3),("LogLin",7),("Rsm",3),
+        ("Smirnov_sim",4),("SplineCoef",3),("SplineEval",2),("Starma_method",2),
+        ("acf",3),("ar2ma",2),("arma0_kfore",4),("arma0fa",2),
+        ("bw_bcv",4),("bw_den",2),("bw_den_binned",1),("bw_phi4",4),
+        ("bw_phi6",4),("bw_ucv",4),("chisq_sim",4),("cutree",2),
+        ("d2x2xk",5),("dpermdist1",1),("dpermdist2",2),("free_starma",1),
+        ("getQ0",2),("getQ0bis",3),("get_resid",1),("get_s2",1),
+        ("influence",3),("intgrt_vec",3),("isoreg",1),("ksmooth",5),
+        ("lowess",5),("monoFC_m",2),("nls_iter",3),("numeric_deriv",6),
+        ("pAnsari",3),("pRho",3),("pacf1",2),("pkolmogorov_two_exact",2),
+        ("pkolmogorov_two_limit",3),("port_ivset",3),("port_nlminb",9),
+        ("port_nlsb",7),("pp_sum",2),("psmirnov_exact",6),("qAnsari",3),
+        ("rWishart",3),("runmed",6),("set_trans",2),("setup_starma",8),
+        ("tukeyline",4),("updateform",2),
+    ]
+    for pair in stats_calls { table.push(RoutineSpec { package: "stats",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
+    let stats_c: Vec<(str,i64)> = [
+        ("HoltWinters",17),("loess_dfit",13),("loess_dfitse",16),("loess_ifit",8),
+        ("loess_ise",15),("loess_raw",24),("multi_burg",11),("multi_yw",10),
+        ("rcont2",8),
+    ]
+    for pair in stats_c { table.push(RoutineSpec { package: "stats",symbol: pair.0.clone(),interface: .C,arity: pair.1 }) }
+    let stats_ext: Vec<(str,i64)> = [
+        ("call_dqagi",7),("call_dqags",7),("deriv",5),("doD",2),
+        ("do_fmin",4),("modelframe",8),("modelmatrix",2),("nlm",11),
+        ("optim",7),("optimhess",4),("termsform",5),("zeroin2",7),
+    ]
+    for pair in stats_ext { table.push(RoutineSpec { package: "stats",symbol: pair.0.clone(),interface: .External,arity: pair.1 }) }
+    let stats_fort: Vec<(str,i64)> = [
+        ("bvalus",7),("eureka",6),("hcass2",6),("hclust",10),
+        ("lowesp",7),("lowesw",4),("pppred",5),("rbart",20),
+        ("setppr",6),("setsmu",1),("smart",16),("stl",17),("supsmu",10),
+    ]
+    for pair in stats_fort { table.push(RoutineSpec { package: "stats",symbol: pair.0.clone(),interface: .Fortran,arity: pair.1 }) }
     table
 }

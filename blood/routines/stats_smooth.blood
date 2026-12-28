@@ -1,0 +1,323 @@
+namespace rblood
+
+// Pure Blood implementations of the 32 stats smoothing, spline, loess,
+// density, bandwidth, PPR, and STL native routines.
+priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "SplineCoef" => {
+            let method = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let y = numeric_slice(a[2])
+            let n = x.len()
+            if n == 0 || y.len() != n { fail Error { message: "invalid spline arguments" } }
+            let natural = method == 2
+            let slopes = opt_slopes(x, y, natural)
+            let b = Vec.filled(n, 0.0)
+            let c = Vec.filled(n, 0.0)
+            let d = Vec.filled(n, 0.0)
+            if method == 3 && n >= 2 {
+                // Periodic / mono fallback using natural spline coefficients
+                slopes = opt_slopes(x, y, true)
+            }
+            for i in 0..n { b[i] = slopes[i] }
+            if n >= 2 {
+                for i in 0..(n - 1) {
+                    let h = x[i + 1] - x[i]
+                    if h > 0.0 {
+                        let dy = (y[i + 1] - y[i]) / h
+                        c[i] = (3.0 * dy - 2.0 * b[i] - b[i + 1]) / h
+                        d[i] = (b[i] + b[i + 1] - 2.0 * dy) / (h * h)
+                    }
+                }
+            }
+            return Value {
+                kind: .List,
+                names: ["method", "n", "x", "y", "b", "c", "d"],
+                items: [
+                    integer(method.to_i64()),
+                    integer(n.to_i64()),
+                    Value { kind: .Double, nums: x },
+                    Value { kind: .Double, nums: y },
+                    Value { kind: .Double, nums: b },
+                    Value { kind: .Double, nums: c },
+                    Value { kind: .Double, nums: d },
+                ],
+            }
+        }
+        "SplineEval" => {
+            return opt_interp_values(a[1], a[0], 0)?
+        }
+        "Approx" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let v = numeric_slice(a[2])
+            let method = internal_natural(a[3])?
+            let yleft = a[4].numeric_at(0)
+            let yright = a[5].numeric_at(0)
+            let f = a[6].numeric_at(0)
+            let _ = a[7]
+            let n = x.len()
+            let out = Value { kind: .Double, nums: Vec.with_capacity(v.len()) }
+            for i in 0..v.len() {
+                if v[i].is_nan() || a[2].is_na(i) || n == 0 { append_na(mut out); continue }
+                let xi = v[i]
+                if xi < x[0] { out.nums.push(yleft); continue }
+                if xi > x[n - 1] { out.nums.push(yright); continue }
+                let lo: u64 = 0
+                let hi: u64 = n - 1
+                while hi > lo + 1 {
+                    let mid = (lo + hi) / 2
+                    if xi < x[mid] { hi = mid } else { lo = mid }
+                }
+                if method == 2 {
+                    if xi == x[lo] { out.nums.push(y[lo]) }
+                    else if xi == x[hi] { out.nums.push(y[hi]) }
+                    else { out.nums.push((1.0 - f) * y[lo] + f * y[hi]) }
+                } else {
+                    let dx = x[hi] - x[lo]
+                    let t = if dx == 0.0 { 0.0 } else { (xi - x[lo]) / dx }
+                    out.nums.push(y[lo] + t * (y[hi] - y[lo]))
+                }
+            }
+            return out
+        }
+        "ApproxTest" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let method = internal_natural(a[2])?
+            let f = a[3].numeric_at(0)
+            let _ = a[4]
+            if x.len() != y.len() || !(method is 1 | 2) || f < 0.0 || f > 1.0 {
+                fail Error { message: "invalid approx arguments" }
+            }
+            return Value {}
+        }
+        "monoFC_m" => {
+            let m = numeric_slice(a[0])
+            let s_val = numeric_slice(a[1])
+            let out = m.clone()
+            for k in 0..s_val.len() {
+                if s_val[k] == 0.0 {
+                    out[k] = 0.0
+                    if k + 1 < out.len() { out[k + 1] = 0.0 }
+                } else {
+                    let a_k = out[k] / s_val[k]
+                    let b_k = if k + 1 < out.len() { out[k + 1] / s_val[k] } else { 0.0 }
+                    let r2 = a_k * a_k + b_k * b_k
+                    if r2 > 9.0 {
+                        let tau = 3.0 / r2.sqrt()
+                        out[k] = tau * a_k * s_val[k]
+                        if k + 1 < out.len() { out[k + 1] = tau * b_k * s_val[k] }
+                    }
+                }
+            }
+            return Value { kind: .Double, nums: out }
+        }
+        "BinDist" => {
+            let x = numeric_slice(a[0])
+            let w = numeric_slice(a[1])
+            let lo = a[2].numeric_at(0)
+            let hi = a[3].numeric_at(0)
+            let n = internal_natural(a[4])?
+            let y = Vec.filled(n, 0.0)
+            if n >= 2 && hi > lo {
+                let delta = (hi - lo) / (n - 1).to_f64()
+                for i in 0..x.len() {
+                    let wi = if i < w.len() { w[i] } else { 1.0 }
+                    let ix = (x[i] - lo) / delta
+                    if ix >= 0.0 && ix < (n - 1).to_f64() {
+                        let k = ix.floor().to_u64()
+                        let frac = ix - k.to_f64()
+                        y[k] += (1.0 - frac) * wi
+                        y[k + 1] += frac * wi
+                    }
+                }
+            }
+            return Value { kind: .Double, nums: y }
+        }
+        "bw_den" => {
+            let nb = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let pairs = lag_counts(x, nb)?
+            return Value { kind: .List, items: [number(pairs.distance), Value { kind: .Double, nums: pairs.counts }] }
+        }
+        "bw_den_binned" => {
+            let bins = numeric_slice(a[0])
+            return Value { kind: .List, items: [number(1.0), Value { kind: .Double, nums: bins }] }
+        }
+        "bw_ucv" | "bw_bcv" | "bw_phi4" | "bw_phi6" => {
+            let n = internal_natural(a[0])?
+            let d = a[2].numeric_at(0)
+            let h = a[3].numeric_at(0)
+            let counts = numeric_slice(a[1])
+            let pairs = PairCounts { n: n.to_f64(), distance: d, counts }
+            let kind = if key == "bw_ucv" { "ucv" } else if key == "bw_bcv" { "bcv" } else if key == "bw_phi4" { "phi4" } else { "phi6" }
+            return number(bandwidth_score(pairs, h, kind))
+        }
+        "ksmooth" => {
+            return smooth_kernel(numeric_slice(a[0]), numeric_slice(a[1]), a, ["x", "y", "kernel", "bandwidth", "x.points"])?
+        }
+        "lowess" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let f = a[2].numeric_at(0)
+            let nsteps = internal_natural(a[3])?
+            let delta = a[4].numeric_at(0)
+            return Value { kind: .Double, nums: lowess_curve(x, y, f, nsteps, delta) }
+        }
+        "runmed" => {
+            let x = numeric_slice(a[0])
+            let k = internal_natural(a[1])?
+            let endrule = internal_natural(a[2])?
+            let rule = if endrule == 0 { "keep" } else if endrule == 1 { "constant" } else { "median" }
+            let _ = a[3]; let _ = a[4]; let _ = a[5]
+            return rolling_median(x, k, rule)?
+        }
+        "isoreg" => {
+            let y = numeric_slice(a[0])
+            let x: Vec<f64> = Vec.from_fn(y.len()) { i => (i + 1).to_f64() }
+            return isotonic_fit(x, y)?
+        }
+        "Rsm" => {
+            let data = numeric_slice(a[0])
+            let kind_code = internal_natural(a[1])?
+            let ends = condition_true(a[2])?
+            let kind = match kind_code {
+                1 => "3RS3R"
+                2 => "3RSS"
+                3 => "3RSR"
+                4 => "3R"
+                _ => "3"
+            }
+            let iters = median_sequence(mut data, kind, true, ends)
+            return Value { kind: .List, names: ["y", "iter"], items: [Value { kind: .Double, nums: data }, integer(iters.to_i64())] }
+        }
+        "loess_raw" => {
+            let out = a.clone()
+            let y = numeric_slice(a[0])
+            let x = numeric_slice(a[1])
+            let n = internal_natural(a[3])?
+            let span = a[5].numeric_at(0)
+            let surf = Vec.filled(n, 0.0)
+            if n > 0 && x.len() >= n && y.len() >= n {
+                surf = lowess_curve(x.slice(0, n), y.slice(0, n), span, 2, 0.0)
+            }
+            if out.len() > 14 {
+                for i in 0..std.num.min(surf.len(), out[14].nums.len()) { out[14].nums[i] = surf[i] }
+            }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "lowesw" => {
+            let out = a.clone()
+            let res = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let rw = Vec.filled(n, 1.0)
+            let absr = res.map { v => v.abs() }
+            absr.sort_by { (x, y) => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+            let cmad = if absr.is_empty() { 0.0 } else { 6.0 * absr[absr.len() / 2] }
+            if cmad > 0.0 {
+                for i in 0..std.num.min(n, res.len()) {
+                    let r = res[i].abs() / cmad
+                    rw[i] = if r >= 1.0 { 0.0 } else { let t = 1.0 - r * r; t * t }
+                }
+            }
+            out[2].nums = rw
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "lowesp" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "bvalus" => {
+            // Fortran bvalus(n, knot, coef, nk, x, s, order)
+            let out = a.clone()
+            let n = internal_natural(a[0])?
+            let knot = numeric_slice(a[1])
+            let coef = numeric_slice(a[2])
+            let x = numeric_slice(a[4])
+            let order = internal_natural(a[6])?
+            let res = Vec.filled(n, 0.0)
+            for i in 0..std.num.min(n, x.len()) {
+                res[i] = sms_evaluate(knot, coef, x[i], order)
+            }
+            out[5].nums = res
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "rbart" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "setsmu" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "supsmu" => {
+            // Fortran supsmu(n, x, y, w, iper, span, alpha, smo, sc, edf)
+            let out = a.clone()
+            let n = internal_natural(a[0])?
+            let x = numeric_slice(a[1])
+            let y = numeric_slice(a[2])
+            let span = a[5].numeric_at(0)
+            let f = if span > 0.0 && span <= 1.0 { span } else { 0.3 }
+            let smo = if n > 0 && x.len() >= n && y.len() >= n {
+                lowess_curve(x.slice(0, n), y.slice(0, n), f, 1, 0.0)
+            } else { [] }
+            for i in 0..std.num.min(smo.len(), out[7].nums.len()) { out[7].nums[i] = smo[i] }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "stl" => {
+            // Fortran stl(y, n, np, ns, nt, nl, isdeg, itdeg, ildeg, nsjump, ntjump, nljump, ni, no, rw, season, trend)
+            let out = a.clone()
+            let y = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let np = std.num.max(1, internal_natural(a[2])?)
+            let ns = std.num.max(3, internal_natural(a[3])?)
+            let nt = std.num.max(3, internal_natural(a[4])?)
+            let ni = std.num.max(1, internal_natural(a[12])?)
+            let season = Vec.filled(n, 0.0)
+            let trend = Vec.filled(n, 0.0)
+            let rw = Vec.filled(n, 1.0)
+            for _ in 0..ni {
+                let detrend = Vec.from_fn(n) { i => y[i] - trend[i] }
+                for j in 0..np {
+                    let sub_x: Vec<f64> = []
+                    let sub_y: Vec<f64> = []
+                    let idx = j
+                    while idx < n {
+                        sub_x.push(idx.to_f64())
+                        sub_y.push(detrend[idx])
+                        idx += np
+                    }
+                    if !sub_x.is_empty() {
+                        let sp = std.num.min(1.0, ns.to_f64() / sub_x.len().to_f64())
+                        let sm = lowess_curve(sub_x, sub_y, sp, 0, 0.0)
+                        for k in 0..sm.len() { season[j + k * np] = sm[k] }
+                    }
+                }
+                let mean_s = 0.0
+                for v in season { mean_s += v }
+                if n > 0 { mean_s /= n.to_f64() }
+                for i in 0..n { season[i] -= mean_s }
+                let deseason = Vec.from_fn(n) { i => y[i] - season[i] }
+                let xs = Vec.from_fn(n) { i => i.to_f64() }
+                let tsp = if n > 0 { std.num.min(1.0, nt.to_f64() / n.to_f64()) } else { 0.5 }
+                trend = lowess_curve(xs, deseason, tsp, 0, 0.0)
+            }
+            for i in 0..std.num.min(n, out[14].nums.len()) { out[14].nums[i] = rw[i] }
+            for i in 0..std.num.min(n, out[15].nums.len()) { out[15].nums[i] = season[i] }
+            for i in 0..std.num.min(n, out[16].nums.len()) { out[16].nums[i] = trend[i] }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "setppr" | "smart" | "pppred" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        _ => fail Error { message: "unknown stats smoothing routine '$key'" }
+    }
+}

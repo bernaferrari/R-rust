@@ -131,6 +131,36 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
     if key is "binomial_dev_resids" | "logit_link" | "logit_linkinv" | "logit_mu_eta" {
         return routine_link(key,args)?
     }
+    if spec.package == "stats" {
+        if key is "ARIMA_CSS" | "ARIMA_Gradtrans" | "ARIMA_Invtrans" | "ARIMA_Like" | "ARIMA_transPars" |
+            "ARIMA_undoPars" | "Burg" | "Dotrans" | "Gradtrans" | "Invtrans" | "KalmanFore" |
+            "KalmanLike" | "KalmanSmooth" | "Starma_method" | "acf" | "ar2ma" | "arma0_kfore" |
+            "arma0fa" | "free_starma" | "getQ0" | "getQ0bis" | "get_resid" | "get_s2" |
+            "intgrt_vec" | "pacf1" | "pp_sum" | "set_trans" | "setup_starma" | "eureka" |
+            "multi_burg" | "multi_yw" | "HoltWinters" {
+            return stats_ts_routine(mut s,spec,args,names)?
+        }
+        if key is "SplineCoef" | "SplineEval" | "Approx" | "ApproxTest" | "monoFC_m" |
+            "BinDist" | "bw_den" | "bw_den_binned" | "bw_ucv" | "bw_bcv" | "bw_phi4" |
+            "bw_phi6" | "ksmooth" | "lowess" | "runmed" | "isoreg" | "Rsm" |
+            "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" |
+            "lowesw" | "lowesp" | "bvalus" | "rbart" | "setsmu" | "supsmu" |
+            "stl" | "setppr" | "smart" | "pppred" {
+            return stats_smooth_routine(spec,args,names)?
+        }
+        if key is "optim" | "optimhess" | "nlm" | "do_fmin" | "zeroin2" | "call_dqagi" |
+            "call_dqags" | "deriv" | "doD" | "modelmatrix" | "modelframe" | "termsform" |
+            "updateform" | "port_ivset" | "port_nlminb" | "port_nlsb" | "nls_iter" |
+            "numeric_deriv" | "cutree" | "Cdist" | "tukeyline" | "influence" |
+            "LogLin" | "rcont2" | "hclust" | "hcass2" {
+            return stats_models_routine(mut s,env,spec,args,names)?
+        }
+        if key is "Fexact" | "Fisher_sim" | "chisq_sim" | "d2x2xk" | "dpermdist1" |
+            "dpermdist2" | "pAnsari" | "qAnsari" | "pRho" | "pkolmogorov_two_exact" |
+            "pkolmogorov_two_limit" | "psmirnov_exact" | "Smirnov_sim" | "rWishart" {
+            return stats_tests_routine(mut s,spec,args,names)?
+        }
+    }
     fail Error { message: "unknown routine '$key'" }
 }
 

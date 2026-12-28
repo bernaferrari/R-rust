@@ -1,0 +1,525 @@
+namespace rblood
+
+// Pure Blood implementations of the 32 stats time-series native routines.
+priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "ARIMA_transPars" => {
+            let par = a[0]
+            let arma = a[1]
+            let trans = condition_true(a[2])?
+            let order = arima_order_from_vec(arma)?
+            let p_vals = numeric_slice(par)
+            if trans { p_vals = arima_transform(order, p_vals, false) }
+            let (ar, ma) = arima_polynomials(order, p_vals)
+            return Value {
+                kind: .List,
+                items: [
+                    Value { kind: .Double, nums: ar },
+                    Value { kind: .Double, nums: ma },
+                ],
+            }
+        }
+        "ARIMA_Invtrans" => {
+            let order = arima_order_from_vec(a[1])?
+            return Value { kind: .Double, nums: arima_transform(order, numeric_slice(a[0]), true) }
+        }
+        "ARIMA_undoPars" => {
+            let order = arima_order_from_vec(a[1])?
+            return Value { kind: .Double, nums: arima_transform(order, numeric_slice(a[0]), false) }
+        }
+        "ARIMA_Gradtrans" => {
+            let order = arima_order_from_vec(a[1])?
+            let base = numeric_slice(a[0])
+            let n = base.len()
+            let jac = Vec.filled(n * n, 0.0)
+            let eps = 1e-6
+            for j in 0..n {
+                let plus = base.clone()
+                let minus = base.clone()
+                plus[j] += eps
+                minus[j] -= eps
+                let fp = arima_transform(order, plus, false)
+                let fm = arima_transform(order, minus, false)
+                for i in 0..n {
+                    jac[i + j * n] = (fp[i] - fm[i]) / (2.0 * eps)
+                }
+            }
+            return Value { kind: .Double, dim: [n, n], nums: jac }
+        }
+        "ARIMA_CSS" => {
+            let y = numeric_slice(a[0])
+            let arma = a[1]
+            let phi = numeric_slice(a[2])
+            let theta = numeric_slice(a[3])
+            let ncond = internal_natural(a[4])?
+            let give_resid = condition_true(a[5])?
+            let (ssq, resid) = arima_css_eval(y, phi, theta, ncond)
+            let nu = if y.len() > ncond { (y.len() - ncond).to_f64() } else { 1.0 }
+            let val = Value { kind: .Double, nums: [ssq / nu] }
+            if give_resid {
+                return Value { kind: .List, items: [val, Value { kind: .Double, nums: resid }] }
+            }
+            let _ = arma
+            return val
+        }
+        "ARIMA_Like" => {
+            let y = a[0]
+            let mod_val = a[1]
+            let nit = a[2].numeric_at(0)
+            let fast = condition_true(a[3])?
+            let _ = fast
+            let model = decode_state(mod_val)?
+            let out = kalman_filter(mut model, y, nit, false)?
+            let ssq = model_field(out, "ssq") ?? number(0.0)
+            let sumlog = model_field(out, "sumlog") ?? number(0.0)
+            let nu = model_field(out, "nu") ?? number(1.0)
+            return Value { kind: .Double, nums: [ssq.numeric_at(0), sumlog.numeric_at(0), nu.numeric_at(0)] }
+        }
+        "getQ0" | "getQ0bis" => {
+            let phi = numeric_slice(a[0])
+            let theta = numeric_slice(a[1])
+            let tol = if key == "getQ0bis" { a[2].numeric_at(0) } else { 1e-6 }
+            let _ = tol
+            let r = std.num.max(phi.len(), theta.len() + 1)
+            if r == 0 { return Value { kind: .Double, dim: [0, 0] } }
+            let q = Vec.filled(r * r, 0.0)
+            let psi = Vec.filled(r + 64, 0.0)
+            psi[0] = 1.0
+            for j in 1..psi.len() {
+                let s_val = if j - 1 < theta.len() { theta[j - 1] } else { 0.0 }
+                for i in 0..phi.len() {
+                    if j > i { s_val += phi[i] * psi[j - i - 1] }
+                }
+                psi[j] = s_val
+            }
+            for i in 0..r {
+                for j in 0..r {
+                    let acc = 0.0
+                    for k in 0..64 {
+                        let vi = if i + k < psi.len() { psi[i + k] } else { 0.0 }
+                        let vj = if j + k < psi.len() { psi[j + k] } else { 0.0 }
+                        acc += vi * vj
+                    }
+                    q[i + j * r] = acc
+                }
+            }
+            return Value { kind: .Double, dim: [r, r], nums: q }
+        }
+        "KalmanLike" => {
+            let model = decode_state(a[1])?
+            let nit = a[2].numeric_at(0)
+            let update = condition_true(a[4])?
+            let out = kalman_filter(mut model, a[0], nit, update)?
+            let values = Value {
+                kind: .Double,
+                nums: [
+                    (model_field(out, "ssq") ?? number(0.0)).numeric_at(0),
+                    (model_field(out, "sumlog") ?? number(0.0)).numeric_at(0),
+                    (model_field(out, "nu") ?? number(1.0)).numeric_at(0),
+                ],
+            }
+            let _ = a[3]
+            return Value { kind: .List, names: ["values", "resid"], items: [values, model_field(out, "resid") ?? Value {}] }
+        }
+        "KalmanFore" => {
+            let model = decode_state(a[1])?
+            let n_ahead = internal_natural(a[0])?
+            let (pred, se) = kalman_forecast(mut model, n_ahead)?
+            let _ = a[2]
+            return Value { kind: .List, names: ["pred", "var"], items: [pred, se] }
+        }
+        "KalmanSmooth" => {
+            let model = decode_state(a[1])?
+            return kalman_smooth(mut model, a[0], a[2].numeric_at(0))?
+        }
+        "pacf1" => {
+            let acf_v = numeric_slice(a[0])
+            let lagmax = internal_natural(a[1])?
+            return Value { kind: .Double, nums: levinson_pacf(acf_v, lagmax) }
+        }
+        "acf" => {
+            let x = a[0]
+            let lagmax = internal_natural(a[1])?
+            let is_cov = condition_true(a[2])?
+            return sample_acf_raw(x, lagmax, is_cov)?
+        }
+        "ar2ma" => {
+            let ar = numeric_slice(a[0])
+            let n = internal_natural(a[1])?
+            let psi = Vec.filled(n, 0.0)
+            for i in 0..n {
+                let acc = 0.0
+                for j in 0..ar.len() {
+                    if i == j { acc += ar[j] }
+                    else if i > j { acc += ar[j] * psi[i - j - 1] }
+                }
+                psi[i] = acc
+            }
+            return Value { kind: .Double, nums: psi }
+        }
+        "Burg" => {
+            let x = numeric_slice(a[0])
+            let order = internal_natural(a[1])?
+            let mean = 0.0
+            if !x.is_empty() {
+                for v in x { mean += v }
+                mean /= x.len().to_f64()
+            }
+            let (cands, _) = ar_lattice(x, mean, order, true, true)?
+            let p_idx = if cands.is_empty() { 0 } else { cands.len() - 1 }
+            let coefs = if cands.is_empty() { [] } else { cands[p_idx].coef.clone() }
+            let var = if cands.is_empty() { 0.0 } else { cands[p_idx].variance }
+            return Value { kind: .List, items: [Value { kind: .Double, nums: coefs }, number(var)] }
+        }
+        "intgrt_vec" => {
+            let x = numeric_slice(a[0])
+            let xi = numeric_slice(a[1])
+            let lag = std.num.max(1, internal_natural(a[2])?)
+            let out = xi.clone()
+            for v in x {
+                let pos = out.len()
+                let prev = if pos >= lag { out[pos - lag] } else { 0.0 }
+                out.push(prev + v)
+            }
+            return Value { kind: .Double, nums: out }
+        }
+        "pp_sum" => {
+            let u = numeric_slice(a[0])
+            let l = internal_natural(a[1])?
+            let n = u.len()
+            let acc = 0.0
+            let k: u64 = 1
+            while k <= l && k < n {
+                let w = 1.0 - k.to_f64() / (l.to_f64() + 1.0)
+                let s_val = 0.0
+                for i in k..n { s_val += u[i] * u[i - k] }
+                acc += w * s_val
+                k += 1
+            }
+            return number(if n > 0 { 2.0 * acc / n.to_f64() } else { 0.0 })
+        }
+        "Starma_method" => {
+            let id = starma_handle_id(a[0])?
+            let old = s.starma_models[id].method
+            if a[1].len() > 0 && a[1].is_numeric() {
+                s.starma_models[id].method = a[1].numeric_at(0).trunc().to_i64()
+            }
+            return integer(old)
+        }
+        "setup_starma" => {
+            let id = s.starma_models.len()
+            let phi = numeric_slice(a[1])
+            let theta = numeric_slice(a[2])
+            let x = numeric_slice(a[4])
+            let m = StarmaModel {
+                p: phi.len(),
+                q: theta.len(),
+                r: std.num.max(phi.len(), theta.len() + 1),
+                n: x.len(),
+                phi,
+                theta,
+                x,
+                resid: Vec.filled(x.len(), 0.0),
+                trans: condition_true(a[6])?,
+            }
+            let _ = a[0]; let _ = a[3]; let _ = a[5]; let _ = a[7]
+            s.starma_models.push(move m)
+            let ptr = make_external_pointer(mut s, .None, string("starma"), integer(id.to_i64()))?
+            return ptr
+        }
+        "free_starma" => {
+            if a[0].kind == .ExternalPtr {
+                if (try starma_handle_id(a[0])) is .Ok(id) {
+                    s.starma_models[id].allocated = false
+                    s.starma_models[id].x.clear()
+                    s.starma_models[id].resid.clear()
+                }
+            }
+            return Value {}
+        }
+        "set_trans" => {
+            let id = starma_handle_id(a[0])?
+            s.starma_models[id].trans = condition_true(a[1])?
+            return Value {}
+        }
+        "arma0fa" => {
+            let id = starma_handle_id(a[0])?
+            let par = numeric_slice(a[1])
+            let m = s.starma_models[id]
+            let p = m.p
+            let q = m.q
+            let phi = if p > 0 { par.slice(0, std.num.min(p, par.len())) } else { [] }
+            let theta = if par.len() > p { par.slice(p, std.num.min(p + q, par.len())) } else { [] }
+            let (ssq, resid) = arima_css_eval(m.x, phi, theta, p)
+            let nu = if m.n > p { (m.n - p).to_f64() } else { 1.0 }
+            s.starma_models[id].resid = resid
+            s.starma_models[id].s2 = ssq / nu
+            return Value { kind: .Double, nums: [ssq / nu, 0.0] }
+        }
+        "arma0_kfore" => {
+            let id = starma_handle_id(a[0])?
+            let n_ahead = internal_natural(a[2])?
+            let m = s.starma_models[id]
+            let preds = Vec.filled(n_ahead, 0.0)
+            let ses = Vec.filled(n_ahead, m.s2.abs().sqrt())
+            let _ = a[1]; let _ = a[3]
+            return Value { kind: .List, names: ["pred", "se"], items: [Value { kind: .Double, nums: preds }, Value { kind: .Double, nums: ses }] }
+        }
+        "get_resid" => {
+            let id = starma_handle_id(a[0])?
+            return Value { kind: .Double, nums: s.starma_models[id].resid.clone() }
+        }
+        "get_s2" => {
+            let id = starma_handle_id(a[0])?
+            return number(s.starma_models[id].s2)
+        }
+        "Dotrans" | "Invtrans" => {
+            let id = starma_handle_id(a[0])?
+            let m = s.starma_models[id]
+            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod }
+            return Value { kind: .Double, nums: arima_transform(order, numeric_slice(a[1]), key == "Invtrans") }
+        }
+        "Gradtrans" => {
+            let id = starma_handle_id(a[0])?
+            let m = s.starma_models[id]
+            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod }
+            let base = numeric_slice(a[1])
+            let n = base.len()
+            let jac = Vec.filled(n * n, 0.0)
+            let eps = 1e-6
+            for j in 0..n {
+                let plus = base.clone()
+                let minus = base.clone()
+                plus[j] += eps
+                minus[j] -= eps
+                let fp = arima_transform(order, plus, false)
+                let fm = arima_transform(order, minus, false)
+                for i in 0..n { jac[i + j * n] = (fp[i] - fm[i]) / (2.0 * eps) }
+            }
+            return Value { kind: .Double, dim: [n, n], nums: jac }
+        }
+        "eureka" => {
+            // Fortran eureka(lr, r, g, f, var, a)
+            let out = a.clone()
+            let lr = internal_natural(a[0])?
+            let r = numeric_slice(a[1])
+            let g = numeric_slice(a[2])
+            let f = Vec.filled(lr, 0.0)
+            let var = Vec.filled(lr, 0.0)
+            let wk = Vec.filled(lr, 0.0)
+            if lr > 0 && r.len() >= lr && r[0] != 0.0 && g.len() >= lr {
+                let v = r[0]
+                let d = r[1] ?? 0.0
+                wk[0] = 1.0
+                f[0] = g[0] / v
+                var[0] = v
+                let q = f[0] * d
+                for l in 1..lr {
+                    let hold = 0.0
+                    for i in 0..l { hold += wk[i] * r[l - i] }
+                    let beta = -hold / v
+                    let nw = Vec.filled(lr, 0.0)
+                    for i in 0..=l {
+                        let t1 = if i < l { wk[i] } else { 0.0 }
+                        let t2 = if i > 0 { wk[l - i] } else { 0.0 }
+                        nw[i] = t1 + beta * t2
+                    }
+                    wk = move nw
+                    v = v * (1.0 - beta * beta)
+                    if v <= 0.0 { break }
+                    var[l] = v
+                    let f_new = (g[l] - q) / v
+                    f[l] = f_new
+                    q = 0.0
+                    for i in 0..=l {
+                        if i + 1 < r.len() { q += f[i] * r[l + 1 - i] }
+                    }
+                }
+            }
+            out[3].nums = f
+            out[4].nums = var
+            out[5].nums = wk
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "multi_burg" => {
+            // .C(C_multi_burg, n, x, nser, order, aic, order_max, resid, var, ar, pacf, pmax)
+            let out = a.clone()
+            let nser = internal_natural(a[2])?
+            let n = internal_natural(a[0])?
+            let pmax = internal_natural(a[5])?
+            let x = numeric_slice(a[1])
+            if nser == 1 && n > 0 && pmax > 0 {
+                let (cands, _) = ar_lattice(x, 0.0, pmax, true, true)?
+                if !cands.is_empty() {
+                    let best = cands[cands.len() - 1]
+                    for j in 0..std.num.min(best.coef.len(), out[8].nums.len()) {
+                        out[8].nums[j] = best.coef[j]
+                    }
+                    if !out[7].nums.is_empty() { out[7].nums[0] = best.variance }
+                }
+            }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "multi_yw" => {
+            // .C(C_multi_yw, aic, order, nser, ar, pacf, var, acf, lagmax, aic_min, order_min)
+            let out = a.clone()
+            let nser = internal_natural(a[2])?
+            let lagmax = internal_natural(a[7])?
+            let acf_buf = numeric_slice(a[6])
+            if nser == 1 && lagmax > 0 && acf_buf.len() > lagmax {
+                let p_coef = levinson_pacf(acf_buf, lagmax)
+                for j in 0..std.num.min(p_coef.len(), out[4].nums.len()) {
+                    out[4].nums[j] = p_coef[j]
+                }
+            }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "HoltWinters" => {
+            // .C(C_HoltWinters, x, xl, alpha, beta, gamma, start_time, seasonal, period, dotrend, doseasonal, l0, b0, s0, SSE, level, trend, season)
+            let out = a.clone()
+            let x = a[0]
+            let xl = internal_natural(a[1])?
+            let alpha = a[2].numeric_at(0)
+            let beta = a[3].numeric_at(0)
+            let gamma = a[4].numeric_at(0)
+            let seasonal_mult = internal_natural(a[6])? == 1
+            let period = std.num.max(1, internal_natural(a[7])?)
+            let dotrend = internal_natural(a[8])? != 0
+            let doseason = internal_natural(a[9])? != 0
+            let level = a[10].numeric_at(0)
+            let trend = a[11].numeric_at(0)
+            let s0 = numeric_slice(a[12])
+            let sse = 0.0
+            let n = std.num.min(xl, x.len())
+            let lv = Vec.filled(n, level)
+            let tr = Vec.filled(n, trend)
+            let se = Vec.filled(n + period, 0.0)
+            for j in 0..std.num.min(period, s0.len()) { se[j] = s0[j] }
+            let start_i = if doseason { period } else { 1 }
+            for i in start_i..n {
+                let yi = x.numeric_at(i)
+                let si = if doseason { se[i - period] } else { if seasonal_mult { 1.0 } else { 0.0 } }
+                let prev_l = if i > 0 { lv[i - 1] } else { level }
+                let prev_t = if dotrend && i > 0 { tr[i - 1] } else { 0.0 }
+                let pred = if seasonal_mult { (prev_l + prev_t) * si } else { prev_l + prev_t + si }
+                let err = yi - pred
+                sse += err * err
+                let new_l = if doseason && seasonal_mult && si != 0.0 {
+                    alpha * (yi / si) + (1.0 - alpha) * (prev_l + prev_t)
+                } else if doseason {
+                    alpha * (yi - si) + (1.0 - alpha) * (prev_l + prev_t)
+                } else {
+                    alpha * yi + (1.0 - alpha) * (prev_l + prev_t)
+                }
+                lv[i] = new_l
+                if dotrend { tr[i] = beta * (new_l - prev_l) + (1.0 - beta) * prev_t }
+                if doseason {
+                    se[i] = if seasonal_mult && new_l != 0.0 {
+                        gamma * (yi / new_l) + (1.0 - gamma) * si
+                    } else {
+                        gamma * (yi - new_l) + (1.0 - gamma) * si
+                    }
+                }
+            }
+            out[13].nums = [sse]
+            for i in 0..std.num.min(lv.len(), out[14].nums.len()) { out[14].nums[i] = lv[i] }
+            for i in 0..std.num.min(tr.len(), out[15].nums.len()) { out[15].nums[i] = tr[i] }
+            for i in 0..std.num.min(se.len(), out[16].nums.len()) { out[16].nums[i] = se[i] }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        _ => fail Error { message: "unknown stats time-series routine '$key'" }
+    }
+}
+
+priv fn numeric_slice(x: Value) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..x.len() { out.push(x.numeric_at(i)) }
+    out
+}
+
+priv fn arima_order_from_vec(arma: Value) -> ArimaOrder fails { Error } {
+    if arma.len() < 7 { fail Error { message: "invalid arma specification" } }
+    ArimaOrder {
+        p: arma.numeric_at(0).to_u64(),
+        q: arma.numeric_at(1).to_u64(),
+        sp: arma.numeric_at(2).to_u64(),
+        sq: arma.numeric_at(3).to_u64(),
+        period: std.num.max(1, arma.numeric_at(4).to_u64()),
+        d: arma.numeric_at(5).to_u64(),
+        sd: arma.numeric_at(6).to_u64(),
+    }
+}
+
+priv fn arima_css_eval(y: Vec<f64>, phi: Vec<f64>, theta: Vec<f64>, ncond: u64) -> (f64, Vec<f64>) {
+    let n = y.len()
+    let resid = Vec.filled(n, 0.0)
+    let ssq = 0.0
+    for t in ncond..n {
+        let tmp = y[t]
+        for j in 0..phi.len() {
+            if t > j { tmp -= phi[j] * y[t - j - 1] }
+        }
+        for j in 0..theta.len() {
+            if t > j { tmp -= theta[j] * resid[t - j - 1] }
+        }
+        resid[t] = tmp
+        if tmp.is_finite() { ssq += tmp * tmp }
+    }
+    (ssq, resid)
+}
+
+priv fn levinson_pacf(acf_v: Vec<f64>, lagmax: u64) -> Vec<f64> {
+    let out = Vec.filled(lagmax, 0.0)
+    if acf_v.len() < 2 || lagmax == 0 { return out }
+    let a = Vec.filled(lagmax, 0.0)
+    let b = Vec.filled(lagmax, 0.0)
+    let k0 = std.num.min(lagmax, acf_v.len() - 1)
+    let v = acf_v[0]
+    if v == 0.0 { return out }
+    for m in 1..=k0 {
+        let num = acf_v[m]
+        for j in 1..m { num -= a[j - 1] * acf_v[m - j] }
+        let rho = num / v
+        out[m - 1] = rho
+        b[m - 1] = rho
+        for j in 1..m { b[j - 1] = a[j - 1] - rho * a[m - 1 - j] }
+        for j in 0..m { a[j] = b[j] }
+        v *= 1.0 - rho * rho
+        if v <= 0.0 { break }
+    }
+    out
+}
+
+priv fn sample_acf_raw(x: Value, lagmax: u64, is_cov: bool) -> Value fails { Error } {
+    let n = x.len()
+    let mean = 0.0
+    let count = 0.0
+    for i in 0..n {
+        if !x.is_na(i) { mean += x.numeric_at(i); count += 1.0 }
+    }
+    if count > 0.0 { mean /= count }
+    let out = Value { kind: .Double, nums: Vec.filled(lagmax + 1, 0.0) }
+    for lag in 0..=lagmax {
+        let acc = 0.0
+        for i in lag..n {
+            if !x.is_na(i) && !x.is_na(i - lag) {
+                acc += (x.numeric_at(i) - mean) * (x.numeric_at(i - lag) - mean)
+            }
+        }
+        out.nums[lag] = if n > 0 { acc / n.to_f64() } else { 0.0 }
+    }
+    if !is_cov && out.nums[0] != 0.0 {
+        let v0 = out.nums[0]
+        for lag in 0..=lagmax { out.nums[lag] /= v0 }
+    }
+    out
+}
+
+priv fn starma_handle_id(x: Value) -> u64 fails { Error } {
+    if x.kind != .ExternalPtr { fail Error { message: "invalid starma handle" } }
+    let id = x.id
+    if id >= 1000000 { fail Error { message: "invalid starma handle" } }
+    id
+}

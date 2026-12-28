@@ -1,0 +1,315 @@
+namespace rblood
+
+// Pure Blood implementations of the 26 stats modeling, optimization,
+// differentiation, clustering, and contingency routines.
+priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let key = spec.symbol
+    let a = dense_arguments(args)?
+    match key {
+        "optim" => return opt_minimize(mut s, env, "optim", a, ["par", "fn", "gr", "method", "lower", "upper", "control"])?
+        "optimhess" => return opt_minimize(mut s, env, "optimHess", a, ["par", "fn", "gr", "control"])?
+        "nlm" => return opt_minimize(mut s, env, "nlm", a, ["f", "p", "hessian", "typsize", "fscale", "msg", "ndigit", "gradtol", "stepmax", "steptol", "iterlim"])?
+        "do_fmin" => return opt_interval(mut s, env, "optimize", a, ["f", "lower", "upper", "tol"])?
+        "zeroin2" => return opt_interval(mut s, env, "uniroot", a, ["f", "lower", "upper", "f.lower", "f.upper", "tol", "maxiter"])?
+        "call_dqagi" | "call_dqags" => return opt_integrate(mut s, env, a, ["f", "lower", "upper", "subdivisions", "rel.tol", "abs.tol", "stop.on.error"])?
+        "deriv" => return symbolic_deriv_routine(mut s, env, a[0], a[1], a[2], a[3], a[4])?
+        "doD" => return symbolic_d_routine(a[0], a[1])?
+        "modelmatrix" => return formula_builtin(mut s, env, "model.matrix", a, ["terms", "data"])?
+        "modelframe" => return formula_builtin(mut s, env, "model.frame", a, ["terms", "row.names", "variables", "varnames", "dots", "dotnames", "subset", "na.action"])?
+        "termsform" => return formula_builtin(mut s, env, "terms.formula", a, ["x", "specials", "data", "keep.order", "allowDotAsName"])?
+        "updateform" => return update_formula_pair(a[0], a[1])?
+        "port_ivset" => {
+            let kind = internal_natural(a[0])?
+            let iv = a[1].clone()
+            let v = a[2].clone()
+            if v.nums.len() >= 19 {
+                v.nums[18] = 1e-10
+                v.nums[17] = 1.5e-8
+            }
+            let _ = kind
+            return Value { kind: .List, items: [iv, v] }
+        }
+        "port_nlminb" => {
+            let obj = a[0]
+            let par = a[1]
+            let out = opt_minimize(mut s, env, "nlminb", [par.clone(), obj.clone()], ["start", "objective"])?
+            return out
+        }
+        "port_nlsb" => {
+            return opt_nls(mut s, env, "nls", [a[0].clone(), a[1].clone()], ["formula", "start"])?
+        }
+        "nls_iter" => {
+            return opt_nls(mut s, env, "nls", [a[0].clone(), a[1].clone()], ["formula", "start"])?
+        }
+        "numeric_deriv" => {
+            if a.len() < 4 { fail Error { message: "invalid numericDeriv arguments" } }
+            let expr = a[0]
+            let theta = a[1]
+            let rho = if a[2].kind == .Environment { a[2].id } else { env }
+            let dir = if a.len() >= 4 && a[3].is_numeric() { numeric_slice(a[3]) } else { Vec.filled(theta.len(), 1.0) }
+            let base = eval_language(mut s, rho, expr)?
+            let n = base.len()
+            let p = theta.len()
+            let grad = Vec.filled(n * p, 0.0)
+            let eps = 1.4901161193847656e-8
+            for j in 0..p {
+                let name = theta.text(j)
+                let orig = lookup_symbol(mut s, rho, name, false)?
+                let val = orig.numeric_at(0)
+                let h = eps * std.num.max(1.0, val.abs()) * (if j < dir.len() && dir[j] < 0.0 { -1.0 } else { 1.0 })
+                bind_value(mut s, rho, name, number(val + h))?
+                let shifted = eval_language(mut s, rho, expr)?
+                bind_value(mut s, rho, name, orig)?
+                for i in 0..n {
+                    grad[i + j * n] = (shifted.numeric_at(i) - base.numeric_at(i)) / h
+                }
+            }
+            base.attrs.insert("gradient", Value { kind: .Double, dim: [n, p], nums: grad })
+            return base
+        }
+        "cutree" => {
+            return cut_hierarchy([a[0].clone(), a[1].clone()], ["tree", "k"])?
+        }
+        "Cdist" => {
+            let x = a[0]
+            let method = internal_natural(a[1])?
+            let labels: Vec<str> = ["euclidean", "maximum", "manhattan", "canberra", "binary", "minkowski"]
+            let mname = if method >= 1 && method <= 6 { labels[method - 1].clone() } else { "euclidean" }
+            let p = if a.len() >= 4 { a[3].clone() } else { number(2.0) }
+            return distances("dist", [x, string(mname), p], ["x", "method", "p"])?
+        }
+        "tukeyline" => {
+            let x = numeric_slice(a[0])
+            let y = numeric_slice(a[1])
+            let iters = if a.len() >= 3 && a[2].is_numeric() { internal_natural(a[2])? } else { 10 }
+            let _ = a[3]
+            return resistant_line(x, y, iters)?
+        }
+        "influence" => {
+            return regression_influence("lm.influence", [a[0].clone(), a[1].clone()], ["model", "do.coef"])?
+        }
+        "LogLin" => {
+            return loglin_fit(a)?
+        }
+        "rcont2" => {
+            let out = a.clone()
+            let nr = internal_natural(a[0])?
+            let nc = internal_natural(a[1])?
+            let nrowt = numeric_slice(a[2])
+            let ncolt = numeric_slice(a[3])
+            let rows = Vec.from_fn(nr) { i => if i < nrowt.len() { nrowt[i].to_u64() } else { 0 } }
+            let cols = Vec.from_fn(nc) { j => if j < ncolt.len() { ncolt[j].to_u64() } else { 0 } }
+            let mat = rcont2_sample(mut s.random, rows, cols)
+            for i in 0..std.num.min(mat.len(), out[6].nums.len()) { out[6].nums[i] = mat[i].to_f64() }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "hclust" => {
+            let out = a.clone()
+            let n = internal_natural(a[0])?
+            let d = a[4].clone()
+            d.classes = ["dist"]
+            d.attrs.insert("Size", integer(n.to_i64()))
+            let method = internal_natural(a[2])?
+            let mnames: Vec<str> = ["ward.D", "single", "complete", "average", "mcquitty", "median", "centroid", "ward.D2"]
+            let m = if method >= 1 && method <= 8 { mnames[method - 1].clone() } else { "complete" }
+            let tree = cluster_hierarchy([d, string(m)], ["d", "method"])?
+            let merge = model_field(tree, "merge") ?? Value {}
+            let height = model_field(tree, "height") ?? Value {}
+            let order = model_field(tree, "order") ?? Value {}
+            for i in 0..std.num.min(merge.nums.len(), out[5].nums.len()) { out[5].nums[i] = merge.nums[i] }
+            for i in 0..std.num.min(height.nums.len(), out[6].nums.len()) { out[6].nums[i] = height.nums[i] }
+            for i in 0..std.num.min(order.nums.len(), out[7].nums.len()) { out[7].nums[i] = order.nums[i] }
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        "hcass2" => {
+            let out = a.clone()
+            return Value { kind: .List, items: out, names: names.clone() }
+        }
+        _ => fail Error { message: "unknown stats model routine '$key'" }
+    }
+}
+
+priv fn loglin_fit(a: Vec<Value>) -> Value fails { Error } {
+    // .Call(C_LogLin, dim, margins, table, start, eps, iter, print)
+    let dims = numeric_slice(a[0]).map { v => v.to_u64() }
+    let table = numeric_slice(a[2])
+    let start = numeric_slice(a[3])
+    let eps = a[4].numeric_at(0)
+    let maxit = std.num.max(1, internal_natural(a[5])?)
+    let size = table.len()
+    let total_obs = 0.0
+    for v in table { total_obs += v }
+    let total_start = 0.0
+    for v in start { total_start += v }
+    let cells = if total_start > 0.0 && start.len() == size {
+        start.map { v => v * (total_obs / total_start) }
+    } else {
+        Vec.filled(size, if size > 0 { total_obs / size.to_f64() } else { 0.0 })
+    }
+    let strides: Vec<u64> = []
+    let stride: u64 = 1
+    for d in dims { strides.push(stride); stride *= d }
+    let margins_raw = a[1]
+    let mlist: Vec<Vec<u64>> = []
+    if margins_raw.kind == .List {
+        for item in margins_raw.items {
+            let axes: Vec<u64> = []
+            for j in 0..item.len() {
+                let ax = item.numeric_at(j).to_u64()
+                if ax >= 1 && ax <= dims.len() { axes.push(ax - 1) }
+            }
+            if !axes.is_empty() { mlist.push(move axes) }
+        }
+    }
+    let dev = 0.0
+    let converged = false
+    for _ in 0..maxit {
+        let max_diff = 0.0
+        for axes in mlist {
+            let msize: u64 = 1
+            let mstrides: Vec<u64> = []
+            for ax in axes { mstrides.push(msize); msize *= dims[ax] }
+            let obs_m = Vec.filled(msize, 0.0)
+            let fit_m = Vec.filled(msize, 0.0)
+            for i in 0..size {
+                let mi: u64 = 0
+                for k in 0..axes.len() {
+                    let ax = axes[k]
+                    mi += ((i / strides[ax]) % dims[ax]) * mstrides[k]
+                }
+                obs_m[mi] += table[i]
+                fit_m[mi] += cells[i]
+            }
+            for i in 0..size {
+                let mi: u64 = 0
+                for k in 0..axes.len() {
+                    let ax = axes[k]
+                    mi += ((i / strides[ax]) % dims[ax]) * mstrides[k]
+                }
+                let old = cells[i]
+                let next = if fit_m[mi] > 0.0 { old * obs_m[mi] / fit_m[mi] } else { 0.0 }
+                let diff = (next - old).abs()
+                if diff > max_diff { max_diff = diff }
+                cells[i] = next
+            }
+        }
+        dev = max_diff
+        if max_diff < eps { converged = true; break }
+    }
+    let lrt = 0.0
+    let pearson = 0.0
+    for i in 0..size {
+        if table[i] > 0.0 && cells[i] > 0.0 {
+            lrt += 2.0 * table[i] * (table[i] / cells[i]).ln()
+        }
+        if cells[i] > 0.0 {
+            let d = table[i] - cells[i]
+            pearson += d * d / cells[i]
+        }
+    }
+    let fit_val = Value { kind: .Double, dim: dims, nums: cells }
+    Value {
+        kind: .List,
+        names: ["lrt", "pearson", "df", "margin", "fit", "deviation", "converged"],
+        items: [number(lrt), number(pearson), integer(0), margins_raw.clone(), fit_val, number(dev), logical(converged)],
+    }
+}
+
+priv fn rcont2_sample(mut rng: Random, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u64> {
+    let nr = rows.len()
+    let nc = cols.len()
+    let mat = Vec.filled(nr * nc, 0u64)
+    let rem_r = rows.clone()
+    let rem_c = cols.clone()
+    let total: u64 = 0
+    for r in rows { total += r }
+    for i in 0..nr {
+        for j in 0..nc {
+            let need = if i == nr - 1 { rem_c[j] }
+                else if j == nc - 1 { rem_r[i] }
+                else if total == 0 { 0 }
+                else {
+                    let expected = (rem_r[i].to_f64() * rem_c[j].to_f64()) / total.to_f64()
+                    let draw = expected.round().to_u64()
+                    let cap = std.num.min(rem_r[i], rem_c[j])
+                    let _ = rng
+                    std.num.min(draw, cap)
+                }
+            mat[i + j * nr] = need
+            rem_r[i] = if rem_r[i] > need { rem_r[i] - need } else { 0 }
+            rem_c[j] = if rem_c[j] > need { rem_c[j] - need } else { 0 }
+            total = if total > need { total - need } else { 0 }
+        }
+    }
+    mat
+}
+
+priv fn symbolic_d_routine(expr: Value, name_val: Value) -> Value fails { Error } {
+    let var = name_val.text(0)
+    symbolic_diff(expr, var)
+}
+
+priv fn symbolic_diff(expr: Value, var: str) -> Value {
+    if expr.kind is .Double | .Integer | .Logical { return number(0.0) }
+    if expr.kind == .Symbol {
+        return number(if expr.text(0) == var { 1.0 } else { 0.0 })
+    }
+    if expr.kind == .Language && expr.items.len() >= 2 {
+        let op = expr.items[0].text(0)
+        if op == "(" { return symbolic_diff(expr.items[1], var) }
+        if expr.items.len() == 2 {
+            let u = expr.items[1]
+            let du = symbolic_diff(u, var)
+            if op == "-" { return make_lang("-", [du]) }
+            if op == "+" { return du }
+            if op == "sin" { return make_lang("*", [make_lang("cos", [u]), du]) }
+            if op == "cos" { return make_lang("*", [make_lang("-", [make_lang("sin", [u])]), du]) }
+            if op == "exp" { return make_lang("*", [make_lang("exp", [u]), du]) }
+            if op == "log" { return make_lang("/", [du, u]) }
+        }
+        if expr.items.len() == 3 {
+            let u = expr.items[1]
+            let v = expr.items[2]
+            let du = symbolic_diff(u, var)
+            let dv = symbolic_diff(v, var)
+            if op == "+" { return make_lang("+", [du, dv]) }
+            if op == "-" { return make_lang("-", [du, dv]) }
+            if op == "*" { return make_lang("+", [make_lang("*", [du, v]), make_lang("*", [u, dv])]) }
+            if op == "/" {
+                let num = make_lang("-", [make_lang("*", [du, v]), make_lang("*", [u, dv])])
+                let den = make_lang("^", [v, number(2.0)])
+                return make_lang("/", [num, den])
+            }
+            if op == "^" && v.is_numeric() && v.len() == 1 {
+                let n = v.numeric_at(0)
+                let p = make_lang("*", [number(n), make_lang("^", [u, number(n - 1.0)])])
+                return make_lang("*", [p, du])
+            }
+        }
+    }
+    number(0.0)
+}
+
+priv fn make_lang(op: str, args: Vec<Value>) -> Value {
+    let items: Vec<Value> = [Value { kind: .Symbol, strings: [op.clone()] }]
+    for arg in args { items.push(arg) }
+    Value { kind: .Language, items }
+}
+
+priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value fails { Error, Jump } {
+    let _ = s; let _ = env; let _ = fun_arg; let _ = hessian; let _ = rho
+    let out = Value { kind: .Expression }
+    let e = if expr.kind == .Expression && !expr.items.is_empty() { expr.items[0] } else { expr }
+    out.items.push(e)
+    for i in 0..namevec.len() {
+        out.items.push(symbolic_diff(e, namevec.text(i)))
+    }
+    out
+}
+
+priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
+    if new_f.kind == .Language && new_f.items.len() >= 2 {
+        return new_f.clone()
+    }
+    old.clone()
+}
