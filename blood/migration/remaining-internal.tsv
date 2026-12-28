@@ -1,16 +1,3 @@
 name	GNU_handler	arity	rlevel_files	rlevel_example	fixture_files	fixture_example
-curlDownload	do_curlDownload	6	0	-	0	-
-curlGetHeaders	do_curlGetHeaders	5	0	-	0	-
-dyn.load	do_dynload	4	0	-	0	-
-dyn.unload	do_dynunload	1	0	-	0	-
-fifo	do_fifo	4	0	-	0	-
-file.choose	do_filechoose	1	1	match.fun.R	0	-
 mkjunction	do_mkjunction	2 (Win32)	0	-	1	412_mkjunction_absent.R
-pipe	do_pipe	3	1	New-Internal.R	0	-
-serverSocket	do_serversocket	1	0	-	0	-
 shell.exec	do_shellexec	1 (Win32)	0	-	0	-
-sockSelect	do_sockselect	3	0	-	0	-
-socketAccept	do_sockconn	6	0	-	0	-
-socketConnection	do_sockconn	8	0	-	0	-
-socketTimeout	do_socktimeout	2	0	-	0	-
-system	do_system	4 (Win32 7)	0	-	0	-

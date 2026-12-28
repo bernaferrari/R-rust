@@ -67,3 +67,15 @@ test "stream jumps leave the session generator untouched" {
     assert s.run(".Random.seed")?.nums == initial.nums
     assert s.run(".Internal(crc64('123456789'))")?.strings == ["995dc9bbdf1939fa"]
 }
+
+test "Blood libraries load per session and old descriptors expire on unload" {
+    let s = Session.new()
+    s.register_library("lib/guest", [BloodRoutine { package: "guest",symbol: "echo",interface: .Call,arity: 1,invoke: routine_identity }])?
+    assert s.run("is.loaded('echo',PACKAGE='guest')")?.nums == [0.0]
+    assert s.run("d <- dyn.load('lib/guest'); d[['name']]")?.text(0) == "guest"
+    assert s.run("a <- getNativeSymbolInfo('echo','guest'); .Call(a,7)")?.nums == [7.0]
+    assert s.run("dyn.unload('lib/guest'); is.loaded('echo',PACKAGE='guest')")?.nums == [0.0]
+    assert (try s.run("dyn.load('lib/guest'); .Call(a,7)")).is_err()
+    assert s.run(".Call('echo',8,PACKAGE='guest')")?.nums == [8.0]
+    assert (try s.run("dyn.load('/lib/unregistered')")).is_err()
+}

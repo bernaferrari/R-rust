@@ -28,12 +28,16 @@ priv fn range_probability(w: f64, means: f64, ranges: f64) -> f64 {
     let intervals: u64 = if w > 3.0 { 2 } else { 3 }
     let step = (8.0 - half) / intervals.to_f64()
     let cutoff = (-30.0 / (means - 1.0)).exp()
-    for i in 0..intervals {
-        let center = half + (i.to_f64() + 0.5) * step
+    let lower = half
+    let integral: f64 = 0.0
+    for _ in 0..intervals {
+        let upper = lower + step
+        let center = (upper + lower) * 0.5
+        let radius = (upper - lower) * 0.5
         let sum: f64 = 0.0
         for k in 0..12 {
             let j = if k < 6 { k } else { 11 - k }
-            let z = center + (if k < 6 { -0.5 } else { 0.5 }) * step * nodes[j]
+            let z = center + (if k < 6 { -radius } else { radius }) * nodes[j]
             if z * z > 60.0 { break }
             let pplus = 2.0 * normal_log_tail(z).exp()
             let pminus = 2.0 * normal_log_tail(z - w).exp()
@@ -42,8 +46,10 @@ priv fn range_probability(w: f64, means: f64, ranges: f64) -> f64 {
                 sum += weights[j] * (-0.5 * z * z).exp() * mass.pow(means - 1.0)
             }
         }
-        prob += sum * step * means * 0.398942280401432677939946059934
+        integral += sum * (2.0 * radius * means * 0.398942280401432677939946059934)
+        lower = upper
     }
+    prob += integral
     if prob <= (-30.0 / ranges).exp() { return 0.0 }
     std.num.min(1.0, prob.pow(ranges))
 }
@@ -75,7 +81,13 @@ priv fn tukey_probability(q: f64, means: f64, df: f64, ranges: f64) -> f64 {
     let half = df * 0.5
     let step: f64 = if df <= 100.0 { 1.0 } else if df <= 800.0 { 0.5 }
         else if df <= 5000.0 { 0.25 } else { 0.125 }
-    let scale = (half * df.ln() - df * 0.693147180559945309417232121458) - log_gamma(half) + step.ln()
+    // Keep lgammafn's evaluation order in this normalization. Moving the
+    // Stirling correction before the subtraction loses precision in the
+    // upper tail, where a small CDF change shifts the secant iteration.
+    let log_scale = if half > 10.0 {
+        0.91893853320467272849 + (half - 0.5) * half.ln() - half + prob_stirling(half)
+    } else { log_gamma(half) }
+    let scale = (half * df.ln() - df * 0.693147180559945309417232121458) - log_scale + step.ln()
     let ff4 = df * 0.25
     let prob: f64 = 0.0
     for i in 1..=50 {

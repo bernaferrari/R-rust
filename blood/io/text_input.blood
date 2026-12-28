@@ -19,7 +19,7 @@ priv fn start_input(fs: Files, cursor: ReadCursor, skip_nul: bool, latin: bool) 
 
 priv fn commit_input(mut fs: Files, cursor: ReadCursor, move input: LineInput) {
     if cursor.handle_id is .Some(id) {
-        fs.connections[id].position = input.position
+        commit_cursor(mut fs,cursor,input.position)
         fs.connections[id].pending = input.pending
     }
 }
@@ -145,7 +145,7 @@ priv fn read_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec<
         let cursor = read_cursor(mut fs,args[index])?
         let pos = cursor.offset
         let value = text_characters(fs.entries[cursor.entry].bytes,mut pos,args[j],by_bytes)?
-        if cursor.handle_id is .Some(id) { fs.connections[id].position = pos }
+        commit_cursor(mut fs,cursor,pos)
         return value
     }
     let report = read_line_report(mut fs,args,names,index)?

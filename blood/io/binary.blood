@@ -125,6 +125,6 @@ priv fn read_binary(mut fs: Files, args: Vec<Value>, names: Vec<str>) -> Value f
     let cursor = read_cursor(mut fs,args[i])?
     let pos = cursor.offset
     let out = decode_binary(fs.entries[cursor.entry].bytes,mut pos,kind,n,size,big,signed)?
-    if cursor.handle_id is .Some(k) { fs.connections[k].position = pos }
+    commit_cursor(mut fs,cursor,pos)
     out
 }

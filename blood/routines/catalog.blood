@@ -174,11 +174,14 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
     table.push(RoutineSpec { package: "tools",symbol: "parseRd",interface: .External,arity: 9 })
     // Additional utils native routines (26 portable entries)
     let utils_calls: Vec<(str,i64)> = [
+        ("nsl",1),("sockopen",1),("sockclose",1),("socklisten",1),
+        ("sockconnect",2),("sockread",2),("sockwrite",2),
         ("charClass",2),("flushconsole",0),("menu",1),("octsize",1),
         ("processevents",0),("tzcode_type",0),
     ]
     for pair in utils_calls { table.push(RoutineSpec { package: "utils",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
     let utils_ext: Vec<(str,i64)> = [
+        ("download",6),
         ("readtablehead",7),("writetable",11),("Rprof",10),("Rprofmem",3),
         ("addhistory",1),("clrhash_Ext",1),("countfields",6),("gethash_Ext",3),
         ("hashtab_Ext",2),("ishashtab_Ext",1),("loadhistory",1),("maphash_Ext",2),

@@ -8,6 +8,8 @@ pub struct Session {
 
 priv struct Runtime {
     input: HostInput = HostInput {}
+    libraries: Vec<BloodLibrary> = []
+    library_generation: u64 = 0
     routines: Vec<RoutineSpec> = standard_routines()
     debugger: Debugger = Debugger {}
     heap: SexpHeap = SexpHeap {}
@@ -355,6 +357,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         if callable { return lookup_failure(mut s,env,name,.Function)? }
         return lookup_failure(mut s,env,name,.Variable)?
     }
+    if name is "alist" | "sQuote" | "dQuote" | "dput" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "difftime" { return install_difftime(mut s)? }
     if name == "mean" { return install_mean(mut s)? }

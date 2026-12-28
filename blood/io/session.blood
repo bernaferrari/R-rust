@@ -3,7 +3,14 @@ namespace rblood
 // File operations have no evaluator dependency. The adapter emits R
 // conditions here, where an active handler can muffle or escalate them.
 priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let value = file_operation(mut s,name,args,names)?
+    flush_pipe_streams(mut s)?
+    value
+}
+
+priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     initialize_files(mut s.heap.files)
+    if socket_name(name) || name == "sockSelect" { return socket_operation(mut s.heap.files,name,args,names)? }
     if name == "getConnection" && !args.is_empty() && args[0].is_numeric() {
         let number = internal_natural(args[0])?
         if number < 3 { return terminal_connection(number) }
@@ -125,7 +132,8 @@ priv fn raw_connection_value(fs: Files, id: u64) -> Value fails { Error } {
 }
 
 priv fn connection_cursor(mut fs: Files, id: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let seekable = !fs.connections[id].text && !fs.connections[id].compressed
+    let seekable = !fs.connections[id].text && !fs.connections[id].compressed &&
+        !(fs.connections[id].codec is "url" | "fifo" | "pipe" | "sockconn" | "servsockconn")
     if name == "isSeekable" { return logical(seekable) }
     if !seekable { fail Error { message: "seek not enabled for this connection" } }
     let .Some(entry) = fs.connections[id].entry else { fail Error { message: "connection is not open" } }

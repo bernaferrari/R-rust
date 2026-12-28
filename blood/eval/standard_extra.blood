@@ -383,19 +383,31 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             if args.is_empty() { fail Error { message: "missing string" } }
             let x = args[0].clone()
             let style = io_string(args, names, "type", 1, "sh")
+            if !(style is "sh" | "csh" | "cmd" | "cmd2") { fail Error { message: "invalid quoting type" } }
+            // shQuote chooses a common quoting style for the whole vector.
+            let apostrophe = false
+            let expansion = false
+            for text in x.strings {
+                if text.contains("'") { apostrophe = true }
+                if text.contains("$") || text.contains(std.text.from_scalar(96)) { expansion = true }
+            }
             let out = Value { kind: .Character, names: x.names.clone() }
             for i in 0..x.len() {
                 if x.is_na(i) { append_na(mut out); continue }
                 let s_val = x.text(i)
-                if style == "csh" {
+                if (style is "sh" | "csh") && !apostrophe {
+                    out.strings.push("'$s_val'")
+                } else if style == "csh" && !expansion {
+                    let esc = s_val.replace("\\","\\\\").replace("\"","\\\"").replace("!","\\!")
+                    out.strings.push("\"$esc\"")
+                } else if style == "csh" {
                     out.strings.push("'${s_val.replace("'", "'\"'\"'")}'")
                 } else if style == "cmd" {
                     out.strings.push("\"${s_val.replace("\"", "\\\"")}\"")
                 } else if style == "cmd2" {
                     out.strings.push(s_val.replace("\"", "^\""))
                 } else {
-                    let esc = s_val.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
-                    out.strings.push("\"$esc\"")
+                    out.strings.push(shell_double_quote(s_val))
                 }
             }
             return out

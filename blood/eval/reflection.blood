@@ -133,6 +133,35 @@ priv fn promise_expression(mut s: Runtime, p: u64) -> Value fails { Error, Jump 
     quoted(mut s,promise.env,promise.node,"quote",0)?
 }
 
+// match.call expands the first literal ... in the caller's frame. Unlike
+// ordinary argument collection this substitutes ..n for unevaluated syntax,
+// keeping a forwarded argument's identity without forcing its promise.
+priv fn invocation_actuals(mut s: Runtime, caller: u64, call: rblood.syntax.Node) -> Vec<Actual> fails { Error, Jump } {
+    let out: Vec<Actual> = []
+    let expanded = false
+    for i in 1..call.args.len() {
+        let id = call.args[i]
+        if s.code[id].kind == .Symbol && s.code[id].text == "..." {
+            if expanded { continue }
+            expanded = true
+            let frame = dots_frame(s,caller)?
+            let dots = s.frames[frame].dots.clone()
+            for j in 0..dots.len() {
+                let promise = dots[j].promise
+                let x = promise_expression(mut s,promise)?
+                if s.promises[promise].absent || x.kind is .Language | .Symbol | .Missing | .Null {
+                    x = symbol("..${j+1}")
+                }
+                out.push(value_actual(mut s,dots[j].name,move x)?)
+            }
+        } else {
+            out.push(Actual { name: call.names[i-1].clone(), promise: s.promises.len() })
+            s.promises.push(Promise { node: id, env: caller, absent: s.code[id].kind == .Missing })
+        }
+    }
+    out
+}
+
 priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let parameters = match_evaluated(["definition","call","expand.dots","envir"],args,names)?
     let definition = if parameters[0] is .Some(i) && !(args[i].kind is .Null | .Missing) {
@@ -159,8 +188,17 @@ priv fn matched_invocation(mut s: Runtime, env: u64, args: Vec<Value>, names: Ve
         let root = install_language(mut s,source,0)?
         let node = s.code[root].clone()
         if node.kind != .Call { fail Error { message: "invalid 'call' argument" } }
-        actuals = collect_actuals(mut s,caller,node)?
+        actuals = invocation_actuals(mut s,caller,node)?
         invocation = .Some(root)
+    } else if invocation is .Some(root) && root < s.code.len() {
+        let call = s.code[root].clone()
+        for i in 1..call.args.len() {
+            let arg = call.args[i]
+            if s.code[arg].kind == .Symbol && s.code[arg].text == "..." && dots_scope(s,caller).is_some() {
+                actuals = invocation_actuals(mut s,caller,call)?
+                break
+            }
+        }
     }
     let .Some(id) = invocation else { fail Error { message: "missing call" } }
     if id >= s.code.len() || s.code[id].kind != .Call || s.code[id].args.is_empty() { fail Error { message: "invalid 'call' argument" } }
@@ -270,4 +308,10 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
         }
         _ => fail Error { message: "unknown reflection operation '$name'" }
     }
+}
+
+test "match.call preserves forwarded syntax without forcing it or duplicating dots" {
+    let s = Session.new()
+    assert s.run("f <- function(...) match.call(); g <- function(...) f(...); identical(g(a=,b=stop('lazy'),c=7),quote(f(a=..1,b=..2,c=7)))")?.nums == [1.0]
+    assert s.run("f <- function(...) match.call(call=quote(f(...,...))); identical(g(1,2),quote(f(1,2)))")?.nums == [1.0]
 }

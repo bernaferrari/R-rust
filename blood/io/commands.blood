@@ -1,0 +1,356 @@
+namespace rblood
+
+// Commands run inside the session. There is no path from an R expression
+// to a host process, signal, file descriptor, or environment variable.
+priv struct CommandResult {
+    output: str = ""
+    diagnostic: str = ""
+    status: i64 = 0
+    exited: bool = false
+}
+
+priv fn shell_quote(text: str) -> str {
+    if !text.contains("'") { return "'$text'" }
+    shell_double_quote(text)
+}
+
+priv fn shell_double_quote(text: str) -> str {
+    let escaped = text.replace("\\","\\\\").replace("\"","\\\"").replace("$","\\$").replace("`","\\`")
+    "\"$escaped\""
+}
+
+priv fn shell_identifier(c: u8) -> bool {
+    c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+priv fn shell_word(src: str, mut pos: u64, vars: Map<str,str>, status: i64) -> str fails { Error } {
+    let quote: u8 = 0
+    let word = ""
+    let start = pos
+    while pos < src.len() {
+        let c = src.byte(pos)
+        if quote == 0 && c is ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' { break }
+        if c == quote || (quote == 0 && c is '\'' | '"') {
+            word.push(src[start..pos])
+            quote = if quote == 0 { c } else { 0 }
+            pos += 1
+            start = pos
+        } else if c == '\\' && quote != '\'' {
+            pos += 1
+            if pos == src.len() { fail Error { message: "unfinished shell escape" } }
+            if quote == 0 || src.byte(pos) is '"' | '$' | '\\' | '\n' | 96 {
+                word.push(src[start..pos-1])
+                start = if src.byte(pos) == '\n' { pos+1 } else { pos }
+            }
+            pos += 1
+        } else if c == '$' && quote != '\'' && pos+1 < src.len() {
+            word.push(src[start..pos])
+            pos += 1
+            let next = src.byte(pos)
+            if next is '$' | '?' {
+                word.push(if next == '$' { "1" } else { "$status" })
+                pos += 1
+            } else {
+                if next == '{' { pos += 1 }
+                let key = pos
+                while pos < src.len() && shell_identifier(src.byte(pos)) { pos += 1 }
+                if key == pos { word.push("$") }
+                else { word.push(vars.lookup(src[key..pos]) ?? "") }
+                if next == '{' {
+                    if pos == src.len() || src.byte(pos) != '}' { fail Error { message: "bad shell substitution" } }
+                    pos += 1
+                }
+            }
+            start = pos
+        } else { pos += 1 }
+    }
+    if quote != 0 { fail Error { message: "unterminated shell quote" } }
+    word.push(src[start..pos])
+    word
+}
+
+priv fn command_escapes(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i+1 < text.len() {
+        if text.byte(i) != '\\' { i += 1; continue }
+        let c = text.byte(i+1)
+        if !(c is 'n' | 't' | 'r' | '\\' | 'a' | 'b' | 'v' | 'f') { i += 1; continue }
+        out.push(text[from..i])
+        out.push(match c {
+            'n' => "\n"
+            't' => "\t"
+            'r' => "\r"
+            'a' => "\x07"
+            'b' => "\x08"
+            'v' => "\x0b"
+            'f' => "\x0c"
+            _ => "\\"
+        })
+        i += 2
+        from = i
+    }
+    out.push(text[from..])
+    out
+}
+
+// printf reuses the format while there are arguments left. Empty formats
+// and formats containing only literal percent signs consume no arguments.
+priv fn command_printf(argv: Vec<str>) -> CommandResult fails { Error } {
+    if argv.len() < 2 { return CommandResult { status: 2, diagnostic: "printf: missing format\n" } }
+    let format = command_escapes(argv[1])
+    let result = CommandResult {}
+    let arg: u64 = 2
+    loop {
+        let before = arg
+        let i: u64 = 0
+        let start: u64 = 0
+        while i < format.len() {
+            if format.byte(i) != '%' { i += 1; continue }
+            result.output.push(format[start..i])
+            let spec = i
+            i += 1
+            while i < format.len() && (format.byte(i) is '-' | '+' | ' ' | '#' | '.' || (format.byte(i) >= '0' && format.byte(i) <= '9')) { i += 1 }
+            if i == format.len() { return CommandResult { status: 1, diagnostic: "printf: incomplete format\n" } }
+            let code = format.byte(i)
+            i += 1
+            start = i
+            if code == '%' { result.output.push("%"); continue }
+            let value = argv.get_cloned(arg) ?? ""
+            arg += 1
+            if code == 'b' { result.output.push(command_escapes(value)); continue }
+            let data = if code == 's' { string(value) }
+                else if code is 'd' | 'i' | 'o' | 'x' | 'X' { integer(std.num.parse_i64(value) ?? 0) }
+                else { number(std.num.parse_f64(value) ?? 0.0) }
+            let printed = sprintf([string(format[spec..i].clone()),data])?
+            result.output.push(printed.text(0))
+        }
+        result.output.push(format[start..])
+        if arg == before || arg >= argv.len() { break }
+    }
+    result
+}
+
+priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str>, depth: u64) -> CommandResult fails { Error } {
+    if argv.is_empty() { return CommandResult {} }
+    let name = argv[0]
+    match name {
+        "true" | ":" => CommandResult {}
+        "false" => CommandResult { status: 1 }
+        "exit" => CommandResult { exited: true, status: (std.num.parse_i64(argv.get_cloned(1) ?? "0") ?? 2) & 255 }
+        "kill" => {
+            // Only the current guest shell has a process identity.
+            if argv[argv.len()-1] != "1" { return CommandResult { status: 1 } }
+            let sig = match argv.get_cloned(1) ?? "" {
+                "-INT" | "-2" => 2
+                "-KILL" | "-9" => 9
+                "-HUP" | "-1" => 1
+                "-TERM" | "-15" | "1" => 15
+                _ => return CommandResult { status: 1 }
+            }
+            CommandResult { exited: true, status: sig }
+        }
+        "sh" | "/bin/sh" => {
+            let script = if argv.len() == 1 { input.clone() }
+                else if argv[1] == "-c" && argv.len() >= 3 { argv[2].clone() }
+                else { file_text(fs,argv[1])? }
+            let child = run_commands(mut fs,script,input,vars,depth+1)?
+            child.exited = false
+            child
+        }
+        "pwd" => CommandResult { output: "${fs.cwd}\n" }
+        "printenv" => {
+            let result = CommandResult {}
+            for i in 1..argv.len() {
+                if vars.lookup(argv[i]) is .Some(v) { result.output.push("$v\n") }
+                else { result.status = 1 }
+            }
+            result
+        }
+        "echo" => {
+            let plain = argv.len() > 1 && argv[1] == "-n"
+            let line = std.text.join(argv.slice(if plain { 2 } else { 1 },argv.len())," ")
+            CommandResult { output: if plain { line } else { "$line\n" } }
+        }
+        "printf" => command_printf(argv)?
+        "cat" => {
+            let result = CommandResult {}
+            if argv.len() == 1 { result.output = input.clone() }
+            for i in 1..argv.len() {
+                if argv[i] == "-" { result.output.push(input); continue }
+                if argv[i] == "/dev/null" { continue }
+                if entry_id(fs,argv[i]).is_none() || directory_exists(fs,argv[i]) {
+                    result.status = 1
+                    result.diagnostic.push("cat: ${argv[i]}: cannot read file\n")
+                } else { result.output.push(file_text(fs,argv[i])?) }
+            }
+            result
+        }
+        _ => CommandResult { status: 127, diagnostic: "sh: $name: not found\n" }
+    }
+}
+
+priv fn command_assignment(mut vars: Map<str,str>, text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() && shell_identifier(text.byte(i)) { i += 1 }
+    if i == 0 || i == text.len() || text.byte(i) != '=' { return false }
+    vars.insert(text[0..i].clone(),text[i+1..].clone())
+    true
+}
+
+priv fn command_write(mut fs: Files, path: str, data: str, append: bool) fails { Error } {
+    if path != "/dev/null" { file_cat(mut fs,path,data,append)? }
+}
+
+priv fn run_commands(mut fs: Files, script: str, input: str, environment: Map<str,str>, depth: u64) -> CommandResult fails { Error } {
+    if depth > 32 { fail Error { message: "shell nesting limit exceeded" } }
+    let vars = environment.clone()
+    let pos: u64 = 0
+    let active = true
+    let result = CommandResult {}
+    let stdin = input.clone()
+    while pos < script.len() {
+        let argv: Vec<str> = []
+        let local = vars.clone()
+        let redirect = ""
+        let append = false
+        let out_to_err = false
+        let err_to_out = false
+        let errors = ""
+        let op = ""
+        while pos < script.len() {
+            let c = script.byte(pos)
+            if c is ' ' | '\t' { pos += 1; continue }
+            if c is ';' | '\n' | '|' | '&' {
+                let first = pos
+                pos += 1
+                if c is '|' | '&' && pos < script.len() && script.byte(pos) == c { pos += 1 }
+                op = script[first..pos]
+                break
+            }
+            let tail = script[pos..]
+            if tail.starts_with("2>&1") { err_to_out = true; pos += 4; continue }
+            if tail.starts_with(">&2") { out_to_err = true; pos += 3; continue }
+            if c is '<' | '>' || tail.starts_with("2>") {
+                let error_file = c == '2'
+                if error_file { pos += 1 }
+                pos += 1
+                let extra = pos < script.len() && script.byte(pos) == '>'
+                if extra { pos += 1 }
+                while pos < script.len() && script.byte(pos) is ' ' | '\t' { pos += 1 }
+                let path = shell_word(script,mut pos,vars,result.status)?
+                if path.is_empty() { fail Error { message: "missing redirection target" } }
+                if c == '<' {
+                    if active { stdin = if path == "/dev/null" { "" } else { file_text(fs,path)? } }
+                } else if error_file { errors = path }
+                else { redirect = path; append = extra }
+                continue
+            }
+            let word = shell_word(script,mut pos,vars,result.status)?
+            if argv.is_empty() && command_assignment(mut local,word) { continue }
+            argv.push(word)
+        }
+        if active {
+            if argv.is_empty() { vars = local.clone() }
+            let piece = run_program(mut fs,argv,stdin,local,depth)?
+            if out_to_err { piece.diagnostic.push(piece.output); piece.output = "" }
+            if err_to_out { piece.output.push(piece.diagnostic); piece.diagnostic = "" }
+            if !errors.is_empty() { command_write(mut fs,errors,piece.diagnostic,false)? }
+            else { result.diagnostic.push(piece.diagnostic) }
+            stdin = ""
+            if !redirect.is_empty() { command_write(mut fs,redirect,piece.output,append)? }
+            else if op == "|" { stdin = piece.output }
+            else { result.output.push(piece.output) }
+            result.status = piece.status
+            if piece.exited { result.exited = true; break }
+        }
+        if op != "|" { active = (op != "&&" || result.status == 0) && (op != "||" || result.status != 0) }
+    }
+    result
+}
+
+priv fn command_text(x: Value, sep: str) -> str {
+    let items: Vec<str> = []
+    for i in 0..x.len() { items.push(x.text(i)) }
+    std.text.join(items,sep)
+}
+
+priv fn command_destination(value: Value, name: str) -> str fails { Error } {
+    if value.kind == .Character && value.len() == 1 && !value.is_na(0) { return value.text(0) }
+    if value.kind == .Null { return "/dev/null" }
+    if lookup_flag(value,name,false)? { return "" }
+    "/dev/null"
+}
+
+priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    initialize_files(mut s.heap.files)
+    let second = name == "system2"
+    let fields: Vec<str> = if second {
+        ["command","args","stdout","stderr","stdin","input","env","wait","minimized","invisible","timeout","receive.console.signals"]
+    } else {
+        ["command","intern","ignore.stdout","ignore.stderr","wait","input","show.output.on.console","minimized","invisible","timeout","receive.console.signals"]
+    }
+    let slots = match_evaluated(fields,args,names)?
+    let cmd = lookup_option(args,slots[0],Value {})
+    if cmd.kind != .Character || cmd.len() != 1 || cmd.is_na(0) || cmd.text(0).is_empty() {
+        fail Error { message: "invalid 'command' argument" }
+    }
+    let timeout = lookup_option(args,slots[if second { 10 } else { 9 }],integer(0))
+    let _ = internal_natural(timeout)?
+    let wait = lookup_flag(lookup_option(args,slots[if second { 7 } else { 4 }],logical(true)),"wait",false)?
+    let input = lookup_option(args,slots[5],Value {})
+    let stdin = if input.len() > 0 { "${command_text(input,"\n")}\n" } else { "" }
+    let script = cmd.text(0)
+    let capture = false
+    let merge = false
+    let dest = ""
+    let errors = ""
+    if second {
+        let params = lookup_option(args,slots[1],Value {})
+        script = shell_quote(script)
+        if params.len() > 0 { script.push(" ${command_text(params," ")}") }
+        let environment = lookup_option(args,slots[6],Value {})
+        if environment.len() > 0 { script = "${command_text(environment," ")} $script" }
+        let source = lookup_option(args,slots[4],string(""))
+        if source.len() > 0 && !source.text(0).is_empty() {
+            if input.len() > 0 { fail Error { message: "'stdin' and 'input' are mutually exclusive" } }
+            stdin = file_text(s.heap.files,source.text(0))?
+        }
+        let stdout = lookup_option(args,slots[2],string(""))
+        let stderr = lookup_option(args,slots[3],string(""))
+        dest = command_destination(stdout,"stdout")?
+        errors = command_destination(stderr,"stderr")?
+        capture = stdout.kind == .Logical && dest.is_empty()
+        merge = stderr.kind == .Logical && errors.is_empty()
+        if merge && !capture {
+            signal(mut s,"warning","setting stdout = TRUE")?
+            capture = true
+            dest = ""
+        }
+    } else {
+        capture = lookup_flag(lookup_option(args,slots[1],logical(false)),"intern",false)?
+        if lookup_flag(lookup_option(args,slots[2],logical(false)),"ignore.stdout",false)? { dest = "/dev/null" }
+        if lookup_flag(lookup_option(args,slots[3],logical(false)),"ignore.stderr",false)? { errors = "/dev/null" }
+    }
+    if merge { script.push(" 2>&1") }
+    let vars = s.heap.files.variables.clone()
+    let result = run_commands(mut s.heap.files,script,stdin,vars,0)?
+    if !errors.is_empty() { command_write(mut s.heap.files,errors,result.diagnostic,false)? }
+    else if !result.diagnostic.is_empty() { emit_diagnostic(mut s,result.diagnostic)? }
+    if !dest.is_empty() { command_write(mut s.heap.files,dest,result.output,dest == errors)? }
+    else if !capture && !result.output.is_empty() { emit_output(mut s,result.output)? }
+    if capture {
+        if result.status == 127 { fail Error { message: "error in running command" } }
+        let value = Value { kind: .Character }
+        if dest.is_empty() { value.strings = result.output.lines() }
+        if result.status != 0 {
+            value.attrs.insert("status",integer(result.status))
+            signal(mut s,"warning","running command '$script' had status ${result.status}")?
+        }
+        return value
+    }
+    if wait && result.status == 127 { signal(mut s,"warning","error in running command")? }
+    s.visible = false
+    integer(if wait { result.status } else { 0 })
+}

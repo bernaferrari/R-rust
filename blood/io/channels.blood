@@ -1,0 +1,247 @@
+namespace rblood
+
+// A FIFO has one shared read position, even with several open handles.
+// Each socket owns one input queue and sends to the peer's input queue.
+priv fn commit_cursor(mut fs: Files, cursor: ReadCursor, position: u64) {
+    if fs.entries[cursor.entry].queue { fs.entries[cursor.entry].head = position }
+    else if cursor.handle_id is .Some(id) { fs.connections[id].position = position }
+}
+
+priv fn queued_write(mut fs: Files, index: u64, data: Vec<u8>) fails { Error } {
+    let start = fs.entries[index].head
+    let size = fs.entries[index].bytes.len()
+    if size-start > MAX_LENGTH-data.len() { fail Error { message: "connection output too large" } }
+    if start == size { fs.entries[index].bytes.clear(); fs.entries[index].head = 0 }
+    else if start >= size/2 || size > MAX_LENGTH-data.len() {
+        fs.entries[index].bytes = fs.entries[index].bytes.slice(start,size)
+        fs.entries[index].head = 0
+    }
+    fs.entries[index].bytes.append_copy(data)
+}
+
+priv fn open_channel(mut fs: Files, id: u64, mode: str) fails { Error } {
+    let path = fs.connections[id].path.clone()
+    let entry = fs.entries.len()
+    if fs.connections[id].codec == "fifo" {
+        if entry_id(fs,path) is .Some(existing) {
+            if !fs.entries[existing].queue { fail Error { message: "not a FIFO" } }
+            entry = existing
+        } else {
+            entry = write_target(mut fs,path,false)?
+            fs.entries[entry].queue = true
+        }
+    } else {
+        if mode.contains("+") { fail Error { message: "can only open pipes for reading or writing" } }
+        let target = FileEntry {}
+        if connection_can_read(mode) {
+            let vars = fs.variables.clone()
+            let job = run_commands(mut fs,path,"",vars,0)?
+            fs.connections[id].status = job.status
+            fs.pipe_errors.push(job.diagnostic)
+            for byte in std.bytes.of_str(job.output) { target.bytes.push(byte) }
+        }
+        entry = fs.entries.len()
+        fs.entries.push(target)
+    }
+    fs.connections[id].mode = mode.clone()
+    fs.connections[id].entry = .Some(entry)
+}
+
+priv fn close_pipe(mut fs: Files, id: u64, entry: u64) -> Value fails { Error } {
+    fs.connections[id].closed = true
+    fs.connections[id].entry = .None
+    let status = fs.connections[id].status
+    if connection_can_write(fs.connections[id].mode) {
+        let input = std.text.from_utf8(fs.entries[entry].bytes) catch {
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in pipe" }
+        }
+        let script = fs.connections[id].path.clone()
+        let vars = fs.variables.clone()
+        let job = run_commands(mut fs,script,input,vars,0)?
+        fs.pipe_output.push(job.output)
+        fs.pipe_errors.push(job.diagnostic)
+        status = job.status
+    }
+    fs.entries[entry].bytes.clear()
+    if status == 0 { Value {} } else { integer(status) }
+}
+
+priv fn flush_pipe_streams(mut s: Runtime) fails { Error } {
+    if !s.heap.files.pipe_output.is_empty() {
+        let out = s.heap.files.pipe_output.clone()
+        s.heap.files.pipe_output = ""
+        emit_output(mut s,out)?
+    }
+    if !s.heap.files.pipe_errors.is_empty() {
+        let err = s.heap.files.pipe_errors.clone()
+        s.heap.files.pipe_errors = ""
+        emit_diagnostic(mut s,err)?
+    }
+}
+
+priv fn socket_name(name: str) -> bool {
+    name is "socketAccept" | "serverSocket" | "socketConnection" | "socketTimeout" | "socketSelect"
+}
+
+priv fn socket_value(fs: Files, id: u64) -> Value {
+    Value { kind: .Integer, nums: [(id+3).to_f64()], classes: [fs.connections[id].codec.clone(),"connection"],id }
+}
+
+priv fn socket_port(v: Value) -> u64 fails { Error } {
+    let port = internal_natural(v)?
+    if port == 0 || port > 65535 { fail Error { message: "invalid port" } }
+    port
+}
+
+priv fn listener(fs: Files, port: u64) -> Option<u64> {
+    for i in 0..fs.connections.len() {
+        let c = fs.connections[i]
+        if c.codec == "servsockconn" && c.port == port && !c.closed { return .Some(i) }
+    }
+    .None
+}
+
+priv fn socket_handle(fs: Files, v: Value) -> u64 fails { Error } {
+    let id = handle(fs,v)?
+    if !(fs.connections[id].codec is "sockconn" | "servsockconn") { fail Error { message: "not a socket connection" } }
+    id
+}
+
+priv fn socket_select(fs: Files, args: Vec<Value>, names: Vec<str>, internal: bool) -> Value fails { Error } {
+    let slots = match_evaluated(["socklist","write","timeout"],args,names)?
+    let sockets = lookup_option(args,slots[0],Value {})
+    let write = lookup_option(args,slots[1],logical(false))
+    let timeout = lookup_option(args,slots[2],Value {})
+    if timeout.kind != .Null && (!timeout.is_numeric() || timeout.len() != 1 || timeout.is_na(0) || (!internal && timeout.numeric_at(0) < 0.0)) {
+        fail Error { message: "'timeout' must be NULL or a non-negative number" }
+    }
+    if sockets.kind != .List || write.kind != .Logical || write.len() == 0 { fail Error { message: "invalid socket list" } }
+    let ready = Value { kind: .Logical }
+    for j in 0..sockets.len() {
+        let id = socket_handle(fs,sockets.items[j])?
+        let socket = fs.connections[id]
+        let writing = write.nums[j % write.len()] != 0.0
+        let available = false
+        if socket.codec == "servsockconn" {
+            available = !writing && !socket.clients.is_empty()
+        } else {
+            let .Some(entry) = socket.entry else { fail Error { message: "socket is not open" } }
+            let disconnected = socket.peer is .Some(peer) && fs.connections[peer].closed
+            available = if writing { !disconnected && connection_can_write(socket.mode) }
+                else { disconnected || !socket.pending.is_empty() || fs.entries[entry].bytes.len() > fs.entries[entry].head }
+        }
+        ready.nums.push(if available { 1.0 } else { 0.0 })
+    }
+    ready
+}
+
+priv fn socket_operation(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "socketSelect" | "sockSelect" { return socket_select(fs,args,names,name == "sockSelect")? }
+    if name == "socketTimeout" {
+        let slots = match_evaluated(["socket","timeout"],args,names)?
+        let id = socket_handle(fs,lookup_option(args,slots[0],Value {}))?
+        let value = lookup_option(args,slots[1],integer(-1))
+        if value.len() != 1 || !value.is_numeric() || value.is_na(0) || !value.numeric_at(0).is_finite() {
+            fail Error { message: "invalid timeout" }
+        }
+        let old = fs.connections[id].timeout
+        if value.numeric_at(0) >= 0.0 { fs.connections[id].timeout = internal_natural(value)? }
+        return integer(old.to_i64())
+    }
+    let id = fs.connections.len()
+    let index = fs.entries.len()
+    if name == "serverSocket" {
+        let slots = match_evaluated(["port"],args,names)?
+        let port = socket_port(lookup_option(args,slots[0],Value {}))?
+        if listener(fs,port).is_some() { fail Error { message: "port already in use" } }
+        fs.entries.push(FileEntry {})
+        fs.connections.push(Connection { path: "localhost:$port", mode: "", codec: "servsockconn",port,entry: .Some(index) })
+        return socket_value(fs,id)
+    }
+    let accepting = name == "socketAccept"
+    let fields: Vec<str> = if accepting { ["socket","blocking","open","encoding","timeout","options"] }
+        else { ["host","port","server","blocking","open","encoding","timeout","options"] }
+    let slots = match_evaluated(fields,args,names)?
+    let mode = lookup_option(args,slots[if accepting { 2 } else { 4 }],string("a+")).text(0)
+    validate_connection_mode(mode)?
+    let timeout = internal_natural(lookup_option(args,slots[if accepting { 4 } else { 6 }],integer(60)))?
+    if accepting {
+        let server = socket_handle(fs,lookup_option(args,slots[0],Value {}))?
+        if fs.connections[server].codec != "servsockconn" { fail Error { message: "not a server socket" } }
+        let pending = fs.connections[server].clients.len()
+        if pending == 0 { fail Error { message: "no pending socket connections" } }
+        let client = fs.connections[server].clients[0]
+        let port = fs.connections[server].port
+        let incoming = fs.connections[client].outgoing
+        let outgoing = fs.connections[client].entry
+        fs.connections[server].clients = fs.connections[server].clients.slice(1,pending)
+        fs.connections[client].peer = .Some(id)
+        fs.connections.push(Connection { path: "<-localhost:$port", mode, codec: "sockconn",port,
+            entry: incoming, outgoing, timeout, peer: .Some(client) })
+    } else {
+        let port = socket_port(lookup_option(args,slots[1],Value {}))?
+        let host = lookup_option(args,slots[0],string("localhost")).text(0)
+        if !(host is "localhost" | "127.0.0.1" | "::1") { fail Error { message: "only session-local connections are available" } }
+        if lookup_flag(lookup_option(args,slots[2],logical(false)),"server",false)? {
+            fail Error { message: "use serverSocket() and socketAccept() for session-local connections" }
+        }
+        let .Some(server) = listener(fs,port) else { fail Error { message: "cannot open the connection" } }
+        fs.entries.push(FileEntry { queue: true })
+        fs.entries.push(FileEntry { queue: true })
+        fs.connections.push(Connection { path: "->$host:$port", mode, codec: "sockconn",port,
+            entry: .Some(index), outgoing: .Some(index+1), timeout })
+        fs.connections[server].clients.push(id)
+    }
+    socket_value(fs,id)
+}
+
+priv fn guest_nsl(x: Value) -> Value fails { Error } {
+    if x.kind != .Character || x.len() != 1 || x.is_na(0) { fail Error { message: "invalid 'hostname' argument" } }
+    match x.text(0) {
+        "localhost" | "127.0.0.1" => string("127.0.0.1")
+        "::1" => string("::1")
+        _ => Value {}
+    }
+}
+
+// The older utils API uses integer descriptors rather than R connections.
+// Resolve them through the same session table and check the connection kind.
+priv fn socket_routine(mut fs: Files, key: str, args: Vec<Value>) -> Value fails { Error } {
+    if key == "nsl" { return guest_nsl(args[0])? }
+    if key == "sockopen" || key == "sockconnect" {
+        let con = if key == "sockopen" { socket_operation(mut fs,"serverSocket",args,["port"])? }
+            else { socket_operation(mut fs,"socketConnection",args,["port","host"])? }
+        return integer((con.id+3).to_i64())
+    }
+    let fd = internal_natural(args[0])?
+    if fd < 3 || fd-3 >= fs.connections.len() { fail Error { message: "invalid 'socket' argument" } }
+    let con = socket_value(fs,fd-3)
+    let id = socket_handle(fs,con)?
+    if key == "socklisten" {
+        let peer = socket_operation(mut fs,"socketAccept",[con],["socket"])?
+        let descriptor = integer((peer.id+3).to_i64())
+        descriptor.attrs.insert("host",string("localhost"))
+        return descriptor
+    }
+    if key == "sockclose" {
+        let _ = connection_op(mut fs,"close",[con],["con"])?
+        return logical(true)
+    }
+    if fs.connections[id].codec != "sockconn" { fail Error { message: "not a connected socket" } }
+    if key == "sockwrite" {
+        if args[1].kind != .Character || args[1].len() == 0 { fail Error { message: "invalid 'string' argument" } }
+        let bytes: Vec<u8> = []
+        for b in std.bytes.of_str(args[1].text(0)) { bytes.push(b) }
+        write_data(mut fs,con,bytes)?
+        return integer(bytes.len().to_i64())
+    }
+    let size = internal_natural(args[1])?
+    let cursor = read_cursor(mut fs,con)?
+    let available = fs.entries[cursor.entry].bytes.len()-cursor.offset
+    let end = cursor.offset+std.num.min(available,size)
+    let text = std.text.from_utf8(fs.entries[cursor.entry].bytes.slice(cursor.offset,end)) catch {
+        std.Malformed { .. } => fail Error { message: "invalid UTF-8 in socket read" }
+    }
+    commit_cursor(mut fs,cursor,end)
+    string(text)
+}

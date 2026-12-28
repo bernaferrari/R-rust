@@ -67,6 +67,17 @@ priv fn internal_list_factor(x: Value, recursive: bool) -> bool {
 }
 
 priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "dput" {
+        if !input[1].classes.contains("connection") { fail Error { message: "invalid connection" } }
+        return language_builtin(mut s,env,name,input,["x","file","control"])?
+    }
+    if name is "curlGetHeaders" | "curlDownload" { return download_operation(mut s,name,input,Vec.filled(input.len(),""))? }
+    if name is "dyn.load" | "dyn.unload" { return load_library(mut s,name,input,Vec.filled(input.len(),""))? }
+    if socket_name(name) || name is "pipe" | "fifo" | "sockSelect" {
+        return runtime_file_builtin(mut s,name,input,Vec.filled(input.len(),""))?
+    }
+    if name == "system" { return system_command(mut s,name,input,["command","intern","timeout","receive.console.signals"])? }
+    if name == "file.choose" { return choose_file(mut s,input,["new"])? }
     if internal_extra_name(name) { return internal_extra(mut s,env,name,input,labels)? }
     if name is "getSymbolInfo" | "getLoadedDLLs" | "getRegisteredRoutines" | "is.loaded" {
         return routine_query(s,name,input,labels)?

@@ -1,0 +1,73 @@
+namespace rblood
+
+test "commands share guest files but keep child environment and status local" {
+    let s = Session.new()
+    assert s.run("system2('cat', input=c('one','','two'),stdout=TRUE)")?.strings == ["one","","two"]
+    assert s.run("system('false || echo ok | cat',intern=TRUE)")?.strings == ["ok"]
+    assert s.run("system('printf %s a b > x; echo c >> x; cat < x',intern=TRUE)")?.strings == ["abc"]
+    assert s.run("system2('printenv','TEST',env='TEST=42',stdout=TRUE)")?.strings == ["42"]
+    assert s.run("Sys.getenv('TEST')")?.text(0) == ""
+    assert s.run(".Internal(system('false',FALSE,0L,FALSE))")?.nums == [1.0]
+    assert s.run("suppressWarnings(system('exit 9',intern=TRUE))")?.attrs.lookup("status") is .Some(status) && status.nums == [9.0]
+    assert (try s.run("system('absent', intern=TRUE, ignore.stderr=TRUE)")).is_err()
+}
+
+test "file choices are consumed once and cannot expose a host file" {
+    let s = Session.new()
+    s.set_file_choices(["", "future", "future"])
+    assert (try s.run("file.choose()")).is_err()
+    assert s.run("file.choose(new=TRUE)")?.text(0) == "/home/r/future"
+    assert s.run("writeLines('ok','future'); readLines(file.choose())")?.strings == ["ok"]
+    assert (try s.run("file.choose()")).is_err()
+}
+
+test "pipe command runs once at open for reads and at close for writes" {
+    let s = Session.new()
+    assert s.run("p <- pipe('echo first; echo last','r'); readLines(p,1)")?.strings == ["first"]
+    assert s.run("readLines(p)")?.strings == ["last"]
+    assert s.run("isSeekable(p)")?.nums == [0.0]
+    assert s.run("close(p); p <- pipe('cat > output','w'); writeLines('ok',p); close(p); readLines('output')")?.strings == ["ok"]
+    assert s.run("p <- pipe('exit 4','r'); close(p)")?.nums == [4.0]
+}
+
+test "FIFO readers consume a shared byte queue" {
+    let s = Session.new()
+    assert s.run("a <- fifo('q','r'); b <- fifo('q','r'); w <- fifo('q','w'); writeLines(c('a','b'),w); readLines(a,1)")?.strings == ["a"]
+    assert s.run("readLines(b)")?.strings == ["b"]
+    assert s.run("writeLines('more',w); readLines(a)")?.strings == ["more"]
+}
+
+test "session sockets preserve pre-accept writes, full duplex data, and EOF" {
+    let s = Session.new()
+    assert s.run("l <- serverSocket(9001); socketSelect(list(l),timeout=0)")?.nums == [0.0]
+    assert s.run("a <- socketConnection(port=9001,open='a+b'); writeBin(as.raw(7),a); socketSelect(list(l))")?.nums == [1.0]
+    s.collect_garbage()
+    assert s.run("b <- socketAccept(l,open='a+b'); readBin(b,'raw',1)")?.nums == [7.0]
+    assert s.run("writeLines('answer',b); socketSelect(list(a,b),timeout=0)")?.nums == [1.0,0.0]
+    assert s.run("readLines(a,1)")?.strings == ["answer"]
+    assert s.run("socketTimeout(b,3); socketTimeout(b)")?.nums == [3.0]
+    assert s.run("close(l); close(b); socketSelect(list(a))")?.nums == [1.0]
+    assert (try s.run("writeLines('no',a)")).is_err()
+    assert (try s.run("socketConnection('other.host',9001)")).is_err()
+}
+
+test "utils descriptors use the same local socket queues and reject stale handles" {
+    let s = Session.new()
+    assert s.run("l <- .Call(utils:::C_sockopen,7001L); a <- .Call(utils:::C_sockconnect,7001L,'localhost'); b <- .Call(utils:::C_socklisten,l); .Call(utils:::C_sockwrite,a,'hello')")?.nums == [5.0]
+    assert s.run(".Call(utils:::C_sockread,b,2L)")?.strings == ["he"]
+    assert s.run(".Call(utils:::C_sockread,b,100L)")?.strings == ["llo"]
+    assert (try s.run(".Call(utils:::C_sockclose,b); .Call(utils:::C_sockread,b,1L)")).is_err()
+    assert s.run("nsl('localhost')")?.text(0) == "127.0.0.1"
+}
+
+test "registered response redirects share bytes with url connections and file downloads" {
+    let s = Session.new()
+    s.register_url("https://guest/start",302,["Location: /data\r\n"],[])?
+    s.register_url("https://guest/data",200,["Content-Length: 3\r\n"],[65,66,10])?
+    assert s.run("attr(curlGetHeaders('https://guest/start',redirect=FALSE),'status')")?.nums == [302.0]
+    assert s.run("readLines(url('https://guest/start','r'))")?.strings == ["AB"]
+    assert s.run("download.file('https://guest/start','copy'); readLines('copy')")?.strings == ["AB"]
+    assert s.run("download.file('file:///home/r/copy','copy2'); readLines('copy2')")?.strings == ["AB"]
+    assert (try s.run("download.file('https://guest/unknown','copy')")).is_err()
+    assert s.read_file("copy")? == [65,66,10]
+}

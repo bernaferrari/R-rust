@@ -1,11 +1,14 @@
 namespace rblood
 
-// Pure Blood implementations of 26 portable utils native routines.
-// (Network/GUI/external-editor routines remain outside the guest sandbox.)
+// The socket routines use session-owned connections. No external DNS or
+// host network descriptors are exposed to the guest.
 priv fn utils_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = spec.symbol
     let a = dense_arguments(args)?
     match key {
+        "download" => return download_operation(mut s,key,a,Vec.filled(a.len(),""))?
+        "nsl" | "sockopen" | "sockclose" | "socklisten" | "sockconnect" | "sockread" | "sockwrite" =>
+            return socket_routine(mut s.heap.files,key,a)?
         "hashtab_Ext" => {
             let variant = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "identical" }
             return hashtab_new(mut s, variant)?

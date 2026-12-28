@@ -56,7 +56,12 @@ the current submission. An incomplete expression continues on the next line. A p
 shares its bindings with the command evaluator. Debugging can execute
 arbitrary R expressions with the same guest access as the script.
 
-Embedded sessions can supply a sequence with
+The CLI replays the script from its initial session snapshot when you answer
+a prompt. The snapshot fixes the clock, guest files and initial random state.
+Only the final run exports files. Earlier output is suppressed on replay.
+Stepping through a long computation this way can be expensive.
+
+Embedded sessions execute once. Supply a sequence with
 `session.set_debug_commands(["x <- 10", "n", "y", "c"])`. An empty queue
 continues automatically unless terminal input is enabled. Source stepping retains the compiled plan.
 Use `--debug-bytecode` or `session.set_bytecode_debugging(true)` to step
@@ -268,6 +273,30 @@ bzip2 and raw LZMA2 payloads. Import dependencies into the same library
 or add their guest directories to `.libPaths()`. Guest code cannot load
 a shared library from the host.
 
+### Guest commands and connections
+
+`system`, `system2`, and `pipe` run a small command interpreter inside
+the session. It handles quoting, variable expansion, assignments, pipelines,
+conditional lists and redirects. Its commands include `cat`, `echo`, `printf`,
+`printenv`, `pwd`, `true`, `false`, `exit`, and `sh -c`. An unknown executable
+returns status 127. No command starts a host process. Commands run synchronously
+even for `wait = FALSE`. Timeouts do not interrupt a command. Pipe input and
+output are buffered as UTF-8. Close a writable pipe to run its consumer.
+
+Use `fifo` for a named queue. For a duplex connection, create a
+`serverSocket`, connect to it with `socketConnection(port = ...)`, then call
+`socketAccept`. Reads, writes and readiness checks use session-local queues.
+There is no external DNS, TCP listener or blocking wait. The legacy utils
+socket routines use the same queues. `socketTimeout` records the requested
+value. Use `Session.set_file_choices` to queue paths for `file.choose()`.
+A blank entry or an empty queue cancels the request.
+
+`download.file` accepts guest `file://` URLs. Embedders can supply an HTTP
+response using `Session.register_url(url, status, headers, body)`. Provide
+header lines as strings and the body as bytes. `url`, `curlGetHeaders` and
+`download.file` resolve the same registered responses. Redirects can target
+another registered URL. Live HTTP, TLS and request negotiation are unavailable.
+
 ### Register a Blood routine
 
 `Session.register_routine` accepts a [BloodRoutine](routines/registry.blood)
@@ -276,6 +305,12 @@ receives evaluated values and argument names. The package and interface
 must agree with the calling symbol. For `.C` and `.Fortran`, return a list
 of buffers in the original order with their original types and lengths.
 The registry checks the result before returning it to R.
+
+Use `Session.register_library(path, routines)` to give R control of the
+lifetime of a package's Blood callbacks. `dyn.load(path)` activates them,
+and `dyn.unload(path)` removes them. A symbol descriptor from a previous
+load stays invalid if the library is loaded again. These paths identify
+registrations in the session. They never invoke the host dynamic loader.
 
 The [standard table](routines/catalog.blood) supplies built-in implementations.
 Use `getNativeSymbolInfo`, `getDLLRegisteredRoutines` or `is.loaded` to inspect

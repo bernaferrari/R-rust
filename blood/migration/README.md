@@ -1,6 +1,32 @@
 # Remaining R work in Blood
 
-## Validation & source inventory (verified at `597d49c13`)
+## Current validation
+
+Blood 0.0.25 passed `blood check --all-errors`, all 448 unit tests, and both
+release builds. The CLI accepted commands at browser stops and showed the
+updated local variable after stepping. Lint reported 120 warnings and no
+errors. Of those warnings, 102 concern public embedding APIs without CLI
+callers, seven concern cloning in loops, five concern catch-all handlers,
+and six concern unused locals.
+
+The verifier matched **1,307 of 1,309** unmodified conformance cases.
+1,211 matched byte for byte and 96 matched after whitespace normalization.
+Two fixtures still differ.
+
+- `532_factor_group_generic_ops` expects a comparison between factors with
+  different level sets to return FALSE. Like GNU R's `Ops.factor`, Blood raises
+  an error for that comparison.
+- `error_cases/089_constr_optim_infeasible` has the expected error and call.
+  The golden wraps the diagnostic and includes an extra `Execution halted`
+  line that the other error fixtures omit.
+
+The standalone CLI completed 67 of 110 runtime fixture scripts and 33 of 69
+upstream scripts with exit status zero. Four of the latter exited early on
+the offline DNS check. These counts measure script exits with no preloaded
+harness and a 28-second per-script timeout. They do not compare output.
+`s4-class-name-quota.R`, `reg-large.R` and `utf8.R` timed out.
+
+## Earlier validation at `597d49c13`
 
 The Blood validation phase has been executed with Blood `0.0.25` (Cargo/Rust
 checks skipped for Blood-only changes per `blood/AGENTS.md`):
@@ -28,27 +54,30 @@ checks skipped for Blood-only changes per `blood/AGENTS.md`):
 - **7C (`e1d2784fc`)**: `24 → 25/69` upstream (`lapack.R`), `56 → 57/110` fixtures (`pcre-alpha-assertion-contract`) — `chol(..., pivot = TRUE)` rank-deficient warning, PCRE2 `prev_char_start` & `missing closing parenthesis`, `iconv(..., sub = "byte"|"Unicode")`, `tools:::C_Renctest`, `tools::delimMatch`, `lm` integer `row.names` coercion, `pgamma(Inf, ..., scale = Inf)`, `base::append()`, `diag<-`.
 - **7D (`597d49c13`)**: `25 → 26/69` upstream (`d-p-q-r-tests.R`), `57 → 58/110` fixtures (`perl-class-family-contract`) — `iconv(..., sub = "c99")`, `summary.infl`, `pgamma(Inf, ..., scale = Inf)` early return, `"Autoloads"` environment lookup, `kronecker(..., make = ...)` partial matching, PCRE2 Unicode 14.0 `U+0870..U+088F` for `(*UCP)\w` and `\p{L}`.
 
+## Current source inventory
+
 | Surface | Reference entries | Routed in Blood | Remaining source gaps |
 | --- | ---: | ---: | --- |
-| GNU internal functions | 561 | 546 (97.3%) | [15 host/OS/network/Win32 names](remaining-internal.tsv) |
-| Package routines | 445 | 387 (87.0%) | [58 fork/TclTk/GUI/socket/HTTPD entries](remaining-native.tsv) |
+| GNU internal functions | 561 | 559 (99.6%) | [2 Windows-only names](remaining-internal.tsv) |
+| Package routines | 445 | 395 (88.8%) | [50 fork/TclTk/GUI/process/HTTPD entries](remaining-native.tsv) |
 | Previously absent public primitives | 20 | 20 (100%) | Routed and validated via `blood test` + `./verify` |
 
 For internals, the scan matched every name in [the catalog](../eval/catalog.blood)
 against [internal dispatch](../eval/internal.blood), [adapter signatures](../eval/signatures.blood),
 [extra internals](../eval/internal_extra.blood), [distribution families](../eval/internal_math.blood)
 and the four syntax handlers for `Recall`, `eapply`, `withVisible` and `NextMethod`.
-Zero arity mismatches were found. The 15 unrouted names are host/OS/network/Win32-only:
-`curlDownload`, `curlGetHeaders`, `dyn.load`, `dyn.unload`, `fifo`, `file.choose`,
-`mkjunction`, `pipe`, `serverSocket`, `shell.exec`, `sockSelect`, `socketAccept`,
-`socketConnection`, `socketTimeout` and `system`.
+The two unimplemented Windows entries are `mkjunction` and `shell.exec`.
+The session-local implementations of commands, pipes, sockets, URL responses,
+file selection, and dynamic loading count as routed. They have explicit
+[limits on host interaction](../README.md#guest-commands-and-connections).
+These counts measure dispatch coverage. They do not establish behavior parity.
 
 For package routines, the scan strictly matched `(package, interface, symbol, arity)` in
 [the standard routine table](../routines/catalog.blood) against [native.tsv](native.tsv).
 100% of `stats`, `methods`, `graphics`, `splines` and `datasets` registrations are now
-present in pure Blood. The 58 unmatched registrations are exclusively non-portable host
-surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 12 in `utils`
-(GUI editors/viewers, `download`, `nsl`, sockets), 4 in `tools` (`ps_kill`, `ps_priority`,
+present in pure Blood. The 50 unmatched registrations are exclusively non-portable host
+surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 4 in `utils`
+(GUI editors/viewers), 4 in `tools` (`ps_kill`, `ps_priority`,
 `startHTTPD`, `stopHTTPD`) and 2 in `grDevices` (`Quartz`, `X11`).
 
 ### Newly added Blood modules in this pass

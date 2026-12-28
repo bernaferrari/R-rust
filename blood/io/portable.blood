@@ -5,6 +5,8 @@ namespace rblood
 priv struct HostInput {
     lines: Vec<str> = []
     next: u64 = 0
+    choices: Vec<str> = []
+    choice: u64 = 0
     arguments: Vec<str> = ["rblood"]
     timing: Vec<f64> = [0.0,0.0,0.0,0.0,0.0]
 }
@@ -69,13 +71,37 @@ priv fn connection_summary(fs: Files, x: Value) -> Value fails { Error } {
             string(if connection_can_write(mode) { "yes" } else { "no" })] }
 }
 
+/// Queue guest paths for file.choose(). A blank entry cancels one request.
+pub fn Session.set_file_choices(mut s: Session, move paths: Vec<str>) {
+    s.runtime.input.choices = move paths
+    s.runtime.input.choice = 0
+}
+
+priv fn choose_file(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["new"],args,names)?
+    let create = lookup_flag(lookup_option(args,slots[0],logical(false)),"new",false)?
+    let path = s.input.choices.get_cloned(s.input.choice) ?? ""
+    if s.input.choice < s.input.choices.len() { s.input.choice += 1 }
+    if path.is_empty() { fail Error { message: "file choice cancelled" } }
+    initialize_files(mut s.heap.files)
+    if !create && entry_id(s.heap.files,path).is_none() { fail Error { message: "file does not exist" } }
+    string(canonical(s.heap.files,path))
+}
+
 priv fn portable_name(name: str) -> bool {
-    name is "Sys.glob" | "Sys.which" | "Sys.localeconv" | "l10n_info" | "R.home" | "capabilities" | "memory.profile" |
+    name is "download.file" | "curlGetHeaders" | "nsl" | "system" | "system2" | "file.choose" | "Sys.glob" | "Sys.which" | "Sys.localeconv" | "l10n_info" | "R.home" | "capabilities" | "memory.profile" |
         "proc.time" | "commandArgs" | "memCompress" | "memDecompress" | "readline" |
         "getAllConnections" | "isatty" | "summary.connection" | "setFileTime" | "Sys.setFileTime"
 }
 
 priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+    if name is "download.file" | "curlGetHeaders" { return download_operation(mut s,name,args,names)? }
+    if name == "nsl" {
+        let slot = match_evaluated(["hostname"],args,names)?
+        return guest_nsl(lookup_option(args,slot[0],Value {}))?
+    }
+    if name is "system" | "system2" { return system_command(mut s,name,args,names)? }
+    if name == "file.choose" { return choose_file(mut s,args,names)? }
     if name == "memory.profile" { return heap_profile(s.heap) }
     if name == "capabilities" { return guest_capabilities(args) }
     if name == "Sys.localeconv" { return guest_locale() }

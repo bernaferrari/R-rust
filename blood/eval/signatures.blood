@@ -4,6 +4,14 @@ namespace rblood
 // counts evaluated arguments after dots expansion. -1 denotes varargs.
 priv fn adapter_arity(name: str) -> Option<i64> {
     match name {
+        "socketConnection" => .Some(8)
+        "socketAccept" | "curlDownload" => .Some(6)
+        "curlGetHeaders" => .Some(5)
+        "dyn.load" | "system" | "fifo" => .Some(4)
+        "pipe" | "sockSelect" => .Some(3)
+        "socketTimeout" => .Some(2)
+        "dyn.unload" | "serverSocket" => .Some(1)
+        "file.choose" => .Some(1)
         "Cstack_info" | "La_library" | "La_version" | "Sys.getpid" | "Sys.info" |
         "Version" | "compilerVersion" | "curlVersion" | "eSoftVersion" | "internalsID" |
         "objsxp" | "pcre_config" => .Some(0)

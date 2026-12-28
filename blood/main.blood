@@ -96,7 +96,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         return 2
     }
     session.set_time(std.time.wall_ns().to_f64() / 1e9)
-    let result = try session.run(source)
+    let result = if session.runtime.debugger.terminal { terminal_run(mut session,source)? }
+        else { try session.run(source) }
     let finished = try session.finish()
     std.sys.Stdio.write_out(session.output())?
     let diagnostics = session.diagnostics()
@@ -117,25 +118,43 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 
 // The terminal is opt-in and confined to the CLI. Only read through the
 // current newline so a subsequent stop retains its input, even on a pipe.
-priv fn read_debug_line(mut s: Runtime, prompt: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Error } {
-    std.sys.Stdio.write_out(s.output)?
-    s.output = ""
-    std.sys.Stdio.write_err_bytes(s.diagnostics)?
-    s.diagnostics = ""
-    std.sys.Stdio.write_out(prompt)?
+priv fn read_debug_line(request: BrowserRequest) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Error } {
+    std.sys.Stdio.write_out(request.output)?
+    std.sys.Stdio.write_err_bytes(request.diagnostics)?
+    std.sys.Stdio.write_out(request.prompt)?
     let bytes = std.bytes.Bytes.new()
     loop {
         if std.sys.Stdio.read_in_max(mut bytes,1)? == 0 {
-            if bytes.len() == 0 { return if prompt == "+ " { "" } else { "c" } }
+            if bytes.len() == 0 { return .None }
             break
         }
         if bytes.byte(bytes.len()-1) == '\n' { break }
         if bytes.len() > 1048576 { fail Error { message: "browser input exceeds 1 MiB" } }
     }
-    bytes.to_str()?
+    .Some(bytes.to_str()?.trim().clone())
 }
 
-priv fn terminal_debug_line(mut s: Runtime, prompt: str) -> str fails { Error } {
-    let _ = s; let _ = prompt
-    "c"
+// Only the CLI can read a terminal. Its initial session has no external
+// callbacks and all guest I/O is virtual. Replay from that fixed snapshot
+// until the next unanswered prompt. Only the final run exports files.
+// Embedding sessions use set_debug_commands and always execute once.
+priv fn terminal_run(mut session: Session, source: str) -> Result<Value,Error> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let initial = session.clone()
+    let commands: Vec<str> = []
+    loop {
+        let result = try session.run(source)
+        let .Some(request) = std.mem.take(mut session.runtime.debugger.request) else { return result }
+        let answer = read_debug_line(request) catch {
+            std.Malformed { .. } => return .Err(Error { message: "expected UTF-8 browser command" })
+            Error { message,call } => return .Err(Error { message,call })
+            _ => ?
+        }
+        session = initial.clone()
+        if answer is .Some(line) { commands.push(line) }
+        else {
+            commands.push(if request.prompt == "+ " { "" } else { "c" })
+            session.runtime.debugger.eof = true
+        }
+        session.set_debug_commands(commands.clone())
+    }
 }

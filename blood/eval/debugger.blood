@@ -7,7 +7,15 @@ priv struct BrowserContext {
     condition: Value
 }
 
+priv struct BrowserRequest {
+    prompt: str
+    output: str
+    diagnostics: str
+}
+
 priv struct Debugger {
+    request: Option<BrowserRequest> = .None
+    eof: bool = false
     instructions: bool = false
     commands: Vec<str> = []
     cursor: u64 = 0
@@ -112,6 +120,22 @@ priv fn browser_eval(mut s: Runtime, env: u64, line: str) fails { Error, Jump } 
     }
 }
 
+// A replayed command has already been shown at the CLI. The transcript
+// still records the complete guest output for diagnostics.
+priv fn clear_browser_streams(mut s: Runtime) {
+    s.output = ""
+    s.diagnostics = ""
+}
+
+priv fn terminal_debug_line(mut s: Runtime, prompt: str) -> str fails { Jump } {
+    if s.debugger.eof { return if prompt == "+ " { "" } else { "c" } }
+    if s.debugger.request.is_none() {
+        s.debugger.request = .Some(BrowserRequest { prompt: prompt.clone(),output: std.mem.take(mut s.output),
+            diagnostics: std.mem.take(mut s.diagnostics) })
+    }
+    fail Jump.AbortBrowser
+}
+
 priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition: Value) fails { Error, Jump } {
     let level = s.debugger.contexts.len()
     if level >= 50 { fail Error { message: "browser nested too deeply" } }
@@ -123,7 +147,8 @@ priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition:
         let input = if i < s.debugger.commands.len() {
             let submitted = std.mem.take(mut s.debugger.commands[i])
             s.debugger.cursor += 1
-            emit_output(mut s,"$prompt$submitted\n")?
+            if s.debugger.terminal { clear_browser_streams(mut s) }
+            else { emit_output(mut s,"$prompt$submitted\n")? }
             submitted
         } else if s.debugger.terminal { terminal_debug_line(mut s,prompt)? }
         else { "c" }
@@ -267,7 +292,8 @@ priv fn browser_expression(mut s: Runtime, input: str) -> str fails { Error, Jum
         let more = if i < s.debugger.commands.len() {
             let next = std.mem.take(mut s.debugger.commands[i])
             s.debugger.cursor += 1
-            emit_output(mut s,"+ $next\n")?
+            if s.debugger.terminal { clear_browser_streams(mut s) }
+            else { emit_output(mut s,"+ $next\n")? }
             next
         } else if s.debugger.terminal { terminal_debug_line(mut s,"+ ")? }
         else { break }

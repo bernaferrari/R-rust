@@ -57,7 +57,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "gc" | "gcinfo" | "gctorture" | "gctorture2" => .Some(.Memory)
         ".Primitive" | "geterrmessage" => .Some(.Primitive)
         "modifyList" => .Some(.Modify)
-        "is.loaded" | "getNativeSymbolInfo" | "getDLLRegisteredRoutines" | "getLoadedDLLs" => .Some(.Loader)
+        "dyn.load" | "dyn.unload" | "is.loaded" | "getNativeSymbolInfo" | "getDLLRegisteredRoutines" | "getLoadedDLLs" => .Some(.Loader)
         "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
         "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
         "nextRNGStream" | "nextRNGSubStream" | "max.col" | "rsignrank" | "rwilcox" | "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
@@ -1343,7 +1343,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Classes => return class_builtin(mut s,env,name,args,names)?
         .Options => return option_builtin(mut s, name, args, names)?
         .Equality => return equal_values(args, names)?
-        .Loader => return routine_query(s,name,args,names)?
+        .Loader => {
+            if name is "dyn.load" | "dyn.unload" { return load_library(mut s,name,args,names)? }
+            return routine_query(s,name,args,names)?
+        }
         .Formula => return formula_builtin(mut s, env, name, args, names)?
         .Reflection => return reflection_builtin(mut s,env,name,args,names)?
         .Language => return language_builtin(mut s, env, name, args, names)?

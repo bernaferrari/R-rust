@@ -116,6 +116,8 @@ priv fn builtin_names(internal: bool) -> Value {
     }
     if !internal {
         let extras: Vec<str> = [
+            "system2","shQuote","sQuote","dQuote","socketConnection","socketAccept","socketTimeout",
+            "socketSelect","serverSocket","pipe","fifo","dyn.load","dyn.unload","curlGetHeaders",
             "writeLines","writeChar","writeBin","which.min","which.max","which","warning","vector",
             "vapply","validUTF8","validEnc","utf8ToInt","url","unserialize","unlockBinding","unlist",
             "unlink","unique","undebug","toupper","topenv","tolower","textConnectionValue","textConnection",

@@ -1,0 +1,118 @@
+namespace rblood
+
+// Responses belong to the embedding session. The guest cannot open a host
+// URL, follow a redirect into file://, or reach another session's cache.
+priv struct GuestResponse {
+    status: i64
+    headers: Vec<str>
+    body: Vec<u8>
+}
+
+pub fn Session.register_url(mut session: Session, url: str, status: i64, move headers: Vec<str>, move body: Vec<u8>) fails { Error } {
+    if !web_url(url) || status < 100 || status > 599 || body.len() > MAX_LENGTH {
+        fail Error { message: "invalid URL response" }
+    }
+    session.runtime.heap.files.responses.insert(url.clone(),GuestResponse { status,headers,body })
+}
+
+priv fn web_url(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+priv fn response_for(fs: Files, url: str, follow: bool) -> GuestResponse fails { Error } {
+    if url.starts_with("file://") {
+        let path = connection_path(url,true)?
+        let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open URL '$url'" } }
+        if fs.entries[id].directory { fail Error { message: "cannot open URL '$url'" } }
+        let size = fs.entries[id].bytes.len()
+        return GuestResponse { status: 0,headers: ["Content-Length: $size\r\n"],body: fs.entries[id].bytes.clone() }
+    }
+    let current = url.clone()
+    let headers: Vec<str> = []
+    for _ in 0..21 {
+        let .Some(response) = fs.responses.lookup(current) else { fail Error { message: "cannot open URL '$current'" } }
+        let location = ""
+        for line in response.headers {
+            if std.text.lower(line).starts_with("location:") { location = line[9..].trim().clone() }
+            headers.push(line.clone())
+        }
+        if !follow || !(response.status is 301 | 302 | 303 | 307 | 308) || location.is_empty() {
+            return GuestResponse { status: response.status,headers,body: response.body }
+        }
+        if location.starts_with("/") && !location.starts_with("//") {
+            let end: u64 = if current.starts_with("https://") { 8 } else { 7 }
+            while end < current.len() && current.byte(end) != '/' { end += 1 }
+            location = "${current[0..end]}$location"
+        }
+        if !web_url(location) { fail Error { message: "unsupported redirect target" } }
+        current = location
+    }
+    fail Error { message: "too many redirects" }
+}
+
+priv fn download_body(fs: Files, url: str) -> Vec<u8> fails { Error } {
+    let response = response_for(fs,url,true)?
+    if response.status >= 400 { fail Error { message: "cannot open URL '$url': HTTP status ${response.status}" } }
+    response.body
+}
+
+priv fn download_files(mut fs: Files, urls: Value, paths: Value, mode: str) -> Value fails { Error } {
+    if urls.kind != .Character || urls.len() == 0 { fail Error { message: "invalid 'url' argument" } }
+    if paths.kind != .Character || paths.len() != urls.len() { fail Error { message: "invalid 'destfile' argument" } }
+    if !(mode is "w" | "wb" | "a" | "ab") { fail Error { message: "invalid 'mode' argument" } }
+    let append = mode.starts_with("a")
+    let statuses = Value { kind: .Integer }
+    let failed: u64 = 0
+    for i in 0..urls.len() {
+        if urls.is_na(i) || paths.is_na(i) { fail Error { message: "invalid URL or destination" } }
+        let data = download_body(fs,urls.text(i)) catch {
+            Error { message,call } => {
+                if urls.len() == 1 { fail Error { message,call } }
+                failed += 1
+                statuses.nums.push(1.0)
+                continue
+            }
+        }
+        let target = write_target(mut fs,paths.text(i),append)?
+        if data.len() > MAX_LENGTH || fs.entries[target].bytes.len() > MAX_LENGTH-data.len() {
+            fail Error { message: "download exceeds session file limit" }
+        }
+        fs.entries[target].bytes.append_copy(data)
+        statuses.nums.push(0.0)
+    }
+    if failed == urls.len() { fail Error { message: "cannot download any files" } }
+    let status = integer(0)
+    if urls.len() > 1 { status.attrs.insert("retvals",statuses) }
+    status
+}
+
+priv fn download_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    initialize_files(mut s.heap.files)
+    if name == "curlGetHeaders" {
+        let slots = match_evaluated(["url","redirect","verify","timeout","TLS"],args,names)?
+        let url = lookup_option(args,slots[0],Value {})
+        if url.kind != .Character || url.len() != 1 || url.is_na(0) { fail Error { message: "invalid 'url' argument" } }
+        let follow = lookup_flag(lookup_option(args,slots[1],logical(true)),"redirect",false)?
+        let _ = lookup_flag(lookup_option(args,slots[2],logical(true)),"verify",false)?
+        let _ = internal_natural(lookup_option(args,slots[3],integer(0)))?
+        let response = response_for(s.heap.files,url.text(0),follow)?
+        let headers = Value { kind: .Character,strings: response.headers }
+        headers.attrs.insert("status",integer(response.status))
+        return headers
+    }
+    let public_call = name == "download.file"
+    let fields: Vec<str> = if public_call { ["url","destfile","method","quiet","mode","cacheOK","extra","headers","..."] }
+        else { ["url","destfile","quiet","mode","cacheOK","headers"] }
+    let slots = match_evaluated(fields,args,names)?
+    let urls = lookup_option(args,slots[0],Value {})
+    let paths = lookup_option(args,slots[1],Value {})
+    let mode = lookup_option(args,slots[if public_call { 4 } else { 3 }],string("w"))
+    if public_call {
+        let method = lookup_option(args,slots[2],string("auto"))
+        if !(method.text(0) is "auto" | "libcurl" | "internal") { fail Error { message: "unsupported download method" } }
+        let headers = lookup_option(args,slots[7],Value {})
+        if headers.len() != headers.names.len() || headers.names.contains("") {
+            fail Error { message: "'headers' must have names and must not be NA" }
+        }
+        s.visible = false
+    }
+    download_files(mut s.heap.files,urls,paths,mode.text(0))?
+}

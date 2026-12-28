@@ -447,7 +447,14 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             let path = io_string(args, names, "file", 1, "")
             let text = "${dput_formatted(x, 60)}\n"
             if argument(names,"file",1) is .Some(i) && args[i].classes.contains("connection") {
-                stream_write(mut s,args[i],text)?
+                let con = args[i]
+                let transient = !con.classes.contains("terminal") && s.heap.files.connections[handle(s.heap.files,con)?].entry.is_none()
+                stream_write(mut s,con,text)?
+                if transient {
+                    let id = handle(s.heap.files,con)?
+                    s.heap.files.connections[id].entry = .None
+                    s.heap.files.connections[id].position = 0
+                }
             } else if path.is_empty() { emit_output(mut s,text)? }
             else { file_cat(mut s.heap.files, path, text, false)? }
             s.visible = false

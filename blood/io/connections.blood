@@ -8,6 +8,12 @@ priv struct Connection {
     closed: bool = false
     text: bool = false
     raw: bool = false
+    status: i64 = 0
+    clients: Vec<u64> = []
+    peer: Option<u64> = .None
+    outgoing: Option<u64> = .None
+    port: u64 = 0
+    timeout: u64 = 60
     pending: Vec<str> = []
     codec: str = ""
     compressed: bool = false
@@ -26,6 +32,16 @@ priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
     // leave both the name and the original contents untouched.
     validate_connection_mode(mode)?
     if fs.connections[id].entry.is_some() { fail Error { message: "connection is already open" } }
+    if fs.connections[id].codec == "url" {
+        if !mode.starts_with("r") || mode.contains("+") { fail Error { message: "URL connections are read-only" } }
+        let bytes = download_body(fs,fs.connections[id].path)?
+        let entry = fs.entries.len()
+        fs.entries.push(FileEntry { bytes })
+        fs.connections[id].entry = .Some(entry)
+        fs.connections[id].mode = mode.clone()
+        return
+    }
+    if fs.connections[id].codec is "pipe" | "fifo" { return open_channel(mut fs,id,mode)? }
     let path = fs.connections[id].path.clone()
     let append = mode.starts_with("a")
     let target = if append || mode.starts_with("w") {
@@ -84,18 +100,20 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
         return Value { kind: .Integer, nums: [(id+3).to_f64()], classes: [class,"connection"],id }
     }
     if name is "pushBack" | "pushBackLength" | "clearPushBack" { return connection_pushback(mut fs,name,args,names)? }
-    if name is "file" | "url" | "gzfile" | "bzfile" | "xzfile" {
+    if name is "pipe" | "fifo" | "file" | "url" | "gzfile" | "bzfile" | "xzfile" {
         let path = io_string(args,names,"description",0,"")
         let mode = io_string(args,names,"open",1,"")
-        path = connection_path(path,name == "url")?
+        let remote = (name is "file" | "url") && web_url(path)
+        if name != "pipe" && !remote { path = connection_path(path,name == "url")? }
+        if name is "pipe" | "fifo" && path.is_empty() { fail Error { message: "invalid 'description' argument" } }
         let id = fs.connections.len()
         if path.is_empty() {
             path = temporary_paths(mut fs, [], [])?.strings[0].clone()
             if mode.is_empty() { mode = "w+" }
         }
         if !mode.is_empty() { validate_connection_mode(mode)? }
-        let filename = canonical(fs,path)
-        let codec = if name == "url" { "file" } else { name.clone() }
+        let filename = if name == "pipe" || remote { path.clone() } else { canonical(fs,path) }
+        let codec = if remote { "url" } else if name == "url" { "file" } else { name.clone() }
         fs.connections.push(Connection { path: filename, mode: "", compressed: (name is "gzfile" | "xzfile" | "bzfile"), codec: codec.clone() })
         if !mode.is_empty() {
             open_connection(mut fs,id,mode) catch {
@@ -122,6 +140,14 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
     if name is "seek" | "isSeekable" | "truncate" { return connection_cursor(mut fs,id,name,args,names)? }
     match name {
         "close" | "close.connection" => {
+            if fs.connections[id].codec == "pipe" && fs.connections[id].entry is .Some(index) {
+                return close_pipe(mut fs,id,index)?
+            }
+            if fs.connections[id].codec == "servsockconn" {
+                let clients = fs.connections[id].clients.clone()
+                for client in clients { fs.connections[client].peer = .Some(id) }
+                fs.connections[id].clients.clear()
+            }
             if fs.connections[id].backing is .Some(backing) && fs.connections[id].entry is .Some(plain) {
                 if connection_can_write(fs.connections[id].mode) {
                     let compressed = if fs.connections[id].codec == "xzfile" {
@@ -160,6 +186,13 @@ priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
         let mode = fs.connections[id].mode
         if !connection_can_write(mode) { fail Error { message: "cannot write to this connection" } }
         let .Some(index) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+        if fs.connections[id].outgoing is .Some(outgoing) {
+            if fs.connections[id].peer is .Some(peer) && fs.connections[peer].closed {
+                fail Error { message: "broken pipe" }
+            }
+            return queued_write(mut fs,outgoing,data)?
+        }
+        if fs.entries[index].queue { return queued_write(mut fs,index,data)? }
         offset = if mode.starts_with("a") || fs.connections[id].text {
             fs.entries[index].bytes.len()
         } else { fs.connections[id].position }
@@ -198,7 +231,8 @@ priv fn read_cursor(mut fs: Files, con: Value) -> ReadCursor fails { Error } {
     let mode = fs.connections[id].mode
     if !mode.starts_with("r") && !mode.contains("+") { fail Error { message: "cannot read from this connection" } }
     let .Some(entry) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
-    ReadCursor { entry, handle_id: .Some(id), offset: std.num.min(fs.connections[id].position, fs.entries[entry].bytes.len()) }
+    let position = if fs.entries[entry].queue { fs.entries[entry].head } else { fs.connections[id].position }
+    ReadCursor { entry, handle_id: .Some(id), offset: std.num.min(position,fs.entries[entry].bytes.len()) }
 }
 
 priv fn write_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

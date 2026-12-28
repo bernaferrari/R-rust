@@ -47,13 +47,5 @@ tools	Call	C_startHTTPD	startHTTPD	2	0	-
 tools	Call	C_stopHTTPD	stopHTTPD	0	0	-
 utils	External	C_dataentry	dataentry	2	0	-
 utils	External	C_dataviewer	dataviewer	2	0	-
-utils	External	C_download	download	6	0	-
 utils	External	C_edit	edit	4	0	-
 utils	External	C_fileedit	fileedit	3	0	-
-utils	Call	C_nsl	nsl	1	0	-
-utils	Call	C_sockclose	sockclose	1	0	-
-utils	Call	C_sockconnect	sockconnect	2	0	-
-utils	Call	C_socklisten	socklisten	1	0	-
-utils	Call	C_sockopen	sockopen	1	0	-
-utils	Call	C_sockread	sockread	2	0	-
-utils	Call	C_sockwrite	sockwrite	2	0	-

@@ -1,0 +1,90 @@
+namespace rblood
+
+// The embedder supplies code, R controls its lifetime. A guest file can
+// never acquire executable authority just by being named like a library.
+priv struct BloodLibrary {
+    path: str
+    package: str
+    symbols: Vec<RoutineSpec>
+    active: bool = false
+}
+
+pub fn Session.register_library(mut session: Session, path: str, routines: Vec<BloodRoutine>) fails { Error } {
+    if path.is_empty() || routines.is_empty() { fail Error { message: "invalid Blood library" } }
+    let key = canonical(session.runtime.heap.files,path)
+    let package = routines[0].package
+    for lib in session.runtime.libraries {
+        if lib.path == key || lib.package == package { fail Error { message: "duplicate Blood library" } }
+    }
+    for existing in session.runtime.routines {
+        if existing.package == package { fail Error { message: "package already registered" } }
+    }
+    let entries: Vec<RoutineSpec> = []
+    for item in routines {
+        if item.package != package { fail Error { message: "inconsistent library owner" } }
+        let spec = checked_routine(item)?
+        for other in entries {
+            if other.symbol == spec.symbol && other.interface == spec.interface {
+                fail Error { message: "duplicate registered routine" }
+            }
+        }
+        entries.push(spec)
+    }
+    session.runtime.libraries.push(BloodLibrary { path: key, package: package.clone(),symbols: entries })
+}
+
+priv fn checked_routine(routine: BloodRoutine) -> RoutineSpec fails { Error } {
+    if !valid_alt_name(routine.package) || !valid_alt_name(routine.symbol) || routine.arity > MAX_LENGTH {
+        fail Error { message: "invalid Blood routine" }
+    }
+    RoutineSpec { package: routine.package.clone(),symbol: routine.symbol.clone(),interface: routine.interface,
+        arity: routine.arity.to_i64(),callback: .Some(routine.invoke) }
+}
+
+priv fn dll_info(package: str, path: str) -> Value {
+    let info = Value { kind: .List,classes: ["DLLInfo"],names: ["name","dynamicLookup"],items: [string(package),logical(false)] }
+    if !path.is_empty() { model_add(mut info,"path",string(path)) }
+    info
+}
+
+priv fn load_library(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let load = name == "dyn.load"
+    let fields: Vec<str> = if load { ["x","local","now","DLLpath"] } else { ["x"] }
+    let slots = match_evaluated(fields,args,names)?
+    let x = lookup_option(args,slots[0],Value {})
+    if x.kind != .Character || x.len() != 1 || x.is_na(0) { fail Error { message: "invalid 'x' argument" } }
+    if load {
+        let _ = lookup_flag(lookup_option(args,slots[1],logical(true)),"local",false)?
+        let _ = lookup_flag(lookup_option(args,slots[2],logical(true)),"now",false)?
+    }
+    let path = canonical(s.heap.files,x.text(0))
+    for i in 0..s.libraries.len() {
+        if s.libraries[i].path != path { continue }
+        let package = s.libraries[i].package.clone()
+        if load {
+            if !s.libraries[i].active {
+                s.library_generation += 1
+                for item in s.libraries[i].symbols {
+                    let entry = item.clone()
+                    entry.generation = s.library_generation
+                    entry.path = path.clone()
+                    s.routines.push(entry)
+                }
+                s.libraries[i].active = true
+            }
+            s.visible = false
+            return dll_info(package,path)
+        }
+        if !s.libraries[i].active { break }
+        let keep: Vec<RoutineSpec> = []
+        for item in s.routines {
+            if item.path != path { keep.push(item.clone()) }
+        }
+        s.routines = keep
+        s.libraries[i].active = false
+        s.visible = false
+        return Value {}
+    }
+    if load { fail Error { message: "unable to load shared object '$path': unregistered Blood library" } }
+    fail Error { message: "shared object '$path' was not loaded" }
+}

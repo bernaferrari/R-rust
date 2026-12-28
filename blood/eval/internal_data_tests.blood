@@ -66,3 +66,10 @@ test "pretty exposes unit indices for the base wrapper" {
     assert ticks.names == ["ns","nu","n","unit"]
     assert ticks.items[3].nums == [2.0] && ticks.items[2].nums == [5.0]
 }
+
+test "bin codes coerce inputs and compare missing breakpoints as NaN" {
+    let s = Session.new()
+    assert s.run(".bincode(c(0,1,2),c(0,NA_real_,2),include.lowest=TRUE)")?.nums == [1.0,1.0,1.0]
+    assert s.run(".bincode(c('1','2'),0:2)")?.nums == [1.0,2.0]
+    assert (try s.run(".bincode(1,0:2,right=NA)")).is_err()
+}

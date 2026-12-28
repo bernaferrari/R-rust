@@ -33,3 +33,35 @@ priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
     store_local(mut s, 2, "mean.default", Value { kind: .Builtin, strings: ["mean.default"] })?
     fun
 }
+
+// Ordinary base closures expose defaults to formals() and preserve lazy
+// argument matching. The head of each forwarding call is the Blood builtin
+// value itself, so resolving the wrapper's own name cannot recurse.
+priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+    let fun = if name == "alist" {
+        eval_text(mut s,2,"function(...) as.list(sys.call())[-1L]")?
+    } else {
+        let params = Value { kind: .List,pairlist: true,names: ["x"],items: [Value { kind: .Missing }] }
+        if name == "dput" {
+            model_add(mut params,"file",string(""))
+            model_add(mut params,"control",as_call([symbol("c"),string("keepNA"),string("keepInteger"),string("niceNames"),string("showAttributes")],[])?)
+        } else {
+            model_add(mut params,"q",as_call([symbol("getOption"),string("useFancyQuotes")],[])?)
+        }
+        let items: Vec<Value> = [Value { kind: .Builtin,strings: [name.clone()] }]
+        for arg in params.names { items.push(symbol(arg)) }
+        let body = as_call(move items,[])?
+        build_function(mut s,2,params,body)?
+    }
+    store_local(mut s,2,name,fun.clone())?
+    fun
+}
+
+test "base wrapper defaults, field names and lazy syntax remain observable" {
+    let s = Session.new()
+    assert s.run("identical(body(alist),quote(as.list(sys.call())[-1L]))")?.nums == [1.0]
+    assert s.run("names(formals(sQuote))")?.strings == ["x","q"]
+    assert s.run("names(formals(dput))")?.strings == ["x","file","control"]
+    assert s.run("f <- function(...) match.call(expand.dots=FALSE); f(abc=1)$$...$$abc")?.nums == [1.0]
+    assert s.run("dQuote('x',c('<','>','[',']'))")?.text(0) == "[x]"
+}

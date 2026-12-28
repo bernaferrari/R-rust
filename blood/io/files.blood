@@ -8,7 +8,10 @@ priv struct Files {
     entries: Vec<FileEntry> = []
     links: Map<str, str> = Map.new()
     connections: Vec<Connection> = []
+    responses: Map<str,GuestResponse> = Map.new()
     variables: Map<str, str> = Map.new()
+    pipe_output: str = ""
+    pipe_errors: str = ""
     cwd: str = "/home/r"
     counter: u64 = 0
     mask: u64 = 18
@@ -16,6 +19,8 @@ priv struct Files {
 
 priv struct FileEntry {
     bytes: Vec<u8> = []
+    queue: bool = false
+    head: u64 = 0
     directory: bool = false
     mode: u64 = 420
     modified: f64 = 0.0
