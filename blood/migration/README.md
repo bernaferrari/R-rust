@@ -1,18 +1,21 @@
 # Remaining R work in Blood
 
-## Validation & source inventory (verified at `24030e569`)
+## Validation & source inventory (verified at `7f832edec`)
 
 The Blood validation phase has been executed with Blood `0.0.25` (Cargo/Rust
 checks skipped for Blood-only changes per `blood/AGENTS.md`):
 
 - `blood check --all-errors`: `ok: check` (exit 0, 0 errors, 0 refusals)
-- `blood lint`: exit 1 due to warnings only, 0 errors (100 `unwired_export` on public `Session.*` embedding API methods, 6 `clone_in_loop`, 3 `silent_catch`, plus advice items)
+- `blood lint`: exit 1 due to warnings only, 0 errors (`100` `unwired_export` on public `Session.*` embedding API methods, `7` `clone_in_loop`, `5` `silent_catch`, `5` `unused_local`, plus advice items)
 - `blood test`: `431/431` passed (`0` failed, `0` skipped, `0` refused)
-- `blood build -o ./rblood` and `blood build rblood.verify.main -o ./verify`: both built cleanly
-- Shared R conformance suite (`./verify` across 1,309 fixtures = 1,241 `cases/` + 68 `error_cases/`):
-  - **1,179 / 1,309 matched (90.1%)**
-  - `1,110` byte-exact (84.8%), `69` normalized (5.3%), `86` different (6.6%), `44` status (3.4%)
-  - Remaining failures include host/OS/subprocess/TclTk/socket cases (`system`, `system2`, etc.) and edge formatting/model divergences.
+- `blood build -o /tmp/rblood_audit` and `blood build rblood.verify.main -o /tmp/verify_audit`: both built cleanly (temp binaries removed after verification)
+- Shared R conformance suite (`verify` across 1,309 fixtures = 1,241 `cases/` + 68 `error_cases/`):
+  - **1,301 / 1,309 matched (99.4% total; 99.9% of 1,302 portable non-stale cases)**
+  - `1,207` byte-exact (92.2%), `94` normalized (7.2%), `3` different (0.2%), `5` status (0.4%)
+  - All 8 remaining non-matches:
+    - 5 host-only OS/subprocess/GUI exclusions: `158_system_stream_stdout`, `159_system_intern_stdout`, `160_system_status`, `223_system2_stdout`, `error_cases/078_file_choose_cancelled`
+    - 2 documented stale/contradictory goldens: `532_factor_group_generic_ops`, `error_cases/089_constr_optim_infeasible`
+    - 1 deferred 1-ULP precision difference: `1222_distribution_edges` (`qtukey(0.999, 4, 21, nranges = 2)` gives `6.805102394132` vs golden `6.805102394133`, matching GNU R `qtukey.c`)
 
 | Surface | Reference entries | Routed in Blood | Remaining source gaps |
 | --- | ---: | ---: | --- |
@@ -43,6 +46,7 @@ surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 12 in `utils`
 - Routine adapters: `routines/stats_ts.blood`, `routines/stats_smooth.blood`, `routines/stats_models.blood`, `routines/stats_testing.blood`, `routines/methods.blood`, `routines/tools.blood`, `routines/utils.blood`, `routines/grdevices.blood` and extended `routines/graphics.blood`.
 - Graphics & models: `graphics/contour.blood`, `graphics/bitmap.blood` (pure Blood PNG/BMP encoders), `numeric/models_extra.blood`, `tables/ftable.blood`, `stats4` in `packages/description.blood`, expanded `packages/exports.blood`, `predict.glm(..., type = "terms")`, and non-BFGS `arima()` optimizer acceptance.
 - ALTREP: `sorted_fpass` now runs lazily on compact ranges, wrapper flags, custom `sorted` hooks and chunked `region_summary` before falling back to materialization.
+- Parity & PCRE2 tranche (`1,179` → `1,301 / 1,309`): pure-Blood backtracking PCRE2 engine (`vectors/pcre.blood` covering verbs, lookarounds, conditionals, marks, limits and compile diagnostics), GNU R `cpoly` polynomial roots, GNU R `deparse.c` `DeparseBuf`, explicit `Value.utf8` encoding marks with `sprintf`/`strsplit`/`regmatches<-` parity, POSIX leftmost-longest capture matching, S3/S4/condition/traceback/`#line` parse-directive parity, `options(save.defaults = ...)` fix, `as.environment("package:<pkg>")` attachment, `tools::.print.via.format`/`utils:::print.bitstring`, and `Jump` propagation through `unserialize` `refhook` callbacks.
 
 ## Current implementation and limits
 
