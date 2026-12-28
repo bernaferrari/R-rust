@@ -1,0 +1,594 @@
+namespace rblood
+
+// Pure Blood port of PORT reverse-communication optimizer (nlminb),
+// translated from crates/r-stats/src/port/ (R port.c / portsrc.f).
+
+priv const P_L: u64 = 71
+priv const P_PIVOT: u64 = 59
+priv const P_DTOL: u64 = 58
+priv const P_DTYPE: u64 = 15
+priv const P_EPSLON: u64 = 18
+priv const P_PHMNFC: u64 = 19
+priv const P_PHMXFC: u64 = 20
+priv const P_DGNORM: u64 = 0
+priv const P_TOOBIG: u64 = 1
+priv const P_DSTNRM: u64 = 1
+priv const P_IVNEED: u64 = 2
+priv const P_DST0: u64 = 2
+priv const P_GTSTEP: u64 = 3
+priv const P_VNEED: u64 = 3
+priv const P_MODEL: u64 = 4
+priv const P_STPPAR: u64 = 4
+priv const P_NFCALL: u64 = 5
+priv const P_NREDUC: u64 = 5
+priv const P_NFGCAL: u64 = 6
+priv const P_PREDUC: u64 = 6
+priv const P_RADINC: u64 = 7
+priv const P_RADIUS: u64 = 7
+priv const P_RESTOR: u64 = 8
+priv const P_RAD0: u64 = 8
+priv const P_F: u64 = 9
+priv const P_STAGE: u64 = 9
+priv const P_STGLIM: u64 = 10
+priv const P_FDIF: u64 = 10
+priv const P_SWITCH: u64 = 11
+priv const P_FLSTGD: u64 = 11
+priv const P_XIRC: u64 = 12
+priv const P_F0: u64 = 12
+priv const P_GTSLST: u64 = 13
+priv const P_PLSTGD: u64 = 14
+priv const P_RADFAC: u64 = 15
+priv const P_MXFCAL: u64 = 16
+priv const P_RELDX: u64 = 16
+priv const P_MXITER: u64 = 17
+priv const P_DSTSAV: u64 = 17
+priv const P_DECFAC: u64 = 21
+priv const P_INCFAC: u64 = 22
+priv const P_RDFCMN: u64 = 23
+priv const P_INITH: u64 = 24
+priv const P_RDFCMX: u64 = 24
+priv const P_TUNER1: u64 = 25
+priv const P_TUNER2: u64 = 26
+priv const P_TUNER3: u64 = 27
+priv const P_G: u64 = 27
+priv const P_IRC: u64 = 28
+priv const P_TUNER4: u64 = 28
+priv const P_NGCALL: u64 = 29
+priv const P_TUNER5: u64 = 29
+priv const P_NITER: u64 = 30
+priv const P_AFCTOL: u64 = 30
+priv const P_MLSTGD: u64 = 31
+priv const P_RFCTOL: u64 = 31
+priv const P_KAGQT: u64 = 32
+priv const P_XCTOL: u64 = 32
+priv const P_NWTSTP: u64 = 33
+priv const P_XFTOL: u64 = 33
+priv const P_MODE: u64 = 34
+priv const P_LMAX0: u64 = 34
+priv const P_LMAXS: u64 = 35
+priv const P_DG: u64 = 36
+priv const P_SCTOL: u64 = 36
+priv const P_DINIT: u64 = 37
+priv const P_STEP: u64 = 39
+priv const P_STLSTG: u64 = 40
+priv const P_LMAT: u64 = 41
+priv const P_ETA0: u64 = 41
+priv const P_X0: u64 = 42
+priv const P_BIAS: u64 = 42
+priv const P_GTHG: u64 = 43
+priv const P_GRDFAC: u64 = 44
+priv const P_NEXTIV: u64 = 45
+priv const P_NWTFAC: u64 = 45
+priv const P_NEXTV: u64 = 46
+priv const P_NC: u64 = 47
+priv const P_G0: u64 = 47
+priv const P_CNVCOD: u64 = 54
+priv const P_SGIRC: u64 = 56
+priv const P_PERM: u64 = 57
+
+priv struct PortState {
+    n: u64
+    bounded: bool
+    has_grad: bool
+    has_hess: bool
+    x0: u64
+    step: u64
+    saved: u64
+    g0: u64
+    newton: u64
+    dg: u64
+    gradient: u64
+    x: Vec<f64>
+    d: Vec<f64>
+    lo: Vec<f64>
+    hi: Vec<f64>
+    g: Vec<f64>
+    h: Vec<f64>
+    iv: Vec<i64>
+    v: Vec<f64>
+}
+
+priv fn port_row(i: u64) -> u64 { P_L + i * (i + 1) / 2 }
+
+priv fn port_madd(a: f64, b: f64, c: f64) -> f64 { a * b + c }
+
+priv fn port_ddot(v: Vec<f64>, a: u64, b: u64, len: u64) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..len { acc += v[a + i] * v[b + i] }
+    acc
+}
+
+priv fn port_ddot_slices(a: Vec<f64>, a0: u64, b: Vec<f64>, b0: u64, len: u64) -> f64 {
+    let acc: f64 = 0.0
+    for i in 0..len { acc += a[a0 + i] * b[b0 + i] }
+    acc
+}
+
+priv fn port_dnrm2(v: Vec<f64>, start: u64, len: u64) -> f64 {
+    let scale: f64 = 0.0
+    let ssq: f64 = 1.0
+    for i in 0..len {
+        let ax = v[start + i].abs()
+        if ax == 0.0 { continue }
+        if scale < ax {
+            let r = scale / ax
+            ssq = 1.0 + ssq * r * r
+            scale = ax
+        } else {
+            let r = ax / scale
+            ssq += r * r
+        }
+    }
+    scale * ssq.sqrt()
+}
+
+priv fn port_copy_within(mut v: Vec<f64>, src: u64, dst: u64, len: u64) {
+    if src == dst || len == 0 { return }
+    let tmp: Vec<f64> = Vec.from_fn(len) { i => v[src + i] }
+    for i in 0..len { v[dst + i] = tmp[i] }
+}
+
+priv fn port_rotate_left_i64(mut a: Vec<i64>, start: u64, end: u64) {
+    if end <= start + 1 { return }
+    let first = a[start]
+    for i in start..(end - 1) { a[i] = a[i + 1] }
+    a[end - 1] = first
+}
+
+priv fn port_rotate_left_f64(mut a: Vec<f64>, start: u64, end: u64) {
+    if end <= start + 1 { return }
+    let first = a[start]
+    for i in start..(end - 1) { a[i] = a[i + 1] }
+    a[end - 1] = first
+}
+
+priv fn port_coord(ps: PortState, i: u64) -> u64 {
+    if !ps.bounded { i }
+    else { ps.iv[P_PIVOT + i].abs().to_u64() - 1 }
+}
+
+priv fn port_grad_at(ps: PortState, i: u64) -> f64 {
+    if ps.has_grad { ps.g[i] } else { ps.v[ps.gradient + i] }
+}
+
+priv fn port_defaults(kind: i64, mut v: Vec<f64>, offset: u64) {
+    let eps = std.f64.EPSILON
+    let root = eps.sqrt()
+    let cube = eps.pow(1.0 / 3.0)
+    let base: Vec<f64> = [
+        0.1, -0.1, 0.1, 0.5, 2.0, 0.1, 4.0, 0.1, 1e-4, 0.75, 0.5, 0.75,
+        1e-20, 1e-10, root, 100.0 * eps, 1.0, 1.0, 1e-10, -1.0, 1e-6, 1.0, 0.6,
+    ]
+    for i in 0..base.len() { v[offset + 18 + i] = base[i] }
+    if kind == 1 {
+        v[offset + P_DINIT] = 0.0
+        v[offset + 41] = cube
+        v[offset + 42] = root
+        v[offset + 43] = root
+        v[offset + 44] = 1.5
+        v[offset + 45] = (1.7976931348623157e308f64 / 256.0).sqrt() * 16.0
+        v[offset + 46] = 1e-6
+        v[offset + 48] = 1e-3
+        v[offset + 49] = 1e-4
+    } else {
+        v[offset + P_ETA0] = 1000.0 * eps
+        v[offset + P_BIAS] = 0.8
+    }
+}
+
+priv fn port_ivset(kind: i64, mut iv: Vec<i64>, mut v: Vec<f64>) fails { Error } {
+    if iv.is_empty() { fail Error { message: "empty PORT integer workspace" } }
+    if iv.len() > 20 { iv[20] = 0 }
+    if iv.len() > 50 { iv[50] = kind }
+    let miniv: u64 = if kind == 1 { 82 } else if kind == 2 { 59 } else { 103 }
+    let minv: u64 = if kind == 1 { 98 } else if kind == 2 { 71 } else if kind == 3 { 101 } else { 85 }
+    if kind < 1 || kind > 4 { fail Error { message: "PORT algorithm must be 1, 2, 3, or 4" } }
+    if iv.len() < miniv { iv[0] = 15; return }
+    if v.len() < minv { iv[0] = 16; return }
+    port_defaults((kind - 1) % 2 + 1, mut v, 0)
+    iv[0] = 12
+    if kind > 2 { fail Error { message: "port algorithms 3 or higher are not supported" } }
+    iv[2] = 0; iv[43] = miniv.to_i64(); iv[44] = minv.to_i64(); iv[41] = minv.to_i64() + 1
+    iv[16] = 200; iv[17] = 150; iv[18] = 0; iv[19] = 1; iv[57] = miniv.to_i64() + 1
+    iv[21] = 0; iv[22] = 0; iv[3] = 0; iv[23] = 1
+    if kind == 2 {
+        iv[15] = 0; iv[24] = 1; iv[51] = 0; iv[52] = 0; iv[49] = 25; iv[48] = 47
+        v[P_AFCTOL] = 0.0
+    }
+}
+
+priv fn port_check(mut iv: Vec<i64>, mut v: Vec<f64>, d: Vec<f64>) {
+    port_defaults(2, mut v, 28)
+    iv[53] = 0
+    iv[37] = d.len().to_i64()
+    let eps = std.f64.EPSILON
+    let tiny = 2.2250738585072014e-308
+    let big = 1.7976931348623157e308
+    let los: Vec<f64> = [1e-3, -0.99, 1e-3, 0.01, 1.2, 0.01, 1.2, 0.0, 0.0, 1e-3, -1.0, eps, 0.0, eps, 0.0, 0.0, tiny, tiny, 0.0, -10.0, 0.0, 0.0, 0.0, eps, 0.0]
+    let his: Vec<f64> = [0.9, -1e-3, 10.0, 0.8, 100.0, 0.8, 100.0, 0.5, 0.5, 1.0, 1.0, big, big, 0.1, 1.0, 1.0, big, big, 1.0, big, big, big, 1.0, 1.0, 1.0]
+    for i in 0..los.len() {
+        let val = v[18 + i]
+        if !(val >= los[i] && val <= his[i]) { iv[0] = (19 + i).to_i64() }
+    }
+    if iv[49] != 25 {
+        iv[0] = 51
+    } else if iv[15] <= 0 && v[P_DINIT] <= 0.0 {
+        for x in d {
+            if x.is_nan() || x <= 0.0 { iv[0] = 18; break }
+        }
+    }
+}
+
+priv fn port_transpose(mut v: Vec<f64>, n: u64, x: u64, y: u64) {
+    for i in 0..n {
+        let yi = v[y + i]
+        v[x + i] = 0.0
+        let ri = port_row(i)
+        for j in 0..=i {
+            v[x + j] = port_madd(yi, v[ri + j], v[x + j])
+        }
+    }
+}
+
+priv fn port_multiply(mut v: Vec<f64>, n: u64, x: u64, y: u64) {
+    let i = n
+    while i > 0 {
+        i -= 1
+        v[x + i] = port_ddot(v, port_row(i), y, i + 1)
+    }
+}
+
+priv fn port_solve(mut v: Vec<f64>, n: u64, x: u64, y: u64) {
+    let i: u64 = 0
+    while i < n && v[y + i] == 0.0 {
+        v[x + i] = 0.0
+        i += 1
+    }
+    if i == n { return }
+    v[x + i] = v[y + i] / v[port_row(i) + i]
+    for j in (i + 1)..n {
+        let rj = port_row(j)
+        let t = port_ddot(v, rj, x, j)
+        v[x + j] = (v[y + j] - t) / v[rj + j]
+    }
+}
+
+priv fn port_backsolve(mut v: Vec<f64>, n: u64, x: u64) {
+    let i = n
+    while i > 0 {
+        i -= 1
+        let ri = port_row(i)
+        let xi = v[x + i] / v[ri + i]
+        v[x + i] = xi
+        if xi != 0.0 {
+            for j in 0..i {
+                v[x + j] = port_madd(-xi, v[ri + j], v[x + j])
+            }
+        }
+    }
+}
+
+priv fn port_shift(mut v: Vec<f64>, k: u64, p: u64, w: u64) {
+    if k + 1 >= p { return }
+    port_copy_within(mut v, port_row(k), w, k + 1)
+    let wj = v[w + k]
+    for j in k..(p - 1) {
+        let r = port_row(j + 1)
+        port_copy_within(mut v, r, port_row(j), j)
+        let a = v[r + j]
+        let b = v[r + j + 1]
+        let x: f64 = 0.0
+        let z: f64 = 0.0
+        if b == 0.0 {
+            v[r - 1] = a
+        } else {
+            let t = a.abs() + b.abs()
+            let a1 = a / t
+            let b1 = b / t
+            let c = port_madd(a1, a1, b1 * b1).sqrt()
+            if a1 > 0.0 { c = -c }
+            a1 -= c
+            z = b1 / a1
+            x = a1 / c
+            let y = b1 / c
+            v[r - 1] = t * c
+            for i in (j + 2)..p {
+                let idx = port_row(i) + j
+                let hh = port_madd(v[idx], x, v[idx + 1] * y)
+                v[idx] += hh
+                v[idx + 1] = port_madd(hh, z, v[idx + 1])
+            }
+        }
+        let t = x * wj
+        v[w + j] = wj + t
+        wj = t * z
+    }
+    v[w + p - 1] = wj
+    port_copy_within(mut v, w, port_row(p - 1), p)
+}
+
+priv fn port_prediction(pred: f64, t1: f64, t2: f64, gnorm: f64, ghinvg: f64, gthg: f64) -> f64 {
+    let t = port_madd(-t1 * gnorm, (t2 + 1.0) * gnorm, pred)
+    let t = port_madd(-t2 * (1.0 + 0.5 * t2), ghinvg, t)
+    port_madd(-0.5, (gthg * t1) * (gthg * t1), t)
+}
+
+priv fn port_update(mut ps: PortState) {
+    let n = ps.n
+    let s = ps.step
+    let w = ps.newton
+    let z = ps.x0
+    let y = ps.g0
+    let beta = ps.saved
+    port_transpose(mut ps.v, n, w, s)
+    let shs = port_ddot(ps.v, w, w, n)
+    let ys = port_ddot(ps.v, y, s, n)
+    let cy: f64 = 0.0
+    let cs: f64 = 0.0
+    if ys >= 0.1 * shs {
+        cy = 1.0 / (ys.sqrt() * shs.sqrt())
+        cs = 1.0 / shs
+    } else {
+        let theta = 0.9 * shs / (shs - ys)
+        let epsrt = 0.1f64.sqrt()
+        cy = theta / (shs * epsrt)
+        cs = (1.0 + (theta - 1.0) / epsrt) / shs
+    }
+    port_solve(mut ps.v, n, z, y)
+    for i in 0..n {
+        ps.v[z + i] = port_madd(cy, ps.v[z + i], -cs * ps.v[w + i])
+    }
+    let nu: f64 = 1.0
+    let eta: f64 = 0.0
+    let sum: f64 = 0.0
+    let jr = n - 1
+    while jr > 0 {
+        jr -= 1
+        sum = port_madd(ps.v[w + jr + 1], ps.v[w + jr + 1], sum)
+        ps.v[y + jr] = sum
+    }
+    for j in 0..(n - 1) {
+        let wj = ps.v[w + j]
+        let a = port_madd(nu, ps.v[z + j], -eta * wj)
+        let theta = port_madd(a, wj, 1.0)
+        let t = a * ps.v[y + j]
+        let lj = port_madd(theta, theta, a * t).sqrt()
+        if theta > 0.0 { lj = -lj }
+        ps.v[y + j] = lj
+        let b = port_madd(theta, wj, t)
+        ps.v[s + j] = b * nu / lj
+        ps.v[beta + j] = port_madd(-b, eta, a) / lj
+        nu = -nu / lj
+        eta = -(eta + (a * a) / (theta - lj)) / lj
+    }
+    let end = n - 1
+    ps.v[y + end] = port_madd(port_madd(nu, ps.v[z + end], -eta * ps.v[w + end]), ps.v[w + end], 1.0)
+    let j = n
+    while j > 0 {
+        j -= 1
+        let lj = ps.v[y + j]
+        let jj = port_row(j) + j
+        let ljj = ps.v[jj]
+        ps.v[jj] = lj * ljj
+        let wj = ps.v[w + j]
+        ps.v[w + j] = ljj * wj
+        let zj = ps.v[z + j]
+        ps.v[z + j] = ljj * zj
+        for i in (j + 1)..n {
+            let ij = port_row(i) + j
+            let lij = ps.v[ij]
+            ps.v[ij] = port_madd(ps.v[s + j], ps.v[z + i], port_madd(lj, lij, ps.v[beta + j] * ps.v[w + i]))
+            ps.v[w + i] = port_madd(lij, wj, ps.v[w + i])
+            ps.v[z + i] = port_madd(lij, zj, ps.v[z + i])
+        }
+    }
+}
+
+priv fn port_dogleg(mut ps: PortState, p: u64) {
+    let dg = ps.dg
+    let newton = ps.newton
+    let step = ps.step
+    let nwtnrm = ps.v[P_DST0]
+    let ratio = if nwtnrm > 0.0 { ps.v[P_RADIUS] / nwtnrm } else { 1.0 }
+    let gnorm = ps.v[P_DGNORM]
+    let ghinvg = 2.0 * ps.v[P_NREDUC]
+    ps.v[P_GRDFAC] = 0.0
+    ps.v[P_NWTFAC] = 0.0
+    if ratio >= 1.0 {
+        ps.v[P_STPPAR] = 0.0
+        ps.v[P_DSTNRM] = nwtnrm
+        ps.v[P_GTSTEP] = -ghinvg
+        ps.v[P_PREDUC] = ps.v[P_NREDUC]
+        ps.v[P_NWTFAC] = -1.0
+        for i in 0..p { ps.v[step + i] = -ps.v[newton + i] }
+        return
+    }
+    ps.v[P_DSTNRM] = ps.v[P_RADIUS]
+    let cfact = (gnorm / ps.v[P_GTHG]) * (gnorm / ps.v[P_GTHG])
+    let cnorm = gnorm * cfact
+    let relax = port_madd(-ps.v[P_BIAS], 1.0 - gnorm * cnorm / ghinvg, 1.0)
+    if ratio >= relax {
+        ps.v[P_STPPAR] = 1.0 - (ratio - relax) / (1.0 - relax)
+        ps.v[P_GTSTEP] = -ratio * ghinvg
+        ps.v[P_PREDUC] = ratio * (1.0 - 0.5 * ratio) * ghinvg
+        ps.v[P_NWTFAC] = -ratio
+        for i in 0..p { ps.v[step + i] = -ratio * ps.v[newton + i] }
+    } else if cnorm >= ps.v[P_RADIUS] {
+        let t = -ps.v[P_RADIUS] / gnorm
+        ps.v[P_GRDFAC] = t
+        ps.v[P_STPPAR] = 1.0 + cnorm / ps.v[P_RADIUS]
+        ps.v[P_GTSTEP] = -ps.v[P_RADIUS] * gnorm
+        let gr = ps.v[P_GTHG] / gnorm
+        ps.v[P_PREDUC] = ps.v[P_RADIUS] * port_madd(-0.5 * ps.v[P_RADIUS], gr * gr, gnorm)
+        for i in 0..p { ps.v[step + i] = t * ps.v[dg + i] }
+    } else {
+        let ctrnwt = cfact * relax * ghinvg / gnorm
+        let t1 = port_madd(-gnorm, cfact * cfact, ctrnwt)
+        let t2 = port_madd(-gnorm, cfact * cfact, ps.v[P_RADIUS] * (ps.v[P_RADIUS] / gnorm))
+        let tr = relax * nwtnrm
+        let femnsq = port_madd(tr / gnorm, tr, -ctrnwt) - t1
+        let t = t2 / (t1 + port_madd(t1, t1, femnsq * t2).sqrt())
+        let s1 = (t - 1.0) * cfact
+        let s2 = -t * relax
+        ps.v[P_GRDFAC] = s1
+        ps.v[P_NWTFAC] = s2
+        ps.v[P_STPPAR] = 2.0 - t
+        ps.v[P_GTSTEP] = port_madd(s1, gnorm * gnorm, s2 * ghinvg)
+        let tt = port_madd(-s1 * gnorm, (s2 + 1.0) * gnorm, -s2 * (1.0 + 0.5 * s2) * ghinvg)
+        let gt = ps.v[P_GTHG] * s1
+        ps.v[P_PREDUC] = port_madd(-0.5, gt * gt, tt)
+        for i in 0..p { ps.v[step + i] = port_madd(s1, ps.v[dg + i], s2 * ps.v[newton + i]) }
+    }
+}
+
+priv fn port_unbounded_step(mut ps: PortState) {
+    let n = ps.n
+    let step = ps.step
+    let newton = ps.newton
+    let dg = ps.dg
+    if ps.iv[P_KAGQT] < 0 {
+        for i in 0..n { ps.v[newton + i] = port_grad_at(ps, i) }
+        port_solve(mut ps.v, n, newton, newton)
+        ps.v[P_NREDUC] = 0.5 * port_ddot(ps.v, newton, newton, n)
+        port_backsolve(mut ps.v, n, newton)
+        for i in 0..n {
+            ps.v[step + i] = ps.v[newton + i] * ps.d[i]
+            ps.v[dg + i] /= ps.d[i]
+        }
+        ps.v[P_DST0] = port_dnrm2(ps.v, step, n)
+        port_transpose(mut ps.v, n, step, dg)
+        ps.v[P_GTHG] = port_dnrm2(ps.v, step, n)
+        ps.iv[P_KAGQT] = 0
+    }
+    port_dogleg(mut ps, n)
+}
+
+priv fn port_bounded_step(mut ps: PortState) {
+    let n = ps.n
+    let x0 = ps.x0
+    let step = ps.step
+    let newton = ps.newton
+    let dg = ps.dg
+    let td = x0 + n
+    let dst = step + n
+    let tg = dg + n
+    let w = newton + n
+    let pc = ps.iv[P_NC].to_u64()
+    let saved = ps.v[P_DGNORM]
+    ps.v[P_DSTNRM] = 0.0
+    let dnwtst = ps.v[P_DST0]
+    let nred = if ps.iv[P_KAGQT] < 0 { 0.0 } else { ps.v[P_NREDUC] }
+    let pred: f64 = 0.0
+    ps.v[P_STPPAR] = 0.0
+    let rad = ps.v[P_RADIUS]
+    let p = pc
+    if pc == 0 {
+        dnwtst = 0.0
+    } else {
+        for i in 0..n {
+            let j = port_coord(ps, i)
+            ps.v[td + i] = ps.d[j]
+            ps.v[tg + i] = port_grad_at(ps, j)
+        }
+        for i in 0..pc { ps.v[dst + i] = 0.0 }
+    }
+    while p > 0 {
+        port_solve(mut ps.v, p, newton, tg)
+        let ghinvg = port_ddot(ps.v, newton, newton, p)
+        ps.v[P_NREDUC] = 0.5 * ghinvg
+        port_backsolve(mut ps.v, p, newton)
+        for i in 0..p { ps.v[step + i] = ps.v[newton + i] * ps.v[td + i] }
+        ps.v[P_DST0] = port_dnrm2(ps.v, step, pc)
+        if ps.iv[P_KAGQT] < 0 {
+            ps.iv[P_KAGQT] = 0
+            dnwtst = ps.v[P_DST0]
+            nred = ps.v[P_NREDUC]
+        }
+        ps.v[P_RADIUS] = rad - ps.v[P_DSTNRM]
+        if ps.v[P_RADIUS] <= 0.0 { break }
+        for i in 0..p { ps.v[dg + i] = ps.v[tg + i] / ps.v[td + i] }
+        let gnorm = port_dnrm2(ps.v, dg, p)
+        if gnorm <= 0.0 { break }
+        ps.v[P_DGNORM] = gnorm
+        for i in 0..p { ps.v[dg + i] /= ps.v[td + i] }
+        port_transpose(mut ps.v, p, w, dg)
+        ps.v[P_GTHG] = port_dnrm2(ps.v, w, p)
+        ps.iv[P_KAGQT] += 1
+        port_dogleg(mut ps, p)
+        let t: f64 = 1.0
+        let hit_any = false
+        let hit_i: u64 = 0
+        let hit_low = false
+        for i in 0..p {
+            let j = port_coord(ps, i)
+            let xi0 = ps.v[x0 + j] + ps.v[dst + i] / ps.v[td + i]
+            let xi = xi0 + ps.v[step + i]
+            let lower = xi < ps.lo[j]
+            if !lower && xi <= ps.hi[j] { continue }
+            let ti = ((if lower { ps.lo[j] } else { ps.hi[j] }) - xi0) / ps.v[step + i]
+            if ti < t { t = ti; hit_any = true; hit_i = i; hit_low = lower }
+        }
+        for i in 0..p {
+            ps.v[step + i] *= ps.v[td + i]
+            ps.v[dst + i] = port_madd(t, ps.v[step + i], ps.v[dst + i])
+        }
+        ps.v[P_DSTNRM] = port_dnrm2(ps.v, dst, pc)
+        let t1 = t * ps.v[P_GRDFAC]
+        let t2 = t * ps.v[P_NWTFAC]
+        pred = port_prediction(pred, t1, t2, gnorm, ghinvg, ps.v[P_GTHG])
+        if !hit_any { break }
+        port_multiply(mut ps.v, p, w, w)
+        for i in 0..p { ps.v[tg + i] = port_madd(1.0 - t2, ps.v[tg + i], -t1 * ps.v[w + i]) }
+        if hit_i + 1 != p {
+            port_shift(mut ps.v, hit_i, p, w)
+            port_rotate_left_i64(mut ps.iv, P_PIVOT + hit_i, P_PIVOT + p)
+            port_rotate_left_f64(mut ps.v, tg + hit_i, tg + p)
+            port_rotate_left_f64(mut ps.v, td + hit_i, td + p)
+            port_rotate_left_f64(mut ps.v, dst + hit_i, dst + p)
+        }
+        p -= 1
+        if hit_low { ps.iv[P_PIVOT + p] = -ps.iv[P_PIVOT + p] }
+    }
+    for i in 0..n { ps.v[step + i] = 0.0 }
+    for i in 0..pc {
+        let j = port_coord(ps, i)
+        ps.v[step + j] = ps.v[dst + i] / ps.v[td + i]
+    }
+    if p < pc {
+        for i in 0..n { ps.v[td + i] = ps.v[step + i] + ps.v[x0 + i] }
+        for i in p..pc {
+            let j = port_coord(ps, i)
+            let t = (if ps.iv[P_PIVOT + i] < 0 { -2.0 } else { 2.0 }) * std.f64.EPSILON
+            ps.iv[P_PIVOT + i] = (j + 1).to_i64()
+            ps.v[step + j] += t * std.num.max(ps.v[td + j].abs(), ps.v[x0 + j].abs())
+        }
+    }
+    ps.v[P_DGNORM] = saved
+    ps.v[P_NREDUC] = nred
+    ps.v[P_PREDUC] = pred
+    ps.v[P_RADIUS] = rad
+    ps.v[P_DST0] = dnwtst
+    let gt: f64 = 0.0
+    for i in 0..n { gt += ps.v[step + i] * port_grad_at(ps, i) }
+    ps.v[P_GTSTEP] = gt
+}

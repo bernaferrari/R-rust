@@ -42,6 +42,7 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     let hessian = if port { opt_callback(mut s,env,call,"hessian")? } else { Value {} }
     let lower = opt_recycle(call.params.lookup("lower") ?? Value {},n,-std.f64.INFINITY)?
     let upper = opt_recycle(call.params.lookup("upper") ?? Value {},n,std.f64.INFINITY)?
+    if port { return port_nlminb(mut s,env,call,start,f,gradient,hessian,lower,upper,c)? }
     let bounded = false
     for j in 0..n {
         if lower[j] > upper[j] || lower[j] == std.f64.INFINITY || upper[j] == -std.f64.INFINITY {

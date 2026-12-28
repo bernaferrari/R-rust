@@ -1,0 +1,567 @@
+namespace rblood
+
+// Analytic Hessian and More-Hebden trust region step (DG7QTS/DRMNH/DRMNHB) for PORT.
+
+priv fn port_packed(i: u64, j: u64) -> u64 {
+    let hi = std.num.max(i, j)
+    let lo = std.num.min(i, j)
+    port_row(hi) - P_L + lo
+}
+
+priv fn port_permute(mut h: Vec<f64>, mut v: Vec<f64>, iv: Vec<i64>, start: u64, count: u64) {
+    for i in 0..count {
+        let a = iv[start + i].to_u64() - 1
+        let ri = port_row(i)
+        for j in 0..=i {
+            let b = iv[start + j].to_u64() - 1
+            v[ri + j] = h[port_packed(a, b)]
+        }
+    }
+    let total = port_row(count) - P_L
+    for i in 0..total { h[i] = v[P_L + i] }
+}
+
+priv fn port_factor(h: Vec<f64>, mut v: Vec<f64>, p: u64) -> Option<u64> {
+    for i in 0..p {
+        let ri = port_row(i)
+        let sum: f64 = 0.0
+        for j in 0..i {
+            let rj = port_row(j)
+            let t = port_ddot(v, ri, rj, j)
+            let a = (h[port_packed(i, j)] - t) / v[rj + j]
+            v[ri + j] = a
+            sum = port_madd(a, a, sum)
+        }
+        let t = h[port_packed(i, i)] - sum
+        if t <= 0.0 {
+            v[ri + i] = t
+            return .Some(i)
+        }
+        v[ri + i] = t.sqrt()
+    }
+    .None
+}
+
+priv fn port_lower_bound(mut v: Vec<f64>, i: u64, w: u64, alpha: f64) -> f64 {
+    let j = port_row(i) + i
+    let t = v[j]
+    v[j] = 1.0
+    for k in 0..i { v[w + k] = 0.0 }
+    v[w + i] = 1.0
+    port_backsolve(mut v, i + 1, w)
+    let norm = port_dnrm2(v, w, i + 1)
+    alpha - t / norm / norm
+}
+
+priv fn port_smallest(mut v: Vec<f64>, p: u64, x: u64, y: u64) -> f64 {
+    let ix: i64 = 2
+    let j = p
+    while j > 0 {
+        j -= 1
+        let rj = port_row(j)
+        let diag = v[rj + j]
+        if diag == 0.0 { return 0.0 }
+        ix = (3432 * ix) % 9973
+        let b = 0.5 * (1.0 + ix.to_f64() / 9973.0)
+        if j + 1 == p {
+            let plus = b / diag
+            v[x + j] = plus
+            for i in 0..j { v[x + i] = plus * v[rj + i] }
+            continue
+        }
+        let plus = b - v[x + j]
+        let minus = -b - v[x + j]
+        let sp = plus.abs()
+        let sm = minus.abs()
+        plus /= diag
+        minus /= diag
+        for i in 0..j {
+            sp += port_madd(v[rj + i], plus, v[x + i]).abs()
+            sm += port_madd(v[rj + i], minus, v[x + i]).abs()
+        }
+        let chosen = if sm > sp { minus } else { plus }
+        v[x + j] = chosen
+        for i in 0..j { v[x + i] = port_madd(chosen, v[rj + i], v[x + i]) }
+    }
+    let t = 1.0 / port_dnrm2(v, x, p)
+    for i in 0..p { v[x + i] *= t }
+    for j2 in 0..p {
+        let rj = port_row(j2)
+        let tt = port_ddot(v, rj, y, j2)
+        v[y + j2] = (v[x + j2] - tt) / v[rj + j2]
+    }
+    1.0 / port_dnrm2(v, y, p)
+}
+
+priv fn port_spec_bound(h: Vec<f64>, v: Vec<f64>, w: u64, p: u64, diag: u64, upper: bool) -> f64 {
+    let k: u64 = 0
+    for i in 1..p {
+        let better = if upper { v[diag + i] + v[w + i] > v[diag + k] + v[w + k] }
+            else { v[diag + i] - v[w + i] < v[diag + k] - v[w + k] }
+        if better { k = i }
+    }
+    let akk = v[diag + k]
+    let t: f64 = 0.0
+    for i in 0..p {
+        if i == k { continue }
+        let aki = h[port_packed(k, i)].abs()
+        let t1 = 0.5 * (if upper { v[diag + i] + v[w + i] - aki - akk } else { akk - v[diag + i] + v[w + i] - aki })
+        let cand = t1 + port_madd(t1, t1, v[w + k] * aki).sqrt()
+        if cand > t { t = cand }
+    }
+    if upper { akk + t } else { akk - t }
+}
+
+priv fn port_spectrum(h: Vec<f64>, mut v: Vec<f64>, w: u64, p: u64, diag: u64) -> (f64, f64) {
+    for i in 0..p {
+        let wi: f64 = 0.0
+        for j in 0..i {
+            let t = h[port_packed(i, j)].abs()
+            wi += t
+            v[w + j] += t
+        }
+        v[w + i] = wi
+    }
+    (port_spec_bound(h, v, w, p, diag, false), port_spec_bound(h, v, w, p, diag, true))
+}
+
+priv fn port_upper_bound(norm: f64, rad: f64, emin: f64) -> f64 {
+    let uk = norm / rad - emin
+    if norm == 0.0 { uk = port_madd(0.001, uk, uk + 0.001) }
+    if uk <= 0.0 { 0.001 } else { uk }
+}
+
+priv fn port_trust_quadratic(ps: PortState, mut v: Vec<f64>, mut h: Vec<f64>, p: u64, ka_in: i64, bounded: bool) -> i64 fails { Error } {
+    let w = ps.newton
+    let dg = ps.dg
+    let step = ps.step
+    let n = ps.n
+    let maxabs = w + p
+    let emax = maxabs + 1
+    let emin = emax + 1
+    let lk0 = emin + 1
+    let phipin = lk0 + 1
+    let uk0 = phipin + 1
+    let dstsav = uk0 + 1
+    let diag = dstsav + 1
+    let q = diag + p
+    let x = q + p
+    let rad = v[P_RADIUS]
+    let radsq = rad * rad
+    let phimax = v[P_PHMXFC] * rad
+    let phimin = v[P_PHMNFC] * rad
+    let eps = v[P_EPSLON]
+    let big = 1.7976931348623157e308
+    let t0 = 2.0 * eps / (3.0 * (4.0 * (v[P_PHMNFC] + 1.0) * 3.0 + 4.0) * rad)
+    let psifac = if t0 < big * std.num.min(rad, 1.0) { t0 / rad } else { big }
+    let oldphi: f64 = 0.0
+    let ka = ka_in
+    let kalim = std.num.max(ka, 0i64) + 50
+    let fresh = ka < 0
+    if fresh {
+        ka = 0
+        v[P_DGNORM] = port_dnrm2(v, dg, p)
+        v[P_NREDUC] = 0.0
+        v[P_DST0] = 0.0
+        for i in 0..p { v[diag + i] = h[port_packed(i, i)] }
+        let ma: f64 = 0.0
+        let hlen = port_row(p) - P_L
+        for i in 0..hlen { if h[i].abs() > ma { ma = h[i].abs() } }
+        v[maxabs] = ma
+    }
+    let kamin: i64 = if v[P_DGNORM] == 0.0 { 0 } else { ka + 3 }
+    let lk: f64 = 0.0
+    let uk: f64 = -1.0
+    let alpha: f64 = 0.0
+    let gtsta: f64 = 0.0
+    let dst: f64 = 0.0
+    let phi: f64 = 0.0
+    let restart = false
+    let label: i64 = 0
+    if fresh {
+        label = 30
+    } else if v[P_DST0] > 0.0 && v[P_DST0] - rad <= phimax {
+        restart = true
+        ka += 1
+        for i in 0..p { h[port_packed(i, i)] = v[diag + i] }
+        label = 30
+    } else if ka == 0 {
+        label = 50
+    } else {
+        dst = v[dstsav]
+        alpha = v[P_STPPAR].abs()
+        phi = dst - rad
+        let t = v[P_DGNORM] / rad
+        uk = port_upper_bound(v[P_DGNORM], rad, v[emin])
+        if rad > v[P_RAD0] {
+            if alpha > 0.0 { uk = std.num.min(uk, v[uk0]) }
+            lk = std.num.max(0.0, std.num.max(-v[P_DST0], t - v[emax]))
+        } else {
+            if alpha > 0.0 { lk = v[lk0] }
+            lk = std.num.max(lk, t - v[emax])
+        }
+        if v[P_DST0] > 0.0 { lk = std.num.max(lk, (v[P_DST0] - rad) * v[phipin]) }
+        label = 250
+    }
+    let failed = false
+    for _ in 0..1024 {
+        if label == 30 {
+            if port_factor(h, mut v, p) is .Some(fi) {
+                failed = true
+                lk = port_lower_bound(mut v, fi, w, 0.0)
+                v[P_DST0] = -lk
+                label = if restart { 210 } else { 70 }
+            } else { label = 50 }
+        } else if label == 50 {
+            lk = 0.0
+            let t = port_smallest(mut v, p, q, q)
+            if t < 1.0 && v[P_DGNORM] >= t * t * big { label = 70 }
+            else {
+                port_solve(mut v, p, q, dg)
+                gtsta = port_ddot(v, q, q, p)
+                v[P_NREDUC] = 0.5 * gtsta
+                port_backsolve(mut v, p, q)
+                dst = port_dnrm2(v, q, p)
+                v[P_DST0] = dst
+                phi = dst - rad
+                if phi <= phimax { alpha = 0.0; label = 270 }
+                else if restart { label = 210 }
+                else { label = 70 }
+            }
+        } else if label == 70 {
+            let sp = port_spectrum(h, mut v, w, p, diag)
+            v[emin] = sp.0; v[emax] = sp.1
+            uk = port_upper_bound(v[P_DGNORM], rad, v[emin])
+            lk = std.num.max(lk, v[P_DGNORM] / rad - v[emax])
+            alpha = std.num.min(uk, std.num.max(v[P_STPPAR].abs() * v[P_RAD0] / rad, lk))
+            if !failed {
+                port_solve(mut v, p, w, q)
+                let t = port_dnrm2(v, w, p)
+                v[phipin] = rad / t / t
+                lk = std.num.max(lk, phi * v[phipin])
+            }
+            label = 210
+        } else if label == 210 {
+            ka += 1
+            if -v[P_DST0] >= alpha || alpha < lk || alpha >= uk {
+                alpha = uk * std.num.max(0.001, (lk / uk).sqrt())
+            }
+            if alpha <= 0.0 { alpha = 0.5 * uk }
+            if alpha <= 0.0 { alpha = uk }
+            for i in 0..p { h[port_packed(i, i)] = v[diag + i] + alpha }
+            if port_factor(h, mut v, p) is .Some(fi) {
+                lk = port_lower_bound(mut v, fi, w, alpha)
+                v[P_DST0] = -lk
+                if uk < lk { uk = lk }
+                if alpha >= lk {
+                    let t = 0.001 * alpha
+                    if t <= 0.0 { t = 0.001 }
+                    lk = alpha + t
+                    if uk <= lk { uk = lk + t }
+                }
+                label = 210
+            } else { label = 240 }
+        } else if label == 240 {
+            port_solve(mut v, p, q, dg)
+            gtsta = port_ddot(v, q, q, p)
+            port_backsolve(mut v, p, q)
+            dst = port_dnrm2(v, q, p)
+            phi = dst - rad
+            if (phi <= phimax && phi >= phimin) || phi == oldphi { label = 270 }
+            else { oldphi = phi; label = if phi < 0.0 { 330 } else { 250 } }
+        } else if label == 250 {
+            if ka >= kalim { label = 270 }
+            else {
+                if phi < 0.0 { uk = std.num.min(uk, alpha) }
+                if kamin != 0 {
+                    port_solve(mut v, p, w, q)
+                    let t1 = port_dnrm2(v, w, p)
+                    alpha = port_madd((phi / t1) * (dst / t1), dst / rad, alpha)
+                    lk = std.num.max(lk, alpha)
+                    alpha = lk
+                }
+                label = 210
+            }
+        } else if label == 270 {
+            for i in 0..p {
+                let scale = if bounded { v[dg + n + i] } else { ps.d[i] }
+                v[step + i] = -v[q + i] / scale
+            }
+            v[P_GTSTEP] = -gtsta
+            v[P_PREDUC] = 0.5 * port_madd(alpha.abs() * dst, dst, gtsta)
+            label = 410
+        } else if label == 330 {
+            let delta = alpha + std.num.min(v[P_DST0], 0.0)
+            let twice = port_madd(alpha * dst, dst, gtsta)
+            if ka >= kamin || psifac >= big || delta < psifac * twice {
+                let sigma = port_smallest(mut v, p, x, w)
+                for i in 0..p { v[w + i] *= sigma }
+                port_backsolve(mut v, p, w)
+                let t2 = 1.0 / port_dnrm2(v, w, p)
+                for i in 0..p { v[w + i] *= t2 }
+                let t = t2 * sigma
+                let sw = port_ddot(v, q, w, p)
+                let t1 = (rad + dst) * (rad - dst)
+                let root = port_madd(sw, sw, t1).sqrt()
+                if sw < 0.0 { root = -root }
+                let si = t1 / (sw + root)
+                if (t2 * si) * (t2 * si) <= eps * port_madd(alpha, radsq, dst * dst) {
+                    alpha = -alpha
+                    v[P_PREDUC] = 0.5 * twice
+                    let add = si * port_madd(alpha, sw, -0.5 * si * port_madd(t, port_ddot(v, x, w, p), alpha))
+                    let weight: f64 = 0.0
+                    if add >= eps * twice / 6.0 {
+                        v[P_PREDUC] += add
+                        dst = rad
+                        weight = -si
+                    }
+                    for i in 0..p {
+                        v[q + i] = port_madd(weight, v[w + i], -v[q + i])
+                        let scale = if bounded { v[dg + n + i] } else { ps.d[i] }
+                        v[step + i] = v[q + i] / scale
+                    }
+                    v[P_GTSTEP] = port_ddot(v, dg, q, p)
+                    label = 410
+                    continue
+                }
+                if v[P_DST0] <= 0.0 { v[P_DST0] = std.num.min(v[P_DST0], port_madd(t2, t2, -alpha)) }
+                lk = std.num.max(lk, -v[P_DST0])
+            }
+            label = if delta > 50.0 * std.f64.EPSILON * v[maxabs] { 250 } else { 270 }
+        } else {
+            v[P_DSTNRM] = dst
+            v[P_STPPAR] = alpha
+            v[lk0] = lk
+            v[uk0] = uk
+            v[P_RAD0] = rad
+            v[dstsav] = dst
+            for i in 0..p { h[port_packed(i, i)] = v[diag + i] }
+            return ka
+        }
+    }
+    fail Error { message: "PORT trust-region factorization did not converge" }
+}
+
+priv fn port_scale_hessian(mut ps: PortState) {
+    let n = ps.n
+    let dg = ps.dg
+    if ps.iv[P_DTYPE] > 0 && (ps.iv[P_DTYPE] == 1 || ps.iv[P_NITER] == 0) {
+        for i in 0..n {
+            let t = std.num.max(ps.h[port_row(i) - P_L + i].abs().sqrt(), ps.v[40] * ps.d[i])
+            let dtol = ps.v[port_row(n) + i]
+            if t < dtol { t = std.num.max(dtol, ps.v[port_row(n) + n + i]) }
+            ps.d[i] = t
+        }
+    }
+    for i in 0..n {
+        let t = 1.0 / ps.d[i]
+        let start = port_row(i) - P_L
+        for j in 0..=i {
+            ps.h[start + j] = t * ps.h[start + j] / ps.d[j]
+        }
+    }
+    let free = n
+    if ps.bounded {
+        for i in 0..n {
+            let idx = ps.iv[P_PIVOT + i].to_u64() - 1
+            ps.iv[P_PIVOT + n + idx] = (i + 1).to_i64()
+        }
+        let k: u64 = 0
+        for i in 0..n {
+            if ps.lo[i] >= ps.hi[i] || (ps.x[i] <= ps.lo[i] && ps.g[i] > 0.0) || (ps.x[i] >= ps.hi[i] && ps.g[i] < 0.0) {
+                free -= 1
+                ps.iv[P_PIVOT + free] = (i + 1).to_i64()
+            } else {
+                ps.iv[P_PIVOT + k] = (i + 1).to_i64()
+                k += 1
+                if ps.iv[P_PIVOT + n + i] > ps.iv[P_NC] { ps.iv[P_CNVCOD] = 0 }
+            }
+        }
+        ps.iv[P_NC] = free.to_i64()
+        port_permute(mut ps.h, mut ps.v, ps.iv, P_PIVOT, n)
+    }
+    for i in 0..n {
+        let j = port_coord(ps, i)
+        ps.v[dg + i] = ps.g[j] / ps.d[j]
+    }
+    ps.v[P_DGNORM] = port_dnrm2(ps.v, dg, free)
+}
+
+priv fn port_predicted_gradient(mut ps: PortState) {
+    let n = ps.n
+    let input = if ps.bounded { ps.saved } else { ps.x0 }
+    let output = if ps.bounded { ps.x0 } else { ps.saved }
+    for i in 0..n {
+        let j = port_coord(ps, i)
+        ps.v[input + i] = ps.d[j] * ps.v[ps.step + j]
+    }
+    for i in 0..n {
+        ps.v[output + i] = port_ddot_slices(ps.h, port_row(i) - P_L, ps.v, input, i + 1)
+    }
+    for i in 1..n {
+        let ri = port_row(i) - P_L
+        for j in 0..i {
+            ps.v[output + j] = port_madd(ps.h[ri + j], ps.v[input + i], ps.v[output + j])
+        }
+    }
+    for i in 0..n {
+        let j = port_coord(ps, i)
+        ps.v[ps.saved + j] = port_madd(ps.d[j], ps.v[output + i], ps.g[j])
+    }
+}
+
+priv fn port_test_gradient(mut ps: PortState) {
+    ps.iv[0] = 2
+    if ps.iv[P_IRC] != 3 { return }
+    let n = ps.n
+    for i in 0..n { ps.v[ps.saved + i] = (ps.v[ps.saved + i] - ps.g[i]) / ps.d[i] }
+    let dg = port_ddot_slices(ps.g, 0, ps.v, ps.step, n)
+    if port_dnrm2(ps.v, ps.saved, n) <= ps.v[P_DGNORM] * ps.v[P_TUNER4] || dg < ps.v[P_GTSTEP] * ps.v[P_TUNER5] {
+        ps.v[P_RADFAC] = ps.v[P_INCFAC]
+    }
+}
+
+priv fn port_bound_newton(mut ps: PortState, free_in: u64, first: bool) -> (u64, bool) {
+    let n = ps.n
+    let x0 = ps.x0
+    let tg = ps.dg
+    let td = tg + n
+    let x = x0 + n
+    let step = ps.step
+    let dst = step + n
+    let w = ps.newton
+    let map = P_PIVOT + n
+    let p0 = free_in
+    let p = p0
+    let xmax = 1.0001 * (1.0 + ps.v[P_PHMXFC]) * ps.v[P_RADIUS]
+    let xmin = (1.0 + ps.v[P_PHMNFC]) * ps.v[P_RADIUS]
+    let norm: f64 = 0.0
+    let shifted = false
+    for i in 0..n {
+        ps.iv[map + i] = (i + 1).to_i64()
+        ps.iv[map + n + i] = (i + 1).to_i64()
+    }
+    for i in 0..p { ps.v[w + i] = -ps.v[step + i] * ps.v[td + i] }
+    let alpha = ps.v[P_STPPAR].abs()
+    ps.v[P_PREDUC] = 0.0
+    let gts = -ps.v[P_GTSTEP]
+    if first { for i in 0..n { ps.v[dst + i] = 0.0 } }
+    let done = true
+    while p > 0 {
+        let t: f64 = 1.0
+        let hit_any = false
+        let hit_i: u64 = 0
+        let hit_low = false
+        for i in 0..p {
+            let j = ps.iv[P_PIVOT + i].to_u64() - 1
+            let dx = ps.v[w + i] / ps.d[j]
+            let xi = ps.v[x + j] - dx
+            let low = xi < ps.lo[j]
+            if !low && xi <= ps.hi[j] { continue }
+            let ti = (ps.v[x + j] - (if low { ps.lo[j] } else { ps.hi[j] })) / dx
+            hit_any = true; hit_i = i; hit_low = low
+            if ti < t { t = ti }
+        }
+        port_copy_within(mut ps.v, dst + p, step + p, n - p)
+        for i in 0..p { ps.v[step + i] = port_madd(-t, ps.v[w + i], ps.v[dst + i]) }
+        let last = norm
+        norm = port_dnrm2(ps.v, step, n)
+        if norm > xmax {
+            if p < p0 { done = last >= xmin; break }
+            hit_any = false
+        }
+        ps.v[P_DSTNRM] = norm
+        port_copy_within(mut ps.v, step, dst, p)
+        for i in 0..p {
+            ps.v[tg + i] *= 1.0 - t
+            if alpha > 0.0 { ps.v[tg + i] = port_madd(t * alpha, ps.v[w + i], ps.v[tg + i]) }
+        }
+        let ww = port_ddot(ps.v, w, w, p)
+        ps.v[P_PREDUC] = port_madd(t, port_madd(1.0 - 0.5 * t, gts, 0.5 * alpha * t * ww), ps.v[P_PREDUC])
+        if !hit_any { break }
+        if hit_i + 1 != p {
+            shifted = true
+            ps.iv[map + n + p - 1] = (hit_i + 1).to_i64()
+            port_shift(mut ps.v, hit_i, p, w)
+            port_rotate_left_i64(mut ps.iv, P_PIVOT + hit_i, P_PIVOT + p)
+            port_rotate_left_i64(mut ps.iv, map + hit_i, map + p)
+            port_rotate_left_f64(mut ps.v, tg + hit_i, tg + p)
+            port_rotate_left_f64(mut ps.v, dst + hit_i, dst + p)
+        }
+        p -= 1
+        if hit_low { ps.iv[P_PIVOT + p] = -ps.iv[P_PIVOT + p] }
+        if p > 0 {
+            port_solve(mut ps.v, p, w, tg)
+            gts = port_ddot(ps.v, w, w, p)
+            port_backsolve(mut ps.v, p, w)
+        }
+    }
+    for i in 0..n {
+        let j = ps.iv[P_PIVOT + i].abs().to_u64() - 1
+        ps.v[step + j] = ps.v[dst + i] / ps.d[j]
+    }
+    for i in p..p0 {
+        let entry = ps.iv[P_PIVOT + i]
+        let j = entry.abs().to_u64() - 1
+        let t = (if entry < 0 { -2.0 } else { 2.0 }) * std.f64.EPSILON
+        ps.iv[P_PIVOT + i] = entry.abs()
+        ps.v[step + j] += t * std.num.max(ps.v[x + j].abs(), ps.v[x0 + j].abs())
+    }
+    for i in 0..n { ps.v[x + i] = ps.v[step + i] + ps.v[x0 + i] }
+    if shifted {
+        for i in 0..p0 { ps.v[td + i] = ps.d[ps.iv[P_PIVOT + i].to_u64() - 1] }
+        port_permute(mut ps.h, mut ps.v, ps.iv, map, p0)
+        ps.iv[P_STLSTG] = 0
+    }
+    (p, done)
+}
+
+priv fn port_hessian_step(mut ps: PortState) fails { Error } {
+    let n = ps.n
+    if !ps.bounded {
+        let k = port_trust_quadratic(ps, mut ps.v, mut ps.h, n, ps.iv[P_KAGQT], false)?
+        ps.iv[P_KAGQT] = k
+        return
+    }
+    let p = ps.iv[P_NC].to_u64()
+    let nred = ps.v[P_NREDUC]
+    let ds0 = ps.v[P_DST0]
+    if ps.iv[P_KAGQT] < 0 { ps.iv[P_STLSTG] = 0; ps.iv[P_KAGQT] = -1 }
+    let initial: i64 = if ps.iv[P_STLSTG] == p.to_i64() { ps.iv[P_KAGQT] } else { -1 }
+    port_copy_within(mut ps.v, ps.x0, ps.x0 + n, n)
+    let pred: f64 = 0.0
+    let rad = ps.v[P_RADIUS]
+    ps.v[P_DSTNRM] = 0.0
+    if p == 0 {
+        nred = 0.0; ds0 = 0.0
+        for i in 0..n { ps.v[ps.step + i] = 0.0 }
+    } else {
+        for i in 0..n {
+            let j = port_coord(ps, i)
+            ps.v[ps.dg + n + i] = ps.d[j]
+            ps.v[ps.dg + i] = ps.g[j] / ps.d[j]
+        }
+        let first = true
+        loop {
+            ps.v[P_RADIUS] = rad - ps.v[P_DSTNRM]
+            let k = initial
+            initial = -1
+            let k2 = port_trust_quadratic(ps, mut ps.v, mut ps.h, p, k, true)?
+            ps.iv[P_STLSTG] = p.to_i64()
+            if ps.iv[P_KAGQT] < 0 { nred = ps.v[P_NREDUC]; ds0 = ps.v[P_DST0] }
+            ps.iv[P_KAGQT] = k2
+            ps.v[P_RADIUS] = rad
+            let old = p
+            let bn = port_bound_newton(mut ps, p, first)
+            p = bn.0
+            first = false
+            pred += ps.v[P_PREDUC]
+            if bn.1 { break }
+            if p == 0 || p >= old { fail Error { message: "invalid PORT free-variable count" } }
+        }
+    }
+    ps.v[P_DST0] = ds0
+    ps.v[P_NREDUC] = nred
+    ps.v[P_PREDUC] = pred
+    ps.v[P_GTSTEP] = port_ddot_slices(ps.g, 0, ps.v, ps.step, n)
+}

@@ -1,0 +1,326 @@
+namespace rblood
+
+// DA7SST assessment and DS7GRD/DS3GRD finite-difference gradients for PORT.
+
+priv fn port_assess(mut iv: Vec<i64>, mut v: Vec<f64>) {
+    let nfc = iv[P_NFCALL]
+    iv[P_SWITCH] = 0
+    iv[P_RESTOR] = 0
+    let rfac: f64 = 1.0
+    let good = true
+    let irc = iv[P_IRC]
+    let label: i64 = if irc == 1 { 20 }
+        else if irc == 2 { 30 }
+        else if irc == 3 || irc == 4 { 10 }
+        else if irc == 5 { 40 }
+        else if irc == 6 { 280 }
+        else if irc >= 7 && irc <= 11 { 220 }
+        else if irc == 12 { 170 }
+        else { iv[P_IRC] = 13; return }
+    loop {
+        if label == 10 {
+            iv[P_STAGE] = 1
+            iv[P_RADINC] = 0
+            v[P_FLSTGD] = v[P_F0]
+            if iv[P_TOOBIG] == 0 { label = 110 }
+            else { iv[P_STAGE] = -1; iv[P_XIRC] = iv[P_IRC]; label = 60 }
+        } else if label == 20 {
+            if iv[P_MODEL] != iv[P_MLSTGD] { label = 30 }
+            else { iv[P_STAGE] = iv[P_STGLIM]; iv[P_RADINC] = -1; label = 110 }
+        } else if label == 30 {
+            iv[P_STAGE] += 1
+            label = 40
+        } else if label == 40 {
+            if iv[P_STAGE] > 0 { label = 50 }
+            else if iv[P_TOOBIG] != 0 { label = 60 }
+            else {
+                iv[P_STAGE] = -iv[P_STAGE]
+                let xi = iv[P_XIRC]
+                label = if xi == 1 { 20 } else if xi == 2 { 30 }
+                    else if xi == 3 || xi == 4 { 110 } else if xi == 5 { 70 } else { 50 }
+            }
+        } else if label == 50 {
+            if iv[P_TOOBIG] == 0 { label = 70 }
+            else {
+                iv[P_TOOBIG] = 0
+                if iv[P_RADINC] > 0 { label = 80 }
+                else { iv[P_STAGE] = -iv[P_STAGE]; iv[P_XIRC] = iv[P_IRC]; label = 60 }
+            }
+        } else if label == 60 {
+            iv[P_TOOBIG] = 0
+            v[P_RADFAC] = v[P_DECFAC]
+            iv[P_RADINC] -= 1
+            iv[P_IRC] = 5
+            iv[P_RESTOR] = 1
+            v[P_F] = v[P_FLSTGD]
+            return
+        } else if label == 70 {
+            if v[P_F] < v[P_FLSTGD] { label = 110 }
+            else {
+                if iv[P_MODEL] != iv[P_MLSTGD] {
+                    iv[P_MODEL] = iv[P_MLSTGD]
+                    iv[P_SWITCH] = 1
+                }
+                label = 80
+            }
+        } else if label == 80 {
+            if v[P_FLSTGD] < v[P_F0] {
+                good = iv[P_STAGE] >= iv[P_STGLIM] && nfc >= iv[P_NFGCAL] + iv[P_STGLIM] + 2 && iv[P_SWITCH] == 0
+                iv[P_RESTOR] = 3
+                v[P_F] = v[P_FLSTGD]
+                v[P_PREDUC] = v[P_PLSTGD]
+                v[P_GTSTEP] = v[P_GTSLST]
+                if iv[P_SWITCH] == 0 { rfac = v[P_DSTNRM] / v[P_DSTSAV] }
+                v[P_DSTNRM] = v[P_DSTSAV]
+                if good {
+                    v[P_FDIF] = v[P_F0] - v[P_F]
+                    iv[P_IRC] = 4
+                    v[P_RADFAC] = rfac
+                    return
+                }
+                nfc = iv[P_NFGCAL]
+            }
+            label = 110
+        } else if label == 110 {
+            v[P_FDIF] = v[P_F0] - v[P_F]
+            if v[P_FDIF] > v[P_TUNER2] * v[P_PREDUC] || iv[P_RADINC] > 0 { label = 140 }
+            else {
+                if v[P_F] < v[P_F0] { iv[P_NFGCAL] = nfc }
+                else {
+                    iv[P_MLSTGD] = iv[P_MODEL]
+                    v[P_FLSTGD] = v[P_F]
+                    v[P_F] = v[P_F0]
+                    iv[P_RESTOR] = 1
+                }
+                iv[P_IRC] = 1
+                if iv[P_STAGE] >= iv[P_STGLIM] {
+                    iv[P_IRC] = 5
+                    iv[P_RADINC] -= 1
+                }
+                label = 160
+            }
+        } else if label == 140 {
+            iv[P_NFGCAL] = nfc
+            rfac = 1.0
+            v[P_DSTSAV] = v[P_DSTNRM]
+            if v[P_FDIF] > v[P_PREDUC] * v[P_TUNER1] { label = 190 }
+            else {
+                iv[P_IRC] = if iv[P_STAGE] < iv[P_STGLIM] { 2 } else { 4 }
+                label = 160
+            }
+        } else if label == 160 {
+            iv[P_XIRC] = iv[P_IRC]
+            let emax = v[P_GTSTEP] + v[P_FDIF]
+            v[P_RADFAC] = 0.5 * rfac
+            if emax < v[P_GTSTEP] {
+                v[P_RADFAC] = rfac * std.num.max(v[P_RDFCMN], 0.5 * v[P_GTSTEP] / emax)
+            }
+            label = 170
+        } else if label == 170 {
+            if v[P_RELDX] <= v[P_XFTOL] { iv[P_IRC] = 12; label = 240 }
+            else {
+                iv[P_IRC] = iv[P_XIRC]
+                label = if v[P_F] < v[P_F0] { 200 } else { 230 }
+            }
+        } else if label == 190 {
+            if v[P_FDIF] < -v[P_TUNER3] * v[P_GTSTEP] || iv[P_RADINC] < 0 || iv[P_RESTOR] == 1 || iv[P_RESTOR] == 3 {
+                v[P_RADFAC] = 1.0
+                iv[P_IRC] = 3
+                label = 230
+            } else {
+                v[P_RADFAC] = v[P_RDFCMX]
+                let gts = v[P_GTSTEP]
+                if v[P_FDIF] < (0.5 / v[P_RADFAC] - 1.0) * gts {
+                    v[P_RADFAC] = std.num.max(v[P_INCFAC], 0.5 * gts / (gts + v[P_FDIF]))
+                }
+                iv[P_IRC] = 4
+                if v[P_STPPAR] == 0.0 || (v[P_DST0] >= 0.0 && (v[P_DST0] < 2.0 * v[P_DSTNRM] || v[P_NREDUC] < 1.2 * v[P_FDIF])) {
+                    label = 230
+                } else {
+                    iv[P_IRC] = 5
+                    iv[P_RADINC] += 1
+                    label = 200
+                }
+            }
+        } else if label == 200 {
+            v[P_FLSTGD] = v[P_F]
+            iv[P_MLSTGD] = iv[P_MODEL]
+            if iv[P_RESTOR] == 0 { iv[P_RESTOR] = 2 }
+            v[P_DSTSAV] = v[P_DSTNRM]
+            iv[P_NFGCAL] = nfc
+            v[P_PLSTGD] = v[P_PREDUC]
+            v[P_GTSLST] = v[P_GTSTEP]
+            label = 230
+        } else if label == 220 {
+            iv[P_IRC] = if v[P_DSTSAV] >= 0.0 { iv[P_XIRC] } else { 12 }
+            label = 240
+        } else if label == 230 {
+            iv[P_XIRC] = iv[P_IRC]
+            label = 240
+        } else if label == 240 {
+            if iv[P_RESTOR] == 1 && v[P_FLSTGD] < v[P_F0] { iv[P_RESTOR] = 3 }
+            if v[P_F].abs() < v[P_AFCTOL] { iv[P_IRC] = 10 }
+            if 0.5 * v[P_FDIF] > v[P_PREDUC] { return }
+            let emax = v[P_RFCTOL] * v[P_F0].abs()
+            let emaxs = v[P_SCTOL] * v[P_F0].abs()
+            if v[P_PREDUC] <= emaxs && (v[P_DSTNRM] > v[P_LMAXS] || v[P_STPPAR] == 0.0) {
+                iv[P_IRC] = 11
+            }
+            if v[P_DST0].is_nan() || v[P_DST0] >= 0.0 {
+                let i: i64 = 0
+                if (v[P_NREDUC] > 0.0 && v[P_NREDUC] <= emax) || (v[P_NREDUC] == 0.0 && v[P_PREDUC] == 0.0) { i = 2 }
+                if v[P_STPPAR] == 0.0 && v[P_RELDX] <= v[P_XCTOL] && good { i += 1 }
+                if i > 0 { iv[P_IRC] = i + 6 }
+            }
+            if (iv[P_IRC] > 5 && iv[P_IRC] != 12) || v[P_STPPAR] == 0.0 { return }
+            if v[P_DSTNRM] > v[P_LMAXS] {
+                if 0.5 * v[P_DSTNRM] <= v[P_LMAXS] { return }
+                let xmax = v[P_LMAXS] / v[P_DSTNRM]
+                if xmax * (2.0 - xmax) * v[P_PREDUC] >= emaxs { return }
+            } else if v[P_PREDUC] >= emaxs || (v[P_DST0] > 0.0 && 0.5 * v[P_DST0] <= v[P_LMAXS]) {
+                return
+            }
+            if v[P_NREDUC] < 0.0 { label = 290 }
+            else {
+                v[P_GTSLST] = v[P_GTSTEP]
+                v[P_DSTSAV] = if iv[P_IRC] == 12 { -v[P_DSTNRM] } else { v[P_DSTNRM] }
+                v[P_PLSTGD] = v[P_PREDUC]
+                iv[P_RESTOR] = if iv[P_RESTOR] == 3 { 0 } else { 2 }
+                iv[P_IRC] = 6
+                return
+            }
+        } else if label == 280 {
+            v[P_GTSTEP] = v[P_GTSLST]
+            v[P_DSTNRM] = v[P_DSTSAV].abs()
+            iv[P_IRC] = if v[P_DSTSAV] <= 0.0 { 12 } else { iv[P_XIRC] }
+            v[P_NREDUC] = -v[P_PREDUC]
+            v[P_PREDUC] = v[P_PLSTGD]
+            iv[P_RESTOR] = 3
+            label = 290
+        } else {
+            if -v[P_NREDUC] <= v[P_SCTOL] * v[P_F0].abs() { iv[P_IRC] = 11 }
+            return
+        }
+    }
+}
+
+priv fn port_prepare_gradient(mut ps: PortState) {
+    let n = ps.n
+    let grad = ps.gradient
+    if ps.iv[P_NITER] == 0 {
+        for i in 0..n { ps.v[grad + i] = 0.0 }
+    }
+    for i in 0..n {
+        let j = port_coord(ps, i)
+        let ri = port_row(i)
+        ps.v[grad - n + j] = port_ddot(ps.v, ri, ri, i + 1)
+    }
+    ps.iv[P_NGCALL] -= 1
+    ps.iv[P_SGIRC] = 0
+}
+
+priv fn port_sample_at(mut ps: PortState, i: u64, irc: i64, h: f64) -> bool {
+    let w = ps.gradient - ps.n - 6
+    ps.x[i] = ps.v[w + 5] + h
+    ps.v[w + 4] = h
+    ps.iv[P_SGIRC] = irc
+    ps.iv[P_NGCALL] += 1
+    true
+}
+
+priv fn port_sample(mut ps: PortState, fx: f64) -> (bool, f64) {
+    let n = ps.n
+    let g = ps.gradient
+    let w = g - n - 6
+    let p = n.to_i64()
+    let irc = ps.iv[P_SGIRC]
+    let next: u64 = 0
+    if irc == 0 {
+        ps.v[w] = std.f64.EPSILON
+        ps.v[w + 1] = std.f64.EPSILON.sqrt()
+        ps.v[w + 3] = fx
+    } else {
+        let i = (irc.abs().to_u64() - 1) % n
+        let h = ps.v[w + 4]
+        if irc > 0 {
+            ps.v[g + i] = (fx - ps.v[w + 3]) / h
+        } else if irc < -2 * p {
+            ps.v[g + i] = (4.0 * ps.v[w + 2] - fx - 3.0 * ps.v[w + 3]) / h
+        } else if irc < -p {
+            ps.v[w + 2] = fx
+            return (port_sample_at(mut ps, i, irc - p, 2.0 * h), fx)
+        } else if h >= 0.0 {
+            ps.v[w + 2] = fx
+            return (port_sample_at(mut ps, i, irc, -h), fx)
+        } else {
+            ps.v[g + i] = (ps.v[w + 2] - fx) / (-2.0 * h)
+        }
+        ps.x[i] = ps.v[w + 5]
+        next = i + 1
+    }
+    for i in next..n {
+        let lower = if ps.bounded { ps.lo[i] } else { -std.f64.INFINITY }
+        let upper = if ps.bounded { ps.hi[i] } else { std.f64.INFINITY }
+        if lower >= upper { ps.v[g + i] = 0.0; continue }
+        let index = (i + 1).to_i64()
+        let afx = ps.v[w + 3].abs()
+        let eps = ps.v[w]
+        let h0 = ps.v[w + 1]
+        let hmin = 50.0 * eps
+        let xi = ps.x[i]
+        ps.v[w + 5] = xi
+        let axi = xi.abs()
+        let scale = std.num.max(axi, 1.0 / ps.d[i])
+        let gi = ps.v[g + i]
+        let agi = gi.abs()
+        let eta = ps.v[P_ETA0].abs()
+        if afx > 0.0 { eta = std.num.max(eta, agi * axi * eps / afx) }
+        let alpha = ps.v[g - n + i]
+        let h: f64 = 0.0
+        if alpha == 0.0 {
+            h = scale
+        } else if gi == 0.0 || fx == 0.0 {
+            h = h0 * scale
+        } else {
+            let afxeta = afx * eta
+            let a = alpha.abs()
+            if gi * gi > afxeta * a {
+                h = 2.0 * (afxeta / a).sqrt()
+                h *= 1.0 - a * h / (3.0 * a * h + 4.0 * agi)
+            } else {
+                h = 2.0 * (afxeta * agi).pow(1.0 / 3.0) * a.pow(-2.0 / 3.0)
+                h *= 1.0 - 2.0 * agi / (3.0 * a * h + 4.0 * agi)
+            }
+            h = std.num.max(h, hmin * scale)
+            if a * h > 0.002 * agi {
+                let discon = 2000.0 * afxeta
+                h = discon / (agi + port_madd(gi, gi, a * discon).sqrt())
+                h = std.num.max(h, hmin * scale)
+                if h >= 0.02 * scale { h = scale * h0.pow(2.0 / 3.0) }
+                if xi - h >= lower {
+                    if xi + h <= upper { return (port_sample_at(mut ps, i, -index, h), fx) }
+                    h = -h
+                    if xi + 2.0 * h >= lower { return (port_sample_at(mut ps, i, -index - p, h), fx) }
+                } else if xi + 2.0 * h <= upper {
+                    return (port_sample_at(mut ps, i, -index - p, h), fx)
+                }
+                ps.iv[P_SGIRC] = index + p
+                ps.iv[P_TOOBIG] = 1
+                return (false, ps.v[w + 3])
+            }
+            if h >= 0.02 * scale { h = h0 * scale }
+            if alpha * gi < 0.0 { h = -h }
+        }
+        let cands: Vec<f64> = [h, -h]
+        for hc in cands {
+            if !ps.bounded || (hc > 0.0 && xi + hc <= upper) || (hc <= 0.0 && xi + hc >= lower) {
+                return (port_sample_at(mut ps, i, index, hc), fx)
+            }
+        }
+        ps.iv[P_SGIRC] = index + p
+        ps.iv[P_TOOBIG] = 1
+        return (false, ps.v[w + 3])
+    }
+    ps.iv[P_SGIRC] = 0
+    (false, ps.v[w + 3])
+}

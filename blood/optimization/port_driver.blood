@@ -1,0 +1,496 @@
+namespace rblood
+
+// PORT reverse-communication driver and nlminb() entry point.
+
+priv fn port_objective_clamp(mut ps: PortState) {
+    ps.iv[0] = 1
+    if ps.bounded {
+        for i in 0..ps.n {
+            if ps.x[i] < ps.lo[i] { ps.x[i] = ps.lo[i] }
+            if ps.x[i] > ps.hi[i] { ps.x[i] = ps.hi[i] }
+        }
+    }
+}
+
+priv fn port_relative_distance(mut ps: PortState) {
+    let err: f64 = 0.0
+    let size: f64 = 0.0
+    for i in 0..ps.n {
+        let x0 = ps.v[ps.x0 + i]
+        let xi = ps.x[i]
+        err = std.num.max(err, (ps.d[i] * (xi - x0)).abs())
+        size = std.num.max(size, ps.d[i] * (xi.abs() + x0.abs()))
+    }
+    ps.v[P_RELDX] = if size > 0.0 { err / size } else { 0.0 }
+}
+
+priv fn port_active_set(mut ps: PortState) {
+    let n = ps.n
+    let free = n
+    if ps.bounded {
+        let fixed = n - ps.iv[P_NC].to_u64()
+        let i = n
+        while i > 0 {
+            i -= 1
+            let j = port_coord(ps, i)
+            let gj = port_grad_at(ps, j)
+            if ps.lo[j] >= ps.hi[j] || (ps.x[j] <= ps.lo[j] && gj > 0.0) || (ps.x[j] >= ps.hi[j] && gj < 0.0) {
+                if i + 1 < free {
+                    port_rotate_left_i64(mut ps.iv, P_PIVOT + i, P_PIVOT + free)
+                    port_shift(mut ps.v, i, free, ps.newton + n)
+                }
+                free -= 1
+            } else if n - i <= fixed {
+                ps.iv[P_CNVCOD] = 0
+            }
+        }
+        ps.iv[P_NC] = free.to_i64()
+    }
+    ps.v[P_DGNORM] = 0.0
+    if free > 0 {
+        for i in 0..n {
+            let j = port_coord(ps, i)
+            ps.v[ps.dg + i] = port_grad_at(ps, j) / ps.d[j]
+        }
+        ps.v[P_DGNORM] = port_dnrm2(ps.v, ps.dg, free)
+    }
+}
+
+priv fn port_request_gradient(mut ps: PortState) {
+    if ps.has_hess {
+        ps.iv[P_NGCALL] += 1
+        ps.iv[P_TOOBIG] = 0
+        port_objective_clamp(mut ps)
+        ps.iv[0] = 2
+        return
+    }
+    if ps.bounded {
+        for i in 0..ps.n { ps.v[ps.g0 + i] = port_grad_at(ps, i) }
+        ps.iv[P_TOOBIG] = 0
+    }
+    ps.iv[P_NGCALL] += 1
+    ps.iv[0] = 2
+}
+
+priv fn port_accepted(mut ps: PortState) {
+    if ps.has_hess {
+        if ps.iv[P_IRC] == 3 { port_predicted_gradient(mut ps) }
+        port_request_gradient(mut ps)
+        return
+    }
+    let n = ps.n
+    if ps.bounded {
+        for i in 0..n { ps.v[ps.step + i] = ps.x[i] - ps.v[ps.x0 + i] }
+        if ps.iv[P_IRC] == 3 {
+            for i in 0..n { ps.v[ps.x0 + i] = ps.v[ps.step + port_coord(ps, i)] }
+            port_transpose(mut ps.v, n, ps.saved, ps.x0)
+            port_multiply(mut ps.v, n, ps.x0, ps.saved)
+            for i in 0..n {
+                let j = port_coord(ps, i)
+                ps.v[ps.saved + j] = ps.v[ps.x0 + i]
+            }
+        }
+    } else if ps.iv[P_IRC] == 3 {
+        port_transpose(mut ps.v, n, ps.saved, ps.step)
+        port_multiply(mut ps.v, n, ps.saved, ps.saved)
+    }
+    port_request_gradient(mut ps)
+}
+
+priv fn port_difference(mut ps: PortState) {
+    let n = ps.n
+    for i in 0..n { ps.v[ps.g0 + i] = port_grad_at(ps, i) - ps.v[ps.g0 + i] }
+    if ps.iv[P_IRC] == 3 {
+        for i in 0..n { ps.v[ps.saved + i] = (ps.v[ps.saved + i] - ps.v[ps.g0 + i]) / ps.d[i] }
+        let dg: f64 = 0.0
+        for i in 0..n { dg += port_grad_at(ps, i) * ps.v[ps.step + i] }
+        if port_dnrm2(ps.v, ps.saved, n) <= ps.v[P_DGNORM] * ps.v[P_TUNER4] || dg < ps.v[P_GTSTEP] * ps.v[P_TUNER5] {
+            ps.v[P_RADFAC] = ps.v[P_INCFAC]
+        }
+    }
+    if ps.bounded {
+        port_copy_within(mut ps.v, ps.step, ps.x0, n)
+        port_copy_within(mut ps.v, ps.g0, ps.newton, n)
+        for i in 0..n {
+            let j = port_coord(ps, i)
+            ps.v[ps.step + i] = ps.v[ps.x0 + j]
+            ps.v[ps.g0 + i] = ps.v[ps.newton + j]
+        }
+    }
+    port_update(mut ps)
+    ps.iv[0] = 2
+}
+
+priv fn port_initialize(mut ps: PortState) {
+    let n = ps.n
+    ps.iv[P_NITER] = 0
+    ps.iv[P_NFCALL] = 1
+    ps.iv[P_NGCALL] = 1
+    ps.iv[P_NFGCAL] = 1
+    ps.iv[P_MODE] = -1
+    ps.iv[P_MODEL] = 1
+    ps.iv[P_STGLIM] = 1
+    ps.iv[P_STAGE] = 0
+    if !ps.has_grad { ps.iv[P_SGIRC] = 0 }
+    ps.iv[P_TOOBIG] = 0
+    ps.iv[P_CNVCOD] = 0
+    ps.iv[P_RADINC] = 0
+    ps.v[P_RAD0] = 0.0
+    if ps.bounded {
+        ps.iv[P_NC] = n.to_i64()
+        for i in 0..n {
+            ps.iv[P_PIVOT + i] = (i + 1).to_i64()
+            if ps.lo[i] > ps.hi[i] { ps.iv[0] = 82; return }
+        }
+    }
+    if ps.v[P_DINIT] >= 0.0 {
+        for i in 0..n { ps.d[i] = ps.v[P_DINIT] }
+    }
+    if ps.has_hess {
+        ps.v[P_STPPAR] = 0.0
+        let dtol = port_row(n)
+        if ps.v[38] > 0.0 { for i in 0..n { ps.v[dtol + i] = ps.v[38] } }
+        if ps.v[39] > 0.0 { for i in 0..n { ps.v[dtol + n + i] = ps.v[39] } }
+    } else if ps.iv[P_INITH] == 1 {
+        for i in P_L..ps.x0 { ps.v[i] = 0.0 }
+        for i in 0..n { ps.v[port_row(i) + i] = if ps.d[i] <= 0.0 { 1.0 } else { ps.d[i] } }
+    }
+    port_objective_clamp(mut ps)
+}
+
+priv fn port_iterate(mut ps: PortState, fx: f64) fails { Error } {
+    let n = ps.n
+    let assess_now = ps.iv[0] == 1
+    if assess_now {
+        ps.v[P_F] = fx
+        if ps.iv[P_MODE] < 0 {
+            ps.v[P_F0] = fx
+            ps.iv[0] = 2
+            if ps.iv[P_TOOBIG] != 0 { ps.iv[0] = 63 }
+            return
+        }
+    } else {
+        if ps.iv[P_TOOBIG] != 0 { ps.iv[0] = 65; return }
+        if ps.has_hess { port_scale_hessian(mut ps) } else { port_active_set(mut ps) }
+        if ps.iv[P_CNVCOD] != 0 {
+            ps.iv[0] = ps.iv[P_CNVCOD]
+            ps.iv[P_CNVCOD] = 0
+            return
+        }
+        if ps.iv[P_MODE] == 0 {
+            if ps.has_hess { port_test_gradient(mut ps) } else { port_difference(mut ps) }
+        } else {
+            ps.v[P_RADIUS] = if ps.has_hess { ps.v[P_LMAX0] / (1.0 + ps.v[P_PHMXFC]) } else { ps.v[P_LMAX0] }
+            ps.iv[P_MODE] = 0
+        }
+        let count = ps.iv[P_NITER]
+        if count >= ps.iv[P_MXITER] { ps.iv[0] = 10; return }
+        ps.iv[P_NITER] = count + 1
+        if count > 0 {
+            let distance: f64 = 0.0
+            if ps.has_hess {
+                for i in 0..n { ps.v[ps.step + i] *= ps.d[i] }
+                distance = port_dnrm2(ps.v, ps.step, n)
+            } else {
+                distance = ps.v[P_DSTNRM]
+            }
+            let t = ps.v[P_RADFAC] * distance
+            if !ps.bounded || ps.v[P_RADFAC] < 1.0 || t > ps.v[P_RADIUS] { ps.v[P_RADIUS] = t }
+        }
+        ps.v[P_F0] = ps.v[P_F]
+        ps.iv[P_IRC] = 4
+        ps.iv[P_KAGQT] = -1
+        for i in 0..n { ps.v[ps.x0 + i] = ps.x[i] }
+        if !ps.bounded && !ps.has_hess {
+            for i in 0..n { ps.v[ps.g0 + i] = port_grad_at(ps, i) }
+        }
+    }
+    let singular = false
+    for _ in 0..1024 {
+        let restore: i64 = 3
+        if !assess_now {
+            if !singular && ps.iv[P_NFCALL] >= ps.iv[P_MXFCAL] {
+                ps.iv[0] = 9
+                if ps.v[P_F] < ps.v[P_F0] {
+                    ps.iv[P_CNVCOD] = 9
+                    port_request_gradient(mut ps)
+                }
+                return
+            }
+            if ps.has_hess { port_hessian_step(mut ps)? }
+            else if ps.bounded { port_bounded_step(mut ps) }
+            else { port_unbounded_step(mut ps) }
+            if ps.iv[P_IRC] == 6 {
+                if ps.iv[P_RESTOR] == 2 { restore = 2 }
+            } else {
+                ps.iv[P_TOOBIG] = 0
+                if ps.v[P_DSTNRM].is_nan() || ps.v[P_DSTNRM] > 0.0 {
+                    if ps.iv[P_IRC] == 5 && ps.v[P_RADFAC] > 1.0 && ps.v[P_PREDUC] <= 1.2 * ps.v[P_FDIF] {
+                        if ps.iv[P_RESTOR] == 2 { restore = 0 }
+                    } else {
+                        for i in 0..n { ps.x[i] = ps.v[ps.step + i] + ps.v[ps.x0 + i] }
+                        ps.iv[P_NFCALL] += 1
+                        port_objective_clamp(mut ps)
+                        return
+                    }
+                }
+            }
+        }
+        assess_now = false
+        port_relative_distance(mut ps)
+        port_assess(mut ps.iv, mut ps.v)
+        let rst = ps.iv[P_RESTOR]
+        if rst == 1 {
+            for i in 0..n { ps.x[i] = ps.v[ps.x0 + i] }
+        } else if rst == 2 {
+            if ps.bounded { for i in 0..n { ps.v[ps.saved + i] = ps.x[i] } }
+            else { port_copy_within(mut ps.v, ps.step, ps.saved, n) }
+        } else if rst == 3 {
+            if ps.bounded {
+                for i in 0..n {
+                    ps.x[i] = ps.v[ps.saved + i]
+                    ps.v[ps.step + i] = ps.x[i] - ps.v[ps.x0 + i]
+                }
+            } else {
+                port_copy_within(mut ps.v, ps.saved, ps.step, n)
+                for i in 0..n { ps.x[i] = ps.v[ps.step + i] + ps.v[ps.x0 + i] }
+            }
+            port_relative_distance(mut ps)
+            ps.iv[P_RESTOR] = restore
+        }
+        let irc = ps.iv[P_IRC]
+        if irc == 1 || irc == 5 {
+            ps.v[P_RADIUS] = ps.v[P_RADFAC] * ps.v[P_DSTNRM]
+            singular = false
+        } else if irc == 6 {
+            ps.v[P_RADIUS] = ps.v[P_LMAXS]
+            singular = true
+        } else if irc >= 2 && irc <= 4 {
+            port_accepted(mut ps)
+            return
+        } else if irc >= 7 && irc <= 12 {
+            ps.iv[P_CNVCOD] = irc - 4
+            if ps.v[P_F] >= ps.v[P_F0] || ps.iv[P_XIRC] == 14 {
+                ps.iv[0] = ps.iv[P_CNVCOD]
+                ps.iv[P_CNVCOD] = 0
+            } else {
+                ps.iv[P_XIRC] = 14
+                port_accepted(mut ps)
+            }
+            return
+        } else {
+            ps.iv[0] = 64
+            return
+        }
+    }
+    fail Error { message: "PORT step did not complete" }
+}
+
+priv fn port_advance(mut ps: PortState, fx_in: f64) fails { Error } {
+    let n = ps.n
+    let initial = ps.iv[0] == 12 || ps.iv[0] == 13
+    let icap = P_PIVOT + (if !ps.bounded { 0u64 } else if ps.has_hess { 3 * n } else { n })
+    let capacity = if ps.has_hess { ps.newton + 4 * n + 7 }
+        else if ps.has_grad { ps.gradient - n - 6 }
+        else { ps.gradient + n }
+    if initial {
+        ps.iv[43] = icap.to_i64()
+        ps.iv[44] = capacity.to_i64()
+        ps.iv[P_IVNEED] = 0
+        ps.iv[P_VNEED] = 0
+        ps.iv[P_NEXTIV] = (icap + 1).to_i64()
+        ps.iv[P_NEXTV] = 72
+        if ps.iv[0] == 12 && ps.has_grad {
+            port_check(mut ps.iv, mut ps.v, ps.d)
+            if ps.iv[0] != 12 { return }
+        }
+        ps.iv[P_X0] = (ps.x0 + 1).to_i64()
+        ps.iv[P_STEP] = (ps.step + 1).to_i64()
+        if ps.has_hess { ps.iv[P_DTOL] = (port_row(n) + 1).to_i64() }
+        if !ps.bounded || !ps.has_hess { ps.iv[P_STLSTG] = (ps.saved + 1).to_i64() }
+        if !ps.bounded && !ps.has_hess { ps.iv[P_G0] = (ps.g0 + 1).to_i64() }
+        ps.iv[P_NWTSTP] = (ps.newton + 1).to_i64()
+        ps.iv[P_DG] = (ps.dg + 1).to_i64()
+        ps.iv[P_NEXTV] = (capacity + 1).to_i64()
+        if !ps.has_grad { ps.iv[P_G] = (ps.gradient + 1).to_i64() }
+    }
+    if ps.iv[0] == 14 || (initial && !ps.has_grad) {
+        port_check(mut ps.iv, mut ps.v, ps.d)
+        if ps.iv[0] != 12 && ps.iv[0] != 14 { return }
+    }
+    if initial || ps.iv[0] == 14 {
+        port_initialize(mut ps)
+        return
+    }
+    let fx = fx_in
+    if !ps.has_grad && ps.iv[0] == 2 && ps.iv[P_TOOBIG] == 0 {
+        let sr = port_sample(mut ps, fx)
+        if sr.0 { return }
+        fx = sr.1
+    }
+    loop {
+        port_iterate(mut ps, fx)?
+        if ps.iv[0] != 2 || ps.has_grad { return }
+        port_prepare_gradient(mut ps)
+        let sr = port_sample(mut ps, ps.v[P_F])
+        if sr.0 { return }
+        fx = sr.1
+    }
+}
+
+priv fn port_message(iv1: i64) -> str {
+    match iv1 {
+        3 => "X-convergence (3)"
+        4 => "relative convergence (4)"
+        5 => "both X-convergence and relative convergence (5)"
+        6 => "absolute function convergence (6)"
+        7 => "singular convergence (7)"
+        8 => "false convergence (8)"
+        9 => "function evaluation limit reached without convergence (9)"
+        10 => "iteration limit reached without convergence (10)"
+        14 => "storage only has been allocated (14)"
+        15 => "LIV too small (15)"
+        16 => "LV too small (16)"
+        63 => "fn cannot be computed at initial par (63)"
+        65 => "gr cannot be computed at initial par (65)"
+        300 => "initial par violates constraints"
+        _ => "See PORT documentation.  Code ($iv1)"
+    }
+}
+
+priv fn port_new_state(n: u64, bounded: bool, has_grad: bool, has_hess: bool, start: Vec<f64>, scale: Vec<f64>, lo: Vec<f64>, hi: Vec<f64>) -> PortState fails { Error } {
+    let stride = if bounded { 2 * n } else { n }
+    let x0: u64 = 0
+    let step: u64 = 0
+    let saved: u64 = 0
+    let g0: u64 = 0
+    let newton: u64 = 0
+    let dg: u64 = 0
+    let gradient: u64 = 0
+    if has_hess {
+        x0 = port_row(n) + 2 * n
+        step = x0 + stride
+        saved = step + stride
+        dg = saved + n
+        newton = dg + stride
+    } else {
+        x0 = P_L + n * (n + 1) / 2
+        step = x0 + stride
+        saved = step + stride
+        newton = saved + (if bounded { n } else { 2 * n })
+        g0 = if bounded { newton + n } else { saved + n }
+        dg = newton + stride
+        gradient = dg + stride + n + 6
+    }
+    let iv = Vec.filled<i64>(78 + 3 * n, 0)
+    let v = Vec.filled<f64>(130 + (n * (n + 27)) / 2, 0.0)
+    port_ivset(2, mut iv, mut v)?
+    PortState {
+        n, bounded, has_grad, has_hess,
+        x0, step, saved, g0, newton, dg, gradient,
+        x: start.clone(),
+        d: scale.clone(),
+        lo: lo.clone(), hi: hi.clone(),
+        g: if has_grad { Vec.filled(n, 0.0) } else { [] },
+        h: if has_hess { Vec.filled(n * (n + 1) / 2, 0.0) } else { [] },
+        iv, v,
+    }
+}
+
+priv fn port_nlminb(mut s: Runtime, env: u64, call: OptArgs, start: Value, f: Objective, gradient: Value, hessian: Value, lower: Vec<f64>, upper: Vec<f64>, control: Value) -> Value fails { Error, Jump } {
+    let n = start.len()
+    let has_grad = gradient.kind != .Null
+    let has_hess = has_grad && hessian.kind != .Null
+    let bounded = false
+    for j in 0..n {
+        if lower[j].is_finite() || upper[j].is_finite() { bounded = true }
+    }
+    let scale_val = call.params.lookup("scale") ?? Value {}
+    let scale = if scale_val.kind == .Null { Vec.filled<f64>(n, 1.0) } else { opt_recycle(scale_val, n, 1.0)? }
+    let ps = port_new_state(n, bounded, has_grad, has_hess, start.nums.clone(), scale, lower, upper)?
+    // Apply control overrides matching R's port_cpos table
+    if control.kind == .List {
+        for i in 0..control.names.len() {
+            let key = control.names[i]
+            let val = control.items[i]
+            if val.len() == 0 { continue }
+            let x = val.numeric_at(0)
+            match key {
+                "eval.max" => ps.iv[16] = x.round_ties_even().to_i64()
+                "iter.max" | "maxiter" => ps.iv[17] = x.round_ties_even().to_i64()
+                "trace" => ps.iv[18] = x.round_ties_even().to_i64()
+                "abs.tol" => ps.v[30] = x
+                "rel.tol" => ps.v[31] = x
+                "x.tol" => ps.v[32] = x
+                "xf.tol" => ps.v[33] = x
+                "step.min" => ps.v[34] = x
+                "step.max" => ps.v[35] = x
+                "sing.tol" => ps.v[36] = x
+                "scale.init" => ps.v[37] = x
+                "diff.g" => ps.v[41] = x
+                _ => {}
+            }
+        }
+    }
+    let labels = start.names.clone()
+    let fx: f64 = 0.0
+    let _ = env
+    for _ in 0..20000 {
+        port_advance(mut ps, fx)?
+        let code = ps.iv[0]
+        if code == 2 && has_grad {
+            let par = Value { kind: .Double, nums: ps.x.clone(), names: labels.clone() }
+            let gr = opt_invoke(mut s, f, gradient, move par)?
+            if !gr.is_numeric() || gr.len() != n {
+                fail Error { message: "gradient function must return a numeric vector of length $n" }
+            }
+            for i in 0..n {
+                let gv = gr.numeric_at(i)
+                if gr.is_na(i) || !gv.is_finite() {
+                    fail Error { message: "NA/NaN gradient evaluation" }
+                }
+                ps.g[i] = gv
+            }
+            if has_hess {
+                let par2 = Value { kind: .Double, nums: ps.x.clone(), names: labels.clone() }
+                let hs = opt_invoke(mut s, f, hessian, move par2)?
+                if !hs.is_numeric() || hs.dim != [n, n] {
+                    fail Error { message: "Hessian function must return a square numeric matrix of order $n" }
+                }
+                for i in 0..n {
+                    for j in 0..=i {
+                        let idx = i + j * n
+                        let hv = hs.numeric_at(idx)
+                        if hs.is_na(idx) || !hv.is_finite() {
+                            fail Error { message: "NA/NaN Hessian evaluation" }
+                        }
+                        ps.h[port_packed(i, j)] = hv
+                    }
+                }
+            }
+        } else {
+            let par = Value { kind: .Double, nums: ps.x.clone(), names: labels.clone() }
+            let res = opt_invoke(mut s, f, f.fun, move par)?
+            if res.len() != 1 || !res.is_numeric() {
+                fail Error { message: "objective function must return a numeric scalar" }
+            }
+            let y = res.numeric_at(0)
+            if res.is_na(0) || !y.is_finite() {
+                ps.iv[P_TOOBIG] = 1
+                fx = 0.0
+            } else {
+                fx = y
+            }
+        }
+        if code > 2 { break }
+    }
+    let iv1 = ps.iv[0]
+    let conv: i64 = if iv1 >= 3 && iv1 <= 6 { 0 } else { 1 }
+    let par_out = Value { kind: .Double, nums: ps.x.clone(), names: labels.clone() }
+    let counts = Value { kind: .Integer, nums: [ps.iv[5].to_f64(), ps.iv[29].to_f64()], names: ["function", "gradient"] }
+    Value {
+        kind: .List,
+        names: ["par", "objective", "convergence", "iterations", "evaluations", "message"],
+        items: [par_out, number(ps.v[9]), integer(conv), integer(ps.iv[30]), counts, string(port_message(iv1))],
+    }
+}
