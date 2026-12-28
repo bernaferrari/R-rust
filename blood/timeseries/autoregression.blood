@@ -104,6 +104,17 @@ priv fn ar_likelihood_fit(x: Value, p: u64, mean: bool) -> ArCandidate fails { E
 priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     let n = x.len()
+    if name == "ar.mle" {
+        if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+        if x.dim.len() == 2 && x.dim[1] > 1 { fail Error { message: "MLE only implemented for univariate series" } }
+        for i in 0..n { if x.is_na(i) || x.is_nan(i) { fail Error { message: "missing values in object" } } }
+        let spec = series_arg(args,names,"order.max",2)
+        if spec.kind != .Null {
+            let om = math_arg(args,names,"order.max",2,0.0)?
+            if om < 0.0 { fail Error { message: "'order.max' must be >= 0" } }
+            if om >= n.to_f64() { fail Error { message: "'order.max' must be < 'n.used'" } }
+        }
+    }
     if !finite_design(x) || n < 2 || series_axis(x)?.rows != n { fail Error { message: "finite univariate series required" } }
     let method = match name {
         "ar.burg" => "burg"

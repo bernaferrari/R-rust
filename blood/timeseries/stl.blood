@@ -1,0 +1,279 @@
+namespace rblood
+
+// Pure Blood port of Cleveland's STL seasonal-trend decomposition
+// (src/library/stats/src/stl.c / crates/r-stats/src/stl.rs).
+priv fn stl_pow3(x: f64) -> f64 {
+    let x3 = x * x * x
+    let inner = 1.0 - x3
+    inner * inner * inner
+}
+
+priv fn stl_est(
+    y: Vec<f64>, n: u64, len: u64, ideg: i64, xs: f64,
+    nleft: u64, nright: u64, mut w: Vec<f64>, use_rw: bool, rw: Vec<f64>,
+) -> Option<f64> {
+    let range = (n - 1).to_f64()
+    let h = std.num.max(xs - nleft.to_f64(), nright.to_f64() - xs)
+    if len > n { h += ((len - n) / 2).to_f64() }
+    let h9 = h * 0.999
+    let h1 = h * 0.001
+    let a: f64 = 0.0
+    for j in (nleft - 1)..nright {
+        let r = ((j + 1).to_f64() - xs).abs()
+        if r <= h9 {
+            w[j] = if r <= h1 { 1.0 } else { stl_pow3(r / h) }
+            if use_rw { w[j] *= rw[j] }
+            a += w[j]
+        } else {
+            w[j] = 0.0
+        }
+    }
+    if a <= 0.0 { return .None }
+    for j in (nleft - 1)..nright { w[j] /= a }
+    if h > 0.0 && ideg > 0 {
+        let am: f64 = 0.0
+        for j in (nleft - 1)..nright { am += w[j] * (j + 1).to_f64() }
+        let b = xs - am
+        let c: f64 = 0.0
+        for j in (nleft - 1)..nright {
+            let d = (j + 1).to_f64() - am
+            c += w[j] * d * d
+        }
+        if c.sqrt() > range * 0.001 {
+            b /= c
+            for j in (nleft - 1)..nright {
+                w[j] *= 1.0 + b * ((j + 1).to_f64() - am)
+            }
+        }
+    }
+    let ys: f64 = 0.0
+    for j in (nleft - 1)..nright { ys += w[j] * y[j] }
+    .Some(ys)
+}
+
+priv fn stl_ess(
+    y: Vec<f64>, n: u64, len: u64, ideg: i64, njump: u64,
+    use_rw: bool, rw: Vec<f64>, mut ys: Vec<f64>, mut res: Vec<f64>,
+) {
+    if n < 2 { ys[0] = y[0]; return }
+    let newnj = std.num.min(njump, n - 1)
+    let nleft: u64 = 1
+    let nright: u64 = len
+    if len >= n {
+        nleft = 1; nright = n
+        let i: u64 = 0
+        while i < n {
+            ys[i] = stl_est(y, n, len, ideg, (i + 1).to_f64(), nleft, nright, mut res, use_rw, rw) ?? y[i]
+            i += newnj
+        }
+    } else {
+        let nsh = (len + 1) / 2
+        if newnj == 1 {
+            nleft = 1; nright = len
+            for i in 0..n {
+                if i + 1 > nsh && nright != n { nleft += 1; nright += 1 }
+                ys[i] = stl_est(y, n, len, ideg, (i + 1).to_f64(), nleft, nright, mut res, use_rw, rw) ?? y[i]
+            }
+        } else {
+            let i: u64 = 0
+            while i < n {
+                if i + 1 < nsh { nleft = 1; nright = len }
+                else if i >= n - nsh { nleft = n - len + 1; nright = n }
+                else { nleft = i + 2 - nsh; nright = len + i + 1 - nsh }
+                ys[i] = stl_est(y, n, len, ideg, (i + 1).to_f64(), nleft, nright, mut res, use_rw, rw) ?? y[i]
+                i += newnj
+            }
+        }
+    }
+    if newnj != 1 {
+        let i: u64 = 0
+        while i + newnj < n {
+            let delta = (ys[i + newnj] - ys[i]) / newnj.to_f64()
+            for j in (i + 1)..(i + newnj) {
+                ys[j] = ys[i] + delta * (j - i).to_f64()
+            }
+            i += newnj
+        }
+        let k = ((n - 1) / newnj) * newnj
+        if k != n - 1 {
+            ys[n - 1] = stl_est(y, n, len, ideg, n.to_f64(), nleft, nright, mut res, use_rw, rw) ?? y[n - 1]
+            let delta = (ys[n - 1] - ys[k]) / (n - 1 - k).to_f64()
+            for j in (k + 1)..(n - 1) {
+                ys[j] = ys[k] + delta * (j - k).to_f64()
+            }
+        }
+    }
+}
+
+priv fn stl_ma(x: Vec<f64>, n: u64, len: u64, mut ave: Vec<f64>) {
+    let flen = len.to_f64()
+    let v: f64 = 0.0
+    for i in 0..len { v += x[i] }
+    ave[0] = v / flen
+    let newn = n + 1 - len
+    if newn > 1 {
+        let k = len
+        let m: u64 = 0
+        for j in 1..newn {
+            v += x[k] - x[m]
+            ave[j] = v / flen
+            k += 1; m += 1
+        }
+    }
+}
+
+priv fn stl_fts(x: Vec<f64>, n: u64, np: u64, mut trend: Vec<f64>, mut work: Vec<f64>) {
+    stl_ma(x, n, np, mut trend)
+    let m1 = n - np + 1
+    let tmp1: Vec<f64> = Vec.from_fn(m1) { i => trend[i] }
+    stl_ma(tmp1, m1, np, mut work)
+    let m2 = n - 2 * np + 2
+    let tmp2: Vec<f64> = Vec.from_fn(m2) { i => work[i] }
+    let out3: Vec<f64> = Vec.filled(m2, 0.0)
+    stl_ma(tmp2, m2, 3, mut out3)
+    for i in 0..(m2 - 2) { trend[i] = out3[i] }
+}
+
+priv fn stl_ss(
+    y: Vec<f64>, n: u64, np: u64, ns: u64, isdeg: i64, nsjump: u64,
+    use_rw: bool, rw: Vec<f64>, mut season: Vec<f64>,
+) {
+    for j in 0..np {
+        let k = (n - (j + 1)) / np + 1
+        let sub_y: Vec<f64> = Vec.from_fn(k) { i => y[i * np + j] }
+        let sub_rw: Vec<f64> = if use_rw { Vec.from_fn(k) { i => rw[i * np + j] } } else { Vec.filled(k, 1.0) }
+        let sub_out: Vec<f64> = Vec.filled(k, 0.0)
+        let scratch: Vec<f64> = Vec.filled(k, 0.0)
+        stl_ess(sub_y, k, ns, isdeg, nsjump, use_rw, sub_rw, mut sub_out, mut scratch)
+        let ext: Vec<f64> = Vec.filled(k + 2, 0.0)
+        for i in 0..k { ext[i + 1] = sub_out[i] }
+        let nright = std.num.min(ns, k)
+        ext[0] = stl_est(sub_y, k, ns, isdeg, 0.0, 1, nright, mut scratch, use_rw, sub_rw) ?? ext[1]
+        let nleft: u64 = if k + 1 > ns { k + 1 - ns } else { 1 }
+        ext[k + 1] = stl_est(sub_y, k, ns, isdeg, (k + 1).to_f64(), nleft, k, mut scratch, use_rw, sub_rw) ?? ext[k]
+        for m in 0..(k + 2) { season[m * np + j] = ext[m] }
+    }
+}
+
+priv fn stl_rwt(y: Vec<f64>, fit: Vec<f64>, mut rw: Vec<f64>) {
+    let n = y.len()
+    let abs_r: Vec<f64> = Vec.from_fn(n) { i => (y[i] - fit[i]).abs() }
+    let sorted = abs_r.clone()
+    sample_sort(mut sorted)
+    let cmad = 3.0 * (sorted[(n - 1) / 2] + sorted[n / 2])
+    let c9 = 0.999 * cmad
+    let c1 = 0.001 * cmad
+    for i in 0..n {
+        let r = abs_r[i]
+        if r <= c1 { rw[i] = 1.0 }
+        else if r <= c9 { let t = r / cmad; rw[i] = (1.0 - t * t) * (1.0 - t * t) }
+        else { rw[i] = 0.0 }
+    }
+}
+
+priv fn stl_next_odd(v: f64) -> u64 {
+    let k = v.round().to_u64()
+    if k % 2 == 0 { k + 1 } else { k }
+}
+
+priv fn stl_win_check(k: f64) -> u64 {
+    std.num.max(3u64, stl_next_odd(k))
+}
+
+priv fn stl_fit(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing time series 'x'" } }
+    let x_raw = args[0]
+    if x_raw.dim.len() == 2 && x_raw.dim[1] > 1 { fail Error { message: "only univariate series are allowed" } }
+    let axis = series_axis(x_raw)?
+    let n = x_raw.len()
+    let np = checked_count(axis.rate.round())?
+    if np < 2 || n <= 2 * np { fail Error { message: "series is not periodic or has less than two periods" } }
+    for i in 0..n { if x_raw.is_na(i) || x_raw.is_nan(i) { fail Error { message: "missing values in object" } } }
+    let y: Vec<f64> = numeric_slice(x_raw)
+    let periodic = false
+    let s_deg: i64 = if argument(names, "s.degree", 2) is .Some(i) { internal_natural(args[i])?.to_i64() } else { 0 }
+    let s_win_f: f64 = if argument(names, "s.window", 1) is .Some(i) {
+        if args[i].kind == .Character {
+            let label = args[i].text(0)
+            if !"periodic".starts_with(label) { fail Error { message: "unknown string value for s.window" } }
+            periodic = true
+            s_deg = 0
+            (10 * n + 1).to_f64()
+        } else { args[i].numeric_at(0) }
+    } else { fail Error { message: "argument \"s.window\" is missing, with no default" } }
+    let t_deg: i64 = if argument(names, "t.degree", 4) is .Some(i) { internal_natural(args[i])?.to_i64() } else { 1 }
+    let l_deg: i64 = if argument(names, "l.degree", 6) is .Some(i) { internal_natural(args[i])?.to_i64() } else { t_deg }
+    let t_win = if argument(names, "t.window", 3) is .Some(i) && args[i].kind != .Null {
+        stl_win_check(args[i].numeric_at(0))
+    } else {
+        stl_win_check((1.5 * np.to_f64() / (1.0 - 1.5 / s_win_f)).ceil())
+    }
+    let s_win = stl_win_check(s_win_f)
+    let l_win = if argument(names, "l.window", 5) is .Some(i) && args[i].kind != .Null {
+        stl_win_check(args[i].numeric_at(0))
+    } else { stl_win_check(np.to_f64()) }
+    let s_jump = std.num.max(1u64, (s_win.to_f64() / 10.0).ceil().to_u64())
+    let t_jump = std.num.max(1u64, (t_win.to_f64() / 10.0).ceil().to_u64())
+    let l_jump = std.num.max(1u64, (l_win.to_f64() / 10.0).ceil().to_u64())
+    if argument(names, "s.jump", 7) is .Some(i) { s_jump = std.num.max(1u64, internal_natural(args[i])?) }
+    if argument(names, "t.jump", 8) is .Some(i) { t_jump = std.num.max(1u64, internal_natural(args[i])?) }
+    if argument(names, "l.jump", 9) is .Some(i) { l_jump = std.num.max(1u64, internal_natural(args[i])?) }
+    let robust = io_flag(args, names, "robust", 10, false)
+    let inner = if argument(names, "inner", 11) is .Some(i) { internal_natural(args[i])? } else if robust { 1u64 } else { 2u64 }
+    let outer = if argument(names, "outer", 12) is .Some(i) { internal_natural(args[i])? } else if robust { 15u64 } else { 0u64 }
+
+    let season: Vec<f64> = Vec.filled(n, 0.0)
+    let trend: Vec<f64> = Vec.filled(n, 0.0)
+    let rw: Vec<f64> = Vec.filled(n, 1.0)
+    let n2p = n + 2 * np
+    let work: Vec<f64> = Vec.filled(n2p, 0.0)
+    let work2: Vec<f64> = Vec.filled(n2p, 0.0)
+    let work3: Vec<f64> = Vec.filled(n2p, 0.0)
+    let low_out: Vec<f64> = Vec.filled(n, 0.0)
+    let scratch: Vec<f64> = Vec.filled(n, 0.0)
+
+    let k: u64 = 0
+    while true {
+        let use_rw = k > 0
+        for _ in 0..inner {
+            for i in 0..n { work[i] = y[i] - trend[i] }
+            stl_ss(work, n, np, s_win, s_deg, s_jump, use_rw, rw, mut work2)
+            stl_fts(work2, n2p, np, mut work3, mut work)
+            let seg: Vec<f64> = Vec.from_fn(n) { i => work3[i] }
+            stl_ess(seg, n, l_win, l_deg, l_jump, false, rw, mut low_out, mut scratch)
+            for i in 0..n {
+                season[i] = work2[np + i] - low_out[i]
+                work[i] = y[i] - season[i]
+            }
+            let seg2: Vec<f64> = Vec.from_fn(n) { i => work[i] }
+            stl_ess(seg2, n, t_win, t_deg, t_jump, use_rw, rw, mut trend, mut scratch)
+        }
+        k += 1
+        if k > outer { break }
+        let fit: Vec<f64> = Vec.from_fn(n) { i => trend[i] + season[i] }
+        stl_rwt(y, fit, mut rw)
+    }
+    if periodic {
+        let sums: Vec<f64> = Vec.filled(np, 0.0)
+        let cnts: Vec<f64> = Vec.filled(np, 0.0)
+        for i in 0..n { let c = i % np; sums[c] += season[i]; cnts[c] += 1.0 }
+        for i in 0..n { let c = i % np; season[i] = sums[c] / cnts[c] }
+    }
+    let mat = Value { kind: .Double, dim: [n, 3], nums: Vec.with_capacity(n * 3) }
+    for v in season { mat.nums.push(v) }
+    for v in trend { mat.nums.push(v) }
+    for i in 0..n { mat.nums.push(y[i] - season[i] - trend[i]) }
+    label_matrix(mut mat, [], ["seasonal", "trend", "remainder"])
+    series_stamp(mut mat, axis, true)
+    Value {
+        kind: .List, classes: ["stl"],
+        names: ["time.series", "weights", "call", "win", "deg", "jump", "inner", "outer"],
+        items: [
+            mat, Value { kind: .Double, nums: rw }, Value {},
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_win.to_f64(), t_win.to_f64(), l_win.to_f64()] },
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_deg.to_f64(), t_deg.to_f64(), l_deg.to_f64()] },
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_jump.to_f64(), t_jump.to_f64(), l_jump.to_f64()] },
+            integer(inner.to_i64()), integer(outer.to_i64()),
+        ],
+    }
+}

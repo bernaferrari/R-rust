@@ -106,6 +106,11 @@ priv struct FisherTable {
     factorials: Vec<f64>
     threshold: f64
     normalizer: f64
+    obs_log_p: f64 = 0.0
+    hybrid: bool = false
+    expect: f64 = 5.0
+    percent: f64 = 80.0
+    emin: f64 = 1.0
     budget: u64
     probability: f64 = 0.0
     compensation: f64 = 0.0
@@ -120,7 +125,8 @@ priv fn fisher_add(mut table: FisherTable, log_p: f64) {
 
 // Allocate a column under the remaining row margins. At column
 // boundaries all completions can be summed in one step if the partial
-// factorial cost already reaches the observed likelihood threshold.
+// factorial cost already reaches the observed likelihood threshold, or
+// via Mehta-Patel's Stirling/chi-square approximation in hybrid mode.
 priv fn fisher_walk(mut table: FisherTable, col: u64, row: u64, left: u64, total: u64, cost: f64) fails { Error } {
     if table.budget == 0 { fail Error { message: "FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'" } }
     table.budget -= 1
@@ -130,6 +136,76 @@ priv fn fisher_walk(mut table: FisherTable, col: u64, row: u64, left: u64, total
         for j in col..table.columns.len() { log_p -= table.factorials[table.columns[j]] }
         fisher_add(mut table,log_p)
         return
+    }
+    if table.hybrid && row == 0 && col > 0 && col + 1 < table.columns.len() {
+        let nr: u64 = 0
+        let min_r: u64 = total + 1
+        let sum_ln_r: f64 = 0.0
+        let active_rows: Vec<u64> = []
+        for r in table.rows {
+            if r > 0 {
+                nr += 1
+                active_rows.push(r)
+                if r < min_r { min_r = r }
+                sum_ln_r += r.to_f64().ln()
+            }
+        }
+        let nc = table.columns.len() - col
+        let min_c = table.columns[col]
+        if nr >= 2 && nc >= 2 && (min_r * min_c).to_f64() > total.to_f64() * table.emin {
+            let ncell: u64 = 0
+            let sum_ln_c: f64 = 0.0
+            for j in col..table.columns.len() {
+                let cj = table.columns[j]
+                sum_ln_c += cj.to_f64().ln()
+                for r in active_rows {
+                    if (r * cj).to_f64() >= total.to_f64() * table.expect { ncell += 1 }
+                }
+            }
+            if (ncell * 100).to_f64() >= (nr * nc).to_f64() * table.percent {
+                let log_p = table.normalizer-cost+table.factorials[total]
+                for count in active_rows { log_p -= table.factorials[count] }
+                for j in col..table.columns.len() { log_p -= table.factorials[table.columns[j]] }
+                // Check exact shortest/longest remaining path for 3x2 / 2x2 subtables
+                // before invoking the chi-square tail approximation (as in fexact.c L300).
+                if nc == 2 && nr == 3 {
+                    let c0 = table.columns[col]
+                    let sp: f64 = 1e300
+                    let lp: f64 = -1e300
+                    let r0 = active_rows[0]; let r1 = active_rows[1]; let r2 = active_rows[2]
+                    let a_hi = std.num.min(r0, c0)
+                    for a in 0..=a_hi {
+                        let rem = c0 - a
+                        let b_lo = if rem > r2 { rem - r2 } else { 0u64 }
+                        let b_hi = std.num.min(r1, rem)
+                        if b_lo > b_hi { continue }
+                        for b in b_lo..=b_hi {
+                            let cc = rem - b
+                            let rc = table.factorials[a] + table.factorials[r0 - a]
+                                + table.factorials[b] + table.factorials[r1 - b]
+                                + table.factorials[cc] + table.factorials[r2 - cc]
+                            if rc < sp { sp = rc }
+                            if rc > lp { lp = rc }
+                        }
+                    }
+                    if cost + sp >= table.threshold {
+                        fisher_add(mut table, log_p)
+                        return
+                    }
+                    if cost + lp < table.threshold {
+                        return
+                    }
+                }
+                let df = ((nr - 1) * (nc - 1)).to_f64()
+                let stir = (nc - 1).to_f64() * sum_ln_r + (nr - 1).to_f64() * sum_ln_c
+                    + df * 1.83787706640934548356065947281
+                    - (nr * nc - 1).to_f64() * total.to_f64().ln()
+                let stat = std.num.max(0.0, -2.0 * (table.obs_log_p - log_p) - stir)
+                let pv = gamma_probability(stat * 0.5, df * 0.5, false)
+                fisher_add(mut table, log_p + pv)
+                return
+            }
+        }
     }
     if col+1 == table.columns.len() {
         let final_cost = cost
@@ -178,6 +254,135 @@ priv fn fisher_simulate(mut rng: Random, move rows: Vec<u64>, move columns: Vec<
         if cost >= threshold { exceed += 1.0 }
     }
     hypothesis("Fisher's Exact Test for Count Data with simulated p-value\n\t (based on $count replicates)",Value {},Value {},exceed/(count+1).to_f64())
+}
+
+priv fn fisher_2xc(rows: Vec<u64>, columns: Vec<u64>, factorials: Vec<f64>, threshold: f64, normalizer: f64, total: u64, budget: u64) -> f64 fails { Error } {
+    // Exact Mehta-Patel DP for any 2 x c table (or r x 2 after transposition).
+    // At column col, the remaining row-0 sum r0 uniquely determines the
+    // remaining row-1 sum (rem_total - r0). We keep sorted/merged (cost, mass)
+    // buckets per r0 and immediately finalize or prune any partial path using
+    // exact shortest/longest remaining factorial-cost bounds.
+    let c = columns.len()
+    let r0_max = rows[0]
+    let rem_totals: Vec<u64> = Vec.filled(c + 1, 0)
+    for j in 0..c {
+        let idx = c - 1 - j
+        rem_totals[idx] = rem_totals[idx + 1] + columns[idx]
+    }
+    // Precompute exact lower/upper bounds on remaining factorial cost
+    // min_rem[col][r0] and max_rem[col][r0] via backward DP.
+    let stride = r0_max + 1
+    let min_rem: Vec<f64> = Vec.filled((c + 1) * stride, 1e300)
+    let max_rem: Vec<f64> = Vec.filled((c + 1) * stride, -1e300)
+    min_rem[c * stride] = 0.0
+    max_rem[c * stride] = 0.0
+    for step in 0..c {
+        let col = c - 1 - step
+        let cj = columns[col]
+        let rt_next = rem_totals[col + 1]
+        for r0 in 0..=r0_max {
+            let rt_cur = rem_totals[col]
+            if r0 > rt_cur { continue }
+            let lo = if cj > rt_cur - r0 { cj - (rt_cur - r0) } else { 0u64 }
+            let hi = std.num.min(cj, r0)
+            let lo_b: f64 = 1e300
+            let hi_b: f64 = -1e300
+            for v in lo..=hi {
+                let nr0 = r0 - v
+                if nr0 > rt_next { continue }
+                let idx_next = (col + 1) * stride + nr0
+                let base_cost = factorials[v] + factorials[cj - v]
+                let cand_min = base_cost + min_rem[idx_next]
+                let cand_max = base_cost + max_rem[idx_next]
+                if cand_min < lo_b { lo_b = cand_min }
+                if cand_max > hi_b { hi_b = cand_max }
+            }
+            min_rem[col * stride + r0] = lo_b
+            max_rem[col * stride + r0] = hi_b
+        }
+    }
+    // Active states at current column: parallel arrays (cost, weight) per r0.
+    // To stay fast and exact, accumulate exact probability mass in log-free
+    // Kahan summation whenever a partial state is provably accepted.
+    let states_cost: Vec<Vec<f64>> = []
+    let states_freq: Vec<Vec<f64>> = []
+    for _ in 0..stride { states_cost.push([]); states_freq.push([]) }
+    states_cost[r0_max].push(0.0)
+    states_freq[r0_max].push(1.0)
+    let prob: f64 = 0.0
+    let comp: f64 = 0.0
+    let steps_left = budget
+    let tol: f64 = 1e-13
+    for col in 0..c {
+        let cj = columns[col]
+        let rt_cur = rem_totals[col]
+        let rt_next = rem_totals[col + 1]
+        let next_cost: Vec<Vec<f64>> = []
+        let next_freq: Vec<Vec<f64>> = []
+        for _ in 0..stride { next_cost.push([]); next_freq.push([]) }
+        for r0 in 0..=r0_max {
+            let cs = states_cost[r0]
+            if cs.is_empty() { continue }
+            let fs = states_freq[r0]
+            let r1 = rt_cur - r0
+            let lo = if cj > r1 { cj - r1 } else { 0u64 }
+            let hi = std.num.min(cj, r0)
+            for si in 0..cs.len() {
+                if steps_left == 0 {
+                    fail Error { message: "FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'" }
+                }
+                steps_left -= 1
+                let c0 = cs[si]
+                let f0 = fs[si]
+                // Immediate full-subtree accept/prune
+                let idx_cur = col * stride + r0
+                if c0 + max_rem[idx_cur] < threshold { continue }
+                if c0 + min_rem[idx_cur] >= threshold {
+                    let log_p = normalizer - c0 + factorials[rt_cur] - factorials[r0] - factorials[r1]
+                    for j in col..c { log_p -= factorials[columns[j]] }
+                    let inc = f0 * log_p.exp() - comp
+                    let upd = prob + inc
+                    comp = (upd - prob) - inc
+                    prob = upd
+                    continue
+                }
+                for v in lo..=hi {
+                    let nr0 = r0 - v
+                    if nr0 > rt_next { continue }
+                    let nc = c0 + factorials[v] + factorials[cj - v]
+                    let idx_n = (col + 1) * stride + nr0
+                    if nc + max_rem[idx_n] < threshold { continue }
+                    if nc + min_rem[idx_n] >= threshold {
+                        let nr1 = rt_next - nr0
+                        let log_p = normalizer - nc + factorials[rt_next] - factorials[nr0] - factorials[nr1]
+                        for j in (col + 1)..c { log_p -= factorials[columns[j]] }
+                        let inc = f0 * log_p.exp() - comp
+                        let upd = prob + inc
+                        comp = (upd - prob) - inc
+                        prob = upd
+                        continue
+                    }
+                    // Merge into next_cost[nr0] if within tol
+                    let merged = false
+                    for k in 0..next_cost[nr0].len() {
+                        if (next_cost[nr0][k] - nc).abs() <= tol {
+                            next_freq[nr0][k] += f0
+                            merged = true
+                            break
+                        }
+                    }
+                    if !merged {
+                        next_cost[nr0].push(nc)
+                        next_freq[nr0].push(f0)
+                    }
+                }
+            }
+        }
+        states_cost = next_cost
+        states_freq = next_freq
+    }
+    let _ = total
+    prob.clamp(0.0, 1.0)
 }
 
 priv fn fisher_run(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -230,10 +435,26 @@ priv fn fisher_run(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value 
     let normalizer = -factorials[total]
     for v in rows { normalizer += factorials[v] }
     for v in columns { normalizer += factorials[v] }
-    let threshold: f64 = -3.45254e-7
-    for v in entries { threshold += factorials[v] }
+    let hybrid = math_arg(args,names,"hybrid",3,0.0)? != 0.0
+    let expect: f64 = 5.0
+    let percent: f64 = 80.0
+    let emin: f64 = 1.0
+    if hybrid {
+        let hp = if argument(names,"hybridPars",4) is .Some(i) { args[i].clone() } else { Value {} }
+        if hp.len() >= 1 { expect = hp.numeric_at(0) }
+        if hp.len() >= 2 { percent = hp.numeric_at(1) }
+        if hp.len() >= 3 { emin = hp.numeric_at(2) }
+    }
+    let obs_cost: f64 = 0.0
+    for v in entries { obs_cost += factorials[v] }
+    let threshold = obs_cost - 3.45254e-7
+    if rows.len() == 2 && !hybrid {
+        let p = fisher_2xc(rows,columns,factorials,threshold,normalizer,total,workspace*100)?
+        return hypothesis(title,Value {},Value {},p)
+    }
     let first = columns[0]
-    let table = FisherTable { columns,rows,factorials,threshold,normalizer,budget: workspace*100 }
+    let table = FisherTable { columns,rows,factorials,threshold,normalizer,obs_log_p: normalizer - threshold,
+        hybrid,expect,percent,emin,budget: workspace*100 }
     fisher_walk(mut table,0,0,first,total,0.0)?
     hypothesis(title,Value {},Value {},table.probability.clamp(0.0,1.0))
 }

@@ -1,0 +1,328 @@
+namespace rblood
+
+// Pure Blood port of stats::StructTS and stats::tsSmooth.
+// Uses the existing state-space Kalman filter (state.blood) and
+// fixed-interval smoother (smoothing.blood).
+priv fn struct_ts_state(kind: str, x0: f64, nf: u64, vx: f64, pars: Vec<f64>) -> KalmanState fails { Error } {
+    if kind == "level" {
+        return KalmanState {
+            size: 1,
+            phi: [], theta: [], delta: [],
+            z: [1.0],
+            a: [x0],
+            posterior: [1e6 * vx],
+            prior: [0.0],
+            transition: [1.0],
+            noise: [pars[0] * vx],
+            h: pars[1] * vx,
+        }
+    }
+    if kind == "trend" {
+        return KalmanState {
+            size: 2,
+            phi: [], theta: [], delta: [],
+            z: [1.0, 0.0],
+            a: [x0, 0.0],
+            posterior: [1e6 * vx, 1e6 * vx, 1e6 * vx, 1e6 * vx],
+            prior: [0.0, 0.0, 0.0, 0.0],
+            transition: [1.0, 0.0, 1.0, 1.0],
+            noise: [pars[0] * vx, 0.0, 0.0, pars[1] * vx],
+            h: pars[2] * vx,
+        }
+    }
+    if nf < 2 { fail Error { message: "frequency must be a positive integer >= 2 for BSM" } }
+    let sz = nf + 1
+    let tr: Vec<f64> = Vec.filled(sz * sz, 0.0)
+    tr[0] = 1.0
+    tr[sz] = 1.0
+    tr[1 + sz] = 1.0
+    for j in 2..sz { tr[2 + j * sz] = -1.0 }
+    if nf >= 3 {
+        for ind in 2..nf { tr[(ind + 1) + ind * sz] = 1.0 }
+    }
+    let z: Vec<f64> = Vec.filled(sz, 0.0)
+    z[0] = 1.0
+    z[2] = 1.0
+    let a: Vec<f64> = Vec.filled(sz, 0.0)
+    a[0] = x0
+    let v: Vec<f64> = Vec.filled(sz * sz, 0.0)
+    v[0] = pars[0] * vx
+    v[1 + sz] = pars[1] * vx
+    v[2 + 2 * sz] = pars[2] * vx
+    KalmanState {
+        size: sz,
+        phi: [], theta: [], delta: [],
+        z, a,
+        posterior: Vec.filled(sz * sz, 1e6 * vx),
+        prior: Vec.filled(sz * sz, 0.0),
+        transition: tr,
+        noise: v,
+        h: pars[3] * vx,
+    }
+}
+
+priv fn struct_ts_lik(kind: str, y: Value, x0: f64, nf: u64, vx: f64, pars: Vec<f64>) -> f64 {
+    let all_zero = true
+    for p in pars {
+        if p < 0.0 || !p.is_finite() { return 1e30 }
+        if p > 0.0 { all_zero = false }
+    }
+    if all_zero { return 1000.0 }
+    let st = struct_ts_state(kind, x0, nf, vx, pars) catch { _ => return 1e30 }
+    let n = st.size
+    let count = y.len()
+    let total: f64 = 0.0
+    let ss: f64 = 0.0
+    let logs: f64 = 0.0
+    for t in 0..count {
+        kalman_advance(mut st, true)
+        if y.is_na(t) || y.is_nan(t) {
+            st.posterior = st.prior.clone()
+        } else {
+            let (forecast, gain, load) = kalman_observation(st)
+            if gain <= 0.0 || !gain.is_finite() { return 1e30 }
+            let error = y.nums[t] - forecast
+            ss += error * error / gain
+            logs += gain.ln()
+            total += 1.0
+            kalman_condition(mut st, error, gain, load)
+        }
+    }
+    if total == 0.0 { return 1e30 }
+    let lik = 0.5 * (ss / total + logs / total)
+    let _ = n
+    if lik.is_finite() { lik } else { 1e30 }
+}
+
+priv fn struct_ts_optimize(kind: str, y: Value, x0: f64, nf: u64, vx: f64, fixed_mask: Vec<bool>, mut pars: Vec<f64>) {
+    let np = pars.len()
+    let free: Vec<u64> = []
+    for i in 0..np { if !fixed_mask[i] { free.push(i) } }
+    if free.is_empty() { return }
+    let m = free.len()
+    // Build initial simplex in non-negative coordinates, then refine with
+    // coordinate-golden search including boundary checks (par = 0).
+    let best_p = pars.clone()
+    let best_v = struct_ts_lik(kind, y, x0, nf, vx, best_p)
+
+    // Try a few scale seeds including boundary corners matching R's L-BFGS-B.
+    let seeds: Vec<Vec<f64>> = [pars.clone()]
+    for scale in [0.1f64, 1.0, 10.0, 100.0] {
+        let s_p = pars.clone()
+        for k in free { s_p[k] = scale }
+        seeds.push(s_p)
+    }
+    for k in free {
+        let s_p = pars.clone()
+        s_p[k] = 0.0
+        seeds.push(s_p)
+    }
+    for seed in seeds {
+        let v = struct_ts_lik(kind, y, x0, nf, vx, seed)
+        if v < best_v { best_v = v; best_p = seed.clone() }
+    }
+
+    // Nelder-Mead simplex with projection to [0, Inf).
+    let simplex: Vec<Vec<f64>> = [best_p.clone()]
+    let fvals: Vec<f64> = [best_v]
+    for j in 0..m {
+        let vertex = best_p.clone()
+        let step = if vertex[free[j]] > 0.0 { vertex[free[j]] * 0.5 + 0.5 } else { 1.0 }
+        vertex[free[j]] += step
+        fvals.push(struct_ts_lik(kind, y, x0, nf, vx, vertex))
+        simplex.push(vertex)
+    }
+    for _ in 0..300 {
+        // Find best, second worst, worst.
+        let i_best: u64 = 0
+        let i_worst: u64 = 0
+        for i in 1..(m + 1) {
+            if fvals[i] < fvals[i_best] { i_best = i }
+            if fvals[i] > fvals[i_worst] { i_worst = i }
+        }
+        let i_sw: u64 = i_best
+        for i in 0..(m + 1) {
+            if i != i_worst && fvals[i] >= fvals[i_sw] { i_sw = i }
+        }
+        if (fvals[i_worst] - fvals[i_best]).abs() < 1e-11 { break }
+        let cent = simplex[i_best].clone()
+        for k in free {
+            let s: f64 = 0.0
+            for i in 0..(m + 1) { if i != i_worst { s += simplex[i][k] } }
+            cent[k] = s / m.to_f64()
+        }
+        let refl = cent.clone()
+        for k in free {
+            let v = cent[k] + (cent[k] - simplex[i_worst][k])
+            refl[k] = if v < 0.0 { 0.0 } else { v }
+        }
+        let fr = struct_ts_lik(kind, y, x0, nf, vx, refl)
+        if fr < fvals[i_best] {
+            let exp_p = cent.clone()
+            for k in free {
+                let v = cent[k] + 2.0 * (refl[k] - cent[k])
+                exp_p[k] = if v < 0.0 { 0.0 } else { v }
+            }
+            let fe = struct_ts_lik(kind, y, x0, nf, vx, exp_p)
+            if fe < fr { simplex[i_worst] = exp_p; fvals[i_worst] = fe }
+            else { simplex[i_worst] = refl; fvals[i_worst] = fr }
+        } else if fr < fvals[i_sw] {
+            simplex[i_worst] = refl; fvals[i_worst] = fr
+        } else {
+            let cont = cent.clone()
+            for k in free {
+                let v = cent[k] + 0.5 * (simplex[i_worst][k] - cent[k])
+                cont[k] = if v < 0.0 { 0.0 } else { v }
+            }
+            let fc = struct_ts_lik(kind, y, x0, nf, vx, cont)
+            if fc < fvals[i_worst] {
+                simplex[i_worst] = cont; fvals[i_worst] = fc
+            } else {
+                for i in 0..(m + 1) {
+                    if i == i_best { continue }
+                    for k in free { simplex[i][k] = 0.5 * (simplex[i_best][k] + simplex[i][k]) }
+                    fvals[i] = struct_ts_lik(kind, y, x0, nf, vx, simplex[i])
+                }
+            }
+        }
+    }
+    for i in 0..(m + 1) {
+        if fvals[i] < best_v { best_v = fvals[i]; best_p = simplex[i].clone() }
+    }
+
+    // Coordinate polish with explicit 0.0 boundary check.
+    for _ in 0..8 {
+        let prev = best_v
+        for k in free {
+            let cur = best_p[k]
+            best_p[k] = 0.0
+            let f0 = struct_ts_lik(kind, y, x0, nf, vx, best_p)
+            if f0 <= best_v { best_v = f0; cur = 0.0 }
+            else { best_p[k] = cur }
+            let hi = std.num.max(200.0, cur * 4.0 + 10.0)
+            let lo: f64 = 0.0
+            for _ in 0..32 {
+                let a = lo + (hi - lo) * 0.3819660112501051
+                let b = hi - (hi - lo) * 0.3819660112501051
+                best_p[k] = a
+                let fa = struct_ts_lik(kind, y, x0, nf, vx, best_p)
+                best_p[k] = b
+                let fb = struct_ts_lik(kind, y, x0, nf, vx, best_p)
+                if fa < best_v { best_v = fa; cur = a }
+                if fb < best_v { best_v = fb; cur = b }
+                if fa <= fb { hi = b } else { lo = a }
+            }
+            best_p[k] = cur
+        }
+        if prev - best_v < 1e-12 { break }
+    }
+    for i in 0..np { pars[i] = if best_p[i] < 1e-12 { 0.0 } else { best_p[i] } }
+}
+
+priv fn struct_ts_fit(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing time series 'x'" } }
+    let x_raw = args[0]
+    let axis = series_axis(x_raw)?
+    let nf = checked_count(axis.rate.round())?
+    let n = x_raw.len()
+    if n == 0 { fail Error { message: "invalid time series" } }
+    if x_raw.is_na(0) || x_raw.is_nan(0) {
+        fail Error { message: "the first value of the time series must not be missing" }
+    }
+    let has_type = argument(names, "type", 1).is_some()
+    let kind = if has_type {
+        let raw_t = string_arg(args, names, "type", 1, "level")
+        if raw_t == "BSM" || raw_t == "bsm" { "BSM" }
+        else if raw_t == "trend" { "trend" }
+        else if raw_t == "level" { "level" }
+        else { fail Error { message: "'arg' should be one of \"level\", \"trend\", \"BSM\"" } }
+    } else if nf > 1 { "BSM" } else { "trend" }
+    if kind == "BSM" && nf < 2 {
+        fail Error { message: "frequency must be a positive integer >= 2 for BSM" }
+    }
+    let y = Value { kind: .Double, nums: numeric_slice(x_raw) }
+    for i in 0..n { if x_raw.is_na(i) { y.mark_na(i) } }
+    let stats = sample_moments(clean_sample(y)?)
+    let vx = (stats.ss / std.num.max(1.0, stats.count - 1.0)) / 100.0
+    if vx <= 0.0 || !vx.is_finite() { vx = 1e-6 }
+    let np: u64 = if kind == "level" { 1 } else if kind == "trend" { 2 } else { 3 }
+    let pars: Vec<f64> = Vec.filled(np + 1, 1.0)
+    let fixed_mask: Vec<bool> = Vec.filled(np + 1, false)
+    if argument(names, "init", 2) is .Some(i) && args[i].kind != .Null {
+        for j in 0..std.num.min(args[i].len(), np + 1) {
+            if !args[i].is_na(j) { pars[j] = std.num.max(0.0, args[i].numeric_at(j) / vx) }
+        }
+    }
+    if argument(names, "fixed", 3) is .Some(i) && args[i].kind != .Null {
+        for j in 0..std.num.min(args[i].len(), np + 1) {
+            if !args[i].is_na(j) {
+                fixed_mask[j] = true
+                pars[j] = std.num.max(0.0, args[i].numeric_at(j) / vx)
+            }
+        }
+    }
+    let x0 = y.nums[0]
+    struct_ts_optimize(kind, y, x0, nf, vx, fixed_mask, mut pars)
+    let lik_val = struct_ts_lik(kind, y, x0, nf, vx, pars)
+    let mod0 = struct_ts_state(kind, x0, nf, vx, pars)?
+    let run_mod = mod0.clone()
+    let run_res = kalman_filter(mut run_mod, y, -1.0, true)?
+    let resid = run_res.items[1].clone()
+    series_stamp(mut resid, axis, true)
+    let all_states = run_res.items[2]
+    let cnames: Vec<str> = if kind == "level" { ["level"] }
+        else if kind == "trend" { ["level", "slope"] }
+        else { ["level", "slope", "sea"] }
+    let out_cols = cnames.len()
+    let fitted = Value { kind: .Double, nums: Vec.filled(n * out_cols, 0.0) }
+    for j in 0..out_cols {
+        for i in 0..n { fitted.nums[i + j * n] = all_states.nums[i + j * n] }
+    }
+    if out_cols > 1 {
+        fitted.dim = [n, out_cols]
+        label_matrix(mut fitted, [], cnames)
+    }
+    series_stamp(mut fitted, axis, true)
+    let coef_names: Vec<str> = if kind == "level" { ["level", "epsilon"] }
+        else if kind == "trend" { ["level", "slope", "epsilon"] }
+        else { ["level", "slope", "seas", "epsilon"] }
+    let coef_nums: Vec<f64> = Vec.from_fn(np + 1) { i => std.num.max(0.0, pars[i] * vx) }
+    let coef = Value { kind: .Double, names: coef_names, nums: coef_nums }
+    let non_na = stats.count
+    let loglik = -n.to_f64() * lik_val - 0.5 * non_na * (2.0 * std.f64.PI).ln()
+    let loglik0 = -n.to_f64() * lik_val + n.to_f64() * (2.0 * std.f64.PI).ln()
+    let out = Value {
+        kind: .List, classes: ["StructTS"],
+        names: ["coef", "loglik", "loglik0", "data", "residuals", "fitted", "call", "series", "code", "model", "model0", "xtsp"],
+        items: [
+            coef, number(loglik), number(loglik0), y, resid, fitted,
+            Value {}, string("x"), integer(0), state_value(mod0.clone()), state_value(mod0),
+            axis_value(axis),
+        ],
+    }
+    out
+}
+
+priv fn ts_smooth_fit(args: Vec<Value>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing StructTS object" } }
+    let fit = args[0]
+    let y = model_field(fit, "data")?
+    let mod0 = decode_state(model_field(fit, "model0")?)?
+    let axis = series_axis(y)?
+    let smoothed = kalman_smooth(mut mod0, y, -1.0)?
+    let mat = smoothed.items[0]
+    let n = y.len()
+    let cols = mat.dim.get_cloned(1) ?? 1
+    if cols == 1 {
+        let out = Value { kind: .Double, nums: mat.nums.clone() }
+        series_stamp(mut out, axis, true)
+        return out
+    }
+    let out_cols = if cols > 3 { 3u64 } else { cols }
+    let out = Value { kind: .Double, dim: [n, out_cols], nums: Vec.filled(n * out_cols, 0.0) }
+    for j in 0..out_cols {
+        for i in 0..n { out.nums[i + j * n] = mat.nums[i + j * n] }
+    }
+    series_stamp(mut out, axis, true)
+    out
+}

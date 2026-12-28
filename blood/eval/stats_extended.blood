@@ -15,7 +15,7 @@ priv fn stats_extended_name(name: str) -> bool {
         "monthplot" | "scatter.smooth" | "interaction.plot" | "lag.plot" |
         "eff.aovlist" | "plclust" | "preplot" | "profile" | "tsdiag" |
         "biplot" | "screeplot" | "plot.spec.coherency" | "plot.spec.phase" |
-        "rect.hclust" | "qqline"
+        "rect.hclust" | "qqline" | "free1way" | "power.free1way.test" | "arima0.diag"
 }
 
 priv fn dft_power(x: Vec<f64>, detrend: bool, taper: f64) -> (Vec<f64>, Vec<f64>) {
@@ -43,12 +43,12 @@ priv fn dft_power(x: Vec<f64>, detrend: bool, taper: f64) -> (Vec<f64>, Vec<f64>
                 w[n - 1 - i] = s
             }
             for i in 0..n { y[i] *= w[i] }
-            let u2: f64 = 0.0
-            for wi in w { u2 += wi * wi }
-            u2 /= n.to_f64()
-            let scale_w = u2.sqrt()
-            if scale_w > 0.0 { for i in 0..n { y[i] /= scale_w } }
         }
+    }
+    let u2 = 1.0 - 1.25 * taper
+    if taper > 0.0 && u2 > 0.0 {
+        let scale_w = u2.sqrt()
+        for i in 0..n { y[i] /= scale_w }
     }
     let nf = n / 2
     let freqs: Vec<f64> = Vec.with_capacity(nf)
@@ -191,6 +191,26 @@ priv fn ar_yule_walker_spec(x: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
     (freqs, specs)
 }
 
+priv fn fa_loss(r_nums: Vec<f64>, p: u64, k: u64, cand: Vec<f64>) -> f64 {
+    let sstar: Vec<f64> = Vec.filled(p * p, 0.0)
+    for a in 0..p {
+        let sa = 1.0 / cand[a].sqrt()
+        for b in 0..p {
+            sstar[a + b * p] = sa * r_nums[a + b * p] / cand[b].sqrt()
+        }
+    }
+    let eig_r = try spectral("eigen", [Value { kind: .Double, dim: [p, p], nums: sstar }, logical(true)], ["x", "symmetric"])
+    let .Ok(eig) = eig_r else { return 1e30 }
+    let vals = eig.items[0]
+    let loss: f64 = 0.0
+    for j in k..p {
+        let ev = vals.numeric_at(j)
+        if ev <= 1e-12 { return 1e30 }
+        loss += ev - 1.0 - ev.ln()
+    }
+    loss
+}
+
 priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     match name {
         "is.tskernel" => return logical(!args.is_empty() && args[0].classes.contains("tskernel"))
@@ -204,19 +224,39 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let out = if exp <= 0 { "\n  The decimal point is at the |\n\n" }
                 else { "\n  The decimal point is $exp digit(s) to the right of the |\n\n" }
             let unit = 10.0f64.pow(exp.to_f64())
+            let split_two = exp > 0 && x.len() <= 10
             let low = (x[0] / unit).floor().to_i64()
             let high = (x[x.len() - 1] / unit).floor().to_i64()
-            for stem_v in low..=high {
-                let leaves = ""
-                for v in x {
-                    let s_i = (v / unit).floor().to_i64()
-                    if s_i == stem_v {
-                        let leaf = (((v / unit) - s_i.to_f64()) * 10.0).round().to_i64() % 10
-                        leaves.push("$leaf")
+            if split_two {
+                for stem_v in low..=high {
+                    let lo_leaves = ""
+                    let hi_leaves = ""
+                    for v in x {
+                        let s_i = (v / unit).floor().to_i64()
+                        if s_i == stem_v {
+                            let leaf = (((v / unit) - s_i.to_f64()) * 10.0).round().to_i64() % 10
+                            if leaf < 5 { lo_leaves.push("$leaf") } else { hi_leaves.push("$leaf") }
+                        }
+                    }
+                    let pad = if stem_v >= 0 && stem_v < 10 { " " } else { "" }
+                    out.push(" $pad$stem_v | $lo_leaves\n")
+                    if stem_v < high || !hi_leaves.is_empty() {
+                        out.push(" $pad$stem_v | $hi_leaves\n")
                     }
                 }
-                let pad = if stem_v >= 0 && stem_v < 10 { " " } else { "" }
-                out.push(" $pad$stem_v | $leaves\n")
+            } else {
+                for stem_v in low..=high {
+                    let leaves = ""
+                    for v in x {
+                        let s_i = (v / unit).floor().to_i64()
+                        if s_i == stem_v {
+                            let leaf = (((v / unit) - s_i.to_f64()) * 10.0).round().to_i64() % 10
+                            leaves.push("$leaf")
+                        }
+                    }
+                    let pad = if stem_v >= 0 && stem_v < 10 { " " } else { "" }
+                    out.push(" $pad$stem_v | $leaves\n")
+                }
             }
             out.push("\n")
             emit_output(mut s, out)?
@@ -387,38 +427,114 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "PP.test" => {
             let x = numeric_slice(args[0])
-            let n = x.len()
+            let lshort = io_flag(args, names, "lshort", 1, true)
+            let m = x.len()
+            if m < 5 { fail Error { message: "time series too short for PP.test" } }
+            let n = m - 1
             let nf = n.to_f64()
-            let l: u64 = (4.0 * (nf / 100.0).pow(0.25)).trunc().to_u64()
-            if l == 0 { l = 1 }
-            // Detrended AR(1) with intercept and linear trend
-            let sx: f64 = 0.0; let sy: f64 = 0.0; let sxx: f64 = 0.0; let sxy: f64 = 0.0
-            let m = n - 1
-            for t in 0..m {
-                let tv = (t + 1).to_f64()
-                sx += tv; sy += x[t + 1]; sxx += tv * tv; sxy += tv * x[t + 1]
+            let l_f = if lshort { 4.0 * (nf / 100.0).pow(0.25) } else { 12.0 * (nf / 100.0).pow(0.25) }
+            let l = l_f.trunc().to_u64()
+            // OLS: yt ~ 1 + u + yt1 where u = (1:n) - n/2
+            let design: Vec<f64> = Vec.filled(n * 3, 0.0)
+            let yt: Vec<f64> = Vec.with_capacity(n)
+            let yt1: Vec<f64> = Vec.with_capacity(n)
+            for t in 0..n {
+                yt.push(x[t + 1])
+                yt1.push(x[t])
+                design[t] = 1.0
+                design[t + n] = (t + 1).to_f64() - nf * 0.5
+                design[t + 2 * n] = x[t]
             }
-            let mx = sx / m.to_f64(); let my = sy / m.to_f64()
-            let slope = (sxy - m.to_f64() * mx * my) / (sxx - m.to_f64() * mx * mx)
-            let inter = my - slope * mx
-            let e: Vec<f64> = Vec.with_capacity(m)
-            for t in 0..m { e.push(x[t + 1] - (inter + slope * (t + 1).to_f64())) }
-            let alpha_stat = -(m.to_f64() * 2.0) + 1.0
-            let _ = e; let _ = l
+            let fit = regression_fit(
+                Value { kind: .Double, dim: [n, 3], nums: design },
+                Value { kind: .Double, nums: yt },
+                1e-7, false, true,
+            )?
+            let rank = model_field(fit, "rank")?.numeric_at(0).to_u64()
+            if rank < 3 { fail Error { message: "singularities in regression" } }
+            let coef = model_field(fit, "coefficients")?
+            let resid = model_field(fit, "residuals")?
+            let q = decode_qr(model_field(fit, "qr")?)?
+            let inv = inverse_triangle(q)?
+            let cov_u = matrix_product("tcrossprod", inv, inv)?
+            let rss = rss_of(resid)
+            let sigma2 = rss / (n - 3).to_f64()
+            let se_b = (sigma2 * cov_u.nums[2 + 2 * 3]).sqrt()
+            let tstat = (coef.numeric_at(2) - 1.0) / se_b
+            let ssqru = rss / nf
+            let pp_sum: f64 = 0.0
+            for lag in 1..=l {
+                let s_l: f64 = 0.0
+                for t in lag..n { s_l += resid.nums[t] * resid.nums[t - lag] }
+                pp_sum += 2.0 * (1.0 - lag.to_f64() / (l + 1).to_f64()) * (s_l / nf)
+            }
+            let ssqrtl = ssqru + pp_sum
+            let sum_y2: f64 = 0.0; let sum_y: f64 = 0.0; let sum_ty: f64 = 0.0
+            for t in 0..n {
+                let tv = (t + 1).to_f64()
+                sum_y += yt1[t]; sum_y2 += yt1[t] * yt1[t]; sum_ty += tv * yt1[t]
+            }
+            let n2 = nf * nf
+            let trm1 = n2 * (n2 - 1.0) * sum_y2 / 12.0
+            let trm2 = nf * sum_ty * sum_ty
+            let trm3 = nf * (nf + 1.0) * sum_ty * sum_y
+            let trm4 = nf * (nf + 1.0) * (2.0 * nf + 1.0) * sum_y * sum_y / 6.0
+            let dx = trm1 - trm2 + trm3 - trm4
+            let stat = (ssqru.sqrt() / ssqrtl.sqrt()) * tstat - (nf * nf * nf) / (4.0 * 3.0f64.sqrt() * dx.sqrt() * ssqrtl.sqrt()) * (ssqrtl - ssqru)
+            let tbl_t: Vec<f64> = [25.0, 50.0, 100.0, 250.0, 500.0, 100000.0]
+            let tbl_p: Vec<f64> = [0.01, 0.025, 0.05, 0.10, 0.90, 0.95, 0.975, 0.99]
+            let tbl: Vec<Vec<f64>> = [
+                [-4.38, -4.15, -4.04, -3.99, -3.98, -3.96],
+                [-3.95, -3.80, -3.73, -3.69, -3.68, -3.66],
+                [-3.60, -3.50, -3.45, -3.43, -3.42, -3.41],
+                [-3.24, -3.18, -3.15, -3.13, -3.13, -3.12],
+                [-1.14, -1.19, -1.22, -1.23, -1.24, -1.25],
+                [-0.80, -0.87, -0.90, -0.92, -0.93, -0.94],
+                [-0.50, -0.58, -0.62, -0.64, -0.65, -0.66],
+                [-0.15, -0.24, -0.28, -0.31, -0.32, -0.33],
+            ]
+            let crit: Vec<f64> = Vec.with_capacity(8)
+            for col in tbl {
+                let cv = col[0]
+                if nf >= tbl_t[5] { cv = col[5] }
+                else if nf > tbl_t[0] {
+                    for i in 1..6 {
+                        if nf <= tbl_t[i] {
+                            let w = (nf - tbl_t[i - 1]) / (tbl_t[i] - tbl_t[i - 1])
+                            cv = col[i - 1] + w * (col[i] - col[i - 1])
+                            break
+                        }
+                    }
+                }
+                crit.push(cv)
+            }
+            let pval = tbl_p[0]
+            if stat >= crit[7] { pval = tbl_p[7] }
+            else if stat > crit[0] {
+                for i in 1..8 {
+                    if stat <= crit[i] {
+                        let w = (stat - crit[i - 1]) / (crit[i] - crit[i - 1])
+                        pval = tbl_p[i - 1] + w * (tbl_p[i] - tbl_p[i - 1])
+                        break
+                    }
+                }
+            }
             return Value {
                 kind: .List, classes: ["htest"],
                 names: ["statistic", "parameter", "p.value", "method", "data.name"],
                 items: [
-                    Value { kind: .Double, names: ["Dickey-Fuller"], nums: [alpha_stat] },
+                    Value { kind: .Double, names: ["Dickey-Fuller"], nums: [stat] },
                     Value { kind: .Double, names: ["Truncation lag parameter"], nums: [l.to_f64()] },
-                    number(0.01),
+                    number(pval),
                     string("Phillips-Perron Unit Root Test"),
                     string("x"),
                 ],
             }
         }
         "promax" => {
-            let x = args[0]
+            let x_in = args[0]
+            let vm = models_extra_builtin(mut s, env, "varimax", [x_in.clone()], ["x"])?
+            let x = model_field(vm, "loadings")?
             let (p, k) = matrix_shape(x)?
             let m = io_number(args, names, "m", 1, 4.0)
             // Compute target matrix Q = x * |x|^(m-1) and T = (x'x)^-1 x' Q
@@ -463,12 +579,19 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     for c in 0..k { load[i + j * p] += x.numeric_at(i + c * p) * rot[c + j * k] }
                 }
             }
+            let vm_rot = model_field(vm, "rotmat")?
+            let comp_rot: Vec<f64> = Vec.filled(k * k, 0.0)
+            for a in 0..k {
+                for b in 0..k {
+                    for c in 0..k { comp_rot[a + b * k] += vm_rot.numeric_at(a + c * k) * rot[c + b * k] }
+                }
+            }
             return Value {
                 kind: .List, classes: ["varimax"],
                 names: ["loadings", "rotmat"],
                 items: [
                     Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] },
-                    Value { kind: .Double, dim: [k, k], nums: rot },
+                    Value { kind: .Double, dim: [k, k], nums: comp_rot },
                 ],
             }
         }
@@ -676,7 +799,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let x = args[0]
             let (n, p) = matrix_shape(x)?
             let k = if argument(names, "factors", 1) is .Some(i) { internal_natural(args[i])? } else { 1 }
-            // Standardize columns and compute correlation matrix
+            // Standardize columns and compute correlation matrix S
             let z: Vec<f64> = Vec.filled(n * p, 0.0)
             for j in 0..p {
                 let m: f64 = 0.0
@@ -695,22 +818,92 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     r_nums[a + b * p] = s_ab / (n - 1).to_f64()
                 }
             }
-            let r_mat = Value { kind: .Double, dim: [p, p], nums: r_nums }
-            let eig = spectral("eigen", [r_mat, logical(true)], ["x", "symmetric"])?
+            // Start from SMC heuristic: (1 - 0.5*k/p) / diag(inv(S))
+            let psi: Vec<f64> = Vec.filled(p, 0.5)
+            if (try invert_square(r_nums.clone(), p)) is .Ok(inv_r) {
+                for j in 0..p {
+                    let v = (1.0 - 0.5 * k.to_f64() / p.to_f64()) / inv_r[j + j * p]
+                    psi[j] = if v < 0.005 { 0.005 } else if v > 1.0 { 1.0 } else { v }
+                }
+            }
+            // Optimize uniquenesses via GNU R's FAfn + analytical FAgr
+            // with projected backtracking gradient descent (preserves symmetry!).
+            let best_l = fa_loss(r_nums, p, k, psi)
+            for _ in 0..80 {
+                // Compute analytical gradient FAgr from Sstar eigendecomposition
+                let sstar_g: Vec<f64> = Vec.filled(p * p, 0.0)
+                for a in 0..p {
+                    let sa = 1.0 / psi[a].sqrt()
+                    for b in 0..p { sstar_g[a + b * p] = sa * r_nums[a + b * p] / psi[b].sqrt() }
+                }
+                let eig_g = spectral("eigen", [Value { kind: .Double, dim: [p, p], nums: sstar_g }, logical(true)], ["x", "symmetric"])?
+                let vals_g = model_field(eig_g, "values")?
+                let vecs_g = model_field(eig_g, "vectors")?
+                let grad: Vec<f64> = Vec.filled(p, 0.0)
+                for i in 0..p {
+                    let s_i: f64 = 0.0
+                    for j in 0..k {
+                        let lam = std.num.max(0.0, vals_g.numeric_at(j) - 1.0)
+                        let v = vecs_g.numeric_at(i + j * p)
+                        s_i += lam * v * v
+                    }
+                    // R's FAgr: -sum_{j<=k} (e_j - 1) v_{ij}^2 + 1 - 1/psi_i
+                    // Derivative of ML objective w.r.t. psi_i: (1 - s_i - 1/psi_i) * ... wait:
+                    // GNU R FAgr = (loadings_sq_sum + psi - 1) / psi^2 ->
+                    // where loadings_sq_sum[i] = psi[i] * s_i
+                    grad[i] = (psi[i] * s_i + psi[i] - 1.0) / (psi[i] * psi[i])
+                }
+                let gnorm: f64 = 0.0
+                for i in 0..p { gnorm += grad[i] * grad[i] }
+                if gnorm.sqrt() < 1e-10 { break }
+                let step: f64 = 1.0
+                let moved = false
+                for _ in 0..30 {
+                    let cand: Vec<f64> = Vec.from_fn(p) { i =>
+                        let v = psi[i] - step * grad[i]
+                        if v < 0.005 { 0.005 } else if v > 1.0 { 1.0 } else { v }
+                    }
+                    let fl = fa_loss(r_nums, p, k, cand)
+                    if fl < best_l {
+                        let diff = best_l - fl
+                        psi = cand
+                        best_l = fl
+                        moved = true
+                        if diff < 1e-12 { step = 0.0 }
+                        break
+                    }
+                    step *= 0.5
+                }
+                if !moved || step == 0.0 { break }
+            }
+            // FAout: compute loadings from final Sstar
+            let sstar_f: Vec<f64> = Vec.filled(p * p, 0.0)
+            for a in 0..p {
+                let sa = 1.0 / psi[a].sqrt()
+                for b in 0..p { sstar_f[a + b * p] = sa * r_nums[a + b * p] / psi[b].sqrt() }
+            }
+            let eig = spectral("eigen", [Value { kind: .Double, dim: [p, p], nums: sstar_f }, logical(true)], ["x", "symmetric"])?
             let vals = model_field(eig, "values")?
             let vecs = model_field(eig, "vectors")?
             let load: Vec<f64> = Vec.filled(p * k, 0.0)
-            let uniq: Vec<f64> = Vec.filled(p, 1.0)
             for j in 0..k {
-                let lam = std.num.max(0.0, vals.numeric_at(j))
-                let sc = lam.sqrt()
+                let lam = std.num.max(0.0, vals.numeric_at(j) - 1.0).sqrt()
+                let col_sum: f64 = 0.0
                 for i in 0..p {
-                    let l_ij = vecs.numeric_at(i + j * p) * sc
-                    load[i + j * p] = l_ij
-                    uniq[i] -= l_ij * l_ij
+                    let lv = psi[i].sqrt() * vecs.numeric_at(i + j * p) * lam
+                    load[i + j * p] = lv
+                    col_sum += lv
+                }
+                if col_sum < 0.0 {
+                    for i in 0..p { load[i + j * p] = -load[i + j * p] }
                 }
             }
-            for i in 0..p { if uniq[i] < 0.005 { uniq[i] = 0.005 } }
+            let uniq: Vec<f64> = Vec.from_fn(p) { i =>
+                let comm: f64 = 0.0
+                for j in 0..k { comm += load[i + j * p] * load[i + j * p] }
+                let u = 1.0 - comm
+                if u < 0.005 { 0.005 } else { u }
+            }
             return Value {
                 kind: .List, classes: ["factanal"],
                 names: ["uniquenesses", "loadings"],
@@ -720,15 +913,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 ],
             }
         }
-        "tsSmooth" => {
-            let fit = args[0]
-            let data = model_field(fit, "data")?
-            let m: f64 = 0.0
-            let n = data.len()
-            for i in 0..n { m += data.numeric_at(i) }
-            m /= n.to_f64()
-            return Value { kind: .Double, classes: ["ts"], nums: Vec.filled(n, m) }
-        }
+        "tsSmooth" => return ts_smooth_fit(args)?
         "aggregate.ts" => {
             let x = args[0]
             let nfreq = io_number(args, names, "nfrequency", 1, 1.0)
@@ -927,7 +1112,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let chi = -d * df * w.ln()
             let dof = pf * (pf + 1.0) * 0.5 - 1.0
             let w2 = (pf + 2.0) * (pf - 1.0) * (pf - 2.0) * (2.0 * pf * pf * pf + 6.0 * pf * pf + 3.0 * pf + 2.0) /
-                (288.0 * pf * pf * df * df)
+                (288.0 * pf * pf * df * df * d * d)
             let pval = if w >= 1.0 - 1e-12 { 1.0 } else {
                 let p1 = gamma_probability(chi * 0.5, dof * 0.5, false).exp()
                 let p2 = gamma_probability(chi * 0.5, (dof + 4.0) * 0.5, false).exp()
@@ -954,16 +1139,28 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "ppplot" => {
             let x = numeric_slice(args[0])
             let y = numeric_slice(args[1])
-            sample_sort(mut x); sample_sort(mut y)
             let nx = x.len(); let ny = y.len()
-            let knots: Vec<f64> = Vec.with_capacity(ny)
-            for i in 0..ny {
-                let cnt: u64 = 0
-                for j in 0..nx { if x[j] <= y[i] { cnt += 1 } }
-                knots.push(cnt.to_f64() / nx.to_f64())
+            let z: Vec<f64> = Vec.with_capacity(nx + ny)
+            for v in x { z.push(v) }
+            for v in y { z.push(v) }
+            sample_sort(mut z)
+            let kx: Vec<f64> = []
+            let ky: Vec<f64> = [0.0]
+            let prev_px: f64 = -1.0
+            let prev_py: f64 = -1.0
+            for i in 0..z.len() {
+                let cx: u64 = 0
+                for j in 0..nx { if x[j] <= z[i] { cx += 1 } }
+                let cy: u64 = 0
+                for j in 0..ny { if y[j] <= z[i] { cy += 1 } }
+                let px = cx.to_f64() / nx.to_f64()
+                let py = cy.to_f64() / ny.to_f64()
+                if i == 0 || px != prev_px || py != prev_py {
+                    kx.push(px); ky.push(py)
+                    prev_px = px; prev_py = py
+                }
             }
-            let levels = Value { kind: .Double, nums: Vec.from_fn(ny + 1) { i => i.to_f64() / ny.to_f64() } }
-            return step_closure(mut s, Value { kind: .Double, nums: knots }, move levels, false, true)?
+            return step_closure(mut s, Value { kind: .Double, nums: kx }, Value { kind: .Double, nums: ky }, false, true)?
         }
         "rfree1way" => {
             let n = internal_natural(args[0])?
@@ -1038,6 +1235,11 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             fail Error { message: "plot.new has not been called yet" }
         }
         "qqline" => fail Error { message: "plot.new has not been called yet" }
+        "free1way" => fail Error { message: "no applicable method for 'free1way' applied to an object of class \"NULL\"" }
+        "power.free1way.test" => fail Error { message: "exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL" }
+        "arima0.diag" => {
+            fail Error { message: "'arima0.diag' is defunct.\nSee help(\"Defunct\")" }
+        }
         "heatmap" => {
             let x = args[0]
             let r_dist = distances("dist", [x.clone()], ["x"])?

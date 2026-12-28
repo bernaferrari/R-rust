@@ -115,7 +115,8 @@ priv fn hw_path(x: Value, start: HwStart, parameter: Vec<f64>, keep: bool) -> Hw
 // Minimize conditional squared error on the bounded smoothing cube.
 // Coordinate searches include both endpoints, so a constant trend or
 // a fully adaptive level can be selected without clipping a final iterate.
-priv fn hw_optimize(x: Value, start: HwStart, mut par: Vec<f64>, free: Vec<u64>, maxit: u64) {
+priv fn hw_local_search(x: Value, start: HwStart, mut par: Vec<f64>, free: Vec<u64>, maxit: u64) -> f64 {
+    let m = free.len()
     let best = hw_path(x,start,par,false).sse
     for _ in 0..maxit {
         let previous = best
@@ -143,6 +144,89 @@ priv fn hw_optimize(x: Value, start: HwStart, mut par: Vec<f64>, free: Vec<u64>,
         }
         if previous-best <= 1e-10*(1.0+previous.abs()) { break }
     }
+    // Joint Nelder-Mead simplex polish on [0, 1]^m to escape coordinate ridges.
+    if m >= 2 {
+        let simplex: Vec<Vec<f64>> = [par.clone()]
+        let fvals: Vec<f64> = [best]
+        for j in 0..m {
+            let v = par.clone()
+            let k = free[j]
+            v[k] = if v[k] + 0.15 <= 1.0 { v[k] + 0.15 } else { v[k] - 0.15 }
+            fvals.push(hw_path(x,start,v,false).sse)
+            simplex.push(v)
+        }
+        for _ in 0..maxit {
+            let ib: u64 = 0; let iw: u64 = 0
+            for i in 1..(m + 1) {
+                if fvals[i] < fvals[ib] { ib = i }
+                if fvals[i] > fvals[iw] { iw = i }
+            }
+            let isw = ib
+            for i in 0..(m + 1) { if i != iw && fvals[i] >= fvals[isw] { isw = i } }
+            if (fvals[iw] - fvals[ib]).abs() <= 1e-12 * (1.0 + fvals[ib].abs()) { break }
+            let cent = simplex[ib].clone()
+            for k in free {
+                let s: f64 = 0.0
+                for i in 0..(m + 1) { if i != iw { s += simplex[i][k] } }
+                cent[k] = s / m.to_f64()
+            }
+            let refl = cent.clone()
+            for k in free {
+                let c = cent[k] + (cent[k] - simplex[iw][k])
+                refl[k] = if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
+            }
+            let fr = hw_path(x,start,refl,false).sse
+            if fr < fvals[ib] {
+                let exp_p = cent.clone()
+                for k in free {
+                    let c = cent[k] + 2.0 * (refl[k] - cent[k])
+                    exp_p[k] = if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
+                }
+                let fe = hw_path(x,start,exp_p,false).sse
+                if fe < fr { simplex[iw] = exp_p; fvals[iw] = fe }
+                else { simplex[iw] = refl; fvals[iw] = fr }
+            } else if fr < fvals[isw] {
+                simplex[iw] = refl; fvals[iw] = fr
+            } else {
+                let cont = cent.clone()
+                for k in free {
+                    let c = cent[k] + 0.5 * (simplex[iw][k] - cent[k])
+                    cont[k] = if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
+                }
+                let fc = hw_path(x,start,cont,false).sse
+                if fc < fvals[iw] { simplex[iw] = cont; fvals[iw] = fc }
+                else {
+                    for i in 0..(m + 1) {
+                        if i == ib { continue }
+                        for k in free { simplex[i][k] = 0.5 * (simplex[ib][k] + simplex[i][k]) }
+                        fvals[i] = hw_path(x,start,simplex[i],false).sse
+                    }
+                }
+            }
+        }
+        for i in 0..(m + 1) {
+            if fvals[i] < best { best = fvals[i]; par = simplex[i].clone() }
+        }
+    }
+    best
+}
+
+priv fn hw_optimize(x: Value, start: HwStart, mut par: Vec<f64>, free: Vec<u64>, maxit: u64) {
+    let m = free.len()
+    let best_par = par.clone()
+    let best = hw_local_search(x,start,mut best_par,free,maxit)
+    // Multi-start from the corners of [0, 1]^m (only when gamma is free)
+    // so ridges at gamma=1.0 are never missed by the initial basin.
+    if start.seasonal && m >= 2 {
+        let corners: u64 = 1u64 << m
+        for mask in 0..corners {
+            let trial = par.clone()
+            for j in 0..m { trial[free[j]] = if ((mask >> j) & 1) != 0 { 0.9 } else { 0.1 } }
+            let loss = hw_local_search(x,start,mut trial,free,maxit)
+            if loss < best { best = loss; best_par = trial }
+        }
+    }
+    par = best_par
 }
 
 priv fn holt_winters(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

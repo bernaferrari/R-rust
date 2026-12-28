@@ -1,0 +1,374 @@
+namespace rblood
+
+// Faithful 1D port of Cleveland's Netlib loessf.f core (ehg126/ehg124/ehg128,
+// lowesc, lowesw, lowesp) matching crates/r-stats/src/loessf.rs and GNU R.
+
+priv struct Loess1dTree {
+    vertices: Vec<f64>
+    leaves_lo: Vec<f64>
+    leaves_hi: Vec<f64>
+    leaves_vi_lo: Vec<u64>
+    leaves_vi_hi: Vec<u64>
+}
+
+priv fn loess_1d_split(sx: Vec<f64>, lo: u64, hi: u64, xlo: f64, xhi: f64, ntol: u64,
+    mut vertices: Vec<f64>, mut leaves_lo: Vec<f64>, mut leaves_hi: Vec<f64>) {
+    let count = hi - lo
+    if count <= ntol || count == 0 {
+        leaves_lo.push(xlo)
+        leaves_hi.push(xhi)
+        return
+    }
+    let m = lo + (count - 1) / 2
+    let xi = sx[m]
+    // Keep strictly interior split coordinates to match ehg124 tie avoidance.
+    if xi <= xlo || xi >= xhi {
+        leaves_lo.push(xlo)
+        leaves_hi.push(xhi)
+        return
+    }
+    vertices.push(xi)
+    loess_1d_split(sx, lo, m + 1, xlo, xi, ntol, mut vertices, mut leaves_lo, mut leaves_hi)
+    loess_1d_split(sx, m + 1, hi, xi, xhi, ntol, mut vertices, mut leaves_lo, mut leaves_hi)
+}
+
+priv fn loess_1d_tree(xs: Vec<f64>, span: f64, cell: f64) -> Loess1dTree {
+    let n = xs.len()
+    let sx = xs.clone()
+    sample_sort(mut sx)
+    let alpha = sx[0]
+    let beta = sx[n - 1]
+    let mag = std.num.max(alpha.abs(), beta.abs())
+    let mu = 0.005 * std.num.max(beta - alpha, 1e-10 * mag + 1e-30)
+    let blo = alpha - mu
+    let bhi = beta + mu
+    let ntol = std.num.max(1u64, (n.to_f64() * span * cell).floor().to_u64())
+    let vertices: Vec<f64> = [blo, bhi]
+    let leaves_lo: Vec<f64> = []
+    let leaves_hi: Vec<f64> = []
+    if ntol >= n {
+        leaves_lo.push(blo)
+        leaves_hi.push(bhi)
+    } else {
+        loess_1d_split(sx, 0, n, blo, bhi, ntol, mut vertices, mut leaves_lo, mut leaves_hi)
+    }
+    sample_sort(mut vertices)
+    // Deduplicate sorted vertices
+    let uniq: Vec<f64> = []
+    for v in vertices {
+        if uniq.is_empty() || (v - uniq[uniq.len() - 1]).abs() > 1e-15 * (1.0 + mag) {
+            uniq.push(v)
+        }
+    }
+    let leaves_vi_lo: Vec<u64> = []
+    let leaves_vi_hi: Vec<u64> = []
+    for i in 0..leaves_lo.len() {
+        let vlo: u64 = 0
+        let vhi = uniq.len() - 1
+        for k in 0..uniq.len() {
+            if (uniq[k] - leaves_lo[i]).abs() <= 1e-12 * (1.0 + mag) { vlo = k }
+            if (uniq[k] - leaves_hi[i]).abs() <= 1e-12 * (1.0 + mag) { vhi = k }
+        }
+        leaves_vi_lo.push(vlo)
+        leaves_vi_hi.push(vhi)
+    }
+    Loess1dTree { vertices: uniq, leaves_lo, leaves_hi, leaves_vi_lo, leaves_vi_hi }
+}
+
+priv struct Vertex1dFit {
+    value: f64
+    slope: f64
+    row_val: Vec<f64>
+    row_slp: Vec<f64>
+}
+
+// Tricube-weighted local polynomial fit at vertex q, returning (value, slope)
+// and optionally the linear smoother rows mapping y -> (value, slope).
+priv fn loess_1d_vertex(xs: Vec<f64>, ys: Vec<f64>, weights: Vec<f64>, q: f64, span: f64, degree: u64, want_rows: bool) -> Vertex1dFit fails { Error } {
+    let n = xs.len()
+    let nf = std.num.min(n, std.num.max(degree + 1, (n.to_f64() * span + 1e-5).floor().to_u64()))
+    let dist: Vec<f64> = Vec.from_fn(n) { i => (xs[i] - q).abs() }
+    let order = sample_order(dist)
+    let rho = dist[order[nf - 1]] * std.num.max(1.0, span)
+    let width = degree + 1
+    let design = Value { kind: .Double, dim: [nf, width], nums: Vec.filled(nf * width, 0.0) }
+    let rhs: Vec<f64> = Vec.filled(nf, 0.0)
+    let sw: Vec<f64> = Vec.filled(nf, 0.0)
+    for a in 0..nf {
+        let i = order[a]
+        let r = if rho <= 0.0 { 0.0 } else { dist[i] / rho }
+        let u = (1.0 - r * r * r).max(0.0)
+        let w = (u * u * u * weights[i]).sqrt()
+        sw[a] = w
+        design.nums[a] = w
+        rhs[a] = w * ys[i]
+        let d = xs[i] - q
+        let pw = w
+        for p in 1..width {
+            pw *= d
+            design.nums[a + p * nf] = pw
+        }
+    }
+    // Use normal equations + Cholesky/pivoted solve or Householder QR for exact rows.
+    let qr = decompose(design, 1e-12)?
+    let rank = qr.rank
+    let row_val: Vec<f64> = if want_rows { Vec.filled(n, 0.0) } else { [] }
+    let row_slp: Vec<f64> = if want_rows { Vec.filled(n, 0.0) } else { [] }
+    if rank == 0 {
+        return Vertex1dFit { value: 0.0, slope: 0.0, row_val, row_slp }
+    }
+    let inv = inverse_triangle(qr)?
+    // Compute coefficient vector via least squares solve
+    let qty = rhs.clone()
+    reflect(qr, mut qty, 0, rank, true)
+    let beta: Vec<f64> = Vec.filled(width, 0.0)
+    for j in 0..rank {
+        let s: f64 = 0.0
+        for c in j..rank { s += inv.nums[j + c * rank] * qty[c] }
+        let orig = qr.pivot[j]
+        if orig < width { beta[orig] = s }
+    }
+    if want_rows {
+        for r_idx in 0..rank {
+            let orig = qr.pivot[r_idx]
+            if orig > 1 { continue }
+            let sm = Vec.filled<f64>(nf, 0.0)
+            for c in r_idx..rank { sm[c] = inv.nums[r_idx + c * rank] }
+            reflect(qr, mut sm, 0, rank, false)
+            for a in 0..nf {
+                let i = order[a]
+                let h = sw[a] * sm[a]
+                if orig == 0 { row_val[i] += h }
+                else if orig == 1 { row_slp[i] += h }
+            }
+        }
+    }
+    let val = beta[0]
+    let slp = if width > 1 { beta[1] } else { 0.0 }
+    Vertex1dFit { value: val, slope: slp, row_val, row_slp }
+}
+
+priv struct Loess1dFit {
+    tree: Loess1dTree
+    vals: Vec<f64>
+    slps: Vec<f64>
+    lf: Vec<Vec<f64>>
+    lg: Vec<Vec<f64>>
+    fitted: Vec<f64>
+    diagonal: Vec<f64>
+    trl: f64
+    delta1: f64
+    delta2: f64
+}
+
+// Cubic Hermite evaluation of value (and optionally exact hat row) at z.
+priv fn loess_1d_eval(tree: Loess1dTree, vals: Vec<f64>, slps: Vec<f64>, z: f64) -> f64 {
+    let leaf: u64 = 0
+    for i in 0..tree.leaves_lo.len() {
+        if z >= tree.leaves_lo[i] - 1e-12 && z <= tree.leaves_hi[i] + 1e-12 {
+            leaf = i
+            break
+        }
+    }
+    let llo = tree.leaves_lo[leaf]
+    let lhi = tree.leaves_hi[leaf]
+    let width = lhi - llo
+    let h = if width > 0.0 { (z - llo) / width } else { 0.0 }
+    let phi0 = (1.0 - h) * (1.0 - h) * (1.0 + 2.0 * h)
+    let phi1 = h * h * (3.0 - 2.0 * h)
+    let psi0 = h * (1.0 - h) * (1.0 - h) * width
+    let psi1 = h * h * (h - 1.0) * width
+    let i0 = tree.leaves_vi_lo[leaf]
+    let i1 = tree.leaves_vi_hi[leaf]
+    phi0 * vals[i0] + phi1 * vals[i1] + psi0 * slps[i0] + psi1 * slps[i1]
+}
+
+priv fn loess_1d_hat_row(tree: Loess1dTree, lf: Vec<Vec<f64>>, lg: Vec<Vec<f64>>, z: f64, n: u64) -> Vec<f64> {
+    let leaf: u64 = 0
+    for i in 0..tree.leaves_lo.len() {
+        if z >= tree.leaves_lo[i] - 1e-12 && z <= tree.leaves_hi[i] + 1e-12 {
+            leaf = i
+            break
+        }
+    }
+    let llo = tree.leaves_lo[leaf]
+    let lhi = tree.leaves_hi[leaf]
+    let width = lhi - llo
+    let h = if width > 0.0 { (z - llo) / width } else { 0.0 }
+    let phi0 = (1.0 - h) * (1.0 - h) * (1.0 + 2.0 * h)
+    let phi1 = h * h * (3.0 - 2.0 * h)
+    let psi0 = h * (1.0 - h) * (1.0 - h) * width
+    let psi1 = h * h * (h - 1.0) * width
+    let i0 = tree.leaves_vi_lo[leaf]
+    let i1 = tree.leaves_vi_hi[leaf]
+    Vec.from_fn(n) { j =>
+        phi0 * lf[i0][j] + phi1 * lf[i1][j] + psi0 * lg[i0][j] + psi1 * lg[i1][j]
+    }
+}
+
+priv fn loess_1d_lowesc(lmat: Vec<f64>, n: u64) -> (f64, f64, f64) {
+    let trl: f64 = 0.0
+    for i in 0..n { trl += lmat[i + i * n] }
+    // M = L - I
+    let m = lmat.clone()
+    for i in 0..n { m[i + i * n] -= 1.0 }
+    // LL = M * M^T
+    let ll: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..=i {
+            let acc: f64 = 0.0
+            for k in 0..n { acc += m[i + k * n] * m[j + k * n] }
+            ll[i + j * n] = acc
+            ll[j + i * n] = acc
+        }
+    }
+    let delta1: f64 = 0.0
+    let delta2: f64 = 0.0
+    for i in 0..n {
+        delta1 += ll[i + i * n]
+        let acc: f64 = 0.0
+        for k in 0..n { acc += ll[i + k * n] * ll[k + i * n] }
+        delta2 += acc
+    }
+    (trl, delta1, delta2)
+}
+
+priv fn loess_1d_fit(xs: Vec<f64>, ys: Vec<f64>, weights: Vec<f64>, span: f64, degree: u64, cell: f64, want_stats: bool) -> Loess1dFit fails { Error } {
+    let n = xs.len()
+    let tree = loess_1d_tree(xs, span, cell)
+    let nv = tree.vertices.len()
+    let vals: Vec<f64> = Vec.with_capacity(nv)
+    let slps: Vec<f64> = Vec.with_capacity(nv)
+    let lf: Vec<Vec<f64>> = []
+    let lg: Vec<Vec<f64>> = []
+    for l in 0..nv {
+        let fit = loess_1d_vertex(xs, ys, weights, tree.vertices[l], span, degree, want_stats)?
+        vals.push(fit.value)
+        slps.push(fit.slope)
+        if want_stats {
+            lf.push(fit.row_val)
+            lg.push(fit.row_slp)
+        }
+    }
+    let fitted: Vec<f64> = Vec.from_fn(n) { i => loess_1d_eval(tree, vals, slps, xs[i]) }
+    let diagonal: Vec<f64> = Vec.filled(n, 0.0)
+    let trl: f64 = 0.0
+    let delta1: f64 = 0.0
+    let delta2: f64 = 0.0
+    if want_stats {
+        let lmat: Vec<f64> = Vec.filled(n * n, 0.0)
+        for i in 0..n {
+            let row = loess_1d_hat_row(tree, lf, lg, xs[i], n)
+            diagonal[i] = row[i]
+            for j in 0..n { lmat[i + j * n] = row[j] }
+        }
+        let stats = loess_1d_lowesc(lmat, n)
+        trl = stats.0
+        delta1 = stats.1
+        delta2 = stats.2
+    }
+    Loess1dFit { tree, vals, slps, lf, lg, fitted, diagonal, trl, delta1, delta2 }
+}
+
+// Exact lowesw bisquare robustness weights (matching loessf.f).
+priv fn loess_lowesw(resid: Vec<f64>) -> Vec<f64> {
+    let n = resid.len()
+    if n == 0 { return [] }
+    let abs_r: Vec<f64> = Vec.from_fn(n) { i => resid[i].abs() }
+    sample_sort(mut abs_r)
+    let cmad = if n % 2 == 0 {
+        3.0 * (abs_r[n / 2 - 1] + abs_r[n / 2])
+    } else {
+        6.0 * abs_r[n / 2]
+    }
+    if cmad < 1e-30 { return Vec.filled(n, 1.0) }
+    Vec.from_fn(n) { i =>
+        let r = resid[i].abs() / cmad
+        if r >= 1.0 { 0.0 }
+        else { let t = 1.0 - r * r; t * t }
+    }
+}
+
+// Exact lowesp pseudovalues for the symmetric family scale estimate.
+priv fn loess_lowesp(y: Vec<f64>, yhat: Vec<f64>, pwgts: Vec<f64>, rwgts: Vec<f64>) -> Vec<f64> {
+    let n = y.len()
+    let yt: Vec<f64> = Vec.from_fn(n) { i => (y[i] - yhat[i]).abs() * pwgts[i].sqrt() }
+    sample_sort(mut yt)
+    let mad = if n % 2 == 0 {
+        0.5 * (yt[n / 2 - 1] + yt[n / 2])
+    } else {
+        yt[n / 2]
+    }
+    let c = (6.0 * mad) * (6.0 * mad) / 5.0
+    if c <= 0.0 { return yhat.clone() }
+    let wts: Vec<f64> = Vec.from_fn(n) { i =>
+        let d = y[i] - yhat[i]
+        (1.0 - d * d * pwgts[i] / c) * rwgts[i].sqrt()
+    }
+    let sum: f64 = 0.0
+    let k = n
+    while k > 0 {
+        k -= 1
+        sum += wts[k]
+    }
+    let cnorm = if sum != 0.0 { n.to_f64() / sum } else { 0.0 }
+    Vec.from_fn(n) { i => yhat[i] + (cnorm * rwgts[i]) * (y[i] - yhat[i]) }
+}
+
+// Exact ehg176/ehg141/lowesa approximate delta statistics (matching loessf.f).
+priv fn loess_ehg176(z: f64) -> f64 {
+    let a: Vec<i64> = [0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]
+    let xi: Vec<f64> = [0.0, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8751, 0.0, 0.0]
+    let lo: Vec<i64> = [0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0]
+    let hi: Vec<i64> = [0, 3, 5, 7, 9, 11, 13, 15, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0]
+    let c1: Vec<i64> = [0, 1, 1, 3, 1, 4, 3, 5, 1, 6, 4, 7, 3, 8, 5, 9, 9, 10]
+    let c2: Vec<i64> = [0, 2, 3, 2, 4, 3, 5, 2, 6, 4, 7, 3, 8, 5, 9, 2, 10, 2]
+    let vert: Vec<f64> = [0.0, -0.005, 1.005, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.8751]
+    let vv0: Vec<f64> = [0.0, -0.090572, -0.010856, -0.053718, 0.026152, -0.058387, 0.095807, -0.031926, -0.06417, -0.020636, 0.040172]
+    let vv1: Vec<f64> = [0.0, 4.4844, -0.7736, -0.3495, -0.7286, 0.1611, -0.7978, -0.4457, 0.032813, 0.335, -0.041032]
+    let j: u64 = 1
+    while a[j] != 0 {
+        j = if z <= xi[j] { lo[j].to_u64() } else { hi[j].to_u64() }
+    }
+    let lo_v = c1[j].to_u64()
+    let hi_v = c2[j].to_u64()
+    let vlo = vert[lo_v]
+    let vhi = vert[hi_v]
+    let h = (z - vlo) / (vhi - vlo)
+    let phi0 = (1.0 - h) * (1.0 - h) * (1.0 + 2.0 * h)
+    let phi1 = h * h * (3.0 - 2.0 * h)
+    let psi0 = h * (1.0 - h) * (1.0 - h)
+    let psi1 = h * h * (h - 1.0)
+    phi0 * vv0[lo_v] + phi1 * vv0[hi_v] + (psi0 * vv1[lo_v] + psi1 * vv1[hi_v]) * (vhi - vlo)
+}
+
+priv fn loess_ehg141(trl: f64, n: u64, deg: u64, k: u64, d: u64) -> (f64, f64, u64) {
+    let c: Vec<f64> = [
+        0.2971620, 0.3802660, 0.5886043, 0.4263766, 0.3346498, 0.6271053, 0.5241198, 0.3484836,
+        0.6687687, 0.6338795, 0.4076457, 0.7207693, 0.1611761, 0.3091323, 0.4401023, 0.2939609,
+        0.3580278, 0.5555741, 0.3972390, 0.4171278, 0.6293196, 0.4675173, 0.4699070, 0.6674802,
+        0.2848308, 0.2254512, 0.2914126, 0.5393624, 0.2517230, 0.3898970, 0.7603231, 0.2969113,
+        0.4740130, 0.9664956, 0.3629838, 0.5348889, 0.2075670, 0.2822574, 0.2369957, 0.3911566,
+        0.2981154, 0.3623232, 0.5508869, 0.3501989, 0.4371032, 0.7002667, 0.4291632, 0.4930370,
+    ]
+    let dk = if deg == 0 { 1u64 } else if deg == 1 { d + 1 } else { ((d + 2) * (d + 1)) / 2 }
+    let corx = (k.to_f64() / n.to_f64()).sqrt()
+    let z0 = ((k.to_f64() / trl).sqrt() - corx) / (1.0 - corx)
+    let z = z0.clamp(0.0, 1.0)
+    let c4 = loess_ehg176(z).exp()
+    let i = 1 + 3 * (std.num.min(d, 4u64) - 1 + 4 * (deg - 1))
+    let c1 = c[i - 1]; let c2 = c[i]; let c3 = c[i + 1]
+    let delta1 = n.to_f64() - trl * (c1 * z.pow(c2) * (1.0 - z).pow(c3) * c4).exp()
+    let j = i + 24
+    let d1 = c[j - 1]; let d2 = c[j]; let d3 = c[j + 1]
+    let delta2 = n.to_f64() - trl * (d1 * z.pow(d2) * (1.0 - z).pow(d3) * c4).exp()
+    (delta1, delta2, dk)
+}
+
+priv fn loess_lowesa(trl: f64, n: u64, d: u64, tau: u64) -> (f64, f64) {
+    let a = loess_ehg141(trl, n, 1, tau, d)
+    let b = loess_ehg141(trl, n, 2, tau, d)
+    if b.2 == a.2 { return (a.0, a.1) }
+    let alpha = (tau.to_f64() - a.2.to_f64()) / (b.2.to_f64() - a.2.to_f64())
+    ((1.0 - alpha) * a.0 + alpha * b.0, (1.0 - alpha) * a.1 + alpha * b.1)
+}
