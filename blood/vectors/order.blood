@@ -100,6 +100,35 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         return gather(x, idx, true)
     }
     if name == "unique" || name == "duplicated" || name == "anyDuplicated" {
+        if x.classes.contains("POSIXlt") {
+            let from_last = numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0
+            let nrows = if x.items.is_empty() { 0u64 } else { x.items[0].len() }
+            let seen: Set<str> = Set.new()
+            let dup = Value { kind: .Logical, nums: Vec.filled(nrows, 0.0) }
+            let keep: Vec<u64> = []
+            for idx in 0..nrows {
+                let r = if from_last { nrows - 1 - idx } else { idx }
+                let key = ""
+                for c in 0..std.num.min(9, x.items.len()) {
+                    if c > 0 { key.push("\u{1f}") }
+                    if x.items[c].is_na(r) { key.push("\u{1e}NA") }
+                    else { key.push(x.items[c].text(r)) }
+                }
+                if seen.insert(move key) {
+                    keep.push(r)
+                } else {
+                    dup.nums[r] = 1.0
+                    if name == "anyDuplicated" { return integer((r + 1).to_i64()) }
+                }
+            }
+            if name == "anyDuplicated" { return integer(0) }
+            if name == "duplicated" { return dup }
+            if from_last { keep.reverse() }
+            let out = x.clone()
+            out.items = []
+            for c in 0..x.items.len() { out.items.push(gather(x.items[c], keep, false)) }
+            return out
+        }
         if x.classes.contains("data.frame") {
             let from_last = numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0
             let nrows = frame_rows(x)

@@ -19,7 +19,8 @@ priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails {
 /// through to FUN. Group order follows the last grouping factor first.
 priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
-    let fun = args[2].strings.get_cloned(0) ?? ""
+    let raw_fun = args[2].strings.get_cloned(0) ?? ""
+    let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
     let formula = args[0].kind == .Language
     let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
     let groups = Value { kind: .List }

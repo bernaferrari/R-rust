@@ -356,6 +356,9 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "difftime" { return install_difftime(mut s)? }
+    if name == "mean" { return install_mean(mut s)? }
+    if name == "mean.default" { return Value { kind: .Builtin, strings: ["mean.default"] } }
+    if base_s3_methods().contains(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
     if is_builtin(name) || is_special(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
     if callable { return lookup_failure(mut s,env,name,.Function)? }
     match name {

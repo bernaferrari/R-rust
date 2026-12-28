@@ -328,6 +328,13 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             }
         }
     }
+    if name is "any" | "all" {
+        for i in 1..call.args.len() {
+            if s.code[call.args[i]].kind is .Missing {
+                fail Error { message: "argument $i is empty" }
+            }
+        }
+    }
     if name is "invokeRestart" | "tryInvokeRestart" {
         let nargs = call.args.len() - 1
         if nargs == 0 {

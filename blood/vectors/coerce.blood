@@ -161,8 +161,9 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
     }
     match out.kind {
         .Logical => {
-            if std.f64.is_nan(n) { append_na(mut out) }
-            else { out.nums.push(if n != 0.0 { 1.0 } else { 0.0 }) }
+            let im = if v.kind == .Complex { v.imag.get_cloned(i) ?? 0.0 } else { 0.0 }
+            if std.f64.is_nan(n) || std.f64.is_nan(im) { append_na(mut out) }
+            else { out.nums.push(if n != 0.0 || im != 0.0 { 1.0 } else { 0.0 }) }
         }
         .Raw => out.nums.push(if n >= 0.0 && n < 256.0 { n.trunc() } else { 0.0 })
         .Integer => {

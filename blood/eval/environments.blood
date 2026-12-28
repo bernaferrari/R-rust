@@ -94,6 +94,16 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
         s.frames.push(Frame { parent: .Some(1) })
         return list_environment(mut s,x,id)?
     }
+    if x.kind == .Character && x.len() == 1 && x.text(0).starts_with("package:") {
+        let pkg = x.text(0)[8..].clone()
+        if pkg == "base" { return Value { kind: .Environment, id: 2 } }
+        if standard_packages().contains(pkg) {
+            package_library_setup(mut s)?
+            let paths = s.lib_paths.clone()
+            let ns = package_load(mut s, pkg, paths)?
+            return Value { kind: .Environment, id: ns.scope }
+        }
+    }
     let pos = search_index(s,x)?
     Value { kind: .Environment, id: s.search[pos] }
 }

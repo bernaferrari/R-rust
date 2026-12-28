@@ -92,6 +92,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     let spans = std.mem.take(mut parsed.spans)
     let tokens = std.mem.take(mut parsed.tokens)
     let reductions = std.mem.take(mut parsed.reductions)
+    let directives = std.mem.take(mut parsed.directives)
     let roots = install_program(mut s,move parsed)
     let items: Vec<Value> = []
     for id in roots { items.push(quoted(mut s,env,id,"quote",0)?) }
@@ -100,7 +101,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     if retain {
         let filename = io_string(args,names,"file",0,"<text>")
         let prefix = source[0..consumed].clone()
-        attach_source(mut s,mut out,prefix,spans,filename,capture,tokens,reductions)?
+        attach_source(mut s,mut out,prefix,spans,filename,capture,tokens,reductions,directives,roots,consumed < source.len())?
     }
     out
 }

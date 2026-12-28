@@ -26,3 +26,10 @@ priv fn install_difftime(mut s: Runtime) -> Value fails { Error, Jump } {
     store_local(mut s, 2, "difftime", fun.clone())?
     fun
 }
+
+priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
+    let fun = eval_text(mut s, 2, "function(x, ...) UseMethod(\"mean\")")?
+    store_local(mut s, 2, "mean", fun.clone())?
+    store_local(mut s, 2, "mean.default", Value { kind: .Builtin, strings: ["mean.default"] })?
+    fun
+}

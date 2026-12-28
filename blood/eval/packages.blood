@@ -135,6 +135,7 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     }
     if name is "loadNamespace" | "getNamespace" | "getRegisteredNamespace" | "asNamespace" {
         s.visible = name != "loadNamespace"
+        if pkg == "base" && name != "loadNamespace" { return Value { kind: .Environment, id: 2 } }
         return Value { kind: .Environment, id: ns.scope }
     }
     s.visible = true

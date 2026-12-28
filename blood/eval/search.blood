@@ -3,8 +3,17 @@ namespace rblood
 // The global search path is an ordered view of the same frame chain that
 // lexical lookup traverses. Attach copies bindings, without aliasing the
 // source environment. Closures can retain a detached frame.
+priv fn base_s3_methods() -> Vec<str> {
+    [
+        "print.default", "print.data.frame", "summary.data.frame", "as.data.frame",
+        "format.factor", "summary.Date", "summary.POSIXct",
+        "duplicated.POSIXlt", "unique.POSIXlt", "solve.qr", "t.data.frame",
+        "merge.default", "rep.difftime", "xtfrm.data.frame"
+    ]
+}
+
 priv fn base_symbol(key: str) -> bool {
-    is_builtin(key) || is_special(key) || key is "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods"
+    is_builtin(key) || is_special(key) || base_s3_methods().contains(key) || key is "mean.default" | "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "pi" | ".Machine" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods"
 }
 
 priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {

@@ -126,10 +126,44 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = primitive_actuals(mut s,env,args,names,ops)?
-    if group == "Summary" && !names.contains("na.rm") {
-        actuals.push(value_actual(mut s,"na.rm",logical(false))?)
+    let inv = s.current_call
+    if group == "Summary" {
+        let non_na: Vec<Actual> = []
+        let non_na_vals: Vec<Value> = []
+        let non_na_names: Vec<str> = []
+        let na_actual: Option<Actual> = .None
+        let na_val: Value = logical(false)
+        for i in 0..actuals.len() {
+            let nm = names.get_cloned(i) ?? ""
+            if nm == "na.rm" {
+                na_actual = .Some(actuals[i].clone())
+                na_val = args[i].clone()
+            } else {
+                non_na.push(actuals[i].clone())
+                non_na_vals.push(args[i].clone())
+                non_na_names.push(nm)
+            }
+        }
+        non_na.push(na_actual ?? value_actual(mut s,"na.rm",logical(false))?)
+        non_na_vals.push(na_val)
+        non_na_names.push("na.rm")
+        actuals = non_na
+        // Build canonical Summary.<class>(..., na.rm = ...) call node for sys.call()
+        let callee_id = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Symbol, offset: 0, text: hit.key.clone() })
+        let call_args: Vec<u64> = [callee_id]
+        for i in 0..non_na_vals.len() {
+            let lit = s.literals.len()
+            s.literals.push(non_na_vals[i].clone())
+            let nid = s.code.len()
+            s.code.push(rblood.syntax.Node { kind: .Constant, offset: 0, literal: lit })
+            call_args.push(nid)
+        }
+        let cid = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Call, offset: 0, args: call_args, names: non_na_names })
+        inv = .Some(cid)
     }
     let state = Dispatch { generic: name.clone(),group,classes,actuals,operands,call_env: env,
-        invocation: s.current_call,primitive: true }
+        invocation: inv,primitive: true }
     .Some(s3_invoke(mut s,move state,hit)?)
 }

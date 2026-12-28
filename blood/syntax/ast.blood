@@ -2,11 +2,19 @@ namespace rblood.syntax
 
 /// A program owns its expressions. Child IDs index the same arena as roots.
 /// Offsets refer to the original UTF-8 source, in bytes, starting at zero.
+pub struct LineDirective {
+    pub offset: u64
+    pub phys_line: u64
+    pub target_line: u64
+    pub filename: Option<str>
+}
+
 pub struct Program {
     pub nodes: Vec<Node> = []
     pub spans: Vec<(u64,u64)> = []
     pub tokens: Vec<SourceToken> = []
     pub reductions: Vec<(u64,u64)> = []
+    pub directives: Vec<LineDirective> = []
     pub roots: Vec<u64> = []
 }
 

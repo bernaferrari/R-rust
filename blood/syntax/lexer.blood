@@ -83,33 +83,67 @@ priv fn lex(source: str) -> Vec<Token> fails { Error } {
 }
 
 priv fn scan_tokens(source: str, capture: bool, mut spans: Vec<SourceToken>) -> Vec<Token> fails { Error } {
+    let directives: Vec<LineDirective> = []
+    scan_tokens_full(source, capture, mut spans, mut directives)?
+}
+
+priv fn scan_tokens_full(source: str, capture: bool, mut spans: Vec<SourceToken>, mut directives: Vec<LineDirective>) -> Vec<Token> fails { Error } {
     let tokens: Vec<Token> = []
     let i: u64 = if source.starts_with("﻿") { 3 } else { 0 }
+    let phys_line: u64 = 1
     while i < source.len() {
         let offset = i
         let before = tokens.len()
         let b = source.byte(i)
         let next = byte(source, i + 1)
+        let is_directive = false
         if b == ' ' || b == '\t' || b == 12 {
             i += 1
         } else if b == '#' {
+            let at_col1 = offset == 0 || source.byte(offset - 1) == '\n'
+            if at_col1 && source[offset..].starts_with("#line") {
+                let k = offset + 5
+                while k < source.len() && (source.byte(k) == ' ' || source.byte(k) == '\t') { k += 1 }
+                if k < source.len() && std.text.is_ascii_digit(source.byte(k)) {
+                    let target_line: u64 = 0
+                    while k < source.len() && std.text.is_ascii_digit(source.byte(k)) {
+                        target_line = target_line * 10 + (source.byte(k) - '0').to_u64()
+                        k += 1
+                    }
+                    while k < source.len() && (source.byte(k) == ' ' || source.byte(k) == '\t') { k += 1 }
+                    let fname: Option<str> = .None
+                    if k < source.len() && source.byte(k) == '"' {
+                        fname = .Some(quoted(source, mut k)?)
+                    }
+                    directives.push(LineDirective { offset, phys_line, target_line, filename: move fname })
+                    is_directive = true
+                }
+            }
             while i < source.len() && source.byte(i) != '\n' && source.byte(i) != '\r' {
                 i += 1
             }
         } else if b == '\n' || b == '\r' {
             i += if b == '\r' && next == '\n' { 2 } else { 1 }
+            phys_line += 1
             tokens.push(Token { offset, tag: .Op, text: "\n" })
         } else if std.text.is_ascii_digit(b) || (b == '.' && std.text.is_ascii_digit(next)) {
             tokens.push(number(source, mut i)?)
         } else if b == '"' || b == '\'' || b == '`' {
             let text = quoted(source, mut i)?
+            for p in offset..i {
+                if source.byte(p) == '\n' { phys_line += 1 }
+            }
             let tag: Tag = if b == '`' { .Quoted } else { .String }
             if tag is .Quoted && text.is_empty() {
                 fail Error { offset, message: "attempt to use zero-length variable name" }
             }
             tokens.push(Token { offset, tag, text })
         } else if (b == 'r' || b == 'R') && (next == '\'' || next == '"') {
-            tokens.push(Token { offset, tag: .String, text: raw_string(source, mut i)? })
+            let rtext = raw_string(source, mut i)?
+            for p in offset..i {
+                if source.byte(p) == '\n' { phys_line += 1 }
+            }
+            tokens.push(Token { offset, tag: .String, text: rtext })
         } else if b >= 128 || std.text.is_ascii_alpha(b) || b == '.' || b == '_' {
             i = identifier_end(source, offset)
             if i == offset || (b == '_' && i > offset + 1) {
@@ -120,7 +154,7 @@ priv fn scan_tokens(source: str, capture: bool, mut spans: Vec<SourceToken>) -> 
             tokens.push(Token { offset, tag: .Op, text: operator(source, mut i)? })
         }
         if capture && b == '#' {
-            spans.push(SourceToken { start: offset,end: i,token: "COMMENT" })
+            spans.push(SourceToken { start: offset,end: i,token: if is_directive { "LINE_DIRECTIVE" } else { "COMMENT" } })
         } else if capture && tokens.len() > before && b != '\n' && b != '\r' {
             spans.push(SourceToken { start: offset,end: i,token: source_label(tokens[before]) })
         }
@@ -172,6 +206,14 @@ pub fn source_tokens(source: str) -> Vec<SourceToken> fails { Error } {
     let _ = scan_tokens(source,true,mut spans)?
     label_calls(mut spans)
     spans
+}
+
+pub fn scan_directives(source: str, limit_offset: u64) -> Vec<LineDirective> {
+    let spans: Vec<SourceToken> = []
+    let directives: Vec<LineDirective> = []
+    let prefix = if limit_offset < source.len() { source[0..limit_offset].clone() } else { source.clone() }
+    let _ = try scan_tokens_full(prefix, false, mut spans, mut directives)
+    directives
 }
 
 priv fn label_calls(mut spans: Vec<SourceToken>) {

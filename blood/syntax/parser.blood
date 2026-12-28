@@ -18,7 +18,8 @@ pub fn parse_count(source: str, limit: u64) -> (Program,u64) fails { Error } {
 pub fn parse_recorded(source: str, limit: u64, capture: bool) -> (Program,u64) fails { Error } {
     if limit == 0 { return (Program {},0) }
     let tokens: Vec<SourceToken> = []
-    let p = Parser { tokens: scan_tokens(source,capture,mut tokens)?,limit,capture }
+    let directives: Vec<LineDirective> = []
+    let p = Parser { tokens: scan_tokens_full(source,capture,mut tokens,mut directives)?,limit,capture }
     let roots = p.statements(false)?
     if p.placeholders != 0 {
         for n in p.nodes {
@@ -28,11 +29,14 @@ pub fn parse_recorded(source: str, limit: u64, capture: bool) -> (Program,u64) f
         }
     }
     let next = p.current().offset
+    while !directives.is_empty() && directives[directives.len() - 1].offset >= next {
+        let _ = try directives.pop()
+    }
     if capture {
         while !tokens.is_empty() && tokens[tokens.len()-1].start >= next { let _ = try tokens.pop() }
         label_calls(mut tokens)
     }
-    (Program { nodes: p.nodes, spans: p.spans,roots,tokens,reductions: p.reductions },next)
+    (Program { nodes: p.nodes, spans: p.spans,roots,tokens,reductions: p.reductions,directives },next)
 }
 
 priv struct Parser {

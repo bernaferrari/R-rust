@@ -26,11 +26,19 @@ priv fn join_side(mut result: Value, x: Value, y: Value, keys: Vec<str>, idx: Ve
 /// Build a multimap rather than a unique-key lookup. Duplicate matches
 /// expand to all pairs, and unmatched rows use typed missing elements.
 priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 || !args[0].classes.contains("data.frame") || !args[1].classes.contains("data.frame") {
+    if args.len() < 2 {
         fail Error { message: "merge requires two data frames" }
     }
-    let x = args[0]
-    let y = args[1]
+    let x = if args[0].classes.contains("data.frame") { args[0].clone() } else {
+        let df = Value { kind: .List, classes: ["data.frame"], names: ["x"], items: [args[0].clone()] }
+        df.attrs.insert("row.names", row_numbers(args[0].len()))
+        df
+    }
+    let y = if args[1].classes.contains("data.frame") { args[1].clone() } else {
+        let df = Value { kind: .List, classes: ["data.frame"], names: ["y"], items: [args[1].clone()] }
+        df.attrs.insert("row.names", row_numbers(args[1].len()))
+        df
+    }
     let all = io_flag(args, names, "all", 5, false)
     let keep_x = io_flag(args, names, "all.x", 6, all)
     let keep_y = io_flag(args, names, "all.y", 7, all)
@@ -55,22 +63,33 @@ priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     for j in 0..frame_rows(y) { lookup.push_entry(join_key(y, b, kinds, j), j) }
     let xi: Vec<u64> = []
     let yi: Vec<u64> = []
-    for i in 0..frame_rows(x) {
-        if lookup.get_view(join_key(x, a, kinds, i)) is .Some(matches) {
-            if matches.len() > MAX_LENGTH - xi.len() { fail Error { message: "merge result is too large" } }
-            for j in matches { xi.push(i); yi.push(j); seen[j] = true }
-        } else if keep_x {
-            if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
-            xi.push(i)
-            yi.push(NA_INDEX)
+    if a.is_empty() {
+        let nx = frame_rows(x)
+        let ny = frame_rows(y)
+        for j in 0..ny {
+            for i in 0..nx {
+                if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
+                xi.push(i); yi.push(j)
+            }
         }
-    }
-    if keep_y {
-        for j in 0..seen.len() {
-            if seen[j] { continue }
-            if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
-            xi.push(NA_INDEX)
-            yi.push(j)
+    } else {
+        for i in 0..frame_rows(x) {
+            if lookup.get_view(join_key(x, a, kinds, i)) is .Some(matches) {
+                if matches.len() > MAX_LENGTH - xi.len() { fail Error { message: "merge result is too large" } }
+                for j in matches { xi.push(i); yi.push(j); seen[j] = true }
+            } else if keep_x {
+                if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
+                xi.push(i)
+                yi.push(NA_INDEX)
+            }
+        }
+        if keep_y {
+            for j in 0..seen.len() {
+                if seen[j] { continue }
+                if xi.len() == MAX_LENGTH { fail Error { message: "merge result is too large" } }
+                xi.push(NA_INDEX)
+                yi.push(j)
+            }
         }
     }
     let out = Value { kind: .List, classes: ["data.frame"], names: x_keys.clone() }

@@ -48,6 +48,9 @@ priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: V
         let .Some(parent)=frame.parent else { break }
         scope=parent
     }
+    for label in base_s3_methods() {
+        if matches_s3_name(label,key,class) && !result.strings.contains(label) { result.strings.push(label.clone()) }
+    }
     for label in s.packages.methods.keys_view() {
         if matches_s3_name(label,key,class) && !result.strings.contains(label) { result.strings.push(label.clone()) }
     }

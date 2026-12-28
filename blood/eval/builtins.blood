@@ -107,6 +107,66 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name == "solve" && !args.is_empty() && args[0].classes.contains("qr") {
+        let q = args[0].clone()
+        let qr_m = model_field(q, "qr")?
+        let (rows, _) = matrix_shape(qr_m)?
+        let b = if argument(names, "b", 1) is .Some(bi) { args[bi].clone() } else {
+            let id = Value { kind: .Double, nums: Vec.filled(rows * rows, 0.0), dim: [rows, rows] }
+            for j in 0..rows { id.nums[j * (rows + 1)] = 1.0 }
+            id
+        }
+        let ans = regression_builtin("qr.coef", [q, b], ["qr", "y"])?
+        if qr_m.attrs.lookup("dimnames").is_none() { let _ = ans.attrs.shift_remove("dimnames") }
+        return ans
+    }
+    if name == "xtfrm" && !args.is_empty() && args[0].classes.contains("data.frame") {
+        fail Error { message: "cannot xtfrm data frames" }
+    }
+    if name == "summary" && !args.is_empty() {
+        let sx = args[0]
+        if sx.classes.contains("Date") {
+            let out = numeric_description(sx)?
+            out.classes = ["summaryDefault", "Date"]
+            return out
+        }
+        if sx.classes.contains("POSIXct") {
+            let out = numeric_description(sx)?
+            out.classes = ["summaryDefault", "POSIXct", "POSIXt"]
+            return out
+        }
+        if sx.kind == .Complex {
+            let mods = math_function("Mod", [sx.clone()], [""])?
+            let args_v = math_function("Arg", [sx.clone()], [""])?
+            let out = Value { kind: .Double, classes: ["summaryDefault", "table"],
+                names: ["Min.Mod", "Median.Mod", "Max.Mod", "Min.Arg", "Median.Arg", "Max.Arg"] }
+            append_element(mut out, extremes("min", [mods.clone()], [""], true)?, 0)
+            append_element(mut out, ordered_summary("median", mods, [mods.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("max", [mods.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("min", [args_v.clone()], [""], true)?, 0)
+            append_element(mut out, ordered_summary("median", args_v, [args_v.clone()], [""], true)?, 0)
+            append_element(mut out, extremes("max", [args_v.clone()], [""], true)?, 0)
+            return out
+        }
+    }
+    if name == "rank" && !args.is_empty() && args[0].classes.contains("data.frame") {
+        let flat = convert_vector("unlist", [args[0].clone()], [""])?
+        let rargs = args.clone()
+        rargs[0] = flat.clone()
+        let out = vectors("rank", rargs, names)? ?? Value {}
+        if flat.len() > 0 {
+            let nms: Vec<str> = []
+            let nna: Vec<bool> = []
+            let col0 = args[0].names.get_cloned(0) ?? ""
+            for i in 0..flat.len() {
+                if i == 0 && !col0.is_empty() { nms.push(col0.clone()); nna.push(false) }
+                else { nms.push(""); nna.push(true) }
+            }
+            out.names = nms
+            out.name_na = nna
+        }
+        return out
+    }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
         return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
     }
@@ -145,14 +205,124 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if name is "any" | "all" {
+        let decisive = name == "any"
+        // Match exact "na.rm" only (GNU R summary.c does not partial-match na.rm in any/all).
+        let na_idx: Option<u64> = .None
+        let skip: Vec<bool> = Vec.filled(args.len(), false)
         for i in 0..args.len() {
             let lbl = names.get_cloned(i) ?? ""
-            if lbl == "na.rm" { continue }
-            let k = args[i].kind
-            if k is .Logical | .Integer | .Null | .Environment { continue }
-            let tname = if args[i].pairlist { "pairlist" } else { storage_name(k) }
-            signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+            if lbl == "na.rm" {
+                if na_idx.is_some() {
+                    fail Error { message: "formal argument \"na.rm\" matched by multiple actual arguments" }
+                }
+                na_idx = .Some(i)
+                skip[i] = true
+            }
         }
+        // GNU R summary.c: int narm = asLogical(na_rm); if (narm) ...
+        // Both TRUE (1) and NA_LOGICAL (-2147483648) are truthy in C; only explicit FALSE (0) is false.
+        let remove = false
+        if na_idx is .Some(ni) {
+            let nv = args[ni]
+            if nv.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character {
+                if nv.len() > 1 {
+                    fail Error { message: "'length = ${nv.len()}' in coercion to 'logical(1)'" }
+                }
+                if nv.len() == 0 || nv.is_na(0) || nv.is_nan(0) {
+                    remove = true
+                } else if nv.kind == .Character {
+                    let txt = nv.text(0).trim()
+                    remove = !(txt is "FALSE" | "false" | "False" | "F")
+                } else {
+                    let im = if nv.kind == .Complex { nv.imag.get_cloned(0) ?? 0.0 } else { 0.0 }
+                    remove = nv.numeric_at(0) != 0.0 || im != 0.0
+                }
+            } else {
+                remove = true
+            }
+        }
+        let unknown = false
+        for i in 0..args.len() {
+            if skip[i] { continue }
+            let x = args[i].clone()
+            if x.kind == .Missing { fail Error { message: "argument ${i + 1} is empty" } }
+            if x.kind == .Null { continue }
+            if x.kind == .Environment {
+                if s.frames[x.id].locals.is_empty() { continue }
+                signal(mut s, "warning", "coercing argument of type 'environment' to logical")?
+                fail Error { message: "environments cannot be coerced to other types" }
+            }
+            if x.formal && x.s4 {
+                if x.attrs.lookup(".Data") is .Some(data) {
+                    x = data.clone()
+                } else {
+                    signal(mut s, "warning", "coercing argument of type 'S4' to logical")?
+                    fail Error { message: "no method for coercing this S4 class to a vector" }
+                }
+            }
+            if x.len() == 0 { continue }
+            if x.kind is .Double | .Character | .Raw | .Complex {
+                signal(mut s, "warning", "coercing argument of type '${storage_name(x.kind)}' to logical")?
+                x = coerce_vector(x, .Logical)
+            } else if x.kind == .Builtin {
+                let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "cannot coerce type '$tname' to vector of type 'logical'" }
+            } else if x.kind is .Closure | .ExternalPtr | .WeakRef {
+                let tname = storage_name(x.kind)
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "cannot coerce type '$tname' to vector of type 'logical'" }
+            } else if x.kind is .Symbol | .Language {
+                let tname = storage_name(x.kind)
+                signal(mut s, "warning", "coercing argument of type '$tname' to logical")?
+                fail Error { message: "'$tname' object cannot be coerced to type 'logical'" }
+            } else if x.kind == .Expression {
+                signal(mut s, "warning", "coercing argument of type 'expression' to logical")?
+                fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+            } else if x.pairlist {
+                signal(mut s, "warning", "coercing argument of type 'pairlist' to logical")?
+                let lv = Value { kind: .Logical }
+                for item in x.items.clone() {
+                    if item.len() == 1 && (item.is_numeric() || item.kind is .Character | .Raw | .Complex) {
+                        let c = coerce_vector(item, .Logical)
+                        append_element(mut lv, c, 0)
+                    } else {
+                        fail Error { message: "'pairlist' object cannot be coerced to type 'logical'" }
+                    }
+                }
+                x = lv
+            } else if x.kind == .List {
+                signal(mut s, "warning", "coercing argument of type 'list' to logical")?
+                let lv = Value { kind: .Logical }
+                for item in x.items.clone() {
+                    if item.kind == .Null || item.kind is .Symbol | .Language | .Closure | .Builtin | .ExternalPtr {
+                        fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+                    }
+                    if item.len() == 0 || item.kind == .List {
+                        append_na(mut lv)
+                    } else if item.len() == 1 && (item.is_numeric() || item.kind is .Character | .Raw | .Complex) {
+                        let c = coerce_vector(item, .Logical)
+                        append_element(mut lv, c, 0)
+                    } else {
+                        fail Error { message: "'list' object cannot be coerced to type 'logical'" }
+                    }
+                }
+                x = lv
+            }
+            for j in 0..x.len() {
+                if x.is_na(j) || x.is_nan(j) {
+                    if !remove { unknown = true }
+                    continue
+                }
+                if (x.nums[j] != 0.0) == decisive {
+                    s.visible = true
+                    return logical(decisive)
+                }
+            }
+        }
+        s.visible = true
+        if unknown { return missing(.Logical) }
+        return logical(!decisive)
     }
     if name == "chartr" && args.len() >= 2 {
         for (idx, lbl) in [(0u64, "old"), (1u64, "new")] {
@@ -886,6 +1056,7 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             if args.len() < 2 { fail Error { message: "missing method name" } }
             let key = "${args[0].text(0)}.${args[1].text(0)}"
             if locate_binding(s,env,key).is_none() {
+                if base_s3_methods().contains(key) { return Value { kind: .Builtin, strings: [key] } }
                 if package_method(s,key) is .Some(fun) { return fun.clone() }
                 if io_flag(args,names,"optional",2,false) { return Value {} }
             }
@@ -923,6 +1094,12 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             let result = Value { kind: .Character }
             for key in s.frames[target].locals.keys_view() {
                 if all || !key.starts_with(".") { result.strings.push(key.clone()) }
+            }
+            if target == 2 {
+                for key in base_s3_methods() {
+                    if !result.strings.contains(key) { result.strings.push(key.clone()) }
+                }
+                if !result.strings.contains("is.na") { result.strings.push("is.na") }
             }
             result.strings.sort()
             return result
