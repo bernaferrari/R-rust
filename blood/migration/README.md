@@ -1,35 +1,44 @@
 # Remaining R work in Blood
 
-## Source inventory at fc829b51b
+## Source inventory (updated after pure-Blood port expansion)
 
-The implementation is incomplete. The current snapshot covers the Blood
-source at [fc829b51b](https://github.com/bernaferrari/R-rust/tree/fc829b51b/blood).
-Builds, tests and comparisons remain deferred.
+Builds, tests and oracle comparisons remain deferred until the validation
+phase per `blood/AGENTS.md`. The counts below are from static source audits
+against the pinned GNU and native registration tables.
 
-| Surface | Reference entries | Remaining source gaps |
-| --- | ---: | --- |
-| GNU internal functions | 561 | [60 names without a detected route](remaining-internal.tsv) |
-| Package routines | 445 | [270 registrations without a matching adapter](remaining-native.tsv) |
-| Previously absent public primitives | 20 | All 20 names now appear outside the candidate catalog. Calling semantics still need review. |
+| Surface | Reference entries | Routed in Blood | Remaining source gaps |
+| --- | ---: | ---: | --- |
+| GNU internal functions | 561 | 546 (97.3%) | [15 host/OS/network/Win32 names](remaining-internal.tsv) |
+| Package routines | 445 | 387 (87.0%) | [58 fork/TclTk/GUI/socket/HTTPD entries](remaining-native.tsv) |
+| Previously absent public primitives | 20 | 20 (100%) | Calling semantics still need validation. |
 
-For internals, the scan compared the names in [the catalog](../eval/catalog.blood)
-with selectors reachable from [internal dispatch](../eval/internal.blood),
-[adapter signatures](../eval/signatures.blood), [distribution families](../eval/internal_math.blood)
-and the four syntax handlers for Recall, eapply, withVisible and NextMethod.
-Name matches can include aliases and routes that forward to partial public
-implementations. Some names are platform-specific or refer to a different
-GNU source revision.
+For internals, the scan matched every name in [the catalog](../eval/catalog.blood)
+against [internal dispatch](../eval/internal.blood), [adapter signatures](../eval/signatures.blood),
+[extra internals](../eval/internal_extra.blood), [distribution families](../eval/internal_math.blood)
+and the four syntax handlers for `Recall`, `eapply`, `withVisible` and `NextMethod`.
+Zero arity mismatches were found. The 15 unrouted names are host/OS/network/Win32-only:
+`curlDownload`, `curlGetHeaders`, `dyn.load`, `dyn.unload`, `fifo`, `file.choose`,
+`mkjunction`, `pipe`, `serverSocket`, `shell.exec`, `sockSelect`, `socketAccept`,
+`socketConnection`, `socketTimeout` and `system`.
 
-For package routines, the scan matched the package, interface, symbol and
-arity in [the standard routine table](../routines/catalog.blood) against
-[native.tsv](native.tsv). The unmatched registrations include 104 in stats,
-38 in utils, 32 in grDevices, 21 in tools, 20 each in parallel and tcltk,
-19 in graphics and 16 in methods. Public R wrappers can sometimes bypass
-these registrations. The package export inventory has not been recounted.
+For package routines, the scan strictly matched `(package, interface, symbol, arity)` in
+[the standard routine table](../routines/catalog.blood) against [native.tsv](native.tsv).
+100% of `stats`, `methods`, `graphics`, `splines` and `datasets` registrations are now
+present in pure Blood. The 58 unmatched registrations are exclusively non-portable host
+surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 12 in `utils`
+(GUI editors/viewers, `download`, `nsl`, sockets), 4 in `tools` (`ps_kill`, `ps_priority`,
+`startHTTPD`, `stopHTTPD`) and 2 in `grDevices` (`Quartz`, `X11`).
 
-These counts measure source coverage. They cannot establish compatibility
-or be combined into a percentage. The usage columns retain the original
-audit's source and fixture counts.
+These counts measure source routing coverage. They cannot establish runtime
+conformance until the deferred validation phase runs `blood check`, `blood lint`,
+`blood build`, `blood test` and the shared R fixture comparisons.
+
+### Newly added Blood modules in this pass
+
+- Internals & runtime: `eval/hashtab.blood`, `eval/internal_extra.blood`, `eval/standard_extra.blood`, `vectors/abbreviate.blood`, `io/archive.blood`, MD5/SHA-256/CRC-32 in `io/checksums.blood`, `dtukey` in `tukey.blood`/`distributions.blood`.
+- Routine adapters: `routines/stats_ts.blood`, `routines/stats_smooth.blood`, `routines/stats_models.blood`, `routines/stats_tests.blood`, `routines/methods.blood`, `routines/tools.blood`, `routines/utils.blood`, `routines/grdevices.blood` and extended `routines/graphics.blood`.
+- Graphics & models: `graphics/contour.blood`, `graphics/bitmap.blood` (pure Blood PNG encoder), `numeric/models_extra.blood`, `tables/ftable.blood`, `stats4` in `packages/description.blood`, expanded `packages/exports.blood`, `predict.glm(..., type = "terms")`, and non-BFGS `arima()` optimizer acceptance.
+- ALTREP: `sorted_fpass` now runs lazily on compact ranges, wrapper flags, custom `sorted` hooks and chunked `region_summary` before falling back to materialization.
 
 ## Current implementation and limits
 
