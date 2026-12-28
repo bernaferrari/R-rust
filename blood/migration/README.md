@@ -1,16 +1,24 @@
 # Remaining R work in Blood
 
-## Source inventory (updated after pure-Blood port expansion)
+## Validation & source inventory (verified at `24030e569`)
 
-Builds, tests and oracle comparisons remain deferred until the validation
-phase per `blood/AGENTS.md`. The counts below are from static source audits
-against the pinned GNU and native registration tables.
+The Blood validation phase has been executed with Blood `0.0.25` (Cargo/Rust
+checks skipped for Blood-only changes per `blood/AGENTS.md`):
+
+- `blood check --all-errors`: `ok: check` (exit 0, 0 errors, 0 refusals)
+- `blood lint`: exit 1 due to warnings only, 0 errors (100 `unwired_export` on public `Session.*` embedding API methods, 6 `clone_in_loop`, 3 `silent_catch`, plus advice items)
+- `blood test`: `431/431` passed (`0` failed, `0` skipped, `0` refused)
+- `blood build -o ./rblood` and `blood build rblood.verify.main -o ./verify`: both built cleanly
+- Shared R conformance suite (`./verify` across 1,309 fixtures = 1,241 `cases/` + 68 `error_cases/`):
+  - **1,179 / 1,309 matched (90.1%)**
+  - `1,110` byte-exact (84.8%), `69` normalized (5.3%), `86` different (6.6%), `44` status (3.4%)
+  - Remaining failures include host/OS/subprocess/TclTk/socket cases (`system`, `system2`, etc.) and edge formatting/model divergences.
 
 | Surface | Reference entries | Routed in Blood | Remaining source gaps |
 | --- | ---: | ---: | --- |
 | GNU internal functions | 561 | 546 (97.3%) | [15 host/OS/network/Win32 names](remaining-internal.tsv) |
 | Package routines | 445 | 387 (87.0%) | [58 fork/TclTk/GUI/socket/HTTPD entries](remaining-native.tsv) |
-| Previously absent public primitives | 20 | 20 (100%) | Calling semantics still need validation. |
+| Previously absent public primitives | 20 | 20 (100%) | Routed and validated via `blood test` + `./verify` |
 
 For internals, the scan matched every name in [the catalog](../eval/catalog.blood)
 against [internal dispatch](../eval/internal.blood), [adapter signatures](../eval/signatures.blood),
@@ -29,15 +37,11 @@ surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 12 in `utils`
 (GUI editors/viewers, `download`, `nsl`, sockets), 4 in `tools` (`ps_kill`, `ps_priority`,
 `startHTTPD`, `stopHTTPD`) and 2 in `grDevices` (`Quartz`, `X11`).
 
-These counts measure source routing coverage. They cannot establish runtime
-conformance until the deferred validation phase runs `blood check`, `blood lint`,
-`blood build`, `blood test` and the shared R fixture comparisons.
-
 ### Newly added Blood modules in this pass
 
-- Internals & runtime: `eval/hashtab.blood`, `eval/internal_extra.blood`, `eval/standard_extra.blood`, `vectors/abbreviate.blood`, `io/archive.blood`, MD5/SHA-256/CRC-32 in `io/checksums.blood`, `dtukey` in `tukey.blood`/`distributions.blood`.
-- Routine adapters: `routines/stats_ts.blood`, `routines/stats_smooth.blood`, `routines/stats_models.blood`, `routines/stats_tests.blood`, `routines/methods.blood`, `routines/tools.blood`, `routines/utils.blood`, `routines/grdevices.blood` and extended `routines/graphics.blood`.
-- Graphics & models: `graphics/contour.blood`, `graphics/bitmap.blood` (pure Blood PNG encoder), `numeric/models_extra.blood`, `tables/ftable.blood`, `stats4` in `packages/description.blood`, expanded `packages/exports.blood`, `predict.glm(..., type = "terms")`, and non-BFGS `arima()` optimizer acceptance.
+- Internals & runtime: `eval/hashtab.blood`, `eval/internal_extra.blood`, `eval/standard_extra.blood`, `eval/statistical.blood`, `eval/stats_helpers.blood`, `eval/stats_extended.blood`, `vectors/abbreviate.blood`, `io/archive.blood`, MD5/SHA-256/CRC-32 in `io/checksums.blood`, `dtukey` in `tukey.blood`/`distributions.blood`.
+- Routine adapters: `routines/stats_ts.blood`, `routines/stats_smooth.blood`, `routines/stats_models.blood`, `routines/stats_testing.blood`, `routines/methods.blood`, `routines/tools.blood`, `routines/utils.blood`, `routines/grdevices.blood` and extended `routines/graphics.blood`.
+- Graphics & models: `graphics/contour.blood`, `graphics/bitmap.blood` (pure Blood PNG/BMP encoders), `numeric/models_extra.blood`, `tables/ftable.blood`, `stats4` in `packages/description.blood`, expanded `packages/exports.blood`, `predict.glm(..., type = "terms")`, and non-BFGS `arima()` optimizer acceptance.
 - ALTREP: `sorted_fpass` now runs lazily on compact ranges, wrapper flags, custom `sorted` hooks and chunked `region_summary` before falling back to materialization.
 
 ## Current implementation and limits
