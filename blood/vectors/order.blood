@@ -316,8 +316,10 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let indices: Vec<u64> = []
     let stride = each * x.len()
     if length is .Some(k) {
-        if args[k].is_na(0) { fail Error { message: "invalid 'length.out' argument" } }
-        let n = checked_length(args[k].nums.get_cloned(0) ?? -1.0) catch {
+        if args[k].len() != 1 || args[k].is_na(0) { fail Error { message: "invalid 'length.out' argument" } }
+        let raw_len = args[k].nums.get_cloned(0) ?? -1.0
+        if !raw_len.is_finite() { fail Error { message: "invalid 'length.out' argument" } }
+        let n = checked_length(raw_len.trunc()) catch {
             Error { .. } => fail Error { message: "invalid 'length.out' argument" }
         }
         for i in 0..n { indices.push(if stride == 0 { NA_INDEX } else { (i % stride) / each }) }

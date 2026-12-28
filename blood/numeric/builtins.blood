@@ -45,7 +45,7 @@ priv fn math_group(name: str) -> MathGroup {
         "pairwise.t.test" | "pairwise.wilcox.test" | "pairwise.prop.test" => .Groups
         "dist" | "as.dist" | "as.matrix" | "as.matrix.dist" | "labels" | "labels.dist" |
         "isSymmetric" | "mahalanobis" | "cov.wt" | "cov2cor" => .Multivariate
-        "eigen" | "chol2inv" | "svd" | "norm" | "kappa" | "rcond" | "prcomp" | "prcomp.default" => .Spectral
+        "eigen" | "chol2inv" | "svd" | "La.svd" | "norm" | "kappa" | "rcond" | "prcomp" | "prcomp.default" => .Spectral
         _ => .Unknown
     }
 }

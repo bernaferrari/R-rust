@@ -32,7 +32,7 @@ priv fn standard_extra_name(name: str) -> bool {
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
         "q" | "quit" | "RNGversion" | "Sys.timezone" | "sessionInfo" | "count.fields" |
         "print.table" | ".deparseOpts" | "txtProgressBar" | "setTxtProgressBar" | "getTxtProgressBar" |
-        ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
+        "curve" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -190,6 +190,32 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let _ = invoke_values(mut s, env, setter, [args[1].clone()], [""])?
             s.visible = false
             return prev
+        }
+        "curve" => {
+            if args.is_empty() { fail Error { message: "argument \"expr\" is missing, with no default" } }
+            let expr = args[0]
+            let from_v = numeric_arg(args, names, "from", 1, 0.0)
+            let to_v = numeric_arg(args, names, "to", 2, 1.0)
+            let n_v = checked_count(numeric_arg(args, names, "n", 3, 101.0))?
+            let add = io_flag(args, names, "add", 4, false)
+            let xs = Value { kind: .Double, nums: Vec.with_capacity(n_v) }
+            if n_v == 1 { xs.nums.push(from_v) }
+            else if n_v > 1 {
+                let step = (to_v - from_v) / (n_v - 1).to_f64()
+                for i in 0..n_v { xs.nums.push(from_v + step * i.to_f64()) }
+            }
+            let ys = Value { kind: .Double }
+            if expr.kind is .Closure | .Builtin {
+                ys = invoke_values(mut s, env, expr, [xs.clone()], [""])?
+            } else {
+                ys = Value { kind: .Double, nums: Vec.filled(xs.len(), 0.0) }
+            }
+            let pkind = if add { "lines" } else { "plot" }
+            let pargs: Vec<Value> = [xs.clone(), ys.clone(), string(io_string(args, names, "type", 5, "l"))]
+            let pnames: Vec<str> = ["x", "y", "type"]
+            let _ = draw_operation(mut s.device, mut s.heap.files, pkind, pargs, pnames)?
+            s.visible = false
+            return Value { kind: .List, names: ["x", "y"], items: [xs, ys] }
         }
         "abbreviate" => return public_abbreviate(args, names)?
         "flush.console" | "dev.hold" | "dev.flush" => return integer(0)

@@ -98,7 +98,24 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     if name == "residuals.glm" || (generalized && name is "resid" | "residuals") { return glm_residuals(x,args,names)? }
     match name {
         "family" | "family.glm" => model_field(x,"family")?
-        "deviance" => if generalized || (x.kind == .List && x.names.contains("deviance")) { model_field(x,"deviance")? } else { number(rss_of(model_field(x,"residuals")?)) }
+        "deviance" => {
+            if generalized || (x.kind == .List && x.names.contains("deviance")) {
+                model_field(x,"deviance")?
+            } else {
+                let r = model_field(x,"residuals")?
+                if x.kind == .List && x.names.contains("weights") {
+                    let w = model_weights(x, false)?
+                    let sum = 0.0
+                    for i in 0..r.len() {
+                        let wi = if i < w.len() { w.nums[i] } else { 1.0 }
+                        if wi != 0.0 && !r.is_na(i) { sum += wi * r.nums[i] * r.nums[i] }
+                    }
+                    number(sum)
+                } else {
+                    number(rss_of(r))
+                }
+            }
+        }
         "summary.glm" => regression_summary(name,args,names)?
         "lm.fit" | ".lm.fit" => {
             let .Some(i) = argument(names, "x", 0) else { fail Error { message: "missing 'x'" } }

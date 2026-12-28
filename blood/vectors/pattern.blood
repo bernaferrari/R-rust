@@ -329,6 +329,9 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
             } else { out.nums.push((i + 1).to_f64()) }
         }
     }
+    if name == "grep" && values && out.len() == 0 && (!x.names.is_empty() || x.empty_names) {
+        out.empty_names = true
+    }
     out
 }
 

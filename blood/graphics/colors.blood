@@ -143,7 +143,12 @@ priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Ve
         let old = device.palette.clone()
         if !args.is_empty() {
             let next = args[0].strings.clone()
-            if next == ["default"] { next = standard_palette() }
+            if next.len() == 1 {
+                let pname = next[0]
+                if pname is "default" | "R4" { next = standard_palette() }
+                else if pname == "R3" { next = ["black","red","green3","blue","cyan","magenta","yellow","gray"] }
+                else if pname == "Okabe-Ito" { next = ["#000000","#E69F00","#56B4E9","#009E73","#F0E442","#0072B2","#D55E00","#CC79A7","#999999"] }
+            }
             if next.len() < 2 || next.len() > 1024 { fail Error { message: "invalid palette size" } }
             for color in next { let _ = rgba(color)? }
             device.palette = move next

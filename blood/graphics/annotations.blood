@@ -195,7 +195,16 @@ priv fn draw_legend(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Va
     let .Some(k) = argument(names,"x",0) else { fail Error { message:"missing legend position" } }
     let place = args[k]
     let anchored = place.kind==.Character
-    let .Some(li) = argument(names,"legend",if anchored { 1 } else { 2 }) else { fail Error { message:"missing legend labels" } }
+    let leg_opt = argument(names,"legend",if anchored { 1 } else { 2 })
+    if leg_opt.is_none() {
+        for i in 0..names.len() {
+            if !names[i].is_empty() && "legend".starts_with(names[i]) {
+                leg_opt = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(li) = leg_opt else { fail Error { message:"missing legend labels" } }
     let labels = args[li]
     if labels.len()==0 { fail Error { message:"'legend' is of length 0" } }
     let v = d.viewport
@@ -256,4 +265,51 @@ priv fn draw_legend(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Va
     let rect = named_list([number(width*scale_x),number(height*scale_y),number(v.xmin+(left-v.left)*scale_x),number(v.ymax-(top-v.top)*scale_y)],["w","h","left","top"])?
     let text = named_list([xs,ys],["x","y"])?
     named_list([rect,text],["rect","text"])?
+}
+
+priv fn draw_symbols(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[0]
+    let y = if argument(names, "y", 1) is .Some(yi) && args[yi].kind != .Null { args[yi].clone() } else { x.clone() }
+    let n = std.num.min(x.len(), y.len())
+    let add = io_flag(args, names, "add", std.u64.MAX, false)
+    if !add || d.page == 0 {
+        let xmin = std.f64.INFINITY; let xmax = std.f64.NEG_INFINITY
+        let ymin = std.f64.INFINITY; let ymax = std.f64.NEG_INFINITY
+        for i in 0..n {
+            let xv = x.numeric_at(i); let yv = y.numeric_at(i)
+            if xv.is_finite() { xmin = xmin.min(xv); xmax = xmax.max(xv) }
+            if yv.is_finite() { ymin = ymin.min(yv); ymax = ymax.max(yv) }
+        }
+        if !xmin.is_finite() { xmin = 0.0; xmax = 1.0 }
+        if !ymin.is_finite() { ymin = 0.0; ymax = 1.0 }
+        if xmin == xmax { xmin -= 0.5; xmax += 0.5 }
+        if ymin == ymax { ymin -= 0.5; ymax += 0.5 }
+        let (rx, ry) = plot_limits(AxisRange { low: xmin, high: xmax }, AxisRange { low: ymin, high: ymax }, args, names)?
+        begin_page(mut d, mut files, rx, ry)?
+    }
+    let circles = argument(names, "circles", std.u64.MAX)
+    let squares = argument(names, "squares", std.u64.MAX)
+    let rects = argument(names, "rectangles", std.u64.MAX)
+    let v = d.viewport
+    for i in 0..n {
+        let xv = x.numeric_at(i); let yv = y.numeric_at(i)
+        if !xv.is_finite() || !yv.is_finite() { continue }
+        let px = plot_x(v, xv); let py = plot_y(v, yv)
+        let fg = plot_color(args, names, "fg", i, "black")?
+        let bg = plot_color(args, names, "bg", i, "none")?
+        if circles is .Some(ci) && args[ci].len() > 0 {
+            let r = (args[ci].numeric_at(i % args[ci].len()) * 10.0).max(1.0)
+            d.body.push("<circle cx=\"${svg_num(px)}\" cy=\"${svg_num(py)}\" r=\"${svg_num(r)}\" fill=\"$bg\" stroke=\"$fg\"/>\n")
+        } else if squares is .Some(si) && args[si].len() > 0 {
+            let s = (args[si].numeric_at(i % args[si].len()) * 10.0).max(1.0)
+            d.body.push("<rect x=\"${svg_num(px-s*0.5)}\" y=\"${svg_num(py-s*0.5)}\" width=\"${svg_num(s)}\" height=\"${svg_num(s)}\" fill=\"$bg\" stroke=\"$fg\"/>\n")
+        } else if rects is .Some(ri) && args[ri].dim.len() == 2 && args[ri].dim[0] > 0 {
+            let nr = args[ri].dim[0]
+            let w = (args[ri].numeric_at(i % nr) * 10.0).max(1.0)
+            let h = (args[ri].numeric_at((i % nr) + nr) * 10.0).max(1.0)
+            d.body.push("<rect x=\"${svg_num(px-w*0.5)}\" y=\"${svg_num(py-h*0.5)}\" width=\"${svg_num(w)}\" height=\"${svg_num(h)}\" fill=\"$bg\" stroke=\"$fg\"/>\n")
+        }
+    }
+    Value {}
 }

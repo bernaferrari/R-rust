@@ -74,10 +74,38 @@ priv fn table_number(s: str, decimal_mark: str) -> Option<f64> {
     }
 }
 
+priv fn parse_table_complex(s: str, decimal_mark: str) -> Option<(f64, f64)> {
+    let body = s.trim()
+    if !body.ends_with("i") { return .None }
+    let core = body[0..body.len() - 1]
+    if core.is_empty() { return .None }
+    // Find split between real and imaginary parts (+/- not at index 0 and not after e/E/p/P).
+    let split = core.len()
+    for k in 1..core.len() {
+        let ch = core.byte(k)
+        let prev = core.byte(k - 1)
+        if (ch == '+' || ch == '-') && !(prev is 'e' | 'E' | 'p' | 'P') {
+            split = k
+        }
+    }
+    if split == core.len() {
+        let im = table_number(core, decimal_mark)
+        if im is .Some(iv) { return .Some((0.0, iv)) }
+        return .None
+    }
+    let re_part = core[0..split]
+    let im_part = core[split..core.len()]
+    let re = table_number(re_part, decimal_mark)
+    let im = table_number(im_part, decimal_mark)
+    if re is .Some(rv) && im is .Some(iv) { return .Some((rv, iv)) }
+    .None
+}
+
 priv fn infer_column(values: Value, decimal_mark: str) -> Type {
     let boolean = true
     let integral = true
     let real = true
+    let cmplx = true
     for i in 0..values.len() {
         if values.is_na(i) { continue }
         let raw = values.strings[i]
@@ -90,9 +118,11 @@ priv fn infer_column(values: Value, decimal_mark: str) -> Type {
             let n = std.num.parse_i64(s) ?? -2147483648
             if n <= -2147483648 || n > 2147483647 { integral = false }
         }
-        if table_number(s, decimal_mark).is_none() { real = false }
+        let is_real = table_number(s, decimal_mark).is_some()
+        if !is_real { real = false }
+        if !is_real && parse_table_complex(s, decimal_mark).is_none() { cmplx = false }
     }
-    if boolean { .Logical } else if integral { .Integer } else if real { .Double } else { .Character }
+    if boolean { .Logical } else if integral { .Integer } else if real { .Double } else if cmplx { .Complex } else { .Character }
 }
 
 priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors: bool) -> Value fails { Error } {
@@ -104,7 +134,7 @@ priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors:
         if requested == "factor" || (auto && factors) { return grouped_factor(values, false)? }
         return values.clone()
     }
-    if !(kind is .Integer | .Double | .Logical) { fail Error { message: "unsupported column class '$requested'" } }
+    if !(kind is .Integer | .Double | .Logical | .Complex) { fail Error { message: "unsupported column class '$requested'" } }
     let out = Value { kind }
     for i in 0..values.len() {
         let s = values.strings[i].trim()
@@ -113,6 +143,16 @@ priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors:
             if s is "T" | "TRUE" { out.nums.push(1.0) }
             else if s is "F" | "FALSE" { out.nums.push(0.0) }
             else { fail Error { message: "expected a logical value, got '$s'" } }
+        } else if kind == .Complex {
+            if parse_table_complex(s, decimal_mark) is .Some(pair) {
+                out.nums.push(pair.0)
+                out.imag.push(pair.1)
+            } else if table_number(s, decimal_mark) is .Some(n) {
+                out.nums.push(n)
+                out.imag.push(0.0)
+            } else {
+                fail Error { message: "expected a complex number, got '$s'" }
+            }
         } else {
             let .Some(n) = table_number(s, decimal_mark) else { fail Error { message: "expected a number, got '$s'" } }
             if kind == .Integer && !(n > -2147483648.0 && n <= 2147483647.0 && n == n.trunc()) {
@@ -134,8 +174,10 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     if sep.len() > 1 || sep is "\r" | "\n" | "\"" { fail Error { message: "invalid field separator" } }
     let decimal_mark = io_string(args, names, "dec", 4, if name.ends_with("2") { "," } else { "." })
     let fill = io_flag(args, names, "fill", std.u64.MAX, name != "read.table")
+    let header_explicit = argument(names, "header", 1).is_some()
     let header = io_flag(args, names, "header", 1, name != "read.table")
     let blank_skip = io_flag(args, names, "blank.lines.skip", std.u64.MAX, true)
+    let comment_char = io_string(args, names, "comment.char", std.u64.MAX, if name == "read.table" { "#" } else { "" })
     let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     let classes = argument(names, "colClasses", std.u64.MAX)
     let missing_text: Vec<str> = if argument(names, "na.strings", std.u64.MAX) is .Some(i) { args[i].strings.clone() } else { ["NA"] }
@@ -155,13 +197,25 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         line += 1
         if line <= skipped { continue }
         let fields: Vec<str> = []
+        let stop_comment = false
         for i in 0..record.len() {
+            if stop_comment { break }
             let s = std.text.from_utf8_slice(record.field(i)) catch {
                 std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" }
             }
             if sep.is_empty() && s.is_empty() { continue }
+            if !comment_char.is_empty() {
+                let cp = s.find(comment_char) catch { NotFound {} => s.len() }
+                if cp < s.len() {
+                    let prefix = s[0..cp].clone()
+                    if !prefix.is_empty() { fields.push(move prefix) }
+                    stop_comment = true
+                    break
+                }
+            }
             fields.push(move s)
         }
+        if stop_comment && fields.is_empty() { continue }
         let is_blank = fields.is_empty() || (fields.len() == 1 && fields[0].trim().is_empty())
         if is_blank {
             if blank_skip { continue }
@@ -176,6 +230,10 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     let ncols: u64 = 0
     let start_row: u64 = 0
     if !raw_rows.is_empty() {
+        if !header_explicit && !header && raw_rows.len() >= 2 &&
+            raw_rows[0].1.len() > 0 && raw_rows[0].1.len() + 1 == raw_rows[1].1.len() {
+            header = true
+        }
         let scan_limit = if fill { std.num.min(raw_rows.len(), 5) } else { 1 }
         for r in 0..scan_limit {
             if raw_rows[r].1.len() > ncols { ncols = raw_rows[r].1.len() }

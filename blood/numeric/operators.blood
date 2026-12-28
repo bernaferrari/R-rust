@@ -13,7 +13,13 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
     let boolean = op == "&" || op == "|" || op == "xor"
     let complex = x.kind == .Complex || y.kind == .Complex
     let text = x.kind == .Character || y.kind == .Character || !x.levels.is_empty() || !y.levels.is_empty()
-    if compare && (x.kind == .List || y.kind == .List) {
+    if compare && (x.kind is .List | .Expression || y.kind is .List | .Expression) {
+        if x.pairlist || y.pairlist {
+            fail Error { message: "comparison ($op) is possible only for atomic and list types" }
+        }
+        if x.kind is .List | .Expression && y.kind is .List | .Expression {
+            fail Error { message: "comparison of these types is not implemented" }
+        }
         if x.classes.contains("data.frame") || y.classes.contains("data.frame") {
             let df = if x.classes.contains("data.frame") { x } else { y }
             let other = if x.classes.contains("data.frame") { y } else { x }
@@ -40,7 +46,30 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
             }
             return out
         }
-        fail Error { message: "comparison of these types is not implemented" }
+        let cx = if x.kind is .List | .Expression {
+            let c = coerce_vector(x, .Character)
+            c.names = x.names.clone()
+            c.dim = x.dim.clone()
+            if x.attrs.lookup("dimnames") is .Some(dn) { c.attrs.insert("dimnames", dn) }
+            c
+        } else { x.clone() }
+        let cy = if y.kind is .List | .Expression {
+            let c = coerce_vector(y, .Character)
+            c.names = y.names.clone()
+            c.dim = y.dim.clone()
+            if y.attrs.lookup("dimnames") is .Some(dn) { c.attrs.insert("dimnames", dn) }
+            c
+        } else { y.clone() }
+        if !cx.dim.is_empty() && !cy.dim.is_empty() && cx.dim != cy.dim {
+            fail Error { message: "non-conformable arrays" }
+        }
+        if !cx.dim.is_empty() && cy.dim.is_empty() && cy.len() > cx.len() {
+            fail Error { message: "dims [product ${cx.len()}] do not match the length of object [${cy.len()}]" }
+        }
+        if cx.dim.is_empty() && !cy.dim.is_empty() && cx.len() > cy.len() {
+            fail Error { message: "dims [product ${cy.len()}] do not match the length of object [${cx.len()}]" }
+        }
+        return math_operator(op, [cx, cy])?
     }
     if compare && !text && complex && op != "==" && op != "!=" && x.len() != 0 && y.len() != 0 {
         fail Error { message: "invalid comparison with complex values" }

@@ -172,7 +172,7 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         }
         return schur_eigen(x,io_flag(args,names,"only.values",2,false),io_flag(args,names,"symmetric",1,hermitian))?
     }
-    if !x.is_numeric() && !(name == "svd" && x.kind == .Complex) { fail Error { message: "numeric matrix required" } }
+    if !x.is_numeric() && !((name == "svd" || name == "La.svd") && x.kind == .Complex) { fail Error { message: "numeric matrix required" } }
     if name == "eigen" { return real_eigen(x,args,names)? }
     if name == "chol2inv" { return chol_inverse(x,checked_count(numeric_arg(args,names,"size",1,p.to_f64()))?)? }
     if name == "norm" {
@@ -183,7 +183,7 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         }
         return number(matrix_norm(x,string_arg(args,names,"type",1,"O"))?)
     }
-    if n == 0 || p == 0 || (!(name == "svd" && x.kind == .Complex) && !finite_design(x)) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
+    if n == 0 || p == 0 || (!((name == "svd" || name == "La.svd") && x.kind == .Complex) && !finite_design(x)) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
     if name == "kappa" || name == "rcond" {
         let exact = name == "kappa" && math_arg(args,names,"exact",1,0.0)? != 0.0
         let norm = string_arg(args,names,"norm",if name == "kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
@@ -230,7 +230,7 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         let cond = matrix_norm(x,norm)? * matrix_norm(inverse,norm)?
         return number(if name == "kappa" { cond } else { 1.0/cond })
     }
-    if name == "svd" {
+    if name == "svd" || name == "La.svd" {
         let system = singular_system(x)?
         let m = system.d.len().to_f64()
         let nu = checked_count(math_arg(args,names,"nu",1,m)?)?
@@ -238,7 +238,16 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         let result = Value { kind: .List }
         model_add(mut result,"d",Value { kind: .Double, nums: system.d.clone() })
         if nu > 0 { model_add(mut result,"u",leading_columns(system.u,nu)?) }
-        if nv > 0 { model_add(mut result,"v",leading_columns(system.v,nv)?) }
+        if name == "La.svd" {
+            let v_cols = leading_columns(system.v,nv)?
+            let vt = transpose_matrix(v_cols)?
+            if vt.kind == .Complex {
+                for i in 0..vt.imag.len() { vt.imag[i] = -vt.imag[i] }
+            }
+            model_add(mut result,"vt",vt)
+        } else if nv > 0 {
+            model_add(mut result,"v",leading_columns(system.v,nv)?)
+        }
         return result
     }
     if n < 2 { fail Error { message: "principal components require at least two observations" } }

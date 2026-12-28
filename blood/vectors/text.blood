@@ -190,6 +190,11 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let kind = if name == "nzchar" { Type.Logical } else if name == "Encoding" { Type.Character } else { Type.Integer }
     let out = Value { kind }
     let mode = if name == "nchar" { string_arg(args, names, "type", 1, "chars") } else { "chars" }
+    if name == "nchar" && !mode.is_empty() && mode != "chars" && mode != "bytes" && mode != "width" {
+        if "bytes".starts_with(mode) { mode = "bytes" }
+        else if "chars".starts_with(mode) { mode = "chars" }
+        else if "width".starts_with(mode) { mode = "width" }
+    }
     if mode != "chars" && mode != "bytes" && mode != "width" { fail Error { message: "invalid 'type' argument" } }
     if name == "nchar" {
         if x.classes.contains("factor") { fail Error { message: "'nchar()' requires a character vector" } }
@@ -203,23 +208,29 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     for i in 0..x.len() {
         if x.is_na(i) && keep_na { append_na(mut out); continue }
         let s = x.text(i)
-        if name == "nchar" && byte_mark(x, i) && mode != "bytes" {
+        let raw_invalid = has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i])
+        if name == "nchar" && (byte_mark(x, i) || raw_invalid) && mode != "bytes" {
             if allow_na { append_na(mut out); continue }
-            let subject = if mode == "chars" { "number of characters" } else { "width" }
-            fail Error { message: "$subject is not computable in \"bytes\" encoding, element ${i+1}" }
+            if byte_mark(x, i) {
+                let subject = if mode == "chars" { "number of characters" } else { "width" }
+                fail Error { message: "$subject is not computable in \"bytes\" encoding, element ${i+1}" }
+            }
+            fail Error { message: "invalid multibyte string, element ${i+1}" }
         }
         if name == "Encoding" {
             let enc = if byte_mark(x, i) { "bytes" }
                 else if latin1_mark(x, i) { "latin1" }
                 else if value_is_ascii(x, i) { "unknown" }
                 else if utf8_mark(x, i) { "UTF-8" }
-                else if has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i]) { "unknown" }
+                else if raw_invalid { "unknown" }
                 else { "UTF-8" }
             out.strings.push(enc)
         }
-        else if name == "nzchar" { out.nums.push(if s.is_empty() { 0.0 } else { 1.0 }) }
+        else if name == "nzchar" { out.nums.push(if s.is_empty() && !has_raw_bytes(x, i) { 0.0 } else { 1.0 }) }
         else {
-            let width = if mode == "chars" { s.char_count() } else if mode == "bytes" { s.len() } else { std.text.str_width(s) }
+            let width = if mode == "chars" { s.char_count() }
+                else if mode == "bytes" { if has_raw_bytes(x, i) { x.raw_strings[i].len() } else { s.len() } }
+                else { std.text.str_width(s) }
             out.nums.push(width.to_f64())
         }
     }

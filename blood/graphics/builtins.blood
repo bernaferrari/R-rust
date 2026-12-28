@@ -11,7 +11,7 @@ priv fn is_graphics_builtin(name: str) -> bool {
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" |
         "pretty" | "pretty.default" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
-        "matplot" | "matlines" | "matpoints"
+        "matplot" | "matlines" | "matpoints" | "symbols"
 }
 
 priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
@@ -81,6 +81,7 @@ priv fn surface_operation(mut d: PlotSurface, mut files: Files, name: str, args:
             return Value {}
         }
         "matplot" | "matlines" | "matpoints" | "plot.ts" | "ts.plot" => return matrix_chart(mut d,mut files,name,args,names)?
+        "symbols" => return draw_symbols(mut d,mut files,args,names)?
         _ => {}
     }
     if d.page == 0 { fail Error { message: "plot.new has not been called yet" } }

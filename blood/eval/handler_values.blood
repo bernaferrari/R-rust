@@ -5,7 +5,8 @@ priv fn condition_builtin_name(name: str) -> bool {
         "errorCondition" | "warningCondition" | "messageCondition" | "conditionMessage" |
         "conditionMessage.condition" | "conditionCall" | "conditionCall.condition" |
         "signalCondition" | "globalCallingHandlers" | "packageStartupMessage" |
-        "warnings" | "print.warnings" | "print.condition" | "as.character.condition" |
+        "warnings" | "print.warnings" | "summary.warnings" | "print.summary.warnings" |
+        "print.condition" | "as.character.condition" |
         "as.character.error" | "sys.on.exit" | "returnValue"
 }
 
@@ -134,6 +135,61 @@ priv fn condition_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>,
         }
         "print.warnings" => {
             emit_output(mut s,format_warnings(x))?
+            s.visible = false
+            x.clone()
+        }
+        "summary.warnings" => {
+            let unique_items: Vec<Value> = []
+            let unique_names: Vec<str> = []
+            let counts: Vec<f64> = []
+            for i in 0..x.items.len() {
+                let msg = x.names.get_cloned(i) ?? ""
+                let call_v = x.items[i]
+                let found = unique_items.len()
+                for j in 0..unique_items.len() {
+                    if unique_names[j] == msg && identical_value(unique_items[j], call_v, IdentityOptions {}) {
+                        found = j
+                        break
+                    }
+                }
+                if found == unique_items.len() {
+                    unique_names.push(msg)
+                    unique_items.push(call_v.clone())
+                    counts.push(1.0)
+                } else {
+                    counts[found] += 1.0
+                }
+            }
+            let out = Value { kind: .List, classes: ["summary.warnings"], names: unique_names, items: unique_items }
+            out.attrs.insert("counts", Value { kind: .Integer, nums: counts })
+            out
+        }
+        "print.summary.warnings" => {
+            let counts = x.attrs.lookup("counts") ?? Value { kind: .Integer }
+            if x.items.is_empty() {
+                emit_output(mut s, "No warnings\n")?
+            } else if x.items.len() == 1 && counts.len() > 0 && counts.nums[0] > 1.0 {
+                let n = counts.nums[0].to_i64()
+                emit_output(mut s, "$n identical warnings:\n")?
+                if x.items[0].kind != .Null {
+                    emit_output(mut s, "In ${deparse_value(x.items[0])} : ")?
+                }
+                let msg = x.names.get_cloned(0) ?? ""
+                emit_output(mut s, "$msg\n")?
+            } else {
+                let total: i64 = 0
+                for c in counts.nums { total += c.to_i64() }
+                emit_output(mut s, "Summary of (a total of $total) warning messages:\n")?
+                for i in 0..x.items.len() {
+                    let c = if i < counts.len() { counts.nums[i].to_i64() } else { 1 }
+                    emit_output(mut s, "$c : ")?
+                    if x.items[i].kind != .Null {
+                        emit_output(mut s, "In ${deparse_value(x.items[i])} : ")?
+                    }
+                    let msg = x.names.get_cloned(i) ?? ""
+                    emit_output(mut s, "$msg\n")?
+                }
+            }
             s.visible = false
             x.clone()
         }

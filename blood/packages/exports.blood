@@ -104,7 +104,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         "graphics" => [
             "arrows","axTicks","axis","barplot.default","box","boxplot",
             "boxplot.default","clip","frame","grconvertX","grconvertY","grid",
-            "hist.default","layout","legend","matlines","matplot","matpoints",
+            "hist.default","layout","legend","matlines","matplot","matpoints","symbols","curve",
             "mtext","par","pie","plot.default","plot.new","plot.window",
             "polygon","rug",
         ]
