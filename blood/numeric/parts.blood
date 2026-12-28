@@ -25,11 +25,16 @@ priv fn internal_array_parts(a: Vec<Value>) -> Value fails { Error } {
 priv fn max_columns(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let slots = match_evaluated(["m","ties.method"],args,names)?
     let .Some(k) = slots[0] else { fail Error { message: "missing matrix" } }
-    let x = args[k]
-    let method = if slots[1] is .Some(t) && args[t].len() > 0 { args[t].text(0) } else { "random" }
-    let random = method is "random" | "1"
-    let last = method is "last" | "3"
-    if !random && !last && !(method is "first" | "2") { fail Error { message: "invalid ties method" } }
+    let x = if args[k].kind == .Character {
+        let c = coerce_vector(args[k], .Double)
+        c.dim = args[k].dim.clone()
+        c
+    } else { args[k].clone() }
+    let raw_method = if slots[1] is .Some(t) && args[t].len() > 0 { args[t].text(0) } else { "random" }
+    let random = raw_method == "1" || (!raw_method.is_empty() && "random".starts_with(raw_method))
+    let last = raw_method == "3" || (!raw_method.is_empty() && "last".starts_with(raw_method))
+    let first = raw_method == "2" || (!raw_method.is_empty() && "first".starts_with(raw_method))
+    if !random && !last && !first { fail Error { message: "invalid ties method" } }
     if !x.is_numeric() || (!x.dim.is_empty() && x.dim.len() != 2) { fail Error { message: "expected a numeric matrix" } }
     let rows = x.dim.get_cloned(0) ?? x.len()
     let cols = x.dim.get_cloned(1) ?? 1

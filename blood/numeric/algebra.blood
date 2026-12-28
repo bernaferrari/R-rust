@@ -20,7 +20,10 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         if io_flag(args,names,"pivot",1,false) { return pivoted_cholesky(a,rows,math_arg(args,names,"tol",2,-1.0)?)? }
         return cholesky(a, rows)?
     }
-    if name == "det" { return pivoted_solve(a, Value {}, rows, true)? }
+    if name == "det" {
+        if a.kind == .Complex { fail Error { message: "'determinant' not currently defined for complex matrices" } }
+        return pivoted_solve(a, Value {}, rows, true)?
+    }
     let n = if triangular {
         checked_count(math_arg(args, names, "k", 2, cols.to_f64())?)?
     } else { rows }

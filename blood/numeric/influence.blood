@@ -77,5 +77,5 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         }
         output.nums.push(value)
     }
-    output
+    restore_excluded(args[0], move output)?
 }

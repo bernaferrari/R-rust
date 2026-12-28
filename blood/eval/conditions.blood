@@ -102,7 +102,7 @@ priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value
     Value {}
 }
 
-priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str fails { Error } {
+priv fn print_values_opts(args: Vec<Value>, names: Vec<str>, separator: str, digits: u64, penalty: i32) -> str fails { Error } {
     let parts: Vec<str> = []
     let sep = separator.clone()
     for i in 0..args.len() {
@@ -112,16 +112,30 @@ priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str f
         if args[i].kind is .List | .Environment | .Closure | .Builtin {
             fail Error { message: "argument ${i+1} cannot be handled by 'cat'" }
         }
-        for j in 0..args[i].len() { parts.push(args[i].text(j)) }
+        for j in 0..args[i].len() {
+            let v = args[i]
+            if v.is_na(j) { parts.push("NA") }
+            else if v.kind == .Double { parts.push(decimal_penalty(v.numeric_at(j), digits, penalty)) }
+            else if v.kind == .Complex {
+                let sign = if v.imag[j] < 0.0 { "" } else { "+" }
+                parts.push("${decimal_penalty(v.nums[j], digits, penalty)}$sign${decimal_penalty(v.imag[j], digits, penalty)}i")
+            } else { parts.push(v.text(j)) }
+        }
     }
     std.text.join(parts,sep)
+}
+
+priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str fails { Error } {
+    print_values_opts(args, names, separator, 7, 0)?
 }
 
 priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = false
     match name {
         "cat" => {
-            let text = print_values(args,names," ")?
+            let d = (s.options.lookup("digits") ?? integer(7)).numeric_at(0).clamp(1.0, 22.0).to_u64()
+            let scipen = (s.options.lookup("scipen") ?? integer(0)).numeric_at(0).round_ties_even().to_i32()
+            let text = print_values_opts(args,names," ",d,scipen)?
             let path = io_string(args,names,"file",std.u64.MAX,"")
             if argument(names,"file",std.u64.MAX) is .Some(i) && args[i].classes.contains("connection") {
                 stream_write(mut s,args[i],text)?

@@ -144,6 +144,18 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
+    if name is "any" | "all" {
+        for i in 0..args.len() {
+            let lbl = names.get_cloned(i) ?? ""
+            if lbl == "na.rm" { continue }
+            let k = args[i].kind
+            if k is .Double | .Integer | .Character && k != .Logical {
+                if k == .Double || k == .Character {
+                    signal(mut s, "warning", "coercing argument of type '${storage_name(k)}' to logical")?
+                }
+            }
+        }
+    }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
@@ -315,7 +327,23 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             numeric(name, args, names)?
         }
         .Vector => vectors(name, args, names)?
-        .Distribution => distribution(name, args, names)?
+        .Distribution => {
+            let res = distribution(name, args, names)?
+            if res is .Some(v) && !name.starts_with("r") {
+                let any_nan = false
+                for i in 0..v.len() {
+                    if v.is_nan(i) { any_nan = true; break }
+                }
+                if any_nan {
+                    let input_nan = false
+                    for arg in args {
+                        for j in 0..arg.len() { if arg.is_nan(j) { input_nan = true; break } }
+                    }
+                    if !input_nan { signal(mut s, "warning", "NaNs produced")? }
+                }
+            }
+            res
+        }
         .Output => return output_builtin(mut s,env,name,args,names)?
         .Environment => return environment_builtin(mut s, env, name, args, names)?
         .Apply => {

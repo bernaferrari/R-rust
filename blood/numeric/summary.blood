@@ -48,7 +48,7 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
     for i in 0..args.len() {
         if names[i] == "na.rm" { continue }
         let x = args[i]
-        if !x.is_numeric() && !(x.kind is .Null | .Complex) {
+        if !x.is_numeric() && !(x.kind is .Null | .Complex) && !(boolean && x.kind == .Character) {
             fail Error { message: "invalid 'type' (${storage_name(x.kind)}) of argument" }
         }
         if !boolean { kind = common_type(kind, x.kind) }
@@ -60,7 +60,7 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
     let unknown = false
     for i in 0..args.len() {
         if names[i] == "na.rm" { continue }
-        let x = args[i]
+        let x = if boolean && args[i].kind == .Character { coerce_vector(args[i], .Logical) } else { args[i].clone() }
         for j in 0..x.len() {
             if x.is_na(j) || (x.is_nan(j) && (boolean || remove)) {
                 if !remove { unknown = true }

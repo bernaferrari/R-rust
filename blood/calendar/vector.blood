@@ -55,7 +55,23 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
         "c" => return cal_combine(x,args,names,lt,today)?
         "as.numeric" | "as.double" | "as.integer" | "xtfrm" => {
             let value = if duration { cal_duration_value(x,string_arg(args,names,"units",1,"auto"))? } else { x.clone() }
-            if op == "xtfrm" && !is_calendar(x) { return x.clone() }
+            if op == "xtfrm" && !is_calendar(x) {
+                if x.kind == .Character {
+                    let ord = key_order([x.clone()], logical(false), logical(true), false)?
+                    let out = Value { kind: .Integer, nums: Vec.filled(x.len(), 0.0) }
+                    let rank: u64 = 0
+                    let prev = ""
+                    for k in 0..ord.nums.len() {
+                        let idx = ord.nums[k].to_u64() - 1
+                        if x.is_na(idx) { out.mark_na(idx); continue }
+                        let cur = x.strings[idx]
+                        if rank == 0 || cur != prev { rank += 1; prev = cur.clone() }
+                        out.nums[idx] = rank.to_f64()
+                    }
+                    return out
+                }
+                return x.clone()
+            }
             return coerce_vector(value,if op == "as.integer" { .Integer } else { .Double })
         }
         "is.numeric" => return logical(false)

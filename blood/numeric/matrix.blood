@@ -27,7 +27,12 @@ priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
     if args.is_empty() { fail Error { message: "missing matrix argument" } }
     let x = args[0]
     match name {
-        "solve" | "det" | "backsolve" | "forwardsolve" | "chol" => linear_algebra(name, args, names)?
+        "solve" | "det" | "backsolve" | "forwardsolve" | "chol" => {
+            if name == "det" && !args.is_empty() && args[0].kind == .Complex {
+                fail Error { message: "'determinant' not currently defined for complex matrices" }
+            }
+            linear_algebra(name, args, names)?
+        }
         "aperm" => permute_array(x, args, names)?
         "asplit" => split_array(x, args, names)?
         "drop" => drop_axes(x)

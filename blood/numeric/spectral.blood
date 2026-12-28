@@ -187,6 +187,33 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
     if name == "kappa" || name == "rcond" {
         let exact = name == "kappa" && math_arg(args,names,"exact",1,0.0)? != 0.0
         let norm = string_arg(args,names,"norm",if name == "kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
+        if name == "kappa" && !exact {
+            let method = string_arg(args,names,"method",3,"qr")
+            if method == "qr" || n != p {
+                let target = if n < p { transpose_matrix(x)? } else { x.clone() }
+                let q = decompose(target, 1e-7)?
+                let k = std.num.min(n, p)
+                let r = Value { kind: .Double, dim: [k, k], nums: Vec.filled(k * k, 0.0) }
+                for j in 0..k {
+                    let qr_rows = q.packed.dim[0]
+                    for i in 0..=j { r.nums[i + j * k] = q.packed.nums[i + j * qr_rows] }
+                }
+                let rc = reciprocal_condition("La_dtrcon", [r, string(norm)])?.numeric_at(0)
+                return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
+            }
+            if io_flag(args,names,"triangular",5,false) {
+                let uplo = string_arg(args,names,"uplo",6,"U")
+                let linpack = io_flag(args,names,"LINPACK",std.u64.MAX,true)
+                if linpack {
+                    let rc = reciprocal_condition("La_dtrcon", [x.clone(), string(norm), string(uplo)])?.numeric_at(0)
+                    return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
+                }
+                let rc = reciprocal_condition("La_dtrcon", [x.clone(), string(norm), string(uplo)])?.numeric_at(0)
+                return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
+            }
+            let rc = reciprocal_condition("La_dgecon", [x.clone(), string(norm)])?.numeric_at(0)
+            return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
+        }
         if norm == "2" {
             let s = singular_system(x)?
             let smallest = s.d[s.d.len()-1]

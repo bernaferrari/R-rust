@@ -41,17 +41,22 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
     let out = Value { kind: .Integer,nums: ix.map { i => (i+1).to_f64() } }
     if groups {
         let starts = Value { kind: .Integer }
+        let ends = Value { kind: .Integer }
         let max_size: u64 = 0
         let first: u64 = 0
         for k in 0..ix.len() {
             if k == 0 || !(compare_keys(keys,reverse,last,ix[k-1],ix[k]) is .Equal) {
+                if k > 0 { ends.nums.push(k.to_f64()) }
                 first = k
                 starts.nums.push((k+1).to_f64())
             }
             max_size = std.num.max(max_size,k-first+1)
         }
+        if !ix.is_empty() { ends.nums.push(ix.len().to_f64()) }
         out.attrs.insert("starts",move starts)
+        out.attrs.insert("ends",move ends)
         out.attrs.insert("maxgrpn",integer(max_size.to_i64()))
+        out.classes = ["grouping", "integer"]
     }
     out
 }
