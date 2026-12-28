@@ -128,7 +128,7 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
     if out.kind is .Character {
         let index = out.strings.len()
         out.strings.push(v.text(i))
-        if byte_mark(v, i) { mark_bytes(mut out, index) }
+        copy_string_meta(mut out, index, v, i)
         return
     }
     if v.kind is .List && v.items[i].len() == 1 {

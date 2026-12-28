@@ -94,7 +94,9 @@ priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u6
         .String => {
             let atoms = Vec.with_capacity<Sexp>(n)
             for i in 0..n {
-                atoms.push(heap_char(mut heap,x.strings[i],x.bytes.get_cloned(i) ?? false,x.is_na(i)))
+                let raw = x.raw_strings.get_cloned(i) ?? []
+                let lat = x.latin1.get_cloned(i) ?? false
+                atoms.push(heap_char_ext(mut heap,x.strings[i],raw,x.bytes.get_cloned(i) ?? false,lat,x.is_na(i)))
             }
             heap_alloc(mut heap,.String,.Children(move atoms),n)
         }
@@ -117,7 +119,8 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
     }
     let kind = x.sexptype()
     let plain = x.wrapper.is_none() && x.classes.is_empty() && x.names.is_empty() && x.name_na.is_empty() &&
-        x.name_bytes.is_empty() && x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
+        x.name_bytes.is_empty() && x.name_latin1.is_empty() && x.name_raw.is_empty() &&
+        x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
         !x.s4 && !x.formal && !x.compact && x.missing_level.is_none() &&
         x.plan.is_none() && x.bytecode.is_none()
     if plain && (kind is .Environment | .ExternalPtr | .WeakRef) && x.strings.is_empty() {
@@ -139,6 +142,8 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
     x.imag = []
     x.items = []
     x.bytes = []
+    x.latin1 = []
+    x.raw_strings = []
     x.na = []
     if kind is .String | .Special | .Builtin { x.strings = [] }
     heap.metadata.insert(handle.slot,HeapMetadata { shape: move x,attrs: move edges })

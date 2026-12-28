@@ -80,8 +80,10 @@ priv fn sweep_marked(mut heap: SexpHeap, marked: Set<u64>) {
     for i in 0..heap.slots.len() {
         if heap.slots[i].serial == 0 || marked.contains(i+1) { continue }
         if heap.slots[i].payload is .Char(atom) {
-            if atom.bytes { let _ = heap.bytes.remove(atom.text) }
-            else { let _ = heap.text.remove(atom.text) }
+            if atom.raw.is_empty() && !atom.latin1 {
+                if atom.bytes { let _ = heap.bytes.remove(atom.text) }
+                else { let _ = heap.text.remove(atom.text) }
+            }
         }
         if heap.slots[i].payload is .Reference(id) {
             let key = "${heap.slots[i].kind.code()}/$id"

@@ -333,7 +333,7 @@ priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     if !io_flag(args,names,"quiet",13,false) {
         let noun = if syntax.records { "record" } else { "item" }
         let plural = if state.row == 1 { "" } else { "s" }
-        emit_diagnostic(mut s,"Read ${state.row} $noun$plural\n")?
+        emit_output(mut s,"Read ${state.row} $noun$plural\n")?
     }
     s.visible = true
     if syntax.records { return Value { kind: .List,items: state.columns,names: shape.names.clone() } }

@@ -112,7 +112,12 @@ priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
     if sub { out.names = x.names.clone() }
     for i in 0..x.len() {
-        let s = factor_label(x, i)
+        let s = if bytes && !sub && !fixed {
+            let raw = value_raw_bytes(x, i)
+            let tmp = ""
+            for b in raw { tmp.push(std.text.from_scalar(b.to_u32())) }
+            tmp
+        } else { factor_label(x, i) }
         if sub {
             if x.is_na(i) || args[0].is_na(0) { append_na(mut out) }
             else if replace_pattern(s, pat, args[1].text(0), name == "gsub")? is .Some(replaced) {
@@ -133,21 +138,22 @@ priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
 }
 
 priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 || args[0].kind != .Character || args[1].kind != .Character {
+    if args.len() < 2 || args[0].kind != .Character {
         fail Error { message: "non-character argument" }
     }
+    let split_arg = if args[1].kind == .Null || args[1].len() == 0 { string("") } else { coerce_vector(args[1], .Character) }
     let fixed = io_flag(args, names, "fixed", 2, false)
     let perl = io_flag(args, names, "perl", 3, false)
     let separators: Vec<SearchPattern> = []
-    for sep in args[1].strings { separators.push(compile_pattern(sep, fixed, perl, false, false)?) }
+    for sep in split_arg.strings { separators.push(compile_pattern(sep, fixed, perl, false, false)?) }
     let out = Value { kind: .List, names: args[0].names.clone() }
     for i in 0..args[0].len() {
         let s = args[0].text(i)
-        let j = i % std.num.max(1, args[1].len())
-        let sep = args[1].strings.get_cloned(j) ?? ""
+        let j = i % std.num.max(1, split_arg.len())
+        let sep = split_arg.strings.get_cloned(j) ?? ""
         let pieces = Value { kind: .Character }
         if args[0].is_na(i) { append_na(mut pieces) }
-        else if args[1].is_na(j) { pieces.strings.push(move s) }
+        else if split_arg.is_na(j) { pieces.strings.push(move s) }
         else if sep.is_empty() {
             for c in s.chars() { pieces.strings.push(std.text.from_scalar(c)) }
         } else {

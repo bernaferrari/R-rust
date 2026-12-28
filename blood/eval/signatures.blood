@@ -79,6 +79,7 @@ priv fn adapter_arity(name: str) -> Option<i64> {
 
 priv fn internal_arity(name: str, actual: u64, expected: u64) fails { Error } {
     if actual != expected {
-        fail Error { message: "$actual arguments passed to .Internal($name) which requires $expected" }
+        let noun = if actual == 1 { "argument" } else { "arguments" }
+        fail Error { message: "$actual $noun passed to .Internal($name) which requires $expected" }
     }
 }

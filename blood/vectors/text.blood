@@ -36,10 +36,11 @@ priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
     let multiple = numeric_arg(args, names, "multiple", 1, 0.0) != 0.0
     if name == "charToRaw" || name == "utf8ToInt" {
         if x.kind != .Character || x.len() == 0 { fail Error { message: "argument must be a character vector of length 1" } }
-        let s = x.text(0)
         if name == "charToRaw" {
-            return Value { kind: .Raw, nums: Vec.from_fn(s.len()) { i => s.byte(i).to_f64() } }
+            let raw = value_raw_bytes(x, 0)
+            return Value { kind: .Raw, nums: raw.map { b => b.to_f64() } }
         }
+        let s = x.text(0)
         if x.is_na(0) { return missing(.Integer) }
         let out = Value { kind: .Integer }
         for c in s.chars() { out.nums.push(c.to_f64()) }
@@ -49,15 +50,35 @@ priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         if x.kind != .Raw { fail Error { message: "argument 'x' must be a raw vector" } }
         let out = Value { kind: .Character }
         let bytes: Vec<u8> = []
-        for n in x.nums {
+        let saw_nul = false
+        for idx in 0..x.nums.len() {
+            let n = x.nums[idx]
             if multiple {
-                if n > 127.0 { fail Error { message: "non-UTF-8 byte" } }
-                out.strings.push(if n == 0.0 { "" } else { std.text.from_scalar(n.to_u32()) })
-            } else { bytes.push(n.to_u8()) }
+                if n > 127.0 {
+                    out.strings.push("")
+                    set_raw_slot(mut out, out.strings.len() - 1, [n.to_u8()])
+                } else {
+                    out.strings.push(if n == 0.0 { "" } else { std.text.from_scalar(n.to_u32()) })
+                }
+            } else {
+                if n == 0.0 { saw_nul = true; continue }
+                if saw_nul {
+                    let preview = ""
+                    for j in 0..x.nums.len() {
+                        let b = x.nums[j].to_u8()
+                        if b == 0 { preview.push("\\0") }
+                        else { preview.push(std.text.from_scalar(b.to_u32())) }
+                    }
+                    fail Error { message: "embedded nul in string: '$preview'" }
+                }
+                bytes.push(n.to_u8())
+            }
         }
         if multiple { return out }
-        let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 byte sequence" } }
-        return string(text)
+        if (try std.text.from_utf8(bytes)) is .Ok(text) { return string(text) }
+        let res = Value { kind: .Character, strings: [""] }
+        set_raw_slot(mut res, 0, bytes)
+        return res
     }
     let out = Value { kind: .Character }
     let combined = ""
@@ -107,10 +128,23 @@ priv fn substring_value(name: str, args: Vec<Value>) -> Value fails { Error } {
         let s = x.text(i)
         let from = std.f64.max(1.0, start.nums[j]).to_u64() - 1
         let to = std.f64.max(0.0, end.nums[h]).to_u64()
-        if byte_mark(x, i) {
-            let replacement = if replacing { args[last].text(k % args[last].len()) } else { "" }
-            out.strings.push(byte_slice(s, from, to, replacing, replacement)?)
-            mark_bytes(mut out, k)
+        if byte_mark(x, i) || (has_raw_bytes(x, i) && !replacing) {
+            if byte_mark(x, i) && !has_raw_bytes(x, i) {
+                let replacement = if replacing { args[last].text(k % args[last].len()) } else { "" }
+                out.strings.push(byte_slice(s, from, to, replacing, replacement)?)
+                mark_bytes(mut out, k)
+                continue
+            }
+            let raw = value_raw_bytes(x, i)
+            let stop = std.num.min(to, raw.len())
+            let sliced: Vec<u8> = if from >= stop { [] } else { raw.slice(from, stop) }
+            if (try std.text.from_utf8(sliced)) is .Ok(t) { out.strings.push(t) }
+            else {
+                out.strings.push("")
+                set_raw_slot(mut out, k, sliced)
+            }
+            if byte_mark(x, i) { mark_bytes(mut out, k) }
+            else if latin1_mark(x, i) { mark_latin1(mut out, k) }
             continue
         }
         if replacing && byte_mark(args[last], k % args[last].len()) { fail reject_bytes() }
@@ -151,6 +185,7 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let mode = if name == "nchar" { string_arg(args, names, "type", 1, "chars") } else { "chars" }
     if mode != "chars" && mode != "bytes" && mode != "width" { fail Error { message: "invalid 'type' argument" } }
     if name == "nchar" {
+        if x.classes.contains("factor") { fail Error { message: "'nchar()' requires a character vector" } }
         if argument(names, "type", 1) is .Some(k) && args[k].len() != 1 { fail Error { message: "invalid 'type' argument" } }
         out.names = x.names.clone()
         out.dim = x.dim.clone()
@@ -167,7 +202,12 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
             fail Error { message: "$subject is not computable in \"bytes\" encoding, element ${i+1}" }
         }
         if name == "Encoding" {
-            out.strings.push(if byte_mark(x, i) { "bytes" } else if s.len() == s.char_count() { "unknown" } else { "UTF-8" })
+            let enc = if byte_mark(x, i) { "bytes" }
+                else if latin1_mark(x, i) { "latin1" }
+                else if value_is_ascii(x, i) { "unknown" }
+                else if has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i]) { "unknown" }
+                else { "UTF-8" }
+            out.strings.push(enc)
         }
         else if name == "nzchar" { out.nums.push(if s.is_empty() { 0.0 } else { 1.0 }) }
         else {
@@ -189,8 +229,18 @@ priv fn affix_match(name: str, args: Vec<Value>) -> Value fails { Error } {
         let j = k % args[1].len()
         if args[0].is_na(i) || args[1].is_na(j) { append_na(mut out); continue }
         if byte_mark(args[0], i) || byte_mark(args[1], j) { fail reject_bytes() }
-        let yes = if name == "startsWith" { args[0].strings[i].starts_with(args[1].strings[j]) }
-            else { args[0].strings[i].ends_with(args[1].strings[j]) }
+        let lhs = if latin1_mark(args[0], i) && has_raw_bytes(args[0], i) {
+            let tmp = ""
+            for b in args[0].raw_strings[i] { tmp.push(std.text.from_scalar(b.to_u32())) }
+            tmp
+        } else { args[0].strings[i].clone() }
+        let rhs = if latin1_mark(args[1], j) && has_raw_bytes(args[1], j) {
+            let tmp = ""
+            for b in args[1].raw_strings[j] { tmp.push(std.text.from_scalar(b.to_u32())) }
+            tmp
+        } else { args[1].strings[j].clone() }
+        let yes = if name == "startsWith" { lhs.starts_with(rhs) }
+            else { lhs.ends_with(rhs) }
         out.nums.push(if yes { 1.0 } else { 0.0 })
     }
     out
@@ -231,7 +281,11 @@ priv fn repeat_text(name: str, args: Vec<Value>) -> Value fails { Error } {
             fail Error { message: if trim { "invalid 'width' argument" } else { "invalid 'times' value" } }
         }
         if x.is_na(i) || counts.is_na(j) { append_na(mut out); continue }
-        let s = factor_label(x, i)
+        let s = if latin1_mark(x, i) && has_raw_bytes(x, i) {
+            let tmp = ""
+            for b in x.raw_strings[i] { tmp.push(std.text.from_scalar(b.to_u32())) }
+            tmp
+        } else { factor_label(x, i) }
         let count = counts.nums[j].to_u64()
         if !trim {
             if count > 0 && s.len() > remaining / count { fail Error { message: "invalid 'times' value" } }
@@ -253,17 +307,20 @@ priv fn text_transform(name: str, args: Vec<Value>) -> Value fails { Error } {
     if name == "chartr" {
         let old = args[0].text(0)
         let new = args[1].text(0)
-        let j: u64 = 0
-        for c in old.chars() {
-            if j >= new.len() { fail Error { message: "'old' is longer than 'new'" } }
-            let replacement = std.text.decode_char(new, j)
-            map.insert(std.text.from_scalar(c), std.text.from_scalar(replacement.c))
-            j += replacement.len
+        let old_c = expand_chartr_range(old)
+        let new_c = expand_chartr_range(new)
+        if old_c.len() > new_c.len() { fail Error { message: "'old' is longer than 'new'" } }
+        for k in 0..old_c.len() {
+            map.insert(std.text.from_scalar(old_c[k]), std.text.from_scalar(new_c[k]))
         }
     }
     for i in 0..x.len() {
         if x.is_na(i) { append_na(mut out); continue }
-        let s = factor_label(x, i)
+        let s = if latin1_mark(x, i) && has_raw_bytes(x, i) {
+            let tmp = ""
+            for b in x.raw_strings[i] { tmp.push(std.text.from_scalar(b.to_u32())) }
+            tmp
+        } else { factor_label(x, i) }
         let text = match name {
             "toupper" => std.text.upper(s)
             "tolower" => std.text.lower(s)
@@ -281,6 +338,53 @@ priv fn text_transform(name: str, args: Vec<Value>) -> Value fails { Error } {
     out
 }
 
+priv fn expand_chartr_range(s: str) -> Vec<u32> {
+    let cs: Vec<u32> = []
+    for c in s.chars() { cs.push(c.to_u64().to_u32()) }
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < cs.len() {
+        if i + 2 < cs.len() && cs[i + 1] == 45 && cs[i] <= cs[i + 2] {
+            let cur = cs[i]
+            let end = cs[i + 2]
+            while cur <= end { out.push(cur); cur += 1 }
+            i += 3
+        } else {
+            out.push(cs[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn trim_whitespace(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing character argument" } }
+    let x = args[0]
+    let raw_which = string_arg(args, names, "which", 1, "both")
+    let which = if "both".starts_with(raw_which) && !raw_which.is_empty() { "both" }
+        else if "left".starts_with(raw_which) && !raw_which.is_empty() { "left" }
+        else if "right".starts_with(raw_which) && !raw_which.is_empty() { "right" }
+        else { fail Error { message: "'arg' should be one of “both”, “left”, “right”" } }
+    let ws = string_arg(args, names, "whitespace", 2, "[ \t\r\n]")
+    let trim_left = which is "both" | "left"
+    let trim_right = which is "both" | "right"
+    let pat_l = compile_pattern("^$ws+", false, false, false, false)?
+    let pat_r = compile_pattern("$ws+$$", false, false, false, false)?
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone() }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        let s = factor_label(x, i)
+        if trim_left {
+            if replace_pattern(s, pat_l, "", false)? is .Some(r) { s = r }
+        }
+        if trim_right {
+            if replace_pattern(s, pat_r, "", false)? is .Some(r) { s = r }
+        }
+        out.strings.push(move s)
+    }
+    out
+}
+
 priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     match name {
         "format" | "format.default" | "format.info" | "format.data.frame" => format_vector(name, args, names)?
@@ -290,6 +394,7 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "regmatches" => extract_matches(args, names)?
         "strwrap" => wrap_words(args, names)?
         "grepRaw" => raw_search(args,names)?
+        "trimws" => return trim_whitespace(args, names)?
         "grep" | "grepl" | "sub" | "gsub" => find_text(name, args, names)?
         "strsplit" => split_text(args, names)?
         "nchar" | "nzchar" | "Encoding" => measure_string(name, args, names)?

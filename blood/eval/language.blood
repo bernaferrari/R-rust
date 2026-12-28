@@ -108,6 +108,7 @@ priv fn deparse_value(v: Value) -> str {
             match v.kind {
                 .Character => quote_string(v.text(i))
                 .Integer => "${v.text(i)}L"
+                .Raw => "0x${v.text(i)}"
                 .List => deparse_value(v.at(i))
                 _ => v.text(i)
             }
@@ -115,6 +116,7 @@ priv fn deparse_value(v: Value) -> str {
         fields.push(argument_text(v.names.get_cloned(i) ?? "", text))
     }
     if v.kind is .List { return call_text(if v.pairlist { "pairlist" } else { "list" }, fields) }
+    if v.kind is .Raw { return "as.raw(${call_text("c", fields)})" }
     if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
     if v.kind is .Integer && v.names.is_empty() && v.na.is_empty() && v.len() > 1 {
         let by = v.nums[1] - v.nums[0]

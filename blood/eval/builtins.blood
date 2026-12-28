@@ -147,6 +147,41 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
+    if name == "sprintf" && args.len() >= 2 && args[0].kind == .Character && args[0].len() > 0 {
+        let coerced = args.clone()
+        // Determine each argument slot's conversion code from fmt[0] so S3
+        // as.character / as.double dispatch runs BEFORE recycling length calc.
+        let fmt = args[0].text(0)
+        let cur: u64 = 0
+        let next_idx: u64 = 1
+        while cur < fmt.len() {
+            let st = fmt.find_from("%", cur) ?? fmt.len()
+            if st == fmt.len() { break }
+            cur = st + 1
+            if cur < fmt.len() && fmt.byte(cur) == '%' { cur += 1; continue }
+            let idx = next_idx
+            let num_start = cur
+            let pos_val: u64 = 0
+            while cur < fmt.len() && std.text.is_ascii_digit(fmt.byte(cur)) {
+                pos_val = pos_val * 10 + (fmt.byte(cur) - '0').to_u64()
+                cur += 1
+            }
+            if cur < fmt.len() && fmt.byte(cur) == '$' { idx = pos_val; cur += 1 }
+            else { cur = num_start; next_idx += 1 }
+            while cur < fmt.len() && !std.text.is_ascii_alpha(fmt.byte(cur)) { cur += 1 }
+            if cur >= fmt.len() { break }
+            let code = fmt.byte(cur)
+            cur += 1
+            if idx == 0 || idx >= coerced.len() { continue }
+            let av = coerced[idx]
+            if code == 's' && !av.classes.is_empty() {
+                coerced[idx] = builtin(mut s, env, "as.character", [av.clone()], [""])?
+            } else if code != 's' && !av.classes.is_empty() && av.kind == .List {
+                coerced[idx] = builtin(mut s, env, "as.double", [av.clone()], [""])?
+            }
+        }
+        return sprintf(coerced)?
+    }
     if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
         return size_builtin(mut s,"$name.object_size",args,names)?
     }

@@ -4,14 +4,58 @@ namespace rblood
 // operations use offsets in that storage and validate both boundaries
 // before borrowing a substring. ASCII results have no encoding mark.
 priv fn byte_mark(x: Value, index: u64) -> bool { x.bytes.get_cloned(index) ?? false }
+priv fn latin1_mark(x: Value, index: u64) -> bool { x.latin1.get_cloned(index) ?? false }
+
+priv fn has_raw_bytes(x: Value, i: u64) -> bool {
+    i < x.raw_strings.len() && !x.raw_strings[i].is_empty()
+}
+
+priv fn value_raw_bytes(x: Value, i: u64) -> Vec<u8> {
+    if has_raw_bytes(x, i) { return x.raw_strings[i].clone() }
+    std.bytes.of_str(x.text(i))
+}
+
+priv fn value_is_ascii(x: Value, i: u64) -> bool {
+    if has_raw_bytes(x, i) {
+        for b in x.raw_strings[i] { if b >= 128 { return false } }
+        return true
+    }
+    let s = x.text(i)
+    s.len() == s.char_count()
+}
+
+priv fn set_raw_slot(mut x: Value, i: u64, data: Vec<u8>) {
+    while x.raw_strings.len() <= i { x.raw_strings.push([]) }
+    x.raw_strings[i] = data.clone()
+}
 
 priv fn mark_bytes(mut x: Value, i: u64) {
-    if i >= x.strings.len() || x.strings[i].len() == x.strings[i].char_count() { return }
+    if i >= x.strings.len() { return }
+    if !has_raw_bytes(x, i) && x.strings[i].len() == x.strings[i].char_count() { return }
     if i >= x.bytes.len() {
         x.bytes.reserve(i + 1 - x.bytes.len())
         while x.bytes.len() <= i { x.bytes.push(false) }
     }
     x.bytes[i] = true
+}
+
+priv fn mark_latin1(mut x: Value, i: u64) {
+    if i >= x.strings.len() { return }
+    if value_is_ascii(x, i) { return }
+    while x.latin1.len() <= i { x.latin1.push(false) }
+    x.latin1[i] = true
+}
+
+priv fn copy_string_meta(mut dst: Value, di: u64, src: Value, si: u64) {
+    if has_raw_bytes(src, si) { set_raw_slot(mut dst, di, src.raw_strings[si].clone()) }
+    if byte_mark(src, si) {
+        while dst.bytes.len() <= di { dst.bytes.push(false) }
+        dst.bytes[di] = true
+    }
+    if latin1_mark(src, si) {
+        while dst.latin1.len() <= di { dst.latin1.push(false) }
+        dst.latin1[di] = true
+    }
 }
 
 priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
@@ -20,10 +64,11 @@ priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
     }
     let result = args[0].clone()
     result.bytes.clear()
+    result.latin1.clear()
     for i in 0..result.len() {
         let encoding = args[1].text(i % args[1].len())
         if encoding == "bytes" { mark_bytes(mut result, i) }
-        else if encoding == "latin1" && result.strings[i].len() != result.strings[i].char_count() { fail Error { message: "latin1 string storage is unsupported" } }
+        else if encoding == "latin1" { mark_latin1(mut result, i) }
     }
     result
 }
@@ -52,13 +97,105 @@ priv fn encoding_name(label: str) -> str fails { Error } {
         "ASCII" | "US-ASCII" => "ASCII"
         "LATIN1" | "LATIN-1" | "ISO-8859-1" | "ISO_8859-1" | "ISO8859-1" => "LATIN1"
         "CP1252" | "WINDOWS-1252" => "CP1252"
+        "ISO-8859-2" | "ISO_8859-2" | "LATIN2" | "LATIN-2" => "ISO-8859-2"
+        "ISO-8859-15" | "ISO_8859-15" | "LATIN9" | "LATIN-9" => "ISO-8859-15"
+        "CP1251" | "WINDOWS-1251" => "CP1251"
+        "KOI8-R" | "KOI8R" => "KOI8-R"
         _ => fail Error { message: "unsupported encoding '$label'" }
     }
 }
 
+priv fn sbcs_decode_table(enc: str) -> Vec<u32> {
+    match enc {
+        "CP1252" => [
+            0x20AC,0x0081,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x008D,0x017D,0x008F,
+            0x0090,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x009D,0x017E,0x0178,
+        ]
+        "ISO-8859-2" => [
+            0x00A0,0x0104,0x02D8,0x0141,0x00A4,0x013D,0x015A,0x00A7,0x00A8,0x0160,0x015E,0x0164,0x0179,0x00AD,0x017D,0x017B,
+            0x00B0,0x0105,0x02DB,0x0142,0x00B4,0x013E,0x015B,0x02C7,0x00B8,0x0161,0x015F,0x0165,0x017A,0x02DD,0x017E,0x017C,
+            0x0154,0x00C1,0x00C2,0x0102,0x00C4,0x0139,0x0106,0x00C7,0x010C,0x00C9,0x0118,0x00CB,0x011A,0x00CD,0x00CE,0x010E,
+            0x0110,0x0143,0x0147,0x00D3,0x00D4,0x0150,0x00D6,0x00D7,0x0158,0x016E,0x00DA,0x0170,0x00DC,0x00DD,0x0162,0x00DF,
+            0x0155,0x00E1,0x00E2,0x0103,0x00E4,0x013A,0x0107,0x00E7,0x010D,0x00E9,0x0119,0x00EB,0x011B,0x00ED,0x00EE,0x010F,
+            0x0111,0x0144,0x0148,0x00F3,0x00F4,0x0151,0x00F6,0x00F7,0x0159,0x016F,0x00FA,0x0171,0x00FC,0x00FD,0x0163,0x02D9,
+        ]
+        "CP1251" => [
+            0x0402,0x0403,0x201A,0x0453,0x201E,0x2026,0x2020,0x2021,0x20AC,0x2030,0x0409,0x2039,0x040A,0x040C,0x040B,0x040F,
+            0x0452,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0xFFFD,0x2122,0x0459,0x203A,0x045A,0x045C,0x045B,0x045F,
+            0x00A0,0x040E,0x045E,0x0408,0x00A4,0x0490,0x00A6,0x00A7,0x0401,0x00A9,0x0404,0x00AB,0x00AC,0x00AD,0x00AE,0x0407,
+            0x00B0,0x00B1,0x0406,0x0456,0x0491,0x00B5,0x00B6,0x00B7,0x0451,0x2116,0x0454,0x00BB,0x0458,0x0405,0x0455,0x0457,
+            0x0410,0x0411,0x0412,0x0413,0x0414,0x0415,0x0416,0x0417,0x0418,0x0419,0x041A,0x041B,0x041C,0x041D,0x041E,0x041F,
+            0x0420,0x0421,0x0422,0x0423,0x0424,0x0425,0x0426,0x0427,0x0428,0x0429,0x042A,0x042B,0x042C,0x042D,0x042E,0x042F,
+            0x0430,0x0431,0x0432,0x0433,0x0434,0x0435,0x0436,0x0437,0x0438,0x0439,0x043A,0x043B,0x043C,0x043D,0x043E,0x043F,
+            0x0440,0x0441,0x0442,0x0443,0x0444,0x0445,0x0446,0x0447,0x0448,0x0449,0x044A,0x044B,0x044C,0x044D,0x044E,0x044F,
+        ]
+        "KOI8-R" => [
+            0x2500,0x2502,0x250C,0x2510,0x2514,0x2518,0x251C,0x2524,0x252C,0x2534,0x253C,0x2580,0x2584,0x2588,0x258C,0x2590,
+            0x2591,0x2592,0x2593,0x2320,0x25A0,0x2219,0x221A,0x2248,0x2264,0x2265,0x00A0,0x2321,0x00B0,0x00B2,0x00B7,0x00F7,
+            0x2550,0x2551,0x2552,0x0451,0x2553,0x2554,0x2555,0x2556,0x2557,0x2558,0x2559,0x255A,0x255B,0x255C,0x255D,0x255E,
+            0x255F,0x2560,0x2561,0x0401,0x2562,0x2563,0x2564,0x2565,0x2566,0x2567,0x2568,0x2569,0x256A,0x256B,0x256C,0x00A9,
+            0x044E,0x0430,0x0431,0x0446,0x0434,0x0435,0x0444,0x0433,0x0445,0x0438,0x0439,0x043A,0x043B,0x043C,0x043D,0x043E,
+            0x043F,0x044F,0x0440,0x0441,0x0442,0x0443,0x0436,0x0432,0x044C,0x044B,0x0437,0x0448,0x044D,0x0449,0x0447,0x044A,
+            0x042E,0x0410,0x0411,0x0426,0x0414,0x0415,0x0424,0x0413,0x0425,0x0418,0x0419,0x041A,0x041B,0x041C,0x041D,0x041E,
+            0x041F,0x042F,0x0420,0x0421,0x0422,0x0423,0x0416,0x0412,0x042C,0x042B,0x0417,0x0428,0x042D,0x0429,0x0427,0x042A,
+        ]
+        _ => []
+    }
+}
+
+priv fn sbcs_decode_byte(enc: str, b: u8) -> Option<u32> {
+    if b < 128 { return .Some(b.to_u32()) }
+    if enc == "LATIN1" { return .Some(b.to_u32()) }
+    if enc == "CP1252" {
+        if b >= 160 { return .Some(b.to_u32()) }
+        if b == 129 || b == 141 || b == 143 || b == 144 || b == 157 { return .None }
+        let tbl = sbcs_decode_table("CP1252")
+        return .Some(tbl[b.to_u64() - 128])
+    }
+    if enc == "ISO-8859-15" {
+        let cp: u32 = match b {
+            0xA4 => 0x20AC
+            0xA6 => 0x0160
+            0xA8 => 0x0161
+            0xB4 => 0x017D
+            0xB8 => 0x017E
+            0xBC => 0x0152
+            0xBD => 0x0153
+            0xBE => 0x0178
+            _ => b.to_u32()
+        }
+        return .Some(cp)
+    }
+    if b < 160 && enc == "ISO-8859-2" { return .Some(b.to_u32()) }
+    let tbl = sbcs_decode_table(enc)
+    let base: u64 = if enc == "ISO-8859-2" { 160 } else { 128 }
+    let idx = b.to_u64() - base
+    if idx >= tbl.len() { return .None }
+    let cp = tbl[idx]
+    if cp == 0xFFFD { .None } else { .Some(cp) }
+}
+
+priv fn sbcs_encode_cp(enc: str, cp: u32) -> Option<u8> {
+    if cp < 128 { return .Some(cp.to_u8()) }
+    if enc == "ASCII" { return .None }
+    if enc == "LATIN1" { return if cp <= 255 { .Some(cp.to_u8()) } else { .None } }
+    let start: u64 = if enc == "ISO-8859-2" || enc == "ISO-8859-15" { 160 } else { 128 }
+    for b in start..256 {
+        if sbcs_decode_byte(enc, b.to_u8()) is .Some(v) && v == cp { return .Some(b.to_u8()) }
+    }
+    .None
+}
+
+priv fn hex_byte_tag(b: u8) -> str {
+    let hx = "0123456789abcdef"
+    let hi = (b >> 4).to_u64()
+    let lo = (b & 0xf).to_u64()
+    "<${hx[hi..hi+1]}${hx[lo..lo+1]}>"
+}
+
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "iconvlist" {
-        return Value { kind: .Character, strings: ["ASCII", "CP1252", "ISO-8859-1", "US-ASCII", "UTF-8", "UTF8", "latin1"] }
+        return Value { kind: .Character, strings: ["ASCII", "CP1251", "CP1252", "ISO-8859-1", "ISO-8859-15", "ISO-8859-2", "KOI8-R", "US-ASCII", "UTF-8", "UTF8", "WINDOWS-1251", "WINDOWS-1252", "latin1"] }
     }
     if args.is_empty() { fail Error { message: "missing character vector" } }
     let x = args[0]
@@ -66,45 +203,81 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let to = encoding_name(string_arg(args, names, "to", 2, ""))?
     let substitution = argument(names, "sub", 3)
     let raw = io_flag(args, names, "toRaw", 5, false)
+    let sub_str: Option<str> = if substitution is .Some(k) && !args[k].is_na(0) { .Some(args[k].text(0)) } else { .None }
     let result = Value { kind: if raw { .List } else { .Character }, names: x.names.clone(), dim: x.dim.clone() }
     for i in 0..x.len() {
-        if x.is_na(i) { append_na(mut result); continue }
-        let text = x.text(i)
-        let out = ""
-        let raw_bytes: Vec<u8> = []
+        let is_raw_item = x.kind == .List
+        if !is_raw_item && x.is_na(i) { append_na(mut result); continue }
+        let src_bytes: Vec<u8> = []
+        if is_raw_item {
+            let item = x.items[i]
+            if item.kind == .Null { append_na(mut result); continue }
+            if item.kind != .Raw { fail Error { message: "invalid input in iconv" } }
+            for n in item.nums { src_bytes.push(n.to_u8()) }
+        } else {
+            src_bytes = value_raw_bytes(x, i)
+        }
+        // Step 1: decode source bytes to Unicode scalars (handling sub="byte")
+        let scalars: Vec<u32> = []
         let invalid = false
-        if from == "ASCII" || to == "ASCII" {
-            for c in text.chars() {
-                if c < 128 { out.push(std.text.from_scalar(c)); raw_bytes.push(c.to_u8()); continue }
-                if substitution is .Some(k) && !args[k].is_na(0) {
-                    let sub_s = args[k].text(0)
-                    out.push(sub_s)
-                    for b in std.bytes.of_str(sub_s) { raw_bytes.push(b) }
-                } else { invalid = true; break }
-            }
-        } else if to is "LATIN1" | "CP1252" {
-            for c in text.chars() {
-                if c <= 255 {
-                    raw_bytes.push(c.to_u8())
-                    out.push(std.text.from_scalar(c))
-                } else if substitution is .Some(k) && !args[k].is_na(0) {
-                    let sub_s = args[k].text(0)
-                    out.push(sub_s)
-                    for b in std.bytes.of_str(sub_s) { raw_bytes.push(b) }
-                } else { invalid = true; break }
-            }
-        } else if from is "LATIN1" | "CP1252" {
-            for b in std.bytes.of_str(text) {
-                raw_bytes.push(b)
-                out.push(std.text.from_scalar(b.to_u32()))
+        if from == "UTF-8" {
+            let decoded_r = try std.text.from_utf8(src_bytes)
+            if decoded_r is .Ok(t) {
+                for c in t.chars() { scalars.push(c.to_u64().to_u32()) }
+            } else {
+                invalid = true
             }
         } else {
-            out = move text
-            raw_bytes = std.bytes.of_str(out)
+            for b in src_bytes {
+                if from == "ASCII" && b >= 128 {
+                    if sub_str is .Some(ss) {
+                        let repl = if ss == "byte" { hex_byte_tag(b) } else { ss.clone() }
+                        for c in repl.chars() { scalars.push(c.to_u64().to_u32()) }
+                    } else { invalid = true; break }
+                } else if sbcs_decode_byte(from, b) is .Some(cp) {
+                    scalars.push(cp)
+                } else if sub_str is .Some(ss) {
+                    let repl = if ss == "byte" { hex_byte_tag(b) } else { ss.clone() }
+                    for c in repl.chars() { scalars.push(c.to_u64().to_u32()) }
+                } else { invalid = true; break }
+            }
         }
-        if invalid { append_na(mut result) }
-        else if raw { result.items.push(Value { kind: .Raw, nums: raw_bytes.map { b => b.to_f64() } }) }
-        else { result.strings.push(move out) }
+        if invalid { append_na(mut result); continue }
+        // Step 2: encode Unicode scalars to target encoding
+        let raw_bytes: Vec<u8> = []
+        let out_str = ""
+        if to == "UTF-8" {
+            for cp in scalars {
+                let s = std.text.from_scalar(cp)
+                out_str.push(s)
+                for b in std.bytes.of_str(s) { raw_bytes.push(b) }
+            }
+        } else {
+            for cp in scalars {
+                if sbcs_encode_cp(to, cp) is .Some(b) {
+                    raw_bytes.push(b)
+                } else if sub_str is .Some(ss) {
+                    for b in std.bytes.of_str(ss) { raw_bytes.push(b) }
+                } else { invalid = true; break }
+            }
+        }
+        if invalid { append_na(mut result); continue }
+        if raw {
+            result.items.push(Value { kind: .Raw, nums: raw_bytes.map { b => b.to_f64() } })
+        } else if to == "UTF-8" {
+            result.strings.push(move out_str)
+        } else {
+            let idx = result.strings.len()
+            if (try std.text.from_utf8(raw_bytes)) is .Ok(t) { result.strings.push(t) }
+            else {
+                result.strings.push("")
+                set_raw_slot(mut result, idx, raw_bytes)
+            }
+            if to == "CP1252" || to == "LATIN1" {
+                let to_raw_label = std.text.upper(string_arg(args, names, "to", 2, ""))
+                if to_raw_label != "WINDOWS-1252" { mark_latin1(mut result, idx) }
+            }
+        }
     }
     result
 }

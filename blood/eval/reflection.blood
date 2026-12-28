@@ -14,7 +14,7 @@ priv fn walk_symbols(x: Value, functions: bool, unique: bool, limit: u64, mut re
         if !unique || !result.strings.contains(key) { result.strings.push(key.clone()) }
         return
     }
-    if !(x.kind is .Language | .Expression) && !x.pairlist { return }
+    if !(x.kind is .Language | .Expression) { return }
     let start: u64 = if x.kind == .Language && !functions { 1 } else { 0 }
     for i in start..x.items.len() {
         if result.len() >= limit { break }
@@ -23,10 +23,23 @@ priv fn walk_symbols(x: Value, functions: bool, unique: bool, limit: u64, mut re
 }
 
 priv fn language_symbols(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let functions = io_flag(args,names,"functions",1,name == "all.names")
-    let unique = io_flag(args,names,"unique",3,name == "all.vars")
-    let n = io_number(args,names,"max.names",2,-1.0)
-    let limit = if n == -1.0 || !n.is_finite() { MAX_LENGTH } else { n.clamp(0.0,MAX_LENGTH.to_f64()).to_u64() }
+    let functions = if argument(names, "functions", 1) is .Some(fi) {
+        let fv = coerce_vector(args[fi], .Logical)
+        fv.len() > 0 && !fv.is_na(0) && fv.nums[0] != 0.0
+    } else { name == "all.names" }
+    let unique = if argument(names, "unique", 3) is .Some(ui) {
+        let uv = coerce_vector(args[ui], .Logical)
+        uv.len() > 0 && (uv.is_na(0) || uv.nums[0] != 0.0)
+    } else { name == "all.vars" }
+    let limit: u64 = if argument(names, "max.names", 2) is .Some(mi) {
+        let mv = coerce_vector(args[mi], .Integer)
+        if mv.len() == 0 || mv.is_na(0) { 0u64 }
+        else {
+            let n = mv.nums[0]
+            if n == -1.0 || !n.is_finite() { MAX_LENGTH }
+            else { n.clamp(0.0, MAX_LENGTH.to_f64()).to_u64() }
+        }
+    } else { MAX_LENGTH }
     let result = Value { kind: .Character }
     walk_symbols(args[0],functions,unique,limit,mut result,0)?
     result
@@ -178,8 +191,13 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
             if x.kind is .Closure | .Builtin { return x.clone() }
             if !(x.kind is .Character | .Symbol) || x.len() != 1 { fail Error { message: "invalid 'FUN' argument" } }
             let descend = io_flag(args,names,"descend",1,true)
-            let found = lookup_symbol(mut s,env,x.text(0),descend)?
-            if !(found.kind is .Closure | .Builtin) { fail Error { message: "found non-function '${x.text(0)}'" } }
+            let sym = x.text(0)
+            let search = if !descend { caller_scope(s, env, 1) } else { env }
+            let found = lookup_symbol(mut s,search,sym,false) catch { _ => Value { kind: .Missing } }
+            if found.kind == .Missing {
+                found = lookup_symbol(mut s,search,sym,true)?
+            }
+            if !(found.kind is .Closure | .Builtin) { fail Error { message: "found non-function '${found.text(0)}'" } }
             found
         }
         "as.list.function" => function_list(mut s,x)?

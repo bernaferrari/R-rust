@@ -119,7 +119,9 @@ priv struct Cons {
 
 priv struct CharAtom {
     text: str
+    raw: Vec<u8> = []
     bytes: bool
+    latin1: bool = false
     missing: bool
 }
 
@@ -240,6 +242,17 @@ priv fn heap_usage(heap: SexpHeap) -> (u64,u64) {
 }
 
 priv fn heap_due(heap: SexpHeap) -> bool { heap.allocations >= heap.threshold }
+
+priv fn heap_char_ext(mut heap: SexpHeap, text: str, raw: Vec<u8>, bytes: bool, latin1: bool, missing: bool) -> Sexp {
+    if !missing && raw.is_empty() && !latin1 {
+        return heap_char(mut heap, text, bytes, false)
+    }
+    if missing && !heap.missing_char.is_nil() { return heap.missing_char }
+    let data = CharAtom { text: text.clone(), raw: raw.clone(), bytes, latin1, missing }
+    let id = heap_alloc(mut heap, .Char, .Char(move data), (std.num.max(text.len(), raw.len()) + 8) / 8)
+    if missing { heap.missing_char = id }
+    id
+}
 
 priv fn heap_char(mut heap: SexpHeap, text: str, bytes: bool, missing: bool) -> Sexp {
     if missing && !heap.missing_char.is_nil() { return heap.missing_char }

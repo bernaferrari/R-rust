@@ -100,13 +100,15 @@ priv fn vector_names(x: Value) -> Value {
         return labels.items[0].clone()
     }
     if x.names.is_empty() { return Value {} }
-    Value { kind:.Character,strings:x.names.clone(),na:x.name_na.clone(),bytes:x.name_bytes.clone() }
+    Value { kind:.Character,strings:x.names.clone(),na:x.name_na.clone(),bytes:x.name_bytes.clone(),latin1:x.name_latin1.clone(),raw_strings:x.name_raw.clone() }
 }
 
 priv fn reset_vector_names(mut x: Value) {
     x.names.clear()
     x.name_na.clear()
     x.name_bytes.clear()
+    x.name_latin1.clear()
+    x.name_raw.clear()
 }
 
 priv fn set_vector_names(mut x: Value, data: Value, direct: bool) fails { Error } {
@@ -156,10 +158,14 @@ priv fn set_vector_names(mut x: Value, data: Value, direct: bool) fails { Error 
         x.names=cell_tags(labels.strings)
         x.name_na.clear()
         x.name_bytes.clear()
+        x.name_latin1.clear()
+        x.name_raw.clear()
     } else {
         x.names=move labels.strings
         x.name_na=move labels.na
         x.name_bytes=move labels.bytes
+        x.name_latin1=move labels.latin1
+        x.name_raw=move labels.raw_strings
     }
     refresh_syntax(mut x)
 }
@@ -174,6 +180,14 @@ priv fn copy_selected_name(mut out: Value, x: Value, i: u64) {
     if x.name_bytes.get_cloned(i) ?? false {
         while out.name_bytes.len()<target { out.name_bytes.push(false) }
         out.name_bytes.push(true)
+    }
+    if x.name_latin1.get_cloned(i) ?? false {
+        while out.name_latin1.len()<target { out.name_latin1.push(false) }
+        out.name_latin1.push(true)
+    }
+    if i < x.name_raw.len() && !x.name_raw[i].is_empty() {
+        while out.name_raw.len()<target { out.name_raw.push([]) }
+        out.name_raw.push(x.name_raw[i].clone())
     }
 }
 

@@ -100,7 +100,8 @@ priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if internal_condition_name(name) { return internal_condition(mut s,env,name,args,names)? }
     if compiler_internal_name(name) { return compiler_internal(mut s,env,name,args)? }
     if name == "all.names" && args.len() != 4 {
-        fail Error { message: "${args.len()} arguments passed to .Internal(all.names) which requires 4" }
+        let noun = if args.len() == 1 { "argument" } else { "arguments" }
+        fail Error { message: "${args.len()} $noun passed to .Internal(all.names) which requires 4" }
     }
     match name {
         "paste" | "paste0" => {

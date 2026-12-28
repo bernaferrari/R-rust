@@ -51,6 +51,13 @@ priv fn repair_names(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     if !sanitize && args[0].kind != .Character { fail Error { message: "'names' must be a character vector" } }
     let unique = !sanitize || io_flag(args, names, "unique", 1, false)
     let allow = io_flag(args, names, "allow_", 2, true)
+    if !sanitize {
+        if argument(names, "sep", 1) is .Some(si) {
+            if args[si].kind != .Character || args[si].len() != 1 || args[si].is_na(0) {
+                fail Error { message: "'sep' must be a character string" }
+            }
+        }
+    }
     let sep = if sanitize { "." } else { string_arg(args, names, "sep", 1, ".") }
     let labels = Vec.from_fn(args[0].len()) { i => factor_label(args[0], i) }
     Value { kind: .Character, strings: column_names(labels, sanitize, unique, allow, sep) }

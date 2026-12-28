@@ -75,5 +75,29 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         alternate: flags.contains("#")
     }
     for i in 0..x.len() { result.strings.push(format_conversion(spec, x, i)?) }
+    let has_marks = argument(names, "big.mark", std.u64.MAX).is_some() ||
+        argument(names, "decimal.mark", std.u64.MAX).is_some() ||
+        argument(names, "small.mark", std.u64.MAX).is_some()
+    if has_marks && mode != "s" && mode != "d" {
+        let dec = string_arg(args, names, "decimal.mark", std.u64.MAX, ".")
+        let big = string_arg(args, names, "big.mark", std.u64.MAX, "")
+        let big_iv = std.num.max(1u64, checked_length(numeric_arg(args, names, "big.interval", std.u64.MAX, 3.0))?)
+        for i in 0..result.strings.len() {
+            if x.is_na(i) { continue }
+            let raw = result.strings[i]
+            let pt = raw.find(".") ?? raw.len()
+            let start: u64 = if raw.starts_with("-") || raw.starts_with("+") { 1 } else { 0 }
+            let out = if start == 1 { raw[0..1].clone() } else { "" }
+            for k in start..pt {
+                if k > start && !big.is_empty() && (pt - k) % big_iv == 0 { out.push(big) }
+                out.push(raw[k..k + 1])
+            }
+            if pt < raw.len() {
+                out.push(dec)
+                out.push(raw[pt + 1..raw.len()])
+            }
+            result.strings[i] = move out
+        }
+    }
     result
 }

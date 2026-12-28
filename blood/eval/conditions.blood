@@ -133,7 +133,17 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             if name == "print" && args[0].classes.contains("condition") { write_condition(mut s,env,args[0])? }
             else if name == "print" && args[0].classes.contains("warnings") { emit_output(mut s,format_warnings(args[0]))? }
             else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
-            else { emit_output(mut s,render_print(args,names)?)? }
+            else {
+                let p_args = args.clone()
+                let p_names = names.clone()
+                if argument(p_names, "digits", 1).is_none() {
+                    if s.options.lookup("digits") is .Some(d) {
+                        p_args.push(d.clone())
+                        p_names.push("digits")
+                    }
+                }
+                emit_output(mut s,render_print(p_args,p_names)?)?
+            }
             return args[0].clone()
         }
         "invisible" => if !args.is_empty() { return args[0].clone() }

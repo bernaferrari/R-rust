@@ -39,9 +39,19 @@ priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if name == "is.single" { fail Error { message: "type \"single\" unimplemented in R" } }
     if name is "enc2native" | "enc2utf8" {
         if args[0].kind != .Character { fail Error { message: "argument is not a character vector" } }
-        // Blood's native character representation is UTF-8. Preserve the
-        // byte marker on opaque strings and all user attributes.
-        return args[0].clone()
+        let out = args[0].clone()
+        for i in 0..out.len() {
+            if out.is_na(i) || byte_mark(out, i) { continue }
+            if latin1_mark(out, i) {
+                let raw = value_raw_bytes(out, i)
+                let text = ""
+                for b in raw { text.push(std.text.from_scalar(b.to_u32())) }
+                out.strings[i] = move text
+                if i < out.latin1.len() { out.latin1[i] = false }
+                if i < out.raw_strings.len() { out.raw_strings[i] = [] }
+            }
+        }
+        return out
     }
     if name.starts_with("bitwise") {
         let arity: u64 = if name == "bitwiseNot" { 1 } else { 2 }
@@ -80,13 +90,20 @@ priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if x.kind != .Character { fail Error { message: "character vector required" } }
     let out = Value { kind: .Logical }
     for i in 0..x.len() {
-        let valid = x.is_na(i) || (name == "validEnc" && (x.bytes.get_cloned(i) ?? false)) || valid_text_bytes(x.strings[i])
+        let is_raw = has_raw_bytes(x, i)
+        let valid = x.is_na(i) ||
+            (name == "validEnc" && (byte_mark(x, i) || latin1_mark(x, i))) ||
+            (if is_raw { valid_utf8_bytes(x.raw_strings[i]) } else { valid_text_bytes(x.strings[i]) })
         out.nums.push(math_truth(valid))
     }
     out
 }
 
-priv fn valid_text_bytes(x: str) -> bool {
-    let _ = std.text.from_utf8(std.bytes.of_str(x)) catch { std.Malformed { .. } => return false }
+priv fn valid_utf8_bytes(data: Vec<u8>) -> bool {
+    let _ = std.text.from_utf8(data) catch { std.Malformed { .. } => return false }
     true
+}
+
+priv fn valid_text_bytes(x: str) -> bool {
+    valid_utf8_bytes(std.bytes.of_str(x))
 }

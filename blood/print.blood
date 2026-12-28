@@ -386,7 +386,8 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
         if (key == "dimnames" && !v.dim.is_empty()) || key == "names" { continue }
         if v.attrs.get_view(key) is .Some(value) {
             out.push("attr(,${escaped_text(key, true)})\n")
-            print_value(mut out, value, "", options)
+            if value.classes.contains("condition") { out.push(condition_display(value, false)) }
+            else { print_value(mut out, value, "", options) }
         }
     }
 }

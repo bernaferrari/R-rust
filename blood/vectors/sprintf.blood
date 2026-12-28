@@ -18,10 +18,46 @@ priv fn field_number(fmt: str, mut cursor: u64) -> u64 fails { Error } {
     let n: u64 = 0
     while cursor < fmt.len() && std.text.is_ascii_digit(fmt.byte(cursor)) {
         n = n * 10 + (fmt.byte(cursor) - '0').to_u64()
-        if n > 8192 { fail Error { message: "format string is too long" } }
+        if n > 100000 { fail Error { message: "format string is too long" } }
         cursor += 1
     }
     n
+}
+
+priv fn format_conversion_bytes(spec: Conversion, x: Value, i: u64) -> (Vec<u8>, bool, bool) fails { Error } {
+    if spec.code == 's' {
+        let is_bytes = x.kind == .Character && byte_mark(x, i)
+        let is_lat1 = x.kind == .Character && latin1_mark(x, i)
+        let raw: Vec<u8> = if x.is_na(i) { [78u8, 65u8] }
+            else if x.kind == .Character && is_lat1 {
+                let lb = value_raw_bytes(x, i)
+                let tmp = ""
+                for b in lb { tmp.push(std.text.from_scalar(b.to_u32())) }
+                std.bytes.of_str(tmp)
+            }
+            else if x.kind == .Character { value_raw_bytes(x, i) }
+            else {
+                let s = if x.kind is .List | .Expression { character_cell(x.items[i], x.pairlist) } else { factor_label(x, i) }
+                std.bytes.of_str(s)
+            }
+        let n = std.num.min(raw.len(), spec.precision ?? raw.len())
+        let body: Vec<u8> = raw.slice(0, n)
+        let pad = std.num.max(spec.width, body.len()) - body.len()
+        if spec.width > 8192 {
+            fail Error { message: "required resulting string length ${spec.width} is greater than maximal 8192" }
+        }
+        let out: Vec<u8> = []
+        if spec.left {
+            for b in body { out.push(b) }
+            for _ in 0..pad { out.push(32) }
+        } else {
+            for _ in 0..pad { out.push(32) }
+            for b in body { out.push(b) }
+        }
+        return (out, is_bytes, false)
+    }
+    let text = format_conversion(spec, x, i)?
+    (std.bytes.of_str(text), false, false)
 }
 
 priv fn field(magnitude: str, prefix: str, spec: Conversion, numeric: bool) -> str {
@@ -124,17 +160,19 @@ priv fn format_conversion(spec: Conversion, x: Value, i: u64) -> str fails { Err
     field(digits, sign, spec, true)
 }
 
-priv fn render_format(fmt: str, args: Vec<Value>, row: u64) -> str fails { Error } {
+priv fn render_format_value(fmt: str, args: Vec<Value>, row: u64) -> (str, Vec<u8>, bool, bool) fails { Error } {
     let cursor: u64 = 0
     let next_arg: u64 = 1
-    let out = ""
+    let out_bytes: Vec<u8> = []
+    let saw_bytes = false
+    let saw_lat1 = false
     while cursor < fmt.len() {
         let start = fmt.find_from("%", cursor) ?? fmt.len()
-        out.push(fmt[cursor..start])
+        for b in std.bytes.of_str(fmt[cursor..start]) { out_bytes.push(b) }
         if start == fmt.len() { break }
         cursor = start + 1
         if cursor < fmt.len() && fmt.byte(cursor) == '%' {
-            out.push("%")
+            out_bytes.push(37)
             cursor += 1
             continue
         }
@@ -147,7 +185,6 @@ priv fn render_format(fmt: str, args: Vec<Value>, row: u64) -> str fails { Error
             cursor = start + 1
             next_arg += 1
         }
-        if index == 0 || index >= args.len() { fail Error { message: "too few arguments" } }
         let spec = Conversion {}
         while cursor < fmt.len() {
             match fmt.byte(cursor) {
@@ -163,15 +200,31 @@ priv fn render_format(fmt: str, args: Vec<Value>, row: u64) -> str fails { Error
         spec.width = field_number(fmt, mut cursor)?
         if cursor < fmt.len() && fmt.byte(cursor) == '.' {
             cursor += 1
-            spec.precision = .Some(field_number(fmt, mut cursor)?)
+            if cursor < fmt.len() && fmt.byte(cursor) == '*' {
+                cursor += 1
+                if index >= args.len() { fail Error { message: "too few arguments" } }
+                let pv = args[index].numeric_at(row % args[index].len()).to_i64()
+                spec.precision = .Some(if pv < 0 { 0u64 } else { pv.to_u64() })
+                index = next_arg
+                next_arg += 1
+            } else {
+                spec.precision = .Some(field_number(fmt, mut cursor)?)
+            }
         }
+        if index == 0 || index >= args.len() { fail Error { message: "too few arguments" } }
         if cursor >= fmt.len() { fail Error { message: "incomplete format specification" } }
         spec.code = fmt.byte(cursor)
         if !std.text.is_ascii_alpha(spec.code) { fail Error { message: "unrecognised format specification" } }
         cursor += 1
-        out.push(format_conversion(spec, args[index], row % args[index].len())?)
+        let part = format_conversion_bytes(spec, args[index], row % args[index].len())?
+        for b in part.0 { out_bytes.push(b) }
+        if part.1 { saw_bytes = true }
+        if part.2 { saw_lat1 = true }
     }
-    out
+    if (try std.text.from_utf8(out_bytes)) is .Ok(text) {
+        return (text, [], saw_bytes, saw_lat1)
+    }
+    ("", out_bytes, saw_bytes, saw_lat1)
 }
 
 priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
@@ -193,7 +246,14 @@ priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
     for i in 0..n {
         let j = i % args[0].len()
         if args[0].is_na(j) { append_na(mut result) }
-        else { result.strings.push(render_format(args[0].strings[j], args, i)?) }
+        else {
+            let rv = render_format_value(args[0].strings[j], args, i)?
+            let idx = result.strings.len()
+            result.strings.push(rv.0)
+            if !rv.1.is_empty() { set_raw_slot(mut result, idx, rv.1) }
+            if rv.2 { mark_bytes(mut result, idx) }
+            else if rv.3 { mark_latin1(mut result, idx) }
+        }
     }
     result
 }
