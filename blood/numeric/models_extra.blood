@@ -10,7 +10,23 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "lsfit" => {
             if args.len() < 2 { fail Error { message: "missing arguments to lsfit" } }
-            return regression_builtin("lm.fit", [args[0].clone(), args[1].clone()], ["x", "y"])?
+            let x_raw = args[0]
+            let y_raw = args[1]
+            let intercept = io_flag(args, names, "intercept", 3, true)
+            let (n, p_orig) = if x_raw.dim.len() == 2 { (x_raw.dim[0], x_raw.dim[1]) } else { (x_raw.len(), 1u64) }
+            let p = if intercept { p_orig + 1 } else { p_orig }
+            let x_nums: Vec<f64> = Vec.with_capacity(n * p)
+            if intercept {
+                for _ in 0..n { x_nums.push(1.0) }
+            }
+            for i in 0..(n * p_orig) { x_nums.push(x_raw.numeric_at(i)) }
+            let design = Value { kind: .Double, dim: [n, p], nums: x_nums }
+            let fit = regression_builtin("lm.fit", [design, y_raw.clone()], ["x", "y"])?
+            let cnames: Vec<str> = []
+            if intercept { cnames.push("Intercept") }
+            for j in 0..p_orig { cnames.push("X${j + 1}") }
+            if fit.items.len() > 0 { fit.items[0].names = cnames }
+            return fit
         }
         "cmdscale" => {
             let d = expand_distance(args[0])?
@@ -153,7 +169,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
             let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
             for v in q {
-                out.nums.push(1.0 - smirnov_two_exact(nx, ny, [], v, .Both)?)
+                out.nums.push(1.0 - smirnov_two_exact(nx, ny, [], v * (nx * ny).to_f64(), .Both)?)
             }
             return out
         }
@@ -259,7 +275,32 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 ],
             }
         }
-        "poly" | "polym" => {
+        "polym" => {
+            let deg = if argument(names, "degree", std.u64.MAX) is .Some(i) { internal_natural(args[i])? } else { 1 }
+            let raw = io_flag(args, names, "raw", std.u64.MAX, false)
+            let cols: Vec<f64> = []
+            let n: u64 = 0
+            let ncols: u64 = 0
+            for i in 0..args.len() {
+                let nm = names.get_cloned(i) ?? ""
+                if nm == "degree" || nm == "raw" || nm == "coefs" { continue }
+                if !args[i].is_numeric() { continue }
+                if n == 0 { n = args[i].len() }
+                if args[i].len() != n { fail Error { message: "arguments must have the same length" } }
+                if raw && deg == 1 {
+                    for j in 0..n { cols.push(args[i].numeric_at(j)) }
+                    ncols += 1
+                } else {
+                    for p in 1..=deg {
+                        for j in 0..n { cols.push(args[i].numeric_at(j).pow(p.to_f64())) }
+                        ncols += 1
+                    }
+                }
+            }
+            if n == 0 { fail Error { message: "empty input to polym" } }
+            return Value { kind: .Double, dim: [n, ncols], nums: cols, classes: ["poly", "matrix", "array"] }
+        }
+        "poly" => {
             let x = numeric_slice(args[0])
             let degree = if args.len() >= 2 && args[1].is_numeric() { std.num.max(1, internal_natural(args[1])?) } else { 1 }
             let raw = io_flag(args, names, "raw", 3, false)
@@ -347,7 +388,30 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return contour_lines(x, y, z, levels)?
         }
         "numericDeriv" => {
-            return stats_models_routine(mut s, env, RoutineSpec { package: "stats", symbol: "numeric_deriv", interface: .Call, arity: 6 }, args, names)?
+            if args.len() < 2 { fail Error { message: "missing arguments to numericDeriv" } }
+            let expr = args[0]
+            let theta = args[1]
+            let rho = if args.len() >= 3 && args[2].kind == .Environment { args[2].id } else { env }
+            let eps = io_number(args, names, "eps", 4, 1.4901161193847656e-8)
+            let node = install_language(mut s, expr, 0)?
+            let base = eval(mut s, rho, node)?
+            let n = base.len()
+            let p = theta.len()
+            let grad = Value { kind: .Double, dim: [n, p], nums: Vec.filled(n * p, 0.0) }
+            for j in 0..p {
+                let key = theta.text(j)
+                let orig = lookup_symbol(mut s, rho, key, false)?
+                let step = if orig.numeric_at(0).abs() > 0.0 { eps * orig.numeric_at(0).abs() } else { eps }
+                bind_value(mut s, rho, key, number(orig.numeric_at(0) + step))?
+                let plus = eval(mut s, rho, node)?
+                bind_value(mut s, rho, key, number(orig.numeric_at(0) - step))?
+                let minus = eval(mut s, rho, node)?
+                bind_value(mut s, rho, key, orig)?
+                for i in 0..n { grad.nums[i + j * n] = (plus.numeric_at(i) - minus.numeric_at(i)) / (2.0 * step) }
+            }
+            let out = base.clone()
+            out.attrs.insert("gradient", grad)
+            return out
         }
         "pairwise.table" => {
             let out = Value { kind: .Double, dim: [1, 1], nums: [1.0] }

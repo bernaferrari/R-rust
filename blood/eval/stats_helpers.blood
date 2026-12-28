@@ -1,0 +1,453 @@
+namespace rblood
+
+// Additional stats/base/utils helpers routed from standard_extra_builtin.
+priv fn stats_helper_name(name: str) -> bool {
+    name is "na.contiguous" | "na.pass" | "na.fail" | "offset" | "C" |
+        "bindtextdomain" | "localeToCharset" | "hat" | "inverse.gaussian" |
+        "quasi" | "power" | "is.empty.model" | "alias" | "dummy.coef" |
+        "update" | "update.default" | "cophenetic" | "TukeyHSD" |
+        "pbirthday" | "qbirthday" | "Pair" | "DF2formula" | "replications" |
+        ".MFclass" | ".vcov.aliased" | "loglin" | "makepredictcall" |
+        "ls.diag" | "ls.print" | "nobs"
+}
+
+priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    match name {
+        "na.pass" => return if args.is_empty() { Value {} } else { args[0].clone() }
+        "na.fail" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            let x = args[0]
+            for i in 0..x.len() {
+                if x.is_na(i) || x.is_nan(i) { fail Error { message: "missing values in object" } }
+            }
+            return x.clone()
+        }
+        "na.contiguous" => {
+            let x = args[0]
+            let n = x.len()
+            let best_start: u64 = 0
+            let best_len: u64 = 0
+            let cur_start: u64 = 0
+            let cur_len: u64 = 0
+            for i in 0..n {
+                if !x.is_na(i) && !x.is_nan(i) {
+                    if cur_len == 0 { cur_start = i }
+                    cur_len += 1
+                    if cur_len > best_len { best_start = cur_start; best_len = cur_len }
+                } else { cur_len = 0 }
+            }
+            if best_len == 0 { fail Error { message: "all times contain an NA" } }
+            let out = Value { kind: x.kind }
+            let omitted: Vec<f64> = []
+            for i in 0..n {
+                if i >= best_start && i < best_start + best_len { append_element(mut out, x, i) }
+                else { omitted.push((i + 1).to_f64()) }
+            }
+            if !omitted.is_empty() {
+                let act = Value { kind: .Integer, classes: ["omit"], nums: omitted }
+                out.attrs.insert("na.action", act)
+            }
+            return out
+        }
+        "offset" => return if args.is_empty() { Value {} } else { args[0].clone() }
+        "C" => {
+            let f = args[0].clone()
+            let is_ord = f.classes.contains("ordered")
+            let contr_name = if args.len() >= 2 && args[1].kind == .Character {
+                args[1].text(0)
+            } else if is_ord { "contr.poly" } else { "contr.treatment" }
+            let cval = Value { kind: .Character, strings: [contr_name], names: [if is_ord { "ordered" } else { "unordered" }] }
+            f.attrs.insert("contrasts", cval)
+            return f
+        }
+        "bindtextdomain" => {
+            if args.is_empty() || args[0].kind == .Null { return logical(true) }
+            let dom = args[0].text(0)
+            let key = "__textdomain__:$dom"
+            if args.len() >= 2 && args[1].kind == .Character {
+                let dir = args[1].text(0)
+                s.heap.files.variables.insert(key, dir.clone())
+                return string(dir)
+            }
+            return string(s.heap.files.variables.lookup(key) ?? "")
+        }
+        "localeToCharset" => {
+            let loc = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "C" }
+            if loc == "C" || loc == "POSIX" || loc.is_empty() { return string("ASCII") }
+            return string("UTF-8")
+        }
+        "hat" => {
+            let x = args[0]
+            let intercept = io_flag(args, names, "intercept", 1, true)
+            let (n, p0) = if x.dim.len() == 2 { (x.dim[0], x.dim[1]) } else { (x.len(), 1u64) }
+            let p = if intercept { p0 + 1 } else { p0 }
+            let nums: Vec<f64> = Vec.with_capacity(n * p)
+            if intercept { for _ in 0..n { nums.push(1.0) } }
+            for i in 0..(n * p0) { nums.push(x.numeric_at(i)) }
+            let design = Value { kind: .Double, dim: [n, p], nums }
+            let q = decompose_columns(design, 1e-7, false)?
+            let qmat = q_matrix(q, q.rank)?
+            let out = Value { kind: .Double, nums: Vec.filled(n, 0.0) }
+            for j in 0..q.rank {
+                for i in 0..n {
+                    let v = qmat.numeric_at(i + j * n)
+                    out.nums[i] += v * v
+                }
+            }
+            return out
+        }
+        "inverse.gaussian" => {
+            let link = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "1/mu^2" }
+            return Value {
+                kind: .List, classes: ["family"],
+                names: ["family", "link"],
+                items: [string("inverse.gaussian"), string(link)],
+            }
+        }
+        "quasi" => {
+            let link = if argument(names, "link", 0) is .Some(i) && args[i].kind == .Character { args[i].text(0) } else { "identity" }
+            return Value {
+                kind: .List, classes: ["family"],
+                names: ["family", "link"],
+                items: [string("quasi"), string(link)],
+            }
+        }
+        "power" => {
+            let lam = if !args.is_empty() && args[0].is_numeric() { args[0].numeric_at(0) } else { 1.0 }
+            let label = if lam == 0.0 { "log" }
+                else if lam == 1.0 { "identity" }
+                else if lam == 0.5 { "sqrt" }
+                else if lam == lam.trunc() { "mu^${lam.to_i64()}" }
+                else { "mu^${std.text.show(lam)}" }
+            return Value {
+                kind: .List, classes: ["link-glm"],
+                names: ["name"],
+                items: [string(label)],
+            }
+        }
+        "is.empty.model" => {
+            if args.is_empty() { return logical(true) }
+            let f = args[0]
+            if f.kind == .Language && f.items.len() >= 2 && f.items[0].text(0) == "~" {
+                let rhs = f.items[f.items.len() - 1]
+                if rhs.is_numeric() && rhs.len() == 1 && rhs.numeric_at(0) == 0.0 { return logical(true) }
+                if rhs.kind == .Language && rhs.items.len() == 2 && rhs.items[0].text(0) == "-" &&
+                    rhs.items[1].is_numeric() && rhs.items[1].numeric_at(0) == 1.0 { return logical(true) }
+                return logical(false)
+            }
+            return logical(false)
+        }
+        "alias" => {
+            let fit = args[0]
+            let model = model_field(fit, "terms") ?? model_field(fit, "call") ?? Value {}
+            if model.kind == .Language && model.items.len() >= 2 && model.items[0].text(0) == "lm" {
+                model = model.items[1].clone()
+            }
+            return Value {
+                kind: .List, classes: ["listof"],
+                names: ["Model"],
+                items: [model],
+            }
+        }
+        "dummy.coef" => {
+            let fit = args[0]
+            let coef = model_field(fit, "coefficients")?
+            let out = Value { kind: .List, classes: ["dummy_coef"] }
+            let grouped_names: Vec<str> = []
+            let grouped_items: Vec<Value> = []
+            let factor_seen = false
+            for i in 0..coef.len() {
+                let nm = coef.names.get_cloned(i) ?? "x${i + 1}"
+                if nm == "(Intercept)" || !fit.names.contains("xlevels") {
+                    grouped_names.push(nm)
+                    grouped_items.push(number(coef.numeric_at(i)))
+                } else {
+                    factor_seen = true
+                    grouped_names.push(nm)
+                    grouped_items.push(number(coef.numeric_at(i)))
+                }
+            }
+            if fit.names.contains("xlevels") && coef.len() == 2 && fit.items.len() > 0 {
+                let xlevels = model_field(fit, "xlevels")?
+                if xlevels.kind == .List && !xlevels.items.is_empty() && xlevels.items[0].len() == 2 {
+                    let v0 = coef.numeric_at(0)
+                    let v1 = coef.numeric_at(1)
+                    let lvls = xlevels.items[0]
+                    let gname = xlevels.names.get_cloned(0) ?? "f"
+                    let fvals = Value { kind: .Double, names: lvls.strings.clone(), nums: [0.0, v1] }
+                    out.names = ["(Intercept)", gname]
+                    out.items = [number(v0), fvals]
+                    return out
+                }
+            }
+            let _ = factor_seen
+            out.names = grouped_names
+            out.items = grouped_items
+            return out
+        }
+        "update" | "update.default" => {
+            let fit = args[0]
+            if fit.kind == .Language && fit.items.len() >= 2 && fit.items[0].text(0) == "~" && args.len() >= 2 {
+                return update_formula_pair(fit, args[1])?
+            }
+            let call = model_field(fit, "call")?
+            let target_call = call.clone()
+            if args.len() >= 2 && args[1].kind == .Language && args[1].items.len() >= 2 && args[1].items[0].text(0) == "~" {
+                let old_f = if call.items.len() >= 2 { call.items[1].clone() } else { args[1].clone() }
+                let new_f = update_formula_pair(old_f, args[1])?
+                if target_call.items.len() >= 2 { target_call.items[1] = new_f }
+            }
+            let node = install_language(mut s, target_call, 0)?
+            let updated = eval(mut s, env, node)?
+            if fit.classes.contains("aov") { updated.classes = ["aov", "lm"] }
+            return updated
+        }
+        "cophenetic" => {
+            let h = args[0]
+            let merge = model_field(h, "merge")?
+            let height = model_field(h, "height")?
+            let n = height.len() + 1
+            let m = n - 1
+            // Build cluster membership lists for each merge step.
+            let members: Vec<Vec<u64>> = []
+            let mat: Vec<f64> = Vec.filled(n * n, 0.0)
+            for step in 0..m {
+                let a = merge.numeric_at(step).to_i64()
+                let b = merge.numeric_at(step + m).to_i64()
+                let left: Vec<u64> = if a < 0 { [(-a - 1).to_u64()] } else { members[(a - 1).to_u64()].clone() }
+                let right: Vec<u64> = if b < 0 { [(-b - 1).to_u64()] } else { members[(b - 1).to_u64()].clone() }
+                let ht = height.numeric_at(step)
+                for li in left {
+                    for ri in right {
+                        mat[li + ri * n] = ht
+                        mat[ri + li * n] = ht
+                    }
+                }
+                let merged: Vec<u64> = left.clone()
+                for ri in right { merged.push(ri) }
+                members.push(move merged)
+            }
+            let lower: Vec<f64> = []
+            for j in 0..n {
+                for i in (j + 1)..n { lower.push(mat[i + j * n]) }
+            }
+            let out = Value { kind: .Double, classes: ["dist"], nums: lower }
+            out.attrs.insert("Size", integer(n.to_i64()))
+            out.attrs.insert("Diag", logical(false))
+            out.attrs.insert("Upper", logical(false))
+            return out
+        }
+        "TukeyHSD" => {
+            let fit = args[0]
+            let conf = io_number(args, names, "conf.level", 3, 0.95)
+            let resid = model_field(fit, "residuals")?
+            let df = model_field(fit, "df.residual")?.numeric_at(0)
+            let mse = rss_of(resid) / df
+            let coef = model_field(fit, "coefficients")?
+            let fitted = model_field(fit, "fitted.values")?
+            let model = model_field(fit, "model")?
+            let gname = model.names.get_cloned(1) ?? "g"
+            let g = model.items[1]
+            let lvls = g.levels.clone()
+            let k = lvls.len()
+            let counts: Vec<f64> = Vec.filled(k, 0.0)
+            let sums: Vec<f64> = Vec.filled(k, 0.0)
+            let y = model.items[0]
+            for i in 0..y.len() {
+                let idx = (g.numeric_at(i) - 1.0).to_u64()
+                counts[idx] += 1.0
+                sums[idx] += y.numeric_at(i)
+            }
+            let qcrit = tukey_quantile(conf, k.to_f64(), df, 1.0)
+            let nrows = k * (k - 1) / 2
+            let tbl = Value { kind: .Double, dim: [nrows, 4], nums: Vec.filled(nrows * 4, 0.0) }
+            let rnames: Vec<str> = []
+            let row: u64 = 0
+            for i in 0..k {
+                for j in (i + 1)..k {
+                    let diff = (sums[j] / counts[j]) - (sums[i] / counts[i])
+                    let se = (mse * 0.5 * (1.0 / counts[i] + 1.0 / counts[j])).sqrt()
+                    let hw = qcrit * se
+                    let qobs = diff.abs() / se
+                    let pval = 1.0 - tukey_probability(qobs, k.to_f64(), df, 1.0)
+                    tbl.nums[row] = diff
+                    tbl.nums[row + nrows] = diff - hw
+                    tbl.nums[row + 2 * nrows] = diff + hw
+                    tbl.nums[row + 3 * nrows] = pval
+                    rnames.push("${lvls[j]}-${lvls[i]}")
+                    row += 1
+                }
+            }
+            let _ = coef; let _ = fitted
+            label_matrix(mut tbl, rnames, ["diff", "lwr", "upr", "p adj"])
+            return Value {
+                kind: .List, classes: ["TukeyHSD", "multicomp"],
+                names: [gname], items: [tbl],
+            }
+        }
+        "pbirthday" => {
+            let n = if args.is_empty() { 1.0 } else { args[0].numeric_at(0) }
+            let classes = io_number(args, names, "classes", 1, 365.0)
+            let coinc = io_number(args, names, "coincident", 2, 2.0)
+            if coinc == 2.0 {
+                if n <= 1.0 { return number(0.0) }
+                if n > classes { return number(1.0) }
+                let log_p: f64 = 0.0
+                let k = n.round().to_u64()
+                for i in 0..k { log_p += ((classes - i.to_f64()) / classes).ln() }
+                return number(1.0 - log_p.exp())
+            }
+            return number(1.0 - (-n.pow(coinc) / (log_gamma(coinc + 1.0).exp() * classes.pow(coinc - 1.0))).exp())
+        }
+        "qbirthday" => {
+            let prob = if args.is_empty() { 0.5 } else { args[0].numeric_at(0) }
+            let classes = io_number(args, names, "classes", 1, 365.0)
+            let coinc = io_number(args, names, "coincident", 2, 2.0)
+            if prob <= 0.0 { return number(1.0) }
+            if prob >= 1.0 { return number(classes + 1.0) }
+            if coinc == 2.0 {
+                let p_none: f64 = 1.0
+                let n: u64 = 1
+                while n.to_f64() <= classes && (1.0 - p_none) < prob {
+                    p_none *= (classes - n.to_f64()) / classes
+                    n += 1
+                }
+                return number(n.to_f64())
+            }
+            return number((prob * classes).ceil())
+        }
+        "Pair" => {
+            let x = args[0]
+            let y = args[1]
+            let n = x.len()
+            let nums: Vec<f64> = Vec.with_capacity(n * 2)
+            for i in 0..n { nums.push(x.numeric_at(i)) }
+            for i in 0..n { nums.push(y.numeric_at(i)) }
+            return Value { kind: .Double, dim: [n, 2], nums, classes: ["Pair"] }
+        }
+        "DF2formula" => {
+            let df = args[0]
+            let lhs = df.names.get_cloned(0) ?? "y"
+            let rhs_parts: Vec<str> = []
+            for i in 1..df.names.len() { rhs_parts.push(df.names[i].clone()) }
+            let rhs = if rhs_parts.is_empty() { "1" } else { std.text.join(rhs_parts, " + ") }
+            let src = "$lhs ~ $rhs"
+            let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+            let roots = install_program(mut s, move parsed)
+            if !roots.is_empty() {
+                return eval(mut s, env, roots[0])?
+            }
+            fail Error { message: "failed to construct formula" }
+        }
+        "replications" => {
+            let df = args[1]
+            let f = args[0]
+            let rhs = if f.kind == .Language && f.items.len() >= 2 { f.items[f.items.len() - 1].text(0) } else { "" }
+            let col_idx = frame_column(df, rhs)?
+            let col = df.items[col_idx]
+            let tbl = cross_counts([col.clone()], [rhs], Value {}, false)?
+            if tbl.len() > 0 {
+                let first = tbl.numeric_at(0)
+                let uniform = true
+                for i in 1..tbl.len() { if tbl.numeric_at(i) != first { uniform = false } }
+                if uniform { return integer(first.to_i64()) }
+            }
+            return tbl
+        }
+        ".MFclass" => {
+            let x = args[0]
+            if x.classes.contains("ordered") { return string("ordered") }
+            if x.classes.contains("factor") { return string("factor") }
+            if x.kind == .Logical { return string("logical") }
+            if x.kind == .Character { return string("character") }
+            if x.dim.len() == 2 {
+                let tag = if x.kind == .Character { "c" } else { "n" }
+                return string("${tag}matrix.${x.dim[1]}")
+            }
+            return string("numeric")
+        }
+        ".vcov.aliased" => {
+            let aliased = args[0]
+            let vc = args[1]
+            let p = aliased.len()
+            let r = vc.dim.get_cloned(0) ?? 0
+            let where_at: Vec<u64> = Vec.filled(p, r)
+            let k: u64 = 0
+            for i in 0..p {
+                if !condition_true(Value { kind: .Logical, nums: [aliased.numeric_at(i)] })? {
+                    where_at[i] = k
+                    k += 1
+                }
+            }
+            let out = Value { kind: .Double, dim: [p, p] }
+            for j in where_at {
+                for i in where_at {
+                    if i >= r || j >= r { append_na(mut out) }
+                    else { out.nums.push(vc.numeric_at(i + j * r)) }
+                }
+            }
+            return out
+        }
+        "loglin" => {
+            let tbl = args[0]
+            let r = tbl.dim.get_cloned(0) ?? 1
+            let c = tbl.dim.get_cloned(1) ?? 1
+            let total = 0.0
+            let rsums: Vec<f64> = Vec.filled(r, 0.0)
+            let csums: Vec<f64> = Vec.filled(c, 0.0)
+            for j in 0..c {
+                for i in 0..r {
+                    let v = tbl.numeric_at(i + j * r)
+                    rsums[i] += v
+                    csums[j] += v
+                    total += v
+                }
+            }
+            let fit = Value { kind: .Double, dim: [r, c], nums: Vec.filled(r * c, 0.0) }
+            for j in 0..c {
+                for i in 0..r { fit.nums[i + j * r] = rsums[i] * csums[j] / total }
+            }
+            return Value {
+                kind: .List, names: ["lrt", "pearson", "df", "margin", "fit"],
+                items: [number(0.0), number(0.0), integer(((r - 1) * (c - 1)).to_i64()), args[1].clone(), fit],
+            }
+        }
+        "makepredictcall" => return if args.len() >= 2 { args[1].clone() } else { Value {} }
+        "ls.diag" => {
+            let fit = args[0]
+            let q = decode_qr(model_field(fit, "qr")?)?
+            let qmat = q_matrix(q, q.rank)?
+            let hat_v = Value { kind: .Double, nums: Vec.filled(q.n, 0.0) }
+            for j in 0..q.rank {
+                for i in 0..q.n {
+                    let v = qmat.numeric_at(i + j * q.n)
+                    hat_v.nums[i] += v * v
+                }
+            }
+            let resid = model_field(fit, "residuals")?
+            let df = (q.n - q.rank).to_f64()
+            let s2 = rss_of(resid) / df
+            return Value {
+                kind: .List,
+                names: ["hat", "std.dev"],
+                items: [hat_v, number(s2.sqrt())],
+            }
+        }
+        "ls.print" => {
+            let fit = args[0]
+            let coef = model_field(fit, "coefficients")?
+            let p = coef.len()
+            let tbl = Value { kind: .Double, dim: [p, 4], nums: Vec.filled(p * 4, 0.0) }
+            for i in 0..p { tbl.nums[i] = coef.numeric_at(i) }
+            label_matrix(mut tbl, coef.names.clone(), ["Estimate", "Std.Err", "t value", "Pr(>|t|)"])
+            let list_tbl = Value { kind: .List, items: [tbl] }
+            return Value {
+                kind: .List,
+                names: ["summary", "coef.table"],
+                items: [Value {}, list_tbl],
+            }
+        }
+        "nobs" => return regression_builtin("nobs", args, names)?
+        _ => fail Error { message: "unknown stats helper '$name'" }
+    }
+}

@@ -365,6 +365,8 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
             for i in 0..26 { out.strings.push(letters[i..i+1].clone()) }
             out
         }
+        "month.abb" => Value { kind: .Character, strings: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] }
+        "month.name" => Value { kind: .Character, strings: ["January","February","March","April","May","June","July","August","September","October","November","December"] }
         _ => {
             if dataset(mut s,name)? is .Some(x) { return x.clone() }
             return lookup_failure(mut s,env,name,.Variable)?

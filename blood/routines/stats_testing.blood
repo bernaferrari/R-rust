@@ -230,7 +230,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
             let side = if two { Side.Both } else { Side.Greater }
             for i in 0..q.len() {
                 if a[0].is_na(i) { append_na(mut out); continue }
-                let p = smirnov_two_exact(n, m, [], q[i], side)?
+                let p = smirnov_two_exact(n, m, [], q[i] * (n * m).to_f64(), side)?
                 out.nums.push(if lower { 1.0 - p } else { p })
             }
             return out

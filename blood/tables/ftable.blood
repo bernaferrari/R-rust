@@ -16,9 +16,19 @@ priv fn make_ftable(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
         nums: x.nums.clone(),
         classes: ["ftable"],
     }
+    let row_vars = Value { kind: .List }
+    let col_vars = Value { kind: .List }
     if x.attrs.lookup("dimnames") is .Some(dn) {
-        out.attrs.insert("col.vars", dn.items.get_cloned(dn.items.len() - 1) ?? Value {})
+        let last = dn.items.len() - 1
+        for i in 0..last {
+            row_vars.items.push(dn.items[i].clone())
+            row_vars.names.push(dn.names.get_cloned(i) ?? "Var${i + 1}")
+        }
+        col_vars.items.push(dn.items[last].clone())
+        col_vars.names.push(dn.names.get_cloned(last) ?? "Var${last + 1}")
     }
+    out.attrs.insert("row.vars", row_vars)
+    out.attrs.insert("col.vars", col_vars)
     out
 }
 

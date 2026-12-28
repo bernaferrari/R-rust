@@ -82,7 +82,7 @@ priv fn smirnov_two_exact(n: u64, m: u64, ends: Vec<bool>, limit: f64, side: Sid
         for j in 0..=m {
             if i+j == 0 { continue }
             let delta = (i*m).to_f64()-(j*n).to_f64()
-            if ends[i+j] && smirnov_distance(delta,side) >= limit { row[j] = 1.0 }
+            if (ends.is_empty() || ends[i+j]) && smirnov_distance(delta,side) >= limit { row[j] = 1.0 }
             else {
                 let left = if j > 0 { row[j-1]*j.to_f64() } else { 0.0 }
                 row[j] = (i.to_f64()*row[j]+left)/(i+j).to_f64()

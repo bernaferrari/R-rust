@@ -181,6 +181,16 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return cal_call(name,args,names,zone,s.unix_time)?
         }
         .Table => {
+            if name == "xtabs" && argument(names, "data", 1).is_none() && !args.is_empty() &&
+                args[0].kind == .Language && args[0].items.len() == 2 && args[0].items[0].text(0) == "~" {
+                let rhs = args[0].items[1].clone()
+                let label = deparse_value(rhs)
+                let node = install_language(mut s, rhs, 0)?
+                let vec = eval(mut s, env, node)?
+                let out = cross_counts([vec], [label], Value {}, io_flag(args, names, "na.rm", std.u64.MAX, false))?
+                out.classes = ["xtabs", "table"]
+                return out
+            }
             let result = table_builtin(mut s.heap.files, name, args, names)?
             if name.starts_with("write.") {
                 if result.kind is .Character { emit_output(mut s,result.text(0))? }

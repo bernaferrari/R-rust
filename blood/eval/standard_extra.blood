@@ -30,7 +30,7 @@ priv fn standard_extra_name(name: str) -> bool {
         "all.equal.list" | "formatDL" | "contrasts<-" | "qr.Q" | "qr.R" |
         "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
-        ".formula2varlist" | ".rangeNum" | ".checkMFClasses"
+        ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name)
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -329,6 +329,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "ftable" => return make_ftable(args, names)?
         "write.ftable" => return write_ftable(mut s, args, names)?
+        _ if stats_helper_name(name) => return stats_helper_builtin(mut s, env, name, args, names)?
         _ => return models_extra_builtin(mut s, env, name, args, names)?
     }
 }

@@ -20,8 +20,12 @@ priv fn s3_primitive(name: str) -> bool {
         "dimnames" | "dimnames<-" | "levels" | "levels<-" | "row.names" | "row.names<-" |
         "[" | "[[" | "$" | "[<-" | "[[<-" | "$<-" | "c" | "cbind" | "rbind" |
         "diff" | "t" | "scale" | "solve" | "head" | "tail" | "subset" | "transform" |
-        "coef" | "residuals" | "fitted" | "terms" | "model.frame" | "model.matrix" |
-        "formula" | "vcov" | "anova" | "logLik" | "confint" | "weights" | "chooseOpsMethod"
+        "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
+        "terms" | "model.frame" | "model.matrix" | "formula" | "vcov" | "anova" |
+        "logLik" | "AIC" | "BIC" | "sigma" | "deviance" | "df.residual" | "nobs" |
+        "confint" | "weights" | "chooseOpsMethod" | "rstandard" | "rstudent" |
+        "cooks.distance" | "dffits" | "hatvalues" | "case.names" | "variable.names" |
+        "update" | "TukeyHSD" | "cophenetic"
 }
 
 priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method, right: S3Method, reverse: bool) -> bool fails { Error, Jump } {
@@ -87,6 +91,12 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         if first == args.len() { return .None }
     }
     let classes = dispatch_classes(s,args[first])
+    if classes.is_empty() && args[first].kind == .List &&
+        (name is "vcov" | "rstandard" | "rstudent" | "cooks.distance" | "dffits" |
+            "confint" | "sigma" | "deviance" | "df.residual" | "nobs" | "AIC" | "BIC" |
+            "logLik" | "update" | "case.names" | "variable.names") {
+        classes = ["list"]
+    }
     let operands: Vec<Vec<str>> = []
     let candidate: Option<S3Method> = .None
     if !classes.is_empty() { candidate = s3_select(mut s,env,name,group,classes,0,group.is_empty())? }

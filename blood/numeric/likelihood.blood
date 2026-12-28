@@ -17,6 +17,14 @@ priv fn model_rss(fit: Value) -> (f64,f64,u64) fails { Error } {
 
 priv fn model_likelihood(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let fit = args[0]
+    if fit.classes.contains("logLik") {
+        if name == "logLik" { return fit.clone() }
+        let ll = fit.numeric_at(0)
+        let df = if fit.attrs.get_view("df") is .Some(d) { d.numeric_at(0) } else { 0.0 }
+        let nobs = if fit.attrs.get_view("nobs") is .Some(n) { n.numeric_at(0) } else { 0.0 }
+        if name == "AIC" { return number(-2.0 * ll + numeric_arg(args, names, "k", std.u64.MAX, 2.0) * df) }
+        if name == "BIC" { return number(-2.0 * ll + nobs.ln() * df) }
+    }
     let q = decode_qr(model_field(fit,"qr")?)?
     let family = if fit.classes.contains("glm") { model_field(model_field(fit,"family")?,"family")?.text(0) } else { "gaussian" }
     let (rss,adjustment,count) = model_rss(fit)?

@@ -37,6 +37,33 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     if name == "summary.default" || (name == "summary" && (fit.is_numeric() || fit.kind == .Character)) {
         return describe_atomic(fit)?
     }
+    if name == "sigma" && fit.kind == .List && !fit.names.contains("qr") && fit.names.contains("deviance") {
+        let dev = model_field(fit,"deviance")?.numeric_at(0)
+        let n = model_field(fit,"nobs")?.numeric_at(0)
+        let p = if fit.names.contains("coefficients") { model_field(fit,"coefficients")?.len().to_f64() } else { 0.0 }
+        let df = if fit.names.contains("df.residual") { model_field(fit,"df.residual")?.numeric_at(0) } else { n - p }
+        return number((dev / df).sqrt())
+    }
+    if name.starts_with("confint") && fit.kind == .List && !fit.names.contains("qr") && fit.names.contains("coefficients") && fit.names.contains("vcov") {
+        let coef = model_field(fit,"coefficients")?
+        let vc = model_field(fit,"vcov")?
+        let level = math_arg(args,names,"level",2,0.95)?
+        let alpha = (1.0 - level) * 0.5
+        let z = normal_quantile(1.0 - alpha)
+        let p = coef.len()
+        let out = Value { kind: .Double, dim: [p, 2], nums: Vec.filled(p * 2, 0.0) }
+        for i in 0..p {
+            let se = vc.numeric_at(i + i * p).sqrt()
+            out.nums[i] = coef.numeric_at(i) - z * se
+            out.nums[i + p] = coef.numeric_at(i) + z * se
+        }
+        let low_v = (100.0 * alpha * 1e6).round() / 1e6
+        let high_v = (100.0 * (1.0 - alpha) * 1e6).round() / 1e6
+        let low = "${if low_v == low_v.trunc() { "${low_v.to_i64()}" } else { std.text.show(low_v) }} %"
+        let high = "${if high_v == high_v.trunc() { "${high_v.to_i64()}" } else { std.text.show(high_v) }} %"
+        label_matrix(mut out, coef.names.clone(), [low, high])
+        return out
+    }
     let q = decode_qr(model_field(fit,"qr")?)?
     let coef = model_field(fit,"coefficients")?
     let residuals = model_field(fit,"residuals")?
