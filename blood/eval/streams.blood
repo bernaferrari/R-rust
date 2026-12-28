@@ -97,11 +97,12 @@ priv fn emit_output(mut s: Runtime, text: str) fails { Error } {
         if !sink.split { return }
     }
     s.output.push(text)
+    s.transcript.push(text)
 }
 
 priv fn emit_diagnostic(mut s: Runtime, text: str) fails { Error } {
     if s.streams.messages.clone() is .Some(con) { stream_write(mut s,con,text)? }
-    else { s.diagnostics.push(text) }
+    else { s.diagnostics.push(text); s.transcript.push(text) }
 }
 
 priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -209,9 +210,10 @@ priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
 priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -> str fails { Error, Jump } {
     if channel == "message" {
         let saved = std.mem.take(mut s.diagnostics)
+        let saved_transcript = std.mem.take(mut s.transcript)
         let previous = s.streams.messages.clone()
         s.streams.messages = .None
-        defer { s.streams.messages = previous.clone(); s.diagnostics = saved.clone() }
+        defer { s.streams.messages = previous.clone(); s.diagnostics = saved.clone(); s.transcript = saved_transcript.clone() }
         for node in body {
             let x = eval(mut s,env,node)?
             if s.visible { emit_output(mut s,render(x))? }
@@ -220,9 +222,10 @@ priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -
     }
     if channel != "output" { fail Error { message: "invalid capture type" } }
     let saved = std.mem.take(mut s.output)
+    let saved_transcript = std.mem.take(mut s.transcript)
     let previous = s.streams.output.clone()
     s.streams.output = []
-    defer { s.streams.output = previous.clone(); s.output = saved.clone() }
+    defer { s.streams.output = previous.clone(); s.output = saved.clone(); s.transcript = saved_transcript.clone() }
     for node in body {
         let x = eval(mut s,env,node)?
         if s.visible { emit_output(mut s,render(x))? }

@@ -39,10 +39,22 @@ priv fn check_rows(mut flags: Vec<f64>, x: Value) fails { Error } {
 }
 
 priv fn complete_rows(name: str, args: Vec<Value>) -> Value fails { Error } {
+    if name == "complete.cases" {
+        let first: Option<u64> = .None
+        for i in 0..args.len() {
+            if args[i].kind != .Null { first = .Some(i); break }
+        }
+        let .Some(idx0) = first else { fail Error { message: "no input has determined the number of cases" } }
+        let flags = Vec.filled(row_count(args[idx0]), 1.0)
+        for arg in args {
+            if arg.kind == .Null { continue }
+            check_rows(mut flags, arg)?
+        }
+        return Value { kind: .Logical, nums: move flags }
+    }
     let x = args[0]
     let flags = Vec.filled(row_count(x), 1.0)
     for arg in args { check_rows(mut flags, arg)? }
-    if name == "complete.cases" { return Value { kind: .Logical, nums: move flags } }
     let removed = Value { kind: .Integer, classes: [if name == "na.omit" { "omit" } else { "exclude" }] }
     let keep: Vec<u64> = []
     let labels = if x.classes.contains("data.frame") { attribute(x, "row.names").strings }

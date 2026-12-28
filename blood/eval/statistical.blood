@@ -1,6 +1,30 @@
 namespace rblood
 
 priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "chisq.test" {
+        if math_flag(args,names,"simulate.p.value",false)? {
+            import_random(mut s)?
+            defer { export_random(mut s) }
+            if args.is_empty() { fail Error { message: "missing 'x'" } }
+            return contingency_simulate(mut s.random,args[0],args,names)?
+        }
+        return count_test(name,args,names)?
+    }
+    if name == "ansari.test" {
+        let fit = rank_test(name,args,names)?
+        let y = test_second(args,names,"y")
+        let (a,b) = test_samples(args[0],y,false,false)?
+        let vals = a.clone()
+        for v in b { vals.push(v) }
+        let (_,ties) = midranks(vals)
+        let want_exact = if argument(names,"exact",3) is .Some(k) && args[k].kind != .Null {
+            math_arg(args,names,"exact",3,0.0)? != 0.0
+        } else { a.len() < 50 && b.len() < 50 }
+        if want_exact && ties > 0.0 {
+            signal(mut s,"warning","cannot compute exact p-value with ties")?
+        }
+        return fit
+    }
     if name == "fisher.test" {
         if math_arg(args,names,"simulate.p.value",10,0.0)? != 0.0 {
             import_random(mut s)?

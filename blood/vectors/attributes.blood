@@ -39,7 +39,7 @@ priv fn attribute(v: Value, key: str) -> Value {
 
 priv fn attributes(v: Value) -> Value {
     let result = Value { kind: .List }
-    if v.classes.contains("data.frame") && !v.names.is_empty() {
+    if !v.names.is_empty() && (v.classes.contains("data.frame") || v.dim.len() == 1) {
         result.names.push("names")
         result.items.push(vector_names(v))
     }
@@ -55,7 +55,7 @@ priv fn attributes(v: Value) -> Value {
         result.names.push(key.clone())
         result.items.push(v.attrs.lookup(key) ?? Value {})
     }
-    if !v.names.is_empty() && v.dim.len()!=1 && !v.classes.contains("data.frame") {
+    if !v.names.is_empty() && !v.classes.contains("data.frame") && v.dim.len() != 1 {
         result.names.push("names")
         result.items.push(vector_names(v))
     }
@@ -63,7 +63,7 @@ priv fn attributes(v: Value) -> Value {
     result
 }
 
-priv fn set_dim(mut v: Value, data: Value) fails { Error } {
+priv fn set_dim(mut v: Value, data: Value, clear_names: bool) fails { Error } {
     if v.kind==.Language || v.is_reference() { fail Error { message:"invalid first argument, must be vector (list or atomic)" } }
     let dims: Vec<u64> = []
     if data.kind != .Null {
@@ -85,7 +85,7 @@ priv fn set_dim(mut v: Value, data: Value) fails { Error } {
             fail Error { message: "dims [product $product] do not match the length of object [${v.len()}]" }
         }
     }
-    if !v.pairlist { reset_vector_names(mut v) }
+    if clear_names && !v.pairlist { reset_vector_names(mut v) }
     let _ = v.attrs.shift_remove("dimnames")
     v.dim = move dims
 }
@@ -101,7 +101,7 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
             if key=="oldClass" || data.kind==.Null { v.s4=false }
         }
         "levels" => replace_levels(mut v, data)?
-        "dim" => set_dim(mut v, data)?
+        "dim" => set_dim(mut v, data, true)?
         "dimnames" => {
             if data.kind is .Null { let _ = v.attrs.shift_remove(key) }
             else {
@@ -216,6 +216,8 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         if name=="attr<-" && x.kind==.Null { fail Error { message:"attempt to set an attribute on NULL" } }
         if name=="names<-" || name=="setNames" {
             set_vector_names(mut result,args[args.len()-1],true)?
+        } else if name=="attr<-" && key=="dim" {
+            set_dim(mut result,args[args.len()-1],false)?
         } else { set_attribute(mut result,key,args[args.len()-1])? }
         return result
     }

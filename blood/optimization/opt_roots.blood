@@ -79,8 +79,8 @@ priv fn opt_roots(args: Vec<Value>) -> Value fails { Error } {
             for i in 0..n {
                 let x = re[i]
                 let y = im[i]
-                result.nums.push(if x.abs() < 1e-15*y.abs() { 0.0 } else { x })
-                result.imag.push(if y.abs() < 1e-15*x.abs() { 0.0 } else { y })
+                result.nums.push(if x.abs() < 1e-15*y.abs() { 0.0f64.copysign(x) } else { x })
+                result.imag.push(if y.abs() < 1e-15*x.abs() { 0.0f64.copysign(y) } else { y })
             }
             return result
         }

@@ -65,6 +65,8 @@ priv struct Runtime {
     global_handlers: Vec<Handler> = []
     interrupts_suspended: bool = false
     warning_log: Vec<Value> = []
+    top_warnings: Vec<Value> = []
+    transcript: str = ""
     restarts: Vec<Restart> = []
     restart_id: u64 = 0
     hashtabs: Vec<HashTab> = []
@@ -198,6 +200,8 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     s.runtime.last_binding = .None
     s.runtime.output = ""
     s.runtime.diagnostics = ""
+    s.runtime.transcript = ""
+    s.runtime.top_warnings.clear()
     s.runtime.steps = 0
     defer {
         s.runtime.debugger.step_into = false
@@ -248,30 +252,27 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         if s.runtime.visible {
             if value.classes.contains("condition") {
                 print_condition(mut s.runtime,0,value)?
-                continue
-            }
-            if value.classes.contains("warnings") {
+            } else if value.classes.contains("warnings") {
                 emit_output(mut s.runtime,format_warnings(value))?
-                continue
-            }
-            if value.classes.contains("restart") {
+            } else if value.classes.contains("restart") {
                 emit_output(mut s.runtime,restart_text(value))?
-                continue
-            }
-            if value.s4 && show_formal_result(mut s.runtime,value)? { continue }
-            if value.classes.contains("object_size") {
+            } else if value.s4 && show_formal_result(mut s.runtime,value)? {
+                // already shown
+            } else if value.classes.contains("object_size") {
                 let _ = size_builtin(mut s.runtime,"print.object_size",[value.clone()],[""])?
                 s.runtime.visible = true
-                continue
+            } else {
+                emit_output(mut s.runtime,render(value))?
             }
-            emit_output(mut s.runtime,render(value))?
         }
+        flush_top_warnings(mut s.runtime)?
     }
     value
 }
 
 pub fn Session.output(s: Session) -> str { s.runtime.output.clone() }
 pub fn Session.diagnostics(s: Session) -> str { s.runtime.diagnostics.clone() }
+pub fn Session.transcript(s: Session) -> str { s.runtime.transcript.clone() }
 pub fn Session.visible(s: Session) -> bool { s.runtime.visible }
 
 priv fn locate_binding(s: Runtime, env: u64, name: str) -> Option<u64> {

@@ -427,10 +427,32 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let resid = model_field(fit, "residuals")?
             let df = (q.n - q.rank).to_f64()
             let s2 = rss_of(resid) / df
+            let rmat = r_matrix(q, false)
+            let p = q.rank
+            let inv_r = Vec.filled<f64>(p * p, 0.0)
+            for col in 0..p {
+                for row_rev in 0..=col {
+                    let r = col - row_rev
+                    let sum: f64 = if r == col { 1.0 } else { 0.0 }
+                    for k in (r + 1)..=col {
+                        sum -= rmat.nums[r + k * q.p] * inv_r[k + col * p]
+                    }
+                    inv_r[r + col * p] = sum / rmat.nums[r + r * q.p]
+                }
+            }
+            let se_vals = Vec.filled<f64>(q.p, 0.0)
+            for i in 0..p {
+                let acc: f64 = 0.0
+                for j in i..p {
+                    let v = inv_r[i + j * p]
+                    acc += v * v
+                }
+                se_vals[q.pivot[i]] = (acc * s2).sqrt()
+            }
             return Value {
                 kind: .List,
-                names: ["hat", "std.dev"],
-                items: [hat_v, number(s2.sqrt())],
+                names: ["hat", "std.dev", "std.err"],
+                items: [hat_v, number(s2.sqrt()), Value { kind: .Double, nums: se_vals }],
             }
         }
         "ls.print" => {

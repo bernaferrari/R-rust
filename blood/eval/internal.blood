@@ -168,8 +168,7 @@ priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         "geterrmessage" => string(s.last_error)
         "printDeferredWarnings" => {
-            let text = std.mem.take(mut s.diagnostics)
-            emit_output(mut s,text)?
+            flush_top_warnings(mut s)?
             Value {}
         }
         _ => builtin(mut s,env,name,args,names)?

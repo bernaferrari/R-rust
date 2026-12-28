@@ -156,6 +156,70 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
         }
     }
+    if name == "structure" {
+        let has_dep = false
+        for key in names {
+            if key is ".Names" | ".Dim" | ".Dimnames" | ".Tsp" | ".Label" { has_dep = true; break }
+        }
+        if has_dep {
+            let msg = "use of .Dim, .Dimnames, .Names, .Tsp or .Label in structure() is deprecated"
+            let cond = simple_condition("warning", string(msg), Value {})
+            cond.classes = ["deprecatedWarning", "warning", "condition"]
+            signal_resumable(mut s, cond, true, msg, Value {}, false)?
+        }
+    }
+    if name is "[<-" | "[[<-" && args.len() >= 3 && args[0].classes.contains("factor") {
+        let lvls = args[0].levels
+        let rhs = args[args.len() - 1]
+        let bad = false
+        for i in 0..rhs.len() {
+            if !rhs.is_na(i) && !lvls.contains(factor_label(rhs, i)) {
+                bad = true
+                break
+            }
+        }
+        if bad { signal(mut s, "warning", "invalid factor level, NA generated")? }
+    }
+    if name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | "<=" | ">" | ">=" &&
+        !args.is_empty() && (args[0].classes.contains("factor") || (args.len() >= 2 && args[1].classes.contains("factor"))) {
+        let ordered = args[0].classes.contains("ordered") || (args.len() >= 2 && args[1].classes.contains("ordered"))
+        let n = if args.len() == 1 { args[0].len() }
+            else if args[0].len() == 0 || args[1].len() == 0 { 0u64 }
+            else { std.num.max(args[0].len(), args[1].len()) }
+        if !ordered && args.len() == 2 && (name is "==" | "!=") {
+            let out = Value { kind: .Logical }
+            for i in 0..n {
+                let ia = i % args[0].len()
+                let ib = i % args[1].len()
+                if args[0].is_na(ia) || args[1].is_na(ib) { append_na(mut out); continue }
+                let sa = factor_label(args[0], ia)
+                let sb = factor_label(args[1], ib)
+                let eq = sa == sb
+                out.nums.push(if (name == "==") == eq { 1.0 } else { 0.0 })
+            }
+            s.visible = true
+            return out
+        }
+        if !(ordered && args.len() == 2 && (name is "==" | "!=" | "<" | "<=" | ">" | ">=")) {
+            let cls_fn = if ordered { "Ops.ordered" } else { "Ops.factor" }
+            let msg = if ordered { "'$name' is not meaningful for ordered factors" }
+                else { "'$name' not meaningful for factors" }
+            let loc = Value {}
+            if s.current_call is .Some(cid) && cid < s.code.len() {
+                let items: Vec<Value> = [symbol(cls_fn)]
+                for ai in 1..s.code[cid].args.len() {
+                    items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                }
+                loc = as_call(move items, [])?
+            }
+            let cond = simple_condition("warning", string(msg), loc.clone())
+            signal_resumable(mut s, cond, true, msg, loc, false)?
+            let out = Value { kind: .Logical }
+            for _ in 0..n { append_na(mut out) }
+            s.visible = true
+            return out
+        }
+    }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
@@ -323,7 +387,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 s.visible = true
                 return missing(.Double)
             }
-            if name is "ks.test" | "fisher.test" { return statistical_test(mut s,env,name,args,names)? }
+            if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
             numeric(name, args, names)?
         }
         .Vector => vectors(name, args, names)?

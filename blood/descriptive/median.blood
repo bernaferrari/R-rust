@@ -52,14 +52,26 @@ priv fn rolling_median(x: Vec<f64>, width: u64, rule: str) -> Value fails { Erro
     let end: u64 = 0
     for i in 0..n {
         let radius = std.num.min(half,std.num.min(i,n-i-1))
-        if radius < half && rule != "median" { continue }
+        if radius < half { continue }
         while end <= i+radius { median_update(mut tree,rank[end],true); end += 1 }
         while begin < i-radius { median_update(mut tree,rank[begin],false); begin += 1 }
         data[i] = x[order[median_rank(tree,radius)]]
     }
-    if rule == "constant" {
+    if rule == "constant" || rule == "median" {
         for i in 0..half { data[i] = data[half]; data[n-1-i] = data[n-1-half] }
-    } else if rule == "median" && half > 0 { tukey_ends(mut data) }
+    }
+    if rule == "median" && half > 1 {
+        let original = data.clone()
+        for i in 1..std.num.min(half, n / 2) {
+            let a = Vec.from_fn(2 * i + 1) { j => original[j] }
+            let b = Vec.from_fn(2 * i + 1) { j => original[n - 1 - j] }
+            sample_sort(mut a)
+            sample_sort(mut b)
+            data[i] = a[i]
+            data[n - 1 - i] = b[i]
+        }
+    }
+    if rule == "median" && half > 0 { tukey_ends(mut data) }
     let out = Value { kind: .Double, nums:move data }
     out.attrs.insert("k",integer(width.to_i64()))
     out

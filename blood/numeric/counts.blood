@@ -155,6 +155,53 @@ priv fn proportions_test(x: Value, n: Value, trend: bool, args: Vec<Value>, name
     fit
 }
 
+priv fn contingency_simulate(mut rng: Random, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let (rows,cols) = matrix_shape(x)?
+    let total: u64 = 0
+    let row_totals: Vec<u64> = Vec.filled(rows, 0)
+    let col_totals: Vec<u64> = Vec.filled(cols, 0)
+    for k in 0..x.len() {
+        let v = x.nums[k]
+        if v < 0.0 || v > 2147483647.0 { fail Error { message: "all entries of 'x' must be nonnegative and finite" } }
+        let c = v.round_ties_even().to_u64()
+        row_totals[k % rows] += c
+        col_totals[k / rows] += c
+        total += c
+    }
+    let count = checked_count(math_arg(args, names, "B", std.u64.MAX, 2000.0)?)?
+    if count == 0 || total == 0 { fail Error { message: "invalid margins or number of replicates" } }
+    let expected = numeric_like(x, .Double)
+    let stat: f64 = 0.0
+    for k in 0..x.len() {
+        let mean = (row_totals[k % rows].to_f64() * col_totals[k / rows].to_f64()) / total.to_f64()
+        expected.nums.push(mean)
+        let d = x.nums[k] - mean
+        stat += d * d / mean
+    }
+    let thresh = stat * (1.0 - 64.0 * std.f64.EPSILON)
+    let table = fixed_margins(row_totals, col_totals)?
+    let exceed: f64 = 1.0
+    for _ in 0..count {
+        draw_fixed_table(mut rng, mut table)
+        let sim: f64 = 0.0
+        for k in 0..table.cells.len() {
+            let d = table.cells[k].to_f64() - expected.nums[k]
+            sim += d * d / expected.nums[k]
+        }
+        if sim >= thresh { exceed += 1.0 }
+    }
+    let pval = exceed / (count + 1).to_f64()
+    let fit = hypothesis(
+        "Pearson's Chi-squared test with simulated p-value\n\t (based on $count replicates)",
+        named_stat("X-squared", stat),
+        named_stat("df", std.f64.NAN),
+        pval
+    )
+    model_add(mut fit, "observed", x.clone())
+    model_add(mut fit, "expected", move expected)
+    fit
+}
+
 priv fn contingency_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if math_flag(args,names,"simulate.p.value",false)? { fail Error { message: "simulated chi-squared tests are unavailable" } }
     let (rows,cols) = if x.dim.is_empty() { (x.len(),1u64) } else { matrix_shape(x)? }

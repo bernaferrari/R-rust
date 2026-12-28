@@ -229,7 +229,7 @@ priv fn validation_shape(draft: AttributeEdit) -> Value {
 
 priv fn edit_dimensions(mut draft: AttributeEdit, data: Sexp, dims: Value) fails { Error } {
     let shape = validation_shape(draft)
-    set_dim(mut shape,dims)?
+    set_dim(mut shape,dims,true)?
     if !shape.pairlist {
         reset_vector_names(mut draft.meta.shape)
         let _ = draft.meta.fields.shift_remove("names")

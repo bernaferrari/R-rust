@@ -75,12 +75,23 @@ priv fn mapping_formals(name: str) -> Vec<str> fails { Error } {
 
 priv fn mapping_function(mut s: Runtime, env: u64, formal: u64, field: str) -> Value fails { Error, Jump } {
     let target = force_promise(mut s,formal,field,env)?
-    if target.kind == .Symbol { lookup_symbol(mut s,env,target.text(0),true)? }
-        else if !(target.kind is .Character | .Closure | .Builtin) && direct_promise_value(s.promises[formal]).is_none() {
-            let source = promise_expression(mut s,formal)?
-            if source.kind == .Symbol { lookup_symbol(mut s,env,source.text(0),true)? }
-            else { function_value(mut s,env,target)? }
-        } else { function_value(mut s,env,target)? }
+    if target.kind == .Symbol { return lookup_symbol(mut s,env,target.text(0),true)? }
+    if target.kind == .Character {
+        if target.len() == 0 { fail Error { message: "missing function name" } }
+        let nm = target.text(0)
+        if locate_binding(s,env,nm).is_none() && !is_builtin(nm) && !is_special(nm) {
+            fail Error {
+                message: "object '$nm' of mode 'function' was not found",
+                call: "get(as.character(FUN), mode = \"function\", envir = envir)"
+            }
+        }
+        return lookup_symbol(mut s,env,nm,true)?
+    }
+    if direct_promise_value(s.promises[formal]).is_none() {
+        let source = promise_expression(mut s,formal)?
+        if source.kind == .Symbol { return lookup_symbol(mut s,env,source.text(0),true)? }
+    }
+    function_value(mut s,env,target)?
 }
 
 priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
@@ -152,9 +163,29 @@ priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual
         }
     }
     if name == "Vectorize" { return vectorized_function(mut s,plan,selection)? }
-    if !(more.kind is .Null | .List) { fail Error { message: "argument 'MoreArgs' of 'mapply' is not a list or pairlist" } }
-    for i in 0..more.items.len() {
-        plan.extras.push(value_actual(mut s,more.names.get_cloned(i) ?? "",more.items[i].clone())?)
+    if name is "mapply" | ".mapply" | "Map" {
+        let zero = false
+        let longest: u64 = 0
+        for i in 0..plan.inputs.len() {
+            let li = mapping_length(mut s,env,plan.inputs[i],true)?
+            if li == 0 { zero = true }
+            if li > longest { longest = li }
+        }
+        if zero && longest > 0 {
+            s.visible = true
+            return Value { kind: .List }
+        }
+    }
+    if more.kind == .Null {
+        // nothing to add
+    } else if more.kind == .Expression || (more.kind == .List && !more.pairlist) {
+        for i in 0..more.items.len() {
+            plan.extras.push(value_actual(mut s,more.names.get_cloned(i) ?? "",more.items[i].clone())?)
+        }
+    } else if (more.kind == .List && more.pairlist) || more.kind == .Language {
+        // GNU do_mapply accepts pairlist/call MoreArgs (fcall remains empty)
+    } else {
+        fail Error { message: "argument 'MoreArgs' of 'mapply' is not a list or pairlist" }
     }
     let result = mapping_run(mut s,env,move plan)?
     s.visible = true

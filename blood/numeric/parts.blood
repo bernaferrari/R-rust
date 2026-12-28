@@ -12,12 +12,12 @@ priv fn internal_array_parts(a: Vec<Value>) -> Value fails { Error } {
         let part = Value { kind: a[0].kind }
         for j in 0..width { append_element(mut part,a[0],i*width+j) }
         if !drop && a[2].len() > 0 {
-            set_dim(mut part,a[2])?
+            set_dim(mut part,a[2],true)?
             if a[4].len() > 0 { set_attribute(mut part,"dimnames",a[4])? }
         }
         out.items.push(move part)
     }
-    set_dim(mut out,a[1])?
+    set_dim(mut out,a[1],true)?
     if a[3].len() > 0 { set_attribute(mut out,"dimnames",a[3])? }
     out
 }

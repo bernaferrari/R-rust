@@ -141,7 +141,7 @@ priv fn set_vector_names(mut x: Value, data: Value, direct: bool) fails { Error 
         }
     } else { labels=coerce_vector(data,.Character) }
     while labels.len()<n {
-        if attr_pairs { labels.strings.push("") } else { append_na(mut labels) }
+        if attr_pairs || x.pairlist { labels.strings.push("") } else { append_na(mut labels) }
     }
     if n==0 { reset_vector_names(mut x); return }
     if x.dim.len()==1 {

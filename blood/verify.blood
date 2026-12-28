@@ -46,8 +46,7 @@ priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs,
         let session = rblood.Session.new()
         session.set_datasets(catalog.clone())
         let result = try session.run(source)
-        let actual = session.output()
-        actual.push(session.diagnostics())
+        let actual = session.transcript()
         if result is .Err(e) { actual.push("${rblood.error_text(e)}\n") }
         let outcome = if result.is_err() != errors { "status" }
             else if actual == expected { "exact" }
