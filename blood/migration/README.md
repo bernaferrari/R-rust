@@ -1,14 +1,14 @@
 # Remaining R work in Blood
 
-## Validation & source inventory (verified at `7f832edec`)
+## Validation & source inventory (verified at `50587e5f6`)
 
 The Blood validation phase has been executed with Blood `0.0.25` (Cargo/Rust
 checks skipped for Blood-only changes per `blood/AGENTS.md`):
 
 - `blood check --all-errors`: `ok: check` (exit 0, 0 errors, 0 refusals)
-- `blood lint`: exit 1 due to warnings only, 0 errors (`100` `unwired_export` on public `Session.*` embedding API methods, `7` `clone_in_loop`, `5` `silent_catch`, `5` `unused_local`, plus advice items)
-- `blood test`: `431/431` passed (`0` failed, `0` skipped, `0` refused)
-- `blood build -o /tmp/rblood_audit` and `blood build rblood.verify.main -o /tmp/verify_audit`: both built cleanly (temp binaries removed after verification)
+- `blood lint`: exit 1 due to warnings only, 0 errors (`100` `unwired_export` on public `Session.*` embedding API methods, `7` `clone_in_loop`, `5` `silent_catch`, `5` `unused_local`, plus advice items — audited prior to Phase 6)
+- `blood test`: `435/435` passed (`0` failed, `0` skipped, `0` refused; includes 4 new PCRE2 unit test groups in `vectors/pcre_tests.blood`)
+- `blood build --release -o /tmp/rblood_audit` and `blood build rblood.verify.main --release -o /tmp/verify_audit`: both built cleanly (temp binaries removed after verification)
 - Shared R conformance suite (`verify` across 1,309 fixtures = 1,241 `cases/` + 68 `error_cases/`):
   - **1,301 / 1,309 matched (99.4% total; 99.9% of 1,302 portable non-stale cases)**
   - `1,207` byte-exact (92.2%), `94` normalized (7.2%), `3` different (0.2%), `5` status (0.4%)
@@ -16,6 +16,18 @@ checks skipped for Blood-only changes per `blood/AGENTS.md`):
     - 5 host-only OS/subprocess/GUI exclusions: `158_system_stream_stdout`, `159_system_intern_stdout`, `160_system_status`, `223_system2_stdout`, `error_cases/078_file_choose_cancelled`
     - 2 documented stale/contradictory goldens: `532_factor_group_generic_ops`, `error_cases/089_constr_optim_infeasible`
     - 1 deferred 1-ULP precision difference: `1222_distribution_edges` (`qtukey(0.999, 4, 21, nranges = 2)` gives `6.805102394132` vs golden `6.805102394133`, matching GNU R `qtukey.c`)
+- Upstream GNU R test suite (`r-source/tests/*.R`): **9 / 69 → 24 / 69 passing (+15)**
+  - Passing (24): `PCRE.R`, `any-all.R`, `arith-true.R`, `arith.R`, `array-subset.R`, `complex.R`, `conditions.R`, `datasets.R`, `datetime.R`, `demos.R`, `download.file.R`, `eval-fns.R`, `iec60559.R`, `method-dispatch.R`, `p-r-random-tests.R`, `r-strict-tst.R`, `reg-BLAS.R`, `reg-IO.R`, `reg-encodings.R`, `reg-examples3.R`, `reg-translation.R`, `simple-true.R`, `structure.R`, `timezone.R`
+- Runtime contract fixtures (`crates/r-runtime/tests/fixtures/*.R`): **48 / 110 → 54 / 110 passing (+6)**
+
+### Phase 6 upstream & contract milestones (6A–6F)
+
+- **6A (`eacd5df1d`)**: `9 → 18/69` upstream tests (`io_flag`, `structure(.Dim/.Tsp)`, `crossprod`/`tcrossprod`, `globalCallingHandlers`, base constants, `system.time`, `q`/`quit`, `RNGversion`, `Sys.timezone`, `sessionInfo`, `count.fields`, `print.table`, `.deparseOpts`, `txtProgressBar`, `tools::assert*`/`toTitleCase`).
+- **6B (`8d3e0f24a`)**: exact integer complex `^`, `pretty` `h`/`hi`, complex NA `format`, `rbind.data.frame`, empty `read.table(..., col.names=)`, `count.fields` quote handling.
+- **6C (`ab63243bf`)**: `18 → 20/69` (`conditions.R`, `simple-true.R`) — `global_handlers` `session_identical`, `pretty` partial args, complex `cumsum`/`cumprod`, `data.frame` comparisons, `read.table` implicit row-name column skip.
+- **6D (`54e6136ce`)**: `20 → 23/69` (`arith-true.R`, `complex.R`, `reg-encodings.R`) — complex `svd`, complex `atan2` (GNU R `z_atan2`), `round`/`signif` partial `digits`, raw-byte `\xNN`/octal string literals across AST/lexer/parser/eval, `predict_terms` & `residuals(..., type = "partial")`, implicit S4 generic signatures, `read.table` `fill`/`blank.lines.skip`, `sessionInfo()$tzcode_type`, `inherits()` S3 `nameOfClass()` dispatch.
+- **6E (`0bdb5df79`)**: `48 → 52/110` contract fixtures (`tools-portable-package`, `palette-public`, `print-gap-public`, `rep-len-admission`) — `La.svd`, weighted `deviance.lm`, `read.table` implicit header/complex/`comment.char`, S3 `@` dispatch & `.Data`, `nchar` partial `type`/raw bytes, `legend` partial `legend`, `symbols()`, `curve()`, `toTitleCase` single-letter/caps rules, `summary.warnings`/`print.summary.warnings`, `close(pb)`, built-in `R3`/`R4`/`Okabe-Ito` palettes, `rep_len` truncation, `grep value=TRUE` empty names, `list`/`expression` vs atomic comparison, `print.default` string `digits`/`print.gap`.
+- **6F (`50587e5f6`)**: `23 → 24/69` upstream (`method-dispatch.R`), `52 → 54/110` fixtures (`grep-owned-index`, `regex-replacement-missing`), `435/435` unit tests — `summary(warnings)`/`print(summary.warnings)`/`base::close.connection`, `weighted.residuals`, `read.table` `colClasses` row-name offset, PCRE2 ASCII `\w`/`\W`/`\d`/`\D`/`\s`/`\S`/`\b`/`\B` without `(*UCP)`, list/expression recycling warnings, and 4 new PCRE2 unit test groups in `blood/vectors/pcre_tests.blood`.
 
 | Surface | Reference entries | Routed in Blood | Remaining source gaps |
 | --- | ---: | ---: | --- |
