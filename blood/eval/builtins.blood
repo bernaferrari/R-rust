@@ -107,6 +107,9 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
+        return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
+    }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("connection") {
         return connection_summary(s.heap.files,args[0])?
     }

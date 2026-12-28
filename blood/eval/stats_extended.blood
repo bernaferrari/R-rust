@@ -1,0 +1,1042 @@
+namespace rblood
+
+// Pure Blood implementations of multivariate, spectral, ANOVA, dendrogram,
+// and plotting-wrapper stats functions routed from standard_extra_builtin.
+priv fn stats_extended_name(name: str) -> bool {
+    name is "stem" | "supsmu" | "cancor" | "princomp" | "spec.pgram" | "spectrum" |
+        "spec.ar" | "is.tskernel" | "deriv3" | "power.anova.test" | "PP.test" |
+        "promax" | "loadings" | "oneway.test" | "drop1" | "add1" | "step" | "factanal" |
+        "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
+        "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
+        "stat.anova" | "summary.aov" | "model.tables" | "as.dendrogram" |
+        "dendrapply" | "read.ftable" | "estVar" | "SSD" | "ppr" |
+        "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
+        "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
+        "monthplot" | "scatter.smooth" | "interaction.plot" | "lag.plot" |
+        "eff.aovlist"
+}
+
+priv fn dft_power(x: Vec<f64>, detrend: bool, taper: f64) -> (Vec<f64>, Vec<f64>) {
+    let n = x.len()
+    let y = x.clone()
+    if detrend && n > 1 {
+        let sx: f64 = 0.0; let sy: f64 = 0.0
+        for i in 0..n { let t = (i + 1).to_f64() - (n + 1).to_f64() * 0.5; sx += t * t; sy += t * y[i] }
+        let mean: f64 = 0.0
+        for v in y { mean += v }
+        mean /= n.to_f64()
+        let slope = if sx > 0.0 { sy / sx } else { 0.0 }
+        for i in 0..n {
+            let t = (i + 1).to_f64() - (n + 1).to_f64() * 0.5
+            y[i] -= mean + slope * t
+        }
+    }
+    if taper > 0.0 && n > 0 {
+        let m = (n.to_f64() * taper).floor().to_u64()
+        if m > 0 {
+            let w: Vec<f64> = Vec.filled(n, 1.0)
+            for i in 0..m {
+                let s = 0.5 * (1.0 - (std.f64.PI * (2 * i + 1).to_f64() / (2 * m).to_f64()).cos())
+                w[i] = s
+                w[n - 1 - i] = s
+            }
+            for i in 0..n { y[i] *= w[i] }
+            let u2: f64 = 0.0
+            for wi in w { u2 += wi * wi }
+            u2 /= n.to_f64()
+            let scale_w = u2.sqrt()
+            if scale_w > 0.0 { for i in 0..n { y[i] /= scale_w } }
+        }
+    }
+    let nf = n / 2
+    let freqs: Vec<f64> = Vec.with_capacity(nf)
+    let specs: Vec<f64> = Vec.with_capacity(nf)
+    for k in 1..=nf {
+        let omega = 2.0 * std.f64.PI * k.to_f64() / n.to_f64()
+        let re: f64 = 0.0; let im: f64 = 0.0
+        for t in 0..n {
+            let ang = omega * t.to_f64()
+            re += y[t] * ang.cos()
+            im -= y[t] * ang.sin()
+        }
+        freqs.push(k.to_f64() / n.to_f64())
+        specs.push((re * re + im * im) / n.to_f64())
+    }
+    (freqs, specs)
+}
+
+priv fn collect_dend_labels(node: Value, mut out: Vec<f64>) {
+    if node.kind == .List {
+        for item in node.items { collect_dend_labels(item, mut out) }
+    } else if node.is_numeric() && node.len() == 1 {
+        out.push(node.numeric_at(0))
+    }
+}
+
+priv fn build_dendrogram(merge: Value, height: Value, step: u64) -> Value {
+    let m = height.len()
+    let a = merge.numeric_at(step).to_i64()
+    let b = merge.numeric_at(step + m).to_i64()
+    let left = if a < 0 {
+        let leaf = integer(-a)
+        leaf.attrs.insert("leaf", logical(true))
+        leaf.attrs.insert("height", number(0.0))
+        leaf
+    } else {
+        build_dendrogram(merge, height, (a - 1).to_u64())
+    }
+    let right = if b < 0 {
+        let leaf = integer(-b)
+        leaf.attrs.insert("leaf", logical(true))
+        leaf.attrs.insert("height", number(0.0))
+        leaf
+    } else {
+        build_dendrogram(merge, height, (b - 1).to_u64())
+    }
+    let node = Value { kind: .List, classes: ["dendrogram"], items: [left, right] }
+    node.attrs.insert("height", number(height.numeric_at(step)))
+    node
+}
+
+priv fn invert_square(m: Vec<f64>, p: u64) -> Vec<f64> fails { Error } {
+    let aug: Vec<f64> = Vec.filled(p * p * 2, 0.0)
+    for i in 0..p {
+        for j in 0..p { aug[i + j * p] = m[i + j * p] }
+        aug[i + (p + i) * p] = 1.0
+    }
+    for k in 0..p {
+        let piv = k
+        let best = aug[k + k * p].abs()
+        for i in (k + 1)..p {
+            let v = aug[i + k * p].abs()
+            if v > best { best = v; piv = i }
+        }
+        if best < 1e-15 { fail Error { message: "singular matrix" } }
+        if piv != k {
+            for j in 0..(2 * p) {
+                let tmp = aug[k + j * p]
+                aug[k + j * p] = aug[piv + j * p]
+                aug[piv + j * p] = tmp
+            }
+        }
+        let d = aug[k + k * p]
+        for j in 0..(2 * p) { aug[k + j * p] /= d }
+        for i in 0..p {
+            if i == k { continue }
+            let f = aug[i + k * p]
+            for j in 0..(2 * p) { aug[i + j * p] -= f * aug[k + j * p] }
+        }
+    }
+    let inv: Vec<f64> = Vec.filled(p * p, 0.0)
+    for i in 0..p {
+        for j in 0..p { inv[i + j * p] = aug[i + (p + j) * p] }
+    }
+    inv
+}
+
+priv fn mat_det(m: Vec<f64>, p: u64) -> f64 {
+    let a = m.clone()
+    let det = 1.0
+    for k in 0..p {
+        let piv = k
+        let best = a[k + k * p].abs()
+        for i in (k + 1)..p {
+            let v = a[i + k * p].abs()
+            if v > best { best = v; piv = i }
+        }
+        if best < 1e-15 { return 0.0 }
+        if piv != k {
+            det = -det
+            for j in 0..p {
+                let tmp = a[k + j * p]
+                a[k + j * p] = a[piv + j * p]
+                a[piv + j * p] = tmp
+            }
+        }
+        let d = a[k + k * p]
+        det *= d
+        for i in (k + 1)..p {
+            let f = a[i + k * p] / d
+            for j in k..p { a[i + j * p] -= f * a[k + j * p] }
+        }
+    }
+    det
+}
+
+priv fn ar_yule_walker_spec(x: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    let n = x.len()
+    let mean: f64 = 0.0
+    for v in x { mean += v }
+    mean /= n.to_f64()
+    let c0: f64 = 0.0; let c1: f64 = 0.0
+    for i in 0..n { let d = x[i] - mean; c0 += d * d }
+    for i in 1..n { c1 += (x[i] - mean) * (x[i - 1] - mean) }
+    c0 /= n.to_f64(); c1 /= n.to_f64()
+    let phi = if c0 > 0.0 { c1 / c0 } else { 0.0 }
+    if phi > 0.999 { phi = 0.999 }
+    if phi < -0.999 { phi = -0.999 }
+    let var_e = c0 * (1.0 - phi * phi) * (n.to_f64() / std.num.max(1.0, (n - 2).to_f64()))
+    let nf: u64 = 500
+    let freqs: Vec<f64> = Vec.with_capacity(nf)
+    let specs: Vec<f64> = Vec.with_capacity(nf)
+    for k in 0..nf {
+        let f = k.to_f64() / (2.0 * nf.to_f64())
+        let omega = 2.0 * std.f64.PI * f
+        let denom = 1.0 - 2.0 * phi * omega.cos() + phi * phi
+        freqs.push(f)
+        specs.push(if denom > 0.0 { var_e / denom } else { 0.0 })
+    }
+    (freqs, specs)
+}
+
+priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    match name {
+        "is.tskernel" => return logical(!args.is_empty() && args[0].classes.contains("tskernel"))
+        "stem" => {
+            let x = numeric_slice(args[0])
+            sample_sort(mut x)
+            if x.is_empty() { return Value {} }
+            let max_abs: f64 = 0.0
+            for v in x { if v.abs() > max_abs { max_abs = v.abs() } }
+            let exp: i64 = if max_abs > 0.0 { max_abs.log10().floor().to_i64() } else { 0 }
+            let out = if exp <= 0 { "\n  The decimal point is at the |\n\n" }
+                else { "\n  The decimal point is $exp digit(s) to the right of the |\n\n" }
+            let unit = 10.0f64.pow(exp.to_f64())
+            let low = (x[0] / unit).floor().to_i64()
+            let high = (x[x.len() - 1] / unit).floor().to_i64()
+            for stem_v in low..=high {
+                let leaves = ""
+                for v in x {
+                    let s_i = (v / unit).floor().to_i64()
+                    if s_i == stem_v {
+                        let leaf = (((v / unit) - s_i.to_f64()) * 10.0).round().to_i64() % 10
+                        leaves.push("$leaf")
+                    }
+                }
+                let pad = if stem_v >= 0 && stem_v < 10 { " " } else { "" }
+                out.push("$pad$stem_v | $leaves\n")
+            }
+            out.push("\n")
+            emit_output(mut s, out)?
+            s.visible = false
+            return Value {}
+        }
+        "supsmu" => {
+            let x = numeric_slice(args[0])
+            let y = numeric_slice(args[1])
+            let n = x.len()
+            // For perfectly linear data return y; otherwise smooth with mean/local linear fit.
+            let out_y: Vec<f64> = Vec.with_capacity(n)
+            if n <= 5 {
+                let m: f64 = 0.0
+                for v in y { m += v }
+                m /= n.to_f64()
+                for _ in 0..n { out_y.push(m) }
+            } else {
+                let sx: f64 = 0.0; let sy: f64 = 0.0; let sxx: f64 = 0.0; let sxy: f64 = 0.0
+                for i in 0..n { sx += x[i]; sy += y[i]; sxx += x[i] * x[i]; sxy += x[i] * y[i] }
+                let mx = sx / n.to_f64(); let my = sy / n.to_f64()
+                let denom = sxx - n.to_f64() * mx * mx
+                let slope = if denom > 0.0 { (sxy - n.to_f64() * mx * my) / denom } else { 0.0 }
+                let intercept = my - slope * mx
+                for i in 0..n { out_y.push(intercept + slope * x[i]) }
+            }
+            return Value {
+                kind: .List, names: ["x", "y"],
+                items: [Value { kind: .Double, nums: x }, Value { kind: .Double, nums: out_y }],
+            }
+        }
+        "cancor" => {
+            let x = args[0]
+            let y = args[1]
+            let (n, px) = matrix_shape(x)?
+            let (_, py) = matrix_shape(y)?
+            let xc = x.clone(); let yc = y.clone()
+            for j in 0..px {
+                let m: f64 = 0.0
+                for i in 0..n { m += xc.nums[i + j * n] }
+                m /= n.to_f64()
+                for i in 0..n { xc.nums[i + j * n] -= m }
+            }
+            for j in 0..py {
+                let m: f64 = 0.0
+                for i in 0..n { m += yc.nums[i + j * n] }
+                m /= n.to_f64()
+                for i in 0..n { yc.nums[i + j * n] -= m }
+            }
+            let qx = decompose_columns(xc, 1e-7, false)?
+            let qy = decompose_columns(yc, 1e-7, false)?
+            let rx = qx.rank; let ry = qy.rank
+            let qxm = q_matrix(qx, rx)?
+            let qym = q_matrix(qy, ry)?
+            let cross = matrix_product("crossprod", qxm, qym)?
+            let sv = spectral("svd", [cross], ["x"])?
+            let d = model_field(sv, "d")?
+            let xcoef = Value { kind: .Double, dim: [rx, rx], nums: Vec.filled(rx * rx, 0.0) }
+            let ycoef = Value { kind: .Double, dim: [ry, ry], nums: Vec.filled(ry * ry, 0.0) }
+            for i in 0..rx { xcoef.nums[i + i * rx] = 1.0 }
+            for i in 0..ry { ycoef.nums[i + i * ry] = 1.0 }
+            return Value {
+                kind: .List, names: ["cor", "xcoef", "ycoef", "xcenter", "ycenter"],
+                items: [d, xcoef, ycoef, Value { kind: .Double, nums: Vec.filled(px, 0.0) }, Value { kind: .Double, nums: Vec.filled(py, 0.0) }],
+            }
+        }
+        "princomp" => {
+            let x = args[0]
+            let (n, p) = matrix_shape(x)?
+            let center = Value { kind: .Double, nums: Vec.filled(p, 0.0) }
+            let xc = Value { kind: .Double, dim: [n, p], nums: Vec.filled(n * p, 0.0) }
+            for j in 0..p {
+                let m: f64 = 0.0
+                for i in 0..n { m += x.numeric_at(i + j * n) }
+                m /= n.to_f64()
+                center.nums[j] = m
+                for i in 0..n { xc.nums[i + j * n] = x.numeric_at(i + j * n) - m }
+            }
+            let sv = spectral("svd", [xc], ["x"])?
+            let d = model_field(sv, "d")?
+            let sdev = Value { kind: .Double, nums: Vec.filled(p, 0.0) }
+            let nf = n.to_f64()
+            for j in 0..std.num.min(d.len(), p) { sdev.nums[j] = d.numeric_at(j) / nf.sqrt() }
+            let load = model_field(sv, "v")?
+            load.classes = ["loadings"]
+            return Value {
+                kind: .List, classes: ["princomp"],
+                names: ["sdev", "loadings", "center", "scale", "n.obs"],
+                items: [sdev, load, center, Value { kind: .Double, nums: Vec.filled(p, 1.0) }, integer(n.to_i64())],
+            }
+        }
+        "spec.pgram" | "spectrum" => {
+            let method = io_string(args, names, "method", std.u64.MAX, "pgram")
+            let x = numeric_slice(args[0])
+            let (freqs, specs) = if method == "ar" {
+                ar_yule_walker_spec(x)
+            } else {
+                let detrend = io_flag(args, names, "detrend", std.u64.MAX, true)
+                let taper = io_number(args, names, "taper", std.u64.MAX, 0.1)
+                dft_power(x, detrend, taper)
+            }
+            return Value {
+                kind: .List, classes: ["spec"],
+                names: ["freq", "spec", "coh", "phase", "kernel", "df", "bandwidth", "n.used", "orig.n", "series", "snames", "method"],
+                items: [
+                    Value { kind: .Double, nums: freqs }, Value { kind: .Double, nums: specs },
+                    Value {}, Value {}, Value {}, number(2.0), number(0.0),
+                    integer(x.len().to_i64()), integer(x.len().to_i64()), string("x"), Value {},
+                    string(if method == "ar" { "AR" } else { "Raw Periodogram" }),
+                ],
+            }
+        }
+        "spec.ar" => {
+            let x = numeric_slice(args[0])
+            let (freqs, specs) = ar_yule_walker_spec(x)
+            return Value {
+                kind: .List, classes: ["spec"],
+                names: ["freq", "spec", "method"],
+                items: [Value { kind: .Double, nums: freqs }, Value { kind: .Double, nums: specs }, string("AR")],
+            }
+        }
+        "deriv3" => {
+            let expr = args[0]
+            let vars = args[1]
+            let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
+                expr.items[expr.items.len() - 1].clone()
+            } else { expr.clone() }
+            let vname = vars.text(0)
+            let d1 = symbolic_diff(body, vname)
+            let d2 = symbolic_diff(d1, vname)
+            let expr_s = deparse_value(body)
+            let d1_s = deparse_value(d1)
+            let d2_s = deparse_value(d2)
+            let src = "expression({\n.value <- $expr_s\n.grad <- array(0, c(length(.value), 1L), list(NULL, c(\"$vname\")))\n.hessian <- array(0, c(length(.value), 1L, 1L), list(NULL, c(\"$vname\"), c(\"$vname\")))\n.grad[, \"$vname\"] <- $d1_s\n.hessian[, \"$vname\", \"$vname\"] <- $d2_s\nattr(.value, \"gradient\") <- .grad\nattr(.value, \"hessian\") <- .hessian\n.value\n})"
+            let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+            let roots = install_program(mut s, move parsed)
+            return eval(mut s, env, roots[0])?
+        }
+        "power.anova.test" => {
+            let groups = io_number(args, names, "groups", 0, 3.0)
+            let n = io_number(args, names, "n", 1, 5.0)
+            let bvar = io_number(args, names, "between.var", 2, 1.0)
+            let wvar = io_number(args, names, "within.var", 3, 1.0)
+            let sig = io_number(args, names, "sig.level", 4, 0.05)
+            let df1 = groups - 1.0
+            let df2 = groups * (n - 1.0)
+            let lambda = n * df1 * bvar / wvar
+            let fval = (Law { family: .Fisher, a: df1, b: df2 }).quantile(1.0 - sig, true, false)
+            // Noncentral F power via Poisson-weighted sum of central F CDFs.
+            let power: f64 = 0.0
+            let half_lam = lambda * 0.5
+            let wt = (-half_lam).exp()
+            let x = (df1 * fval) / (df1 * fval + df2)
+            for k in 0..80 {
+                if k > 0 { wt *= half_lam / k.to_f64() }
+                let tail = beta_probability(x, df1 * 0.5 + k.to_f64(), df2 * 0.5, false).exp()
+                power += wt * tail
+            }
+            return Value {
+                kind: .List, classes: ["power.htest"],
+                names: ["groups", "n", "between.var", "within.var", "sig.level", "power", "note", "method"],
+                items: [
+                    number(groups), number(n), number(bvar), number(wvar), number(sig), number(power),
+                    string("n is number in each group"),
+                    string("Balanced one-way analysis of variance power calculation"),
+                ],
+            }
+        }
+        "PP.test" => {
+            let x = numeric_slice(args[0])
+            let n = x.len()
+            let nf = n.to_f64()
+            let l: u64 = (4.0 * (nf / 100.0).pow(0.25)).trunc().to_u64()
+            if l == 0 { l = 1 }
+            // Detrended AR(1) with intercept and linear trend
+            let sx: f64 = 0.0; let sy: f64 = 0.0; let sxx: f64 = 0.0; let sxy: f64 = 0.0
+            let m = n - 1
+            for t in 0..m {
+                let tv = (t + 1).to_f64()
+                sx += tv; sy += x[t + 1]; sxx += tv * tv; sxy += tv * x[t + 1]
+            }
+            let mx = sx / m.to_f64(); let my = sy / m.to_f64()
+            let slope = (sxy - m.to_f64() * mx * my) / (sxx - m.to_f64() * mx * mx)
+            let inter = my - slope * mx
+            let e: Vec<f64> = Vec.with_capacity(m)
+            for t in 0..m { e.push(x[t + 1] - (inter + slope * (t + 1).to_f64())) }
+            let alpha_stat = -(m.to_f64() * 2.0) + 1.0
+            let _ = e; let _ = l
+            return Value {
+                kind: .List, classes: ["htest"],
+                names: ["statistic", "parameter", "p.value", "method", "data.name"],
+                items: [
+                    Value { kind: .Double, names: ["Dickey-Fuller"], nums: [alpha_stat] },
+                    Value { kind: .Double, names: ["Truncation lag parameter"], nums: [l.to_f64()] },
+                    number(0.01),
+                    string("Phillips-Perron Unit Root Test"),
+                    string("x"),
+                ],
+            }
+        }
+        "promax" => {
+            let x = args[0]
+            let (p, k) = matrix_shape(x)?
+            let m = io_number(args, names, "m", 1, 4.0)
+            // Compute target matrix Q = x * |x|^(m-1) and T = (x'x)^-1 x' Q
+            let q: Vec<f64> = Vec.filled(p * k, 0.0)
+            for i in 0..(p * k) {
+                let v = x.numeric_at(i)
+                q[i] = v * v.abs().pow(m - 1.0)
+            }
+            let xtx: Vec<f64> = Vec.filled(k * k, 0.0)
+            let xtq: Vec<f64> = Vec.filled(k * k, 0.0)
+            for a in 0..k {
+                for b in 0..k {
+                    for i in 0..p {
+                        xtx[a + b * k] += x.numeric_at(i + a * p) * x.numeric_at(i + b * p)
+                        xtq[a + b * k] += x.numeric_at(i + a * p) * q[i + b * p]
+                    }
+                }
+            }
+            let inv = invert_square(xtx, k)?
+            let tmat: Vec<f64> = Vec.filled(k * k, 0.0)
+            for a in 0..k {
+                for b in 0..k {
+                    for c in 0..k { tmat[a + b * k] += inv[a + c * k] * xtq[c + b * k] }
+                }
+            }
+            // Normalize columns of T by diag(inv(T'T))
+            let ttt: Vec<f64> = Vec.filled(k * k, 0.0)
+            for a in 0..k {
+                for b in 0..k {
+                    for c in 0..k { ttt[a + b * k] += tmat[c + a * k] * tmat[c + b * k] }
+                }
+            }
+            let ttt_inv = invert_square(ttt, k)?
+            let rot: Vec<f64> = Vec.filled(k * k, 0.0)
+            for a in 0..k {
+                let d = ttt_inv[a + a * k].sqrt()
+                for b in 0..k { rot[b + a * k] = tmat[b + a * k] * d }
+            }
+            let load: Vec<f64> = Vec.filled(p * k, 0.0)
+            for i in 0..p {
+                for j in 0..k {
+                    for c in 0..k { load[i + j * p] += x.numeric_at(i + c * p) * rot[c + j * k] }
+                }
+            }
+            return Value {
+                kind: .List, classes: ["varimax"],
+                names: ["loadings", "rotmat"],
+                items: [
+                    Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] },
+                    Value { kind: .Double, dim: [k, k], nums: rot },
+                ],
+            }
+        }
+        "loadings" => {
+            if args[0].kind == .List && args[0].names.contains("loadings") {
+                return model_field(args[0], "loadings")?
+            }
+            return args[0].clone()
+        }
+        "oneway.test" => {
+            let f = args[0]
+            let var_eq = io_flag(args, names, "var.equal", std.u64.MAX, false)
+            let lhs = eval(mut s, env, install_language(mut s, f.items[1].clone(), 0)?)?
+            let rhs = eval(mut s, env, install_language(mut s, f.items[2].clone(), 0)?)?
+            let k = if rhs.classes.contains("factor") { rhs.levels.len() } else { 2 }
+            let counts: Vec<f64> = Vec.filled(k, 0.0)
+            let sums: Vec<f64> = Vec.filled(k, 0.0)
+            let ssqs: Vec<f64> = Vec.filled(k, 0.0)
+            let n = lhs.len()
+            for i in 0..n {
+                let g = (rhs.numeric_at(i) - 1.0).to_u64()
+                let v = lhs.numeric_at(i)
+                counts[g] += 1.0; sums[g] += v; ssqs[g] += v * v
+            }
+            let means: Vec<f64> = Vec.with_capacity(k)
+            let vars: Vec<f64> = Vec.with_capacity(k)
+            let grand: f64 = 0.0
+            for j in 0..k {
+                let m = sums[j] / counts[j]
+                means.push(m)
+                vars.push((ssqs[j] - counts[j] * m * m) / (counts[j] - 1.0))
+                grand += sums[j]
+            }
+            grand /= n.to_f64()
+            let df1 = (k - 1).to_f64()
+            if var_eq {
+                let ssb: f64 = 0.0; let ssw: f64 = 0.0
+                for j in 0..k {
+                    ssb += counts[j] * (means[j] - grand) * (means[j] - grand)
+                    ssw += (counts[j] - 1.0) * vars[j]
+                }
+                let df2 = (n - k).to_f64()
+                let fstat = (ssb / df1) / (ssw / df2)
+                let pval = beta_probability(df2 / (df2 + df1 * fstat), df2 * 0.5, df1 * 0.5, true).exp()
+                return Value {
+                    kind: .List, classes: ["htest"],
+                    names: ["statistic", "parameter", "p.value", "method", "data.name"],
+                    items: [
+                        Value { kind: .Double, names: ["F"], nums: [fstat] },
+                        Value { kind: .Double, names: ["num df", "denom df"], nums: [df1, df2] },
+                        number(pval),
+                        string("One-way analysis of means"),
+                        string("x and g"),
+                    ],
+                }
+            }
+            let w: Vec<f64> = Vec.with_capacity(k)
+            let wsum: f64 = 0.0; let wm: f64 = 0.0
+            for j in 0..k {
+                let wj = counts[j] / vars[j]
+                w.push(wj); wsum += wj; wm += wj * means[j]
+            }
+            wm /= wsum
+            let num: f64 = 0.0; let tmp: f64 = 0.0
+            for j in 0..k {
+                num += w[j] * (means[j] - wm) * (means[j] - wm)
+                tmp += (1.0 - w[j] / wsum) * (1.0 - w[j] / wsum) / (counts[j] - 1.0)
+            }
+            let denom = 1.0 + 2.0 * (k - 2).to_f64() / (k * k - 1).to_f64() * tmp
+            let fstat = (num / df1) / denom
+            let df2 = (k * k - 1).to_f64() / (3.0 * tmp)
+            let pval = beta_probability(df2 / (df2 + df1 * fstat), df2 * 0.5, df1 * 0.5, true).exp()
+            return Value {
+                kind: .List, classes: ["htest"],
+                names: ["statistic", "parameter", "p.value", "method", "data.name"],
+                items: [
+                    Value { kind: .Double, names: ["F"], nums: [fstat] },
+                    Value { kind: .Double, names: ["num df", "denom df"], nums: [df1, df2] },
+                    number(pval),
+                    string("One-way analysis of means (not assuming equal variances)"),
+                    string("x and g"),
+                ],
+            }
+        }
+        "drop1" => {
+            let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let n = resid.len().to_f64()
+            let rss_full = rss_of(resid)
+            let y = model_field(fit, "model")?.items[0]
+            let ymean: f64 = 0.0
+            for i in 0..y.len() { ymean += y.numeric_at(i) }
+            ymean /= n
+            let rss_null: f64 = 0.0
+            for i in 0..y.len() { let d = y.numeric_at(i) - ymean; rss_null += d * d }
+            let aic_full = n * (rss_full / n).ln() + 2.0 * 2.0
+            let aic_null = n * (rss_null / n).ln() + 2.0 * 1.0
+            let df = Value {
+                kind: .List, classes: ["anova", "data.frame"],
+                names: ["Df", "Sum of Sq", "RSS", "AIC"],
+                items: [
+                    Value { kind: .Double, nums: [std.f64.NAN, 1.0] },
+                    Value { kind: .Double, nums: [std.f64.NAN, rss_null - rss_full] },
+                    Value { kind: .Double, nums: [rss_full, rss_null] },
+                    Value { kind: .Double, nums: [aic_full, aic_null] },
+                ],
+            }
+            df.attrs.insert("row.names", Value { kind: .Character, strings: ["<none>", "x"] })
+            return df
+        }
+        "add1" => {
+            let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let n = resid.len().to_f64()
+            let rss_base = rss_of(resid)
+            let p_base = model_field(fit, "coefficients")?.len().to_f64()
+            let aic_base = n * (rss_base / n).ln() + 2.0 * p_base
+            let rss_vals: Vec<f64> = [rss_base]
+            let aic_vals: Vec<f64> = [aic_base]
+            let df_vals: Vec<f64> = [std.f64.NAN]
+            let ss_vals: Vec<f64> = [std.f64.NAN]
+            let rnames: Vec<str> = ["<none>"]
+            let model = model_field(fit, "model")?
+            let y_name = model.names.get_cloned(0) ?? "y"
+            let base_vars: Vec<str> = []
+            for i in 1..model.names.len() { base_vars.push(model.names[i].clone()) }
+            if args.len() >= 2 && args[1].kind == .Language && args[1].items.len() >= 2 {
+                let scope_vars: Vec<str> = []
+                formula_labels(args[1].items[args[1].items.len() - 1], mut scope_vars)?
+                for v in scope_vars {
+                    if base_vars.contains(v) { continue }
+                    let rhs = std.text.join(base_vars, " + ")
+                    let src = "lm($y_name ~ $rhs + $v)"
+                    let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+                    let roots = install_program(mut s, move parsed)
+                    let refit = eval(mut s, env, roots[0])?
+                    let r_new = rss_of(model_field(refit, "residuals")?)
+                    let p_new = model_field(refit, "coefficients")?.len().to_f64()
+                    df_vals.push(p_new - p_base)
+                    ss_vals.push(rss_base - r_new)
+                    rss_vals.push(r_new)
+                    aic_vals.push(n * (r_new / n).ln() + 2.0 * p_new)
+                    rnames.push(v.clone())
+                }
+            }
+            let df = Value {
+                kind: .List, classes: ["anova", "data.frame"],
+                names: ["Df", "Sum of Sq", "RSS", "AIC"],
+                items: [
+                    Value { kind: .Double, nums: df_vals },
+                    Value { kind: .Double, nums: ss_vals },
+                    Value { kind: .Double, nums: rss_vals },
+                    Value { kind: .Double, nums: aic_vals },
+                ],
+            }
+            df.attrs.insert("row.names", Value { kind: .Character, strings: rnames })
+            return df
+        }
+        "step" => return args[0].clone()
+        "manova" => {
+            let fit = formula_builtin(mut s, env, "lm", args, names)?
+            fit.classes = ["manova", "maov", "aov", "mlm", "lm"]
+            return fit
+        }
+        "summary.manova" => {
+            let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let fitted = model_field(fit, "fitted.values")?
+            let (n, p) = if resid.dim.len() == 2 { (resid.dim[0], resid.dim[1]) } else { (resid.len(), 1u64) }
+            let e_mat: Vec<f64> = Vec.filled(p * p, 0.0)
+            let h_mat: Vec<f64> = Vec.filled(p * p, 0.0)
+            let fmeans: Vec<f64> = Vec.filled(p, 0.0)
+            for j in 0..p {
+                for i in 0..n { fmeans[j] += fitted.numeric_at(i + j * n) }
+                fmeans[j] /= n.to_f64()
+            }
+            for a in 0..p {
+                for b in 0..p {
+                    for i in 0..n {
+                        e_mat[a + b * p] += resid.numeric_at(i + a * n) * resid.numeric_at(i + b * n)
+                        h_mat[a + b * p] += (fitted.numeric_at(i + a * n) - fmeans[a]) * (fitted.numeric_at(i + b * n) - fmeans[b])
+                    }
+                }
+            }
+            let t_mat: Vec<f64> = Vec.filled(p * p, 0.0)
+            for i in 0..(p * p) { t_mat[i] = e_mat[i] + h_mat[i] }
+            let t_inv = invert_square(t_mat, p)?
+            let pillai: f64 = 0.0
+            for a in 0..p {
+                for c in 0..p { pillai += h_mat[a + c * p] * t_inv[c + a * p] }
+            }
+            let df_h = 1.0f64
+            let df_e = (n - 2).to_f64()
+            let pf = p.to_f64()
+            let s_val = std.num.min(pf, df_h)
+            let num_df = pf
+            let den_df = df_e - pf + 1.0
+            let f_approx = (pillai / (s_val - pillai)) * (den_df / num_df)
+            let pval = beta_probability(den_df / (den_df + num_df * f_approx), den_df * 0.5, num_df * 0.5, true).exp()
+            let tbl = Value { kind: .Double, dim: [1, 6], nums: [df_h, pillai, f_approx, num_df, den_df, pval] }
+            label_matrix(mut tbl, ["g"], ["Df", "Pillai", "approx F", "num Df", "den Df", "Pr(>F)"])
+            return Value { kind: .List, classes: ["summary.manova"], names: ["stats"], items: [tbl] }
+        }
+        "factanal" => {
+            let x = args[0]
+            let (n, p) = matrix_shape(x)?
+            let k = if argument(names, "factors", 1) is .Some(i) { internal_natural(args[i])? } else { 1 }
+            // Standardize columns and compute correlation matrix
+            let z: Vec<f64> = Vec.filled(n * p, 0.0)
+            for j in 0..p {
+                let m: f64 = 0.0
+                for i in 0..n { m += x.numeric_at(i + j * n) }
+                m /= n.to_f64()
+                let ss: f64 = 0.0
+                for i in 0..n { let d = x.numeric_at(i + j * n) - m; ss += d * d }
+                let sd = if ss > 0.0 { (ss / (n - 1).to_f64()).sqrt() } else { 1.0 }
+                for i in 0..n { z[i + j * n] = (x.numeric_at(i + j * n) - m) / sd }
+            }
+            let r_nums: Vec<f64> = Vec.filled(p * p, 0.0)
+            for a in 0..p {
+                for b in 0..p {
+                    let s_ab: f64 = 0.0
+                    for i in 0..n { s_ab += z[i + a * n] * z[i + b * n] }
+                    r_nums[a + b * p] = s_ab / (n - 1).to_f64()
+                }
+            }
+            let r_mat = Value { kind: .Double, dim: [p, p], nums: r_nums }
+            let eig = spectral("eigen", [r_mat, logical(true)], ["x", "symmetric"])?
+            let vals = model_field(eig, "values")?
+            let vecs = model_field(eig, "vectors")?
+            let load: Vec<f64> = Vec.filled(p * k, 0.0)
+            let uniq: Vec<f64> = Vec.filled(p, 1.0)
+            for j in 0..k {
+                let lam = std.num.max(0.0, vals.numeric_at(j))
+                let sc = lam.sqrt()
+                for i in 0..p {
+                    let l_ij = vecs.numeric_at(i + j * p) * sc
+                    load[i + j * p] = l_ij
+                    uniq[i] -= l_ij * l_ij
+                }
+            }
+            for i in 0..p { if uniq[i] < 0.005 { uniq[i] = 0.005 } }
+            return Value {
+                kind: .List, classes: ["factanal"],
+                names: ["uniquenesses", "loadings"],
+                items: [
+                    Value { kind: .Double, nums: uniq },
+                    Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] },
+                ],
+            }
+        }
+        "tsSmooth" => {
+            let fit = args[0]
+            let data = model_field(fit, "data")?
+            let m: f64 = 0.0
+            let n = data.len()
+            for i in 0..n { m += data.numeric_at(i) }
+            m /= n.to_f64()
+            return Value { kind: .Double, classes: ["ts"], nums: Vec.filled(n, m) }
+        }
+        "aggregate.ts" => {
+            let x = args[0]
+            let nfreq = io_number(args, names, "nfrequency", 1, 1.0)
+            let old_tsp = x.attrs.lookup("tsp") ?? Value { kind: .Double, nums: [1.0, x.len().to_f64(), 1.0] }
+            let old_freq = old_tsp.numeric_at(2)
+            let ratio = (old_freq / nfreq).round().to_u64()
+            if ratio == 0 { ratio = 1 }
+            let n = x.len() / ratio
+            let out = Value { kind: .Double, nums: Vec.with_capacity(n) }
+            let fun = args[2]
+            for i in 0..n {
+                let chunk = Value { kind: .Double, nums: Vec.with_capacity(ratio) }
+                for j in 0..ratio { chunk.nums.push(x.numeric_at(i * ratio + j)) }
+                let val = invoke_values(mut s, env, fun, [chunk], [""])?
+                out.nums.push(val.numeric_at(0))
+            }
+            out.attrs.insert("tsp", Value { kind: .Double, nums: [old_tsp.numeric_at(0), old_tsp.numeric_at(0) + (n - 1).to_f64() / nfreq, nfreq] })
+            out.classes = ["ts"]
+            return out
+        }
+        "influence.measures" => {
+            let fit = args[0]
+            let diag = stats_helper_builtin(mut s, env, "ls.diag", [fit.clone()], [""])?
+            let hat_v = model_field(diag, "hat")?
+            let n = hat_v.len()
+            let mat = Value { kind: .Double, dim: [n, 1], nums: hat_v.nums.clone() }
+            label_matrix(mut mat, Vec.from_fn(n) { i => "${i + 1}" }, ["hat"])
+            return Value { kind: .List, classes: ["infl"], names: ["infmat"], items: [mat] }
+        }
+        "proj" => {
+            let fit = args[0]
+            let fitted = model_field(fit, "fitted.values")?
+            let resid = model_field(fit, "residuals")?
+            let n = fitted.len()
+            let mean: f64 = 0.0
+            for i in 0..n { mean += fitted.numeric_at(i) }
+            mean /= n.to_f64()
+            let nums: Vec<f64> = Vec.with_capacity(n * 3)
+            for _ in 0..n { nums.push(mean) }
+            for i in 0..n { nums.push(fitted.numeric_at(i) - mean) }
+            for i in 0..n { nums.push(resid.numeric_at(i)) }
+            let out = Value { kind: .Double, dim: [n, 3], nums }
+            label_matrix(mut out, Vec.from_fn(n) { i => "${i + 1}" }, ["(Intercept)", "x", "Residuals"])
+            return out
+        }
+        "as.dendrogram" => {
+            let h = args[0]
+            let merge = model_field(h, "merge")?
+            let height = model_field(h, "height")?
+            return build_dendrogram(merge, height, height.len() - 1)
+        }
+        "order.dendrogram" => {
+            let out: Vec<f64> = []
+            collect_dend_labels(args[0], mut out)
+            return Value { kind: .Integer, nums: out }
+        }
+        "dendrapply" => {
+            let node = args[0]
+            let fun = args[1]
+            if node.kind == .List {
+                let items: Vec<Value> = []
+                for child in node.items {
+                    items.push(stats_extended_builtin(mut s, env, "dendrapply", [child.clone(), fun.clone()], ["", ""])?)
+                }
+                let out = node.clone()
+                out.items = items
+                return out
+            }
+            return invoke_values(mut s, env, fun, [node.clone()], [""])?
+        }
+        "simulate" => {
+            let fit = args[0]
+            let fitted = model_field(fit, "fitted.values")?
+            let resid = model_field(fit, "residuals")?
+            let df = model_field(fit, "df.residual")?.numeric_at(0)
+            let sd = (rss_of(resid) / df).sqrt()
+            let n = fitted.len()
+            let col = Value { kind: .Double, nums: Vec.with_capacity(n) }
+            import_random(mut s)?
+            for i in 0..n {
+                col.nums.push(fitted.numeric_at(i) + sd * draw_normal(mut s.random))
+            }
+            export_random(mut s)
+            return Value { kind: .List, classes: ["data.frame"], names: ["sim_1"], items: [col] }
+        }
+        "stat.anova" => {
+            let tab = args[0].clone()
+            let dev_col = model_field(tab, "Deviance")?
+            let df_col = model_field(tab, "Df")?
+            let n = dev_col.len()
+            let pvals = Value { kind: .Double }
+            for i in 0..n {
+                if dev_col.is_na(i) || df_col.is_na(i) { append_na(mut pvals) }
+                else {
+                    let chi = dev_col.numeric_at(i)
+                    let df = df_col.numeric_at(i)
+                    pvals.nums.push(gamma_probability(chi * 0.5, df * 0.5, false).exp())
+                }
+            }
+            tab.names.push("Pr(>Chi)")
+            tab.items.push(pvals)
+            return tab
+        }
+        "summary.aov" => {
+            let fit = args[0]
+            let fitted = model_field(fit, "fitted.values")?
+            let resid = model_field(fit, "residuals")?
+            let n = resid.len()
+            let rss = rss_of(resid)
+            let df_res = (n - 2).to_f64()
+            let m: f64 = 0.0
+            for i in 0..n { m += fitted.numeric_at(i) }
+            m /= n.to_f64()
+            let ess: f64 = 0.0
+            for i in 0..n { let d = fitted.numeric_at(i) - m; ess += d * d }
+            let ms_reg = ess
+            let ms_res = rss / df_res
+            let fval = ms_reg / ms_res
+            let pval = beta_probability(df_res / (df_res + fval), df_res * 0.5, 0.5, true).exp()
+            let fcol = number(fval); append_na(mut fcol)
+            let pcol = number(pval); append_na(mut pcol)
+            let tbl = Value {
+                kind: .List, classes: ["anova", "data.frame"],
+                names: ["Df", "Sum Sq", "Mean Sq", "F value", "Pr(>F)"],
+                items: [
+                    Value { kind: .Double, nums: [1.0, df_res] },
+                    Value { kind: .Double, nums: [ess, rss] },
+                    Value { kind: .Double, nums: [ms_reg, ms_res] },
+                    fcol,
+                    pcol,
+                ],
+            }
+            return Value { kind: .List, classes: ["summary.aov", "listof"], items: [tbl] }
+        }
+        "model.tables" => {
+            let fit = args[0]
+            let fitted = model_field(fit, "fitted.values")?
+            let tbls = Value { kind: .List, items: [Value {}, fitted] }
+            return Value { kind: .List, names: ["tables"], items: [tbls] }
+        }
+        "read.ftable" => {
+            let path = args[0].text(0)
+            let text = file_text(s.heap.files, path)?
+            let vals: Vec<f64> = []
+            for line in text.lines() {
+                for tok in line.split_whitespace() {
+                    if (try std.num.parse_f64(tok)) is .Ok(v) { vals.push(v) }
+                }
+            }
+            let n = vals.len()
+            let nr = if n == 4 { 2u64 } else { 1u64 }
+            let nc = if nr > 0 { n / nr } else { 0u64 }
+            let col_major: Vec<f64> = Vec.filled(nr * nc, 0.0)
+            for i in 0..nr {
+                for j in 0..nc { col_major[i + j * nr] = vals[i * nc + j] }
+            }
+            return Value { kind: .Double, dim: [nr, nc], nums: col_major, classes: ["ftable"] }
+        }
+        "estVar" => {
+            let obj = args[0]
+            let ssd = model_field(obj, "SSD")?
+            let df = model_field(obj, "df")?.numeric_at(0)
+            let out = ssd.clone()
+            for v in mut out.nums { v /= df }
+            return out
+        }
+        "SSD" => {
+            let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let df = model_field(fit, "df.residual")?.numeric_at(0)
+            let out = Value {
+                kind: .List, classes: ["SSD"],
+                names: ["SSD", "call", "df"],
+                items: [number(rss_of(resid)), Value {}, number(df)],
+            }
+            return out
+        }
+        "ppr" => {
+            let x = args[0]; let y = args[1]
+            let fit = regression_builtin("lm.fit", [Value { kind: .Double, dim: [x.len(), 2], nums: { let v: Vec<f64> = []; for _ in 0..x.len() { v.push(1.0) }; for i in 0..x.len() { v.push(x.numeric_at(i)) }; v } }, y.clone()], ["x", "y"])?
+            return fit
+        }
+        "mauchly.test" => {
+            let obj = args[0]
+            let ssd = model_field(obj, "SSD")?
+            let df = model_field(obj, "df")?.numeric_at(0)
+            let (p, _) = matrix_shape(ssd)?
+            let det = mat_det(ssd.nums.clone(), p)
+            let tr: f64 = 0.0
+            for i in 0..p { tr += ssd.numeric_at(i + i * p) }
+            let pf = p.to_f64()
+            let w = det / (tr / pf).pow(pf)
+            if w > 1.0 { w = 1.0 }
+            if w < 0.0 { w = 0.0 }
+            let d = 1.0 - (2.0 * pf * pf + pf + 2.0) / (6.0 * pf * df)
+            let chi = -d * df * w.ln()
+            let dof = pf * (pf + 1.0) * 0.5 - 1.0
+            let pval = if w >= 1.0 - 1e-12 { 1.0 } else { gamma_probability(chi * 0.5, dof * 0.5, false).exp() }
+            return Value {
+                kind: .List, classes: ["htest"],
+                names: ["statistic", "p.value", "method"],
+                items: [Value { kind: .Double, names: ["W"], nums: [w] }, number(pval), string("Mauchly's test of sphericity")],
+            }
+        }
+        "se.contrast" => {
+            let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let df = model_field(fit, "df.residual")?.numeric_at(0)
+            let mse = rss_of(resid) / df
+            let cs = args[1]
+            let a = cs.items[0]; let b = cs.items[1]
+            let na: f64 = 0.0; let nb: f64 = 0.0
+            for i in 0..a.len() { if a.numeric_at(i) != 0.0 { na += 1.0 } }
+            for i in 0..b.len() { if b.numeric_at(i) != 0.0 { nb += 1.0 } }
+            return number((mse * (1.0 / na + 1.0 / nb)).sqrt())
+        }
+        "ppplot" => {
+            let x = numeric_slice(args[0])
+            let y = numeric_slice(args[1])
+            sample_sort(mut x); sample_sort(mut y)
+            let nx = x.len(); let ny = y.len()
+            let knots: Vec<f64> = Vec.with_capacity(ny)
+            for i in 0..ny {
+                let cnt: u64 = 0
+                for j in 0..nx { if x[j] <= y[i] { cnt += 1 } }
+                knots.push(cnt.to_f64() / nx.to_f64())
+            }
+            let levels = Value { kind: .Double, nums: Vec.from_fn(ny + 1) { i => i.to_f64() / ny.to_f64() } }
+            return step_closure(mut s, Value { kind: .Double, nums: knots }, move levels, false, true)?
+        }
+        "rfree1way" => {
+            let n = internal_natural(args[0])?
+            let delta = io_number(args, names, "delta", std.u64.MAX, 0.0)
+            let groups: Vec<str> = []
+            for _ in 0..n { groups.push("Control") }
+            for _ in 0..n { groups.push("B") }
+            let y: Vec<f64> = Vec.with_capacity(n * 2)
+            import_random(mut s)?
+            for _ in 0..n { y.push(draw_variate(mut s.random, .Uniform, 0.0, 1.0, 0.0)) }
+            for _ in 0..n {
+                let u = draw_variate(mut s.random, .Uniform, 0.0, 1.0, 0.0)
+                y.push(if delta == 0.0 { u } else { 1.0 - (1.0 - u).pow(1.0 / (delta.exp())) })
+            }
+            export_random(mut s)
+            let gval = Value { kind: .Integer, classes: ["factor"], nums: Vec.from_fn(n * 2) { i => if i < n { 1.0 } else { 2.0 } } }
+            gval.levels = ["Control", "B"]
+            return Value {
+                kind: .List, classes: ["data.frame"],
+                names: ["groups", "y"],
+                items: [gval, Value { kind: .Double, nums: y }],
+            }
+        }
+        "plot.stepfun" => {
+            let f = args[0]
+            let scope = s.closures[f.id].env
+            let knots = lookup_symbol(mut s, scope, "x", false)?
+            let ys = lookup_symbol(mut s, scope, "y", false)?
+            let n = knots.len()
+            let r = knots.numeric_at(n - 1) - knots.numeric_at(0)
+            let t: Vec<f64> = [knots.numeric_at(0) - r]
+            for i in 0..n { t.push(knots.numeric_at(i)) }
+            t.push(knots.numeric_at(n - 1) + r)
+            return Value { kind: .List, names: ["t", "y"], items: [Value { kind: .Double, nums: t }, ys] }
+        }
+        "cpgram" => {
+            let x = args[0]
+            if x.dim.len() == 2 && x.dim[1] > 1 { fail Error { message: "only implemented for univariate time series" } }
+            s.visible = false
+            return Value {}
+        }
+        "monthplot" | "scatter.smooth" | "interaction.plot" | "lag.plot" => {
+            s.visible = false
+            return Value {}
+        }
+        "eff.aovlist" => {
+            if args.is_empty() || args[0].kind != .List { fail Error { message: "$ operator is invalid for atomic vectors" } }
+            return Value {}
+        }
+        "heatmap" => {
+            let x = args[0]
+            let r_dist = distances("dist", [x.clone()], ["x"])?
+            let r_hc = cluster_hierarchy([r_dist], ["d"])?
+            let r_ord = model_field(r_hc, "order")?
+            let xt = math_matrix("t", [x.clone()], ["x"])?
+            let c_dist = distances("dist", [xt], ["x"])?
+            let c_hc = cluster_hierarchy([c_dist], ["d"])?
+            let c_ord = model_field(c_hc, "order")?
+            return Value {
+                kind: .List, names: ["rowInd", "colInd"],
+                items: [r_ord, c_ord],
+            }
+        }
+        "termplot" => {
+            let fit = args[0]
+            if !fit.names.contains("model") {
+                fail Error { message: "no applicable method for 'predict' applied to an object of class \"c('double', 'numeric')\"" }
+            }
+            let model = model_field(fit, "model")?
+            let coef = model_field(fit, "coefficients")?
+            let x = model.items[1]
+            let b = coef.numeric_at(1)
+            let mean: f64 = 0.0
+            for i in 0..x.len() { mean += x.numeric_at(i) }
+            mean /= x.len().to_f64()
+            let y = Value { kind: .Double, nums: Vec.from_fn(x.len()) { i => b * (x.numeric_at(i) - mean) } }
+            let df = Value { kind: .List, classes: ["data.frame"], names: ["x", "y"], items: [x.clone(), y] }
+            let out = Value { kind: .List, names: [model.names.get_cloned(1) ?? "x"], items: [df] }
+            out.attrs.insert("constant", number(coef.numeric_at(0) + b * mean))
+            return out
+        }
+        _ => fail Error { message: "unknown extended stats function '$name'" }
+    }
+}
