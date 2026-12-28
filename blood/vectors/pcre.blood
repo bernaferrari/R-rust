@@ -410,6 +410,7 @@ priv fn pcre_diagnose(source: str) -> Option<(str, u64)> {
             just_quantified = false
         }
     }
+    if depth > 0 { return .Some(("missing closing parenthesis", len)) }
     .None
 }
 
@@ -1112,6 +1113,12 @@ priv fn pcre_eq_text(a: str, b: str, caseless: bool) -> bool {
     std.text.lower(a) == std.text.lower(b)
 }
 
+priv fn pcre_prev_char_start(s: str, pos: u64) -> u64 {
+    let prev = pos - 1
+    while prev > 0 && !s.is_char_boundary(prev) { prev -= 1 }
+    prev
+}
+
 priv fn pcre_is_word_char(s: str, pos: u64, ucp: bool) -> bool {
     if pos >= s.len() || !s.is_char_boundary(pos) { return false }
     let dec = std.text.decode_char(s, pos)
@@ -1157,12 +1164,12 @@ priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: b
                 '$' => pos == text.len() || (pos + 1 == text.len() && text.byte(pos) == '\n') || (multiline && text.byte(pos) == '\n')
                 'G' => pos == start
                 'b' => {
-                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1, ucp) } else { false }
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pcre_prev_char_start(text, pos), ucp) } else { false }
                     let cur_w = pcre_is_word_char(text, pos, ucp)
                     prev_w != cur_w
                 }
                 'B' => {
-                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1, ucp) } else { false }
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pcre_prev_char_start(text, pos), ucp) } else { false }
                     let cur_w = pcre_is_word_char(text, pos, ucp)
                     prev_w == cur_w
                 }

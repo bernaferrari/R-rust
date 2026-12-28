@@ -52,7 +52,7 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     if (weights.kind != .Null && weights.len() != n) || (offset.kind != .Null && offset.len() != n) {
         fail Error { message: "variable lengths differ" }
     }
-    let labels = if data.classes.contains("data.frame") { attribute(data, "row.names").strings } else { axis_labels(design, 0) }
+    let labels = if data.classes.contains("data.frame") { coerce_vector(attribute(data, "row.names"), .Character).strings } else { axis_labels(design, 0) }
     let indices = if selection.kind is .Null { positions(n) } else { subscripts(selection, n, labels)? }
     let action = if argument(names, "na.action", std.u64.MAX) is .Some(j) { args[j].text(0) } else { "na.omit" }
     let omitted = Value { kind: .Integer }

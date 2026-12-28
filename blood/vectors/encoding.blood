@@ -297,7 +297,23 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
                 if sbcs_encode_cp(to, cp) is .Some(b) {
                     raw_bytes.push(b)
                 } else if sub_str is .Some(ss) {
-                    for b in std.bytes.of_str(ss) { raw_bytes.push(b) }
+                    let repl = if ss == "byte" {
+                        if cp <= 255 && from != "UTF-8" {
+                            hex_byte_tag(cp.to_u8())
+                        } else {
+                            let tag = ""
+                            for eb in std.bytes.of_str(std.text.from_scalar(cp)) {
+                                tag.push(hex_byte_tag(eb))
+                            }
+                            tag
+                        }
+                    } else if ss == "Unicode" {
+                        let hx = std.text.upper(std.text.fmt_hex_u64(cp.to_u64(), 4))
+                        "<U+$hx>"
+                    } else {
+                        ss.clone()
+                    }
+                    for b in std.bytes.of_str(repl) { raw_bytes.push(b) }
                 } else { invalid = true; break }
             }
         }

@@ -19,6 +19,44 @@ priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         }
         return construct_matrix(name, missing(.Logical), args, names)?
     }
+    if name == "diag<-" {
+        if args.len() < 2 { fail Error { message: "replacement value is missing" } }
+        let x = args[0]
+        let value = args[args.len() - 1]
+        if x.dim.len() != 2 { fail Error { message: "only matrix diagonals can be replaced" } }
+        let (rows, cols) = matrix_shape(x)?
+        let m = std.num.min(rows, cols)
+        if m == 0 && value.len() == 0 { return x.clone() }
+        if value.len() != 1 && value.len() != m {
+            fail Error { message: "replacement diagonal has wrong length" }
+        }
+        let target_kind: Type = if x.kind == .Complex || value.kind == .Complex { .Complex }
+            else if x.kind == .Character || value.kind == .Character { .Character }
+            else if x.kind == .Double || value.kind == .Double { .Double }
+            else if x.kind == .Integer || value.kind == .Integer { .Integer }
+            else { .Logical }
+        let out = if x.kind == target_kind { x.clone() } else {
+            let c = coerce_vector(x, target_kind)
+            c.dim = x.dim.clone()
+            c.attrs = x.attrs.clone()
+            c
+        }
+        let cv = if value.kind == target_kind { value.clone() } else { coerce_vector(value, target_kind) }
+        for i in 0..m {
+            let idx = i * (rows + 1)
+            let k = i % cv.len()
+            if target_kind == .Character {
+                out.strings[idx] = cv.text(k)
+                if cv.is_na(k) { out.mark_na(idx) }
+            } else if cv.is_na(k) {
+                out.mark_na(idx)
+            } else {
+                out.nums[idx] = cv.nums[k]
+                if target_kind == .Complex { out.imag[idx] = cv.imag[k] }
+            }
+        }
+        return out
+    }
     if name == "diag" {
         if args.is_empty() { fail Error { message: "argument \"nrow\" is missing, with no default" } }
         if argument(names, "x", 0) is .Some(k) { return diagonal(args[k], args, names)? }

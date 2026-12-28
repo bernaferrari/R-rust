@@ -1326,6 +1326,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
             let res = numeric(name, args, names)?
+            if name == "chol" && res is .Some(m) && m.attrs.get_view("rank") is .Some(rk) && m.dim.len() == 2 && rk.numeric_at(0) < m.dim[0].to_f64() {
+                signal(mut s, "warning", "the matrix is either rank-deficient or not positive definite")?
+            }
             if name == "matrix" && res is .Some(m) && argument(names, "data", 0) is .Some(di) && args[di].kind != .Missing {
                 let dlen = args[di].len()
                 let rows = m.dim.get_cloned(0) ?? 0

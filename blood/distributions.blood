@@ -362,7 +362,13 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
         },
         .Exponential => log_tail(-a * std.num.max(x, 0.0), !lower),
         .Weibull => log_tail(-(std.num.max(x, 0.0) / b).pow(a), !lower),
-        .Gamma => gamma_probability(x / b, a, lower),
+        .Gamma => {
+            if b.is_infinite() {
+                if x.is_infinite() { std.f64.NAN } else { log_boundary(!lower) }
+            } else {
+                gamma_probability(x / b, a, lower)
+            }
+        },
         .ChiSquare => gamma_probability(x / 2.0, a / 2.0, lower),
         .Beta => beta_probability(x, a, b, lower),
         .Student => {

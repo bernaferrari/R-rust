@@ -38,6 +38,11 @@ priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names
         }
         "Renctest" => {
             let out = a.clone()
+            if !out.is_empty() && out[0].kind == .Character {
+                out[0].bytes.clear()
+                out[0].latin1.clear()
+                out[0].utf8.clear()
+            }
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "check_nonASCII" => {

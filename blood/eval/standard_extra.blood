@@ -32,7 +32,7 @@ priv fn standard_extra_name(name: str) -> bool {
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
         "q" | "quit" | "RNGversion" | "Sys.timezone" | "sessionInfo" | "count.fields" |
         "print.table" | ".deparseOpts" | "txtProgressBar" | "setTxtProgressBar" | "getTxtProgressBar" |
-        "curve" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
+        "curve" | "append" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -190,6 +190,22 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let _ = invoke_values(mut s, env, setter, [args[1].clone()], [""])?
             s.visible = false
             return prev
+        }
+        "append" => {
+            if args.len() < 2 { fail Error { message: "argument \"values\" is missing, with no default" } }
+            let x = args[0]
+            let values = args[1]
+            let leng = x.len()
+            let after_raw = numeric_arg(args, names, "after", 2, leng.to_f64())
+            if after_raw.is_nan() || after_raw < 0.0 {
+                return concatenate([values.clone(), x.clone()], [])?
+            }
+            let after = if after_raw >= leng.to_f64() { leng } else { after_raw.trunc().to_u64() }
+            if after == 0 { return concatenate([values.clone(), x.clone()], [])? }
+            if after >= leng { return concatenate([x.clone(), values.clone()], [])? }
+            let left_idx: Vec<u64> = Vec.from_fn(after) { i => i }
+            let right_idx: Vec<u64> = Vec.from_fn(leng - after) { i => after + i }
+            return concatenate([gather(x, left_idx, true), values.clone(), gather(x, right_idx, true)], [])?
         }
         "curve" => {
             if args.is_empty() { fail Error { message: "argument \"expr\" is missing, with no default" } }
