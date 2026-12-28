@@ -661,6 +661,14 @@ priv fn dput_write_language(mut db: DeparseBuf, x: Value) {
     db_push(mut db, ")")
 }
 
+priv fn is_dput_int_seq(v: Value) -> bool {
+    if !(v.kind is .Integer && v.na.is_empty() && v.len() > 1) { return false }
+    let by = v.nums[1] - v.nums[0]
+    if by.abs() != 1.0 { return false }
+    for i in 1..v.len() { if v.nums[i] != v.nums[i - 1] + by { return false } }
+    true
+}
+
 priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     if x.s4 { db_push(mut db, deparse_instance(x)); return }
     if x.kind is .Language | .Symbol {
@@ -687,6 +695,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         if attrs.names[i] != "names" { has_struct = true; break }
     }
     if has_struct { db_push(mut db, "structure(") }
+    let lift_names = has_struct && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() && (is_dput_int_seq(x) || x.name_na.contains(true))
     if x.kind is .List {
         let head = if x.pairlist { "pairlist(" } else { "list(" }
         db_push(mut db, head)
@@ -730,14 +739,37 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
             db.indent -= 1
         }
         db_push(mut db, ")")
+    } else if lift_names {
+        let plain = x.clone()
+        plain.names.clear()
+        plain.name_na.clear()
+        dput_write_atomic(mut db, plain)
     } else {
         dput_write_atomic(mut db, x)
     }
     if has_struct {
         let defer_class = x.classes.contains("data.frame") && attrs.names.contains("row.names")
+        let factor_contrasts = x.classes.contains("factor") && attrs.names.contains("contrasts")
         let class_idx: Option<u64> = .None
+        if lift_names {
+            for i in 0..attrs.len() {
+                if attrs.names[i] == "names" {
+                    db_push(mut db, ", names = ")
+                    dput_write_value(mut db, attrs.items[i], false)
+                }
+            }
+        }
+        if factor_contrasts {
+            for i in 0..attrs.len() {
+                if attrs.names[i] == "contrasts" {
+                    db_push(mut db, ", contrasts = ")
+                    dput_write_value(mut db, attrs.items[i], false)
+                }
+            }
+        }
         for i in 0..attrs.len() {
             if attrs.names[i] == "names" { continue }
+            if factor_contrasts && attrs.names[i] == "contrasts" { continue }
             if defer_class && attrs.names[i] == "class" {
                 class_idx = .Some(i)
                 continue

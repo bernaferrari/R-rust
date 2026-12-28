@@ -1054,6 +1054,60 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     fail Error { message, call }
                 }
             }
+            if name == "[<-" && call_args.len() <= 3 && !call_args.is_empty() &&
+                !call_args[0].classes.contains("data.frame") && !call_args[0].pairlist &&
+                call_args[0].kind != .Language && !call_args[0].is_reference() {
+                let v = call_args[0]
+                let rhs = call_args[call_args.len() - 1]
+                let boxed = recursive_value(v) && (rhs.kind is .Null || rhs.is_reference() || rhs.kind == .Language)
+                if !boxed && rhs.len() > 0 {
+                    let sel_len = if call_args.len() == 2 {
+                        v.len()
+                    } else {
+                        let lbls = if v.dim.len() == 1 { axis_labels(v, 0) } else { v.names.clone() }
+                        (replacement_indices(v, call_args, mut lbls, false) catch { Error { .. } => [] }).len()
+                    }
+                    if sel_len > 0 && sel_len % rhs.len() != 0 {
+                        signal(mut s, "warning", "number of items to replace is not a multiple of replacement length")?
+                    }
+                }
+            }
+            if (name is "as.numeric" | "as.double" | "as.integer") && !call_args.is_empty() && out is .Some(res) {
+                let src = call_args[0]
+                if src.kind == .Character {
+                    let warned = false
+                    for i in 0..res.len() {
+                        if !src.is_na(i) && res.is_na(i) { warned = true; break }
+                    }
+                    if warned { signal(mut s, "warning", "NAs introduced by coercion")? }
+                } else if src.kind == .Complex {
+                    let warned = false
+                    for i in 0..src.len() {
+                        if src.is_na(i) { continue }
+                        let rv = src.nums.get_cloned(i) ?? 0.0
+                        let iv = src.imag.get_cloned(i) ?? 0.0
+                        if !rv.is_nan() && !iv.is_nan() && iv != 0.0 { warned = true; break }
+                    }
+                    if warned { signal(mut s, "warning", "imaginary parts discarded in coercion")? }
+                }
+            }
+            if name == "as.raw" && !call_args.is_empty() {
+                let src = call_args[0]
+                let warned = false
+                for i in 0..src.len() {
+                    if src.is_na(i) { warned = true; break }
+                    if src.kind == .Character {
+                        let txt = src.text(i).trim()
+                        let v = if parse_hex_numeric(txt) is .Some(hx) { hx }
+                            else { std.num.parse_f64(txt) catch { std.Malformed { .. } => std.f64.NAN } }
+                        if v.is_nan() || !v.is_finite() || v < 0.0 || v >= 256.0 { warned = true; break }
+                    } else if src.is_numeric() || src.kind == .Complex {
+                        let rv = src.numeric_at(i)
+                        if !rv.is_finite() || rv < 0.0 || rv >= 256.0 { warned = true; break }
+                    }
+                }
+                if warned { signal(mut s, "warning", "out-of-range values treated as 0 in coercion to raw")? }
+            }
             if sync_env && name.ends_with("<-") && out is .Some(updated) && updated.kind == .Environment && updated.id == fid {
                 s.frames[fid].env_attrs = updated.attrs.clone()
                 s.frames[fid].env_classes = updated.classes.clone()

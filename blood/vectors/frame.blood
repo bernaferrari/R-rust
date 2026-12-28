@@ -113,16 +113,31 @@ priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value f
         }
     } else {
         let seen: Set<str> = Set.new()
+        let seen_missing = false
         let indices: Vec<u64> = []
         let absent = false
         for i in 0..data.len() {
-            if data.is_na(i) || is_missing_level(data, i) { absent = true; continue }
+            if data.is_na(i) { absent = true; continue }
+            if is_missing_level(data, i) {
+                if keep_missing && !seen_missing {
+                    seen_missing = true
+                    indices.push(i)
+                }
+                continue
+            }
             let label = factor_label(data, i)
             if !excluded.contains(label) && seen.insert(move label) { indices.push(i) }
         }
         indices.sort_by { a, b => vector_order(data, a, b) }
-        for i in indices { out.levels.push(factor_label(data, i)) }
-        if absent && keep_missing {
+        for i in indices {
+            if is_missing_level(data, i) {
+                out.missing_level = .Some(out.levels.len())
+                out.levels.push("<NA>")
+            } else {
+                out.levels.push(factor_label(data, i))
+            }
+        }
+        if absent && keep_missing && out.missing_level.is_none() {
             out.missing_level = .Some(out.levels.len())
             out.levels.push("<NA>")
         }

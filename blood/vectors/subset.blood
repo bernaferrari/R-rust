@@ -75,6 +75,9 @@ priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
         out.classes = v.classes.clone()
         out.levels = v.levels.clone()
         out.missing_level = v.missing_level
+        if v.attrs.lookup("contrasts") is .Some(contr) {
+            out.attrs.insert("contrasts", move contr)
+        }
     } else if v.classes.contains("Date") || v.classes.contains("POSIXct") || v.classes.contains("difftime") {
         out.classes = v.classes.clone()
         for key in ["tzone", "units"] {
@@ -203,6 +206,43 @@ priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>, si
             fail Error { message: "subscript out of bounds" }
         }
         return [0]
+    }
+    if single && args[1].kind == .Integer {
+        if args[1].len() != 1 || args[1].is_na(0) {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        let iv = args[1].numeric_at(0).trunc().to_i64()
+        if iv > 0 { return [(iv - 1).to_u64()] }
+        if iv == 0 || v.len() < 2 {
+            fail Error { message: "attempt to select less than one element in integerOneIndex" }
+        }
+        if v.len() == 2 && iv > -3 { return [(2 + iv).to_u64()] }
+        fail Error { message: "attempt to select more than one element in integerOneIndex" }
+    }
+    if single && args[1].kind == .Double {
+        if args[1].len() != 1 || args[1].is_na(0) || args[1].is_nan(0) {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        let dv = args[1].numeric_at(0)
+        if !dv.is_finite() {
+            fail Error { message: "[[ ]] subscript out of bounds" }
+        }
+        if dv >= 1.0 {
+            let raw_idx = dv - 1.0
+            if raw_idx >= MAX_LENGTH.to_f64() {
+                if raw_idx < 9223372036854775807.0 {
+                    let req = raw_idx.to_u64() + 1
+                    fail Error { message: "cannot allocate vector of length $req" }
+                }
+                fail Error { message: "vector too large" }
+            }
+            return [raw_idx.to_u64()]
+        }
+        if dv > -1.0 || v.len() < 2 {
+            fail Error { message: "attempt to select less than one element in OneIndex <real>" }
+        }
+        if v.len() == 2 && dv > -3.0 { return [(2.0 + dv.trunc()).to_u64()] }
+        fail Error { message: "attempt to select more than one element in OneIndex <real>" }
     }
     if args[1].kind != .Character { return subscripts(args[1], v.len(), labels)? }
     if args[1].len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }

@@ -167,14 +167,23 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
         }
         .Raw => out.nums.push(if n >= 0.0 && n < 256.0 { n.trunc() } else { 0.0 })
         .Integer => {
-            if n > -2147483648.0 && n < 2147483648.0 { out.nums.push(n.trunc()) }
+            let im = if v.kind == .Complex { v.imag.get_cloned(i) ?? 0.0 } else { 0.0 }
+            if !std.f64.is_nan(n) && !std.f64.is_nan(im) && n > -2147483648.0 && n < 2147483648.0 { out.nums.push(n.trunc()) }
             else { append_na(mut out) }
         }
         .Complex => {
             out.nums.push(n)
             out.imag.push(v.imag.get_cloned(i) ?? 0.0)
         }
-        .Double => out.nums.push(n)
+        .Double => {
+            if v.kind == .Complex {
+                let im = v.imag.get_cloned(i) ?? 0.0
+                if std.f64.is_nan(n) || std.f64.is_nan(im) { append_na(mut out) }
+                else { out.nums.push(n) }
+            } else {
+                out.nums.push(n)
+            }
+        }
         _ => {}
     }
 }

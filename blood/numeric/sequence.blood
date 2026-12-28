@@ -11,13 +11,28 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         return range_value(range_kind(1.0,n.to_f64()),1.0,1.0,n)?
     }
     if name == ":" && args.len() != 2 { fail Error { message: "':' requires two arguments" } }
+    if name == ":" {
+        for k in 0..2 {
+            if args[k].is_numeric() && args[k].len() > 0 && (args[k].is_na(0) || args[k].is_nan(0)) {
+                fail Error { message: "NA/NaN argument" }
+            }
+        }
+    }
     if args.len() == 1 && names[0].is_empty() {
         let x = args[0]
         if x.len() != 1 || x.kind == .Logical {
             return range_value(range_kind(1.0,x.len().to_f64()),1.0,1.0,x.len())?
         }
+        if x.is_numeric() && (x.is_na(0) || x.is_nan(0) || !x.numeric_at(0).is_finite()) {
+            fail Error { message: "'from' must be a finite number" }
+        }
         let to = math_arg(args, names, "to", 0, 1.0)?
         return unit_sequence(1.0, to)?
+    }
+    if name != ":" && argument(names, "from", 0) is .Some(fi) {
+        if args[fi].is_numeric() && args[fi].len() > 0 && (args[fi].is_na(0) || args[fi].is_nan(0) || !args[fi].numeric_at(0).is_finite()) {
+            fail Error { message: "'from' must be a finite number" }
+        }
     }
     let start = math_arg(args, names, "from", 0, 1.0)?
     let end = math_arg(args, names, "to", 1, 1.0)?
@@ -65,7 +80,11 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
 }
 
 priv fn unit_sequence(start: f64, end: f64) -> Value fails { Error } {
-    let n = compact_count(((end - start).abs() + 1e-7).floor() + 1.0)?
+    let span = ((end - start).abs() + 1e-7).floor() + 1.0
+    if !span.is_finite() || span > 9007199254740992.0 {
+        fail Error { message: "result would be too long a vector" }
+    }
+    let n = compact_count(span)?
     let kind: Type = if fits_integer(start) && end.abs() <= 2147483647.0 { .Integer } else { .Double }
     make_sequence(start, if start <= end { 1.0 } else { -1.0 }, n, kind, .None)?
 }

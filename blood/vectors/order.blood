@@ -58,7 +58,15 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
 // Numeric equality compares exact binary values, including signed zero.
 priv fn match_key(x: Value, i: u64, kind: Type) -> str {
     if x.is_na(i) { return "N" }
-    if kind is .Character || x.kind is .List { return "s${factor_label(x, i)}" }
+    if kind is .Character { return "s${factor_label(x, i)}" }
+    if x.kind == .Complex {
+        let r = x.nums.get_cloned(i) ?? 0.0
+        let im = x.imag.get_cloned(i) ?? 0.0
+        let rk = if r.is_nan() { "NaN" } else if r == 0.0 { "0" } else { "${r.to_bits()}" }
+        let ik = if im.is_nan() { "NaN" } else if im == 0.0 { "0" } else { "${im.to_bits()}" }
+        return "$rk/$ik"
+    }
+    if x.kind is .List { return "s${factor_label(x, i)}" }
     if x.is_nan(i) { return "n" }
     if i >= x.nums.len() { return "r${x.id}" }
     let real = if x.nums[i] == 0.0 { 0 } else { x.nums[i].to_bits() }
@@ -172,6 +180,33 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     }
     if args.len() < 2 { fail Error { message: "argument 'y' is missing, with no default" } }
     let y = args[1]
+    if name == "match" || name == "%in%" {
+        let mkind = if x.classes.contains("factor") || y.classes.contains("factor") ||
+            x.kind is .List | .Expression || y.kind is .List | .Expression {
+            Type.Character
+        } else { common_type(x.kind, y.kind) }
+        let xv = if x.kind == mkind && !x.classes.contains("factor") { x.clone() } else { coerce_vector(x, mkind) }
+        let yv = if y.kind == mkind && !y.classes.contains("factor") { y.clone() } else { coerce_vector(y, mkind) }
+        let mtable: Map<str, u64> = Map.new()
+        for j in 0..yv.len() {
+            let key = match_key(yv, j, mkind)
+            if !mtable.contains(key) { mtable.insert(move key, j) }
+        }
+        if name == "match" && argument(names, "incomparables", 3) is .Some(k) {
+            let excluded = coerce_vector(args[k], mkind)
+            for j in 0..excluded.len() { let _ = mtable.remove(match_key(excluded, j, mkind)) }
+        }
+        let nomatch = numeric_arg(args, names, "nomatch", 2, std.f64.NAN)
+        let out = Value { kind: if name == "match" { .Integer } else { .Logical } }
+        for i in 0..xv.len() {
+            let found = mtable.lookup(match_key(xv, i, mkind))
+            if name == "%in%" { out.nums.push(if found.is_some() { 1.0 } else { 0.0 }) }
+            else if found is .Some(k) { out.nums.push((k + 1).to_f64()) }
+            else if nomatch.abs() < 2147483648.0 { out.nums.push(nomatch.trunc()) }
+            else { append_na(mut out) }
+        }
+        return out
+    }
     let kind = if x.classes.contains("factor") || y.classes.contains("factor") {
         Type.Character
     } else { common_type(x.kind, y.kind) }
@@ -222,24 +257,32 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         fail Error { message:"attempt to replicate an object of type 'pairlist'" }
     }
     if x.is_reference() { fail Error { message: "attempt to replicate an object of type '${storage_name(x.kind)}'" } }
-    let each = checked_length(numeric_arg(args, names, "each", 3, 1.0))?
+    let each = checked_length(numeric_arg(args, names, "each", 3, 1.0)) catch {
+        Error { .. } => fail Error { message: "invalid 'each' argument" }
+    }
     let length = argument(names, "length.out", if name == "rep_len" { 1 } else { 2 })
     let indices: Vec<u64> = []
     let stride = each * x.len()
     if length is .Some(k) {
         if args[k].is_na(0) { fail Error { message: "invalid 'length.out' argument" } }
-        let n = checked_length(args[k].nums.get_cloned(0) ?? -1.0)?
+        let n = checked_length(args[k].nums.get_cloned(0) ?? -1.0) catch {
+            Error { .. } => fail Error { message: "invalid 'length.out' argument" }
+        }
         for i in 0..n { indices.push(if stride == 0 { NA_INDEX } else { (i % stride) / each }) }
     } else if argument(names, "times", 1) is .Some(k) {
         let times = args[k]
         if times.len() == 1 {
-            let value = checked_length(numeric_arg(args, names, "times", 1, -1.0))?
+            let value = checked_length(numeric_arg(args, names, "times", 1, -1.0)) catch {
+                Error { .. } => fail Error { message: "invalid 'times' argument" }
+            }
             if value > 0 && stride > MAX_LENGTH / value { fail Error { message: "vector too large" } }
             for i in 0..(stride * value) { indices.push((i % stride) / each) }
         } else if times.len() == stride && times.is_numeric() {
             for i in 0..stride {
                 if times.is_na(i) { fail Error { message: "invalid 'times' argument" } }
-                let count = checked_length(times.nums[i])?
+                let count = checked_length(times.nums[i]) catch {
+                    Error { .. } => fail Error { message: "invalid 'times' argument" }
+                }
                 if count > MAX_LENGTH - indices.len() { fail Error { message: "vector too large" } }
                 for _ in 0..count { indices.push(i / each) }
             }

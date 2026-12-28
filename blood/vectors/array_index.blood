@@ -121,8 +121,10 @@ priv fn array_subset(x: Value, args: Vec<Value>, selectors: Vec<u64>, single: bo
     for axis in keep {
         let item = Value {}
         if axis < labels.items.len() && labels.items[axis].kind == .Character {
-            item = gather(labels.items[axis],selection.axes[axis],false)
-            named = true
+            if !selection.axes[axis].is_empty() {
+                item = gather(labels.items[axis],selection.axes[axis],false)
+                named = true
+            }
         }
         if vector {
             out.names = item.strings.clone()
