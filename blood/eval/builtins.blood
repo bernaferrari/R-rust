@@ -829,6 +829,81 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return out
         }
     }
+    if name == "rbind" && !args.is_empty() {
+        let any_df = false
+        for a in args { if a.classes.contains("data.frame") { any_df = true; break } }
+        if any_df {
+            let col_names: Vec<str> = []
+            let cols: Vec<Value> = []
+            let total_rows: u64 = 0
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") == "deparse.level" { continue }
+                let a = args[i]
+                if a.kind == .Null { continue }
+                if a.classes.contains("data.frame") {
+                    let r = frame_rows(a)
+                    if cols.is_empty() {
+                        for j in 0..a.items.len() {
+                            col_names.push(a.names.get_cloned(j) ?? "V${j + 1}")
+                            cols.push(a.items[j].clone())
+                        }
+                        total_rows = r
+                    } else {
+                        if a.items.len() != cols.len() {
+                            fail Error { message: "numbers of columns of arguments do not match" }
+                        }
+                        if r == 0 { continue }
+                        for j in 0..cols.len() {
+                            let ci = name_index(a.names, col_names[j], false)
+                            let src = if ci != NA_INDEX { a.items[ci] } else { a.items[j] }
+                            cols[j] = concatenate([cols[j].clone(), src.clone()], [])?
+                        }
+                        total_rows += r
+                    }
+                } else if a.dim.len() == 2 {
+                    let (nr, nc) = matrix_shape(a)?
+                    if cols.is_empty() {
+                        for j in 0..nc {
+                            let col = Value { kind: a.kind }
+                            for ri in 0..nr { append_element(mut col, a, ri + j * nr) }
+                            col_names.push("V${j + 1}")
+                            cols.push(move col)
+                        }
+                        total_rows = nr
+                    } else {
+                        if nc != cols.len() {
+                            fail Error { message: "numbers of columns of arguments do not match" }
+                        }
+                        if nr == 0 { continue }
+                        for j in 0..nc {
+                            let col = Value { kind: a.kind }
+                            for ri in 0..nr { append_element(mut col, a, ri + j * nr) }
+                            cols[j] = concatenate([cols[j].clone(), col], [])?
+                        }
+                        total_rows += nr
+                    }
+                } else {
+                    if a.len() == 0 { continue }
+                    if cols.is_empty() {
+                        for j in 0..a.len() {
+                            col_names.push("V${j + 1}")
+                            cols.push(a.at(j))
+                        }
+                        total_rows = 1
+                    } else {
+                        for j in 0..cols.len() {
+                            let item = a.at(j % a.len())
+                            cols[j] = concatenate([cols[j].clone(), item], [])?
+                        }
+                        total_rows += 1
+                    }
+                }
+            }
+            let out = build_data_frame(cols, col_names)?
+            out.attrs.insert("row.names", row_numbers(total_rows))
+            return out
+        }
+    }
     if name == "sprintf" && args.len() >= 2 && args[0].kind == .Character && args[0].len() > 0 {
         let coerced = args.clone()
         // Determine each argument slot's conversion code from fmt[0] so S3

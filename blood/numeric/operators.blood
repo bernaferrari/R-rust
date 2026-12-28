@@ -151,8 +151,31 @@ priv fn complex_operation(op: str, a: f64, ia: f64, b: f64, ib: f64) -> (f64, f6
         "*" => (a * b - ia * ib, a * ib + ia * b)
         "/" => complex_quotient(a,ia,b,ib)
         _ => {
+            if ib == 0.0 && b == 0.0 { return (1.0, 0.0) }
+            if ib == 0.0 && b == 1.0 { return (a, ia) }
             if ib == 0.0 && b == -1.0 { return complex_quotient(1.0,0.0,a,ia) }
             if ib == 0.0 && b == 2.0 { return (a*a-ia*ia,2.0*a*ia) }
+            if ib == 0.0 && a.is_finite() && ia.is_finite() && b == b.trunc() && b > 0.0 && b <= 64.0 {
+                let exp = b.to_u64()
+                let res_r = 1.0
+                let res_i = 0.0
+                let cur_r = a
+                let cur_i = ia
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        let nr = res_r * cur_r - res_i * cur_i
+                        let ni = res_r * cur_i + res_i * cur_r
+                        res_r = nr; res_i = ni
+                    }
+                    exp >>= 1
+                    if exp > 0 {
+                        let cr = cur_r * cur_r - cur_i * cur_i
+                        let ci = 2.0 * cur_r * cur_i
+                        cur_r = cr; cur_i = ci
+                    }
+                }
+                return (res_r, res_i)
+            }
             if a == 0.0 && ia == 0.0 && ib == 0.0 { return (a.pow(b), 0.0) }
             let r = a.hypot(ia).ln()
             let theta = ia.atan2(a)

@@ -110,26 +110,34 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                         } else if ch is ' ' | '\t' | '\r' {
                             in_field = false
                         } else {
-                            if !in_field { count += 1; in_field = true }
-                            if quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                            if !in_field {
+                                count += 1
+                                in_field = true
+                                if quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                            }
                         }
                     }
-                    out.nums.push(count.to_f64())
+                    if in_q != 0 { append_na(mut out) } else { out.nums.push(count.to_f64()) }
                 } else {
                     let sep_b = sep.byte(0)
                     let count: i64 = 1
+                    let field_start = true
                     let in_q: u8 = 0
                     for k in 0..line.len() {
                         let ch = line.byte(k)
                         if in_q != 0 {
                             if ch == in_q { in_q = 0 }
-                        } else if quote.contains(std.text.from_scalar(ch.to_u32())) {
+                        } else if field_start && quote.contains(std.text.from_scalar(ch.to_u32())) {
                             in_q = ch
+                            field_start = false
                         } else if ch == sep_b {
                             count += 1
+                            field_start = true
+                        } else if !(ch is ' ' | '\t' | '\r') {
+                            field_start = false
                         }
                     }
-                    out.nums.push(count.to_f64())
+                    if in_q != 0 { append_na(mut out) } else { out.nums.push(count.to_f64()) }
                 }
             }
             return out

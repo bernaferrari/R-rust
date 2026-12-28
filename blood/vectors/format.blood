@@ -154,27 +154,49 @@ priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let opts = vector_format_options(args, names)?
     let info = name == "format.info"
     if !info && opts.width > 0 && x.len() > MAX_LENGTH / opts.width { fail Error { message: "formatted vector too large" } }
-    let real = format_part(x, opts, false, info)
-    if x.kind != .Complex { return real }
-    let imag = format_part(x, opts, true, info)
-    if info { real.nums.append_copy(imag.nums); return real }
+    if x.kind != .Complex { return format_part(x, opts, false, info) }
+    let non_na_real: Vec<f64> = []
+    let non_na_imag: Vec<f64> = []
     for i in 0..x.len() {
-        if x.is_na(i) { continue }
-        let sign = if x.imag[i] < 0.0 { "-" } else { "+" }
-        real.strings[i].push("$sign${imag.strings[i]}i")
+        if !x.is_na(i) {
+            non_na_real.push(x.nums[i])
+            non_na_imag.push(x.imag[i])
+        }
+    }
+    if info {
+        let sub_x = Value { kind: .Complex, nums: non_na_real, imag: non_na_imag }
+        let real = format_part(sub_x, opts, false, true)
+        let imag = format_part(sub_x, opts, true, true)
+        real.nums.append_copy(imag.nums)
+        return real
+    }
+    let sub_x = Value { kind: .Complex, nums: non_na_real, imag: non_na_imag }
+    let real = format_part(sub_x, opts, false, false)
+    let imag = format_part(sub_x, opts, true, false)
+    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    let k: u64 = 0
+    for i in 0..x.len() {
+        if x.is_na(i) {
+            out.strings.push("NA")
+        } else {
+            let sign = if x.imag[i] < 0.0 { "-" } else { "+" }
+            out.strings.push("${real.strings[k]}$sign${imag.strings[k]}i")
+            k += 1
+        }
     }
     if !opts.trim || opts.width > 0 {
         let target = opts.width
-        for s in real.strings {
+        for s in out.strings {
             target = std.num.max(target, std.text.str_width(s))
         }
-        for cell in mut real.strings {
+        for idx in 0..out.strings.len() {
+            let cell = out.strings[idx]
             let n = std.text.str_width(cell)
             if n < target {
                 let text = "${" ".repeat(target - n)}$cell"
-                cell = move text
+                out.strings[idx] = move text
             }
         }
     }
-    real
+    out
 }

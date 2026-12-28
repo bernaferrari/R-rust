@@ -120,7 +120,11 @@ priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     let n = checked_count(io_number(args,names,"n",1,5.0))?
     let minimum = checked_count(io_number(args,names,"min.n",2,(n/3).to_f64()))?
     let shrink = math_arg(args,names,"shrink.sml",3,0.75)?
-    let h = math_arg(args,names,"high.u.bias",4,1.5)?
+    let h_arg = if argument(names, "high.u.bias", 4).is_some() { math_arg(args,names,"high.u.bias",4,1.5)? }
+        else if argument(names, "h", std.u64.MAX).is_some() { math_arg(args,names,"h",std.u64.MAX,1.5)? }
+        else if argument(names, "hi", std.u64.MAX).is_some() { math_arg(args,names,"hi",std.u64.MAX,1.5)? }
+        else { 1.5 }
+    let h = h_arg
     let h5 = math_arg(args,names,"u5.bias",5,0.5+1.5*h)?
     let correction = checked_count(math_arg(args,names,"eps.correct",6,0.0)?)?
     let floor_scale = math_arg(args,names,"f.min",7,0.00000095367431640625)?

@@ -181,7 +181,14 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         }
         n += 1
     }
-    if columns.is_empty() { fail Error { message: "no lines available in input" } }
+    if columns.is_empty() {
+        if argument(names, "col.names", std.u64.MAX) is .Some(i) {
+            labels = args[i].strings.clone()
+            columns = Vec.filled(labels.len(), Value { kind: .Logical })
+        } else {
+            fail Error { message: "no lines available in input" }
+        }
+    }
     if argument(names, "col.names", std.u64.MAX) is .Some(i) {
         if args[i].strings.len() != labels.len() { fail Error { message: "invalid column names" } }
         labels = args[i].strings.clone()
