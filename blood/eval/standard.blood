@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn standard_name(name: str) -> bool {
-    name is "interactive" | "is.single" | "enc2native" | "enc2utf8" | "stdin" | "stdout" | "stderr" | "getNamespaceValue" | "isNamespaceEnv" |
+    portable_name(name) || name is "interactive" | "is.single" | "enc2native" | "enc2utf8" | "stdin" | "stdout" | "stderr" | "getNamespaceValue" | "isNamespaceEnv" |
         "isRegisteredNamespace" | "strtoi" | "validEnc" | "validUTF8" | "str2lang" |
         "str2expression" | "t.default" | "bitwiseAnd" | "bitwiseNot" | "bitwiseOr" |
         "bitwiseXor" | "bitwiseShiftL" | "bitwiseShiftR" | "besselI" | "besselK" | "besselJ" | "besselY"
@@ -26,13 +26,11 @@ priv fn strtoi_element(input: str, radix: u64) -> Option<f64> {
 }
 
 priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if portable_name(name) { return portable_builtin(mut s,name,args,names)? }
     if name == "interactive" { return logical(s.debugger.terminal) }
     if name is "stdin" | "stdout" | "stderr" {
         if !args.is_empty() { fail Error { message: "unused argument to '$name'" } }
-        let con = integer(if name == "stdin" { 0 } else if name == "stdout" { 1 } else { 2 })
-        con.classes = ["terminal","connection"]
-        con.id = std.u64.MAX
-        return con
+        return terminal_connection(if name == "stdin" { 0 } else if name == "stdout" { 1 } else { 2 })
     }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     if name == "is.single" { return logical(false) }

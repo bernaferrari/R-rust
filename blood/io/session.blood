@@ -4,6 +4,13 @@ namespace rblood
 // conditions here, where an active handler can muffle or escalate them.
 priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     initialize_files(mut s.heap.files)
+    if name == "getConnection" && !args.is_empty() && args[0].is_numeric() {
+        let number = internal_natural(args[0])?
+        if number < 3 { return terminal_connection(number) }
+    }
+    if name == "readLines" && argument(names,"con",0).is_none() {
+        return stdin_lines(mut s.input,io_number(args,names,"n",1,-1.0),io_flag(args,names,"ok",2,true))?
+    }
     let con_pos: u64 = if name == "writeLines" { 1 } else { 0 }
     let target = argument(names,"con",con_pos)
     if name == "writeLines" && target is .Some(j) && args[j].classes.contains("terminal") {
@@ -19,7 +26,9 @@ priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
     if target is .Some(j) && args[j].classes.contains("terminal") {
         if name == "isOpen" { return logical(true) }
         if name == "flush" { return Value {} }
-        if name == "readLines" && args[j].text(0) == "0" { return Value { kind: .Character } }
+        if name == "readLines" && args[j].text(0) == "0" {
+            return stdin_lines(mut s.input,io_number(args,names,"n",1,-1.0),io_flag(args,names,"ok",2,true))?
+        }
         fail Error { message: "invalid operation on a standard connection" }
     }
     if name == "scan" { return scan_input(mut s,args,names)? }

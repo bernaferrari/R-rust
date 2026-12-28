@@ -107,6 +107,9 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("connection") {
+        return connection_summary(s.heap.files,args[0])?
+    }
     if name == "(" {
         if args.len() != 1 { fail Error { message: "${args.len()} arguments passed to '(' which requires 1" } }
         if args[0].kind == .Missing { fail Error { message: "argument 1 is empty" } }
@@ -347,6 +350,7 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             for i in 0..args.len() {
                 if names[i] is "envir" | "inherits" { continue }
                 for key in args[i].strings {
+                    let _ = s.frames[target].binding_attrs.remove(key)
                     let _ = s.frames[target].locals.remove(key)
                     let _ = s.frames[target].locked_bindings.remove(key)
                 }

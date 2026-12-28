@@ -74,7 +74,10 @@ priv fn trace_value(mut t: ResourceTrace, x: Value) {
 }
 
 priv fn trace_actuals(mut t: ResourceTrace, values: Vec<Actual>) {
-    for arg in values { trace_edge(mut t,.Promise(arg.promise)) }
+    for arg in values {
+        if arg.wire_attrs is .Some(attrs) { trace_value(mut t,attrs) }
+        trace_edge(mut t,.Promise(arg.promise))
+    }
 }
 
 priv fn trace_handles(s: Runtime, mut t: ResourceTrace, move handles: Vec<Sexp>) {
@@ -86,6 +89,7 @@ priv fn trace_handles(s: Runtime, mut t: ResourceTrace, move handles: Vec<Sexp>)
 }
 
 priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
+    trace_value_map(mut t,frame.binding_attrs)
     if frame.return_value is .Some(value) { trace_value(mut t,value) }
     if frame.caller != 0 { trace_edge(mut t,.Frame(frame.caller)) }
     if frame.parent is .Some(parent) { trace_edge(mut t,.Frame(parent)) }
@@ -112,6 +116,7 @@ priv fn trace_frame(s: Runtime, mut t: ResourceTrace, frame: Frame) {
 }
 
 priv fn trace_promise(s: Runtime, mut t: ResourceTrace, p: Promise) {
+    if p.wire_attrs is .Some(attrs) { trace_value(mut t,attrs) }
     if p.plan is .Some(id) { trace_edge(mut t,.Plan(id)) }
     if p.bytecode is .Some(id) { trace_edge(mut t,.Bytecode(id)) }
     // substitute() can still read the expression after forcing. Forcing

@@ -4,6 +4,9 @@ namespace rblood
 // counts evaluated arguments after dots expansion. -1 denotes varargs.
 priv fn adapter_arity(name: str) -> Option<i64> {
     match name {
+        "commandArgs" | "getAllConnections" => .Some(0)
+        "isatty" | "readline" | "summary.connection" => .Some(1)
+        "setFileTime" | "memCompress" | "memDecompress" => .Some(2)
         "getLoadedDLLs" => .Some(0)
         "getRegisteredRoutines" => .Some(1)
         "getSymbolInfo" => .Some(3)

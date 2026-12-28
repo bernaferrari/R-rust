@@ -36,7 +36,7 @@ priv fn object_metadata(heap: SexpHeap, x: Sexp, kind: Sexptype) -> HeapMetadata
 priv fn tag_names(heap: SexpHeap, x: Sexp) -> Vec<str> fails { Error } {
     let labels: Vec<str> = []
     let next = x
-    while !next.is_nil() {
+    while !next.is_nil() && (heap_type(heap,next)? is .Pairlist | .Language | .Dots) {
         let node = heap_pair(heap,next)?
         labels.push(symbol_name(heap,node.tag)?)
         next = node.cdr
@@ -329,11 +329,11 @@ priv fn apply_field(mut s: Session, mut draft: AttributeEdit, key: str, data: Se
 priv fn retag_chain(mut heap: SexpHeap, x: Sexp, labels: Vec<str>) -> Sexp fails { Error } {
     let links: Vec<Sexp> = []
     let cell = x
-    while !cell.is_nil() {
+    while !cell.is_nil() && (heap_type(heap,cell)? is .Pairlist | .Language | .Dots) {
         links.push(cell)
         cell = heap_pair(heap,cell)?.cdr
     }
-    let tail = Sexp {}
+    let tail = cell
     while (try links.pop()) is .Ok(old) {
         let node = heap_pair(heap,old)?
         let name = labels.get_cloned(links.len()) ?? ""

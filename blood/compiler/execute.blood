@@ -181,6 +181,7 @@ priv fn execute_plan(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, 
         evaluation_step(mut s)?
         let index = bc_target(s.plans[id],vm.pc)?
         let inst = s.plans[id].code[index]
+        if s.debugger.instructions && s.frames[env].stepping { debug_instruction(mut s,env,vm.pc,inst.op)? }
         let result = vm_run_instruction(mut s,mut vm,inst) catch {
             Jump.Break(target) if target == env && !vm.loops.is_empty() => {
                 vm_unwind_loop(mut s,mut vm,true)?

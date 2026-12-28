@@ -54,16 +54,25 @@ priv fn read_hash_buckets(mut s: Runtime, mut r: RReader, id: u64, depth: u64) f
     if (flags & 512) != 0 { let _ = read_object(mut s,mut r,depth+1)? }
 }
 
-priv fn read_binding_tag(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> str fails { Error } {
+// Keep cell metadata separate from the bound value. Reading attributes
+// must not force a promise or invoke an active binding.
+priv fn read_cell_attrs(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Option<Value> fails { Error } {
+    if (flags & 512) == 0 { return .None }
+    let attrs = read_object(mut s,mut r,depth+1)?
+    if attrs.kind == .Null { return .None }
+    if !attrs.pairlist || attrs.items.len() != attrs.names.len() { fail stream_error() }
+    let seen: Set<str> = Set.new()
+    for name in attrs.names { if name.is_empty() || !seen.insert(name.clone()) { fail stream_error() } }
+    .Some(move attrs)
+}
+
+priv fn read_binding_tag(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> (str,Option<Value>) fails { Error } {
     if depth > 100 || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
-    if (flags & 512) != 0 {
-        let metadata = read_object(mut s,mut r,depth+1)?
-        if metadata.kind != .Null { fail Error { message: "unsupported metadata on a binding cell" } }
-    }
-    if (flags & 1024) == 0 { return "" }
+    let attrs = read_cell_attrs(mut s,mut r,flags,depth)?
+    if (flags & 1024) == 0 { return ("",attrs) }
     let tag = read_int(mut r)?
-    read_stream_symbol(mut r,tag)?
+    (read_stream_symbol(mut r,tag)?,attrs)
 }
 
 priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fails { Error } {
@@ -71,7 +80,8 @@ priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fa
         let flags = read_int(mut r)?
         if flags is 254 | 0 { return }
         if (flags & 255) != 2 { fail Error { message: "invalid serialized environment frame" } }
-        let key = read_binding_tag(mut s,mut r,flags,depth)?
+        let (key,metadata) = read_binding_tag(mut s,mut r,flags,depth)?
+        if metadata is .Some(attrs) { s.frames[id].binding_attrs.insert(key.clone(),attrs.clone()) }
         if key.is_empty() || s.frames[id].locals.contains(key) || (key == "..." && s.frames[id].has_dots) {
             fail Error { message: "invalid or repeated serialized binding '$key'" }
         }
@@ -108,12 +118,12 @@ priv fn read_dots(mut s: Runtime, mut r: RReader, first: i64, depth: u64) -> Vec
     let flags = first
     while !(flags is 254 | 0) {
         if !((flags & 255) is 17 | 2) { fail Error { message: "invalid ... list" } }
-        let name = read_binding_tag(mut s,mut r,flags,depth)?
+        let (name,wire_attrs) = read_binding_tag(mut s,mut r,flags,depth)?
         let item = read_int(mut r)?
         let absent = (flags & 61440) != 0 || item == 251
         let promise = if (item & 255) == 5 { read_promise(mut s,mut r,item,absent,depth+1)? }
             else { read_argument_value(mut s,mut r,item,absent,depth+1)? }
-        dots.push(Actual { name,promise })
+        dots.push(Actual { name,promise,wire_attrs })
         flags = read_int(mut r)?
     }
     dots
@@ -135,10 +145,7 @@ priv fn read_argument_value(mut s: Runtime, mut r: RReader, flags: i64, absent: 
 priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, depth: u64) -> u64 fails { Error } {
     if depth > 100 || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
-    if (flags & 512) != 0 {
-        let attrs = read_object(mut s,mut r,depth+1)?
-        if attrs.kind != .Null { fail Error { message: "unsupported attributes on a promise" } }
-    }
+    let metadata = read_cell_attrs(mut s,mut r,flags,depth)?
     let scope = if (flags & 1024) != 0 { read_object(mut s,mut r,depth+1)? } else { Value {} }
     if scope.kind != .Null && (scope.kind != .Environment || scope.id >= s.frames.len()) {
         fail Error { message: "invalid promise environment" }
@@ -152,6 +159,7 @@ priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, d
     let cached = if value == 252 { Value {} } else { read_body(mut s,mut r,value,depth+1)? }
     let expression = read_object(mut s,mut r,depth+1)?
     let promise = install_promise_source(mut s,scope.id,expression)?
+    promise.wire_attrs = metadata
     promise.absent = absent
     if value != 252 { promise.result = .Some(heap_store(mut s.heap,move cached,0)?) }
     let id = s.promises.len()
@@ -211,6 +219,20 @@ priv fn complete_graph_aliases(mut s: Runtime, mut r: RReader, mark: GraphMark, 
     }
     r.completed = move updated
     for id in mark.frames..s.frames.len() {
+        let fields: Vec<str> = []
+        for key in s.frames[id].binding_attrs.keys_view() { fields.push(key.clone()) }
+        for key in fields {
+            let .Some(attrs) = s.frames[id].binding_attrs.shift_remove(key) else { fail stream_error() }
+            complete_alias(mut attrs,r.completed,mut budget)?
+            s.frames[id].binding_attrs.insert(key.clone(),move attrs)
+        }
+        for arg in mut s.frames[id].dots {
+            if arg.wire_attrs is .Some(attrs) {
+                let x = attrs.clone()
+                complete_alias(mut x,r.completed,mut budget)?
+                arg.wire_attrs = .Some(move x)
+            }
+        }
         let keys: Vec<str> = []
         for key in s.frames[id].locals.keys_view() { keys.push(key.clone()) }
         for key in keys {
@@ -227,6 +249,11 @@ priv fn complete_graph_aliases(mut s: Runtime, mut r: RReader, mark: GraphMark, 
         }
     }
     for i in mark.promises..s.promises.len() {
+        if s.promises[i].wire_attrs is .Some(attrs) {
+            let x = attrs.clone()
+            complete_alias(mut x,r.completed,mut budget)?
+            s.promises[i].wire_attrs = .Some(move x)
+        }
         if s.promises[i].result is .Some(handle) {
             let item = heap_value(s.heap,handle)?
             complete_alias(mut item,r.completed,mut budget)?

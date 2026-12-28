@@ -8,6 +8,7 @@ priv struct BrowserContext {
 }
 
 priv struct Debugger {
+    instructions: bool = false
     commands: Vec<str> = []
     cursor: u64 = 0
     terminal: bool = false
@@ -146,7 +147,8 @@ priv fn browser_stop(mut s: Runtime, env: u64, move text: Value, move condition:
             "Q" => fail Jump.AbortBrowser
             "help" | "h" | "?" => emit_output(mut s,"n next, s step into, f finish loop or function, c continue, where stack, Q quit, or enter an R expression\n")?
             _ => {
-                browser_eval(mut s,env,line) catch {
+                let expression = browser_expression(mut s,line)?
+                browser_eval(mut s,env,expression) catch {
                     Error { message,call } => {
                         let diagnostic = error_text(Error { message,call })
                         emit_output(mut s,"$diagnostic\n")?
@@ -228,6 +230,10 @@ priv fn debug_body(mut s: Runtime, env: u64, id: u64, node: u64) -> Value fails 
             s.debugger.step_into = false
             s.frames[env].stepping = true
             emit_output(mut s,"debugging in: ${deparse_value(call)}\n")?
+            if s.debugger.instructions && s.closures[id].plan.is_some() {
+                defer { s.debugger.step_into = false }
+                return execute_body(mut s,env,id,node)?
+            }
             return eval_statement(mut s,env,node)?
         }
     }
@@ -237,4 +243,52 @@ priv fn debug_body(mut s: Runtime, env: u64, id: u64, node: u64) -> Value fails 
         return eval(mut s,env,node)?
     }
     execute_body(mut s,env,id,node)?
+}
+
+/// Instruction stops are opt-in. Source stepping remains the default.
+pub fn Session.set_bytecode_debugging(mut s: Session, enabled: bool) {
+    s.runtime.debugger.instructions = enabled
+}
+
+priv fn browser_incomplete(line: str) -> bool {
+    let parsed = try rblood.syntax.parse(line)
+    if parsed is .Err(e) {
+        return e.offset >= line.len() || e.message.starts_with("unterminated ") || e.message == "unexpected end of input"
+    }
+    false
+}
+
+priv fn browser_expression(mut s: Runtime, input: str) -> str fails { Error, Jump } {
+    let source = input.clone()
+    let lines: u64 = 1
+    while browser_incomplete(source) {
+        if source.len() > 1048576 || lines > 1024 { fail Error { message: "browser input too long" } }
+        let i = s.debugger.cursor
+        let more = if i < s.debugger.commands.len() {
+            let next = std.mem.take(mut s.debugger.commands[i])
+            s.debugger.cursor += 1
+            emit_output(mut s,"+ $next\n")?
+            next
+        } else if s.debugger.terminal { terminal_debug_line(mut s,"+ ")? }
+        else { break }
+        if more.is_empty() && s.debugger.terminal && i >= s.debugger.commands.len() { break }
+        source.push("\n")
+        source.push(more)
+        lines += 1
+    }
+    source
+}
+
+// Called after VM roots have been synchronized and before the instruction
+// changes the stack. Commands may allocate, collect and compile more code.
+priv fn debug_instruction(mut s: Runtime, env: u64, pc: u64, op: u64) fails { Error,Jump } {
+    if !s.debugger.enabled || s.debugger.command || !s.frames[env].stepping { return }
+    if s.frames[env].finish_depth > 0 {
+        if s.loop_scopes.len() >= s.frames[env].finish_depth { return }
+        s.frames[env].finish_depth = 0
+    }
+    let (label,_) = gnu_opcode(op)?
+    s.debugger.step_into = false
+    emit_output(mut s,"debug bytecode [$pc] $label\n")?
+    browser_stop(mut s,env,string(label),integer(pc.to_i64()))?
 }

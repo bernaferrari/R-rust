@@ -7,7 +7,20 @@ priv const STREAM_BINDING_ACTIVE: i64 = 134217728
 priv const STREAM_DEFAULT: i64 = 8192
 priv const STREAM_ABSENT: i64 = 4096
 
+priv fn stream_cell_header(mut s: Runtime, mut w: RWriter, flags: i64, metadata: Option<Value>, depth: u64) fails { Error, Jump } {
+    if metadata is .Some(attrs) {
+        stream_int(mut w,flags+512)
+        stream_pairs(mut s,mut w,attrs,false,depth+1)?
+    } else { stream_int(mut w,flags) }
+}
+
 priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fails { Error, Jump } {
+    if id >= s.promises.len() { fail stream_error() }
+    let metadata = s.promises[id].wire_attrs.clone()
+    stream_promise_attrs(mut s,mut w,id,depth,metadata)?
+}
+
+priv fn stream_promise_attrs(mut s: Runtime, mut w: RWriter, id: u64, depth: u64, metadata: Option<Value>) fails { Error, Jump } {
     if depth > 100 || id >= s.promises.len() { fail stream_error() }
     // Inspect the promise directly. Calling lookup_symbol would force an
     // argument or invoke an active binding while saving its environment.
@@ -20,7 +33,8 @@ priv fn stream_promise(mut s: Runtime, mut w: RWriter, id: u64, depth: u64) fail
     let p = s.promises[id].clone()
     let forced = p.result.is_some()
     if !forced && (p.env >= s.frames.len() || p.node >= s.code.len()) { fail stream_error() }
-    stream_int(mut w,if forced { 5 } else { 1029 })
+    let flags: i64 = if forced { 5 } else { 1029 }
+    stream_cell_header(mut s,mut w,flags,metadata,depth)?
     if !forced { stream_environment(mut s,mut w,Value { kind: .Environment,id: p.env },depth+1)? }
     if p.result is .Some(handle) {
         let value = heap_value(s.heap,handle)?
@@ -56,7 +70,7 @@ priv fn stream_dots(mut s: Runtime, mut w: RWriter, dots: Vec<Actual>, depth: u6
         let absent = omitted_argument(s,arg.promise)?
         let flags: i64 = 17+absent
         if !arg.name.is_empty() { flags += 1024 }
-        stream_int(mut w,flags)
+        stream_cell_header(mut s,mut w,flags,arg.wire_attrs,depth)?
         if !arg.name.is_empty() { stream_symbol(mut w,arg.name) }
         if absent == STREAM_ABSENT { stream_int(mut w,251) }
         else { stream_promise(mut s,mut w,arg.promise,depth+1)? }
@@ -72,7 +86,7 @@ priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) f
         if frame.locked_bindings.contains(key) { flags += STREAM_BINDING_LOCK }
         if binding is .Active(_) { flags += STREAM_BINDING_ACTIVE }
         if binding is .Lazy(id) { flags += omitted_argument(s,id)? }
-        stream_int(mut w,flags)
+        stream_cell_header(mut s,mut w,flags,frame.binding_attrs.lookup(key),depth)?
         stream_symbol(mut w,key)
         match binding {
             .Active(value) => stream_object(mut s,mut w,value,depth+1)?
@@ -87,7 +101,8 @@ priv fn stream_frame(mut s: Runtime, mut w: RWriter, frame: Frame, depth: u64) f
         }
     }
     if frame.has_dots && !frame.locals.contains("...") {
-        stream_int(mut w,1026)
+        let flags: i64 = if frame.locked_bindings.contains("...") { 1026+STREAM_BINDING_LOCK } else { 1026 }
+        stream_cell_header(mut s,mut w,flags,frame.binding_attrs.lookup("..."),depth)?
         stream_symbol(mut w,"...")
         stream_dots(mut s,mut w,frame.dots,depth+1)?
     }

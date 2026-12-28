@@ -14,7 +14,7 @@ test "debugonce edits an unforced argument in a compiled closure and restores th
 
 test "browser expressions share the current frame and nested contexts unwind" {
     let s = Session.new()
-    s.set_debug_commands(["browser('inner')","tag <- browserText(2)","c","bad(","code <- browserCondition()","c"])
+    s.set_debug_commands(["browser('inner')","tag <- browserText(2)","c","bad(]","code <- browserCondition()","c"])
     let result = s.run("f <- function() { browser('outer',42); list(tag,code) }; f()")?
     assert result.items[0].text(0) == "outer" && result.items[1].text(0) == "42"
     assert s.output().contains("Browse[2]") && s.output().contains("column")
@@ -70,4 +70,14 @@ test "only uncaught errors replace the published traceback" {
     s.set_debug_commands(["stop('in browser')","c"])
     let later = s.run("browser(); traceback()")?
     assert same_value(trace,later)
+}
+
+test "instruction stepping and multiline browser commands keep the live frame" {
+    let s = Session.new()
+    s.set_bytecode_debugging(true)
+    s.set_debug_commands(["x <- {","40 +","1","}","n","c"])
+    let result = s.run("f <- compiler::cmpfun(function(x) x+1); debugonce(f); f(0)")?
+    assert result.nums == [42.0] && s.output().contains("debug bytecode [1]")
+    assert s.output().contains("+ 40 +")
+    assert s.runtime.debugger.contexts.is_empty()
 }

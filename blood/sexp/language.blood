@@ -175,7 +175,7 @@ priv fn host_dots(s: Runtime, x: Sexp) -> Vec<Actual> fails { Error } {
         let cell = heap_pair(s.heap,tail)?
         let name = symbol_name(s.heap,cell.tag)?
         let promise = host_promise(s,cell.car)?
-        result.push(Actual { name,promise })
+        result.push(Actual { name,promise,wire_attrs: host_cell_attributes(s.heap,tail)? })
         tail = cell.cdr
     }
     result
@@ -187,9 +187,12 @@ priv fn write_sexp_root(mut s: Runtime, mut writer: RWriter, x: Sexp) fails { Er
     let kind = heap_type(s.heap,x)?
     if !x.is_nil() && x == s.heap.unbound { stream_int(mut writer,252); return }
     match kind {
+        .Pairlist => write_host_chain(mut s,mut writer,x,0)?
         .Promise => {
             let id = host_promise(s,x)?
-            stream_promise(mut s,mut writer,id,0)?
+            let metadata = if s.heap.metadata.contains(x.slot) { host_cell_attributes(s.heap,x)? }
+                else { s.promises[id].wire_attrs.clone() }
+            stream_promise_attrs(mut s,mut writer,id,0,metadata)?
         }
         .Dots => {
             let dots = host_dots(s,x)?
@@ -235,6 +238,7 @@ priv fn restore_host_dots(mut heap: SexpHeap, dots: Vec<Actual>) -> Sexp fails {
         let tag = if arg.name.is_empty() { Sexp {} } else { heap_symbol(mut heap,arg.name) }
         let promise = heap_reference(mut heap,.Promise,arg.promise)
         result = heap_cons(mut heap,.Dots,promise,result,tag)?
+        if arg.wire_attrs is .Some(attrs) { install_cell_attributes(mut heap,result,attrs,false)? }
     }
     result
 }
@@ -243,6 +247,7 @@ priv fn read_sexp_root(mut s: Runtime, mut reader: RReader, mark: GraphMark) -> 
     let flags = read_int(mut reader)?
     if flags == 252 { return heap_marker(mut s.heap,false) }
     let tag = flags & 255
+    if tag == 2 { return read_host_chain(mut s,mut reader,flags,mark)? }
     if tag == 9 {
         if (flags & 512) != 0 { fail stream_error() }
         let size = read_int(mut reader)?
@@ -259,7 +264,11 @@ priv fn read_sexp_root(mut s: Runtime, mut reader: RReader, mark: GraphMark) -> 
     else if tag == 17 { dots = read_dots(mut s,mut reader,flags,0)? }
     else { value = read_body(mut s,mut reader,flags,0)? }
     if !reader.completed.is_empty() { complete_graph_aliases(mut s,mut reader,mark,mut value)? }
-    if promise is .Some(id) { return heap_reference(mut s.heap,.Promise,id) }
+    if promise is .Some(id) {
+        let handle = heap_reference(mut s.heap,.Promise,id)
+        if s.promises[id].wire_attrs is .Some(attrs) { install_cell_attributes(mut s.heap,handle,attrs,false)? }
+        return handle
+    }
     if tag == 17 { return restore_host_dots(mut s.heap,dots)? }
     heap_store(mut s.heap,move value,0)?
 }

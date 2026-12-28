@@ -1,0 +1,21 @@
+namespace rblood
+
+test "stdin advances across calls without consuming debugger commands" {
+    let s = Session.new()
+    s.set_stdin("one\ntwo\nthree\n")
+    s.set_command_args(["rblood","-e","code","--args","hello"])
+    assert s.run("readLines(stdin(),n=1)")?.strings == ["one"]
+    assert s.run("readline()")?.strings == ["two"]
+    assert s.run("readLines(getConnection(0))")?.strings == ["three"]
+    assert s.run("commandArgs(TRUE)")?.strings == ["hello"]
+    assert (try s.run("readLines(stdin(),1,ok=FALSE)")).is_err()
+}
+
+test "memory compression uses the internal codec numbers and bounded decoders" {
+    let s = Session.new()
+    for codec in ["gzip","bzip2","xz","none"] {
+        assert s.run("x <- memCompress('abc', '$codec'); memDecompress(x,'$codec',TRUE)")?.text(0) == "abc"
+    }
+    assert s.run("z <- .Internal(memCompress(charToRaw('abc'),2L)); memDecompress(z,asChar=TRUE)")?.text(0) == "abc"
+    assert (try s.run("memDecompress(as.raw(1),'gzip')")).is_err()
+}

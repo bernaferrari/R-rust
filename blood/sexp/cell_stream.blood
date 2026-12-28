@@ -1,0 +1,148 @@
+namespace rblood
+
+// Preserve each CDR as a distinct cell. Flattening a dotted list into
+// Value.items would lose the terminal object and all non-head attributes.
+priv fn host_cell_attributes(heap: SexpHeap, x: Sexp) -> Option<Value> fails { Error } {
+    let .Some(meta) = heap.metadata.get_view(x.slot) else { return .None }
+    let attrs = Value { kind: .List,pairlist: true }
+    for key in ["class","dim","levels"] {
+        let data = field_value(heap,x,heap_type(heap,x)?,meta.shape,key)?
+        if data.kind != .Null { model_add(mut attrs,key,move data) }
+    }
+    for key in meta.attrs.keys_view() {
+        let .Some(h) = meta.attrs.lookup(key) else { fail stale_sexp() }
+        model_add(mut attrs,key,heap_value(heap,h)?)
+    }
+    if attrs.items.is_empty() { .None } else { .Some(move attrs) }
+}
+
+priv fn install_cell_attributes(mut heap: SexpHeap, node: Sexp, attrs: Value, formal: bool) fails { Error } {
+    if attrs.kind == .Null && !formal { return }
+    let kind = heap_type(heap,node)?
+    let meta = object_metadata(heap,node,kind)
+    meta.shape.s4 = formal
+    for i in 0..attrs.items.len() {
+        let key = attrs.names[i]
+        let value = attrs.items[i]
+        if key is "class" | "levels" {
+            let labels = value.materialized()?
+            if labels.kind != .Character { fail stream_error() }
+            if key == "class" { meta.shape.classes = labels.strings.clone() }
+            else { meta.shape.levels = labels.strings.clone() }
+        } else if key == "dim" {
+            let dims: Vec<u64> = []
+            if value.len() > MAX_LENGTH { fail stream_error() }
+            for j in 0..value.len() { dims.push(internal_natural(value.at(j))?) }
+            if matrix_count(dims)? != heap_length(heap,node)? { fail stream_error() }
+            meta.shape.dim = move dims
+        } else {
+            let edge = heap_store(mut heap,value.clone(),0)?
+            meta.attrs.insert(key.clone(),edge)
+        }
+    }
+    heap.metadata.insert(node.slot,move meta)
+}
+
+priv fn write_host_chain(mut s: Runtime, mut writer: RWriter, x: Sexp, depth: u64) fails { Error,Jump } {
+    if depth > 100 { fail stream_error() }
+    let tail = x
+    let count: u64 = 0
+    while !tail.is_nil() && heap_type(s.heap,tail)? == .Pairlist {
+        if count >= MAX_LENGTH { fail stream_error() }
+        count += 1
+        let cell = heap_pair(s.heap,tail)?
+        let attrs = host_cell_attributes(s.heap,tail)?
+        let flags: i64 = if cell.tag.is_nil() { 2 } else { 1026 }
+        if s.heap.metadata.get_view(tail.slot) is .Some(m) {
+            if !m.shape.classes.is_empty() { flags += 256 }
+            if m.shape.s4 { flags += 65536 }
+        }
+        stream_cell_header(mut s,mut writer,flags,attrs,depth)?
+        if !cell.tag.is_nil() { stream_symbol(mut writer,symbol_name(s.heap,cell.tag)?) }
+        write_host_child(mut s,mut writer,cell.car,depth+1)?
+        tail = cell.cdr
+    }
+    write_host_child(mut s,mut writer,tail,depth+1)?
+}
+
+priv fn write_host_child(mut s: Runtime, mut writer: RWriter, node: Sexp, depth: u64) fails { Error,Jump } {
+    if depth > 100 { fail stream_error() }
+    let kind = heap_type(s.heap,node)?
+    if kind == .Pairlist { return write_host_chain(mut s,mut writer,node,depth)? }
+    if kind == .Promise {
+        let id = host_promise(s,node)?
+        let metadata = if s.heap.metadata.contains(node.slot) { host_cell_attributes(s.heap,node)? }
+            else { s.promises[id].wire_attrs.clone() }
+        return stream_promise_attrs(mut s,mut writer,id,depth,metadata)?
+    }
+    let value = heap_value(s.heap,node)?
+    stream_object(mut s,mut writer,value,depth)?
+}
+
+// Stage all cell payloads as one graph, so aliases to a still-incomplete
+// environment can be resolved before handles become visible to callers.
+priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error } {
+    let graph = Value { kind: .List }
+    let tags: Vec<str> = []
+    let formal: Vec<bool> = []
+    let promises: Map<u64,u64> = Map.new()
+    let flags = first
+    while (flags & 255) == 2 {
+        if tags.len() >= MAX_LENGTH { fail stream_error() }
+        let (key,attrs) = read_binding_tag(mut s,mut r,flags,0)?
+        let item = read_int(mut r)?
+        if (item & 255) == 5 {
+            let id = read_promise(mut s,mut r,item,false,1)?
+            promises.insert(tags.len(),id)
+            graph.items.push(Value {})
+        } else { graph.items.push(read_body(mut s,mut r,item,1)?) }
+        graph.items.push(attrs ?? Value {})
+        tags.push(move key)
+        formal.push((flags & 65536) != 0)
+        flags = read_int(mut r)?
+    }
+    graph.items.push(read_body(mut s,mut r,flags,1)?)
+    if !r.completed.is_empty() { complete_graph_aliases(mut s,mut r,mark,mut graph)? }
+    let tail = heap_store(mut s.heap,graph.items.pop() ?? Value {},0)?
+    while !tags.is_empty() {
+        let key = tags.pop() ?? ""
+        let attrs = graph.items.pop() ?? Value {}
+        let item = graph.items.pop() ?? Value {}
+        let tag = if key.is_empty() { Sexp {} } else { heap_symbol(mut s.heap,key) }
+        let car = if promises.lookup(tags.len()) is .Some(id) { heap_reference(mut s.heap,.Promise,id) }
+            else { heap_store(mut s.heap,move item,0)? }
+        tail = heap_cons(mut s.heap,.Pairlist,car,tail,tag)?
+        install_cell_attributes(mut s.heap,tail,attrs,formal[tags.len()])?
+    }
+    tail
+}
+
+test "a dotted CDR and attributed tail cell survive a host stream" {
+    let s = Session.new()
+    let end = s.sexp(integer(9))?
+    let item = s.sexp(integer(2))?
+    let name = s.install("item")?
+    let tail = s.cons(item,end,name)?
+    let note = s.sexp(string("second"))?
+    let tagged = s.with_attrib(tail,"note",note)?
+    let pair = s.cons(item,tagged,Sexp {})?
+    let bytes = s.serialize_sexp(pair)?
+    let copy = s.unserialize_sexp(move bytes)?
+    let second = s.cdr(copy)?
+    assert s.integer_elt(s.cdr(second)?,0)? == 9
+    let attr = s.get_attrib(second,"note")?
+    assert s.value(attr)?.text(0) == "second"
+}
+
+test "streaming a promise retains metadata without forcing the expression" {
+    let s = Session.new()
+    let sym = s.install("unbound")?
+    let env = s.global_env()
+    let p = s.promise(sym,env)?
+    let label = s.sexp(string("lazy"))?
+    let decorated = s.with_attrib(p,"note",label)?
+    let bytes = s.serialize_sexp(decorated)?
+    let copy = s.unserialize_sexp(move bytes)?
+    let attr = s.get_attrib(copy,"note")?
+    assert s.value(attr)?.text(0) == "lazy" && !s.promise_forced(copy)?
+}
