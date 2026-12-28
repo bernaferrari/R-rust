@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn device_operation(name: str) -> bool {
-    name is "svg" | "pdf" | "postscript" | "dev.new" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
+    name is "svg" | "pdf" | "postscript" | "png" | "bmp" | "dev.new" | "dev.off" | "dev.cur" | "dev.list" | "dev.size" |
         "dev.next" | "dev.prev" | "dev.set" | "graphics.off"
 }
 

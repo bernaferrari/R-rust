@@ -1,11 +1,177 @@
 namespace rblood
 
-// Pure Blood RGBA bitmap buffer and PNG encoder backed by std.compress.deflate.
+// Pure Blood RGBA bitmap rasterizer and PNG/BMP encoders.
+priv struct Canvas {
+    width: u64
+    height: u64
+    pixels: Vec<u8>
+}
+
+priv fn canvas_new(width: u64, height: u64, bg_hex: str) -> Canvas {
+    let w = std.num.max(1, std.num.min(width, 4096))
+    let h = std.num.max(1, std.num.min(height, 4096))
+    let (r, g, b, a) = parse_color_rgba8(bg_hex)
+    let pixels = Vec.with_capacity(w * h * 4)
+    for _ in 0..(w * h) {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    }
+    Canvas { width: w, height: h, pixels }
+}
+
+priv fn parse_color_rgba8(color: str) -> (u8, u8, u8, u8) {
+    let c = std.text.lower(color).trim()
+    if c is "none" | "transparent" | "na" { return (0, 0, 0, 0) }
+    if c == "black" { return (0, 0, 0, 255) }
+    if c == "white" { return (255, 255, 255, 255) }
+    if c == "red" { return (255, 0, 0, 255) }
+    if c == "green" { return (0, 128, 0, 255) }
+    if c == "blue" { return (0, 0, 255, 255) }
+    if c is "gray" | "grey" { return (128, 128, 128, 255) }
+    if c.starts_with("#") && c.len() >= 7 {
+        let r = (std.num.parse_u64_radix(c[1..3], 16) ?? 0).to_u8()
+        let g = (std.num.parse_u64_radix(c[3..5], 16) ?? 0).to_u8()
+        let b = (std.num.parse_u64_radix(c[5..7], 16) ?? 0).to_u8()
+        let a: u8 = if c.len() >= 9 { (std.num.parse_u64_radix(c[7..9], 16) ?? 255).to_u8() } else { 255 }
+        return (r, g, b, a)
+    }
+    if c.starts_with("#") && c.len() >= 4 {
+        let r = ((std.num.parse_u64_radix(c[1..2], 16) ?? 0) * 17).to_u8()
+        let g = ((std.num.parse_u64_radix(c[2..3], 16) ?? 0) * 17).to_u8()
+        let b = ((std.num.parse_u64_radix(c[3..4], 16) ?? 0) * 17).to_u8()
+        return (r, g, b, 255)
+    }
+    (0, 0, 0, 255)
+}
+
+priv fn canvas_put(mut c: Canvas, x: i64, y: i64, color: (u8, u8, u8, u8)) {
+    if x < 0 || y < 0 || x.to_u64() >= c.width || y.to_u64() >= c.height || color.3 == 0 { return }
+    let idx = (y.to_u64() * c.width + x.to_u64()) * 4
+    if color.3 == 255 {
+        c.pixels[idx] = color.0
+        c.pixels[idx + 1] = color.1
+        c.pixels[idx + 2] = color.2
+        c.pixels[idx + 3] = 255
+    } else {
+        let alpha = color.3.to_f64() / 255.0
+        let inv = 1.0 - alpha
+        c.pixels[idx] = (color.0.to_f64() * alpha + c.pixels[idx].to_f64() * inv).round().to_u8()
+        c.pixels[idx + 1] = (color.1.to_f64() * alpha + c.pixels[idx + 1].to_f64() * inv).round().to_u8()
+        c.pixels[idx + 2] = (color.2.to_f64() * alpha + c.pixels[idx + 2].to_f64() * inv).round().to_u8()
+        c.pixels[idx + 3] = 255
+    }
+}
+
+priv fn canvas_fill_rect(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, color: (u8, u8, u8, u8)) {
+    if color.3 == 0 { return }
+    let x0 = std.num.max(0i64, x.floor().to_i64())
+    let y0 = std.num.max(0i64, y.floor().to_i64())
+    let x1 = std.num.min(c.width.to_i64(), (x + w).ceil().to_i64())
+    let y1 = std.num.min(c.height.to_i64(), (y + h).ceil().to_i64())
+    let py = y0
+    while py < y1 {
+        let px = x0
+        while px < x1 {
+            canvas_put(mut c, px, py, color)
+            px += 1
+        }
+        py += 1
+    }
+}
+
+priv fn canvas_line(mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, color: (u8, u8, u8, u8)) {
+    if color.3 == 0 { return }
+    let ix0 = x0.round().to_i64()
+    let iy0 = y0.round().to_i64()
+    let ix1 = x1.round().to_i64()
+    let iy1 = y1.round().to_i64()
+    let dx = (ix1 - ix0).abs()
+    let dy = -(iy1 - iy0).abs()
+    let sx: i64 = if ix0 < ix1 { 1 } else { -1 }
+    let sy: i64 = if iy0 < iy1 { 1 } else { -1 }
+    let err = dx + dy
+    let cx = ix0
+    let cy = iy0
+    for _ in 0..8192 {
+        canvas_put(mut c, cx, cy, color)
+        if cx == ix1 && cy == iy1 { break }
+        let e2 = 2 * err
+        if e2 >= dy { err += dy; cx += sx }
+        if e2 <= dx { err += dx; cy += sy }
+    }
+}
+
+priv fn canvas_circle(mut c: Canvas, cx: f64, cy: f64, r: f64, fill: (u8, u8, u8, u8), stroke: (u8, u8, u8, u8)) {
+    let ri = r.ceil().to_i64()
+    let icx = cx.round().to_i64()
+    let icy = cy.round().to_i64()
+    let r2 = r * r
+    let py = -ri
+    while py <= ri {
+        let px = -ri
+        while px <= ri {
+            let d2 = (px * px + py * py).to_f64()
+            if fill.3 > 0 && d2 <= r2 { canvas_put(mut c, icx + px, icy + py, fill) }
+            else if stroke.3 > 0 && (d2.sqrt() - r).abs() <= 0.8 { canvas_put(mut c, icx + px, icy + py, stroke) }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+priv fn rasterize_surface(d: PlotSurface, width: u64, height: u64) -> Canvas {
+    let c = canvas_new(width, height, d.background)
+    let sx = if d.width > 0.0 { width.to_f64() / d.width } else { 1.0 }
+    let sy = if d.height > 0.0 { height.to_f64() / d.height } else { 1.0 }
+    for line in d.body.lines() {
+        let t = line.trim()
+        if t.starts_with("<rect ") {
+            let x = mark_number(t, "x") * sx
+            let y = mark_number(t, "y") * sy
+            let w = mark_number(t, "width") * sx
+            let h = mark_number(t, "height") * sy
+            let fill = parse_color_rgba8(mark_field(t, "fill", "none"))
+            let stroke = parse_color_rgba8(mark_field(t, "stroke", "none"))
+            if fill.3 > 0 { canvas_fill_rect(mut c, x, y, w, h, fill) }
+            if stroke.3 > 0 {
+                canvas_line(mut c, x, y, x + w, y, stroke)
+                canvas_line(mut c, x + w, y, x + w, y + h, stroke)
+                canvas_line(mut c, x + w, y + h, x, y + h, stroke)
+                canvas_line(mut c, x, y + h, x, y, stroke)
+            }
+        } else if t.starts_with("<line ") {
+            let stroke = parse_color_rgba8(mark_field(t, "stroke", "black"))
+            canvas_line(mut c, mark_number(t, "x1") * sx, mark_number(t, "y1") * sy,
+                mark_number(t, "x2") * sx, mark_number(t, "y2") * sy, stroke)
+        } else if t.starts_with("<circle ") {
+            let fill = parse_color_rgba8(mark_field(t, "fill", "none"))
+            let stroke = parse_color_rgba8(mark_field(t, "stroke", "black"))
+            canvas_circle(mut c, mark_number(t, "cx") * sx, mark_number(t, "cy") * sy,
+                mark_number(t, "r") * std.num.min(sx, sy), fill, stroke)
+        }
+    }
+    c
+}
+
 priv fn png_push_u32_be(mut out: Vec<u8>, v: u32) {
     out.push(((v >> 24) & 0xff).to_u8())
     out.push(((v >> 16) & 0xff).to_u8())
     out.push(((v >> 8) & 0xff).to_u8())
     out.push((v & 0xff).to_u8())
+}
+
+priv fn bmp_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 24) & 0xff).to_u8())
+}
+
+priv fn bmp_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
 }
 
 priv fn png_chunk(mut out: Vec<u8>, tag: str, data: [u8]) {
@@ -25,33 +191,78 @@ priv fn encode_png_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fa
     let raw: Vec<u8> = Vec.with_capacity(height * (1 + width * 4))
     let row_bytes = width * 4
     for y in 0..height {
-        raw.push(0) // filter type 0 (None)
+        raw.push(0)
         let start = y * row_bytes
-        for x in 0..row_bytes {
-            raw.push(rgba_bytes[start + x])
-        }
+        for x in 0..row_bytes { raw.push(rgba_bytes[start + x]) }
     }
     let compressed = std.compress.deflate.deflate_zlib(raw.view_of())
     let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
     let ihdr: Vec<u8> = []
     png_push_u32_be(mut ihdr, width.to_u32())
     png_push_u32_be(mut ihdr, height.to_u32())
-    ihdr.push(8) // bit depth
-    ihdr.push(6) // color type RGBA
-    ihdr.push(0) // compression
-    ihdr.push(0) // filter
-    ihdr.push(0) // interlace
+    ihdr.push(8); ihdr.push(6); ihdr.push(0); ihdr.push(0); ihdr.push(0)
     png_chunk(mut out, "IHDR", ihdr.view_of())
     png_chunk(mut out, "IDAT", compressed.view_of())
     png_chunk(mut out, "IEND", [])
     out
 }
 
-priv fn raster_capture_surface(d: PlotSurface) -> Value {
-    let w: u64 = 16
-    let h: u64 = 16
-    let cols = Vec.filled(w * h, "#FFFFFF")
-    let out = Value { kind: .Character, dim: [h, w], classes: ["raster"], strings: cols }
-    let _ = d
+priv fn encode_bmp_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fails { Error } {
+    if width == 0 || height == 0 || rgba_bytes.len() != width * height * 4 {
+        fail Error { message: "invalid BMP buffer dimensions" }
+    }
+    let row_size = ((width * 3 + 3) / 4) * 4
+    let data_size = row_size * height
+    let file_size = 54 + data_size
+    let out: Vec<u8> = Vec.with_capacity(file_size)
+    out.push(66); out.push(77) // "BM"
+    bmp_push_u32_le(mut out, file_size.to_u32())
+    bmp_push_u32_le(mut out, 0)
+    bmp_push_u32_le(mut out, 54)
+    bmp_push_u32_le(mut out, 40)
+    bmp_push_u32_le(mut out, width.to_u32())
+    bmp_push_u32_le(mut out, height.to_u32())
+    bmp_push_u16_le(mut out, 1)
+    bmp_push_u16_le(mut out, 24)
+    bmp_push_u32_le(mut out, 0)
+    bmp_push_u32_le(mut out, data_size.to_u32())
+    bmp_push_u32_le(mut out, 2835); bmp_push_u32_le(mut out, 2835)
+    bmp_push_u32_le(mut out, 0); bmp_push_u32_le(mut out, 0)
+    let pad = row_size - width * 3
+    let y = height
+    while y > 0 {
+        y -= 1
+        let start = y * width * 4
+        for x in 0..width {
+            let p = start + x * 4
+            out.push(rgba_bytes[p + 2]) // B
+            out.push(rgba_bytes[p + 1]) // G
+            out.push(rgba_bytes[p])     // R
+        }
+        for _ in 0..pad { out.push(0) }
+    }
     out
+}
+
+priv fn raster_capture_surface(d: PlotSurface) -> Value {
+    let w = std.num.max(1, std.num.min(d.width.round().to_u64(), 128))
+    let h = std.num.max(1, std.num.min(d.height.round().to_u64(), 128))
+    let c = rasterize_surface(d, w, h)
+    let cols: Vec<str> = Vec.with_capacity(w * h)
+    let hex = "0123456789ABCDEF"
+    for x in 0..w {
+        for y in 0..h {
+            let p = (y * w + x) * 4
+            let s = "#"
+            for k in 0..3 {
+                let b = c.pixels[p + k].to_u64()
+                let hi = (b >> 4) & 15
+                let lo = b & 15
+                s.push(hex[hi..hi + 1])
+                s.push(hex[lo..lo + 1])
+            }
+            cols.push(move s)
+        }
+    }
+    Value { kind: .Character, dim: [h, w], classes: ["raster"], strings: cols }
 }

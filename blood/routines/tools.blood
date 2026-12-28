@@ -177,20 +177,12 @@ priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names
             let src = a[0]
             let text = if src.kind == .Character { std.text.join(src.strings, "\n") }
                 else { file_text(s.heap.files, src.text(0)) catch { _ => "" } }
-            let out = Value { kind: .List, classes: ["Rd"] }
-            let item = string(text)
-            item.attrs.insert("Rd_tag", string("TEXT"))
-            out.items.push(item)
-            return out
+            return parse_markup_tree(text, "Rd", "Rd_tag")
         }
         "parseLatex" => {
             let src = a[0]
             let text = if src.kind == .Character { std.text.join(src.strings, "\n") } else { "" }
-            let out = Value { kind: .List, classes: ["LaTeX"] }
-            let item = string(text)
-            item.attrs.insert("latex_tag", string("TEXT"))
-            out.items.push(item)
-            return out
+            return parse_markup_tree(text, "LaTeX", "latex_tag")
         }
         _ => fail Error { message: "unknown tools routine '$key'" }
     }
@@ -218,6 +210,104 @@ priv fn expand_tabs(s: str, tab: u64) -> str {
             col += 1
         }
     }
+    out
+}
+
+priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: str, depth: u64) -> Value {
+    let nodes = Value { kind: .List }
+    let buf = ""
+    while pos < text.len() {
+        let b = text.byte(pos)
+        if stop_brace && b == '}' {
+            pos += 1
+            break
+        }
+        if b == '%' {
+            if !buf.is_empty() {
+                let t = string(buf)
+                t.attrs.insert(tag_attr, string("TEXT"))
+                nodes.items.push(move t)
+                buf = ""
+            }
+            let start = pos
+            while pos < text.len() && text.byte(pos) != '\n' { pos += 1 }
+            let c = string(text[start..pos].clone())
+            c.attrs.insert(tag_attr, string("COMMENT"))
+            nodes.items.push(move c)
+            continue
+        }
+        if b == '\\' && pos + 1 < text.len() {
+            let next = text.byte(pos + 1)
+            if next is '\\' | '{' | '}' | '%' {
+                buf.push(text[pos + 1..pos + 2])
+                pos += 2
+                continue
+            }
+            if std.text.is_ascii_alpha(next) {
+                if !buf.is_empty() {
+                    let t = string(buf)
+                    t.attrs.insert(tag_attr, string("TEXT"))
+                    nodes.items.push(move t)
+                    buf = ""
+                }
+                let start = pos
+                pos += 1
+                while pos < text.len() && (std.text.is_ascii_alnum(text.byte(pos)) || text.byte(pos) == '_') {
+                    pos += 1
+                }
+                let macro_name = text[start..pos].clone()
+                if depth < 64 && pos < text.len() && text.byte(pos) == '[' {
+                    pos += 1
+                    let opt_start = pos
+                    while pos < text.len() && text.byte(pos) != ']' { pos += 1 }
+                    let opt = string(text[opt_start..pos].clone())
+                    if pos < text.len() { pos += 1 }
+                    opt.attrs.insert(tag_attr, string("TEXT"))
+                    let arg = Value { kind: .List, items: [move opt] }
+                    arg.attrs.insert(tag_attr, string("OPT"))
+                    nodes.items.push(move arg)
+                }
+                if depth < 64 && pos < text.len() && text.byte(pos) == '{' {
+                    pos += 1
+                    let inner = parse_markup_group(text, mut pos, true, tag_attr, depth + 1)
+                    inner.attrs.insert(tag_attr, string(move macro_name))
+                    nodes.items.push(move inner)
+                } else {
+                    let m = string("")
+                    m.attrs.insert(tag_attr, string(move macro_name))
+                    nodes.items.push(move m)
+                }
+                continue
+            }
+        }
+        if b == '{' && depth < 64 {
+            if !buf.is_empty() {
+                let t = string(buf)
+                t.attrs.insert(tag_attr, string("TEXT"))
+                nodes.items.push(move t)
+                buf = ""
+            }
+            pos += 1
+            let inner = parse_markup_group(text, mut pos, true, tag_attr, depth + 1)
+            inner.attrs.insert(tag_attr, string("LIST"))
+            nodes.items.push(move inner)
+            continue
+        }
+        buf.push(text[pos..pos + 1])
+        pos += 1
+    }
+    if !buf.is_empty() {
+        let t = string(buf)
+        t.attrs.insert(tag_attr, string("TEXT"))
+        nodes.items.push(move t)
+    }
+    nodes
+}
+
+priv fn parse_markup_tree(text: str, class_name: str, tag_attr: str) -> Value {
+    let pos: u64 = 0
+    let out = parse_markup_group(text, mut pos, false, tag_attr, 0)
+    out.classes = [class_name.clone()]
     out
 }
 

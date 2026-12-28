@@ -43,30 +43,115 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
             return number((exceed.to_f64() + 1.0) / (count.to_f64() + 1.0))
         }
         "d2x2xk" => {
+            // Exact Mantel-Haenszel 2x2xk hypergeometric convolution density.
             // .Call(C_d2x2xk, k, m, n, t, d)
             let k = internal_natural(a[0])?
             let m = numeric_slice(a[1])
             let n = numeric_slice(a[2])
             let t = numeric_slice(a[3])
-            let d = numeric_slice(a[4])
-            let out = Value { kind: .Double, nums: Vec.filled(k, 0.0) }
-            let _ = d
+            let d = if a.len() >= 5 && a[4].is_numeric() { a[4].numeric_at(0) } else { 1.0 }
+            let lo: u64 = 0
+            let hi: u64 = 0
             for i in 0..k {
-                let mi = if i < m.len() { m[i] } else { 0.0 }
-                let ni = if i < n.len() { n[i] } else { 0.0 }
-                let ti = if i < t.len() { t[i] } else { 0.0 }
-                let total = mi + ni
-                if total > 0.0 {
-                    out.nums[i] = mi * ti / total
-                }
+                let mi = if i < m.len() { m[i].to_u64() } else { 0 }
+                let ni = if i < n.len() { n[i].to_u64() } else { 0 }
+                let ti = if i < t.len() { t[i].to_u64() } else { 0 }
+                let s_lo = if ti > ni { ti - ni } else { 0 }
+                let s_hi = std.num.min(mi, ti)
+                lo += s_lo
+                hi += s_hi
             }
-            return out
+            let len = if hi >= lo { hi - lo + 1 } else { 1 }
+            let dist = Vec.filled(len, 0.0)
+            dist[0] = 1.0
+            let cur_len: u64 = 1
+            for i in 0..k {
+                let mi = if i < m.len() { m[i].to_u64() } else { 0 }
+                let ni = if i < n.len() { n[i].to_u64() } else { 0 }
+                let ti = if i < t.len() { t[i].to_u64() } else { 0 }
+                let s_lo = if ti > ni { ti - ni } else { 0 }
+                let s_hi = std.num.min(mi, ti)
+                let span = if s_hi >= s_lo { s_hi - s_lo + 1 } else { 1 }
+                let next_len = std.num.min(len, cur_len + span - 1)
+                let next = Vec.filled(next_len, 0.0)
+                let log_den = log_choose_count((mi + ni).to_f64(), ti.to_f64())
+                for j in 0..cur_len {
+                    if dist[j] == 0.0 { continue }
+                    for x in s_lo..=s_hi {
+                        let off = j + (x - s_lo)
+                        if off >= next_len { break }
+                        let lp = log_choose_count(mi.to_f64(), x.to_f64())
+                            + log_choose_count(ni.to_f64(), (ti - x).to_f64())
+                            - log_den
+                        next[off] += dist[j] * (lp + x.to_f64() * d.ln()).exp()
+                    }
+                }
+                dist = move next
+                cur_len = next_len
+            }
+            let total = 0.0
+            for v in dist { total += v }
+            if total > 0.0 {
+                for j in 0..dist.len() { dist[j] /= total }
+            }
+            return Value { kind: .Double, nums: dist }
         }
         "dpermdist1" | "dpermdist2" => {
+            // Exact DP permutation distribution over integer score sums.
             let scores = numeric_slice(a[0])
-            let m = if key == "dpermdist2" { a[1].len() } else { scores.len() }
-            let out = Value { kind: .Double, nums: Vec.filled(m + 1, 1.0 / (m + 1).to_f64()) }
-            return out
+            let n = scores.len()
+            if n == 0 { return Value { kind: .Double, nums: [1.0] } }
+            let sum: u64 = 0
+            let vals: Vec<u64> = []
+            for v in scores {
+                let iv = std.num.max(0.0, v.round()).to_u64()
+                vals.push(iv)
+                sum += iv
+            }
+            if sum > 20000 { sum = 20000 }
+            if key == "dpermdist1" {
+                let dp = Vec.filled(sum + 1, 0.0)
+                dp[0] = 1.0
+                for v in vals {
+                    if v > sum { continue }
+                    let j = sum
+                    while j >= v {
+                        dp[j] += dp[j - v]
+                        if j == v { break }
+                        j -= 1
+                    }
+                }
+                let tot = 0.0
+                for x in dp { tot += x }
+                if tot > 0.0 { for j in 0..dp.len() { dp[j] /= tot } }
+                return Value { kind: .Double, nums: dp }
+            }
+            let m = std.num.min(n, a[1].len())
+            let dp = Vec.filled((m + 1) * (sum + 1), 0.0)
+            dp[0] = 1.0
+            for v in vals {
+                let c = m
+                while c >= 1 {
+                    let s_idx = sum
+                    loop {
+                        if s_idx >= v {
+                            dp[c * (sum + 1) + s_idx] += dp[(c - 1) * (sum + 1) + (s_idx - v)]
+                        }
+                        if s_idx == 0 { break }
+                        s_idx -= 1
+                    }
+                    c -= 1
+                }
+            }
+            let out = Vec.filled(sum + 1, 0.0)
+            let tot = 0.0
+            for j in 0..=sum {
+                let v = dp[m * (sum + 1) + j]
+                out[j] = v
+                tot += v
+            }
+            if tot > 0.0 { for j in 0..out.len() { out[j] /= tot } }
+            return Value { kind: .Double, nums: out }
         }
         "pAnsari" => {
             let q = numeric_slice(a[0])
@@ -151,13 +236,40 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
             return out
         }
         "Smirnov_sim" => {
+            // Monte Carlo permutation draws for the two-sample KS statistic.
             let sizes = numeric_slice(a[0])
-            let nx = if sizes.len() >= 1 { sizes[0].to_u64() } else { 1 }
-            let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
+            let nx = if sizes.len() >= 1 { sizes[0].round().to_u64() } else { 1 }
+            let ny = if sizes.len() >= 2 { sizes[1].round().to_u64() } else { 1 }
             let b = internal_natural(a[2])?
-            let _ = a[1]; let _ = a[3]
+            let alt = if a.len() >= 4 && a[3].is_numeric() { a[3].numeric_at(0).to_i64() } else { 0 }
+            let total = nx + ny
             let out = Value { kind: .Double, nums: Vec.filled(b, 0.0) }
-            let _ = nx; let _ = ny
+            if total > 0 && nx > 0 && ny > 0 {
+                let idx = Vec.from_fn(total) { i => i }
+                let dx = 1.0 / nx.to_f64()
+                let dy = 1.0 / ny.to_f64()
+                for draw in 0..b {
+                    // Fisher-Yates shuffle
+                    let i = total - 1
+                    while i > 0 {
+                        let j = (uniform(mut s.random) * (i + 1).to_f64()).floor().to_u64()
+                        if j > i { j = i }
+                        let tmp = idx[i]
+                        idx[i] = idx[j]
+                        idx[j] = tmp
+                        i -= 1
+                    }
+                    let ecdf = 0.0
+                    let best = 0.0
+                    for k in 0..total {
+                        if idx[k] < nx { ecdf += dx } else { ecdf -= dy }
+                        let cand = if alt == 1 { -ecdf } else if alt == 2 { ecdf } else { ecdf.abs() }
+                        if cand > best { best = cand }
+                    }
+                    out.nums[draw] = best
+                }
+            }
+            let _ = a[1]
             return out
         }
         "rWishart" => {

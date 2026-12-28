@@ -123,7 +123,74 @@ priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: 
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "hcass2" => {
+            // Fortran hcass2(n, ia, ib, order, iia, iib)
             let out = a.clone()
+            let n = internal_natural(a[0])?
+            if n >= 2 && a[1].len() >= n && a[2].len() >= n {
+                let ia = Vec.filled(n + 1, 0i64)
+                let ib = Vec.filled(n + 1, 0i64)
+                let iia = Vec.filled(n + 1, 0i64)
+                let iib = Vec.filled(n + 1, 0i64)
+                for i in 1..=n {
+                    ia[i] = a[1].numeric_at(i - 1).round().to_i64()
+                    ib[i] = a[2].numeric_at(i - 1).round().to_i64()
+                    iia[i] = ia[i]
+                    iib[i] = ib[i]
+                }
+                if n > 2 {
+                    for i in 1..(n - 1) {
+                        let k = std.num.min(ia[i], ib[i])
+                        for j in (i + 1)..n {
+                            if ia[j] == k { iia[j] = -(i.to_i64()) }
+                            if ib[j] == k { iib[j] = -(i.to_i64()) }
+                        }
+                    }
+                }
+                for i in 1..n {
+                    iia[i] = -iia[i]
+                    iib[i] = -iib[i]
+                    if iia[i] > 0 && iib[i] < 0 {
+                        let tmp = iia[i]; iia[i] = iib[i]; iib[i] = tmp
+                    }
+                    if iia[i] > 0 && iib[i] > 0 {
+                        let k1 = std.num.min(iia[i], iib[i])
+                        let k2 = std.num.max(iia[i], iib[i])
+                        iia[i] = k1; iib[i] = k2
+                    }
+                }
+                let order = Vec.filled(n + 1, 0i64)
+                order[1] = iia[n - 1]
+                order[2] = iib[n - 1]
+                let loc: u64 = 2
+                let step = if n > 2 { n - 2 } else { 0 }
+                while step >= 1 {
+                    let scan_end = loc
+                    for j in 1..=scan_end {
+                        if order[j] == step.to_i64() {
+                            order[j] = iia[step]
+                            loc += 1
+                            if j == scan_end {
+                                order[loc] = iib[step]
+                            } else {
+                                let k = loc
+                                while k >= j + 2 {
+                                    order[k] = order[k - 1]
+                                    k -= 1
+                                }
+                                order[j + 1] = iib[step]
+                            }
+                            break
+                        }
+                    }
+                    step -= 1
+                }
+                for i in 1..=n {
+                    let leaf = if order[i] < 0 { -order[i] } else { order[i] }
+                    if i - 1 < out[3].nums.len() { out[3].nums[i - 1] = leaf.to_f64() }
+                    if i - 1 < out[4].nums.len() { out[4].nums[i - 1] = iia[i].to_f64() }
+                    if i - 1 < out[5].nums.len() { out[5].nums[i - 1] = iib[i].to_f64() }
+                }
+            }
             return Value { kind: .List, items: out, names: names.clone() }
         }
         _ => fail Error { message: "unknown stats model routine '$key'" }
@@ -216,38 +283,141 @@ priv fn loglin_fit(a: Vec<Value>) -> Value fails { Error } {
     }
 }
 
+// Exact Patefield AS 159 algorithm (ported from crates/r-stats/src/contingency.rs).
 priv fn rcont2_sample(mut rng: Random, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u64> {
     let nr = rows.len()
     let nc = cols.len()
     let mat = Vec.filled(nr * nc, 0u64)
-    let rem_r = rows.clone()
-    let rem_c = cols.clone()
+    if nr == 0 || nc == 0 { return mat }
     let total: u64 = 0
     for r in rows { total += r }
-    for i in 0..nr {
-        for j in 0..nc {
-            let need = if i == nr - 1 { rem_c[j] }
-                else if j == nc - 1 { rem_r[i] }
-                else if total == 0 { 0 }
-                else {
-                    let expected = (rem_r[i].to_f64() * rem_c[j].to_f64()) / total.to_f64()
-                    let draw = expected.round().to_u64()
-                    let cap = std.num.min(rem_r[i], rem_c[j])
-                    let _ = rng
-                    std.num.min(draw, cap)
-                }
-            mat[i + j * nr] = need
-            rem_r[i] = if rem_r[i] > need { rem_r[i] - need } else { 0 }
-            rem_c[j] = if rem_c[j] > need { rem_c[j] - need } else { 0 }
-            total = if total > need { total - need } else { 0 }
-        }
+    if total == 0 { return mat }
+    if nr == 1 {
+        for j in 0..nc { mat[j] = cols[j] }
+        return mat
     }
+    if nc == 1 {
+        for i in 0..nr { mat[i] = rows[i] }
+        return mat
+    }
+    let fact = Vec.filled(total + 1, 0.0)
+    for i in 2..=total { fact[i] = fact[i - 1] + i.to_f64().ln() }
+    let jwork = cols.clone()
+    let jc: i64 = total.to_i64()
+    let ib: i64 = 0
+    for l in 0..(nr - 1) {
+        let ia: i64 = rows[l].to_i64()
+        let ic: i64 = jc
+        jc -= ia
+        for m in 0..(nc - 1) {
+            let id: i64 = jwork[m].to_i64()
+            let ie: i64 = ic
+            ib = ie - ia
+            let ii: i64 = ib - id
+            ic -= id
+            if ie == 0 {
+                for j in m..(nc - 1) { mat[l + j * nr] = 0 }
+                ia = 0
+                break
+            }
+            let u = uniform(mut rng)
+            let chosen: i64 = 0
+            loop {
+                let nlm = ((ia.to_f64() * (id.to_f64() / ie.to_f64())) + 0.5).to_i64()
+                let lo = std.num.max(0i64, -ii)
+                let hi = std.num.min(ia, id)
+                if nlm < lo { nlm = lo }
+                if nlm > hi { nlm = hi }
+                let log_x0 = fact[ia.to_u64()] + fact[ib.to_u64()] + fact[ic.to_u64()] + fact[id.to_u64()]
+                    - fact[ie.to_u64()] - fact[nlm.to_u64()] - fact[(id - nlm).to_u64()]
+                    - fact[(ia - nlm).to_u64()] - fact[(ii + nlm).to_u64()]
+                let x0 = log_x0.exp()
+                if x0 >= u { chosen = nlm; break }
+                let x = x0
+                let y = x0
+                let sumprb = x0
+                let nll = nlm
+                let found = false
+                loop {
+                    let lsp = nlm >= hi
+                    if !lsp {
+                        let jj = (id - nlm).to_f64() * (ia - nlm).to_f64()
+                        nlm += 1
+                        let denom = nlm.to_f64() * (ii + nlm).to_f64()
+                        if denom > 0.0 {
+                            x *= jj / denom
+                            sumprb += x
+                            if sumprb >= u { chosen = nlm; found = true; break }
+                        }
+                    }
+                    let lsm = nll <= lo
+                    while !lsm {
+                        let j2 = nll.to_f64() * (ii + nll).to_f64()
+                        nll -= 1
+                        let denom2 = (id - nll).to_f64() * (ia - nll).to_f64()
+                        if denom2 > 0.0 {
+                            y *= j2 / denom2
+                            sumprb += y
+                            if sumprb >= u { chosen = nll; found = true; break }
+                        }
+                        if !lsp { break }
+                        lsm = nll <= lo
+                    }
+                    if found || (lsp && nll <= lo) { break }
+                }
+                if found { break }
+                u = sumprb * uniform(mut rng)
+            }
+            mat[l + m * nr] = chosen.to_u64()
+            ia -= chosen
+            jwork[m] = (jwork[m].to_i64() - chosen).to_u64()
+        }
+        mat[l + (nc - 1) * nr] = if ia > 0 { ia.to_u64() } else { 0 }
+    }
+    for m in 0..(nc - 1) { mat[(nr - 1) + m * nr] = jwork[m] }
+    let last = ib - mat[(nr - 1) + (nc - 2) * nr].to_i64()
+    mat[(nr - 1) + (nc - 1) * nr] = if last > 0 { last.to_u64() } else { 0 }
     mat
 }
 
 priv fn symbolic_d_routine(expr: Value, name_val: Value) -> Value fails { Error } {
     let var = name_val.text(0)
     symbolic_diff(expr, var)
+}
+
+priv fn is_const_num(x: Value, target: f64) -> bool {
+    x.is_numeric() && x.len() == 1 && !x.is_na(0) && x.numeric_at(0) == target
+}
+
+priv fn make_add(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) { return b }
+    if is_const_num(b, 0.0) { return a }
+    if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
+        return number(a.numeric_at(0) + b.numeric_at(0))
+    }
+    make_lang("+", [a, b])
+}
+
+priv fn make_sub(a: Value, b: Value) -> Value {
+    if is_const_num(b, 0.0) { return a }
+    if is_const_num(a, 0.0) { return make_lang("-", [b]) }
+    make_lang("-", [a, b])
+}
+
+priv fn make_mul(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) || is_const_num(b, 0.0) { return number(0.0) }
+    if is_const_num(a, 1.0) { return b }
+    if is_const_num(b, 1.0) { return a }
+    if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
+        return number(a.numeric_at(0) * b.numeric_at(0))
+    }
+    make_lang("*", [a, b])
+}
+
+priv fn make_div(a: Value, b: Value) -> Value {
+    if is_const_num(a, 0.0) { return number(0.0) }
+    if is_const_num(b, 1.0) { return a }
+    make_lang("/", [a, b])
 }
 
 priv fn symbolic_diff(expr: Value, var: str) -> Value {
@@ -261,30 +431,57 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
         if expr.items.len() == 2 {
             let u = expr.items[1]
             let du = symbolic_diff(u, var)
-            if op == "-" { return make_lang("-", [du]) }
-            if op == "+" { return du }
-            if op == "sin" { return make_lang("*", [make_lang("cos", [u]), du]) }
-            if op == "cos" { return make_lang("*", [make_lang("-", [make_lang("sin", [u])]), du]) }
-            if op == "exp" { return make_lang("*", [make_lang("exp", [u]), du]) }
-            if op == "log" { return make_lang("/", [du, u]) }
+            if is_const_num(du, 0.0) { return number(0.0) }
+            match op {
+                "-" => return make_lang("-", [du])
+                "+" => return du
+                "sin" => return make_mul(make_lang("cos", [u]), du)
+                "cos" => return make_mul(make_lang("-", [make_lang("sin", [u])]), du)
+                "tan" => return make_div(du, make_lang("^", [make_lang("cos", [u]), number(2.0)]))
+                "asin" => return make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u, number(2.0)]))]))
+                "acos" => return make_lang("-", [make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u, number(2.0)]))]))])
+                "atan" => return make_div(du, make_add(number(1.0), make_lang("^", [u, number(2.0)])))
+                "sinh" => return make_mul(make_lang("cosh", [u]), du)
+                "cosh" => return make_mul(make_lang("sinh", [u]), du)
+                "tanh" => return make_div(du, make_lang("^", [make_lang("cosh", [u]), number(2.0)]))
+                "exp" => return make_mul(make_lang("exp", [u]), du)
+                "expm1" => return make_mul(make_lang("exp", [u]), du)
+                "log" => return make_div(du, u)
+                "log1p" => return make_div(du, make_add(number(1.0), u))
+                "log2" => return make_div(du, make_mul(u, number(2.0f64.ln())))
+                "log10" => return make_div(du, make_mul(u, number(10.0f64.ln())))
+                "sqrt" => return make_div(du, make_mul(number(2.0), make_lang("sqrt", [u])))
+                "sinpi" => return make_mul(make_mul(number(std.f64.PI), make_lang("cospi", [u])), du)
+                "cospi" => return make_mul(make_lang("-", [make_mul(number(std.f64.PI), make_lang("sinpi", [u]))]), du)
+                "lgamma" => return make_mul(make_lang("digamma", [u]), du)
+                "digamma" => return make_mul(make_lang("trigamma", [u]), du)
+                "trigamma" => return make_mul(make_lang("psigamma", [u, integer(2)]), du)
+                "pnorm" => return make_mul(make_lang("dnorm", [u]), du)
+                "dnorm" => return make_mul(make_lang("-", [make_mul(u, make_lang("dnorm", [u]))]), du)
+                _ => return number(0.0)
+            }
         }
         if expr.items.len() == 3 {
             let u = expr.items[1]
             let v = expr.items[2]
             let du = symbolic_diff(u, var)
             let dv = symbolic_diff(v, var)
-            if op == "+" { return make_lang("+", [du, dv]) }
-            if op == "-" { return make_lang("-", [du, dv]) }
-            if op == "*" { return make_lang("+", [make_lang("*", [du, v]), make_lang("*", [u, dv])]) }
+            if op == "+" { return make_add(du, dv) }
+            if op == "-" { return make_sub(du, dv) }
+            if op == "*" { return make_add(make_mul(du, v), make_mul(u, dv)) }
             if op == "/" {
-                let num = make_lang("-", [make_lang("*", [du, v]), make_lang("*", [u, dv])])
+                let num = make_sub(make_mul(du, v), make_mul(u, dv))
                 let den = make_lang("^", [v, number(2.0)])
-                return make_lang("/", [num, den])
+                return make_div(num, den)
             }
-            if op == "^" && v.is_numeric() && v.len() == 1 {
-                let n = v.numeric_at(0)
-                let p = make_lang("*", [number(n), make_lang("^", [u, number(n - 1.0)])])
-                return make_lang("*", [p, du])
+            if op == "^" {
+                if v.is_numeric() && v.len() == 1 {
+                    let n = v.numeric_at(0)
+                    let p = make_mul(number(n), make_lang("^", [u, number(n - 1.0)]))
+                    return make_mul(p, du)
+                }
+                let term = make_add(make_mul(dv, make_lang("log", [u])), make_div(make_mul(v, du), u))
+                return make_mul(make_lang("^", [u, v]), term)
             }
         }
     }
@@ -308,9 +505,33 @@ priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: V
     out
 }
 
-priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
-    if new_f.kind == .Language && new_f.items.len() >= 2 {
-        return new_f.clone()
+priv fn replace_dot_in_formula(expr: Value, replacement: Value) -> Value {
+    if expr.kind == .Symbol && expr.text(0) == "." { return replacement.clone() }
+    if expr.kind == .Language && !expr.items.is_empty() {
+        let items: Vec<Value> = []
+        for item in expr.items { items.push(replace_dot_in_formula(item, replacement)) }
+        return Value { kind: .Language, items }
     }
+    expr.clone()
+}
+
+priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
+    if old.kind == .Language && new_f.kind == .Language && new_f.items.len() >= 2 && old.items.len() >= 2 {
+        let old_has_lhs = old.items.len() == 3
+        let new_has_lhs = new_f.items.len() == 3
+        let old_rhs = if old_has_lhs { old.items[2] } else { old.items[1] }
+        let new_rhs = if new_has_lhs { new_f.items[2] } else { new_f.items[1] }
+        let rhs = replace_dot_in_formula(new_rhs, old_rhs)
+        if new_has_lhs {
+            let lhs = if old_has_lhs { replace_dot_in_formula(new_f.items[1], old.items[1]) } else { new_f.items[1].clone() }
+            if lhs.kind == .Symbol && lhs.text(0) == "." {
+                return make_lang("~", [rhs])
+            }
+            return make_lang("~", [lhs, rhs])
+        }
+        if old_has_lhs { return make_lang("~", [old.items[1].clone(), rhs]) }
+        return make_lang("~", [rhs])
+    }
+    if new_f.kind == .Language && new_f.items.len() >= 2 { return new_f.clone() }
     old.clone()
 }

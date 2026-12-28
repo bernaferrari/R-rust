@@ -115,6 +115,19 @@ priv fn finish_page(device: PlotSurface, mut files: Files) fails { Error } {
     let page = std.text.show(device.page)
     let padded = if page.len() >= 3 { page.clone() } else { "${"0".repeat(3-page.len())}$page" }
     let path = device.filename.replace("%03d",padded).replace("%d",page)
+    if device.kind is "png" | "bmp" {
+        let w = std.num.max(1, device.width.round().to_u64())
+        let h = std.num.max(1, device.height.round().to_u64())
+        let canvas = rasterize_surface(device, w, h)
+        let bytes = if device.kind == "png" {
+            encode_png_rgba(canvas.width, canvas.height, canvas.pixels.view_of())?
+        } else {
+            encode_bmp_rgba(canvas.width, canvas.height, canvas.pixels.view_of())?
+        }
+        let id = write_target(mut files, path, false)?
+        files.entries[id].bytes = move bytes
+        return
+    }
     let text = if device.kind == "svg" { "${device.body}</svg>\n" } else { vector_document(device)? }
     file_cat(mut files,path,text,false)?
 }
@@ -166,13 +179,17 @@ priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>
     while used.contains(id) { id += 1 }
     if id > 63 { fail Error { message: "too many open devices" } }
     let paper = name is "pdf" | "postscript"
+    let bitmap = name is "png" | "bmp"
     let discard = if name == "pdf" && argument(names,"file",0) is .Some(j) { args[j].kind == .Null } else { false }
     let onefile = paper && io_flag(args,names,"onefile",if name == "pdf" { 4 } else { 1 },true)
     let fallback = if name == "pdf" { if onefile { "Rplots.pdf" } else { "Rplot%03d.pdf" } }
-        else if name == "postscript" { if onefile { "Rplots.ps" } else { "Rplot%03d.ps" } } else { "Rplot%03d.svg" }
+        else if name == "postscript" { if onefile { "Rplots.ps" } else { "Rplot%03d.ps" } }
+        else if name == "png" { "Rplot%03d.png" }
+        else if name == "bmp" { "Rplot%03d.bmp" }
+        else { "Rplot%03d.svg" }
     let filename = if discard { "null" } else { io_string(args,names,if paper { "file" } else { "filename" },0,fallback) }
-    let width = io_number(args,names,"width",if paper { 2 } else { 1 },7.0)*72.0
-    let height = io_number(args,names,"height",if paper { 3 } else { 2 },7.0)*72.0
+    let width = if bitmap { io_number(args,names,"width",1,480.0) } else { io_number(args,names,"width",if paper { 2 } else { 1 },7.0)*72.0 }
+    let height = if bitmap { io_number(args,names,"height",2,480.0) } else { io_number(args,names,"height",if paper { 3 } else { 2 },7.0)*72.0 }
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         fail Error { message: "invalid graphics device dimensions" }
     }
@@ -181,7 +198,8 @@ priv fn open_surface(mut d: Device, name: str, args: Vec<Value>, names: Vec<str>
     let pointsize = io_number(args,names,"pointsize",std.u64.MAX,12.0)
     if !pointsize.is_finite() || pointsize <= 0.0 { fail Error { message: "invalid 'pointsize'" } }
     if d.active { d.idle.push(d.current.clone()) }
-    d.current = PlotSurface { number:id, kind:if paper { name.clone() } else { "svg" }, onefile,discard, width,height,filename,background }
+    let kind_name = if paper || bitmap { name.clone() } else { "svg" }
+    d.current = PlotSurface { number:id, kind:kind_name, onefile,discard, width,height,filename,background }
     d.current.parameters.insert("ps",number(pointsize))
     d.active = true
 }
@@ -206,7 +224,7 @@ priv fn close_surface(mut d: Device, mut files: Files, id: u64) fails { Error } 
 priv fn device_builtin(mut d: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let id = if d.active { d.current.number } else { 1 }
     match name {
-        "svg" | "pdf" | "postscript" | "dev.new" => {
+        "svg" | "pdf" | "postscript" | "png" | "bmp" | "dev.new" => {
             open_surface(mut d,name,args,names)?
             Value {}
         }
