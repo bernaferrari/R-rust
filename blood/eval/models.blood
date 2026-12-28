@@ -183,6 +183,8 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     model_add(mut fit,"terms",move metadata)
     model_add(mut fit,"call",as_call([symbol(name),formula.clone()],["","formula"])?)
     model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+    if io_flag(args,names,"x",std.u64.MAX,false) { model_add(mut fit,"x",design.clone()) }
+    if io_flag(args,names,"y",std.u64.MAX,false) { model_add(mut fit,"y",frame.items[0].clone()) }
     if io_flag(args,names,"model",std.u64.MAX,true) { model_add(mut fit,"model",move frame) }
     s.visible = true
     fit

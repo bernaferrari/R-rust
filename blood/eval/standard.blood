@@ -58,7 +58,22 @@ priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         if args.len() != arity { fail Error { message: "wrong number of operands to '$name'" } }
         return bitwise("bitw${name[7..]}",args)?
     }
-    if name.starts_with("bessel") { return bessel_vector(name,args,names,false)? }
+    if name.starts_with("bessel") {
+        if name == "besselJ" && args.len() >= 2 && args[0].is_numeric() && args[1].is_numeric() {
+            let any_oor = false
+            let n = std.num.max(args[0].len(), args[1].len())
+            for i in 0..n {
+                let xv = args[0].numeric_at(i % args[0].len())
+                let nv = args[1].numeric_at(i % args[1].len())
+                if xv < 0.0 && nv != nv.floor() { any_oor = true; break }
+            }
+            if any_oor {
+                signal(mut s, "warning", "value out of range in 'bessel_j'")?
+                signal(mut s, "warning", "NaNs produced")?
+            }
+        }
+        return bessel_vector(name,args,names,false)?
+    }
     if name == "t.default" { return transpose_matrix(args[0])? }
     if name == "getNamespaceValue" {
         if args.len() < 2 { fail Error { message: "missing namespace member" } }

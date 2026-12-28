@@ -622,23 +622,25 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let rhs = if rhs_raw.classes.contains("factor") { rhs_raw } else { grouped_factor(rhs_raw, false)? }
             let k = rhs.levels.len()
             let counts: Vec<f64> = Vec.filled(k, 0.0)
-            let sums: Vec<f64> = Vec.filled(k, 0.0)
-            let ssqs: Vec<f64> = Vec.filled(k, 0.0)
+            let sums: Vec<Accumulator> = Vec.filled(k, Accumulator {})
             let n = lhs.len()
             for i in 0..n {
                 let g = (rhs.numeric_at(i) - 1.0).to_u64()
                 let v = lhs.numeric_at(i)
-                counts[g] += 1.0; sums[g] += v; ssqs[g] += v * v
+                counts[g] += 1.0
+                accumulate_number(mut sums[g], v)
             }
             let means: Vec<f64> = Vec.with_capacity(k)
             let vars: Vec<f64> = Vec.with_capacity(k)
-            let grand: f64 = 0.0
+            let grand_acc = Accumulator {}
             for j in 0..k {
-                let m = sums[j] / counts[j]
+                let sj = accumulated_number(sums[j])
+                let m = sj / counts[j]
                 means.push(m)
                 vars.push(0.0)
-                grand += sums[j]
+                accumulate_number(mut grand_acc, sj)
             }
+            let grand = grand_acc.total + grand_acc.correction
             for i in 0..n {
                 let g = (rhs.numeric_at(i) - 1.0).to_u64()
                 let d = lhs.numeric_at(i) - means[g]

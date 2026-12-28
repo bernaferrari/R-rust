@@ -81,8 +81,11 @@ priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u6
         .Complex => {
             let values = Vec.with_capacity<RComplex>(n)
             for i in 0..n {
-                let real = if x.is_na(i) { std.f64.from_bits(NA_REAL_BITS) } else { x.nums[i] }
-                let imaginary = if x.is_na(i) { std.f64.from_bits(NA_REAL_BITS) } else { x.imag.get_cloned(i) ?? 0.0 }
+                let r0 = x.nums[i]
+                let i0 = x.imag.get_cloned(i) ?? 0.0
+                let partial_na = x.is_na(i) && (is_na_real(r0) != is_na_real(i0))
+                let real = if x.is_na(i) && !partial_na { std.f64.from_bits(NA_REAL_BITS) } else { r0 }
+                let imaginary = if x.is_na(i) && !partial_na { std.f64.from_bits(NA_REAL_BITS) } else { i0 }
                 values.push(RComplex { real,imaginary })
             }
             heap_alloc(mut heap,.Complex,.Complex(move values),n*2)
