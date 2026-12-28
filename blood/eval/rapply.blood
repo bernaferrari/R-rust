@@ -40,7 +40,8 @@ priv fn recursive_mapping(mut s: Runtime, env: u64, actuals: Vec<Actual>, intern
     let .Some(j) = matches.slots[1] else { fail Error { message: "missing function" } }
     let x = force_promise(mut s,actuals[i].promise,"object",env)?
     if !(x.kind is .List | .Expression) { fail Error { message: "'object' must be a list or expression" } }
-    let fun = mapping_function(mut s,env,actuals[j].promise,"f")?
+    let fun = force_promise(mut s,actuals[j].promise,"f",env)?
+    if !(fun.kind is .Closure | .Builtin) { fail Error { message: "invalid 'f' argument" } }
     let mapping = Mapping { fun: move fun, tags: [""] }
     for k in 0..actuals.len() { if !matches.consumed[k] { mapping.extras.push(actuals[k].clone()) } }
     let options = [string("ANY"),Value {},string("unlist")]

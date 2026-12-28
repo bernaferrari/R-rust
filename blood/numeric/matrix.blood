@@ -136,6 +136,33 @@ priv fn transpose_matrix(x: Value) -> Value fails { Error } {
     if !(x.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) {
         fail Error { message: "argument is not a matrix" }
     }
+    if x.classes.contains("data.frame") {
+        let rows = frame_rows(x)
+        let cols = x.items.len()
+        let kind: Type = .Logical
+        for j in 0..cols {
+            let col = x.items[j]
+            if col.classes.contains("factor") || col.kind == .Character { kind = .Character; break }
+            kind = common_type(kind, col.kind)
+        }
+        let out = Value { kind, dim: [cols, rows] }
+        for i in 0..rows {
+            for j in 0..cols {
+                let col = x.items[j]
+                if kind == .Character && col.classes.contains("factor") && !col.is_na(i) {
+                    out.strings.push(factor_label(col, i))
+                } else {
+                    append_element(mut out, col, i)
+                }
+            }
+        }
+        let rn = Value { kind: .Character, strings: x.names.clone() }
+        let raw_rn = x.attrs.lookup("row.names") ?? Value {}
+        let default_rn = raw_rn.kind == .Null || (raw_rn.kind == .Integer && raw_rn.len() == rows && (rows == 0 || (raw_rn.nums[0] == 1.0 && raw_rn.nums[rows - 1] == rows.to_f64())))
+        let cn = if default_rn { Value {} } else { coerce_vector(raw_rn, .Character) }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn] })
+        return out
+    }
     let (rows, cols) = if x.dim.len() <= 1 { (x.len(), 1u64) } else { matrix_shape(x)? }
     let out = Value { kind: x.kind, dim: [cols, rows] }
     for i in 0..rows {

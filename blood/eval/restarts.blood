@@ -138,7 +138,7 @@ priv fn restart_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         return available_restarts(mut s,env,name == "findRestart",args,names)?
     }
     if name == "invokeRestartInteractively" { fail Error { message: "not an interactive session" } }
-    if args.is_empty() { fail Error { message: "no restart available" } }
+    if args.is_empty() { fail Error { message: "argument \"r\" is missing, with no default" } }
     let selected = if name == ".invokeRestart" { 0u64 } else { argument(names,"r",0) ?? 0 }
     let x = args[selected]
     if name == "isRestart" { return logical(x.classes.contains("restart")) }
@@ -149,6 +149,7 @@ priv fn restart_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         s.visible = false
         return x.clone()
     }
+    if x.kind == .Null { fail Error { message: "missing value where TRUE/FALSE needed" } }
     let object = name == ".invokeRestart" || x.classes.contains("restart")
     if object && x.items.len() < 2 { fail Error { message: "bad restart" } }
     let key = if object { x.items[0].text(0) } else { x.text(0) }

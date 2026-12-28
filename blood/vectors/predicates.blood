@@ -35,6 +35,7 @@ priv fn identical_value(a: Value, b: Value, options: IdentityOptions) -> bool {
 }
 
 priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_function: (Value,Value) -> bool) -> bool {
+    if a.kind == .Environment && b.kind == .Environment { return a.id == b.id }
     if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || a.names != b.names || a.empty_names != b.empty_names || a.dim != b.dim || a.levels != b.levels ||
         a.missing_level != b.missing_level || a.attrs.len() != b.attrs.len() { return false }

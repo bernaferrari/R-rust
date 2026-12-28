@@ -123,6 +123,9 @@ priv struct Closure {
 
 priv struct Frame {
     binding_attrs: Map<str,Value> = Map.new()
+    env_attrs: Map<str,Value> = Map.new()
+    env_classes: Vec<str> = []
+    env_s4: bool = false
     stepping: bool = false
     finish_depth: u64 = 0
     caller: u64 = 0

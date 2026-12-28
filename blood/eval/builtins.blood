@@ -238,7 +238,22 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 break
             }
         }
-        if bad { signal(mut s, "warning", "invalid factor level, NA generated")? }
+        if bad {
+            let loc = Value {}
+            if s.current_call is .Some(cid) && cid < s.code.len() {
+                let items: Vec<Value> = [symbol("[<-.factor"), symbol("*tmp*")]
+                let nm_list: Vec<str> = ["", ""]
+                for ai in 2..s.code[cid].args.len() {
+                    items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                    let tag = s.code[cid].names.get_cloned(ai - 1) ?? ""
+                    nm_list.push(if ai + 1 == s.code[cid].args.len() && tag.is_empty() { "value" } else { tag })
+                }
+                loc = as_call(move items, move nm_list)?
+            }
+            let msg = "invalid factor level, NA generated"
+            let cond = simple_condition("warning", string(msg), loc.clone())
+            signal_resumable(mut s, cond, true, msg, loc, false)?
+        }
     }
     if name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | "<=" | ">" | ">=" &&
         !args.is_empty() && (args[0].classes.contains("factor") || (args.len() >= 2 && args[1].classes.contains("factor"))) {
@@ -477,6 +492,20 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .SexpTools => return sexp_builtin(mut s,env,name,args,names)?
         .Series => {
             if name == "arima.sim" { return simulate_arima(mut s,args,names)? }
+            if !args.is_empty() && args[0].kind == .Environment && args[0].id < s.frames.len() {
+                let fid = args[0].id
+                let synced = args.clone()
+                synced[0].attrs = s.frames[fid].env_attrs.clone()
+                synced[0].classes = s.frames[fid].env_classes.clone()
+                synced[0].s4 = s.frames[fid].env_s4
+                let out = series_builtin(name, synced, names)?
+                if name.ends_with("<-") && out.kind == .Environment && out.id == fid {
+                    s.frames[fid].env_attrs = out.attrs.clone()
+                    s.frames[fid].env_classes = out.classes.clone()
+                    s.frames[fid].env_s4 = out.s4
+                }
+                return out
+            }
             return series_builtin(name,args,names)?
         }
         .Optimization => return optimizer_builtin(mut s,env,name,args,names)?
@@ -723,7 +752,39 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             res
         }
-        .Vector => vectors(name, args, names)?
+        .Vector => {
+            let call_args = args.clone()
+            let sync_env = !call_args.is_empty() && call_args[0].kind == .Environment && call_args[0].id < s.frames.len()
+            let fid = if sync_env { call_args[0].id } else { 0u64 }
+            if sync_env {
+                call_args[0].attrs = s.frames[fid].env_attrs.clone()
+                call_args[0].classes = s.frames[fid].env_classes.clone()
+                call_args[0].s4 = s.frames[fid].env_s4
+            }
+            let out = vectors(name, call_args, names) catch {
+                Error { message, call } => {
+                    if call.is_empty() && name == "[<-" && !args.is_empty() && args[0].classes.contains("data.frame") &&
+                        s.current_call is .Some(cid) && cid < s.code.len() {
+                        let items: Vec<Value> = [symbol("[<-.data.frame"), symbol("*tmp*")]
+                        let nm_list: Vec<str> = ["", ""]
+                        for ai in 2..s.code[cid].args.len() {
+                            items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+                            let tag = s.code[cid].names.get_cloned(ai - 1) ?? ""
+                            nm_list.push(if ai + 1 == s.code[cid].args.len() && tag.is_empty() { "value" } else { tag })
+                        }
+                        fail Error { message, call: dput_formatted_opts(as_call(move items, move nm_list)?, 500, false, false, false) }
+                    }
+                    fail Error { message, call }
+                }
+            }
+            if sync_env && name.ends_with("<-") && out is .Some(updated) && updated.kind == .Environment && updated.id == fid {
+                s.frames[fid].env_attrs = updated.attrs.clone()
+                s.frames[fid].env_classes = updated.classes.clone()
+                s.frames[fid].env_s4 = updated.s4
+                return updated.clone()
+            }
+            out
+        }
         .Distribution => {
             if name is "dhyper" | "dpois" | "dbinom" | "dgeom" | "dnbinom" && !args.is_empty() && args[0].is_numeric() {
                 for i in 0..args[0].len() {
@@ -812,8 +873,13 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         _ => std.u64.MAX
     }
     if argument(names, "envir", pos) is .Some(i) {
-        if !(args[i].kind is .Environment) { fail Error { message: "invalid 'envir' argument" } }
-        target = args[i].id
+        if args[i].kind is .Environment {
+            target = args[i].id
+        } else if name is "ls" | "objects" && args[i].kind is .Character | .Double | .Integer && args[i].len() == 1 {
+            target = as_environment(mut s, "as.environment", [args[i].clone()])?.id
+        } else {
+            fail Error { message: "invalid 'envir' argument" }
+        }
     }
     match name {
         "getS3method" => {

@@ -328,6 +328,46 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             }
         }
     }
+    if name is "invokeRestart" | "tryInvokeRestart" {
+        let nargs = call.args.len() - 1
+        if nargs == 0 {
+            fail Error { message: "argument \"r\" is missing, with no default" }
+        }
+        let selected = argument(call.names, "r", 0) ?? 0
+        let r_val = eval(mut s, env, call.args[selected + 1])?
+        if r_val.kind == .Null {
+            fail Error { message: "missing value where TRUE/FALSE needed" }
+        }
+        let object = r_val.classes.contains("restart")
+        if object && r_val.items.len() < 2 { fail Error { message: "bad restart" } }
+        let key = if object { r_val.items[0].text(0) } else { r_val.text(0) }
+        let found: Option<u64> = .None
+        let ri = s.restarts.len()
+        while ri > 0 {
+            ri -= 1
+            let rr = s.restarts[ri]
+            if object {
+                if rr.exit.kind != .Environment || r_val.items[1].kind != .Environment || rr.exit.id != r_val.items[1].id { continue }
+                if rr.owner.is_none() && r_val.id != rr.id { continue }
+            } else if key != rr.name { continue }
+            found = .Some(ri)
+            break
+        }
+        if found.is_none() {
+            if key == "abort" && (!object || r_val.id == 0) { fail Jump.Reported(Error { message: "execution halted" }) }
+            if object { fail Error { message: "restart not on stack" } }
+            if name == "tryInvokeRestart" { s.visible = false; return Value {} }
+            fail Error { message: "no 'restart' '$key' found" }
+        }
+        let args: Vec<Value> = []
+        let names: Vec<str> = []
+        for i in 0..nargs {
+            if i == selected { args.push(r_val.clone()) }
+            else { args.push(eval(mut s, env, call.args[i + 1])?) }
+            names.push(call.names[i].clone())
+        }
+        return restart_builtin(mut s, env, name, args, names)?
+    }
     if name == "file.copy" {
         let from_pos = argument(call.names, "from", 0)
         if from_pos is .Some(fi) {

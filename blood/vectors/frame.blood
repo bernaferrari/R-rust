@@ -314,8 +314,14 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         let col = cols[k]
         if col >= x.items.len() { fail Error { message: "undefined columns selected" } }
         if rows.is_empty() { continue }
-        let value = if rhs.kind == .List { rhs.items[k % rhs.len()].clone() }
-            else { gather(rhs, Vec.from_fn(rows.len()) { j => (j + k * rows.len()) % rhs.len() }, false) }
+        let value = if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), rows.len())? }
+            else if args[1].kind is .Missing { recycle_column(rhs.clone(), rows.len())? }
+            else {
+                if rows.len() % rhs.len() != 0 {
+                    fail Error { message: "replacement has ${rhs.len()} items, need ${rows.len()}" }
+                }
+                gather(rhs, Vec.from_fn(rows.len()) { j => (j + k * rows.len()) % rhs.len() }, false)
+            }
         target.items[col] = replace_subset("[<-", [x.items[col].clone(), indices.clone(), value])?
     }
     target.classes = x.classes.clone()

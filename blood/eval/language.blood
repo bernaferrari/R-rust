@@ -718,7 +718,7 @@ priv fn dput_formatted_opts(x: Value, cutoff: u64, show_attributes: bool, quote_
 }
 
 priv fn dput_formatted(x: Value, cutoff: u64) -> str {
-    dput_formatted_opts(x, cutoff, true, false, false)
+    dput_formatted_opts(x, cutoff, true, false, true)
 }
 
 priv fn wrap_dump(text: str) -> str {

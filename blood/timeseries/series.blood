@@ -106,7 +106,11 @@ priv fn series_set_tsp(x: Value, value: Value) -> Value fails { Error } {
     let out = x.clone()
     if value.kind == .Null {
         let _ = out.attrs.shift_remove("tsp")
-        if x.classes.contains("ts") { out.classes = [] }
+        if x.classes.contains("ts") {
+            let kept: Vec<str> = []
+            for c in x.classes { if c != "ts" && c != "mts" { kept.push(c.clone()) } }
+            out.classes = kept
+        }
         return out
     }
     if !(value.kind is .Integer | .Double) || value.len() != 3 {

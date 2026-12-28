@@ -233,6 +233,14 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         let key = if name == "attr<-" { args[1].text(0) }
             else if name == "setNames" { "names" }
             else { name[0..name.len() - 2].clone() }
+        if name == "attr<-" && x.kind == .Builtin && args[args.len() - 1].kind != .Null {
+            let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+            fail Error { message: "cannot set an attribute on a '$tname'" }
+        }
+        if name == "attributes<-" && x.kind == .Builtin && args[args.len() - 1].kind != .Null && args[args.len() - 1].len() > 0 {
+            let tname = if primitive_special(x.strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+            fail Error { message: "cannot set an attribute on a '$tname'" }
+        }
         if name=="attr<-" && x.kind==.Null { fail Error { message:"attempt to set an attribute on NULL" } }
         if name=="names<-" || name=="setNames" {
             set_vector_names(mut result,args[args.len()-1],true)?
@@ -271,6 +279,7 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         }
         "typeof" | "storage.mode" | "mode" => {
             if x.kind == .Expression && x.bytecode.is_some() { return string("bytecode") }
+            if x.formal && !x.s4 { return string("object") }
             if x.formal { return string("S4") }
             if x.kind == .Builtin && primitive_special(x.strings.get_cloned(0) ?? "") { return string(if name == "typeof" { "special" } else { "function" }) }
             if x.pairlist { return string("pairlist") }
@@ -304,6 +313,12 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             out
         }
         "unclass" | "unname" => {
+            if name == "unclass" && x.kind == .Environment && !x.classes.is_empty() {
+                fail Error { message: "cannot unclass an environment" }
+            }
+            if name == "unclass" && x.kind == .ExternalPtr && !x.classes.is_empty() {
+                fail Error { message: "cannot unclass an external pointer" }
+            }
             let out = x.clone()
             if name == "unclass" { out.classes.clear() }
             else {
