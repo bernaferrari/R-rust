@@ -5,7 +5,16 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let key = if triangular { if name == "backsolve" { "r" } else { "l" } }
         else if name == "solve" { "a" } else { "x" }
     let .Some(i) = argument(names, key, 0) else { fail Error { message: "missing matrix argument" } }
-    let a = args[i]
+    let a = args[i].clone()
+    if name == "solve" && a.dim.is_empty() && a.len() == 1 && (a.is_numeric() || a.kind == .Complex) {
+        let promoted = a.clone()
+        promoted.dim = [1, 1]
+        if !promoted.names.is_empty() {
+            promoted.attrs.insert("dimnames", Value { kind: .List, items: [Value { kind: .Character, strings: promoted.names.clone() }, Value {}] })
+            promoted.names.clear()
+        }
+        a = promoted
+    }
     let (rows, cols) = matrix_shape(a)?
     if name == "solve" && (a.kind == .Complex || (argument(names,"b",1) is .Some(j) && args[j].kind == .Complex)) {
         if argument(names,"b",1) is .Some(k) { return complex_solve(a,args[k])? }
@@ -50,7 +59,13 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
             }
         }
     }
-    pivoted_solve(a, move rhs, n, false)?
+    let ans = pivoted_solve(a, move rhs, n, false)?
+    if name == "solve" && argument(names, "b", 1).is_none() {
+        if a.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() == 2 {
+            ans.attrs.insert("dimnames", Value { kind: .List, items: [dn.items[1].clone(), dn.items[0].clone()] })
+        }
+    }
+    ans
 }
 
 priv fn right_hand_side(b: Value, n: u64, truncate: bool) -> Value fails { Error } {

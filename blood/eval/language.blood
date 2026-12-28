@@ -204,6 +204,13 @@ priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { E
         fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
     }
     let head = if items[0].kind == .Symbol { items[0].text(0) } else { deparse_value(items[0]) }
+    if items.len() == 3 && items[0].kind == .Symbol && (head is "*" | "/" | "^" | ":" | "%%" | "%/%" | "%*%" | "%o%" | "%x%" | "%in%") {
+        for k in 0..2 {
+            if items[k + 1].kind == .Complex && items[k + 1].len() == 1 && !items[k + 1].is_na(0) && (names.get_cloned(k + 1) ?? "").is_empty() {
+                fields[k] = "(${fields[k]})"
+            }
+        }
+    }
     let text = if items.len() >= 3 && items[0].kind == .Symbol && items[0].text(0) == "function" {
         function_text(items[1],items[2])
     } else { call_text(head, fields) }
@@ -693,6 +700,10 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     let has_struct = false
     for i in 0..attrs.len() {
         if attrs.names[i] != "names" { has_struct = true; break }
+    }
+    if x.kind is .List && x.items.is_empty() && x.empty_names && db.show_attributes && !has_struct {
+        db_push(mut db, "structure(list(), names = character(0))")
+        return
     }
     if has_struct { db_push(mut db, "structure(") }
     let lift_names = has_struct && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() && (is_dput_int_seq(x) || x.name_na.contains(true))

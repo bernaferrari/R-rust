@@ -133,7 +133,11 @@ priv fn real_operation(op: str, a: f64, b: f64) -> f64 {
         "*" => a * b
         "/" => a / b
         "^" => a.pow(b)
-        "%/%" => if b == 0.0 { a / b } else { (a / b).floor() }
+        "%/%" => if b == 0.0 { a / b }
+            else if b.is_infinite() && a.is_finite() {
+                if a == 0.0 { 0.0 } else if (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0) { -1.0 } else { 0.0 }
+            }
+            else { (a / b).floor() }
         _ => if b == 0.0 { std.f64.NAN }
             else if b.is_infinite() && a.is_finite() { if a == 0.0 || (a > 0.0) == (b > 0.0) { a } else { b } }
             else { a - b * (a / b).floor() }

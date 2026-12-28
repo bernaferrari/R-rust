@@ -129,7 +129,15 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
         "<-" | "=" | "<<-" => {
             let rhs = eval(mut s, env, ids[2])?
             if !share_assignment(mut s,env,ids[1],ids[2],name == "<<-")? {
-                assign(mut s, env, ids[1], name == "<<-", ids[2],rhs)?
+                assign(mut s, env, ids[1], name == "<<-", ids[2], rhs) catch {
+                    Error { message, call } => {
+                        let c = if call.is_empty() && s.current_call is .Some(cid) && cid < s.code.len() {
+                            syntax_text(s, cid, 0)
+                        } else { call }
+                        fail Error { message, call: c }
+                    }
+                    _ => ?
+                }
             }
             s.visible = false
             rhs

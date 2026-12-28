@@ -242,7 +242,8 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
 // allocate intermediate matrices.
 priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
     let is_cx = x.kind == .Complex || y.kind == .Complex
-    if (!x.is_numeric() && x.kind != .Complex) || (!y.is_numeric() && y.kind != .Complex) {
+    if x.classes.contains("factor") || y.classes.contains("factor") ||
+        (!x.is_numeric() && x.kind != .Complex) || (!y.is_numeric() && y.kind != .Complex) {
         fail Error { message: "requires numeric/complex matrix/vector arguments" }
     }
     let (xr, xc) = if x.dim.len() == 2 { matrix_shape(x)? } else { (x.len(), 1u64) }

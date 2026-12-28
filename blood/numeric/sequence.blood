@@ -40,6 +40,13 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     // Colon infers integers from the endpoints. With an explicit step or
     // length, seq retains the storage type of its arithmetic inputs.
     let by = argument(names, "by", 2)
+    let along = argument(names, "along.with", 4)
+    let count = argument(names, "length.out", 3)
+    if (along.is_some() || count.is_some()) && by is .Some(bi) && args[bi].len() > 0 && (args[bi].is_na(0) || args[bi].is_nan(0)) {
+        let n = if along is .Some(i) { args[i].len() }
+            else { compact_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
+        return Value { kind: .Double, nums: Vec.filled(n, 0.0), na: Vec.filled(n, true) }
+    }
     let integer_args = true
     for i in 0..args.len() {
         if names[i] == "along.with" || (names[i] == "length.out" && (by.is_some() || args.len() == 1)) { continue }
@@ -47,8 +54,6 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     }
     let step = math_arg(args, names, "by", 2, if start <= end { 1.0 } else { -1.0 })?
     if !step.is_finite() { fail Error { message: "invalid '(to - from)/by'" } }
-    let along = argument(names, "along.with", 4)
-    let count = argument(names, "length.out", 3)
     if along.is_some() || count.is_some() {
         let n = if along is .Some(i) { args[i].len() }
             else { compact_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
@@ -58,10 +63,17 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         let has_end = argument(names, "to", 1).is_some()
         if has_start && has_end && by.is_some() { fail Error { message: "too many arguments" } }
         if has_start && has_end {
+            if n == 2 {
+                let si = argument(names, "from", 0) ?? 0
+                let ei = argument(names, "to", 1) ?? 1
+                let both_int = (args[si].kind is .Integer | .Logical) && (args[ei].kind is .Integer | .Logical) && fits_integer(start) && fits_integer(end)
+                return Value { kind: if both_int { .Integer } else { .Double }, nums: [start, end] }
+            }
             let delta = if n == 1 { 0.0 } else { (end - start) / intervals }
             let kind: Type = if integer_args && fits_integer(start) && fits_integer(end) && fits_integer(delta) { .Integer } else { .Double }
             return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })?
         }
+        if !has_start && !has_end { integer_args = false }
         let delta = if by.is_some() { step } else { 1.0 }
         let from = if has_end { end - intervals * delta } else { start }
         let kind: Type = if integer_args && fits_integer(from) && fits_integer(delta) && fits_integer(from + intervals * delta) { .Integer } else { .Double }

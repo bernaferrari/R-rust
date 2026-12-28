@@ -134,7 +134,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
                 rn = rnames
             }
-            let cn = Value { kind: .Character, strings: if ndim == 2 { ["row", "col"] } else { Vec.from_fn(ndim) { d => "dim${d + 1}" } } }
+            let cn_strings: Vec<str> = if ndim == 2 { ["row", "col"] } else { Vec.from_fn(ndim) { d => "dim${d + 1}" } }
+            if x.attrs.get_view("dimnames") is .Some(dn) && dn.names.len() == ndim {
+                let any_named = false
+                for d in 0..ndim { if !dn.names[d].is_empty() { any_named = true; break } }
+                if any_named {
+                    for d in 0..ndim {
+                        if !dn.names[d].is_empty() { cn_strings[d] = dn.names[d].clone() }
+                    }
+                }
+            }
+            let cn = Value { kind: .Character, strings: cn_strings }
             out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn] })
         }
         s.visible = true
@@ -252,6 +262,57 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             out.name_na = nna
         }
         return out
+    }
+    if name == "rank" && !args.is_empty() && string_arg(args, names, "ties.method", 2, "average") == "random" {
+        let rx = args[0]
+        let non_na: u64 = 0
+        for i in 0..rx.len() {
+            if !rx.is_na(i) && !rx.is_nan(i) { non_na += 1 }
+        }
+        let u: Vec<f64> = []
+        for _ in 0..non_na { u.push(uniform(mut s.random)) }
+        return rank_vector_random(args, names, u)?
+    }
+    if name == "seq_len" {
+        if args.len() != 1 { fail Error { message: "'seq_len' requires one argument" } }
+        let arg = args[0]
+        if arg.len() != 1 {
+            signal(mut s, "warning", "first element used of 'length.out' argument")?
+        }
+        if arg.len() == 0 {
+            fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        let val = std.f64.NAN
+        if arg.kind == .Complex {
+            if !arg.is_na(0) {
+                let rv = arg.nums[0]
+                let iv = arg.imag.get_cloned(0) ?? 0.0
+                if !rv.is_nan() && !iv.is_nan() {
+                    if iv != 0.0 { signal(mut s, "warning", "imaginary parts discarded in coercion")? }
+                    val = rv
+                }
+            }
+        } else if arg.kind == .Character {
+            if !arg.is_na(0) {
+                let txt = arg.text(0).trim()
+                let parsed = if parse_hex_numeric(txt) is .Some(hx) { hx }
+                    else { std.num.parse_f64(txt) catch { std.Malformed { .. } => std.f64.NAN } }
+                if parsed.is_nan() {
+                    signal(mut s, "warning", "NAs introduced by coercion")?
+                } else {
+                    val = parsed
+                }
+            }
+        } else if arg.is_numeric() {
+            if !arg.is_na(0) && !arg.is_nan(0) { val = arg.numeric_at(0) }
+        }
+        if !val.is_finite() || val.trunc() < 0.0 {
+            fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        let n = compact_count(val.trunc()) catch {
+            Error { .. } => fail Error { message: "argument must be coercible to non-negative integer" }
+        }
+        return range_value(range_kind(1.0, n.to_f64()), 1.0, 1.0, n)?
     }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
         return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
@@ -1004,6 +1065,28 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
             let res = numeric(name, args, names)?
+            if name == "matrix" && res is .Some(m) && argument(names, "data", 0) is .Some(di) && args[di].kind != .Missing {
+                let dlen = args[di].len()
+                let rows = m.dim.get_cloned(0) ?? 0
+                let cols = m.dim.get_cloned(1) ?? 0
+                let size = rows * cols
+                if size == 0 && dlen > 1 {
+                    signal(mut s, "warning", "non-empty data for zero-extent matrix")?
+                } else if dlen > 1 && size > 0 && rows > 0 && dlen % rows != 0 && rows % dlen != 0 && size % dlen != 0 {
+                    signal(mut s, "warning", "data length [$dlen] is not a sub-multiple or multiple of the number of rows [$rows]")?
+                }
+            }
+            if name == "cumsum" && !args.is_empty() && args[0].kind is .Integer | .Logical {
+                let acc: i64 = 0
+                for i in 0..args[0].len() {
+                    if args[0].is_na(i) { break }
+                    acc += args[0].numeric_at(i).trunc().to_i64()
+                    if acc < -2147483647 || acc > 2147483647 {
+                        signal(mut s, "warning", "integer overflow in 'cumsum'; use 'cumsum(as.numeric(.))'")?
+                        break
+                    }
+                }
+            }
             if res is .Some(v) && v.classes.contains("htest") && !v.names.contains("data.name") &&
                 s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].args.len() >= 2 {
                 let dname = if name == "prop.test" && s.code[cid].args.len() >= 3 {
@@ -1040,6 +1123,62 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             let out = vectors(name, call_args, names) catch {
                 Error { message, call } => {
+                    if message == "subscript out of bounds" && name is "[<-" | "[" | "[[" | "[[<-" &&
+                        !args.is_empty() && args[0].dim.len() >= 2 &&
+                        (!s.handlers.is_empty() || !s.global_handlers.is_empty()) &&
+                        s.depth < 160 && s.steps < 5_000_000 {
+                        let off_sub = Value {}
+                        let off_idx = Value {}
+                        let found = false
+                        for axis in 0..args[0].dim.len() {
+                            let j = axis + 1
+                            if j >= args.len() { break }
+                            if (name is "[<-" | "[[<-") && j + 1 >= args.len() { break }
+                            let sub = args[j]
+                            let extent = args[0].dim[axis]
+                            if sub.kind == .Character {
+                                let lbls = axis_labels(args[0], axis)
+                                for k in 0..sub.len() {
+                                    if sub.is_na(k) { continue }
+                                    let key = sub.text(k)
+                                    if name_index(lbls, key, false) == NA_INDEX {
+                                        off_sub = integer((axis + 1).to_i64())
+                                        off_idx = string(key)
+                                        found = true
+                                        break
+                                    }
+                                }
+                                if found { break }
+                            } else if sub.is_numeric() {
+                                let max_v: f64 = 0.0
+                                let over = false
+                                for k in 0..sub.len() {
+                                    if sub.is_na(k) || sub.is_nan(k) { continue }
+                                    let tv = sub.numeric_at(k).trunc()
+                                    if tv > extent.to_f64() && tv > max_v {
+                                        max_v = tv
+                                        over = true
+                                    }
+                                }
+                                if over {
+                                    off_sub = integer((axis + 1).to_i64())
+                                    off_idx = number(max_v)
+                                    found = true
+                                    break
+                                }
+                            }
+                        }
+                        if found {
+                            let site = s.current_call
+                            let location = condition_origin(mut s, env, site)?
+                            let cond = Value { kind: .List, classes: ["subscriptOutOfBoundsError", "error", "condition"],
+                                names: ["message", "call", "object", "subscript", "index"],
+                                items: [string("subscript out of bounds"), location.clone(), args[0].clone(), off_sub, off_idx] }
+                            s.last_error = "subscript out of bounds"
+                            let _ = dispatch_condition_at(mut s, cond, location, false)?
+                            fail Jump.Reported(Error { message: "subscript out of bounds", call: "" })
+                        }
+                    }
                     if call.is_empty() && name == "[<-" && !args.is_empty() && args[0].classes.contains("data.frame") &&
                         s.current_call is .Some(cid) && cid < s.code.len() {
                         let items: Vec<Value> = [symbol("[<-.data.frame"), symbol("*tmp*")]

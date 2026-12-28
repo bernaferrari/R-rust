@@ -207,44 +207,96 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         }
         return out
     }
-    let kind = if x.classes.contains("factor") || y.classes.contains("factor") {
-        Type.Character
-    } else { common_type(x.kind, y.kind) }
-    let table: Map<str, u64> = Map.new()
-    for j in 0..y.len() {
-        let key = match_key(y, j, kind)
-        if !table.contains(key) { table.insert(move key, j) }
-    }
-    if name == "match" && argument(names, "incomparables", 3) is .Some(k) {
-        let excluded = coerce_vector(args[k], kind)
-        for j in 0..excluded.len() { let _ = table.remove(match_key(excluded, j, kind)) }
-    }
-    if name == "match" || name == "%in%" {
-        let nomatch = numeric_arg(args, names, "nomatch", 2, std.f64.NAN)
-        let out = Value { kind: if name == "match" { .Integer } else { .Logical } }
+    let xf = x.classes.contains("factor")
+    let yf = y.classes.contains("factor")
+    if xf && yf {
+        let levels = x.levels.clone()
+        let lset: Set<str> = Set.new()
+        for lv in x.levels { let _ = lset.insert(lv.clone()) }
+        for lv in y.levels {
+            if lset.insert(lv.clone()) { levels.push(lv.clone()) }
+        }
+        let y_set: Set<str> = Set.new()
+        let y_na = false
+        for j in 0..y.len() {
+            if y.is_na(j) { y_na = true } else { let _ = y_set.insert(factor_label(y, j)) }
+        }
+        if name == "setequal" {
+            let x_set: Set<str> = Set.new()
+            let x_na = false
+            for i in 0..x.len() {
+                if x.is_na(i) { x_na = true }
+                else {
+                    let lbl = factor_label(x, i)
+                    if !y_set.contains(lbl) { return logical(false) }
+                    let _ = x_set.insert(move lbl)
+                }
+            }
+            return logical(x_na == y_na && x_set.len() == y_set.len())
+        }
+        let out_levels = if name == "setdiff" { x.levels.clone() } else { levels }
+        let out_classes: Vec<str> = if name == "setdiff" { x.classes.clone() }
+            else if x.classes.contains("ordered") && y.classes.contains("ordered") { ["ordered", "factor"] }
+            else { ["factor"] }
+        let lmap: Map<str, f64> = Map.new()
+        for idx in 0..out_levels.len() { lmap.insert(out_levels[idx].clone(), (idx + 1).to_f64()) }
+        let out = Value { kind: .Integer, classes: out_classes, levels: out_levels }
+        let seen: Set<str> = Set.new()
+        let seen_na = false
         for i in 0..x.len() {
-            let found = table.lookup(match_key(x, i, kind))
-            if name == "%in%" { out.nums.push(if found.is_some() { 1.0 } else { 0.0 }) }
-            else if found is .Some(k) { out.nums.push((k + 1).to_f64()) }
-            else if nomatch.abs() < 2147483648.0 { out.nums.push(nomatch.trunc()) }
-            else { append_na(mut out) }
+            if x.is_na(i) {
+                if !seen_na {
+                    seen_na = true
+                    if name == "union" || (name == "intersect" && y_na) || (name == "setdiff" && !y_na) {
+                        append_na(mut out)
+                    }
+                }
+                continue
+            }
+            let lbl = factor_label(x, i)
+            let found = y_set.contains(lbl)
+            if seen.insert(lbl.clone()) && (name == "union" || (name == "intersect" && found) || (name == "setdiff" && !found)) {
+                if lmap.lookup(lbl) is .Some(code) { out.nums.push(code) } else { append_na(mut out) }
+            }
+        }
+        if name == "union" {
+            for j in 0..y.len() {
+                if y.is_na(j) {
+                    if !seen_na { seen_na = true; append_na(mut out) }
+                    continue
+                }
+                let lbl = factor_label(y, j)
+                if seen.insert(lbl.clone()) {
+                    if lmap.lookup(lbl) is .Some(code) { out.nums.push(code) } else { append_na(mut out) }
+                }
+            }
         }
         return out
     }
+    let sx = if xf { coerce_vector(x, .Character) } else { x.clone() }
+    let sy = if yf { coerce_vector(y, .Character) } else { y.clone() }
+    let kind = common_type(sx.kind, sy.kind)
+    let cx = if sx.kind == kind { sx.clone() } else { coerce_vector(sx, kind) }
+    let cy = if sy.kind == kind { sy.clone() } else { coerce_vector(sy, kind) }
+    let table: Map<str, u64> = Map.new()
+    for j in 0..cy.len() {
+        let key = match_key(cy, j, kind)
+        if !table.contains(key) { table.insert(move key, j) }
+    }
     let seen: Set<str> = Set.new()
-    let out = Value { kind }
-    for i in 0..x.len() {
-        let key = match_key(x, i, kind)
+    let out = Value { kind: if name == "setdiff" { sx.kind } else { kind } }
+    for i in 0..cx.len() {
+        let key = match_key(cx, i, kind)
         let found = table.contains(key)
         if name == "setequal" && !found { return logical(false) }
         if seen.insert(move key) && (name == "union" || (name == "intersect" && found) || (name == "setdiff" && !found)) {
-            append_element(mut out, x, i)
+            if name == "setdiff" { append_element(mut out, sx, i) } else { append_element(mut out, cx, i) }
         }
     }
     if name == "setequal" { return logical(seen.len() == table.len()) }
     if name == "union" {
-        for j in 0..y.len() {
-            if seen.insert(match_key(y, j, kind)) { append_element(mut out, y, j) }
+        for j in 0..cy.len() {
+            if seen.insert(match_key(cy, j, kind)) { append_element(mut out, cy, j) }
         }
     }
     out
@@ -331,6 +383,43 @@ priv fn rank_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
             result.nums[order[k]] = rank + before.to_f64()
         }
         start = end
+    }
+    if na == "NA" { return gather(result, retained, true) }
+    for k in 0..absent.len() {
+        if na == "keep" { result.mark_na(absent[k]) }
+        else { result.nums[absent[k]] = (if na == "FALSE" { k + 1 } else { order.len() + k + 1 }).to_f64() }
+    }
+    result
+}
+
+priv fn rank_vector_random(args: Vec<Value>, names: Vec<str>, tiebreak: Vec<f64>) -> Value fails { Error } {
+    let x = args[0]
+    let na = string_arg(args, names, "na.last", 1, "TRUE")
+    let order: Vec<u64> = []
+    let absent: Vec<u64> = []
+    let retained: Vec<u64> = []
+    let pos: Vec<u64> = Vec.filled(x.len(), 0)
+    for i in 0..x.len() {
+        if x.is_na(i) || x.is_nan(i) { absent.push(i) }
+        else {
+            pos[i] = order.len()
+            order.push(i)
+            retained.push(i)
+        }
+    }
+    order.sort_by { a, b =>
+        let c = vector_order(x, a, b)
+        if c is .Equal {
+            let ta = tiebreak.get_cloned(pos[a]) ?? 0.0
+            let tb = tiebreak.get_cloned(pos[b]) ?? 0.0
+            if ta < tb { .Less } else if ta > tb { .Greater } else { .Equal }
+        } else { c }
+    }
+    let result = empty_vector(.Integer, x.len())
+    result.names = x.names.clone()
+    let before: u64 = if na == "FALSE" { absent.len() } else { 0 }
+    for k in 0..order.len() {
+        result.nums[order[k]] = (k + 1 + before).to_f64()
     }
     if na == "NA" { return gather(result, retained, true) }
     for k in 0..absent.len() {

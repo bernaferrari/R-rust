@@ -211,10 +211,52 @@ priv fn element_name(outer: str, inner: str, n: u64, i: u64) -> str {
 }
 
 pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keep_names = numeric_arg(args, names, "use.names", std.u64.MAX, 1.0) != 0.0
+    let any_data = false
+    let all_factors = true
+    let all_ordered = true
+    let f_named = false
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        if tag == "use.names" || tag == "recursive" { continue }
+        if args[i].kind is .Missing { fail Error { message: "argument ${i + 1} is empty" } }
+        if args[i].kind == .Null { continue }
+        any_data = true
+        if !args[i].classes.contains("factor") { all_factors = false; break }
+        if !args[i].classes.contains("ordered") { all_ordered = false }
+        if !tag.is_empty() || !args[i].names.is_empty() { f_named = true }
+    }
+    if any_data && all_factors {
+        let combined: Vec<str> = []
+        let lset: Set<str> = Set.new()
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag == "use.names" || tag == "recursive" || args[i].kind == .Null { continue }
+            for lv in args[i].levels {
+                if lset.insert(lv.clone()) { combined.push(lv.clone()) }
+            }
+        }
+        let lmap: Map<str, f64> = Map.new()
+        for k in 0..combined.len() { lmap.insert(combined[k].clone(), (k + 1).to_f64()) }
+        let out = Value { kind: .Integer, classes: if all_ordered { ["ordered", "factor"] } else { ["factor"] }, levels: combined }
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag == "use.names" || tag == "recursive" || args[i].kind == .Null { continue }
+            for j in 0..args[i].len() {
+                if args[i].is_na(j) { append_na(mut out) }
+                else if lmap.lookup(factor_label(args[i], j)) is .Some(code) { out.nums.push(code) }
+                else { append_na(mut out) }
+                if keep_names && f_named {
+                    if tag.is_empty() && j < args[i].names.len() { copy_selected_name(mut out, args[i], j) }
+                    else { out.names.push(element_name(tag, args[i].names.get_cloned(j) ?? "", args[i].len(), j)) }
+                }
+            }
+        }
+        return out
+    }
     let kind: Type = .Null
     let length: u64 = 0
     let named = false
-    let keep_names = numeric_arg(args, names, "use.names", std.u64.MAX, 1.0) != 0.0
     for i in 0..args.len() {
         let tag = names.get_cloned(i) ?? ""
         if tag == "use.names" || tag == "recursive" { continue }
