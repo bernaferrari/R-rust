@@ -395,6 +395,12 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                         p_names.push("digits")
                     }
                 }
+                if argument(p_names, "deparse.cutoff", std.u64.MAX).is_none() {
+                    if s.options.lookup("deparse.cutoff") is .Some(dc) {
+                        p_args.push(dc.clone())
+                        p_names.push("deparse.cutoff")
+                    }
+                }
                 emit_output(mut s,render_print(p_args,p_names)?)?
             }
             return args[0].clone()

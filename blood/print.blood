@@ -7,6 +7,31 @@ priv struct PrintOptions {
     gap: str = " "
     limit: u64 = 99999
     na: Option<str> = .None
+    deparse_cutoff: u64 = 60
+}
+
+priv fn primitive_print_header(name: str) -> str {
+    if name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&" | "|" {
+        return "function (e1, e2)  "
+    }
+    if name is "length" | "names" | "dim" | "dimnames" | "levels" | "class" | "oldClass" | "unclass" | "attributes" |
+        "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "exp" | "expm1" | "log1p" | "log10" | "log2" |
+        "cos" | "sin" | "tan" | "acos" | "asin" | "atan" | "cosh" | "sinh" | "tanh" | "acosh" | "asinh" | "atanh" |
+        "cospi" | "sinpi" | "tanpi" | "gamma" | "lgamma" | "digamma" | "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" |
+        "Re" | "Im" | "Mod" | "Arg" | "Conj" | "invisible" | "missing" | "is.null" | "is.logical" | "is.numeric" |
+        "is.integer" | "is.double" | "is.complex" | "is.character" | "is.raw" | "is.list" | "is.pairlist" | "is.atomic" |
+        "is.recursive" | "is.function" | "is.environment" | "is.symbol" | "is.name" | "is.call" | "is.language" |
+        "is.expression" | "is.object" | "is.matrix" | "is.array" | "is.na" | "is.nan" | "is.finite" | "is.infinite" |
+        "as.logical" | "as.integer" | "as.double" | "as.numeric" | "as.complex" | "as.character" | "as.raw" | "as.call" |
+        "as.environment" | "isS4" | "xtfrm" | "nzchar" | "enc2utf8" | "enc2native" | "tracemem" | "untracemem" {
+        return "function (x)  "
+    }
+    if name is "quote" | "expression" { return "function (expr)  " }
+    if name is "sum" | "prod" | "min" | "max" | "range" | "any" | "all" { return "function (..., na.rm = FALSE)  " }
+    if name is "c" | "list" { return "function (...)  " }
+    if name == "log" { return "function (x, base = exp(1))  " }
+    if name is "round" | "signif" { return "function (x, digits = 0)  " }
+    ""
 }
 
 priv fn PrintOptions.count(options: PrintOptions, length: u64) -> u64 {
@@ -343,23 +368,26 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
             .Missing => out.push("\n"),
             .ExternalPtr => out.push("<pointer: (nil)>\n"),
             .WeakRef => out.push("<weak reference>\n"),
-            .Symbol | .Language | .Expression => {
+            .Symbol => out.push("${quote_name(v.strings.get_cloned(0) ?? "")}\n"),
+            .Language | .Expression => {
                 if v.kind == .Expression && v.bytecode is .Some(id) {
                     out.push("<bytecode: 0x${plan_label(id)}>\n")
                     return
                 }
-                if !v.items.is_empty() && v.kind is .Language | .Expression {
-                    out.push("${dput_formatted_opts(v, 60, false, false, false)}\n")
+                if !v.items.is_empty() {
+                    out.push("${dput_formatted_opts(v, options.deparse_cutoff, false, false, false)}\n")
                 } else {
                     out.push("${v.strings.get_cloned(0) ?? ""}\n")
                 }
-                return
             },
             .Closure => {
                 out.push("${v.strings.get_cloned(0) ?? "function (...) NULL"}\n")
                 if v.plan is .Some(id) { out.push("<bytecode: 0x${plan_label(id)}>\n") }
             },
-            .Builtin => out.push(".Primitive(\"${v.strings.get_cloned(0) ?? ""}\")\n"),
+            .Builtin => {
+                let nm = v.strings.get_cloned(0) ?? ""
+                out.push("${primitive_print_header(nm)}.Primitive(\"$nm\")\n")
+            },
             .Environment => out.push(if v.id == 0 { "<environment: R_GlobalEnv>\n" } else { "<environment>\n" }),
             .List => {
                 if v.len() == 0 { out.push("list()\n") }
@@ -437,6 +465,10 @@ priv fn render_print(args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
             },
             _ => {},
         }
+    }
+    if argument(names, "deparse.cutoff", std.u64.MAX) is .Some(di) && args[di].is_numeric() && args[di].len() > 0 && !args[di].is_na(0) {
+        let cut = args[di].numeric_at(0)
+        if cut >= 20.0 && cut <= 500.0 { options.deparse_cutoff = cut.to_u64() }
     }
     let out = ""
     print_value(mut out, args[target], "", options)

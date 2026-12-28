@@ -213,6 +213,12 @@ priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { E
     }
     let text = if items.len() >= 3 && items[0].kind == .Symbol && items[0].text(0) == "function" {
         function_text(items[1],items[2])
+    } else if items.len() == 3 && items[0].kind == .Symbol && !(head is "%%" | "%/%") && head.len() >= 2 && head.starts_with("%") && head.ends_with("%") {
+        if (names.get_cloned(1) ?? "").is_empty() && (names.get_cloned(2) ?? "").is_empty() {
+            "${fields[0]} $head ${fields[1]}"
+        } else {
+            "${quote_name(head)}(${std.text.join(fields, ", ")})"
+        }
     } else { call_text(head, fields) }
     let result = Value { kind: .Language, items, strings: [text] }
     for name in names { if !name.is_empty() { result.names = names.clone(); break } }
@@ -334,21 +340,52 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
         "deparse1" | "deparse" => {
             let want_quote = false
+            let s_compat = false
             let show_attrs = true
             let backtick = io_flag(args, names, "backtick", 2, x.kind is .Language | .Expression | .Closure)
-            if name == "deparse" && argument(names, "control", 3) is .Some(ci) && args[ci].kind == .Character {
-                for k in 0..args[ci].len() {
-                    if args[ci].text(k) is "all" | "quoteExpressions" { want_quote = true; break }
+            if name == "deparse" {
+                for ci in [2u64, 3u64] {
+                    if argument(names, "control", ci) is .Some(k) && args[k].kind == .Character {
+                        for m in 0..args[k].len() {
+                            let ctl = args[k].text(m)
+                            if ctl is "all" | "quoteExpressions" { want_quote = true }
+                            if ctl == "S_compatible" { s_compat = true }
+                        }
+                    }
                 }
             }
-            if name == "deparse" && argument(names, "control", 2) is .Some(ci) && args[ci].kind == .Character {
-                for k in 0..args[ci].len() {
-                    if args[ci].text(k) is "all" | "quoteExpressions" { want_quote = true; break }
+            let cut = 60.0
+            if name == "deparse" && argument(names, "width.cutoff", 1) is .Some(wi) && args[wi].kind != .Null {
+                let bad = args[wi].len() == 0 || !args[wi].is_numeric() || args[wi].is_na(0) || args[wi].is_nan(0)
+                if !bad { cut = args[wi].numeric_at(0) }
+                if bad || cut < 20.0 || cut > 500.0 {
+                    signal(mut s, "warning", "invalid 'cutoff' value for 'deparse', using default")?
+                    cut = 60.0
                 }
             }
-            let cut = numeric_arg(args, names, "width.cutoff", 1, 60.0)
-            let cutoff = if cut >= 20.0 && cut <= 500.0 { cut.to_u64() } else { 60u64 }
-            let text = if name == "deparse" && ((x.kind is .Language | .Expression && !x.items.is_empty()) || x.kind == .List) {
+            let cutoff = cut.to_u64()
+            if name == "deparse" && x.kind == .Language && show_attrs && !x.classes.contains("formula") {
+                let attrs = attributes(x)
+                let extra = false
+                for ai in 0..attrs.len() {
+                    if !(attrs.names[ai] is "names" | "srcref" | "wholeSrcref" | "srcfile") { extra = true; break }
+                }
+                if extra {
+                    signal(mut s, "warning", "deparse may be incomplete")?
+                    show_attrs = false
+                }
+            }
+            let text = if name == "deparse" && x.kind == .Symbol {
+                let sym = x.strings.get_cloned(0) ?? ""
+                let t = if s_compat {
+                    if is_syntactic_name(sym) { sym } else { quote_string(sym) }
+                } else if backtick {
+                    quote_name(sym)
+                } else {
+                    sym
+                }
+                if want_quote { "quote($t)" } else { t }
+            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List) {
                 dput_formatted_bt(x, cutoff, show_attrs, want_quote, true, backtick)
             } else {
                 let t = deparse_value(x)
@@ -653,18 +690,43 @@ priv fn dput_write_language(mut db: DeparseBuf, x: Value) {
         db_push(mut db, x.strings.get_cloned(0) ?? deparse_value(x))
         return
     }
+    if x.items.len() == 3 && x.items[0].kind == .Symbol && !(head is "%%" | "%/%") && head.len() >= 2 && head.starts_with("%") && head.ends_with("%") &&
+        (x.names.get_cloned(1) ?? "").is_empty() && (x.names.get_cloned(2) ?? "").is_empty() {
+        dput_write_value(mut db, x.items[1], false)
+        db_push(mut db, " $head ")
+        dput_write_value(mut db, x.items[2], false)
+        return
+    }
     if x.items[0].kind == .Symbol {
         db_push(mut db, quote_name(x.items[0].text(0)))
     } else {
         dput_write_value(mut db, x.items[0], false)
     }
     db_push(mut db, "(")
+    let lbreak = false
     for i in 1..x.items.len() {
-        if i > 1 { db_push(mut db, ", ") }
+        if i > 1 {
+            if db.trailing_comma_space {
+                db_push(mut db, ", ")
+                if db.col > db.cutoff {
+                    if !lbreak { lbreak = true; db.indent += 1 }
+                    db_newline(mut db)
+                }
+            } else {
+                db_push(mut db, ",")
+                if db.col > db.cutoff {
+                    if !lbreak { lbreak = true; db.indent += 1 }
+                    db_newline(mut db)
+                } else {
+                    db_push(mut db, " ")
+                }
+            }
+        }
         let nm = x.names.get_cloned(i) ?? ""
         if !nm.is_empty() { db_push(mut db, "${quote_name(nm)} = ") }
         dput_write_value(mut db, x.items[i], false)
     }
+    if lbreak { db.indent -= 1 }
     db_push(mut db, ")")
 }
 
@@ -678,21 +740,29 @@ priv fn is_dput_int_seq(v: Value) -> bool {
 
 priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     if x.s4 { db_push(mut db, deparse_instance(x)); return }
-    if x.kind is .Language | .Symbol {
-        if top && db.quote_expressions { db_push(mut db, "quote(") }
-        if x.kind == .Language && !x.items.is_empty() {
+    if x.kind == .Symbol {
+        let sym = x.strings.get_cloned(0) ?? ""
+        let text = if db.backtick { quote_name(sym) } else { sym }
+        if db.quote_expressions { db_push(mut db, "quote($text)") } else { db_push(mut db, text) }
+        return
+    }
+    if x.kind == .Language && !x.items.is_empty() {
+        if db.quote_expressions {
+            db_push(mut db, "quote(")
+            db.quote_expressions = false
             dput_write_language(mut db, x)
+            db.quote_expressions = true
+            db_push(mut db, ")")
         } else {
-            db_push(mut db, deparse_value(x))
+            dput_write_language(mut db, x)
         }
-        if top && db.quote_expressions { db_push(mut db, ")") }
         return
     }
-    if x.kind == .Expression && !x.items.is_empty() && x.bytecode.is_none() {
-        dput_write_language(mut db, x)
+    if x.kind == .Expression && x.bytecode.is_some() {
+        db_push(mut db, deparse_value(x))
         return
     }
-    if x.kind is .Null | .Builtin | .Environment | .Closure | .Expression | .ExternalPtr | .WeakRef | .Missing {
+    if x.kind is .Null | .Builtin | .Environment | .Closure | .ExternalPtr | .WeakRef | .Missing {
         db_push(mut db, deparse_value(x))
         return
     }
@@ -750,6 +820,11 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
             db.indent -= 1
         }
         db_push(mut db, ")")
+    } else if x.kind == .Expression {
+        let saved_q = db.quote_expressions
+        db.quote_expressions = false
+        dput_write_language(mut db, x)
+        db.quote_expressions = saved_q
     } else if lift_names {
         let plain = x.clone()
         plain.names.clear()

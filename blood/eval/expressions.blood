@@ -84,7 +84,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     let data = s.options.lookup("keep.parse.data") ?? logical(true)
     let capture = retain && condition_true(data)?
     let (parsed,consumed) = rblood.syntax.parse_recorded(source,limit,capture) catch {
-        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic_at(source,offset,message,io_string(args,names,"file",0,"<text>"))
     }
     if connection is .Some(id) && consumed < source.len() {
         s.heap.files.connections[id].pending.push("${source[consumed..]}\n")

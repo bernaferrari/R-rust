@@ -156,7 +156,7 @@ priv fn quoted(source: str, mut i: u64) -> str fails { Error } {
         i += 1
         if code is 'u' | 'U' {
             if delimiter == '`' {
-                fail Error { offset: i - 2, message: "Unicode escapes not supported inside backticks" }
+                fail Error { offset: i - 1, message: "\\uxxxx sequences not supported inside backticks" }
             }
             unicode = true
             let braced = byte(source, i) == '{'
@@ -186,7 +186,10 @@ priv fn quoted(source: str, mut i: u64) -> str fails { Error } {
             let escaped: u8 = match code {
                 'a' => 7, 'b' => 8, 'f' => 12, 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => 11,
                 '\\' | '\'' | '"' | '`' | ' ' | '\n' => code,
-                _ => fail Error { offset: i - 2, message: "unrecognized escape in string" },
+                _ => {
+                    let ch = source[i - 1..i].clone()
+                    fail Error { offset: i - 1, message: "'\\$ch' is an unrecognized escape in character string" }
+                }
             }
             bytes.push_byte(escaped)
         }
