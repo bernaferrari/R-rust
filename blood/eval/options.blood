@@ -26,7 +26,9 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         if args.len() > 1 { return args[1].clone() }
         return Value {}
     }
-    if args.len() == 1 && args[0].kind is .List { return option_builtin(mut s, name, args[0].items, args[0].names)? }
+    if args.len() == 1 && args[0].kind is .List && (names.is_empty() || names[0].is_empty()) {
+        return option_builtin(mut s, name, args[0].items, args[0].names)?
+    }
     let result = Value { kind: .List }
     if args.is_empty() {
         for key in s.options.keys_view() { result.names.push(key.clone()) }

@@ -247,7 +247,12 @@ priv fn read_sexp_root(mut s: Runtime, mut reader: RReader, mark: GraphMark) -> 
     let flags = read_int(mut reader)?
     if flags == 252 { return heap_marker(mut s.heap,false) }
     let tag = flags & 255
-    if tag == 2 { return read_host_chain(mut s,mut reader,flags,mark)? }
+    if tag == 2 {
+        return read_host_chain(mut s,mut reader,flags,mark) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer during deserialization" }
+        }
+    }
     if tag == 9 {
         if (flags & 512) != 0 { fail stream_error() }
         let size = read_int(mut reader)?
@@ -260,9 +265,24 @@ priv fn read_sexp_root(mut s: Runtime, mut reader: RReader, mark: GraphMark) -> 
     let value = Value {}
     let promise: Option<u64> = .None
     let dots: Vec<Actual> = []
-    if tag == 5 { promise = .Some(read_promise(mut s,mut reader,flags,false,0)?) }
-    else if tag == 17 { dots = read_dots(mut s,mut reader,flags,0)? }
-    else { value = read_body(mut s,mut reader,flags,0)? }
+    if tag == 5 {
+        promise = .Some(read_promise(mut s,mut reader,flags,false,0) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer during deserialization" }
+        })
+    }
+    else if tag == 17 {
+        dots = read_dots(mut s,mut reader,flags,0) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer during deserialization" }
+        }
+    }
+    else {
+        value = read_body(mut s,mut reader,flags,0) catch {
+            Error { message,call } => fail Error { message,call }
+            _ => fail Error { message: "invalid control transfer during deserialization" }
+        }
+    }
     if !reader.completed.is_empty() { complete_graph_aliases(mut s,mut reader,mark,mut value)? }
     if promise is .Some(id) {
         let handle = heap_reference(mut s.heap,.Promise,id)

@@ -154,7 +154,7 @@ priv fn read_stream_symbol(mut r: RReader, flags: i64) -> str fails { Error } {
     text
 }
 
-priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state: bool) -> Value fails { Error } {
+priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state: bool) -> Value fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     let flags = first
     let call = (first & 255) == 6
@@ -204,7 +204,7 @@ priv fn read_pairs(mut s: Runtime, mut r: RReader, first: i64, depth: u64, state
     pairs
 }
 
-priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     if !r.session { fail Error { message: "cannot restore a closure outside a session" } }
     if (flags & 1024) == 0 { fail Error { message: "missing closure environment" } }
     let attrs = if (flags & 512) != 0 { read_object(mut s,mut r,depth+1)? } else { Value {} }
@@ -240,7 +240,7 @@ priv fn read_closure(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> 
     fn_value
 }
 
-priv fn read_primitive(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_primitive(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     let size = read_int(mut r)?
     let key = read_stream_string(mut r,size)?
     if !is_builtin(key) && !is_special(key) {
@@ -291,7 +291,7 @@ priv fn apply_stream_attrs(mut x: Value, attrs: Value) fails { Error } {
 
 // Only base classes use the special dotted state representation. A
 // registered class receives ordinary stream data through its own codec.
-priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
+priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error, Jump } {
     let info = read_object(mut s,mut r,depth+1)?
     if info.items.len() < 2 || info.items[0].kind != .Symbol || info.items[1].kind != .Symbol { fail stream_error() }
     let base = info.items[1].text(0) == "base"
@@ -350,12 +350,12 @@ priv fn materialize_altrep(mut s: Runtime, mut r: RReader, depth: u64) -> Value 
     x
 }
 
-priv fn read_object(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
+priv fn read_object(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error, Jump } {
     let flags = read_int(mut r)?
     read_body(mut s,mut r,flags,depth)?
 }
 
-priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_body(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     if depth > 100 { fail Error { message: "serialized object is too deeply nested" } }
     let tag = flags & 255
     if (tag is 241 | 242 | 253 | 254 | 251) && flags != tag { fail stream_error() }
@@ -492,7 +492,7 @@ priv fn read_snapshot_header(move bytes: Vec<u8>, workspace: bool, session: bool
 
 // Lazy database records can be decoded independently of the R-level
 // persistence API. Give every record its own nested rollback boundary.
-priv fn decode_snapshot(mut s: Runtime, mut r: RReader) -> Value fails { Error } {
+priv fn decode_snapshot(mut s: Runtime, mut r: RReader) -> Value fails { Error, Jump } {
     let mark = graph_mark(s)
     let refs = r.references.len()
     let warnings = r.warnings.len()
@@ -523,5 +523,8 @@ priv fn decode_snapshot(mut s: Runtime, mut r: RReader) -> Value fails { Error }
 priv fn decode_r(move bytes: Vec<u8>, workspace: bool) -> Value fails { Error } {
     let s = Runtime {}
     let reader = read_snapshot_header(move bytes,workspace,false)?
-    decode_snapshot(mut s,mut reader)?
+    decode_snapshot(mut s,mut reader) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer during deserialization" }
+    }
 }

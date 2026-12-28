@@ -81,7 +81,7 @@ priv fn write_host_child(mut s: Runtime, mut writer: RWriter, node: Sexp, depth:
 
 // Stage all cell payloads as one graph, so aliases to a still-incomplete
 // environment can be resolved before handles become visible to callers.
-priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error } {
+priv fn read_host_chain(mut s: Runtime, mut r: RReader, first: i64, mark: GraphMark) -> Sexp fails { Error, Jump } {
     let graph = Value { kind: .List }
     let tags: Vec<str> = []
     let formal: Vec<bool> = []

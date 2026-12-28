@@ -85,7 +85,10 @@ priv fn package_read_rds(mut s: Runtime, path: str) -> Value fails { Error } {
         bytes = decompress_input(bytes)?
     }
     let reader = read_snapshot_header(move bytes,false,true)?
-    decode_snapshot(mut s,mut reader)?
+    decode_snapshot(mut s,mut reader) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer during deserialization" }
+    }
 }
 
 priv fn package_check_keys(keys: Value) fails { Error } {
@@ -186,7 +189,10 @@ priv fn package_decode_record(mut s: Runtime, id: u64, extent: PackageExtent) ->
         }
         if s.packages.databases[id].depth == 0 { s.packages.databases[id].building.clear() }
     }
-    let value = decode_snapshot(mut s,mut reader)?
+    let value = decode_snapshot(mut s,mut reader) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message: "invalid control transfer during deserialization" }
+    }
     if s.packages.databases[id].depth == 1 { s.packages.databases[id].root_promise = reader.root_promise }
     complete = true
     value

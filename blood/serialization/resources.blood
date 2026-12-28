@@ -26,7 +26,7 @@ priv fn stream_resource(mut s: Runtime, mut w: RWriter, x: Value, depth: u64) fa
     if !attrs.items.is_empty() { stream_pairs(mut s,mut w,attrs,false,depth+1)? }
 }
 
-priv fn read_resource(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_resource(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     if !r.session || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
     let kind: Type = if (flags & 255) == 22 { .ExternalPtr } else { .WeakRef }

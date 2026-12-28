@@ -17,7 +17,7 @@ priv fn bc_copy(mut r: RReader, value: Value) -> Value fails { Error } {
     value.clone()
 }
 
-priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, first: i64, depth: u64) -> Value fails { Error } {
+priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, first: i64, depth: u64) -> Value fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     let tag = first
     let call = false
@@ -89,7 +89,7 @@ priv fn read_bc_pair(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, fi
     result
 }
 
-priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, depth: u64) -> Value fails { Error } {
+priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, depth: u64) -> Value fails { Error, Jump } {
     if depth > 100 { fail stream_error() }
     let words = read_object(mut s,mut r,depth+1)?
     if words.kind != .Integer || words.len() == 0 || words.is_na(0) { fail stream_error() }
@@ -109,7 +109,7 @@ priv fn read_bc_record(mut s: Runtime, mut r: RReader, mut reps: BcRepetitions, 
     register_gnu_code(mut s,GnuCode { words,constants })?
 }
 
-priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error } {
+priv fn read_gnu_bytecode(mut s: Runtime, mut r: RReader, depth: u64) -> Value fails { Error, Jump } {
     if !r.session { fail Error { message: "bytecode requires its owning session" } }
     let size = read_int(mut r)?
     if size < 0 || size.to_u64() > MAX_LENGTH { fail stream_error() }

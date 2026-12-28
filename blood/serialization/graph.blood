@@ -92,17 +92,18 @@ priv fn read_namespace(mut s: Runtime, mut r: RReader, name: str, attach: bool) 
     attached.id
 }
 
-priv fn restore_persistent(mut s: Runtime, r: RReader, keys: Vec<str>) -> Value fails { Error } {
+priv fn restore_persistent(mut s: Runtime, r: RReader, keys: Vec<str>) -> Value fails { Error, Jump } {
     if r.database is .Some(database) { return restore_package_reference(mut s,database,keys)? }
     let .Some(hook) = r.hook else { fail Error { message: "no restore method available" } }
     let key = Value { kind: .Character,strings: keys.clone() }
     invoke_values(mut s,r.caller,hook,[key],[""]) catch {
         Error { message,call } => fail Error { message,call }
-        _ => fail Error { message: "invalid control transfer from restore hook" }
+        Jump.Tail(_) | Jump.Return { .. } | Jump.Break(_) | Jump.Next(_) => fail Error { message: "invalid control transfer from restore hook" }
+        _ => ?
     }
 }
 
-priv fn read_named_reference(mut s: Runtime, mut r: RReader, tag: i64) -> Value fails { Error } {
+priv fn read_named_reference(mut s: Runtime, mut r: RReader, tag: i64) -> Value fails { Error, Jump } {
     if !r.session { fail Error { message: "reference requires a session" } }
     if tag == 250 { return Value { kind: .Environment,id: read_namespace(mut s,mut r,"base",false)? } }
     let keys = read_key(mut r)?

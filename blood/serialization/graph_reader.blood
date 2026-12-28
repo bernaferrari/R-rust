@@ -3,7 +3,7 @@ namespace rblood
 // ENVSXP is a graph node. Its references are meaningful before the frame
 // and its parent have been decoded. No setter or binding function runs
 // while a frame is being populated.
-priv fn read_environment(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_environment(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     if !r.session { fail Error { message: "environment requires a session" } }
     if depth > 100 || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
@@ -43,7 +43,7 @@ priv fn read_environment(mut s: Runtime, mut r: RReader, flags: i64, depth: u64)
     value
 }
 
-priv fn read_hash_buckets(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fails { Error } {
+priv fn read_hash_buckets(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fails { Error, Jump } {
     let flags = read_int(mut r)?
     if flags is 254 | 0 { return }
     if (flags & 255) != 19 { fail Error { message: "invalid environment hash table" } }
@@ -56,7 +56,7 @@ priv fn read_hash_buckets(mut s: Runtime, mut r: RReader, id: u64, depth: u64) f
 
 // Keep cell metadata separate from the bound value. Reading attributes
 // must not force a promise or invoke an active binding.
-priv fn read_cell_attrs(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Option<Value> fails { Error } {
+priv fn read_cell_attrs(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Option<Value> fails { Error, Jump } {
     if (flags & 512) == 0 { return .None }
     let attrs = read_object(mut s,mut r,depth+1)?
     if attrs.kind == .Null { return .None }
@@ -66,7 +66,7 @@ priv fn read_cell_attrs(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) 
     .Some(move attrs)
 }
 
-priv fn read_binding_tag(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> (str,Option<Value>) fails { Error } {
+priv fn read_binding_tag(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> (str,Option<Value>) fails { Error, Jump } {
     if depth > 100 || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
     let attrs = read_cell_attrs(mut s,mut r,flags,depth)?
@@ -75,7 +75,7 @@ priv fn read_binding_tag(mut s: Runtime, mut r: RReader, flags: i64, depth: u64)
     (read_stream_symbol(mut r,tag)?,attrs)
 }
 
-priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fails { Error } {
+priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fails { Error, Jump } {
     loop {
         let flags = read_int(mut r)?
         if flags is 254 | 0 { return }
@@ -112,7 +112,7 @@ priv fn read_frame_chain(mut s: Runtime, mut r: RReader, id: u64, depth: u64) fa
     }
 }
 
-priv fn read_dots(mut s: Runtime, mut r: RReader, first: i64, depth: u64) -> Vec<Actual> fails { Error } {
+priv fn read_dots(mut s: Runtime, mut r: RReader, first: i64, depth: u64) -> Vec<Actual> fails { Error, Jump } {
     let dots: Vec<Actual> = []
     if first == 251 { return dots }
     let flags = first
@@ -131,7 +131,7 @@ priv fn read_dots(mut s: Runtime, mut r: RReader, first: i64, depth: u64) -> Vec
 
 // A missing argument has no value. A non-promise entry in ... already
 // has its value and must not be evaluated as a call when later forwarded.
-priv fn read_argument_value(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, depth: u64) -> u64 fails { Error } {
+priv fn read_argument_value(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, depth: u64) -> u64 fails { Error, Jump } {
     let x = read_body(mut s,mut r,flags,depth)?
     let promise = Promise { absent }
     if x.kind == .Missing { promise.node = install_language(mut s,x,0)? }
@@ -142,7 +142,7 @@ priv fn read_argument_value(mut s: Runtime, mut r: RReader, flags: i64, absent: 
     id
 }
 
-priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, depth: u64) -> u64 fails { Error } {
+priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, depth: u64) -> u64 fails { Error, Jump } {
     if depth > 100 || r.remaining == 0 { fail stream_error() }
     r.remaining -= 1
     let metadata = read_cell_attrs(mut s,mut r,flags,depth)?
@@ -168,7 +168,7 @@ priv fn read_promise(mut s: Runtime, mut r: RReader, flags: i64, absent: bool, d
     id
 }
 
-priv fn read_root_promise(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error } {
+priv fn read_root_promise(mut s: Runtime, mut r: RReader, flags: i64, depth: u64) -> Value fails { Error, Jump } {
     if depth != 0 || r.database.is_none() || !r.session {
         fail Error { message: "cannot return a promise (PROMSXP) object" }
     }
