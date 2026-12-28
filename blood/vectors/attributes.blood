@@ -293,18 +293,29 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             let object = argument(names,".Data",0) ?? 0
             let out = args[object].clone()
             for i in 0..args.len() {
-                if i!=object && names.get_cloned(i)==.Some("dim") { set_attribute(mut out,"dim",args[i])? }
+                if i!=object && (names.get_cloned(i)==.Some("dim") || names.get_cloned(i)==.Some(".Dim")) {
+                    set_attribute(mut out,"dim",args[i])?
+                }
             }
             for i in 0..args.len() {
                 if i==object { continue }
                 let key = names.get_cloned(i) ?? ""
                 if key.is_empty() { fail Error { message:"attributes must be named" } }
-                if key=="dim" { continue }
+                if key=="dim" || key==".Dim" { continue }
                 if key=="class" && !(args[i].kind is .Character | .Null) { fail Error { message:"attempt to set invalid 'class' attribute" } }
+                if key=="class" && args[i].kind==.Character && args[i].strings.contains("factor") && out.kind==.Double {
+                    let coerced = coerce_vector(out, .Integer)
+                    coerced.levels = out.levels.clone()
+                    coerced.names = out.names.clone()
+                    coerced.dim = out.dim.clone()
+                    coerced.attrs = out.attrs.clone()
+                    out = coerced
+                }
                 let translated = match key {
                     ".Names" => "names"
                     ".Dim" => "dim"
                     ".Dimnames" => "dimnames"
+                    ".Tsp" => "tsp"
                     ".Label" => "levels"
                     _ => key.clone()
                 }

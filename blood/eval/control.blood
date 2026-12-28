@@ -2,7 +2,7 @@ namespace rblood
 
 priv fn is_special(name: str) -> bool {
     name is "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
-        "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" |
+        "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" | "system.time" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
 
@@ -176,6 +176,21 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
             package_export(mut s,env,pkg,key,name == ":::")?
         }
         "switch" => select_switch(mut s,env,call)?
+        "system.time" => {
+            let idx = if argument(call.names, "expr", 0) is .Some(i) { i + 1 } else { 1 }
+            if idx >= call.args.len() { fail Error { message: "argument \"expr\" is missing, with no default" } }
+            let t0 = s.input.timing.clone()
+            let _ = eval(mut s, env, call.args[idx])?
+            let t1 = s.input.timing.clone()
+            let nums: Vec<f64> = []
+            for k in 0..5 {
+                let a = t0.get_cloned(k) ?? 0.0
+                let b = t1.get_cloned(k) ?? 0.0
+                nums.push(b - a)
+            }
+            s.visible = true
+            Value { kind: .Double, classes: ["proc_time"], nums, names: ["user.self","sys.self","elapsed","user.child","sys.child"] }
+        }
         _ => with_context(mut s, env, call, name)?
     }
 }

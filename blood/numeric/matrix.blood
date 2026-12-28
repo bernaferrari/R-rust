@@ -248,6 +248,15 @@ priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
     }
     let (xr, xc) = if x.dim.len() == 2 { matrix_shape(x)? } else { (x.len(), 1u64) }
     let (yr, yc) = if y.dim.len() == 2 { matrix_shape(y)? } else { (y.len(), 1u64) }
+    if name == "tcrossprod" {
+        if x.dim.len() != 2 && y.dim.len() == 2 && x.len() == yc { xr = 1; xc = x.len() }
+        else if x.dim.len() == 2 && y.dim.len() != 2 && y.len() == xc { yr = 1; yc = y.len() }
+    } else if name == "crossprod" {
+        if x.dim.len() == 2 && y.dim.len() != 2 {
+            if y.len() == xr { yr = y.len(); yc = 1 }
+            else if xr == 1 { yr = 1; yc = y.len() }
+        }
+    }
     let trans_x = name == "crossprod" || (name == "%*%" && x.dim.len() != 2 && (y.dim.len() != 2 || x.len() == yr))
     let trans_y = name == "tcrossprod" || (name == "%*%" && y.dim.len() != 2 && x.dim.len() == 2 && xc == 1 && y.len() != 1)
     let (rows, inner) = if trans_x { (xc, xr) } else { (xr, xc) }

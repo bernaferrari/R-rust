@@ -225,6 +225,10 @@ priv fn assign(mut s: Runtime, env: u64, lhs: u64, outer: bool, expr: u64, rhs: 
         args.push(move item)
         value = replacement_call(mut s,env,path[i],tmp,.Some(source),args)?
     }
+    if name == ".Options" && !path.is_empty() && locate_binding(s, target, ".Options").is_none() {
+        let _ = option_builtin(mut s, "options", [value], [""])?
+        return
+    }
     bind_value(mut s,target,name,move value)?
     trace_replacement(mut s,before,target,name)?
 }

@@ -103,6 +103,7 @@ priv fn file_text(files: Files, path: str) -> str fails { Error } {
 
 priv fn io_flag(args: Vec<Value>, names: Vec<str>, key: str, pos: u64, fallback: bool) -> bool {
     let .Some(j) = argument(names, key, pos) else { return fallback }
+    if args[j].kind == .Missing { return fallback }
     !args[j].is_na(0) && (args[j].nums.get_cloned(0) ?? 0.0) != 0.0
 }
 

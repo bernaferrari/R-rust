@@ -366,6 +366,28 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         "pi" => number(std.f64.PI)
         "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
         ".Machine" => machine_properties()
+        ".BaseNamespaceEnv" => Value { kind: .Environment, id: 2 }
+        ".Library" => string(PACKAGE_LIBRARY)
+        ".Platform" => Value {
+            kind: .List,
+            names: ["OS.type","file.sep","dynlib.ext","GUI","endian","pkgType","path.sep","r_arch"],
+            items: [string("unix"),string("/"),string(".so"),string("unknown"),string("little"),string("source"),string(":"),string("")]
+        }
+        ".Options" => option_builtin(mut s, "options", [], [])?
+        ".GenericArgsEnv" => {
+            let fid = s.frames.len()
+            s.frames.push(Frame { parent: .Some(1), label: ".GenericArgsEnv" })
+            s.captures += 1
+            for g in ["print","summary","plot","mean","format","as.character","as.data.frame","as.list","as.matrix","predict","residuals","fitted","coef","vcov","update","anova","terms","formula","subset","transform","head","tail","sort","unique","duplicated","rev","diff","t","scale","split","merge","within","with","droplevels","relevel","all.equal","str","levels","row.names","dimnames"] {
+                let b = Value { kind: .Builtin, strings: [g.clone()] }
+                let h = heap_store(mut s.heap, move b, 0)?
+                s.frames[fid].locals.insert(g.clone(), .Stored(h))
+            }
+            let env_val = Value { kind: .Environment, id: fid }
+            let eh = heap_store(mut s.heap, env_val.clone(), 0)?
+            s.frames[2].locals.insert(".GenericArgsEnv", .Stored(eh))
+            env_val
+        }
         "T" => logical(true)
         "F" => logical(false)
         ".GlobalEnv" => Value { kind: .Environment }

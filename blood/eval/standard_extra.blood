@@ -30,6 +30,8 @@ priv fn standard_extra_name(name: str) -> bool {
         "all.equal.list" | "formatDL" | "contrasts<-" |
         "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
+        "q" | "quit" | "RNGversion" | "Sys.timezone" | "sessionInfo" | "count.fields" |
+        "print.table" | ".deparseOpts" | "txtProgressBar" | "setTxtProgressBar" | "getTxtProgressBar" |
         ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
 }
 
@@ -43,6 +45,144 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return internal_extra(mut s, env, name, args, names)?
         }
         "extSoftVersion" => return internal_extra(mut s, env, "eSoftVersion", args, names)?
+        "q" | "quit" => return internal_extra(mut s, env, "quit", args, names)?
+        "RNGversion" => {
+            if args.is_empty() || args[0].kind != .Character || args[0].len() == 0 {
+                fail Error { message: "'vstr' must be a character string" }
+            }
+            let vstr = args[0].text(0)
+            let parts = package_version_parts(vstr)?
+            let maj = parts.get_cloned(0) ?? 0
+            let min = parts.get_cloned(1) ?? 0
+            let sample_kind = if maj < 3 || (maj == 3 && min < 6) { "Rounding" } else { "Rejection" }
+            let prev = random_builtin(mut s, "RNGkind", [string("Mersenne-Twister"), string("Inversion"), string(sample_kind)], ["kind", "normal.kind", "sample.kind"])?
+            s.visible = false
+            return prev
+        }
+        "Sys.timezone" => {
+            let tz = s.heap.files.variables.lookup("TZ") ?? ""
+            return string(if tz.is_empty() { "UTC" } else { tz })
+        }
+        "sessionInfo" => {
+            let rv = internal_extra(mut s, env, "Version", [], [])?
+            let base_pkgs = Value { kind: .Character, strings: ["stats","graphics","grDevices","utils","datasets","methods","base"] }
+            return Value {
+                kind: .List,
+                classes: ["sessionInfo"],
+                names: ["R.version","platform","running","locale","basePkgs","otherPkgs","loadedOnly"],
+                items: [rv, string("aarch64-apple-darwin"), string("macOS"), string("C"), base_pkgs, Value { kind: .List }, Value { kind: .List }],
+            }
+        }
+        "count.fields" => {
+            if args.is_empty() { fail Error { message: "argument \"file\" is missing, with no default" } }
+            let sep = io_string(args, names, "sep", 1, "")
+            let quote = io_string(args, names, "quote", 2, "\"'")
+            let skip = checked_count(numeric_arg(args, names, "skip", 3, 0.0))?
+            let blank_skip = io_flag(args, names, "blank.lines.skip", 4, true)
+            let comment = io_string(args, names, "comment.char", 5, "#")
+            let lines_val = read_text_data(mut s.heap.files, true, [args[0].clone()], ["con"])?
+            let out = Value { kind: .Integer }
+            for i in skip..lines_val.len() {
+                let line = lines_val.text(i)
+                if !comment.is_empty() {
+                    let in_q: u8 = 0
+                    let cut = line.len()
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q == 0 && quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                        else if in_q == ch { in_q = 0 }
+                        else if in_q == 0 && ch == comment.byte(0) { cut = k; break }
+                    }
+                    line = line[0..cut].clone()
+                }
+                if line.trim().is_empty() {
+                    if !blank_skip { out.nums.push(0.0) }
+                    continue
+                }
+                if sep.is_empty() {
+                    let count: i64 = 0
+                    let in_field = false
+                    let in_q: u8 = 0
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q != 0 {
+                            if ch == in_q { in_q = 0 }
+                        } else if ch is ' ' | '\t' | '\r' {
+                            in_field = false
+                        } else {
+                            if !in_field { count += 1; in_field = true }
+                            if quote.contains(std.text.from_scalar(ch.to_u32())) { in_q = ch }
+                        }
+                    }
+                    out.nums.push(count.to_f64())
+                } else {
+                    let sep_b = sep.byte(0)
+                    let count: i64 = 1
+                    let in_q: u8 = 0
+                    for k in 0..line.len() {
+                        let ch = line.byte(k)
+                        if in_q != 0 {
+                            if ch == in_q { in_q = 0 }
+                        } else if quote.contains(std.text.from_scalar(ch.to_u32())) {
+                            in_q = ch
+                        } else if ch == sep_b {
+                            count += 1
+                        }
+                    }
+                    out.nums.push(count.to_f64())
+                }
+            }
+            return out
+        }
+        "print.table" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            return builtin(mut s, env, "print.default", args, names)?
+        }
+        ".deparseOpts" => {
+            let opts: i64 = 0
+            if !args.is_empty() && args[0].kind == .Character {
+                for i in 0..args[0].len() {
+                    match args[0].text(i) {
+                        "keepInteger" => opts |= 1
+                        "quoteExpressions" => opts |= 2
+                        "showAttributes" => opts |= 4
+                        "useSource" => opts |= 8
+                        "warnIncomplete" => opts |= 16
+                        "delayPromises" => opts |= 32
+                        "keepNA" => opts |= 64
+                        "S_compatible" => opts |= 128
+                        "hexNumeric" => opts |= 256
+                        "digits17" => opts |= 512
+                        "niceNames" => opts |= 1024
+                        "exact" => opts |= 581
+                        "all" => opts |= 1151
+                        _ => {}
+                    }
+                }
+            }
+            return integer(opts)
+        }
+        "txtProgressBar" => {
+            let min_v = numeric_arg(args, names, "min", 0, 0.0)
+            let max_v = numeric_arg(args, names, "max", 1, 1.0)
+            let init = numeric_arg(args, names, "initial", 2, min_v)
+            let code = "local({ val <- ${decimal(init, 15)}; min_v <- ${decimal(min_v, 15)}; max_v <- ${decimal(max_v, 15)}; structure(list(getVal = function() val, setVal = function(value) { val <<- value; invisible(value) }, kill = function() invisible(NULL), up = function(value) { val <<- value; invisible(value) }), class = 'txtProgressBar') })"
+            return eval_text(mut s, env, code)?
+        }
+        "getTxtProgressBar" => {
+            if args.is_empty() || args[0].kind != .List { fail Error { message: "invalid progress bar" } }
+            let getter = args[0].items.get_cloned(name_index(args[0].names, "getVal", false)) ?? Value {}
+            return invoke_values(mut s, env, getter, [], [])?
+        }
+        "setTxtProgressBar" => {
+            if args.len() < 2 || args[0].kind != .List { fail Error { message: "invalid progress bar" } }
+            let getter = args[0].items.get_cloned(name_index(args[0].names, "getVal", false)) ?? Value {}
+            let prev = invoke_values(mut s, env, getter, [], [])?
+            let setter = args[0].items.get_cloned(name_index(args[0].names, "setVal", false)) ?? Value {}
+            let _ = invoke_values(mut s, env, setter, [args[1].clone()], [""])?
+            s.visible = false
+            return prev
+        }
         "abbreviate" => return public_abbreviate(args, names)?
         "flush.console" | "dev.hold" | "dev.flush" => return integer(0)
         "devAskNewPage" => {
