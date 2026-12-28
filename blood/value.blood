@@ -34,6 +34,7 @@ pub struct Value {
     pub na: Vec<bool> = []
     pub bytes: Vec<bool> = []
     pub names: Vec<str> = []
+    pub empty_names: bool = false
     pub name_na: Vec<bool> = []
     pub name_bytes: Vec<bool> = []
     pub name_latin1: Vec<bool> = []

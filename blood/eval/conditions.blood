@@ -144,7 +144,8 @@ priv fn print_values_opts(args: Vec<Value>, names: Vec<str>, separator: str, dig
             } else { parts.push(v.text(j)) }
         }
     }
-    std.text.join(parts,sep)
+    let joined = std.text.join(parts,sep)
+    if !parts.is_empty() && sep.contains("\n") { "$joined\n" } else { joined }
 }
 
 priv fn print_values(args: Vec<Value>, names: Vec<str>, separator: str) -> str fails { Error } {

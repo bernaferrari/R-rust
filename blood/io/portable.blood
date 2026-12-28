@@ -129,8 +129,15 @@ priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec
     if name == "isatty" { return logical(s.debugger.terminal && args[0].classes.contains("terminal")) }
     if name == "summary.connection" { return connection_summary(s.heap.files,args[0])? }
     if name is "memCompress" | "memDecompress" { return memory_codec(name,args,names)? }
-    if args.len() != 2 || args[0].kind != .Character || !args[1].is_numeric() || args[1].len() == 0 {
+    if args.len() != 2 || args[0].kind != .Character || !args[1].is_numeric() {
         fail Error { message: "invalid file time arguments" }
+    }
+    if args[0].len() == 0 { return Value { kind: .Logical } }
+    if args[1].len() == 0 { fail Error { message: "'time' must be of length at least one" } }
+    for j in 0..args[1].len() {
+        if args[1].is_na(j) || !args[1].nums[j].is_finite() {
+            fail Error { message: "invalid 'time' argument" }
+        }
     }
     let out = Value { kind: .Logical }
     for i in 0..args[0].len() {

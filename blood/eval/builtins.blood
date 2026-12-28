@@ -271,6 +271,31 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
         }
     }
+    if name is "row.names<-" | "rownames<-" && args.len() >= 2 && args[0].classes.contains("data.frame") && args[1].kind != .Null {
+        let data = args[1]
+        if data.len() == frame_rows(args[0]) {
+            let has_na = false
+            for i in 0..data.len() { if data.is_na(i) || data.is_nan(i) { has_na = true; break } }
+            if !has_na {
+                let seen: Set<str> = Set.new()
+                let dups: Vec<str> = []
+                for i in 0..data.len() {
+                    let k = data.text(i)
+                    if !seen.insert(k.clone()) && !dups.contains(k) { dups.push(move k) }
+                }
+                if !dups.is_empty() {
+                    let quoted_dups: Vec<str> = []
+                    for d in dups { quoted_dups.push("'$d'") }
+                    let msg = if quoted_dups.len() == 1 {
+                        "non-unique value when setting 'row.names': ${quoted_dups[0]}"
+                    } else {
+                        "non-unique values when setting 'row.names': ${std.text.join(quoted_dups, ", ")}"
+                    }
+                    signal(mut s, "warning", msg)?
+                }
+            }
+        }
+    }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
@@ -388,6 +413,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return cal_call(name,args,names,zone,s.unix_time)?
         }
         .Table => {
+            if name is "write.csv" | "write.csv2" {
+                for key in ["col.names", "append", "sep", "dec", "qmethod"] {
+                    if names.contains(key) {
+                        signal(mut s, "warning", "attempt to set '$key' ignored")?
+                    }
+                }
+            }
             if name == "xtabs" && argument(names, "data", 1).is_none() && !args.is_empty() &&
                 args[0].kind == .Language && args[0].items.len() == 2 && args[0].items[0].text(0) == "~" {
                 let rhs = args[0].items[1].clone()
@@ -440,6 +472,40 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Streams => return stream_builtin(mut s,env,name,args,names)?
         .Learning => return learning_builtin(mut s,env,name,args,names)?
         .File => {
+            if name == "file.copy" {
+                let fi = argument(names, "from", 0)
+                let ti = argument(names, "to", 1)
+                if fi is .Some(fidx) && ti is .Some(tidx) && args[fidx].kind == .Character && args[tidx].kind == .Character {
+                    let from_v = args[fidx]
+                    let to_v = args[tidx]
+                    let as_dir = to_v.len() == 1 && !to_v.is_na(0) && directory_exists(s.heap.files, to_v.strings[0])
+                    let rec_idx = argument(names, "recursive", 3)
+                    let rec_is_na = rec_idx is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && args[k].is_na(0)
+                    let rec = !rec_is_na && io_flag(args, names, "recursive", 3, false)
+                    if rec && !as_dir {
+                        signal(mut s, "warning", "'recursive' will be ignored as 'to' is not a single existing directory")?
+                    }
+                    if !rec && !rec_is_na && !as_dir {
+                        let any_dir = false
+                        for i in 0..from_v.len() {
+                            if !from_v.is_na(i) && directory_exists(s.heap.files, from_v.strings[i]) {
+                                any_dir = true
+                                break
+                            }
+                        }
+                        if any_dir {
+                            let ov_idx = argument(names, "overwrite", 2)
+                            let ov = ov_idx is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && !args[k].is_na(0) && args[k].nums[0] != 0.0
+                            let target_file = to_v.len() == 1 && !to_v.is_na(0) && entry_id(s.heap.files, canonical(s.heap.files, to_v.strings[0])) is .Some(tid) && !s.heap.files.entries[tid].directory
+                            if ov && target_file {
+                                signal(mut s, "warning", "cannot overwrite a non-directory with a directory")?
+                            } else if !(ov && target_file) {
+                                signal(mut s, "warning", "directories are omitted unless 'recursive = TRUE'")?
+                            }
+                        }
+                    }
+                }
+            }
             let x = stream_file(mut s,name,args,names)?
             if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "open" | "flush" |
                 "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {

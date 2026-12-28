@@ -328,6 +328,24 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             }
         }
     }
+    if name == "file.copy" {
+        let from_pos = argument(call.names, "from", 0)
+        if from_pos is .Some(fi) {
+            let from_val = eval(mut s, env, call.args[fi + 1])?
+            if from_val.len() == 0 {
+                s.visible = true
+                return Value { kind: .Logical }
+            }
+            let args: Vec<Value> = []
+            let names: Vec<str> = []
+            for i in 1..call.args.len() {
+                if i == fi + 1 { args.push(from_val.clone()) }
+                else { args.push(eval(mut s, env, call.args[i])?) }
+                names.push(call.names[i - 1].clone())
+            }
+            return builtin(mut s, env, name, args, names)?
+        }
+    }
     let args: Vec<Value> = []
     let names: Vec<str> = []
     let loading = name is "library" | "require"

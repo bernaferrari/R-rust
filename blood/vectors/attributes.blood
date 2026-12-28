@@ -29,7 +29,9 @@ priv fn attribute(v: Value, key: str) -> Value {
         "row.names" | "rownames" | "colnames" => {
             if v.classes.contains("data.frame") {
                 if key == "colnames" { return optional_strings(v.names) }
-                return coerce_vector(v.attrs.lookup("row.names") ?? Value {}, .Character)
+                let rn = v.attrs.lookup("row.names") ?? Value {}
+                if key == "row.names" { return rn }
+                return coerce_vector(rn, .Character)
             }
             optional_strings(axis_labels(v, if key == "colnames" { 1 } else { 0 }))
         }
@@ -128,8 +130,26 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
             if v.classes.contains("data.frame") {
                 if key == "colnames" { set_attribute(mut v, "names", data)? }
                 else {
-                    if data.len() != frame_rows(v) { fail Error { message: "invalid 'row.names' length" } }
-                    v.attrs.insert("row.names", data.clone())
+                    if data.kind == .Null {
+                        v.attrs.insert("row.names", row_numbers(frame_rows(v)))
+                        return
+                    }
+                    let nrows = frame_rows(v)
+                    if data.len() != nrows { fail Error { message: "invalid 'row.names' length" } }
+                    for i in 0..data.len() {
+                        if data.is_na(i) || data.is_nan(i) {
+                            fail Error { message: "missing values in 'row.names' are not allowed" }
+                        }
+                    }
+                    let stored = if data.kind == .Integer { data.clone() } else { coerce_vector(data, .Character) }
+                    let seen: Set<str> = Set.new()
+                    for i in 0..stored.len() {
+                        let k = stored.text(i)
+                        if !seen.insert(move k) {
+                            fail Error { message: "duplicate 'row.names' are not allowed" }
+                        }
+                    }
+                    v.attrs.insert("row.names", move stored)
                 }
             } else {
                 let axis: u64 = if key == "colnames" { 1 } else { 0 }
@@ -293,6 +313,11 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             }
             out
         }
-        _ => attribute(x, name)
+        _ => {
+            if name == "row.names" && x.classes.contains("data.frame") {
+                return coerce_vector(attribute(x, name), .Character)
+            }
+            attribute(x, name)
+        }
     }
 }

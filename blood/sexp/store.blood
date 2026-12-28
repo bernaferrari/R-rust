@@ -121,7 +121,7 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
         x.compact = false
     }
     let kind = x.sexptype()
-    let plain = x.wrapper.is_none() && x.classes.is_empty() && x.names.is_empty() && x.name_na.is_empty() &&
+    let plain = x.wrapper.is_none() && x.classes.is_empty() && x.names.is_empty() && !x.empty_names && x.name_na.is_empty() &&
         x.name_bytes.is_empty() && x.name_latin1.is_empty() && x.name_raw.is_empty() &&
         x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
         !x.s4 && !x.formal && !x.compact && x.missing_level.is_none() &&

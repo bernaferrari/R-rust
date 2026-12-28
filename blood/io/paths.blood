@@ -210,8 +210,19 @@ priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) ->
     if to.len() == 0 { fail Error { message: "no files to copy to" } }
     let copy = name == "file.copy"
     let as_dir = copy && to.len() == 1 && directory_exists(fs, to.strings[0])
+    let rec_arg = argument(names, "recursive", 3)
+    let ov_arg = argument(names, "overwrite", 2)
+    if ov_arg is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && args[k].is_na(0) {
+        if as_dir { fail Error { message: "invalid 'overwrite' argument" } }
+        fail Error { message: "missing value where TRUE/FALSE needed" }
+    }
+    if rec_arg is .Some(k) && args[k].kind == .Logical && args[k].len() > 0 && args[k].is_na(0) {
+        fail Error { message: "missing value where TRUE/FALSE needed" }
+    }
     let recursive = copy && io_flag(args,names,"recursive",3,false)
     let overwrite = io_flag(args,names,"overwrite",2,recursive)
+    let copy_date = copy && io_flag(args,names,"copy.date",5,false)
+    let copy_mode = copy && io_flag(args,names,"copy.mode",4,true)
     if !as_dir && !append {
         if copy && from.len() > to.len() { fail Error { message: "more 'from' files than 'to' files" } }
         if name == "file.rename" && from.len() != to.len() {
@@ -261,6 +272,8 @@ priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) ->
         if fs.entries[id].directory { push_flag(mut out,false); continue }
         if copy {
             let entry = fs.entries[id].clone()
+            if !copy_mode { entry.mode = 438 }
+            if !copy_date { entry.modified = 0.0 }
             let _ = add_entry(mut fs,target,move entry)
         } else {
             if name == "file.rename" { let _ = fs.names.remove(source) }
