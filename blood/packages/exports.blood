@@ -120,7 +120,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         ]
         "tools" => [
             "R","file_ext","file_path_sans_ext","md5sum","sha256sum",
-            "assertCondition","assertError","assertWarning","toTitleCase",".print.via.format",
+            "assertCondition","assertError","assertWarning","toTitleCase",".print.via.format","showNonASCII",
         ]
         "base" => [
             "summary.warnings","print.summary.warnings","close.connection",

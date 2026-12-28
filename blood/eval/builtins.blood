@@ -881,6 +881,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 if a.kind == .Null { continue }
                 if a.classes.contains("data.frame") {
                     let r = frame_rows(a)
+                    if a.items.is_empty() && r == 0 { continue }
                     if cols.is_empty() {
                         for j in 0..a.items.len() {
                             col_names.push(a.names.get_cloned(j) ?? "V${j + 1}")
@@ -1295,6 +1296,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Random => return random_with_conditions(mut s, name, args, names)?
         .Numeric => {
             if name is "digamma" | "trigamma" | "psigamma" { return psi_with_conditions(mut s,name,args,names)? }
+            if (name is "==" | "!=" | "<" | "<=" | ">" | ">=") && args.len() == 2 &&
+                (args[0].kind is .List | .Expression || args[1].kind is .List | .Expression) &&
+                !(args[0].classes.contains("data.frame") || args[1].classes.contains("data.frame")) &&
+                !args[0].pairlist && !args[1].pairlist &&
+                !(args[0].kind is .List | .Expression && args[1].kind is .List | .Expression) {
+                let l0 = args[0].len()
+                let l1 = args[1].len()
+                if l0 > 0 && l1 > 0 && (if l0 > l1 { l0 % l1 } else { l1 % l0 }) != 0 {
+                    signal(mut s, "warning", "longer object length is not a multiple of shorter object length")?
+                }
+            }
             if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
                 args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
                 let resolved = args.clone()
@@ -1372,17 +1384,6 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name == "charToRaw" && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
                 signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
-            }
-            if (name is "==" | "!=" | "<" | "<=" | ">" | ">=") && call_args.len() == 2 &&
-                (call_args[0].kind is .List | .Expression || call_args[1].kind is .List | .Expression) &&
-                !(call_args[0].classes.contains("data.frame") || call_args[1].classes.contains("data.frame")) &&
-                !call_args[0].pairlist && !call_args[1].pairlist &&
-                !(call_args[0].kind is .List | .Expression && call_args[1].kind is .List | .Expression) {
-                let l0 = call_args[0].len()
-                let l1 = call_args[1].len()
-                if l0 > 0 && l1 > 0 && (if l0 > l1 { l0 % l1 } else { l1 % l0 }) != 0 {
-                    signal(mut s, "warning", "longer object length is not a multiple of shorter object length")?
-                }
             }
             if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "regexec" | "strsplit" {
                 let is_sub = name == "sub" || name == "gsub"

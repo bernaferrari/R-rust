@@ -191,7 +191,9 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         }
         return result
     }
-    gather(v, subscripts(sub, v.len(), v.names)?, true)
+    let out = gather(v, subscripts(sub, v.len(), v.names)?, true)
+    if v.classes.contains("warnings") { out.classes = ["warnings"] }
+    out
 }
 
 priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>, single: bool) -> Vec<u64> fails { Error } {

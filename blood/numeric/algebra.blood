@@ -22,8 +22,23 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     }
     if !a.is_numeric() || rows == 0 || cols == 0 { fail Error { message: "non-empty numeric matrix required" } }
     if !triangular && rows != cols { fail Error { message: "'a' must be a square matrix" } }
+    let a_has_missing = false
     for j in 0..a.len() {
-        if a.is_na(j) || !a.nums[j].is_finite() { fail Error { message: "infinite or missing values in matrix" } }
+        if a.is_na(j) || a.nums[j].is_nan() {
+            if name == "solve" { a_has_missing = true }
+            else { fail Error { message: "infinite or missing values in matrix" } }
+        } else if !a.nums[j].is_finite() {
+            fail Error { message: "infinite or missing values in matrix" }
+        }
+    }
+    if a_has_missing {
+        let rhs_out = if argument(names, "b", 1) is .Some(k) {
+            right_hand_side(args[k], rows, false)?
+        } else {
+            Value { kind: .Double, nums: Vec.filled(a.len(), 0.0), dim: [rows, rows] }
+        }
+        let out = Value { kind: .Double, dim: rhs_out.dim.clone(), names: rhs_out.names.clone(), nums: Vec.filled(rhs_out.len(), std.f64.NAN) }
+        return out
     }
     if name == "chol" {
         if io_flag(args,names,"pivot",1,false) { return pivoted_cholesky(a,rows,math_arg(args,names,"tol",2,-1.0)?)? }

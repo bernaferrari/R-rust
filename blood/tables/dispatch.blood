@@ -2,12 +2,15 @@ namespace rblood
 
 priv fn is_table_builtin(name: str) -> bool {
     name is "read.fwf" | "read.csv" | "read.csv2" | "read.table" | "read.delim" | "read.delim2" |
-        "write.csv" | "write.csv2" | "write.table" | "aggregate" | "aggregate.data.frame" | "xtabs" | "merge" | "merge.data.frame"
+        "write.csv" | "write.csv2" | "write.table" | "aggregate" | "aggregate.data.frame" | "aggregate.ts" | "xtabs" | "merge" | "merge.data.frame"
 }
 
 priv fn table_builtin(mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name is "merge" | "merge.data.frame" { return merge_tables(args, names)? }
     if name == "xtabs" { return cross_formula(args, names)? }
+    if name == "aggregate.ts" || (name == "aggregate" && !args.is_empty() && (args[0].classes.contains("ts") || args[0].attrs.contains("tsp"))) {
+        return aggregate_ts(args, names)?
+    }
     if name is "aggregate" | "aggregate.data.frame" { return aggregate_table(args, names)? }
     initialize_files(mut files)
     if name.starts_with("write.") { return write_table(mut files, name, args, names)? }

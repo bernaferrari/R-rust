@@ -17,6 +17,67 @@ priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails {
 /// Formula aggregation omits incomplete observations before splitting.
 /// The vector/list variant omits missing groups but passes missing data
 /// through to FUN. Group order follows the last grouping factor first.
+priv fn aggregate_ts(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[0]
+    let tsp = x.attrs.lookup("tsp") ?? Value { kind: .Double, nums: [1.0, x.len().to_f64(), 1.0] }
+    let tstart = tsp.numeric_at(0)
+    let ofreq = if tsp.len() >= 3 { tsp.numeric_at(2) } else { 1.0 }
+    let eps = numeric_arg(args, names, "ts.eps", 4, 1e-5)
+    let nfreq_opt = argument(names, "nfrequency", 1)
+    if nfreq_opt.is_none() {
+        for i in 0..names.len() {
+            let lbl = names[i]
+            if !lbl.is_empty() && "nfrequency".starts_with(lbl) { nfreq_opt = .Some(i); break }
+        }
+    }
+    let ndel_opt = argument(names, "ndeltat", 3)
+    if ndel_opt.is_none() {
+        for i in 0..names.len() {
+            let lbl = names[i]
+            if !lbl.is_empty() && "ndeltat".starts_with(lbl) { ndel_opt = .Some(i); break }
+        }
+    }
+    let nfreq = if nfreq_opt is .Some(fi) { args[fi].numeric_at(0) }
+        else if ndel_opt is .Some(di) { 1.0 / args[di].numeric_at(0) }
+        else { 1.0 }
+    let ratio = ofreq / nfreq
+    let k_f = ratio.round()
+    if !k_f.is_finite() || k_f < 1.0 || (ratio - k_f).abs() > eps {
+        fail Error { message: "cannot change frequency from $ofreq to $nfreq" }
+    }
+    let k = k_f.to_u64()
+    let raw_fun = if argument(names, "FUN", 2) is .Some(fi) { args[fi].strings.get_cloned(0) ?? "sum" } else { "sum" }
+    let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
+    let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let is_mat = x.dim.len() == 2
+    let nrows = if is_mat { x.dim[0] } else { x.len() }
+    let ncols = if is_mat { x.dim[1] } else { 1 }
+    let m = nrows / k
+    let out = Value { kind: .Double, nums: Vec.with_capacity(m * ncols) }
+    for col in 0..ncols {
+        for g in 0..m {
+            let idxs: Vec<u64> = []
+            for r in 0..k { idxs.push(g * k + r + col * nrows) }
+            let bucket = gather(x, idxs, false)
+            let agg = grouped_summary(fun, bucket, remove_na)?
+            if agg.is_na(0) { append_na(mut out) } else { out.nums.push(agg.numeric_at(0)) }
+        }
+    }
+    let tend = tstart + (if m > 0 { (m - 1).to_f64() } else { 0.0 }) / nfreq
+    out.attrs.insert("tsp", Value { kind: .Double, nums: [tstart, tend, nfreq] })
+    if is_mat {
+        out.dim = [m, ncols]
+        out.classes = ["mts", "ts"]
+        if x.attrs.lookup("dimnames") is .Some(dn) && dn.items.len() == 2 {
+            out.attrs.insert("dimnames", Value { kind: .List, items: [Value {}, dn.items[1].clone()] })
+        }
+    } else {
+        out.classes = ["ts"]
+    }
+    out
+}
+
 priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
     let raw_fun = args[2].strings.get_cloned(0) ?? ""

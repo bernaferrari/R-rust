@@ -120,6 +120,11 @@ pub fn argument(names: Vec<str>, key: str, position: u64) -> Option<u64> {
 pub fn Value.is_nan(v: Value, i: u64) -> bool {
     if v.custom is .Some(c) { return v.kind != .List && i < c.count && c.element(i).is_nan(0) }
     if v.mapping is .Some(m) { return i < m.count() && !v.is_na(i) && m.number(i).is_nan() }
+    if v.kind == .Complex {
+        let re_nan = i < v.nums.len() && v.nums[i].is_nan() && !is_na_real(v.nums[i])
+        let im_nan = i < v.imag.len() && v.imag[i].is_nan() && !is_na_real(v.imag[i])
+        return re_nan || im_nan
+    }
     !v.is_na(i) && ((i < v.nums.len() && v.nums[i].is_nan()) ||
         (i < v.imag.len() && v.imag[i].is_nan()))
 }

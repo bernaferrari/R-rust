@@ -31,7 +31,18 @@ priv fn complex_solve(a: Value, b: Value) -> Value fails { Error } {
     let (n,p) = matrix_shape(a)?
     if n == 0 || n != p || b.len() == 0 || b.len()%n != 0 ||
         (!b.dim.is_empty() && b.dim[0] != n) { fail Error { message: "non-conformable linear system" } }
-    finite_matrix_data(a)?
+    let a_has_missing = false
+    for i in 0..a.len() {
+        let re_nan = a.nums[i].is_nan()
+        let im_nan = a.kind == .Complex && a.imag[i].is_nan()
+        if a.is_na(i) || re_nan || im_nan { a_has_missing = true }
+        else if !a.nums[i].is_finite() || (a.kind == .Complex && !a.imag[i].is_finite()) {
+            fail Error { message: "infinite or missing values in matrix" }
+        }
+    }
+    if a_has_missing {
+        return Value { kind: .Complex, dim: b.dim.clone(), nums: Vec.filled(b.len(), std.f64.NAN), imag: Vec.filled(b.len(), std.f64.NAN) }
+    }
     finite_matrix_data(b)?
     let columns = b.len()/n
     let lu = Vec.from_fn(a.len()) { i => matrix_complex(a,i) }

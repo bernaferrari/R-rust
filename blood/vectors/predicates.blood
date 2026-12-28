@@ -77,7 +77,10 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
         } else if a.kind is .Symbol | .Builtin {
             if a.strings!=b.strings { return false }
         } else if a.kind==.Character {
-            if a.text(i)!=b.text(i) || byte_mark(a,i)!=byte_mark(b,i) { return false }
+            if byte_mark(a,i)!=byte_mark(b,i) { return false }
+            let sa = if byte_mark(a,i) { a.text(i) } else { decode_latin1_or_text(a,i) }
+            let sb = if byte_mark(b,i) { b.text(i) } else { decode_latin1_or_text(b,i) }
+            if sa != sb { return false }
         } else if i<a.nums.len() && i<b.nums.len() {
             if !same_number(a.nums[i],b.nums[i],options) { return false }
             if a.kind==.Complex && !same_number(a.imag.get_cloned(i) ?? 0.0,b.imag.get_cloned(i) ?? 0.0,options) { return false }

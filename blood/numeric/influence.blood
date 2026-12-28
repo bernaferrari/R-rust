@@ -10,7 +10,20 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         if args.len() < 2 { fail Error { message: "missing residuals" } }
         args[1].clone()
     } else {
-        model_field(fit,"residuals")?
+        let r = model_field(fit,"residuals")?
+        if fit.kind == .List && fit.names.contains("weights") {
+            let w = model_weights(fit, false)?
+            if w.is_numeric() && w.len() == r.len() {
+                let wt = Value { kind: .Double }
+                for i in 0..r.len() {
+                    if !w.is_na(i) && w.nums[i] == 0.0 { continue }
+                    if r.is_na(i) || w.is_na(i) { append_na(mut wt) }
+                    else { wt.nums.push(r.nums[i] * w.nums[i].sqrt()) }
+                    if !r.names.is_empty() { wt.names.push(r.names.get_cloned(i) ?? "") }
+                }
+                wt
+            } else { r }
+        } else { r }
     }
     if residuals.len() != q.n || !finite_design(residuals) {
         fail Error { message: "invalid residuals or multiple responses" }

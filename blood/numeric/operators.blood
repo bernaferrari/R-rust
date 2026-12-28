@@ -107,8 +107,16 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
         let x_na = x.is_na(j)
         let y_na = y.is_na(k)
         if compare && text {
-            let a = factor_label(x,j)
-            let b = factor_label(y,k)
+            let a = if x.kind == .Character && !byte_mark(x, j) && !latin1_mark(x, j) && has_raw_bytes(x, j) {
+                decode_latin1_or_text(x, j)
+            } else if x.kind == .Character && latin1_mark(x, j) {
+                decode_latin1_or_text(x, j)
+            } else { factor_label(x, j) }
+            let b = if y.kind == .Character && !byte_mark(y, k) && !latin1_mark(y, k) && has_raw_bytes(y, k) {
+                decode_latin1_or_text(y, k)
+            } else if y.kind == .Character && latin1_mark(y, k) {
+                decode_latin1_or_text(y, k)
+            } else { factor_label(y, k) }
             if op != "==" && op != "!=" && (x.classes.contains("factor") || y.classes.contains("factor")) {
                 let ordered = x.classes.contains("ordered") || y.classes.contains("ordered")
                 let levels = if x.classes.contains("ordered") { x.levels } else { y.levels }

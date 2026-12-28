@@ -23,6 +23,7 @@ priv struct PcreStartup {
     no_start_opt: bool = false
     not_empty: bool = false
     not_empty_atstart: bool = false
+    ucp: bool = false
     limit_match: Option<u64> = .None
     limit_depth: Option<u64> = .None
     limit_heap: Option<u64> = .None
@@ -110,6 +111,7 @@ priv fn pcre_startup_settings(pattern: str) -> PcreStartup {
                 if tok == "(*NO_START_OPT)" { st.no_start_opt = true }
                 else if tok == "(*NOTEMPTY)" { st.not_empty = true }
                 else if tok == "(*NOTEMPTY_ATSTART)" { st.not_empty_atstart = true }
+                else if tok == "(*UCP)" { st.ucp = true }
                 at += tok.len()
                 matched = true
                 break
@@ -339,7 +341,7 @@ priv fn pcre_diagnose(source: str) -> Option<(str, u64)> {
                     continue
                 }
                 let j = i + 2
-                while j < len && (source.byte(j) is 'i' | 'r' | 'm' | 's' | 'x' | 'U' | 'J' | '-') { j += 1 }
+                while j < len && (source.byte(j) is 'i' | 'r' | 'm' | 's' | 'x' | 'U' | 'J' | 'a' | 'W' | 'D' | 'S' | 'P' | '-') { j += 1 }
                 if j > i + 2 && j < len && source.byte(j) == ')' {
                     i = j + 1
                     repeatable = true
@@ -426,8 +428,8 @@ priv fn pcre_needs_vm(pattern: str) -> bool {
                     i = if i + 1 < len { i + 2 } else { len }
                     continue
                 }
-                if e == 'K' || (e >= '1' && e <= '9') { return true }
-                if (e is 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'b' | 'B') && !pattern.contains("(*UCP)") { return true }
+                if e == 'K' || e == 'k' || e == 'p' || e == 'P' || (e >= '1' && e <= '9') { return true }
+                if e is 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'b' | 'B' { return true }
                 i = std.num.min(i + 2, len)
                 continue
             }
@@ -437,7 +439,8 @@ priv fn pcre_needs_vm(pattern: str) -> bool {
             if pcre_starts_at(pattern, i, "(*") || pcre_starts_at(pattern, i, "(?>") ||
                 pcre_starts_at(pattern, i, "(?(") || pcre_starts_at(pattern, i, "(?=") ||
                 pcre_starts_at(pattern, i, "(?!") || pcre_starts_at(pattern, i, "(?<=") ||
-                pcre_starts_at(pattern, i, "(?<!") {
+                pcre_starts_at(pattern, i, "(?<!") || pcre_starts_at(pattern, i, "(?x") ||
+                pcre_starts_at(pattern, i, "(?a") {
                 return true
             }
         }
@@ -451,7 +454,7 @@ priv enum PcreNode {
     Empty
     Literal { text: str, caseless: bool }
     Any(bool)
-    Class { spec: str, caseless: bool }
+    Class { spec: str, caseless: bool, unicode: bool = false }
     Anchor(u8)
     Concat(Vec<u64>)
     Alt(Vec<u64>)
@@ -474,6 +477,9 @@ priv struct PcreParser {
     dotall: bool = false
     multiline: bool = false
     bytes: bool = false
+    ucp: bool = false
+    ucp_word: bool = false
+    ext_class: bool = false
 }
 
 priv fn pcre_add(mut p: PcreParser, node: PcreNode) -> u64 {
@@ -562,7 +568,25 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
         let start = p.pos
         let end = pcre_scan_class(p.src, start)
         p.pos = end
-        return pcre_add(mut p, .Class { spec: p.src[start..end].clone(), caseless: p.caseless })
+        let spec = p.src[start..end].clone()
+        if p.ext_class {
+            let cleaned = ""
+            let k: u64 = 0
+            while k < spec.len() {
+                let sb = spec.byte(k)
+                if sb == '\\' && k + 1 < spec.len() {
+                    cleaned.push(spec[k..k + 2])
+                    k += 2
+                    continue
+                }
+                if sb is ' ' | '\t' { k += 1; continue }
+                let dec = std.text.decode_char(spec, k)
+                cleaned.push(spec[k..k + dec.len])
+                k += dec.len
+            }
+            spec = cleaned
+        }
+        return pcre_add(mut p, .Class { spec, caseless: p.caseless, unicode: !p.bytes && p.ucp_word })
     }
     if b == '\\' {
         if p.pos + 1 >= p.src.len() { fail Error { message: "invalid escape" } }
@@ -592,7 +616,29 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
         if e is 'd' | 'D' | 'w' | 'W' | 's' | 'S' {
             let spec = p.src[p.pos..(p.pos + 2)].clone()
             p.pos += 2
-            return pcre_add(mut p, .Class { spec, caseless: p.caseless })
+            let use_uni = !p.bytes && (if e is 'w' | 'W' { p.ucp_word } else { p.ucp })
+            return pcre_add(mut p, .Class { spec, caseless: p.caseless, unicode: use_uni })
+        }
+        if e is 'p' | 'P' && p.pos + 2 < p.src.len() && p.src.byte(p.pos + 2) == '{' {
+            let end = pcre_find_byte(p.src, p.pos + 3, '}') ?? p.src.len()
+            if end < p.src.len() {
+                let spec = p.src[p.pos..(end + 1)].clone()
+                p.pos = end + 1
+                return pcre_add(mut p, .Class { spec, caseless: p.caseless, unicode: true })
+            }
+        }
+        if e == 'k' && p.pos + 2 < p.src.len() && p.src.byte(p.pos + 2) == '<' {
+            let end = pcre_find_byte(p.src, p.pos + 3, '>') ?? p.src.len()
+            if end < p.src.len() {
+                let nm = p.src[(p.pos + 3)..end].clone()
+                p.pos = end + 1
+                for gi in 0..p.group_names.len() {
+                    if p.group_names[gi] == nm {
+                        return pcre_add(mut p, .Backref { group: gi + 1, caseless: p.caseless })
+                    }
+                }
+                fail Error { message: "reference to non-existent subpattern '$nm'" }
+            }
         }
         if e == 'n' { p.pos += 2; return pcre_add(mut p, .Literal { text: "\n", caseless: false }) }
         if e == 'r' { p.pos += 2; return pcre_add(mut p, .Literal { text: "\r", caseless: false }) }
@@ -721,13 +767,26 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
             let old_ci = p.caseless
             let old_dot = p.dotall
             let old_ml = p.multiline
+            let old_ucp = p.ucp
+            let old_ucp_word = p.ucp_word
+            let old_ec = p.ext_class
             let off = false
-            while j < p.src.len() && (p.src.byte(j) is 'i' | 's' | 'm' | '-') {
+            let x_count: u64 = 0
+            while j < p.src.len() && (p.src.byte(j) is 'i' | 's' | 'm' | 'x' | 'a' | 'W' | 'D' | 'S' | 'P' | '-') {
                 let fb = p.src.byte(j)
                 if fb == '-' { off = true }
                 else if fb == 'i' { p.caseless = !off }
                 else if fb == 's' { p.dotall = !off }
                 else if fb == 'm' { p.multiline = !off }
+                else if fb == 'x' {
+                    if off { p.ext_class = false; x_count = 0 }
+                    else { x_count += 1; if x_count >= 2 { p.ext_class = true } }
+                } else if fb == 'a' {
+                    let next_b: u8 = if j + 1 < p.src.len() { p.src.byte(j + 1) } else { 0 }
+                    if !(next_b is 'W' | 'D' | 'S' | 'P') { p.ucp = false; p.ucp_word = false }
+                } else if fb == 'W' {
+                    p.ucp_word = false
+                }
                 j += 1
             }
             if j < p.src.len() && p.src.byte(j) == ')' {
@@ -742,6 +801,9 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
                 p.caseless = old_ci
                 p.dotall = old_dot
                 p.multiline = old_ml
+                p.ucp = old_ucp
+                p.ucp_word = old_ucp_word
+                p.ext_class = old_ec
                 return pcre_add(mut p, .NonCap(child))
             }
             fail Error { message: "unsupported group construct in '${p.src}'" }
@@ -810,6 +872,7 @@ priv struct PcreProgram {
     repeats: u64 = 0
     bytes: bool = false
     multiline: bool = false
+    ucp: bool = false
     limit_match: Option<u64> = .None
     limit_depth: Option<u64> = .None
     limit_heap: Option<u64> = .None
@@ -846,11 +909,9 @@ priv fn pcre_emit(mut c: PcreCompiler, id: u64, depth: u64, scope: u64) fails { 
         .Literal { text, caseless } => c.code.push(.Literal { text: text.clone(), caseless })
         .Any(dotall) => c.code.push(.Any(dotall))
         .Anchor(ch) => c.code.push(.Anchor(ch))
-        .Class { spec, caseless } => {
+        .Class { spec, caseless, unicode } => {
             let prefix = if caseless { "(?i)" } else { "" }
-            let ascii_shorthand = spec is "\\w" | "\\W" | "\\d" | "\\D" | "\\s" | "\\S"
-            let use_unicode = !c.bytes && !ascii_shorthand
-            let matcher = regex.Matcher.compile("$prefix\\A(?:$spec)", regex.CompileOptions { unicode: use_unicode, longest: false }) catch {
+            let matcher = regex.Matcher.compile("$prefix\\A(?:$spec)", regex.CompileOptions { unicode, longest: false }) catch {
                 regex.Refused { why, .. } => fail Error { message: "invalid character class '$spec': $why" }
             }
             c.code.push(.Atom(move matcher))
@@ -980,7 +1041,7 @@ priv fn pcre_first_atom(code: Vec<PcreOp>) -> Option<u64> {
 
 priv fn pcre_compile(pattern: str, fold: bool, bytes: bool) -> PcreProgram fails { Error } {
     let startup = pcre_startup_settings(pattern)
-    let parser = PcreParser { src: pattern.clone(), pos: startup.end, caseless: fold, bytes }
+    let parser = PcreParser { src: pattern.clone(), pos: startup.end, caseless: fold, bytes, ucp: startup.ucp, ucp_word: startup.ucp }
     let root = pcre_parse_alt(mut parser, false)?
     if parser.pos < pattern.len() {
         fail Error { message: "invalid regular expression '$pattern'" }
@@ -993,6 +1054,7 @@ priv fn pcre_compile(pattern: str, fold: bool, bytes: bool) -> PcreProgram fails
         repeats: compiler.repeats,
         bytes,
         multiline: parser.multiline,
+        ucp: startup.ucp,
         limit_match: startup.limit_match,
         limit_depth: startup.limit_depth,
         limit_heap: startup.limit_heap,
@@ -1050,14 +1112,14 @@ priv fn pcre_eq_text(a: str, b: str, caseless: bool) -> bool {
     std.text.lower(a) == std.text.lower(b)
 }
 
-priv fn pcre_is_word_char(s: str, pos: u64) -> bool {
+priv fn pcre_is_word_char(s: str, pos: u64, ucp: bool) -> bool {
     if pos >= s.len() || !s.is_char_boundary(pos) { return false }
     let dec = std.text.decode_char(s, pos)
     if dec.len == 1 { return pcre_is_ascii_word(s.byte(pos)) }
-    false
+    ucp && (std.text.is_alphanumeric(dec.c) || dec.c == '_')
 }
 
-priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: bool) -> Option<u64> {
+priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: bool, ucp: bool) -> Option<u64> {
     match op {
         .Literal { text: lit, caseless } => {
             if pos >= text.len() { return .None }
@@ -1095,13 +1157,13 @@ priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: b
                 '$' => pos == text.len() || (pos + 1 == text.len() && text.byte(pos) == '\n') || (multiline && text.byte(pos) == '\n')
                 'G' => pos == start
                 'b' => {
-                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1) } else { false }
-                    let cur_w = pcre_is_word_char(text, pos)
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1, ucp) } else { false }
+                    let cur_w = pcre_is_word_char(text, pos, ucp)
                     prev_w != cur_w
                 }
                 'B' => {
-                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1) } else { false }
-                    let cur_w = pcre_is_word_char(text, pos)
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1, ucp) } else { false }
+                    let cur_w = pcre_is_word_char(text, pos, ucp)
                     prev_w == cur_w
                 }
                 _ => false
@@ -1192,7 +1254,7 @@ priv fn pcre_run_from(prog: PcreProgram, text: str, start: u64) -> PcreRunResult
         if steps == 0 { return .LimitError("match limit exceeded") }
         steps -= 1
         if prog.first is .Some(fi) {
-            if pcre_eval_atom(prog.code[fi], text, at, start, prog.multiline).is_none() {
+            if pcre_eval_atom(prog.code[fi], text, at, start, prog.multiline, prog.ucp).is_none() {
                 at = advance
                 continue
             }
@@ -1226,7 +1288,7 @@ priv fn pcre_run_from(prog: PcreProgram, text: str, start: u64) -> PcreRunResult
             } else {
                 match prog.code[pc] {
                     .Literal { .. } | .Any(_) | .Atom(_) | .Anchor(_) => {
-                        if pcre_eval_atom(prog.code[pc], text, s.pos, start, prog.multiline) is .Some(end) {
+                        if pcre_eval_atom(prog.code[pc], text, s.pos, start, prog.multiline, prog.ucp) is .Some(end) {
                             s.pos = end
                         } else { failed = true }
                     }

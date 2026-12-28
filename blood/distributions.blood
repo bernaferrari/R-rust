@@ -271,7 +271,7 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
             if a == 0.0 { return log_boundary(x == 0.0) }
             log_gamma(a + x) - log_gamma(a) - log_gamma(x + 1.0) + a * b.ln() + log_product(x, (-b).log1p())
         },
-        .Geometric => a.ln() + log_product(x, (-a).log1p()),
+        .Geometric => if a == 1.0 { log_boundary(x == 0.0) } else { a.ln() + log_product(x, (-a).log1p()) },
         .Hypergeometric => {
             log_choose_count(a,x) + log_choose_count(b,law.c - x) - log_choose_count(a + b,law.c)
         },
