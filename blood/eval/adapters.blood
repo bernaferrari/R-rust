@@ -1,0 +1,188 @@
+namespace rblood
+
+priv fn internal_natural(v: Value) -> u64 fails { Error } {
+    if v.len() != 1 || !v.is_numeric() || v.is_na(0) { fail Error { message: "invalid integer argument" } }
+    let n = v.numeric_at(0)
+    if !n.is_finite() || n < 0.0 || n != n.trunc() || n > XLEN_LIMIT.to_f64() { fail Error { message: "invalid integer argument" } }
+    n.to_u64()
+}
+
+priv fn internal_stream(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value fails { Error, Jump } {
+    if name is "save" | "saveToConn" {
+        let args = a.clone()
+        args.push(logical(false))
+        return persistence(mut s,env,"save",args,["list","file","ascii","version","envir","eval.promises","compress"])?
+    }
+    if name is "load" | "loadFromConn2" { return persistence(mut s,env,"load",a,Vec.filled(a.len(),""))? }
+    if name == "serializeInfoFromConn" { return persistence(mut s,env,"infoRDS",a,["file"])? }
+    if name is "unserialize" | "unserializeFromConn" { return persistence(mut s,env,"unserialize",a,["connection","refhook"])? }
+    let ascii = logical(false)
+    let xdr = logical(true)
+    if name == "serializeb" { xdr = a[2].clone() }
+    else if name == "serializeToConn" { ascii = a[2].clone() }
+    else {
+        let mode = internal_natural(a[2])?
+        if mode > 3 { fail Error { message: "invalid serialization type" } }
+        ascii = if mode == 2 { missing(.Logical) } else { logical(mode == 1) }
+        xdr = logical(mode != 3)
+    }
+    persistence(mut s,env,"serialize",[a[0].clone(),a[1].clone(),ascii,xdr,a[3].clone(),a[4].clone()],
+        ["object","connection","ascii","xdr","version","refhook"])?
+}
+
+priv fn internal_matrix(name: str, a: Vec<Value>) -> Value fails { Error } {
+    if name == "matrix" {
+        let fields = a.slice(0,5)
+        if condition_true(a[5])? { fields[1] = Value { kind: .Missing } }
+        if condition_true(a[6])? { fields[2] = Value { kind: .Missing } }
+        return math_matrix(name,fields,["data","nrow","ncol","byrow","dimnames"])?
+    }
+    if name is "row" | "col" {
+        if a[0].len() != 2 { fail Error { message: "a matrix-like object is required" } }
+        let n = internal_natural(a[0].at(0))?
+        let p = internal_natural(a[0].at(1))?
+        let count = matrix_count([n,p])?
+        return Value { kind: .Integer,dim: [n,p],nums: Vec.from_fn(count) { i =>
+            if name == "row" { (i%n+1).to_f64() } else { (i/n+1).to_f64() }
+        } }
+    }
+    let dims = [internal_natural(a[1])?,internal_natural(a[2])?]
+    let count = matrix_count(dims)?
+    if count > a[0].len() { fail Error { message: "'x' is too short" } }
+    let data = a[0].clone()
+    data.dim = dims
+    data.names.clear()
+    data.attrs = Map.new()
+    matrix_axis(name,data,[data.clone(),a[3].clone()],["x","na.rm"])?
+}
+
+priv fn internal_list_factor(x: Value, recursive: bool) -> bool {
+    if x.kind != .List || x.items.is_empty() { return false }
+    for item in x.items {
+        if item.kind == .List && recursive {
+            if !internal_list_factor(item,true) { return false }
+        } else if !item.classes.contains("factor") { return false }
+    }
+    true
+}
+
+priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "save" | "load" | "saveToConn" | "loadFromConn2" | "serialize" | "serializeb" |
+        "serializeToConn" | "unserialize" | "unserializeFromConn" | "serializeInfoFromConn" {
+        return internal_stream(mut s,env,name,input)?
+    }
+    if name == "options" { return builtin(mut s,env,name,input,labels)? }
+    let a = dense_arguments(input)?
+    if name == "qr_qy_real" {
+        return regression_builtin(if condition_true(a[2])? { "qr.qty" } else { "qr.qy" },a,["qr","y","transpose"])?
+    }
+    if name == "qr_coef_real" {
+        let q = decode_qr(a[0])?
+        if q.rank != q.p || q.n < q.p { fail Error { message: "singular matrix in qr.coef" } }
+        let out = regression_builtin("qr.qty",a,["qr","y"])?
+        for j in 0..(out.len()/q.n) {
+            for step in 0..q.p {
+                let i = q.p-step-1
+                let z = out.nums[i+j*q.n]
+                for k in (i+1)..q.p { z -= q.packed.nums[i+k*q.n]*out.nums[k+j*q.n] }
+                out.nums[i+j*q.n] = z/q.packed.nums[i+i*q.n]
+            }
+        }
+        return out
+    }
+    if name.starts_with("La_") || name == "det_ge_real" { return lapack_call(name,a)? }
+    if name is "matrix" | "row" | "col" | "rowMeans" | "rowSums" | "colMeans" | "colSums" {
+        return internal_matrix(name,a)?
+    }
+    if name is "order" | "radixsort" | "qsort" | "psort" | "rank" { return internal_sort(name,a)? }
+    if name is "sample" | "sample2" {
+        if name == "sample2" { return sparse_sample(mut s,a)? }
+        return random_builtin(mut s,"sample.int",a,["n","size","replace","prob"])?
+    }
+    if name == "setEncoding" { return set_encoding(a)? }
+    if name == "asCharacterFactor" {
+        if !a[0].classes.contains("factor") { fail Error { message: "attempting to coerce non-factor" } }
+        return coerce_vector(a[0],.Character)
+    }
+    if name == "islistfactor" { return logical(internal_list_factor(a[0],condition_true(a[1])?)) }
+    if name == "setS4Object" {
+        let enabled = condition_true(a[1])?
+        if !enabled && a[0].formal && internal_natural(a[2])? == 1 { fail Error { message: "object does not have an S3 data part" } }
+        let x = a[0].clone()
+        if !x.formal { x.s4 = enabled }
+        return x
+    }
+    if name == "copyDFattr" {
+        let x = a[1].clone()
+        x.names = a[0].names.clone()
+        x.classes = a[0].classes.clone()
+        x.attrs = a[0].attrs.clone()
+        x.s4 = a[0].s4
+        return x
+    }
+    if name == "shortRowNames" {
+        let mode = internal_natural(a[1])?
+        if mode > 2 { fail Error { message: "invalid type" } }
+        let rows = a[0].attrs.lookup("row.names") ?? Value {}
+        if mode == 0 { return rows }
+        let n = if rows.kind == .Integer && rows.len() == 2 && rows.is_na(0) { rows.numeric_at(1) } else { rows.len().to_f64() }
+        return integer(if mode == 1 { n.to_i64() } else { n.abs().to_i64() })
+    }
+    if name == "file.path" || name == "cat" {
+        if !(a[0].kind is .List | .Null) { fail Error { message: "expected a list of arguments" } }
+        let fields = a[0].items.clone()
+        let keys = Vec.filled(fields.len(),"")
+        for i in 1..a.len() { fields.push(a[i].clone()) }
+        if name == "cat" { keys.append_copy(["file","sep","fill","labels","append"]) }
+        else { keys.push("fsep") }
+        return builtin(mut s,env,name,fields,keys)?
+    }
+    if name == "Sys.setenv" {
+        if a[0].kind != .Character || a[1].kind != .Character || a[0].len() != a[1].len() { fail Error { message: "wrong length for argument" } }
+        let fields = Vec.from_fn(a[1].len()) { i => a[1].at(i) }
+        return builtin(mut s,env,name,fields,a[0].strings)?
+    }
+    if name is "readBin" | "writeBin" {
+        let j: u64 = if name == "readBin" { 5 } else { 3 }
+        a[j] = string(if condition_true(a[j])? { "big" } else { "little" })
+        return builtin(mut s,env,name,a,Vec.filled(a.len(),""))?
+    }
+    if name == "print.default" {
+        let opts = a[1]
+        let fields = [a[0].clone()]
+        let keys = ["x"]
+        for i in 0..opts.items.len() {
+            if i < a[2].len() && a[2].numeric_at(i) != 0.0 { continue }
+            fields.push(opts.items[i].clone())
+            keys.push(opts.names.get_cloned(i) ?? "")
+        }
+        return builtin(mut s,env,name,fields,keys)?
+    }
+    if name is "pmax" | "pmin" {
+        if a.len() < 2 { fail Error { message: "no arguments" } }
+        let keys = Vec.filled(a.len(),"")
+        keys[0] = "na.rm"
+        return builtin(mut s,env,name,a,keys)?
+    }
+    let keys: Vec<str> = match name {
+        "assign" => ["x","value","envir","inherits"]
+        "remove" => ["list","envir","inherits"]
+        "ls" => ["envir","all.names","sorted"]
+        "parse" => ["file","n","text","prompt","srcfile","encoding"]
+        "format" => ["x","trim","digits","nsmall","width","justify","na.encode","scientific","decimal.mark"]
+        "grep" | "grepl" => ["pattern","x","ignore.case","value","perl","fixed","useBytes","invert"]
+        "gsub" | "sub" => ["pattern","replacement","x","ignore.case","perl","fixed","useBytes"]
+        "regexpr" | "gregexpr" => ["pattern","text","ignore.case","perl","fixed","useBytes"]
+        "regexec" => ["pattern","text","ignore.case","fixed","useBytes"]
+        "iconv" => ["x","from","to","sub","mark","toRaw"]
+        "file.copy" => ["from","to","overwrite","recursive","copy.mode","copy.date"]
+        "file" | "url" => ["description","open","blocking","encoding","raw","method"]
+        "list.files" => ["path","pattern","all.files","full.names","recursive","ignore.case","include.dirs","no..","fixed"]
+        "backsolve" => ["r","b","k","upper.tri","transpose"]
+        "sequence" => ["nvec","from","by","..."]
+        "formatC" => ["x","mode","width","digits","format","flag","i.strlen"]
+        "as.POSIXct" | "as.POSIXlt" => ["x","tz"]
+        _ => Vec.filled(a.len(),"")
+    }
+    builtin(mut s,env,name,a,keys)?
+}

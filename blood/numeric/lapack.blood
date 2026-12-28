@@ -1,0 +1,176 @@
+namespace rblood
+
+priv fn matrix_complex(x: Value, i: u64) -> RComplex {
+    cx(x.nums[i],if x.kind == .Complex { x.imag[i] } else { 0.0 })
+}
+
+priv fn cx_divide(a: RComplex, b: RComplex) -> RComplex {
+    let (r,i) = complex_quotient(a.real,a.imaginary,b.real,b.imaginary)
+    cx(r,i)
+}
+
+priv fn finite_matrix_data(a: Value) fails { Error } {
+    if !a.is_numeric() && a.kind != .Complex { fail Error { message: "numeric matrix required" } }
+    for i in 0..a.len() {
+        if a.is_na(i) || !a.nums[i].is_finite() || (a.kind == .Complex && !a.imag[i].is_finite()) {
+            fail Error { message: "infinite or missing values in matrix" }
+        }
+    }
+}
+
+priv fn complex_identity(n: u64) -> Value fails { Error } {
+    let count = matrix_count([n,n])?
+    let out = Value { kind: .Complex,dim: [n,n],nums: Vec.filled(count,0.0),imag: Vec.filled(count,0.0) }
+    for i in 0..n { out.nums[i*(n+1)] = 1.0 }
+    out
+}
+
+// Eliminate all right-hand sides together, pivoting on complex magnitude.
+// Work buffers are private and only a complete solution is published.
+priv fn complex_solve(a: Value, b: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(a)?
+    if n == 0 || n != p || b.len() == 0 || b.len()%n != 0 ||
+        (!b.dim.is_empty() && b.dim[0] != n) { fail Error { message: "non-conformable linear system" } }
+    finite_matrix_data(a)?
+    finite_matrix_data(b)?
+    let columns = b.len()/n
+    let lu = Vec.from_fn(a.len()) { i => matrix_complex(a,i) }
+    let rhs = Vec.from_fn(b.len()) { i => matrix_complex(b,i) }
+    for k in 0..n {
+        let pivot = k
+        for i in (k+1)..n { if cx_abs(lu[i+k*n]) > cx_abs(lu[pivot+k*n]) { pivot = i } }
+        if cx_abs(lu[pivot+k*n]) == 0.0 { fail Error { message: "system is exactly singular" } }
+        if pivot != k {
+            for j in k..n {
+                let tmp = lu[pivot+j*n]
+                lu[pivot+j*n] = lu[k+j*n]
+                lu[k+j*n] = tmp
+            }
+            for j in 0..columns {
+                let tmp = rhs[pivot+j*n]
+                rhs[pivot+j*n] = rhs[k+j*n]
+                rhs[k+j*n] = tmp
+            }
+        }
+        for i in (k+1)..n {
+            let scale = cx_divide(lu[i+k*n],lu[k+k*n])
+            for j in (k+1)..n { lu[i+j*n] = cx_sub(lu[i+j*n],cx_mul(scale,lu[k+j*n])) }
+            for j in 0..columns { rhs[i+j*n] = cx_sub(rhs[i+j*n],cx_mul(scale,rhs[k+j*n])) }
+        }
+    }
+    for j in 0..columns {
+        for step in 0..n {
+            let i = n-step-1
+            let v = rhs[i+j*n]
+            for k in (i+1)..n { v = cx_sub(v,cx_mul(lu[i+k*n],rhs[k+j*n])) }
+            rhs[i+j*n] = cx_divide(v,lu[i+i*n])
+        }
+    }
+    Value { kind: .Complex,dim: b.dim.clone(),nums: rhs.map { z => z.real },imag: rhs.map { z => z.imaginary } }
+}
+
+priv fn magnitude_matrix(a: Value) -> Value fails { Error } {
+    finite_matrix_data(a)?
+    if a.kind != .Complex { return a.clone() }
+    Value { kind: .Double,dim: a.dim.clone(),nums: Vec.from_fn(a.len()) { i => cx_abs(matrix_complex(a,i)) } }
+}
+
+priv fn reciprocal_condition(name: str, a: Vec<Value>) -> Value fails { Error } {
+    let x = a[0].clone()
+    let (n,p) = matrix_shape(x)?
+    if n != p || n == 0 { fail Error { message: "square matrix required" } }
+    if name.contains("trcon") {
+        let lower = a.len() == 3 && a[2].text(0) == "L"
+        for j in 0..p {
+            for i in 0..n {
+                if (lower && i < j) || (!lower && i > j) {
+                    x.nums[i+j*n] = 0.0
+                    if x.kind == .Complex { x.imag[i+j*n] = 0.0 }
+                }
+            }
+        }
+    }
+    let kind = a[1].text(0)
+    let scale = matrix_norm(magnitude_matrix(x)?,kind)?
+    if scale == 0.0 { return number(0.0) }
+    let identity = complex_identity(n)?
+    let .Ok(inverse) = try complex_solve(x,identity) else { return number(0.0) }
+    number((1.0/scale)/matrix_norm(magnitude_matrix(inverse)?,kind)?)
+}
+
+priv fn real_determinant(a: Value, logarithm: bool) -> Value fails { Error } {
+    let (n,p) = matrix_shape(a)?
+    if n != p || !finite_design(a) { fail Error { message: "finite square matrix required" } }
+    let data = a.nums.clone()
+    let sign: i64 = 1
+    let magnitude = 0.0
+    for k in 0..n {
+        let pivot = k
+        for i in (k+1)..n { if data[i+k*n].abs() > data[pivot+k*n].abs() { pivot = i } }
+        if data[pivot+k*n] == 0.0 { magnitude = -std.f64.INFINITY; break }
+        if pivot != k {
+            for j in k..n { exchange_rows(mut data,pivot+j*n,k+j*n) }
+            sign = -sign
+        }
+        let diag = data[k+k*n]
+        if diag < 0.0 { sign = -sign }
+        magnitude += diag.abs().ln()
+        for i in (k+1)..n {
+            let f = data[i+k*n]/diag
+            for j in (k+1)..n { data[i+j*n] -= f*data[k+j*n] }
+        }
+    }
+    let modulus = number(if logarithm { magnitude } else { magnitude.exp() })
+    modulus.attrs.insert("logarithm",logical(logarithm))
+    Value { kind: .List,names: ["modulus","sign"],classes: ["det"],items: [modulus,integer(sign)] }
+}
+
+priv fn lapack_call(name: str, a: Vec<Value>) -> Value fails { Error } {
+    if name == "La_chol" { return linear_algebra("chol",a,["x","pivot","tol"])? }
+    if name == "La_chol2inv" { return spectral("chol2inv",a,["x","size"])? }
+    if name == "La_qr" { return regression_builtin("qr",[a[0].clone(),logical(true)],["x","LAPACK"])? }
+    if name == "det_ge_real" { return real_determinant(a[0],condition_true(a[1])?)? }
+    if name is "La_dlange" | "La_zlange" { return number(matrix_norm(magnitude_matrix(a[0])?,a[1].text(0))?) }
+    if name.ends_with("con") || name.ends_with("con3") { return reciprocal_condition(name,a)? }
+    if name is "La_solve" | "La_solve_cmplx" {
+        let result = if name == "La_solve" { linear_algebra("solve",a,["a","b","tol"])? }
+            else { complex_solve(a[0],a[1])? }
+        let tol = math_arg(a,["a","b","tol"],"tol",2,0.0)?
+        if tol > 0.0 && reciprocal_condition("La_dgecon",[a[0].clone(),string("1")])?.numeric_at(0) < tol {
+            fail Error { message: "system is computationally singular" }
+        }
+        return result
+    }
+    if name == "La_svd" {
+        let job = a[0].text(0)
+        if !(job is "A" | "S" | "N") { fail Error { message: "invalid SVD job" } }
+        let (n,p) = matrix_shape(a[1])?
+        let sys = singular_system(a[1])?
+        let out = Value { kind: .List }
+        model_add(mut out,"d",Value { kind: .Double,nums: sys.d.clone() })
+        if job != "N" {
+            let u = leading_columns(sys.u,if job == "A" { n } else { sys.d.len() })?
+            let v = leading_columns(sys.v,if job == "A" { p } else { sys.d.len() })?
+            model_add(mut out,"u",move u)
+            model_add(mut out,"vt",transpose_matrix(v)?)
+        }
+        return out
+    }
+    let symmetric = name is "La_rs" | "La_rs_cmplx"
+    let result = spectral("eigen",[a[0].clone(),logical(symmetric),a[1].clone()],["x","symmetric","only.values"])?
+    result.classes.clear()
+    // GNU symmetric drivers return ascending eigenvalues. The public
+    // eigen wrapper reverses both values and vector columns.
+    if symmetric {
+        let n = result.items[0].len()
+        let ix = Vec.from_fn(n) { i => n-1-i }
+        result.items[0] = gather(result.items[0],ix,false)
+        if result.items[1].kind != .Null {
+            let columns = Vec.from_fn(result.items[1].len()) { i => ix[i/n]*n+i%n }
+            let vectors = gather(result.items[1],columns,false)
+            vectors.dim = [n,n]
+            result.items[1] = vectors
+        }
+    }
+    result
+}

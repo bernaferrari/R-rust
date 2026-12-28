@@ -1,0 +1,83 @@
+namespace rblood
+
+// The math ABI places flags after the distribution's required parameters.
+// Optional parameters in exported R wrappers must not absorb those flags.
+priv fn internal_law(name: str) -> Option<str> {
+    if name.len() < 2 || !(name.byte(0) is 'r' | 'd' | 'p' | 'q') { return .None }
+    let suffix = name[1..]
+    let family = match suffix {
+        "nbinom_mu" => "nbinom"
+        "nchisq" => "chisq"
+        "nbeta" => "beta"
+        "nf" => "f"
+        "nt" => "t"
+        "norm" | "lnorm" | "unif" | "logis" | "exp" | "cauchy" | "gamma" |
+        "chisq" | "beta" | "t" | "f" | "weibull" | "pois" | "binom" | "nbinom" |
+        "geom" | "hyper" | "signrank" | "wilcox" | "tukey" => suffix.clone()
+        _ => return .None
+    }
+    if family == "tukey" && !(name.byte(0) is 'p' | 'q') { return .None }
+    if name.byte(0) == 'r' && (suffix is "nt" | "nf" | "nbeta") { return .None }
+    .Some("${name[..1]}$family")
+}
+
+priv fn internal_math(mut s: Runtime, key: str, target: str, input: Vec<Value>) -> Value fails { Error } {
+    let random = key.byte(0) == 'r'
+    let density = key.byte(0) == 'd'
+    let keys: Vec<str> = [""]
+    let suffix = key[1..]
+    let pars: Vec<str> = match suffix {
+        "exp" => ["rate"]
+        "gamma" => ["shape","scale"]
+        "chisq" | "t" => ["df"]
+        "beta" => ["shape1","shape2"]
+        "f" => ["df1","df2"]
+        "nbinom" => ["size","prob"]
+        "nbinom_mu" => ["size","mu"]
+        "tukey" => ["nranges","nmeans","df"]
+        _ => {
+            let .Some(f) = family_of("q${target[1..]}") else { fail Error { message: "invalid distribution" } }
+            distribution_parameters(f)
+        }
+    }
+    for p in move pars { keys.push(move p) }
+    if !random {
+        if !density { keys.push("lower.tail") }
+        keys.push(if density { "log" } else { "log.p" })
+    }
+    internal_arity(key,input.len(),keys.len())?
+    let args = dense_arguments(input)?
+    if suffix == "exp" {
+        if !args[1].is_numeric() { fail Error { message: "invalid exponential scale" } }
+        args[1].kind = .Double
+        for i in 0..args[1].nums.len() { args[1].nums[i] = 1.0/args[1].nums[i] }
+    }
+    if random { return random_builtin(mut s,target,args,keys)? }
+    let .Some(answer) = distribution(target,args,keys)? else { fail Error { message: "invalid distribution" } }
+    answer.clone()
+}
+
+priv fn internal_rng(mut s: Runtime, key: str, input: Vec<Value>) -> Value fails { Error } {
+    let seed = key == "set.seed"
+    let offset: u64 = if seed { 1 } else { 0 }
+    if input.len() != 3+offset && input.len() != 4+offset { fail Error { message: "invalid RNG arguments" } }
+    let args = dense_arguments(input)?
+    let choices: Vec<Vec<str>> = [rng_engines(),rng_normals(),["Rounding","Rejection"],["Buggy BTPE","BTPE"]]
+    for j in offset..args.len() {
+        if args[j].kind == .Null { continue }
+        let code = args[j].clone()
+        if !code.is_numeric() || code.len() != 1 || code.is_na(0) || !fits_integer(code.nums[0]) ||
+            code.nums[0] < -1.0 || code.nums[0] >= choices[j-offset].len().to_f64() {
+            fail Error { message: "invalid RNG kind" }
+        }
+        args[j] = if code.nums[0] == -1.0 { string("default") } else { string(choices[j-offset][code.nums[0].to_u64()]) }
+    }
+    let old = random_builtin(mut s,key,args,Vec.filled(args.len(),""))?
+    if seed { return old }
+    let result = Value { kind: .Integer }
+    for j in 0..args.len() {
+        let .Ok(index) = try choices[j].index_of(old.strings[j]) else { fail Error { message: "invalid RNG state" } }
+        result.nums.push(index.to_f64())
+    }
+    result
+}

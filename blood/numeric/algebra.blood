@@ -7,6 +7,10 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let .Some(i) = argument(names, key, 0) else { fail Error { message: "missing matrix argument" } }
     let a = args[i]
     let (rows, cols) = matrix_shape(a)?
+    if name == "solve" && (a.kind == .Complex || (argument(names,"b",1) is .Some(j) && args[j].kind == .Complex)) {
+        if argument(names,"b",1) is .Some(k) { return complex_solve(a,args[k])? }
+        return complex_solve(a,complex_identity(rows)?)?
+    }
     if !a.is_numeric() || rows == 0 || cols == 0 { fail Error { message: "non-empty numeric matrix required" } }
     if !triangular && rows != cols { fail Error { message: "'a' must be a square matrix" } }
     for j in 0..a.len() {

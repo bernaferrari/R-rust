@@ -60,7 +60,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "is.loaded" => .Some(.Loader)
         "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
         "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
-        "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
+        "rsignrank" | "rwilcox" | "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
         "model.matrix" | "model.matrix.lm" | "model.matrix.default" | "formula" | "as.formula" | "terms" | "terms.formula" |
         "model.frame" | "model.frame.default" | "model.response" | "model.extract" | "model.weights" | "model.offset" |
         ".getXlevels" | "delete.response" | "drop.terms" | "drop.scope" | "add.scope" | "factor.scope" |

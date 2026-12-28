@@ -134,3 +134,19 @@ test "Mersenne-Twister seeds and rejection draws match R" {
     let result = sample_values(mut rng, "sample.int", [integer(10), integer(5)], ["", ""])?
     assert result.nums == [1.0, 5.0, 10.0, 8.0, 2.0]
 }
+
+// The sample2 contract bounds occupancy. No allocation scales with n.
+priv fn sparse_sample(mut s: Runtime, args: Vec<Value>) -> Value fails { Error } {
+    let n = internal_natural(args[0])?
+    let k = internal_natural(args[1])?
+    if k > n/2 || k > MAX_LENGTH { fail Error { message: "invalid sample size" } }
+    import_random(mut s)?
+    defer { export_random(mut s) }
+    let result = Value { kind: if n > 2147483647 { .Double } else { .Integer } }
+    let seen: Set<u64> = Set.new()
+    while result.nums.len() < k {
+        let j = draw_index(mut s.random,n)
+        if seen.insert(j) { result.nums.push((j+1).to_f64()) }
+    }
+    result
+}

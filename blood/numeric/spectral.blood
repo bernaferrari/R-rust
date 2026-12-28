@@ -144,6 +144,7 @@ priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
 priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = as_data_matrix(args[0])?
     let (n,p) = matrix_shape(x)?
+    if name == "norm" && x.kind == .Complex { return number(matrix_norm(magnitude_matrix(x)?,string_arg(args,names,"type",1,"O"))?) }
     if name == "eigen" && x.kind == .Complex {
         let hermitian = n == p && x.nums.len() == x.imag.len()
         if hermitian {

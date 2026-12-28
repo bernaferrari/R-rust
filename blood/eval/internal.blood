@@ -4,6 +4,7 @@ namespace rblood
 // before evaluating any argument, including when GETINTLBUILTIN opens
 // a frame that will be completed later by CALLBUILTIN.
 priv fn internal_value_name(name: str) -> bool {
+    if adapter_arity(name).is_some() || internal_law(name).is_some() || (name is "RNGkind" | "set.seed") { return true }
     if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" { return true }
     if inspection_name(name) && !(name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getSrcref" |
         "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" | "browser" | "debuggingState" | "tracingState" | ".primTrace" | ".primUntrace") { return true }
@@ -74,6 +75,12 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
 
 priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if adapter_arity(name) is .Some(arity) {
+        if arity >= 0 { internal_arity(name,args.len(),arity.to_u64())? }
+        return internal_adapter(mut s,env,name,args,names)?
+    }
+    if name is "RNGkind" | "set.seed" { return internal_rng(mut s,name,args)? }
+    if internal_law(name) is .Some(target) { return internal_math(mut s,name,target,args)? }
     if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" {
         return internal_altrep(mut s,name,args)?
     }

@@ -186,6 +186,27 @@ priv fn draw_variate(mut rng: Random, law: Family, a: f64, b: f64, c: f64) -> f6
             draw_poisson(mut rng,lambda)
         }
         .Hypergeometric => draw_hypergeometric(mut rng,a,b,c)
+        .SignedRank => {
+            if !a.is_finite() || a < 0.0 || a > MAX_LENGTH.to_f64() { return std.f64.NAN }
+            let total = 0.0
+            for i in 0..(a+0.5).floor().to_u64() {
+                if uniform(mut rng) >= 0.5 { total += (i+1).to_f64() }
+            }
+            total
+        }
+        .Wilcoxon => {
+            if a < 0.0 || b < 0.0 || !(a+b).is_finite() || a+b > MAX_LENGTH.to_f64() { return std.f64.NAN }
+            let m = (a+0.5).floor().to_u64()
+            let n = (b+0.5).floor().to_u64()
+            let pool = positions(m+n)
+            let sum = 0.0
+            for j in 0..n {
+                let i = draw_index(mut rng,m+n-j)
+                sum += pool[i].to_f64()-j.to_f64()
+                pool[i] = pool[m+n-j-1]
+            }
+            sum
+        }
         _ => std.f64.NAN
     }
 }

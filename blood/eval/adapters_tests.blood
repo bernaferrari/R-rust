@@ -1,0 +1,23 @@
+namespace rblood
+
+test "internal signatures match through ordinary and compiled calls" {
+    let s = Session.new()
+    let _ = s.run("f <- function(z) .Internal(pnorm(z,0,1,FALSE,FALSE)); g <- compiler::cmpfun(f)")?
+    assert s.run("identical(f(-2:2), g(-2:2))")?.text(0) == "TRUE"
+    assert s.run("f(0)")?.nums == [0.5]
+    assert (try s.run(".Internal(pnorm(1,0,1,TRUE))")).is_err()
+    assert s.run(".Internal(dexp(0,2,FALSE))")?.nums == [0.5]
+    assert s.run(".Internal(rowSums(1:6,2,3,FALSE))")?.nums == [9.0,12.0]
+    assert s.run(".Internal(order(TRUE,FALSE,c(1,1,NA,0),c(4,3,2,1)))")?.nums == [4.0,2.0,1.0,3.0]
+    assert s.run("order(c(1,1,NA,0),c(4,3,2,1),decreasing=c(FALSE,TRUE))")?.nums == [4.0,1.0,2.0,3.0]
+}
+
+test "internal serialization flags, sampling and matrix drivers" {
+    let s = Session.new()
+    for mode in ["0L","1L","2L","3L"] {
+        assert s.run("x <- list(a=1:20); b <- .Internal(serialize(x,NULL,$mode,3L,NULL)); identical(.Internal(unserialize(b,NULL)),x)")?.text(0) == "TRUE"
+    }
+    assert s.run("set.seed(42); x <- .Internal(sample2(1e10,10)); length(unique(x))")?.text(0) == "10"
+    assert s.run("m <- diag(c(2,4)); .Internal(La_rs(m,TRUE))$$values")?.nums == [2.0,4.0]
+    assert s.run("solve(matrix(1+1i,1),2+0i)")?.imag == [-1.0]
+}

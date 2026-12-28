@@ -1,0 +1,98 @@
+namespace rblood
+
+// Compare missingness before direction. Equal rows retain their source
+// order even when a backend sort is unstable.
+priv fn compare_keys(keys: Vec<Value>, reverse: Value, last: bool, i: u64, j: u64) -> Ordering {
+    for k in 0..keys.len() {
+        let x = keys[k]
+        let a = x.is_na(i) || x.is_nan(i)
+        let b = x.is_na(j) || x.is_nan(j)
+        if a != b { return if a == last { .Greater } else { .Less } }
+        if a { continue }
+        let cmp = if reverse.numeric_at(k%reverse.len()) != 0.0 { vector_order(x,j,i) } else { vector_order(x,i,j) }
+        if !(cmp is .Equal) { return cmp }
+    }
+    .Equal
+}
+
+priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups: bool) -> Value fails { Error } {
+    if keys.is_empty() { return Value {} }
+    let n = keys[0].len()
+    if !reverse.is_numeric() || (reverse.len() != 1 && reverse.len() != keys.len()) ||
+        !missing_last.is_numeric() || missing_last.len() != 1 { fail Error { message: "invalid ordering flags" } }
+    for k in 0..keys.len() {
+        let x = keys[k]
+        if x.len() != n { fail Error { message: "argument lengths differ" } }
+        if !x.is_numeric() && !(x.kind is .Complex | .Character | .Raw | .Null) { fail Error { message: "invalid ordering key" } }
+        if reverse.is_na(k%reverse.len()) { fail Error { message: "invalid 'decreasing' value" } }
+    }
+    let drop = missing_last.is_na(0)
+    let last = !drop && condition_true(missing_last)?
+    let ix: Vec<u64> = []
+    for i in 0..n {
+        let skip = false
+        if drop { for key in keys { if key.is_na(i) || key.is_nan(i) { skip = true; break } } }
+        if !skip { ix.push(i) }
+    }
+    ix.sort_by { i,j =>
+        let cmp = compare_keys(keys,reverse,last,i,j)
+        if cmp is .Equal { i.cmp(j) } else { cmp }
+    }
+    let out = Value { kind: .Integer,nums: ix.map { i => (i+1).to_f64() } }
+    if groups {
+        let starts = Value { kind: .Integer }
+        let max_size: u64 = 0
+        let first: u64 = 0
+        for k in 0..ix.len() {
+            if k == 0 || !(compare_keys(keys,reverse,last,ix[k-1],ix[k]) is .Equal) {
+                first = k
+                starts.nums.push((k+1).to_f64())
+            }
+            max_size = std.num.max(max_size,k-first+1)
+        }
+        out.attrs.insert("starts",move starts)
+        out.attrs.insert("maxgrpn",integer(max_size.to_i64()))
+    }
+    out
+}
+
+priv fn internal_sort(name: str, a: Vec<Value>) -> Value fails { Error } {
+    if name is "order" | "radixsort" {
+        let offset: u64 = if name == "order" { 2 } else { 4 }
+        if a.len() < offset { fail Error { message: "invalid order arguments" } }
+        return key_order(a.slice(offset,a.len()),a[1],a[0],offset == 4 && condition_true(a[2])?)?
+    }
+    if name == "rank" {
+        if internal_natural(a[1])? != a[0].len() { fail Error { message: "invalid rank length" } }
+        return rank_vector([a[0].clone(),a[2].clone()],["x","ties.method"])?
+    }
+    if name == "psort" {
+        for i in 0..a[1].len() {
+            let p = internal_natural(a[1].at(i))?
+            if p < 1 || p > a[0].len() { fail Error { message: "index outside bounds" } }
+        }
+    }
+    let idx = key_order([a[0].clone()],logical(false),logical(true),false)?
+    let sorted = gather(a[0],idx.nums.map { x => x.to_u64()-1 },false)
+    if name == "qsort" && condition_true(a[1])? {
+        return Value { kind: .List,names: ["x","ix"],items: [sorted,idx] }
+    }
+    sorted
+}
+
+priv fn public_order(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let keys: Vec<Value> = []
+    let last = logical(true)
+    let reverse = logical(false)
+    for i in 0..args.len() {
+        match names[i] {
+            "na.last" => last = args[i].clone()
+            "decreasing" => reverse = args[i].clone()
+            "method" => {
+                if !(args[i].text(0) is "auto" | "radix" | "shell") { fail Error { message: "invalid sorting method" } }
+            }
+            _ => keys.push(args[i].clone())
+        }
+    }
+    key_order(keys,reverse,last,false)?
+}

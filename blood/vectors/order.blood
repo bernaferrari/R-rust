@@ -13,6 +13,7 @@ priv fn vector_order(x: Value, i: u64, j: u64) -> Ordering {
 }
 
 priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "order" { return public_order(args,names)? }
     let x = args[0]
     if name == "rank" { return rank_vector(args, names)? }
     if name != "is.unsorted" && (x.kind is .List | .Expression | .Raw) && x.len() > 1 {
@@ -49,7 +50,7 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         }
         for i in mut idx { i = ordinal[i] }
     }
-    if name == "order" || name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
+    if name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
     gather(x, idx, true)
 }
 
