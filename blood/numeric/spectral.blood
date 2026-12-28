@@ -19,6 +19,7 @@ priv fn rotate_columns(mut data: Vec<f64>, n: u64, a: u64, b: u64, c: f64, s: f6
 // columns while applying the same rotation to V. Avoid forming X'X, whose
 // condition number would square the sensitivity of the original problem.
 priv fn singular_system(x: Value) -> SingularSystem fails { Error } {
+    if x.kind == .Complex { return complex_singular_system(x)? }
     let (rows,cols) = matrix_shape(x)?
     if !finite_design(x) || rows == 0 || cols == 0 { fail Error { message: "a finite, nonempty numeric matrix is required" } }
     let wide = rows < cols
@@ -94,6 +95,7 @@ priv fn singular_system(x: Value) -> SingularSystem fails { Error } {
 }
 
 priv fn leading_columns(x: Value, n: u64) -> Value fails { Error } {
+    if x.kind == .Complex { return cx_leading_columns(x,n)? }
     let (rows,cols) = matrix_shape(x)?
     if n > rows { fail Error { message: "too many singular vectors requested" } }
     let size = matrix_count([rows,n])?
@@ -144,7 +146,21 @@ priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
 priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = as_data_matrix(args[0])?
     let (n,p) = matrix_shape(x)?
-    if name == "norm" && x.kind == .Complex { return number(matrix_norm(magnitude_matrix(x)?,string_arg(args,names,"type",1,"O"))?) }
+    if name == "norm" && x.kind == .Complex {
+        let kind = string_arg(args,names,"type",1,"O")
+        if kind == "2" { return number(matrix_norm(x,kind)?) }
+        return number(matrix_norm(magnitude_matrix(x)?,kind)?)
+    }
+    if x.kind == .Complex && (name is "kappa" | "rcond") {
+        let exact = name == "kappa" && io_flag(args,names,"exact",1,false)
+        let kind = string_arg(args,names,"norm",if name=="kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
+        let reciprocal = 0.0
+        if kind == "2" {
+            let sys = complex_singular_system(x)?
+            reciprocal = sys.d[sys.d.len()-1]/sys.d[0]
+        } else { reciprocal = reciprocal_condition("La_zgecon",[x.clone(),string(kind)])?.numeric_at(0) }
+        return number(if name == "kappa" { 1.0/reciprocal } else { reciprocal })
+    }
     if name == "eigen" && x.kind == .Complex {
         let hermitian = n == p && x.nums.len() == x.imag.len()
         if hermitian {
@@ -167,7 +183,7 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         }
         return number(matrix_norm(x,string_arg(args,names,"type",1,"O"))?)
     }
-    if n == 0 || p == 0 || !finite_design(x) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
+    if n == 0 || p == 0 || (!(name == "svd" && x.kind == .Complex) && !finite_design(x)) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
     if name == "kappa" || name == "rcond" {
         let exact = name == "kappa" && math_arg(args,names,"exact",1,0.0)? != 0.0
         let norm = string_arg(args,names,"norm",if name == "kappa" { 2 } else { 1 },if exact { "2" } else { "O" })

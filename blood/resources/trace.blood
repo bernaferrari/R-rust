@@ -135,6 +135,7 @@ priv fn trace_promise(s: Runtime, mut t: ResourceTrace, p: Promise) {
 }
 
 priv fn trace_registry(s: Runtime, mut t: ResourceTrace) {
+    if s.packages.registry is .Some(id) { trace_edge(mut t,.Frame(id)) }
     for name in s.packages.loaded.keys_view() {
         let .Some(ns) = s.packages.loaded.get_view(name) else { continue }
         trace_edge(mut t,.Frame(ns.scope))

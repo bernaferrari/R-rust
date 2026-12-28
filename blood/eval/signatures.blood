@@ -4,6 +4,14 @@ namespace rblood
 // counts evaluated arguments after dots expansion. -1 denotes varargs.
 priv fn adapter_arity(name: str) -> Option<i64> {
     match name {
+        "bcprofcounts" | "bcprofstart" | "bcprofstop" | "tzone_name" => .Some(0)
+        "unregisterNamespace" => .Some(1)
+        "registerNamespace" | "topenv" | "compareNumericVersion" => .Some(2)
+        "readDCF" => .Some(3)
+        "La_qr_cmplx" => .Some(1)
+        "qr_coef_cmplx" => .Some(2)
+        "qr_qy_cmplx" => .Some(3)
+        "La_svd_cmplx" => .Some(5)
         "max.col" => .Some(2)
         "merge" | "bincode" => .Some(4)
         "rapply" | "rowsum_matrix" | "rowsum_df" => .Some(5)

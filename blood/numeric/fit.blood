@@ -90,6 +90,9 @@ priv fn project_response(q: Decomposition, y: Value, raw: bool) -> Value fails {
 
 priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if name is "qr.Q" | "qr.R" | "qr.coef" | "qr.qty" | "qr.qy" | "qr.resid" | "qr.fitted" {
+        if model_field(x,"qr")?.kind == .Complex { return complex_qr_result(name,args,names)? }
+    }
     let generalized = x.classes.contains("glm")
     if name == "predict.glm" || (generalized && name == "predict") { return glm_predict(x,args,names)? }
     if name == "residuals.glm" || (generalized && name is "resid" | "residuals") { return glm_residuals(x,args,names)? }
@@ -118,6 +121,7 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
             let tol = math_arg(args,names,"tol",1,1e-7)?
             let design = x.clone()
             if design.dim.is_empty() { design.dim = [x.len(),1] }
+            if design.kind == .Complex { return complex_qr(design)? }
             let result = encode_qr(decompose_columns(design,tol,largest)?,false)
             if largest { result.attrs.insert("useLAPACK",logical(true)) }
             result

@@ -21,6 +21,7 @@ priv struct PackageNamespace {
 
 priv struct PackageRegistry {
     initialized: bool = false
+    registry: Option<u64> = .None
     databases: Vec<LazyDatabase> = []
     records: Vec<PackageRecord> = []
     callbacks: Map<str,Vec<Value>> = Map.new()
@@ -281,13 +282,11 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
     package_publish_metadata(mut s,ns)?
     // The load hook can query its own namespace. Roll back publication
     // if the hook exits with an error or a non-local control transfer.
-    s.packages.loaded.insert(pkg.clone(),ns.clone())
-    s.packages.order.push(pkg.clone())
+    publish_namespace(mut s,ns)
     let committed = false
     defer {
         if !committed {
-            let _ = s.packages.loaded.remove(pkg)
-            if (try s.packages.order.index_of(pkg)) is .Ok(i) { let _ = s.packages.order.remove(i) ?? "" }
+            withdraw_namespace(mut s,pkg)
         }
     }
     package_hook(mut s,ns,".onLoad")?

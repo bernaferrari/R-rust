@@ -1,0 +1,83 @@
+namespace rblood
+
+// A retained registry environment must observe later loads and rollbacks.
+// Guest code sees locked bindings. Only registry operations can update them.
+priv fn publish_namespace(mut s: Runtime, ns: PackageNamespace) {
+    s.packages.loaded.insert(ns.name.clone(),ns.clone())
+    s.packages.order.push(ns.name.clone())
+    if s.packages.registry is .Some(id) {
+        let handle = heap_reference(mut s.heap,.Environment,ns.scope)
+        s.frames[id].locals.insert(ns.name.clone(),.Stored(handle))
+        let _ = s.frames[id].locked_bindings.insert(ns.name.clone())
+    }
+}
+
+priv fn withdraw_namespace(mut s: Runtime, pkg: str) {
+    let _ = s.packages.loaded.remove(pkg)
+    if (try s.packages.order.index_of(pkg)) is .Ok(i) { let _ = s.packages.order.remove(i) ?? "" }
+    if s.packages.registry is .Some(id) {
+        let _ = s.frames[id].locals.remove(pkg)
+        let _ = s.frames[id].locked_bindings.remove(pkg)
+    }
+}
+
+priv fn namespace_registration(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error } {
+    if !(args[0].kind is .Character | .Symbol) { fail Error { message: "invalid namespace name" } }
+    let pkg = package_name(s,args[0])?
+    if pkg == "base" { fail Error { message: "cannot change the base namespace" } }
+    if name == "unregisterNamespace" {
+        if !s.packages.loaded.contains(pkg) { fail Error { message: "namespace not registered" } }
+        withdraw_namespace(mut s,pkg)
+        return Value {}
+    }
+    if s.packages.loaded.contains(pkg) || s.packages.loading.contains(pkg) {
+        fail Error { message: "namespace already registered" }
+    }
+    let scope = lookup_environment(s,args[1])?
+    let imports = s.frames[scope].parent ?? 1
+    let exports = package_frame(mut s,"exports:$pkg",1)
+    let ns = PackageNamespace { name: pkg.clone(), root: "", scope, imports, exports, version: "" }
+    publish_namespace(mut s,ns)
+    Value {}
+}
+
+priv fn top_environment(s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["envir","matchThisEnv"],args,names)?
+    let scope = env
+    if slots[0] is .Some(i) && args[i].kind == .Environment { scope = lookup_environment(s,args[i])? }
+    let target = if slots[1] is .Some(j) { args[j].clone() } else { s.options.lookup("topLevelEnvironment") ?? Value {} }
+    for _ in 0..s.frames.len() {
+        if scope == 1 { return Value { kind: .Environment,id: 0 } }
+        if scope >= s.frames.len() { break }
+        let frame = s.frames[scope]
+        if scope == 0 || scope == 2 || (target.kind == .Environment && scope == target.id) ||
+            frame.label.starts_with("package:") || frame.locals.contains(".packageName") {
+            return Value { kind: .Environment,id: scope }
+        }
+        for pkg in s.packages.order {
+            if s.packages.loaded.get_view(pkg) is .Some(ns) && ns.scope == scope { return Value { kind: .Environment,id: scope } }
+        }
+        scope = frame.parent ?? 1
+    }
+    fail Error { message: "invalid environment chain" }
+}
+
+priv fn numeric_versions(x: Value, y: Value) -> Value fails { Error } {
+    if x.kind != .List || y.kind != .List { fail Error { message: "invalid numeric version" } }
+    let out = Value { kind: .Integer }
+    if x.len() == 0 || y.len() == 0 { return out }
+    for i in 0..std.num.max(x.len(),y.len()) {
+        let a = x.items[i%x.len()]
+        let b = y.items[i%y.len()]
+        if a.kind != .Integer || b.kind != .Integer { fail Error { message: "invalid version component" } }
+        if a.len() == 0 || b.len() == 0 { append_na(mut out); continue }
+        let result = 0.0
+        for j in 0..std.num.max(a.len(),b.len()) {
+            let left = a.nums.get_cloned(j) ?? 0.0
+            let right = b.nums.get_cloned(j) ?? 0.0
+            if left != right { result = if left < right { -1.0 } else { 1.0 }; break }
+        }
+        out.nums.push(result)
+    }
+    out
+}

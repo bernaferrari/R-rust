@@ -83,8 +83,7 @@ priv fn package_unload(mut s: Runtime, pkg: str) fails { Error, Jump } {
         let _ = search_builtin(mut s,"detach",[string(label)],[""])?
     }
     package_hook(mut s,ns,".onUnload")?
-    let _ = s.packages.loaded.remove(pkg)
-    if (try s.packages.order.index_of(pkg)) is .Ok(i) { let _ = s.packages.order.remove(i) ?? "" }
+    withdraw_namespace(mut s,pkg)
 }
 
 priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {

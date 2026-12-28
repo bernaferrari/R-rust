@@ -69,6 +69,10 @@ priv fn vm_guard(mut s: Runtime, mut vm: GnuVm, inst: Instruction) fails { Error
 
 priv fn vm_step(mut s: Runtime, mut vm: GnuVm, inst: Instruction) -> Option<Value> fails { Error, Jump } {
     let op = inst.op
+    if s.profile.active {
+        if op >= s.profile.counts.len() { fail bc_invalid() }
+        s.profile.counts[op] = (s.profile.counts[op]+1.0).minimum(2147483647.0)
+    }
     let a = inst.a
     let b = inst.b
     vm.pc = inst.next

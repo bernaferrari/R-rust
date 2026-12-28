@@ -28,6 +28,7 @@ priv struct Runtime {
     closures: Vec<Closure> = []
     plans: Vec<CompiledBody> = []
     vm_roots: Vec<Sexp> = []
+    profile: BytecodeProfile = BytecodeProfile {}
     gnu_code: Vec<GnuCode> = []
     jit_level: u64 = 0
     compile_packages: bool = false

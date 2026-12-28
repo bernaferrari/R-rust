@@ -1,0 +1,28 @@
+namespace rblood
+
+// Deterministic instruction counts for the GNU wordcode interpreter.
+// Counting is per session. Keep the last run available after stopping it.
+priv const GNU_OPCODE_COUNT: u64 = 129
+
+priv struct BytecodeProfile {
+    active: bool = false
+    counts: Vec<f64> = []
+}
+
+priv fn bytecode_profile(mut s: Runtime, name: str) -> Value fails { Error } {
+    match name {
+        "bcprofstart" => {
+            if s.profile.active { fail Error { message: "already byte code profiling" } }
+            s.profile = BytecodeProfile { active: true, counts: Vec.filled(GNU_OPCODE_COUNT,0.0) }
+        }
+        "bcprofstop" => {
+            if !s.profile.active { fail Error { message: "not byte code profiling" } }
+            s.profile.active = false
+        }
+        _ => {
+            let counts = if s.profile.counts.is_empty() { Vec.filled(GNU_OPCODE_COUNT,0.0) } else { s.profile.counts.clone() }
+            return Value { kind: .Integer, nums: move counts }
+        }
+    }
+    Value {}
+}

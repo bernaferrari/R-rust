@@ -2,7 +2,7 @@ namespace rblood
 
 priv fn is_package_extra(name: str) -> bool {
     name is "parseNamespaceFile" | "setNamespaceInfo" | ".getNamespace" | ".getNamespaceInfo" |
-        "getNamespaceRegistry" | "getNamespaceMethods" | "isBaseNamespace" |
+        "topenv" | "getNamespaceRegistry" | "getNamespaceMethods" | "isBaseNamespace" |
         "namespaceImport" | "namespaceImportFrom" | "namespaceExport" | "importIntoEnv" |
         "assignInNamespace" | "getPackageName" | "packageHasNamespace" |
         "read.dcf" | "write.dcf" | "compareVersion" | "packageDate" | "packageTitle"
@@ -128,8 +128,13 @@ priv fn package_namespace_edit(mut s: Runtime, ns: PackageNamespace, name: str, 
 priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name is "read.dcf" | "write.dcf" { return package_dcf(mut s,name,args,names)? }
     if name == "importIntoEnv" { return package_import_env(mut s,args)? }
+    if name == "topenv" { return top_environment(s,env,args,names)? }
     if name == "getNamespaceRegistry" {
+        if s.packages.registry is .Some(id) { return Value { kind: .Environment,id } }
         let registry = package_frame(mut s,"",1)
+        s.packages.registry = .Some(registry)
+        let base = heap_reference(mut s.heap,.Environment,2)
+        s.frames[registry].locals.insert("base",.Stored(base))
         for key in s.packages.order {
             if s.packages.loaded.get_view(key) is .Some(ns) {
                 let handle = heap_reference(mut s.heap,.Environment,ns.scope)

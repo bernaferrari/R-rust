@@ -1,0 +1,37 @@
+namespace rblood
+
+test "complex QR applies mutually adjoint reflectors and reverses column pivots" {
+    let x = Value { kind: .Complex, dim: [3,2], nums: [1.0,0.0,1.0,4.0,2.0,0.0], imag: [1.0,0.0,0.0,0.0,1.0,0.0] }
+    let q = complex_qr(x)?
+    assert model_field(q,"pivot")?.nums == [2.0,1.0]
+    let y = complex_qr_result("qr.qty",[q,x],["",""])?
+    let restored = complex_qr_result("qr.qy",[q,y],["",""])?
+    for i in 0..x.len() {
+        assert cx_abs(cx_sub(matrix_complex(x,i),matrix_complex(restored,i))) < 1.0e-12
+    }
+    let coef = complex_qr_result("qr.coef",[q,x],["",""])?
+    assert coef.dim == [2,2]
+    for i in 0..4 {
+        let expected = if i == 0 || i == 3 { 1.0 } else { 0.0 }
+        assert cx_abs(cx_sub(matrix_complex(coef,i),cx(expected,0.0))) < 1.0e-12
+    }
+}
+
+test "complex singular vectors reconstruct tall and wide inputs with phase" {
+    let a = Value { kind: .Complex, dim: [3,2], nums: [1.0,0.0,2.0,1.0,3.0,-2.0], imag: [0.0,2.0,0.0,2.0,1.0,1.0] }
+    for x in [a,cx_adjoint(a)?] {
+        let system = complex_singular_system(x)?
+        let (n,p) = matrix_shape(x)?
+        assert system.d[0] >= system.d[1]
+        for i in 0..n {
+            for j in 0..p {
+                let z = cx(0.0,0.0)
+                for k in 0..system.d.len() {
+                    let product = cx_mul(matrix_complex(system.u,i+k*n),cx_conj(matrix_complex(system.v,j+k*p)))
+                    z = cx_add(z,cx_scale(product,system.d[k]))
+                }
+                assert cx_abs(cx_sub(z,matrix_complex(x,i+j*n))) < 1.0e-11
+            }
+        }
+    }
+}

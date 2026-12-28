@@ -1,0 +1,37 @@
+namespace rblood
+
+test "recursive mapping preserves unmatched branches and shares dots" {
+    let s = Session.new()
+    let result = s.run("n <- 0L; rapply(list(a=1L,b=list(2L,'z')),function(x,y)x+y,'integer',how='replace',y={n<<-n+1L;10L})")?
+    assert result.items[0].nums == [11.0]
+    assert result.items[1].items[0].nums == [12.0]
+    assert result.items[1].items[1].strings == ["z"]
+    assert s.run("n")?.nums == [1.0]
+}
+
+test "internal group and array operations preserve label order and endpoint rules" {
+    let s = Session.new()
+    assert s.run(".Internal(rowsum_matrix(matrix(1:4,2),c(1,2),c(2,1),FALSE,c('b','a')))")?.nums == [2.0,1.0,4.0,3.0]
+    assert s.run(".bincode(c(0,1,2),0:2,FALSE,TRUE)")?.nums == [1.0,2.0,2.0]
+    assert s.run("max.col(matrix(c(1,1,1,2),2), 'last')")?.nums == [2.0,2.0]
+    let result = s.run(".Internal(merge(c(1L,0L,1L),c(1L,1L,0L),TRUE,TRUE))")?
+    assert result.items[0].nums == [1.0,1.0,3.0,3.0]
+    assert result.items[1].nums == [1.0,2.0,1.0,2.0]
+    assert result.items[2].nums == [2.0] && result.items[3].nums == [3.0]
+}
+
+test "namespace registry aliases observe registration and removal" {
+    let s = Session.new()
+    let result = s.run("r <- getNamespaceRegistry(); z <- new.env(); .Internal(registerNamespace('example',z)); identical(r$example,z)")?
+    assert result.nums == [1.0]
+    assert s.run("identical(topenv(new.env(parent=z)),z)")?.nums == [1.0]
+    assert s.run(".Internal(unregisterNamespace('example')); is.null(r$example)")?.nums == [1.0]
+}
+
+test "cumulative sample variance and civil date labels" {
+    let s = Session.new()
+    let v = s.run("cumvar(c(1,2,3,NA,5))")?
+    assert v.is_na(0) && v.nums[1] == 0.5 && v.nums[2] == 1.0 && v.is_na(4)
+    let dates = s.run(".Internal(POSIXlt2Date(.Internal(Date2POSIXlt(c(-0.5,0,1),'UTC'))))")?
+    assert dates.nums == [-1.0,0.0,1.0]
+}

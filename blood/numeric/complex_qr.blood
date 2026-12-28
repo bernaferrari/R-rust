@@ -1,0 +1,170 @@
+namespace rblood
+
+priv fn complex_zeros(rows: u64, cols: u64) -> Value fails { Error } {
+    let out = empty_vector(.Complex,matrix_count([rows,cols])?)
+    out.dim = [rows,cols]
+    out
+}
+
+priv fn cx_set(mut x: Value, i: u64, z: RComplex) {
+    x.nums[i] = z.real
+    x.imag[i] = z.imaginary
+}
+
+priv fn cx_column_norm(x: Value, rows: u64, col: u64, start: u64) -> f64 {
+    let norm = 0.0
+    for i in start..rows { norm = norm.hypot(cx_abs(matrix_complex(x,i+rows*col))) }
+    norm
+}
+
+// LAPACK packing stores beta on the diagonal and the reflector tail
+// below it. The first entry of the reflector is implicitly one.
+priv fn cx_reflector(mut y: Value, offset: u64, k: u64, tail: Vec<RComplex>, tau: RComplex) {
+    if tau.real == 0.0 && tau.imaginary == 0.0 { return }
+    let dot = matrix_complex(y,offset+k)
+    for j in 0..tail.len() {
+        dot = cx_add(dot,cx_mul(cx_conj(tail[j]),matrix_complex(y,offset+k+1+j)))
+    }
+    let factor = cx_mul(tau,dot)
+    let first = cx_sub(matrix_complex(y,offset+k),factor)
+    cx_set(mut y,offset+k,first)
+    for j in 0..tail.len() {
+        let i = offset+k+1+j
+        let next = cx_sub(matrix_complex(y,i),cx_mul(tail[j],factor))
+        cx_set(mut y,i,next)
+    }
+}
+
+priv fn complex_qr(x: Value) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if x.kind != .Complex { fail Error { message: "complex matrix required" } }
+    finite_matrix_data(x)?
+    let a = x.clone()
+    let rank = std.num.min(n,p)
+    let tau = empty_vector(.Complex,rank)
+    let pivot = row_numbers(p)
+    let labels = axis_labels(a,1)
+    for k in 0..rank {
+        let best = k
+        let norm = cx_column_norm(a,n,k,k)
+        for j in (k+1)..p {
+            let size = cx_column_norm(a,n,j,k)
+            if size > norm { best = j; norm = size }
+        }
+        if k != best {
+            for i in 0..n {
+                let left = matrix_complex(a,i+k*n)
+                let right = matrix_complex(a,i+best*n)
+                cx_set(mut a,i+k*n,right)
+                cx_set(mut a,i+best*n,left)
+            }
+            let old = pivot.nums[k]
+            pivot.nums[k] = pivot.nums[best]
+            pivot.nums[best] = old
+            if labels.len() == p {
+                let label = labels[k].clone()
+                labels[k] = labels[best].clone()
+                labels[best] = move label
+            }
+        }
+        let alpha = matrix_complex(a,k+k*n)
+        if alpha.imaginary == 0.0 && cx_column_norm(a,n,k,k+1) == 0.0 { continue }
+        let beta = if alpha.real >= 0.0 { -norm } else { norm }
+        let factor = cx(1.0-alpha.real/beta,-alpha.imaginary/beta)
+        cx_set(mut tau,k,factor)
+        let denominator = cx_sub(alpha,cx(beta,0.0))
+        cx_set(mut a,k+k*n,cx(beta,0.0))
+        let tail: Vec<RComplex> = []
+        for i in (k+1)..n {
+            let v = cx_divide(matrix_complex(a,i+k*n),denominator)
+            tail.push(v)
+            cx_set(mut a,i+k*n,v)
+        }
+        for j in (k+1)..p { cx_reflector(mut a,j*n,k,tail,cx_conj(factor)) }
+    }
+    if !labels.is_empty() { label_matrix(mut a,axis_labels(x,0),move labels) }
+    Value { kind: .List,classes: ["qr"],names: ["qr","rank","qraux","pivot"],
+        items: [move a,integer(rank.to_i64()),move tau,move pivot] }
+}
+
+priv fn cx_apply_q(a: Value, tau: Value, mut y: Value, adjoint: bool) fails { Error } {
+    let (n,p) = matrix_shape(a)?
+    let r = std.num.min(n,p)
+    if tau.kind != .Complex || tau.len() < r || n == 0 || y.len()%n != 0 ||
+        (!y.dim.is_empty() && y.dim[0] != n) { fail Error { message: "invalid complex QR dimensions" } }
+    for step in 0..r {
+        let k = if adjoint { step } else { r-1-step }
+        let t = matrix_complex(tau,k)
+        let tail = Vec.from_fn(n-k-1) { i => matrix_complex(a,k+1+i+k*n) }
+        for j in 0..(y.len()/n) {
+            cx_reflector(mut y,j*n,k,tail,if adjoint { cx_conj(t) } else { t })
+        }
+    }
+}
+
+priv fn complex_qr_result(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let a = model_field(args[0],"qr")?
+    let tau = model_field(args[0],"qraux")?
+    let (n,p) = matrix_shape(a)?
+    let r = std.num.min(n,p)
+    if a.kind != .Complex || tau.kind != .Complex || tau.len() < r { fail Error { message: "invalid complex QR object" } }
+    finite_matrix_data(a)?
+    finite_matrix_data(tau)?
+    if name is "qr.Q" | "qr.R" {
+        let size = if io_flag(args,names,"complete",1,false) { n } else { r }
+        if name == "qr.R" {
+            let out = complex_zeros(size,p)?
+            for j in 0..p {
+                for i in 0..std.num.min(j+1,size) { cx_set(mut out,i+j*size,matrix_complex(a,i+j*n)) }
+            }
+            return out
+        }
+        let out = complex_zeros(n,size)?
+        for i in 0..size { out.nums[i+i*n] = 1.0 }
+        if n > 0 { cx_apply_q(a,tau,mut out,false)? }
+        return out
+    }
+    if args.len() < 2 || n == 0 { fail Error { message: "missing or incompatible response" } }
+    finite_matrix_data(args[1])?
+    let y = coerce_vector(args[1],.Complex)
+    y.dim = args[1].dim.clone()
+    let transpose = if name == "qr_qy_cmplx" { condition_true(args[2])? } else { name != "qr.qy" }
+    cx_apply_q(a,tau,mut y,transpose)?
+    if name is "qr.qy" | "qr.qty" | "qr_qy_cmplx" { return y }
+    let nrhs = y.len()/n
+    if name is "qr.fitted" | "qr.resid" {
+        for j in 0..nrhs {
+            for i in 0..n {
+                if (i < r) == (name == "qr.resid") { cx_set(mut y,i+j*n,cx(0.0,0.0)) }
+            }
+        }
+        cx_apply_q(a,tau,mut y,false)?
+        return y
+    }
+    for j in 0..nrhs {
+        for step in 0..r {
+            let i = r-1-step
+            let z = matrix_complex(y,i+j*n)
+            for k in (i+1)..r { z = cx_sub(z,cx_mul(matrix_complex(a,i+k*n),matrix_complex(y,k+j*n))) }
+            let diag = matrix_complex(a,i+i*n)
+            if cx_abs(diag) == 0.0 { fail Error { message: "singular matrix in qr.coef" } }
+            cx_set(mut y,i+j*n,cx_divide(z,diag))
+        }
+    }
+    if name == "qr_coef_cmplx" { return y }
+    let pivot = model_field(args[0],"pivot")?
+    if pivot.len() != p { fail Error { message: "invalid QR pivot" } }
+    let out = complex_zeros(p,nrhs)?
+    let seen = Vec.filled<bool>(p,false)
+    for k in 0..p {
+        let id = internal_natural(pivot.at(k))?
+        if id == 0 || id > p || seen[id-1] { fail Error { message: "invalid QR pivot" } }
+        seen[id-1] = true
+        for j in 0..nrhs {
+            if k < r { cx_set(mut out,id-1+j*p,matrix_complex(y,k+j*n)) }
+            else { out.mark_na(id-1+j*p) }
+        }
+    }
+    if args[1].dim.is_empty() { out.dim.clear() }
+    out
+}

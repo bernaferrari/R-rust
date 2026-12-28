@@ -74,9 +74,21 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
         "serializeToConn" | "unserialize" | "unserializeFromConn" | "serializeInfoFromConn" {
         return internal_stream(mut s,env,name,input)?
     }
+    if name is "bcprofcounts" | "bcprofstart" | "bcprofstop" { return bytecode_profile(mut s,name)? }
+    if name == "tzone_name" {
+        let zone = s.heap.files.variables.lookup("TZ") ?? "UTC"
+        return string(if zone.is_empty() { "UTC" } else { zone.clone() })
+    }
+    if name is "registerNamespace" | "unregisterNamespace" {
+        package_library_setup(mut s)?
+        return namespace_registration(mut s,name,input)?
+    }
+    if name == "topenv" { return top_environment(s,env,input,["",""])? }
     if name == "rapply" { return mapping_internal(mut s,env,name,input)? }
     if name == "options" { return builtin(mut s,env,name,input,labels)? }
     let a = dense_arguments(input)?
+    if name == "compareNumericVersion" { return numeric_versions(a[0],a[1])? }
+    if name == "readDCF" { return package_dcf(mut s,"read.dcf",a,["file","fields","keep.white"])? }
     if name == "bincode" { return bin_codes(a,["","","",""])? }
     if name == "asplit" { return internal_array_parts(a)? }
     if name == "max.col" { return max_columns(mut s,a,["m","ties.method"])? }
@@ -87,6 +99,7 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
     if name == "balancePOSIXlt" { return cal_balance(a[0],condition_true(a[1])?,condition_true(a[2])?)? }
     if name == "Date2POSIXlt" { return cal_date_components(a[0],a[1])? }
     if name == "POSIXlt2Date" { return cal_component_dates(a[0])? }
+    if name is "qr_qy_cmplx" | "qr_coef_cmplx" { return complex_qr_result(name,a,labels)? }
     if name == "qr_qy_real" {
         return regression_builtin(if condition_true(a[2])? { "qr.qty" } else { "qr.qy" },a,["qr","y","transpose"])?
     }

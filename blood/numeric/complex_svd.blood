@@ -1,0 +1,115 @@
+namespace rblood
+
+priv fn cx_adjoint(x: Value) -> Value fails { Error } {
+    let out = transpose_matrix(x)?
+    for z in mut out.imag { z = -z }
+    out
+}
+
+priv fn cx_rotate_columns(mut x: Value, n: u64, a: u64, b: u64, c: f64, rotation: RComplex) {
+    for i in 0..n {
+        let u = matrix_complex(x,i+a*n)
+        let v = matrix_complex(x,i+b*n)
+        cx_set(mut x,i+a*n,cx_sub(cx_scale(u,c),cx_mul(cx_conj(rotation),v)))
+        cx_set(mut x,i+b*n,cx_add(cx_scale(v,c),cx_mul(rotation,u)))
+    }
+}
+
+// A one-sided Jacobi sweep preserves the complex phase of each inner
+// product. Rotate the right basis in lockstep so A V always equals work.
+priv fn cx_sweep(mut work: Value, mut right: Value, n: u64, p: u64) -> bool {
+    let changed = false
+    for b in 1..p {
+        for a in 0..b {
+            let u = cx_column_norm(work,n,a,0)
+            let v = cx_column_norm(work,n,b,0)
+            if u == 0.0 || v == 0.0 { continue }
+            let dot = cx(0.0,0.0)
+            for i in 0..n {
+                dot = cx_add(dot,cx_mul(cx_conj(matrix_complex(work,i+a*n)),matrix_complex(work,i+b*n)))
+            }
+            let size = cx_abs(dot)
+            if size <= 2.0e-15*u*v { continue }
+            let slope = ((v-u)*(v+u))/(2.0*size)
+            let t = (if slope >= 0.0 { 1.0 } else { -1.0 })/(slope.abs()+slope.hypot(1.0))
+            if t == 0.0 { continue }
+            let c = 1.0/t.hypot(1.0)
+            let rotation = cx(dot.real/size*t*c,dot.imaginary/size*t*c)
+            cx_rotate_columns(mut work,n,a,b,c,rotation)
+            cx_rotate_columns(mut right,p,a,b,c,rotation)
+            changed = true
+        }
+    }
+    changed
+}
+
+// Zero singular values and requests for a full basis both need additional
+// orthogonal columns. Project coordinate vectors twice before normalizing.
+priv fn cx_complete_column(mut x: Value, n: u64, col: u64) fails { Error } {
+    for k in 0..n {
+        let candidate = Vec.filled<RComplex>(n,cx(0.0,0.0))
+        candidate[k] = cx(1.0,0.0)
+        for _ in 0..2 {
+            for j in 0..col {
+                let dot = cx(0.0,0.0)
+                for i in 0..n { dot = cx_add(dot,cx_mul(cx_conj(matrix_complex(x,i+j*n)),candidate[i])) }
+                for i in 0..n { candidate[i] = cx_sub(candidate[i],cx_mul(matrix_complex(x,i+j*n),dot)) }
+            }
+        }
+        let norm = 0.0
+        for z in candidate { norm = norm.hypot(cx_abs(z)) }
+        if norm <= 1.0e-10 { continue }
+        for i in 0..n { cx_set(mut x,i+col*n,cx_scale(candidate[i],1.0/norm)) }
+        return
+    }
+    fail Error { message: "could not complete complex orthogonal basis" }
+}
+
+priv fn cx_leading_columns(x: Value, count: u64) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    if count > n { fail Error { message: "too many singular vectors requested" } }
+    let out = complex_zeros(n,count)?
+    for j in 0..count {
+        if j >= p { cx_complete_column(mut out,n,j)?; continue }
+        for i in 0..n { cx_set(mut out,i+j*n,matrix_complex(x,i+j*n)) }
+    }
+    out
+}
+
+priv fn complex_singular_system(x: Value) -> SingularSystem fails { Error } {
+    let (rows,cols) = matrix_shape(x)?
+    if rows == 0 || cols == 0 || x.kind != .Complex { fail Error { message: "nonempty complex matrix required" } }
+    finite_matrix_data(x)?
+    let wide = rows < cols
+    let n = std.num.max(rows,cols)
+    let p = std.num.min(rows,cols)
+    let work = if wide { cx_adjoint(x)? } else { x.clone() }
+    let basis = complex_identity(p)?
+    let scale = 0.0
+    for i in 0..x.len() { scale = scale.maximum(x.nums[i].abs()).maximum(x.imag[i].abs()) }
+    if scale > 0.0 {
+        for i in 0..work.len() { work.nums[i] /= scale; work.imag[i] /= scale }
+        let done = false
+        for _ in 0..100 {
+            if !cx_sweep(mut work,mut basis,n,p) { done = true; break }
+        }
+        if !done { fail Error { message: "complex SVD did not converge" } }
+    }
+    let norms = Vec.from_fn(p) { j => cx_column_norm(work,n,j,0) }
+    let order = sample_order(norms)
+    let left = complex_zeros(n,p)?
+    let right = complex_zeros(p,p)?
+    let d: Vec<f64> = []
+    for j in 0..p {
+        let k = order[p-1-j]
+        d.push(norms[k]*scale)
+        for i in 0..p { cx_set(mut right,i+j*p,matrix_complex(basis,i+k*p)) }
+        if norms[k] == 0.0 { cx_complete_column(mut left,n,j)?; continue }
+        for i in 0..n {
+            let z = matrix_complex(work,i+k*n)
+            cx_set(mut left,i+j*n,cx(z.real/norms[k],z.imaginary/norms[k]))
+        }
+    }
+    if wide { return SingularSystem { d: move d,u: move right,v: move left } }
+    SingularSystem { d: move d,u: move left,v: move right }
+}
