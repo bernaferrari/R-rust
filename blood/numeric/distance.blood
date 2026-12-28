@@ -48,6 +48,9 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
     }
     if x.classes.contains("data.frame") {
         if x.items.len() != x.names.len() { fail Error { message: "invalid data frame" } }
+        if x.items.is_empty() {
+            return Value { kind: .Logical, dim: [frame_rows(x), 0] }
+        }
         let columns: Vec<Value> = []
         for column in x.items {
             if column.classes.contains("factor") { columns.push(coerce_vector(column,.Character)) }

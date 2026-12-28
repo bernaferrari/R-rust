@@ -88,7 +88,13 @@ priv fn change_function(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
 }
 
 priv fn function_list(mut s: Runtime, x: Value) -> Value fails { Error, Jump } {
-    if x.kind == .Builtin { return Value { kind: .List, items: [x.clone()] } }
+    if x.kind == .Builtin {
+        if !x.strings.is_empty() && x.strings[0] == "as.list" {
+            let body = as_call([symbol("UseMethod"), string("as.list")], [])?
+            return Value { kind: .List, names: ["x", "...", ""], items: [Value { kind: .Missing }, Value { kind: .Missing }, body] }
+        }
+        return Value { kind: .List, items: [Value {}] }
+    }
     let definition = closure_parts(mut s,x)?
     let result = Value { kind: .List, names: definition.items[1].names.clone(), items: definition.items[1].items.clone() }
     if !result.names.is_empty() { result.names.push("") }

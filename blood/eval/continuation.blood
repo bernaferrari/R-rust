@@ -19,3 +19,10 @@ priv fn install_call_cc(mut s: Runtime) -> Value fails { Error, Jump } {
     store_local(mut s,2,"callCC",fun.clone())?
     fun
 }
+
+priv fn install_difftime(mut s: Runtime) -> Value fails { Error, Jump } {
+    let src = "function(time1, time2, tz, units = c(\"auto\", \"secs\", \"mins\", \"hours\", \"days\", \"weeks\")) { if (missing(tz)) { time1 <- as.POSIXct(time1); time2 <- as.POSIXct(time2) } else { time1 <- as.POSIXct(time1, tz = tz); time2 <- as.POSIXct(time2, tz = tz) }; z <- unclass(time1) - unclass(time2); attr(z, \"tzone\") <- NULL; if (length(z) == 0L && (!is.null(names(time1)) || !is.null(names(time2)))) names(z) <- character(); units <- match.arg(units); if (units == \"auto\") { units <- if (all(is.na(z))) \"secs\" else { zz <- min(abs(z), na.rm = TRUE); if (!is.finite(zz) || zz < 60) \"secs\" else if (zz < 3600) \"mins\" else if (zz < 86400) \"hours\" else \"days\" } }; if (units == \"secs\") structure(z, class = \"difftime\", units = \"secs\") else if (units == \"mins\") structure(z / 60, class = \"difftime\", units = \"mins\") else if (units == \"hours\") structure(z / 3600, class = \"difftime\", units = \"hours\") else if (units == \"days\") structure(z / 86400, class = \"difftime\", units = \"days\") else structure(z / (7 * 86400), class = \"difftime\", units = \"weeks\") }"
+    let fun = eval_text(mut s, 2, src)?
+    store_local(mut s, 2, "difftime", fun.clone())?
+    fun
+}

@@ -140,6 +140,16 @@ priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
     logical(yes)
 }
 
+priv fn any_na_recursive(x: Value) -> bool {
+    if recursive_value(x) {
+        for i in 0..x.len() {
+            if any_na_recursive(x.items[i]) { return true }
+        }
+        return false
+    }
+    missing_predicate("anyNA", x).nums.get_cloned(0) == .Some(1.0)
+}
+
 priv fn missing_predicate(name: str, x: Value) -> Value {
     let out = Value { kind: .Logical, names: x.names.clone(), dim: x.dim.clone() }
     if x.attrs.lookup("dimnames") is .Some(labels) { out.attrs.insert("dimnames", move labels) }

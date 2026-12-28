@@ -70,7 +70,7 @@ priv fn numeric_versions(x: Value, y: Value) -> Value fails { Error } {
         let a = x.items[i%x.len()]
         let b = y.items[i%y.len()]
         if a.kind != .Integer || b.kind != .Integer { fail Error { message: "invalid version component" } }
-        if a.len() == 0 || b.len() == 0 { append_na(mut out); continue }
+        if a.len() == 0 || b.len() == 0 || a.is_na(0) || b.is_na(0) { append_na(mut out); continue }
         let result: f64 = 0.0
         for j in 0..std.num.max(a.len(),b.len()) {
             let left = a.nums.get_cloned(j) ?? 0.0

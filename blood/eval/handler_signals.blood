@@ -76,6 +76,9 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             else if io_flag(args,names,"call.",std.u64.MAX,true) { s.frames[env].invocation }
             else { .None }
         location = condition_origin(mut s,env,site)?
+        if location.kind == .Null && (name is "warning" | "stop") && !s.handlers.is_empty() && s.handlers[s.handlers.len() - 1].mode == .Exiting {
+            location = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
+        }
         let kind = if name == "stop" { "error" } else { name.clone() }
         cond = simple_condition(kind,string(text),location.clone())
     }
@@ -155,8 +158,16 @@ priv fn flush_top_warnings(mut s: Runtime) fails { Error } {
     for i in 0..count {
         if !single { out.push("${i+1}: ") }
         let loc = condition_field(items[i],"call")
-        if loc.kind != .Null { out.push("In ${deparse_value(loc)} : ") }
-        out.push(condition_field(items[i],"message").text(0))
+        let msg = condition_field(items[i],"message").text(0)
+        if loc.kind != .Null {
+            let head = "In ${deparse_value(loc)} : "
+            if head.len() + msg.len() + (if single { 0 } else { 3 }) > 75 {
+                out.push("In ${deparse_value(loc)} :\n  ")
+            } else {
+                out.push(head)
+            }
+        }
+        out.push(msg)
         out.push("\n")
     }
     emit_diagnostic(mut s,out)?

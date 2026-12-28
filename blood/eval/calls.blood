@@ -256,6 +256,78 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
         s.visible = true
         return value.clone()
     }
+    if name == "anyNA" {
+        let nargs = call.args.len() - 1
+        if nargs == 0 || nargs > 2 {
+            fail Error { message: "anyNA takes 1 or 2 arguments" }
+        }
+        let has_dot = false
+        for i in 1..call.args.len() {
+            let child = s.code[call.args[i]]
+            if child.kind is .Symbol && child.text == "..." { has_dot = true; break }
+        }
+        if !has_dot {
+            let x_pos: Option<u64> = .None
+            let r_pos: Option<u64> = .None
+            let unused_pos: Option<u64> = .None
+            let unused_name = ""
+            // Match exact names first
+            for i in 0..nargs {
+                let lbl = call.names[i]
+                if lbl == "x" { x_pos = .Some(i) }
+                else if lbl == "recursive" { r_pos = .Some(i) }
+            }
+            // Partial match remaining named args
+            for i in 0..nargs {
+                let lbl = call.names[i]
+                if lbl.is_empty() || lbl == "x" || lbl == "recursive" { continue }
+                let mx = "x".starts_with(lbl)
+                let mr = "recursive".starts_with(lbl)
+                if mx && x_pos.is_none() { x_pos = .Some(i) }
+                else if mr && r_pos.is_none() { r_pos = .Some(i) }
+                else if unused_pos.is_none() { unused_pos = .Some(i); unused_name = lbl.clone() }
+            }
+            // Positional fallback
+            for i in 0..nargs {
+                if !call.names[i].is_empty() { continue }
+                if x_pos.is_none() { x_pos = .Some(i) }
+                else if r_pos.is_none() { r_pos = .Some(i) }
+                else if unused_pos.is_none() { unused_pos = .Some(i) }
+            }
+            if nargs == 1 && x_pos.is_none() {
+                let lbl = call.names[0]
+                fail Error { message: "supplied argument name '$lbl' does not match 'x'" }
+            }
+            if x_pos is .Some(xi) && s.code[call.args[xi + 1]].kind is .Missing {
+                fail Error { message: "argument 1 is empty" }
+            }
+            if r_pos is .Some(ri) && s.code[call.args[ri + 1]].kind is .Missing {
+                fail Error { message: "argument 2 is empty" }
+            }
+            if x_pos is .Some(xi) {
+                let x_val = eval(mut s, env, call.args[xi + 1])?
+                let raw_args: Vec<Value> = []
+                let raw_names: Vec<str> = []
+                for i in 0..nargs {
+                    if i == xi { raw_args.push(x_val.clone()) }
+                    else { raw_args.push(eval(mut s, env, call.args[i + 1])?) }
+                    raw_names.push(call.names[i].clone())
+                }
+                if !x_val.classes.is_empty() && builtin_dispatch(mut s, env, name, raw_args.clone(), raw_names.clone())? is .Some(dispatched) {
+                    return dispatched
+                }
+                if unused_pos is .Some(ui) {
+                    let rhs_txt = syntax_text(s, call.args[ui + 1], 0)
+                    fail Error { message: "unused argument ($unused_name = $rhs_txt)" }
+                }
+                let rec = if r_pos is .Some(ri) { condition_true(raw_args[ri])? } else { false }
+                s.visible = true
+                if rec { return logical(any_na_recursive(x_val)) }
+                let .Some(ans) = vectors("anyNA", [x_val], [""])? else { return logical(false) }
+                return ans
+            }
+        }
+    }
     let args: Vec<Value> = []
     let names: Vec<str> = []
     let loading = name is "library" | "require"

@@ -100,6 +100,44 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         return gather(x, idx, true)
     }
     if name == "unique" || name == "duplicated" || name == "anyDuplicated" {
+        if x.classes.contains("data.frame") {
+            let from_last = numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0
+            let nrows = frame_rows(x)
+            let seen: Set<str> = Set.new()
+            let dup = Value { kind: .Logical, nums: Vec.filled(nrows, 0.0) }
+            let keep: Vec<u64> = []
+            for step in 0..nrows {
+                let i = if from_last { nrows - 1 - step } else { step }
+                let key = ""
+                for c in 0..x.items.len() {
+                    if c > 0 { key.push("\x1f") }
+                    let col = x.items[c]
+                    if i >= col.len() || col.is_na(i) { key.push("\x00NA") }
+                    else { key.push(col.text(i)) }
+                }
+                if !seen.insert(move key) {
+                    dup.nums[i] = 1.0
+                    if name == "anyDuplicated" && !from_last { return integer((i + 1).to_i64()) }
+                } else {
+                    keep.push(i)
+                }
+            }
+            if name == "anyDuplicated" {
+                let i = nrows
+                while i > 0 {
+                    i -= 1
+                    if dup.nums[i] != 0.0 { return integer((i + 1).to_i64()) }
+                }
+                return integer(0)
+            }
+            if name == "duplicated" { return dup }
+            if from_last { keep.reverse() }
+            let out = Value { kind: .List, classes: ["data.frame"], names: x.names.clone() }
+            for c in 0..x.items.len() { out.items.push(gather(x.items[c], keep, false)) }
+            let labels = x.attrs.lookup("row.names") ?? row_numbers(nrows)
+            out.attrs.insert("row.names", gather(labels, keep, false))
+            return out
+        }
         let excluded = if argument(names, "incomparables", 1) is .Some(i) { args[i].clone() } else { Value {} }
         return unique_vector(name, x, numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0, excluded)
     }

@@ -27,7 +27,7 @@ priv fn is_package_builtin(name: str) -> bool {
         "getNamespaceName" | "getNamespaceVersion" | "getNamespaceExports" | "getNamespaceImports" |
         "getNamespaceUsers" | "getNamespaceInfo" | "getExportedValue" | "getFromNamespace" |
         "packageDescription" | "packageVersion" | "packageName" | "packageStartupMessage" | ".packages" |
-        "installed.packages" | "package_version" | "numeric_version" | "R_system_version" | "getRversion" |
+        "installed.packages" | "package_version" | "numeric_version" | "R_system_version" | "getRversion" | "R.Version" |
         "package_dependencies" | "data" | ".Call" | ".External" | ".External2" | ".C" | ".Fortran" | ".Call.graphics" | ".External.graphics"
 }
 
@@ -85,6 +85,7 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         "library" | "require" | "requireNamespace" => return package_attach_call(mut s,name,args,names)?
         "installed.packages" => return package_installed(s,args,names)?
         "getRversion" => return package_versions(string(PACKAGE_COMPAT_VERSION),name)?
+        "R.Version" => return internal_extra(mut s,env,"Version",[],[])?
         "numeric_version" | "package_version" | "R_system_version" => {
             if args.is_empty() { fail Error { message: "missing version" } }
             return package_versions(args[0],name)?

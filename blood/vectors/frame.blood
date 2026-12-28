@@ -26,6 +26,19 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             }
             continue
         }
+        if args[i].dim.len() == 2 {
+            let nrows = args[i].dim[0]
+            let ncols = args[i].dim[1]
+            n = std.num.max(n, nrows)
+            let col_labels = axis_labels(args[i], 1)
+            for j in 0..ncols {
+                let col = gather(args[i], Vec.from_fn<u64>(nrows) { r => r + j * nrows }, false)
+                let inner = col_labels.get_cloned(j) ?? (if ncols == 1 && !name.is_empty() { name.clone() } else { "X${i+1}.${j+1}" })
+                frame.names.push(move inner)
+                frame.items.push(move col)
+            }
+            continue
+        }
         n = std.num.max(n, args[i].len())
         frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
         frame.items.push(args[i].clone())

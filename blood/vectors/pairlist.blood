@@ -204,6 +204,10 @@ priv fn pair_replacement(v: Value, name: str, args: Vec<Value>) -> Value fails {
         as_list.s4=v.s4
     }
     values[0]=move as_list
+    if name=="[<-" && v.kind==.Language && values[values.len()-1].kind==.Language {
+        let rhs_val = values[values.len()-1]
+        values[values.len()-1] = Value { kind:.List,items:rhs_val.items.clone(),names:rhs_val.names.clone() }
+    }
     let index = args[1]
     let remove = args[args.len()-1].kind==.Null
     let head_removed = false

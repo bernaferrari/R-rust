@@ -25,7 +25,7 @@ priv struct Totals {
     exact: u64 = 0
 }
 
-priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let catalog = std.sys.Fs.read("../crates/r-base/src/assets/datasets/values.rds")?
     let base = "../tests/conformance"
     let sub = if errors { "error_" } else { "" }
@@ -45,6 +45,7 @@ priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs,
         let expected = std.sys.Fs.read_text(golden)?
         let session = rblood.Session.new()
         session.set_datasets(catalog.clone())
+        session.set_time(std.time.wall_ns().to_f64() / 1e9)
         let result = try session.run(source)
         let actual = session.transcript()
         if result is .Err(e) { actual.push("${rblood.error_text(e)}\n") }
@@ -61,7 +62,7 @@ priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs,
 
 /// Report status and text separately. A missing golden or unreadable case is
 /// an operational error. An unmatched filter can never turn the run green.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     if args.len() > 1 { return 2 }
     let prefix = args.get_cloned(0) ?? ""

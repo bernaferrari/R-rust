@@ -2,7 +2,7 @@ namespace rblood
 
 priv fn is_special(name: str) -> bool {
     name is "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
-        "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" |
+        "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
 

@@ -352,6 +352,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         return lookup_failure(mut s,env,name,.Variable)?
     }
     if name == "callCC" { return install_call_cc(mut s)? }
+    if name == "difftime" { return install_difftime(mut s)? }
     if is_builtin(name) || is_special(name) { return Value { kind: .Builtin, strings: [name.clone()] } }
     if callable { return lookup_failure(mut s,env,name,.Function)? }
     match name {

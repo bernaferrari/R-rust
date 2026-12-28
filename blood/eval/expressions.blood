@@ -7,7 +7,7 @@ priv fn function_text(params: Value, body: Value) -> str {
         if params.items[i].kind == .Missing { fields.push(move key) }
         else { fields.push(argument_text(key,deparse_value(params.items[i]))) }
     }
-    "function (${std.text.join(fields,", ")}) ${deparse_value(body)}"
+    "function(${std.text.join(fields,", ")}) ${deparse_value(body)}"
 }
 
 /// Rebuild the syntax graph from structured language data. In particular a

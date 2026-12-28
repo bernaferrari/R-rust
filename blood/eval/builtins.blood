@@ -274,6 +274,48 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
+    if name == "is.na" && !args.is_empty() && args[0].kind == .Expression {
+        let loc = as_call([symbol("is.na"), symbol("x")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'expression'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
+    if name == "rank" && !args.is_empty() && args[0].kind == .Expression {
+        let loc = as_call([symbol("is.na"), symbol("x")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'expression'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
+    if name == "cbind" && !args.is_empty() {
+        let any_df = false
+        for a in args { if a.classes.contains("data.frame") { any_df = true; break } }
+        if any_df {
+            let nrows: u64 = 0
+            let row_names = Value {}
+            let cols: Vec<Value> = []
+            let col_names: Vec<str> = []
+            for i in 0..args.len() {
+                if (names.get_cloned(i) ?? "") == "deparse.level" { continue }
+                let a = args[i]
+                if a.classes.contains("data.frame") {
+                    let r = frame_rows(a)
+                    if nrows == 0 { nrows = r; row_names = a.attrs.lookup("row.names") ?? Value {} }
+                    else if r != nrows { fail Error { message: "arguments imply differing number of rows: $nrows, $r" } }
+                    for j in 0..a.items.len() {
+                        cols.push(a.items[j].clone())
+                        col_names.push(a.names.get_cloned(j) ?? "V${cols.len()}")
+                    }
+                } else if a.kind != .Null {
+                    cols.push(a.clone())
+                    let nm = names.get_cloned(i) ?? ""
+                    col_names.push(if nm.is_empty() { "V${cols.len()}" } else { nm })
+                }
+            }
+            let out = build_data_frame(cols, col_names)?
+            if row_names.kind != .Null { out.attrs.insert("row.names", move row_names) }
+            return out
+        }
+    }
     if name == "sprintf" && args.len() >= 2 && args[0].kind == .Character && args[0].len() > 0 {
         let coerced = args.clone()
         // Determine each argument slot's conversion code from fmt[0] so S3

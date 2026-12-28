@@ -97,9 +97,13 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
     let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
     let width = opts.width
     for i in 0..x.len() {
+        let cell_opts = opts.clone()
+        if imaginary && x.kind == .Complex && !x.is_na(i) && !x.nums[i].is_finite() {
+            cell_opts.drop_zeros = false
+        }
         let text = if x.is_na(i) { "NA" }
-            else if real { marked_number(if imaginary { x.imag[i].abs() } else { x.nums[i] }, spec, opts) }
-            else if x.kind == .Integer && !opts.big.is_empty() { marked_number(x.nums[i], spec, opts) }
+            else if real { marked_number(if imaginary { x.imag[i].abs() } else { x.nums[i] }, spec, cell_opts) }
+            else if x.kind == .Integer && !opts.big.is_empty() { marked_number(x.nums[i], spec, cell_opts) }
             else { factor_label(x, i) }
         width = std.num.max(width, std.text.str_width(text))
         out.strings.push(move text)
@@ -141,6 +145,19 @@ priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         if x.is_na(i) { continue }
         let sign = if x.imag[i] < 0.0 { "-" } else { "+" }
         real.strings[i].push("$sign${imag.strings[i]}i")
+    }
+    if !opts.trim || opts.width > 0 {
+        let target = opts.width
+        for s in real.strings {
+            target = std.num.max(target, std.text.str_width(s))
+        }
+        for cell in mut real.strings {
+            let n = std.text.str_width(cell)
+            if n < target {
+                let text = "${" ".repeat(target - n)}$cell"
+                cell = move text
+            }
+        }
     }
     real
 }

@@ -429,6 +429,28 @@ priv fn format_str_value(x: Value, depth: u64) -> str {
     } else {
         "$short_kind [1:${x.len()}]"
     }
+    if x.kind == .Complex {
+        let show_n = std.num.min(x.len(), 3)
+        let sub = gather(x, positions(show_n), false)
+        let formatted = match try format_vector("format", [sub, logical(true), integer(3), logical(true)], ["x", "trim", "digits", "drop0trailing"]) {
+            .Ok(v) => v
+            .Err(_) => Value { kind: .Character }
+        }
+        let preview = ""
+        for i in 0..show_n {
+            if i > 0 { preview.push(" ") }
+            preview.push(formatted.strings.get_cloned(i) ?? "NA")
+        }
+        if x.len() > show_n { preview.push(" ...") }
+        let tag = if !x.dim.is_empty() {
+            "cplx [1:${x.dim[0]}, 1:${x.dim.get_cloned(1) ?? 1}]"
+        } else if x.len() == 1 {
+            "cplx"
+        } else {
+            "cplx [1:${x.len()}]"
+        }
+        return "$prefix $tag $preview"
+    }
     let preview = ""
     let show_n = std.num.min(x.len(), 8)
     for i in 0..show_n {

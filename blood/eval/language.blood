@@ -156,7 +156,7 @@ priv fn deparse_value(v: Value) -> str {
         fields.push(argument_text(nm, text))
     }
     if v.kind is .List { return call_text(if v.pairlist { "pairlist" } else { "list" }, fields) }
-    if v.kind is .Raw { return "as.raw(${call_text("c", fields)})" }
+    if v.kind is .Raw { return if v.len() == 1 && v.names.is_empty() { "as.raw(${fields[0]})" } else { "as.raw(${call_text("c", fields)})" } }
     if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
     if int_seq && v.names.is_empty() { return "${v.text(0)}:${v.text(v.len()-1)}" }
     if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name {
@@ -333,6 +333,30 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             string(deparse_value(x))
         }
         "source" | "sys.source" | "dget" => {
+            let echo = io_flag(args, names, "echo", std.u64.MAX, false)
+            let prompt = (s.options.lookup("prompt") ?? string("> ")).text(0)
+            let exprs_arg = argument(names, "exprs", std.u64.MAX)
+            if exprs_arg.is_none() { exprs_arg = argument(names, "expr", std.u64.MAX) }
+            if name == "source" && exprs_arg is .Some(ei) {
+                let exprs = args[ei]
+                let scope: u64 = 0
+                if argument(names, "local", 1) is .Some(j) {
+                    if args[j].kind is .Environment { scope = args[j].id }
+                    else if condition_true(args[j])? { scope = env }
+                }
+                let last = Value {}
+                let last_vis = false
+                for i in 0..exprs.len() {
+                    let item = exprs.at(i)
+                    if echo { emit_output(mut s, "$prompt${deparse_value(item)}\n")? }
+                    let root = install_language(mut s, item, 0)?
+                    last = eval(mut s, scope, root)?
+                    last_vis = s.visible
+                    if echo && last_vis { emit_output(mut s, render(last))? }
+                }
+                s.visible = false
+                return Value { kind: .List, names: ["value", "visible"], items: [last, logical(last_vis)] }
+            }
             let path = canonical(s.heap.files, x.text(0))
             let text = file_text(s.heap.files, path)?
             if name == "dget" { return eval_text(mut s, env, text)? }

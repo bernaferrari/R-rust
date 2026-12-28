@@ -9,6 +9,28 @@ priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: s
             s.visible = true
             Value { kind: .List,names: ["value","visible"],items: [value,logical(visible)] }
         }
+        "withAutoprint" => {
+            let select = handler_expr(call)?
+            let prompt = (s.options.lookup("prompt") ?? string("> ")).text(0)
+            let expr_id = call.args[select]
+            let node = s.code[expr_id].clone()
+            let stmts: Vec<u64> = if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].text == "{" {
+                let list: Vec<u64> = []
+                for i in 1..node.args.len() { list.push(node.args[i]) }
+                list
+            } else { [expr_id] }
+            let last = Value {}
+            let last_vis = false
+            for sid in stmts {
+                let q = quoted(mut s, env, sid, "quote", 0)?
+                emit_output(mut s, "$prompt${deparse_value(q)}\n")?
+                last = eval(mut s, env, sid)?
+                last_vis = s.visible
+                if last_vis { emit_output(mut s, render(last))? }
+            }
+            s.visible = false
+            Value { kind: .List, names: ["value", "visible"], items: [last, logical(last_vis)] }
+        }
         "capture.output" => capture_output(mut s,env,call)?
         "suppressMessages" | "suppressWarnings" | "suppressPackageStartupMessages" =>
             suppress_condition(mut s,env,call,name)?

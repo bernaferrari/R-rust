@@ -242,8 +242,16 @@ priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
             let cond = args[0]
             let msg = condition_access(mut s,env,cond,"conditionMessage")?.text(0)
             let location = condition_access(mut s,env,cond,"conditionCall")?
-            let text = if location.kind == .Null { "Error : $msg\n" }
-                else { "Error in ${deparse_value(location)} : $msg\n" }
+            if location.kind == .Null {
+                let dtc = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
+                let ci = name_index(cond.names, "call", false)
+                if ci != NA_INDEX { cond.items[ci] = dtc }
+            }
+            let try_call_text = if s.current_call is .Some(cid) && cid < s.code.len() { syntax_text(s, cid, 0) } else { "" }
+            let text = if !try_call_text.is_empty() && (location.kind == .Null || deparse_value(location).starts_with("doTryCatch(")) {
+                "Error in $try_call_text : $msg\n"
+            } else if location.kind == .Null { "Error : $msg\n" }
+            else { "Error in ${deparse_value(location)} : $msg\n" }
             s.last_error = text.clone()
             let silent = if argument(call.names,"silent",1) is .Some(i) {
                 condition_true(eval(mut s,env,call.args[i+1])?)?
