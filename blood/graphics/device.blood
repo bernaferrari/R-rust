@@ -9,11 +9,24 @@ priv struct Device {
     idle: Vec<PlotSurface> = []
 }
 
+priv struct GridFrame {
+    name: str
+    path: str
+    width: f64
+    height: f64
+    angle: f64
+    clip: bool
+    transform: Vec<f64>
+    spec: Value
+}
+
 priv struct PlotSurface {
     display: Vec<Value> = []
     recording: bool = true
     views: Vec<Viewport> = []
     view_specs: Vec<Value> = []
+    grid_stack: Vec<GridFrame> = []
+    grid_tree: Vec<GridFrame> = []
     number: u64 = 2
     kind: str = "svg"
     discard: bool = false

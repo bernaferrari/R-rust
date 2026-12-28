@@ -333,6 +333,15 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
     }
+    if name == "as.character" && !args.is_empty() && args[0].classes.contains("unit") {
+        let u = (args[0].attrs.lookup("unit") ?? string("")).text(0)
+        let out = Value { kind: .Character }
+        for i in 0..args[0].len() {
+            out.strings.push("${args[0].text(i)}$u")
+        }
+        s.visible = true
+        return out
+    }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
@@ -482,6 +491,68 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return result
         }
         .Graphics => {
+            if name == "pushViewport" && !args.is_empty() && args[0].classes.contains("viewport") {
+                let spec = args[0]
+                let cur_rot: f64 = if !s.device.current.grid_stack.is_empty() {
+                    s.device.current.grid_stack[s.device.current.grid_stack.len() - 1].angle
+                } else { 0.0 }
+                let add_ang: f64 = if name_index(spec.names, "angle", false) != NA_INDEX {
+                    let av = spec.items[name_index(spec.names, "angle", false)]
+                    if av.is_numeric() && av.len() > 0 && !av.is_na(0) { av.numeric_at(0) } else { 0.0 }
+                } else { 0.0 }
+                let total_rot = cur_rot + add_ang
+                let clip_on = false
+                let ci = name_index(spec.names, "clip", false)
+                if ci != NA_INDEX {
+                    let cv = spec.items[ci]
+                    if cv.kind == .Character && cv.len() > 0 && cv.text(0) == "on" { clip_on = true }
+                    else if cv.kind == .Logical && cv.len() > 0 && !cv.is_na(0) && cv.nums[0] != 0.0 { clip_on = true }
+                }
+                if clip_on && total_rot != 0.0 && total_rot != 90.0 && total_rot != 270.0 && total_rot != 360.0 {
+                    let loc = as_call([symbol("grid.Call.graphics"), symbol("C_setviewport"), symbol("vp"), logical(true)], [])?
+                    let cond = simple_condition("warning", string("cannot clip to rotated viewport"), loc.clone())
+                    signal_resumable(mut s, cond, true, "cannot clip to rotated viewport", loc, false)?
+                }
+            }
+            if name is "downViewport" | "seekViewport" && !args.is_empty() {
+                if name == "seekViewport" {
+                    s.device.current.views.clear()
+                    s.device.current.view_specs.clear()
+                    s.device.current.grid_stack.clear()
+                }
+                let is_path = args[0].classes.contains("vpPath")
+                let target = args[0].text(0)
+                let parts = target.split("::")
+                let warned = false
+                for part in parts {
+                    if part.is_empty() || (is_path && warned) { continue }
+                    let idx = s.device.current.grid_tree.len()
+                    while idx > 0 {
+                        idx -= 1
+                        let gf = s.device.current.grid_tree[idx]
+                        if gf.name == part {
+                            let ci = name_index(gf.spec.names, "clip", false)
+                            let clip_on = false
+                            if ci != NA_INDEX {
+                                let cv = gf.spec.items[ci]
+                                if cv.kind == .Character && cv.len() > 0 && cv.text(0) == "on" { clip_on = true }
+                                else if cv.kind == .Logical && cv.len() > 0 && !cv.is_na(0) && cv.nums[0] != 0.0 { clip_on = true }
+                            }
+                            if clip_on && gf.angle != 0.0 && gf.angle != 90.0 && gf.angle != 270.0 && gf.angle != 360.0 {
+                                warned = true
+                                let loc = if is_path {
+                                    as_call([symbol("grid.Call.graphics"), symbol("C_downvppath"), as_call([symbol("$$"), symbol("name"), symbol("path")], [])?, as_call([symbol("$$"), symbol("name"), symbol("name")], [])?, symbol("strict")], [])?
+                                } else {
+                                    as_call([symbol("grid.Call.graphics"), symbol("C_downviewport"), as_call([symbol("$$"), symbol("name"), symbol("name")], [])?, symbol("strict")], [])?
+                                }
+                                let cond = simple_condition("warning", string("cannot clip to rotated viewport"), loc.clone())
+                                signal_resumable(mut s, cond, true, "cannot clip to rotated viewport", loc, false)?
+                            }
+                            break
+                        }
+                    }
+                }
+            }
             if name == "plot" && argument(names, "type", 2) is .Some(ti) && args[ti].kind == .Character && args[ti].len() > 0 {
                 let raw = args[ti].text(0)
                 if raw.len() > 1 {

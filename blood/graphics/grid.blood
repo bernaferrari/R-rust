@@ -3,10 +3,67 @@ namespace rblood
 priv fn grid_operation(name: str) -> bool {
     name is "grid.newpage" | "grid.rect" | "grid.text" | "grid.lines" | "grid.points" | "grid.circle" |
         "grid.polygon" | "grid.segments" | "grid.draw" | "grid.raster" | "rasterImage" |
-        "unit" | "gpar" | "viewport" | "pushViewport" | "popViewport" | "upViewport" |
-        "downViewport" | "seekViewport" | "current.viewport" |
+        "unit" | "is.unit" | "gpar" | "viewport" | "vpPath" | "grid.layout" | "pushViewport" | "popViewport" | "upViewport" |
+        "downViewport" | "seekViewport" | "current.viewport" | "current.rotation" | "current.transform" |
+        "deviceLoc" | "deviceDim" |
         "grob" | "rectGrob" | "textGrob" | "linesGrob" | "pointsGrob" | "circleGrob" |
         "gTree" | "gList" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight"
+}
+
+priv fn grid_identity() -> Vec<f64> {
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+// Multiply row-vector 3x3 column-major matrices: A * B
+priv fn grid_mat_mul(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(9, 0.0)
+    for col in 0..3 {
+        for row in 0..3 {
+            let s: f64 = 0.0
+            for k in 0..3 { s += a[row + k * 3] * b[k + col * 3] }
+            out[row + col * 3] = s
+        }
+    }
+    out
+}
+
+priv fn grid_inches(x: Value, span_in: f64, i: u64) -> f64 fails { Error } {
+    if !x.is_numeric() || x.len() == 0 || x.is_na(i % x.len()) { fail Error { message: "invalid unit" } }
+    let value = x.numeric_at(i % x.len())
+    if !value.is_finite() { fail Error { message: "non-finite grid coordinate" } }
+    let unit = x.attrs.lookup("unit") ?? string("npc")
+    match unit.text(0) {
+        "npc" | "native" => value * span_in
+        "inches" | "inch" => value
+        "cm" => value / 2.54
+        "mm" => value / 25.4
+        "points" | "pt" => value / 72.0
+        _ => fail Error { message: "unsupported grid unit" }
+    }
+}
+
+priv fn grid_just_val(j: Value, idx: u64) -> f64 {
+    if j.kind == .Character && j.len() > 0 {
+        let s = j.text(idx % j.len())
+        if s is "left" | "bottom" { return 0.0 }
+        if s is "right" | "top" { return 1.0 }
+        return 0.5
+    }
+    if j.is_numeric() && j.len() > 0 && !j.is_na(idx % j.len()) {
+        return j.numeric_at(idx % j.len())
+    }
+    0.5
+}
+
+priv fn grid_top(d: PlotSurface) -> GridFrame {
+    if !d.grid_stack.is_empty() { return d.grid_stack[d.grid_stack.len() - 1].clone() }
+    GridFrame {
+        name: "ROOT", path: "ROOT",
+        width: d.width / 72.0, height: d.height / 72.0,
+        angle: 0.0, clip: false,
+        transform: grid_identity(),
+        spec: Value { kind: .List, classes: ["viewport"], names: ["name"], items: [string("ROOT")] }
+    }
 }
 
 priv fn raster_value(x: Value, maximum: f64) -> Value fails { Error } {
@@ -84,6 +141,22 @@ priv fn grid_view(d: PlotSurface) -> Viewport {
 }
 
 priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "is.unit" {
+        return logical(!args.is_empty() && args[0].classes.contains("unit"))
+    }
+    if name == "vpPath" {
+        let parts: Vec<str> = []
+        for a in args { if a.kind == .Character { for s in a.strings { parts.push(s.clone()) } } }
+        let out = string(std.text.join(parts, "::"))
+        out.classes = ["vpPath", "path"]
+        return out
+    }
+    if name == "grid.layout" {
+        let nrow = checked_count(io_number(args, names, "nrow", 0, 1.0))?
+        let ncol = checked_count(io_number(args, names, "ncol", 1, 1.0))?
+        let out = Value { kind: .List, classes: ["grid.layout"], names: ["nrow", "ncol"], items: [integer(nrow.to_i64()), integer(ncol.to_i64())] }
+        return out
+    }
     if name == "unit" {
         if args.len() < 2 || !args[0].is_numeric() { fail Error { message: "invalid unit" } }
         let out = args[0].clone()
@@ -91,18 +164,66 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         out.attrs.insert("unit",args[1].clone())
         return out
     }
+    if name == "current.rotation" {
+        let top = grid_top(device.current)
+        return number(top.angle)
+    }
+    if name == "current.transform" {
+        let top = grid_top(device.current)
+        return Value { kind: .Double, dim: [3, 3], nums: top.transform.clone() }
+    }
+    if name == "deviceLoc" || name == "deviceDim" {
+        let is_loc = name == "deviceLoc"
+        if args.len() < 2 || !args[0].classes.contains("unit") || !args[1].classes.contains("unit") {
+            let msg = if is_loc { "'x' and 'y' must be units and 'device' must be logical" }
+                else { "'w' and 'h' must be units and 'device' must be logical" }
+            fail Error { message: msg }
+        }
+        let value_only = io_flag(args, names, "valueOnly", 2, false)
+        let dev_idx = argument(names, "device", 3)
+        if dev_idx is .Some(di) && (args[di].kind != .Logical || args[di].len() == 0 || args[di].is_na(0)) {
+            let msg = if is_loc { "'x' and 'y' must be units and 'device' must be logical" }
+                else { "'w' and 'h' must be units and 'device' must be logical" }
+            fail Error { message: msg }
+        }
+        let to_dev = io_flag(args, names, "device", 3, false)
+        let top = grid_top(device.current)
+        let m = top.transform
+        let n = std.num.max(args[0].len(), args[1].len())
+        let scale: f64 = if to_dev { 72.0 } else { 1.0 }
+        let rx = Value { kind: .Double }
+        let ry = Value { kind: .Double }
+        for i in 0..n {
+            let u = grid_inches(args[0], top.width, i)?
+            let v = grid_inches(args[1], top.height, i)?
+            let gx = u * m[0] + v * m[1] + (if is_loc { m[2] } else { 0.0 })
+            let gy = u * m[3] + v * m[4] + (if is_loc { m[5] } else { 0.0 })
+            rx.nums.push(gx * scale)
+            ry.nums.push(gy * scale)
+        }
+        if !value_only {
+            rx.classes = ["simpleUnit", "unit", "unit_v2"]
+            rx.attrs.insert("unit", string("inches"))
+            ry.classes = ["simpleUnit", "unit", "unit_v2"]
+            ry.attrs.insert("unit", string("inches"))
+        }
+        return Value { kind: .List, names: if is_loc { ["x", "y"] } else { ["w", "h"] }, items: [rx, ry] }
+    }
     if name is "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" {
         if args.len() < 2 { fail Error { message: "invalid unit conversion arguments" } }
         let target = args[1].text(0)
-        let span = if name is "convertY" | "convertHeight" { device.current.height } else { device.current.width }
-        let npc = grid_coordinate(args[0], span, 0)?
+        let top = grid_top(device.current)
+        let span_in = if name is "convertY" | "convertHeight" { top.height } else { top.width }
+        let inches = grid_inches(args[0], span_in, 0)?
         let val = match target {
-            "inches" | "inch" => npc * span / 72.0
-            "cm" => npc * span * 2.54 / 72.0
-            "mm" => npc * span * 25.4 / 72.0
-            "points" | "pt" => npc * span
-            _ => npc
+            "inches" | "inch" => inches
+            "cm" => inches * 2.54
+            "mm" => inches * 25.4
+            "points" | "pt" => inches * 72.0
+            _ => inches / span_in
         }
+        let value_only = io_flag(args, names, "valueOnly", 2, false)
+        if value_only { return number(val) }
         let out = number(val)
         out.classes = ["simpleUnit", "unit", "unit_v2"]
         out.attrs.insert("unit", string(target))
@@ -124,6 +245,30 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
             let keep = if n >= count { 0u64 } else { count - n }
             device.current.views.truncate(keep)
             device.current.view_specs.truncate(keep)
+            device.current.grid_stack.truncate(keep)
+        } else {
+            let target = if !args.is_empty() { args[0].text(0) } else { "" }
+            if name == "seekViewport" {
+                device.current.views.clear()
+                device.current.view_specs.clear()
+                device.current.grid_stack.clear()
+            }
+            // Restore matching saved viewport frame from grid_tree (most recent first)
+            let parts = target.split("::")
+            for part in parts {
+                if part.is_empty() { continue }
+                let idx = device.current.grid_tree.len()
+                while idx > 0 {
+                    idx -= 1
+                    let gf = device.current.grid_tree[idx]
+                    if gf.name == part {
+                        device.current.grid_stack.push(gf.clone())
+                        device.current.view_specs.push(gf.spec.clone())
+                        device.current.views.push(Viewport { left: 0.0, top: 0.0, right: gf.width * 72.0, bottom: gf.height * 72.0 })
+                        break
+                    }
+                }
+            }
         }
         return Value {}
     }
@@ -134,6 +279,21 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
             let fields = ["x","y","width","height","just","gp","clip","mask","xscale","yscale","angle","layout","layout.pos.row","layout.pos.col","name"]
             if out.names.is_empty() { out.names = Vec.filled(args.len(),"") }
             for i in 0..std.num.min(fields.len(),out.names.len()) { if out.names[i].is_empty() { out.names[i] = fields[i].clone() } }
+            let ai = name_index(out.names, "angle", false)
+            if ai != NA_INDEX {
+                let av = out.items[ai]
+                if !av.is_numeric() || av.len() != 1 || av.is_na(0) || !av.numeric_at(0).is_finite() {
+                    fail Error { message: "invalid 'angle' in viewport" }
+                }
+            }
+            let ci = name_index(out.names, "clip", false)
+            if ci != NA_INDEX {
+                let cv = out.items[ci]
+                let ok = if cv.kind == .Character && cv.len() == 1 { cv.text(0) is "on" | "inherit" | "off" }
+                    else if cv.kind == .Logical && cv.len() == 1 && !cv.is_na(0) { true }
+                    else { false }
+                if !ok { fail Error { message: "invalid 'clip' value" } }
+            }
         }
         return out
     }
@@ -143,6 +303,8 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         begin_page(mut device.current,mut files,unit,unit)?
         device.current.views.clear()
         device.current.view_specs.clear()
+        device.current.grid_stack.clear()
+        device.current.grid_tree.clear()
         if name == "grid.newpage" { return Value {} }
     }
     if name == "current.viewport" {
@@ -157,6 +319,7 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         let keep = if n == 0 { 0u64 } else { count-n }
         device.current.views.truncate(keep)
         device.current.view_specs.truncate(keep)
+        device.current.grid_stack.truncate(keep)
         return Value {}
     }
     if name == "rasterImage" {
@@ -172,11 +335,67 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
     if name == "pushViewport" {
         if args.is_empty() || !args[0].classes.contains("viewport") { fail Error { message: "expected a viewport" } }
         let spec = args[0]
-        let x = grid_coordinate(model_field(spec,"x") ?? number(0.5),w,0)?
-        let y = grid_coordinate(model_field(spec,"y") ?? number(0.5),h,0)?
-        let width = grid_coordinate(model_field(spec,"width") ?? number(1.0),w,0)?
-        let height = grid_coordinate(model_field(spec,"height") ?? number(1.0),h,0)?
-        if !(width > 0.0 && height > 0.0) { fail Error { message: "invalid viewport size" } }
+        let parent = grid_top(device.current)
+        let pw = parent.width
+        let ph = parent.height
+        let x_in = grid_inches(model_field(spec,"x") ?? number(0.5), pw, 0)?
+        let y_in = grid_inches(model_field(spec,"y") ?? number(0.5), ph, 0)?
+        let width_in = grid_inches(model_field(spec,"width") ?? number(1.0), pw, 0)?
+        let height_in = grid_inches(model_field(spec,"height") ?? number(1.0), ph, 0)?
+        let row_v = model_field(spec, "layout.pos.row") ?? Value {}
+        let col_v = model_field(spec, "layout.pos.col") ?? Value {}
+        let p_layout = model_field(parent.spec, "layout") ?? Value {}
+        if p_layout.classes.contains("grid.layout") && row_v.is_numeric() && col_v.is_numeric() && row_v.len() > 0 && col_v.len() > 0 {
+            let nrow = (model_field(p_layout, "nrow") ?? integer(1)).numeric_at(0)
+            let ncol = (model_field(p_layout, "ncol") ?? integer(1)).numeric_at(0)
+            let r = row_v.numeric_at(0)
+            let c = col_v.numeric_at(0)
+            width_in = pw / ncol
+            height_in = ph / nrow
+            x_in = (c - 0.5) * width_in
+            y_in = (nrow - r + 0.5) * height_in
+        }
+        if !(width_in > 0.0 && height_in > 0.0) { fail Error { message: "invalid viewport size" } }
+        let just = model_field(spec, "just") ?? Value {}
+        let hj = grid_just_val(just, 0)
+        let vj = if just.len() >= 2 { grid_just_val(just, 1) } else { 0.5 }
+        if p_layout.classes.contains("grid.layout") && row_v.is_numeric() && col_v.is_numeric() && row_v.len() > 0 && col_v.len() > 0 {
+            let nrow = (model_field(p_layout, "nrow") ?? integer(1)).numeric_at(0)
+            let ncol = (model_field(p_layout, "ncol") ?? integer(1)).numeric_at(0)
+            let r = row_v.numeric_at(0)
+            let c = col_v.numeric_at(0)
+            x_in = (c - 1.0) * width_in
+            y_in = (nrow - r) * height_in
+            hj = 0.0
+            vj = 0.0
+        }
+        let ang_v = model_field(spec, "angle") ?? number(0.0)
+        let ang = if ang_v.is_numeric() && ang_v.len() > 0 && !ang_v.is_na(0) { ang_v.numeric_at(0) } else { 0.0 }
+        let rad = ang * 0.017453292519943295
+        let cos_a = rad.cos()
+        let sin_a = rad.sin()
+        // Local anchor point (hj*width_in, vj*height_in) maps to parent (x_in, y_in)
+        let ox = hj * width_in
+        let oy = vj * height_in
+        let tx = x_in - (ox * cos_a - oy * sin_a)
+        let ty = y_in - (ox * sin_a + oy * cos_a)
+        // Row-vector transform stored column-major: [[cos, sin, 0], [-sin, cos, 0], [tx, ty, 1]]
+        let local_m: Vec<f64> = [cos_a, -sin_a, tx, sin_a, cos_a, ty, 0.0, 0.0, 1.0]
+        let world_m = grid_mat_mul(local_m, parent.transform)
+        let vp_name = (model_field(spec, "name") ?? string("")).text(0)
+        let vp_path = if parent.path == "ROOT" { vp_name.clone() } else { "${parent.path}::$vp_name" }
+        let gf = GridFrame {
+            name: vp_name.clone(), path: vp_path,
+            width: width_in, height: height_in,
+            angle: parent.angle + ang, clip: false,
+            transform: world_m, spec: spec.clone()
+        }
+        device.current.grid_stack.push(gf.clone())
+        if !vp_name.is_empty() { device.current.grid_tree.push(move gf) }
+        let x = x_in / pw
+        let y = y_in / ph
+        let width = width_in / pw
+        let height = height_in / ph
         device.current.views.push(Viewport { left: plot_x(v,x-width/2.0),right: plot_x(v,x+width/2.0),
             bottom: plot_y(v,y-height/2.0),top: plot_y(v,y+height/2.0) })
         device.current.view_specs.push(spec.clone())

@@ -18,7 +18,7 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
     if name is "dev.control" | "replayPlot" { return false }
     if name is "recordPlot" | "dev.displaylist" { return true }
     if color_operation(name) { return name != "palette" || args.is_empty() }
-    if name is "viewport" | "unit" | "gpar" | "current.viewport" { return true }
+    if name is "viewport" | "unit" | "is.unit" | "gpar" | "vpPath" | "grid.layout" | "current.viewport" | "current.rotation" | "current.transform" | "deviceLoc" | "deviceDim" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" { return true }
     if name == "par" {
         if args.len() == 1 && args[0].kind == .List { return false }
         for tag in names { if !tag.is_empty() && tag != "no.readonly" { return false } }

@@ -91,7 +91,7 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "compiler" => ["cmpfun","cmpfile","loadcmp","compile","compilePKGS","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
         "parallel" => ["nextRNGStream","nextRNGSubStream"]
         "splines" => ["splineDesign","spline.des"]
-        "grid" => ["grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","gpar","viewport","pushViewport","popViewport","current.viewport"]
+        "grid" => ["grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","is.unit","gpar","viewport","vpPath","grid.layout","pushViewport","popViewport","upViewport","downViewport","seekViewport","current.viewport","current.rotation","current.transform","deviceLoc","deviceDim","convertUnit","convertX","convertY","convertWidth","convertHeight"]
         "graphics" => ["rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
         "grDevices" => ["chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","palette","palette.colors","colors","colours","rainbow","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]

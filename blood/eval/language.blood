@@ -383,7 +383,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         }
         "dput" => {
             let path = io_string(args, names, "file", 1, "")
-            let text = "${wrap_dump(dput_text(x))}\n"
+            let text = "${dput_formatted(x, 60)}\n"
             if argument(names,"file",1) is .Some(i) && args[i].classes.contains("connection") {
                 stream_write(mut s,args[i],text)?
             } else if path.is_empty() { emit_output(mut s,text)? }
@@ -431,6 +431,185 @@ priv fn missing_argument(s: Runtime, env: u64, name: str) -> Error {
 
 // R's default deparse cutoff is a soft break after a completed element.
 // Delimiters in quoted strings, escaped identifiers and nested calls are data.
+// GNU R deparse.c DeparseBuf model (col, indent, cutoff).
+priv struct DeparseBuf {
+    out: str = ""
+    col: u64 = 0
+    indent: u64 = 0
+    cutoff: u64 = 60
+}
+
+priv fn db_push(mut db: DeparseBuf, s: str) {
+    db.out.push(s)
+    if s.contains("\n") {
+        let parts = s.split("\n")
+        db.col = parts[parts.len() - 1].len()
+    } else {
+        db.col += s.len()
+    }
+}
+
+priv fn db_newline(mut db: DeparseBuf) {
+    db.out.push("\n")
+    let pad = "    ".repeat(db.indent)
+    db.out.push(pad)
+    db.col = pad.len()
+}
+
+priv fn dput_element_text(v: Value, i: u64, has_non_na: bool) -> str {
+    if v.is_na(i) {
+        return match v.kind {
+            .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
+            .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
+            .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
+            .Complex => if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
+            _ => "NA"
+        }
+    }
+    match v.kind {
+        .Character => quote_string(v.text(i))
+        .Integer => "${v.text(i)}L"
+        .Raw => "0x${v.text(i)}"
+        .Double => decimal(v.nums[i], 15)
+        .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
+        _ => v.text(i)
+    }
+}
+
+priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
+    if v.len() == 0 {
+        db_push(mut db, "${storage_name(v.kind)}(0)")
+        return
+    }
+    let has_non_na = false
+    for i in 0..v.len() { if !v.is_na(i) { has_non_na = true; break } }
+    let has_na_name = false
+    for i in 0..v.name_na.len() { if v.name_na[i] { has_na_name = true; break } }
+    let int_seq = false
+    if v.kind is .Integer && v.na.is_empty() && v.len() > 1 {
+        let by = v.nums[1] - v.nums[0]
+        let ok = by.abs() == 1.0
+        for i in 1..v.len() { if v.nums[i] != v.nums[i - 1] + by { ok = false; break } }
+        int_seq = ok
+    }
+    if v.kind is .Raw {
+        if v.len() == 1 && v.names.is_empty() {
+            db_push(mut db, "as.raw(0x${v.text(0)})")
+            return
+        }
+        db_push(mut db, "as.raw(")
+    }
+    if v.len() == 1 && v.names.is_empty() {
+        db_push(mut db, dput_element_text(v, 0, has_non_na))
+        if v.kind is .Raw { db_push(mut db, ")") }
+        return
+    }
+    if int_seq && v.names.is_empty() {
+        db_push(mut db, "${v.text(0)}:${v.text(v.len() - 1)}")
+        return
+    }
+    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name {
+        db_push(mut db, "structure(${v.text(0)}:${v.text(v.len() - 1)}, names = ")
+        let nm_v = Value { kind: .Character, strings: v.names.clone(), na: v.name_na.clone() }
+        dput_write_atomic(mut db, nm_v)
+        db_push(mut db, ")")
+        return
+    }
+    if has_na_name && !v.names.is_empty() && v.names.len() == v.len() {
+        db_push(mut db, "structure(")
+        let plain = v.clone()
+        plain.names.clear()
+        plain.name_na.clear()
+        dput_write_atomic(mut db, plain)
+        db_push(mut db, ", names = ")
+        let nm_v = Value { kind: .Character, strings: v.names.clone(), na: v.name_na.clone() }
+        dput_write_atomic(mut db, nm_v)
+        db_push(mut db, ")")
+        return
+    }
+    db_push(mut db, "c(")
+    for i in 0..v.len() {
+        let nm = v.names.get_cloned(i) ?? ""
+        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na)}" }
+            else { dput_element_text(v, i, has_non_na) }
+        if i > 0 {
+            db_push(mut db, ",")
+            if db.col >= db.cutoff {
+                db_newline(mut db)
+            } else {
+                db_push(mut db, " ")
+            }
+        }
+        db_push(mut db, piece)
+    }
+    if db.col >= db.cutoff { db_newline(mut db) }
+    db_push(mut db, ")")
+    if v.kind is .Raw { db_push(mut db, ")") }
+}
+
+priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
+    if x.s4 { db_push(mut db, deparse_instance(x)); return }
+    if x.kind is .Language | .Symbol {
+        db_push(mut db, if top { "quote(${deparse_value(x)})" } else { deparse_value(x) })
+        return
+    }
+    if x.kind is .Null | .Builtin | .Environment | .Closure | .Expression | .ExternalPtr | .WeakRef | .Missing {
+        db_push(mut db, deparse_value(x))
+        return
+    }
+    let attrs = attributes(x)
+    let has_struct = false
+    for i in 0..attrs.len() {
+        if attrs.names[i] != "names" { has_struct = true; break }
+    }
+    if has_struct { db_push(mut db, "structure(") }
+    if x.kind is .List {
+        let head = if x.pairlist { "pairlist(" } else { "list(" }
+        db_push(mut db, head)
+        let lbreak = false
+        for i in 0..x.items.len() {
+            if i > 0 {
+                if db.col > db.cutoff {
+                    db_push(mut db, ",")
+                    if !lbreak {
+                        lbreak = true
+                        db.indent += 1
+                    }
+                    db_newline(mut db)
+                } else {
+                    db_push(mut db, ", ")
+                }
+            }
+            let nm = x.names.get_cloned(i) ?? ""
+            if !nm.is_empty() {
+                db_push(mut db, "${quote_name(nm)} = ")
+            }
+            dput_write_value(mut db, x.items[i], false)
+        }
+        if lbreak {
+            db.indent -= 1
+        }
+        db_push(mut db, ")")
+    } else {
+        dput_write_atomic(mut db, x)
+    }
+    if has_struct {
+        for i in 0..attrs.len() {
+            if attrs.names[i] == "names" { continue }
+            db_push(mut db, ", ${quote_name(attrs.names[i])} = ")
+            dput_write_value(mut db, attrs.items[i], false)
+        }
+        db_push(mut db, ")")
+    }
+}
+
+priv fn dput_formatted(x: Value, cutoff: u64) -> str {
+    if x.s4 { return wrap_dump(deparse_instance(x)) }
+    let db = DeparseBuf { cutoff }
+    dput_write_value(mut db, x, true)
+    db.out
+}
+
 priv fn wrap_dump(text: str) -> str {
     if text.len() <= 60 { return text.clone() }
     let out = ""
