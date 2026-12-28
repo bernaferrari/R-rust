@@ -46,6 +46,9 @@ priv fn tapply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> V
     if !simplify || answers.is_empty() { kind = .List }
     let out = Value { kind, dim: index.dim.clone() }
     out.attrs.insert("dimnames", index.dimnames.clone())
+    if kind == .List && index.dim.len() == 1 && !index.dimnames.items.is_empty() && index.dimnames.items[0].len() == index.size {
+        out.names = index.dimnames.items[0].strings.clone()
+    }
     for j in 0..index.size {
         if kind == .List { out.items.push(answers.remove(j) ?? Value {}) }
         else if answers.remove(j) is .Some(value) { append_element(mut out, value, 0) }

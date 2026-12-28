@@ -87,7 +87,7 @@ priv fn tensor_product(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         let f = if fun.kind == .Character {
             let key = fun.text(0)
             if locate_binding(s, env, key).is_none() && !is_builtin(key) && !is_special(key) {
-                fail Error { message: "object '$key' of mode 'function' was not found" }
+                return lookup_failure(mut s, env, key, .Get("function"))?
             }
             lookup_symbol(mut s, env, key, true)?
         } else { function_value(mut s, env, fun)? }

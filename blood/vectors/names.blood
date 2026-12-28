@@ -49,6 +49,11 @@ priv fn column_names(input: Vec<str>, sanitize: bool, unique: bool, allow_unders
 priv fn repair_names(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let sanitize = name == "make.names"
     if !sanitize && args[0].kind != .Character { fail Error { message: "'names' must be a character vector" } }
+    if sanitize && argument(names, "allow_", 2) is .Some(ai) {
+        if args[ai].kind != .Logical || args[ai].len() != 1 || args[ai].is_na(0) {
+            fail Error { message: "invalid 'allow_' value" }
+        }
+    }
     let unique = !sanitize || io_flag(args, names, "unique", 1, false)
     let allow = io_flag(args, names, "allow_", 2, true)
     if !sanitize {
@@ -59,6 +64,85 @@ priv fn repair_names(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         }
     }
     let sep = if sanitize { "." } else { string_arg(args, names, "sep", 1, ".") }
-    let labels = Vec.from_fn(args[0].len()) { i => factor_label(args[0], i) }
-    Value { kind: .Character, strings: column_names(labels, sanitize, unique, allow, sep) }
+    let n = args[0].len()
+    let labels = Vec.from_fn(n) { i =>
+        if args[0].is_na(i) { "NA" } else if args[0].kind == .List {
+            let item = args[0].items[i]
+            if item.len() == 1 { factor_label(item, 0) }
+            else {
+                let parts: Vec<str> = []
+                for j in 0..item.len() { parts.push(factor_label(item, j)) }
+                std.text.join(parts, ":")
+            }
+        } else { factor_label(args[0], i) }
+    }
+    let out_strings = if sanitize && unique {
+        // Reserve syntactic matches first, then non-NA repaired names, then NA repaired names.
+        let labels2 = labels.map { s => syntactic_name(s, allow) }
+        let taken: Set<str> = Set.new()
+        for label in labels2 { let _ = taken.insert(label.clone()) }
+        let next: Map<str, u64> = Map.new()
+        for pass in 0..3 {
+            for i in 0..labels.len() {
+                let is_na = args[0].is_na(i)
+                let exact = labels[i] == labels2[i] && !is_na
+                let hit = if pass == 0 { exact } else if pass == 1 { !exact && !is_na } else { is_na }
+                if !hit { continue }
+                let key = labels2[i].clone()
+                let n = next.lookup(key) ?? 0
+                if n == 0 { next.insert(move key, 1); continue }
+                loop {
+                    let candidate = "$key$sep$n"
+                    n += 1
+                    if taken.insert(candidate.clone()) { labels2[i] = move candidate; break }
+                }
+                next.insert(move key, n)
+            }
+        }
+        labels2
+    } else {
+        column_names(labels, sanitize, unique, allow, sep)
+    }
+    let out = Value { kind: .Character, strings: out_strings }
+    if !sanitize {
+        // GNU R make.unique: the first NA_character_ stays NA and does not collide with literal "NA";
+        // subsequent NA_character_ values use the "NA" counter ("NA.2", ...).
+        let first_na = true
+        let na_idx: Vec<u64> = []
+        for i in 0..n {
+            if args[0].is_na(i) {
+                if first_na {
+                    first_na = false
+                    out.mark_na(i)
+                    out.strings[i] = ""
+                } else {
+                    na_idx.push(i)
+                }
+            }
+        }
+        // Re-run deduplication on non-first-NA entries only
+        let clean: Vec<str> = []
+        let map_pos: Vec<u64> = []
+        for i in 0..n {
+            if args[0].is_na(i) && out.is_na(i) { continue }
+            clean.push(labels[i].clone())
+            map_pos.push(i)
+        }
+        let resolved = column_names(clean, false, unique, allow, sep)
+        for k in 0..map_pos.len() {
+            out.strings[map_pos[k]] = resolved[k].clone()
+        }
+        // Now bump any remaining NA duplicates past existing "NA..." names.
+        let used: Set<str> = Set.new()
+        for i in 0..n { if !out.is_na(i) && !na_idx.contains(i) { let _ = used.insert(out.strings[i].clone()) } }
+        let cnt: u64 = 1
+        for i in na_idx {
+            loop {
+                let cand = "NA$sep$cnt"
+                cnt += 1
+                if used.insert(cand.clone()) { out.strings[i] = cand; break }
+            }
+        }
+    }
+    out
 }

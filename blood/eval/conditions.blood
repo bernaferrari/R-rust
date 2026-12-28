@@ -171,13 +171,79 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
             if name == "print" && args[0].classes.contains("condition") { write_condition(mut s,env,args[0])? }
+            else if name == "print" && args[0].classes.contains("by") {
+                let obj = args[0]
+                let dim = obj.dim
+                let dn = obj.attrs.lookup("dimnames") ?? Value {}
+                let gname = if dn.kind == .List && !dn.names.is_empty() && !dn.names[0].is_empty() { dn.names[0].clone() } else { "INDICES" }
+                let glabels = if dn.kind == .List && !dn.items.is_empty() { dn.items[0].strings.clone() } else { [] }
+                let w = (s.options.lookup("width") ?? integer(80)).numeric_at(0).clamp(20.0, 200.0).to_u64()
+                let sep = "-".repeat(std.num.min(60, if w > 18 { w - 18 } else { 20 }))
+                let out = ""
+                let n = if obj.kind == .List { obj.items.len() } else { obj.len() }
+                for i in 0..n {
+                    if i > 0 { out.push("$sep\n") }
+                    let lbl = glabels.get_cloned(i) ?? "${i + 1}"
+                    out.push("$gname: $lbl\n")
+                    let item = if obj.kind == .List { obj.items[i].clone() } else { obj.at(i) }
+                    print_value(mut out, item, "", PrintOptions { digits: 7 })
+                }
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[0].classes.contains("summary.aov") {
+                let obj = args[0]
+                let out = ""
+                if !obj.items.is_empty() {
+                    let tbl = obj.items[0]
+                    let rn = tbl.attrs.lookup("row.names") ?? Value {}
+                    let col_names = tbl.names
+                    out.push("            Df Sum Sq Mean Sq F value Pr(>F)\n")
+                    for r in 0..frame_rows(tbl) {
+                        let rname = rn.text(r)
+                        let pad = " ".repeat(if rname.len() < 11 { 11 - rname.len() } else { 1 })
+                        out.push("$rname$pad")
+                        for c in 0..tbl.items.len() {
+                            let col = tbl.items[c]
+                            if col.is_na(r) {
+                                out.push("      ")
+                            } else {
+                                let v = col.numeric_at(r)
+                                if c == 0 {
+                                    let t = "${v.round_ties_even().to_i64()}"
+                                    out.push(" ${" ".repeat(if t.len() < 2 { 2 - t.len() } else { 0 })}$t")
+                                } else if c == 1 {
+                                    let t = decimal(v, 5)
+                                    out.push(" ${" ".repeat(if t.len() < 6 { 6 - t.len() } else { 0 })}$t")
+                                } else if c == 2 {
+                                    let t = decimal(v, 5)
+                                    out.push(" ${" ".repeat(if t.len() < 7 { 7 - t.len() } else { 0 })}$t")
+                                } else if c == 3 {
+                                    let t = std.text.fmt_f64_fixed_ties_even(v, 3)
+                                    out.push(" ${" ".repeat(if t.len() < 7 { 7 - t.len() } else { 0 })}$t")
+                                } else if c == 4 {
+                                    let t = std.text.fmt_f64_fixed_ties_even(v, 4)
+                                    let stars = if v < 0.001 { " ***" } else if v < 0.01 { " **" } else if v < 0.05 { " *" } else if v < 0.1 { " ." } else { "" }
+                                    out.push(" ${" ".repeat(if t.len() < 6 { 6 - t.len() } else { 0 })}$t$stars")
+                                } else { out.push(" ${decimal(v, 5)}") }
+                            }
+                        }
+                        out.push("\n")
+                    }
+                    out.push("---\nSignif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1\n")
+                }
+                emit_output(mut s, out)?
+            }
             else if name == "print" && args[0].classes.contains("htest") {
                 let obj = args[0]
                 let mi = name_index(obj.names, "method", false)
                 let method = if mi != NA_INDEX { obj.items[mi].text(0) } else { "" }
                 let di = name_index(obj.names, "data.name", false)
                 let dname = if di != NA_INDEX { obj.items[di].text(0) } else { "" }
-                let out = "\n\t$method\n\ndata:  $dname\n"
+                let out = if method.len() > 55 && method.ends_with(" correction") {
+                    "\n\t${method[0..(method.len() - 11)]}\n\tcorrection\n\ndata:  $dname\n"
+                } else {
+                    "\n\t$method\n\ndata:  $dname\n"
+                }
                 let parts: Vec<str> = []
                 let si = name_index(obj.names, "statistic", false)
                 if si != NA_INDEX && obj.items[si].len() > 0 {
@@ -193,10 +259,79 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 }
                 let pvi = name_index(obj.names, "p.value", false)
                 if pvi != NA_INDEX && obj.items[pvi].len() > 0 {
-                    let pv = obj.items[pvi]
-                    parts.push("p-value = ${decimal(pv.numeric_at(0), 5)}")
+                    let pv = obj.items[pvi].numeric_at(0)
+                    let ptxt = if pv < 2.2e-16 { "< 2.2e-16" } else { decimal(pv, 4) }
+                    parts.push("p-value = $ptxt")
                 }
-                out.push("${std.text.join(parts, ", ")}\n\n")
+                out.push("${std.text.join(parts, ", ")}\n")
+                let ai = name_index(obj.names, "alternative", false)
+                let ni = name_index(obj.names, "null.value", false)
+                if ai != NA_INDEX && obj.items[ai].len() > 0 {
+                    let alt = obj.items[ai].text(0)
+                    if ni != NA_INDEX && obj.items[ni].len() == 1 {
+                        let nv = obj.items[ni]
+                        let nlabel = nv.names.get_cloned(0) ?? "value"
+                        let op = match alt { "two.sided" => "is not equal to", "less" => "is less than", _ => "is greater than" }
+                        out.push("alternative hypothesis: true $nlabel $op ${decimal(nv.numeric_at(0), 5)}\n")
+                    } else {
+                        out.push("alternative hypothesis: $alt\n")
+                    }
+                }
+                let ci = name_index(obj.names, "conf.int", false)
+                if ci != NA_INDEX && obj.items[ci].len() == 2 {
+                    let cval = obj.items[ci]
+                    let lvl = (cval.attrs.lookup("conf.level") ?? number(0.95)).numeric_at(0) * 100.0
+                    let lo = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(0), 6)
+                    let hi = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(1), 6)
+                    if cval.numeric_at(0).abs() < 1.0 && cval.numeric_at(1).abs() < 1.0 {
+                        lo = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(0), 7)
+                        hi = std.text.fmt_f64_fixed_ties_even(cval.numeric_at(1), 7)
+                    }
+                    let cw = std.num.max(lo.len(), hi.len())
+                    let pl = " ".repeat(cw - lo.len())
+                    let ph = " ".repeat(cw - hi.len())
+                    out.push("${decimal(lvl, 3)} percent confidence interval:\n $pl$lo $ph$hi\n")
+                }
+                let ei = name_index(obj.names, "estimate", false)
+                if ei != NA_INDEX && obj.items[ei].len() > 0 {
+                    let ev = obj.items[ei]
+                    out.push("sample estimates:\n")
+                    print_value(mut out, ev, "", PrintOptions { digits: 7 })
+                }
+                out.push("\n")
+                emit_output(mut s, out)?
+            }
+            else if name == "print" && args[0].classes.contains("stepfun") {
+                let obj = args[0]
+                let call_val = obj.attrs.lookup("call") ?? Value {}
+                let call_txt = if call_val.kind != .Null { deparse_value(call_val) } else { "" }
+                let out = "Step function\n"
+                if !call_txt.is_empty() { out.push("Call: $call_txt\n") }
+                let env_id = s.closures[obj.id].env
+                if env_id < s.frames.len() {
+                    let xv = plain_binding(s, env_id, "x") ?? Value {}
+                    let yv = plain_binding(s, env_id, "y") ?? Value {}
+                    let nx = xv.len()
+                    let ny = yv.len()
+                    if nx > 0 {
+                        let xs: Vec<str> = []
+                        for i in 0..std.num.min(6, nx) {
+                            let d = decimal(xv.numeric_at(i), 6)
+                            let p = if d.len() < 6 { " ".repeat(6 - d.len()) } else { "" }
+                            xs.push("$p$d")
+                        }
+                        out.push(" x[1:$nx] = ${std.text.join(xs, ", ")}\n")
+                    }
+                    if ny > 0 {
+                        let ys: Vec<str> = []
+                        for i in 0..std.num.min(6, ny) {
+                            let d = decimal(yv.numeric_at(i), 6)
+                            let p = if d.len() < 6 { " ".repeat(6 - d.len()) } else { "" }
+                            ys.push("$p$d")
+                        }
+                        out.push("$ny plateau levels = ${std.text.join(ys, ", ")}\n")
+                    }
+                }
                 emit_output(mut s, out)?
             }
             else if name == "print" && args[0].classes.contains("warnings") { emit_output(mut s,format_warnings(args[0]))? }

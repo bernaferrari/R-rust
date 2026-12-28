@@ -107,6 +107,92 @@ priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name == "which" && !args.is_empty() && args[0].kind == .Logical && io_flag(args, names, "arr.ind", 1, false) && args[0].dim.len() >= 2 {
+        let x = args[0]
+        let dims = x.dim
+        let ndim = dims.len()
+        let hits: Vec<u64> = []
+        for i in 0..x.len() {
+            if !x.is_na(i) && !x.is_nan(i) && x.nums[i] != 0.0 { hits.push(i) }
+        }
+        let nrow = hits.len()
+        let out = Value { kind: .Integer, dim: [nrow, ndim], nums: Vec.filled(nrow * ndim, 0.0) }
+        for r in 0..nrow {
+            let rem = hits[r]
+            for d in 0..ndim {
+                out.nums[r + d * nrow] = (rem % dims[d] + 1).to_f64()
+                rem /= dims[d]
+            }
+        }
+        if io_flag(args, names, "useNames", 2, true) {
+            let rn = Value {}
+            if x.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() >= 1 && dn.items[0].len() == dims[0] {
+                let rnames = Value { kind: .Character }
+                for r in 0..nrow {
+                    let row_i = hits[r] % dims[0]
+                    rnames.strings.push(dn.items[0].text(row_i))
+                }
+                rn = rnames
+            }
+            let cn = Value { kind: .Character, strings: if ndim == 2 { ["row", "col"] } else { Vec.from_fn(ndim) { d => "dim${d + 1}" } } }
+            out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn] })
+        }
+        s.visible = true
+        return out
+    }
+    if name == "summary" && !args.is_empty() && args[0].kind == .List && args[0].classes.is_empty() {
+        let x = args[0]
+        let n = x.items.len()
+        let out = Value { kind: .Character, classes: ["summaryDefault", "table"], dim: [n, 3] }
+        let rn: Vec<str> = []
+        let max_len_w: u64 = 0
+        for i in 0..n {
+            let lw = "${x.items[i].len()}".len()
+            if lw > max_len_w { max_len_w = lw }
+        }
+        for i in 0..n {
+            rn.push(x.names.get_cloned(i) ?? "")
+            let ls = "${x.items[i].len()}"
+            let pad = if ls.len() < max_len_w { " ".repeat(max_len_w - ls.len()) } else { "" }
+            out.strings.push("$pad$ls")
+        }
+        for i in 0..n {
+            let item = x.items[i]
+            let cls = if item.classes.is_empty() { "-none-" } else { item.classes[0].clone() }
+            out.strings.push(cls)
+        }
+        for i in 0..n {
+            let item = x.items[i]
+            let md = if item.kind is .Integer | .Double { "numeric" } else if item.kind is .Closure | .Builtin { "function" } else { storage_name(item.kind) }
+            out.strings.push(md)
+        }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [Value { kind: .Character, strings: rn }, Value { kind: .Character, strings: ["Length", "Class", "Mode"] }] })
+        s.visible = true
+        return out
+    }
+    if name is "which.min" | "which.max" | "cumsum" | "cumprod" && !args.is_empty() && args[0].kind == .Character {
+        let coerced = coerce_vector(args[0], .Double)
+        let bad = false
+        for i in 0..args[0].len() {
+            if !args[0].is_na(i) && coerced.is_na(i) { bad = true; break }
+        }
+        if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
+    }
+    if name is "min" | "max" | "range" && !args.is_empty() && args[0].kind == .Character && args[0].len() == 0 {
+        if name == "range" {
+            signal(mut s, "warning", "no non-missing arguments, returning NA")?
+            signal(mut s, "warning", "no non-missing arguments, returning NA")?
+        } else {
+            signal(mut s, "warning", "no non-missing arguments, returning NA")?
+        }
+    }
+    if name == "make.names" && !args.is_empty() && !args[0].classes.is_empty() {
+        if builtin_dispatch(mut s, env, "as.character", [args[0].clone()], [""])? is .Some(ch) {
+            let fixed = args.clone()
+            fixed[0] = ch
+            return vectors(name, fixed, names)? ?? Value {}
+        }
+    }
     if name == "solve" && !args.is_empty() && args[0].classes.contains("qr") {
         let q = args[0].clone()
         let qr_m = model_field(q, "qr")?
@@ -169,6 +255,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
         return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
+    }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("aov") {
+        return stats_extended_builtin(mut s, env, "summary.aov", args, names)?
     }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("connection") {
         return connection_summary(s.heap.files,args[0])?
@@ -679,7 +768,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return series_builtin(name,args,names)?
         }
         .Optimization => return optimizer_builtin(mut s,env,name,args,names)?
-        .Descriptive => return descriptive_builtin(mut s,env,name,args,names)?
+        .Descriptive => {
+            let out = descriptive_builtin(mut s,env,name,args,names)?
+            if (name is "ecdf" | "stepfun") && s.current_call is .Some(cid) && cid < s.code.len() {
+                out.attrs.insert("call", quoted(mut s, env, cid, "quote", 0)?)
+            }
+            return out
+        }
         .Calendar => {
             let zone = s.heap.files.variables.lookup("TZ") ?? "UTC"
             if zone.is_empty() { zone = "UTC" }
@@ -909,6 +1004,18 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
             let res = numeric(name, args, names)?
+            if res is .Some(v) && v.classes.contains("htest") && !v.names.contains("data.name") &&
+                s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].args.len() >= 2 {
+                let dname = if name == "prop.test" && s.code[cid].args.len() >= 3 {
+                    "${syntax_text(s, s.code[cid].args[1], 0)} out of ${syntax_text(s, s.code[cid].args[2], 0)}"
+                } else {
+                    syntax_text(s, s.code[cid].args[1], 0)
+                }
+                let h = v.clone()
+                h.names.push("data.name")
+                h.items.push(string(dname))
+                res = .Some(h)
+            }
             if res is .Some(v) && name is "log" | "log10" | "log2" | "log1p" | "sqrt" | "gamma" | "lgamma" | "asin" | "acos" | "acosh" | "atanh" | "factorial" | "lfactorial" | "beta" | "lbeta" {
                 let any_nan = false
                 for i in 0..v.len() { if v.is_nan(i) { any_nan = true; break } }

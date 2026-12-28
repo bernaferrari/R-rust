@@ -13,6 +13,7 @@ priv fn row_numbers(n: u64) -> Value {
 priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let frame = Value { kind: .List, classes: ["data.frame"] }
     let n: u64 = 0
+    let matrix_rn: Vec<str> = []
     for i in 0..args.len() {
         let name = names.get_cloned(i) ?? ""
         if name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
@@ -31,6 +32,8 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             let ncols = args[i].dim[1]
             n = std.num.max(n, nrows)
             let col_labels = axis_labels(args[i], 1)
+            let row_labels = axis_labels(args[i], 0)
+            if matrix_rn.is_empty() && row_labels.len() == nrows && nrows > 0 { matrix_rn = move row_labels }
             for j in 0..ncols {
                 let col = gather(args[i], Vec.from_fn<u64>(nrows) { r => r + j * nrows }, false)
                 let inner = col_labels.get_cloned(j) ?? (if ncols == 1 && !name.is_empty() { name.clone() } else { "X${i+1}.${j+1}" })
@@ -62,7 +65,9 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             col = move repeated
         }
     }
-    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) { args[i].clone() } else { row_numbers(n) }
+    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) { args[i].clone() }
+        else if !matrix_rn.is_empty() && matrix_rn.len() == n { Value { kind: .Character, strings: move matrix_rn } }
+        else { row_numbers(n) }
     if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }
     frame.attrs.insert("row.names", move rows)
     frame

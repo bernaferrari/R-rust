@@ -303,7 +303,7 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
         return
     }
     if is_calendar(v) { print_calendar(mut out, v, options); return }
-    if v.classes.contains("summaryDefault") {
+    if v.classes.contains("summaryDefault") && v.dim.len() < 2 {
         let display = Value { kind: .Character }
         let fields = print_fields(v,0,v.len(),false,options)
         for i in 0..v.len() {
@@ -331,7 +331,7 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
                 }
                 out.push("\n\n")
             }
-            print_matrix(mut out, v, page * size, options)
+            print_matrix(mut out, v, page * size, if v.classes.contains("summaryDefault") { PrintOptions { digits: options.digits, quote: false } } else { options })
             if v.dim.len() > 2 { out.push("\n") }
         }
     } else if v.dim.len() == 1 {

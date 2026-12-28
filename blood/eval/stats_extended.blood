@@ -1068,6 +1068,12 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     pcol,
                 ],
             }
+            let rn_label = "g"
+            let call_val = fit.attrs.lookup("call") ?? model_field(fit, "call")?
+            if call_val.kind == .Language && call_val.items.len() >= 2 && call_val.items[1].kind == .Language && call_val.items[1].items.len() >= 3 {
+                rn_label = deparse_value(call_val.items[1].items[2])
+            }
+            tbl.attrs.insert("row.names", Value { kind: .Character, strings: [rn_label, "Residuals"] })
             return Value { kind: .List, classes: ["summary.aov", "listof"], items: [tbl] }
         }
         "model.tables" => {

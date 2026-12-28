@@ -72,7 +72,16 @@ priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     if name == "do.call" { return do_call(mut s,env,args,names)? }
     if name is "tapply" | "by" {
         let answer = tapply(mut s, env, args, names)?
-        if name == "by" { answer.classes = ["by"] }
+        if name == "by" {
+            answer.classes = ["by"]
+            if args.len() >= 2 && args[1].kind != .List && s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].args.len() >= 3 {
+                let glabel = syntax_text(s, s.code[cid].args[2], 0)
+                if answer.attrs.lookup("dimnames") is .Some(dn) && dn.kind == .List && dn.items.len() == 1 {
+                    dn.names = [glabel]
+                    answer.attrs.insert("dimnames", dn)
+                }
+            }
+        }
         return answer
     }
     if name != "Filter" || args.len() < 2 { fail Error { message: "too few arguments to '$name'" } }

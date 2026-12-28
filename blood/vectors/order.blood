@@ -248,7 +248,9 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         if stride > MAX_LENGTH { fail Error { message: "vector too large" } }
         for i in 0..stride { indices.push(i / each) }
     }
-    gather(x, indices, name == "rep")
+    let out = gather(x, indices, name == "rep")
+    if name == "rep" && out.len() == 0 && !x.names.is_empty() { out.empty_names = true }
+    out
 }
 
 priv fn rank_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

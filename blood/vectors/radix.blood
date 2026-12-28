@@ -59,7 +59,7 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         return result
     }
     let mode = string_arg(args, names, "format", 4, if x.kind == .Integer { "d" } else if x.kind == .Character { "s" } else { "g" })
-    if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "d" | "i") { fail Error { message: "invalid format" } }
+    if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "d" | "i") { fail Error { message: "'format' must be one of {\"f\",\"e\",\"E\",\"g\",\"G\", \"fg\", \"s\"}" } }
     let digits = checked_length(numeric_arg(args, names, "digits", 2, if mode == "d" { 0.0 } else { 4.0 }))?
     let flags = string_arg(args, names, "flag", 5, "")
     let w = numeric_arg(args, names, "width", 1, (digits+1).to_f64())
@@ -75,6 +75,16 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         alternate: flags.contains("#")
     }
     for i in 0..x.len() { result.strings.push(format_conversion(spec, x, i)?) }
+    if mode != "s" {
+        let maxw: u64 = 0
+        for s in result.strings { if s.len() > maxw { maxw = s.len() } }
+        for i in 0..result.strings.len() {
+            let trimmed = result.strings[i].trim()
+            if (trimmed is "NA" | "NaN" | "Inf" | "-Inf") && result.strings[i].len() < maxw {
+                result.strings[i] = "${" ".repeat(maxw - result.strings[i].len())}${result.strings[i]}"
+            }
+        }
+    }
     let has_marks = argument(names, "big.mark", std.u64.MAX).is_some() ||
         argument(names, "decimal.mark", std.u64.MAX).is_some() ||
         argument(names, "small.mark", std.u64.MAX).is_some()

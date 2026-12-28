@@ -28,7 +28,9 @@ priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         _ => {}
     }
     let .Some(k) = argument(names, "x", 0) else { fail Error { message: "argument \"x\" is missing, with no default" } }
-    let x = args[k]
+    let x = if args[k].kind == .Character && (name is "which.min" | "which.max" | "cumsum" | "cumprod" | "cummin" | "cummax") {
+        coerce_vector(args[k], .Double)
+    } else { args[k].clone() }
     if !x.is_numeric() && x.kind != .Null { fail Error { message: "argument must be numeric" } }
     match name {
         "which" | "which.min" | "which.max" => math_which(name, x)?
