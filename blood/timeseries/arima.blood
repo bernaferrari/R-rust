@@ -31,7 +31,8 @@ priv fn arima_fit(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         if method == "CSS" { fail Error { message: "conditional sum of squares requires complete observations" } }
         method = "ML"
     }
-    if string_arg(args,names,"optim.method",11,"BFGS") != "BFGS" { fail Error { message: "only BFGS is available" } }
+    let opt_method = string_arg(args,names,"optim.method",11,"BFGS")
+    if !(opt_method is "BFGS" | "Nelder-Mead" | "CG" | "L-BFGS-B") { fail Error { message: "unsupported ARIMA optimization method '$opt_method'" } }
     let order = arima_order(args,names,axis.rate)?
     let lost = order.d+order.period*order.sd
     if observed <= lost { fail Error { message: "too few non-missing observations" } }

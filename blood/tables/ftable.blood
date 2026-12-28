@@ -1,0 +1,37 @@
+namespace rblood
+
+// Pure Blood implementation of stats::ftable and stats::write.ftable.
+priv fn make_ftable(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing table argument" } }
+    let x = args[0]
+    let _ = names
+    if x.classes.contains("ftable") { return x.clone() }
+    let dims = if x.dim.is_empty() { [x.len()] } else { x.dim.clone() }
+    let nr: u64 = 1
+    let nc = dims[dims.len() - 1]
+    for i in 0..(dims.len() - 1) { nr *= dims[i] }
+    let out = Value {
+        kind: x.kind,
+        dim: [nr, nc],
+        nums: x.nums.clone(),
+        classes: ["ftable"],
+    }
+    if x.attrs.lookup("dimnames") is .Some(dn) {
+        out.attrs.insert("col.vars", dn.items.get_cloned(dn.items.len() - 1) ?? Value {})
+    }
+    out
+}
+
+priv fn write_ftable(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing ftable argument" } }
+    let x = args[0]
+    let text = render(x)
+    let path = io_string(args, names, "file", 1, "")
+    if path.is_empty() || path == "-" {
+        emit_output(mut s, text)?
+    } else {
+        file_cat(mut s.heap.files, path, text, io_flag(args, names, "append", 4, false))?
+    }
+    s.visible = false
+    x.clone()
+}

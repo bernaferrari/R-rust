@@ -7,7 +7,7 @@ priv const PACKAGE_LIBRARY: str = "/rport/builtin-library"
 priv const PACKAGE_COMPAT_VERSION: str = "4.7.0"
 
 priv fn standard_packages() -> Vec<str> {
-    ["base","compiler","datasets","grDevices","graphics","grid","methods","parallel","splines","stats","tools","utils"]
+    ["base","compiler","datasets","grDevices","graphics","grid","methods","parallel","splines","stats","stats4","tools","utils"]
 }
 
 priv fn package_identifier(pkg: str) -> bool {

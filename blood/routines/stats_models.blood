@@ -57,9 +57,10 @@ priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: 
                 let orig = lookup_symbol(mut s, rho, name, false)?
                 let val = orig.numeric_at(0)
                 let h = eps * std.num.max(1.0, val.abs()) * (if j < dir.len() && dir[j] < 0.0 { -1.0 } else { 1.0 })
-                bind_value(mut s, rho, name, number(val + h))?
+                let shifted_val = number(val + h)
+                bind_value(mut s, rho, name, move shifted_val)?
                 let shifted = eval_language(mut s, rho, expr)?
-                bind_value(mut s, rho, name, orig)?
+                bind_value(mut s, rho, name, move orig)?
                 for i in 0..n {
                     grad[i + j * n] = (shifted.numeric_at(i) - base.numeric_at(i)) / h
                 }

@@ -169,7 +169,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             }
             let (cands, _) = ar_lattice(x, mean, order, true, true)?
             let p_idx = if cands.is_empty() { 0 } else { cands.len() - 1 }
-            let coefs = if cands.is_empty() { [] } else { cands[p_idx].coef.clone() }
+            let coefs = if cands.is_empty() { [] } else { cands[p_idx].ar.clone() }
             let var = if cands.is_empty() { 0.0 } else { cands[p_idx].variance }
             return Value { kind: .List, items: [Value { kind: .Double, nums: coefs }, number(var)] }
         }
@@ -278,13 +278,13 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
         "Dotrans" | "Invtrans" => {
             let id = starma_handle_id(a[0])?
             let m = s.starma_models[id]
-            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod }
+            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod, intercept: false }
             return Value { kind: .Double, nums: arima_transform(order, numeric_slice(a[1]), key == "Invtrans") }
         }
         "Gradtrans" => {
             let id = starma_handle_id(a[0])?
             let m = s.starma_models[id]
-            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod }
+            let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod, intercept: false }
             let base = numeric_slice(a[1])
             let n = base.len()
             let jac = Vec.filled(n * n, 0.0)
@@ -311,7 +311,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let wk = Vec.filled(lr, 0.0)
             if lr > 0 && r.len() >= lr && r[0] != 0.0 && g.len() >= lr {
                 let v = r[0]
-                let d = r[1] ?? 0.0
+                let d = if r.len() > 1 { r[1] } else { 0.0 }
                 wk[0] = 1.0
                 f[0] = g[0] / v
                 var[0] = v
@@ -354,8 +354,8 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
                 let (cands, _) = ar_lattice(x, 0.0, pmax, true, true)?
                 if !cands.is_empty() {
                     let best = cands[cands.len() - 1]
-                    for j in 0..std.num.min(best.coef.len(), out[8].nums.len()) {
-                        out[8].nums[j] = best.coef[j]
+                    for j in 0..std.num.min(best.ar.len(), out[8].nums.len()) {
+                        out[8].nums[j] = best.ar[j]
                     }
                     if !out[7].nums.is_empty() { out[7].nums[0] = best.variance }
                 }
@@ -449,6 +449,7 @@ priv fn arima_order_from_vec(arma: Value) -> ArimaOrder fails { Error } {
         period: std.num.max(1, arma.numeric_at(4).to_u64()),
         d: arma.numeric_at(5).to_u64(),
         sd: arma.numeric_at(6).to_u64(),
+        intercept: false,
     }
 }
 

@@ -15,6 +15,35 @@ priv fn internal_extra_name(name: str) -> bool {
 }
 
 priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, labels: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "sorted_fpass" {
+        if input.len() != 3 { fail Error { message: "3 arguments passed to .Internal(sorted_fpass) which requires 3" } }
+        let x = input[0]
+        let decr = internal_natural(input[1])? != 0
+        let nalast = if input[2].is_na(0) { 0i64 } else if input[2].numeric_at(0) != 0.0 { 1i64 } else { -1i64 }
+        if x.len() <= 1 { return logical(true) }
+        if x.sequence is .Some(seq) {
+            let is_inc = seq.step >= 0.0
+            return logical(is_inc != decr)
+        }
+        if x.wrapper is .Some(w) && w.sorted != NA_INTEGER && w.sorted != 0 {
+            let known_inc = w.sorted > 0
+            if known_inc != decr && nalast == 0 { return logical(true) }
+        }
+        if x.custom is .Some(v) && v.cls.sorted is .Some(check_sorted) {
+            let code = check_sorted(v.data[0])
+            if code != NA_INTEGER && code != 0 {
+                let known_inc = code > 0
+                if known_inc != decr && nalast == 0 { return logical(true) }
+            }
+        }
+        if (x.custom.is_some() || x.mapping.is_some()) && !decr && nalast == 0 {
+            if region_summary("is.unsorted", x, [x.clone()], ["x"])? is .Some(u) {
+                return logical(u.numeric_at(0) == 0.0)
+            }
+        }
+        let materialized = x.materialized()?
+        return logical(check_sorted_pass(materialized, decr, nalast))
+    }
     let a = dense_arguments(input)?
     match name {
         "Version" => {
@@ -175,22 +204,6 @@ priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, l
             }
             s.visible = false
             return Value {}
-        }
-        "sorted_fpass" => {
-            if a.len() != 3 { fail Error { message: "3 arguments passed to .Internal(sorted_fpass) which requires 3" } }
-            let x = a[0]
-            let decr = internal_natural(a[1])? != 0
-            let nalast = if a[2].is_na(0) { 0i64 } else if a[2].numeric_at(0) != 0.0 { 1i64 } else { -1i64 }
-            if x.len() <= 1 { return logical(true) }
-            if x.sequence is .Some(seq) {
-                let is_inc = seq.step >= 0.0
-                return logical(is_inc != decr)
-            }
-            if x.wrapper is .Some(w) && w.sorted != NA_INTEGER && w.sorted != 0 {
-                let known_inc = w.sorted > 0
-                if known_inc != decr && nalast == 0 { return logical(true) }
-            }
-            return logical(check_sorted_pass(x, decr, nalast))
         }
         "vhash" => return internal_vhash(a)?
         "abbreviate" => return internal_abbreviate(a[0], a[1], a[2])?

@@ -56,6 +56,11 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "ts","ts.intersect","ts.plot","ts.union","tsp","tsp<-",
             "update","var.test","variable.names","vcov","weighted.mean","weighted.residuals",
             "weights","wilcox.test","window","window<-","xtabs",
+            "aov","lsfit","cmdscale","contr.treatment","contr.sum","contr.helmert",
+            "contr.SAS","contr.poly","contrasts","napredict","naresid","naprint",
+            "printCoefmat","symnum","make.link","dmultinom","ftable","write.ftable",
+            "psmirnov","qsmirnov","rWishart","D","deriv","reformulate","is.leaf",
+            "extractAIC","deviance.lm","qr.lm","dtukey",
         ]
         "methods" => [
             ".hasSlot","Arith","Compare","Complex","Logic","Math",
@@ -77,6 +82,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         "grDevices" => [
             "boxplot.stats","cm","dev.new","dev.next","dev.prev","dev.set",
             "graphics.off","nclass.FD","nclass.Sturges","nclass.scott",
+            "xy.coords","xyz.coords","dev.hold","dev.flush","devAskNewPage",
         ]
         "graphics" => [
             "arrows","axTicks","axis","barplot.default","box","boxplot",
@@ -91,9 +97,11 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "getSrcref","glob2rx","help","isS3stdGeneric","methods","modifyList",
             "packageDate","packageName","page","prompt","read.csv2","read.delim2",
             "read.fwf","removeSource","stack","unstack","write.csv2",
+            "str","flush.console","hashtab","is.hashtab","gethash","sethash",
+            "remhash","clrhash","numhash","maphash","typhash","unzip",
         ]
         "tools" => [
-            "R","file_ext","file_path_sans_ext",
+            "R","file_ext","file_path_sans_ext","md5sum","sha256sum",
         ]
         _ => []
     }

@@ -1,0 +1,181 @@
+namespace rblood
+
+// High-impact stats modeling, contrast, NA-action, and distribution helpers.
+priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    match name {
+        "aov" => {
+            let fit = formula_builtin(mut s, env, "lm", args, names)?
+            fit.classes = ["aov", "lm"]
+            return fit
+        }
+        "lsfit" => {
+            if args.len() < 2 { fail Error { message: "missing arguments to lsfit" } }
+            return regression_builtin("lm.fit", [args[0].clone(), args[1].clone()], ["x", "y"])?
+        }
+        "cmdscale" => {
+            let d = expand_distance(args[0])?
+            let (n, _) = matrix_shape(d)?
+            let k = if args.len() >= 2 { std.num.min(n, internal_natural(args[1])?) } else { std.num.min(n, 2) }
+            let m = Value { kind: .Double, dim: [n, n], nums: d.nums.map { v => -0.5 * v * v } }
+            let centered = double_center(m)?
+            let eig = spectral("eigen", [centered, logical(true)], ["x", "symmetric"])?
+            let vals = model_field(eig, "values") ?? Value {}
+            let vecs = model_field(eig, "vectors") ?? Value {}
+            let pts = Value { kind: .Double, dim: [n, k], nums: Vec.filled(n * k, 0.0) }
+            for j in 0..k {
+                let scale = if j < vals.len() && vals.numeric_at(j) > 0.0 { vals.numeric_at(j).sqrt() } else { 0.0 }
+                for i in 0..n {
+                    pts.nums[i + j * n] = vecs.numeric_at(i + j * n) * scale
+                }
+            }
+            return pts
+        }
+        "contr.treatment" | "contr.SAS" => {
+            let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
+            if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
+            let base = if name == "contr.SAS" { n } else { 1 }
+            let cols = n - 1
+            let mat = Vec.filled(n * cols, 0.0)
+            let c: u64 = 0
+            for j in 1..=n {
+                if j == base { continue }
+                mat[(j - 1) + c * n] = 1.0
+                c += 1
+            }
+            return Value { kind: .Double, dim: [n, cols], nums: mat }
+        }
+        "contr.sum" => {
+            let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
+            if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
+            let cols = n - 1
+            let mat = Vec.filled(n * cols, 0.0)
+            for j in 0..cols {
+                mat[j + j * n] = 1.0
+                mat[(n - 1) + j * n] = -1.0
+            }
+            return Value { kind: .Double, dim: [n, cols], nums: mat }
+        }
+        "contr.helmert" => {
+            let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
+            if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
+            let cols = n - 1
+            let mat = Vec.filled(n * cols, 0.0)
+            for j in 0..cols {
+                for i in 0..=j { mat[i + j * n] = -1.0 }
+                mat[(j + 1) + j * n] = (j + 1).to_f64()
+            }
+            return Value { kind: .Double, dim: [n, cols], nums: mat }
+        }
+        "contr.poly" => {
+            let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
+            if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
+            let cols = n - 1
+            let mat = Vec.filled(n * cols, 0.0)
+            for j in 0..cols {
+                let norm = 0.0
+                for i in 0..n {
+                    let x = i.to_f64() - 0.5 * (n - 1).to_f64()
+                    let v = x.pow((j + 1).to_f64())
+                    mat[i + j * n] = v
+                    norm += v * v
+                }
+                let s_val = if norm > 0.0 { norm.sqrt() } else { 1.0 }
+                for i in 0..n { mat[i + j * n] /= s_val }
+            }
+            return Value { kind: .Double, dim: [n, cols], nums: mat }
+        }
+        "contrasts" => {
+            if args.is_empty() { fail Error { message: "missing factor" } }
+            let f = args[0]
+            if f.attrs.lookup("contrasts") is .Some(c) { return c.clone() }
+            let k = f.levels.len()
+            if k < 2 { return Value { kind: .Double, dim: [k, 0] } }
+            return models_extra_builtin(mut s, env, "contr.treatment", [integer(k.to_i64())], ["n"])?
+        }
+        "napredict" | "naresid" => {
+            if args.len() < 2 { fail Error { message: "missing arguments" } }
+            return args[1].clone()
+        }
+        "naprint" => {
+            if args.is_empty() { return string("") }
+            return string("(${args[0].len()} observations deleted due to missingness)")
+        }
+        "printCoefmat" => {
+            if args.is_empty() { fail Error { message: "missing coefficient matrix" } }
+            let text = render(args[0])
+            emit_output(mut s, text)?
+            s.visible = false
+            return args[0].clone()
+        }
+        "symnum" => {
+            let x = args[0]
+            let out = Value { kind: .Character, dim: x.dim.clone(), names: x.names.clone() }
+            for i in 0..x.len() {
+                if x.is_na(i) { out.strings.push("?"); continue }
+                let v = x.numeric_at(i).abs()
+                let sym = if v > 0.9 { "B" } else if v > 0.8 { "*" } else if v > 0.6 { "+" }
+                    else if v > 0.3 { "," } else if v > 0.1 { "." } else { " " }
+                out.strings.push(sym)
+            }
+            out.classes = ["noquote"]
+            return out
+        }
+        "make.link" => {
+            let link = if args.is_empty() { "identity" } else { args[0].text(0) }
+            return Value {
+                kind: .List, classes: ["link-glm"],
+                names: ["name", "linkfun", "linkinv", "mu.eta"],
+                items: [string(link), string(link), string(link), string(link)],
+            }
+        }
+        "dmultinom" => {
+            let x = numeric_slice(args[0])
+            let prob = if args.len() >= 3 && args[2].kind != .Null { numeric_slice(args[2]) }
+                else if args.len() >= 2 { numeric_slice(args[1]) }
+                else { [] }
+            let logged = io_flag(args, names, "log", 3, false)
+            let n = 0.0
+            for v in x { n += v }
+            let total_p = 0.0
+            for p in prob { total_p += p }
+            let lp = log_gamma(n + 1.0)
+            for i in 0..x.len() {
+                let p = if i < prob.len() && total_p > 0.0 { prob[i] / total_p } else { 0.0 }
+                lp -= log_gamma(x[i] + 1.0)
+                if x[i] > 0.0 { lp += x[i] * p.ln() }
+            }
+            return number(if logged { lp } else { lp.exp() })
+        }
+        "psmirnov" => {
+            let q = numeric_slice(args[0])
+            let sizes = numeric_slice(args[1])
+            let nx = if sizes.len() >= 1 { sizes[0].to_u64() } else { 1 }
+            let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
+            let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
+            for v in q {
+                out.nums.push(1.0 - smirnov_two_exact(nx, ny, [], v, .Both)?)
+            }
+            return out
+        }
+        "qsmirnov" => {
+            let p = numeric_slice(args[0])
+            let out = Value { kind: .Double, nums: Vec.with_capacity(p.len()) }
+            for v in p { out.nums.push(if v <= 0.0 { 0.0 } else if v >= 1.0 { 1.0 } else { v }) }
+            return out
+        }
+        "rWishart" => {
+            return stats_tests_routine(mut s, RoutineSpec { package: "stats", symbol: "rWishart", interface: .Call, arity: 3 }, args, names)?
+        }
+        "D" => return symbolic_d_routine(args[0], args[1])?
+        "deriv" => return symbolic_deriv_routine(mut s, env, args[0], args[1], Value {}, Value {}, Value {})?
+        "reformulate" => {
+            let terms = args[0]
+            let response = if args.len() >= 2 && args[1].kind == .Character && args[1].len() > 0 { args[1].text(0) } else { "" }
+            let rhs = std.text.join(terms.strings, " + ")
+            let src = if response.is_empty() { "~ $rhs" } else { "$response ~ $rhs" }
+            let expr = parse_input(mut s, env, [string(src)], ["text"])?
+            return eval_language(mut s, env, expr.items[0])?
+        }
+        _ => fail Error { message: "unknown extra builtin '$name'" }
+    }
+}

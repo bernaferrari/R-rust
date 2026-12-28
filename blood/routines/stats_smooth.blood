@@ -141,7 +141,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let nb = internal_natural(a[0])?
             let x = numeric_slice(a[1])
             let pairs = lag_counts(x, nb)?
-            return Value { kind: .List, items: [number(pairs.distance), Value { kind: .Double, nums: pairs.counts }] }
+            return Value { kind: .List, items: [number(pairs.step), Value { kind: .Double, nums: pairs.distances }] }
         }
         "bw_den_binned" => {
             let bins = numeric_slice(a[0])
@@ -152,7 +152,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let d = a[2].numeric_at(0)
             let h = a[3].numeric_at(0)
             let counts = numeric_slice(a[1])
-            let pairs = PairCounts { n: n.to_f64(), distance: d, counts }
+            let pairs = PairCounts { step: d, n: n.to_f64(), distances: counts }
             let kind = if key == "bw_ucv" { "ucv" } else if key == "bw_bcv" { "bcv" } else if key == "bw_phi4" { "phi4" } else { "phi6" }
             return number(bandwidth_score(pairs, h, kind))
         }
