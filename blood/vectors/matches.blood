@@ -2,7 +2,7 @@ namespace rblood
 
 // Search results use one-based scalar positions except when useBytes is
 // explicit. Captures are optional per subject, including unmatched groups.
-priv fn match_coordinates(s: str, capture: Option<regex.Span>, bytes: bool) -> (f64, f64) fails { Error } {
+priv fn match_coordinates(s: str, capture: Option<MatchSpan>, bytes: bool) -> (f64, f64) fails { Error } {
     let .Some(span) = capture else { return (0.0, 0.0) }
     if bytes { return ((span.lo + 1).to_f64(), (span.hi - span.lo).to_f64()) }
     if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
@@ -14,11 +14,11 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
     let all = name == "gregexpr"
     let exec = name == "regexec"
     let pattern = args[0].text(0)
-    let bytes = io_flag(args, names, "useBytes", if exec { 4 } else { 5 }, false)
-    let fixed = io_flag(args, names, "fixed", if exec { 3 } else { 4 }, false)
-    let perl = io_flag(args, names, "perl", if exec { 5 } else { 3 }, false)
-    let fold = io_flag(args, names, "ignore.case", 2, false)
-    let pat = compile_pattern(pattern, fixed, perl, fold, bytes)?
+    let bytes = strict_bool_flag(args, names, "useBytes", if exec { 4 } else { 5 }, false)?
+    let fixed = strict_bool_flag(args, names, "fixed", if exec { 3 } else { 4 }, false)?
+    let perl = strict_bool_flag(args, names, "perl", if exec { 5 } else { 3 }, false)?
+    let fold = strict_bool_flag(args, names, "ignore.case", 2, false)?
+    let pat = compile_pattern(pattern, fixed, perl && !fixed, fold && !fixed, bytes)?
     let ascii = pattern.len() == pattern.char_count()
     let x = args[1]
     for i in 0..x.len() {
@@ -48,7 +48,7 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             let first = found.len()
             while offset <= text.len() {
                 let .Some(cap) = search_pattern(pat, text, offset) else { break }
-                let .Some(span) = cap.get(0) else { break }
+                let .Some(span) = match_get(cap, 0) else { break }
                 if !bytes && (!text.is_char_boundary(span.lo) || !text.is_char_boundary(span.hi)) {
                     fail Error { message: "invalid match boundary" }
                 }
@@ -58,7 +58,7 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
                 widths.nums.push(length.to_f64())
                 if exec || capture_matrix {
                     for j in 0..groups {
-                        let (at, size) = match_coordinates(text, cap.get(j+1), bytes)?
+                        let (at, size) = match_coordinates(text, match_get(cap, j+1), bytes)?
                         if exec { found.nums.push(at); widths.nums.push(size) }
                         else { starts.nums[i+j*x.len()] = at; lengths.nums[i+j*x.len()] = size }
                     }
@@ -158,6 +158,87 @@ priv fn extract_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             match_pieces(s, args[1], i, i + 1, invert)?
         }
         if out.kind == .List { out.items.push(move parts) } else { for j in 0..parts.len() { append_element(mut out, parts, j) } }
+    }
+    out
+}
+
+priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.len() < 3 { fail Error { message: "invalid match data" } }
+    let x = args[0]
+    let m = args[1]
+    if x.len() == 0 { return x.clone() }
+    if m.len() != x.len() { fail Error { message: "invalid match data" } }
+    let invert = strict_bool_flag(args, names, "invert", if args.len() >= 4 { 2 } else { std.u64.MAX }, false)?
+    let val_idx = argument(names, "value", args.len() - 1) ?? (args.len() - 1)
+    let val = args[val_idx]
+    let ili = m.kind == .List
+    if !ili && !invert {
+        let repl = coerce_vector(val, .Character)
+        for j in 0..repl.len() {
+            if repl.is_na(j) { fail Error { message: "missing replacement values are not allowed" } }
+        }
+        let ys: Vec<Value> = []
+        let np: u64 = 0
+        for i in 0..x.len() {
+            let parts = match_pieces(x.text(i), m, i, i + 1, 1.0)?
+            if parts.len() == 2 { np += 1 }
+            ys.push(move parts)
+        }
+        if np > 0 && repl.len() == 0 { fail Error { message: "must have replacement values for matches" } }
+        let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone() }
+        let k: u64 = 0
+        for i in 0..x.len() {
+            if ys[i].len() == 2 {
+                out.strings.push("${ys[i].strings[0]}${repl.strings[k % repl.len()]}${ys[i].strings[1]}")
+                k += 1
+            } else {
+                append_element(mut out, x, i)
+            }
+        }
+        return out
+    }
+    let val_list: Vec<Value> = []
+    if val.kind == .List {
+        for i in 0..val.len() {
+            let item = coerce_vector(val.items[i], .Character)
+            for j in 0..item.len() {
+                if item.is_na(j) { fail Error { message: "missing replacement values are not allowed" } }
+            }
+            val_list.push(move item)
+        }
+    } else {
+        let repl = coerce_vector(val, .Character)
+        for i in 0..repl.len() {
+            if repl.is_na(i) { fail Error { message: "missing replacement values are not allowed" } }
+            val_list.push(string(repl.strings[i]))
+        }
+    }
+    if val_list.is_empty() { fail Error { message: "value does not provide any replacement values" } }
+    let out = Value { kind: .Character, names: x.names.clone() }
+    for i in 0..x.len() {
+        let u = if !ili && invert && (m.is_na(i) || m.nums[i] < 0.0) {
+            Value { kind: .Character }
+        } else if ili {
+            match_pieces(x.text(i), m.items[i], 0, m.items[i].len(), if invert { 0.0 } else { 1.0 })?
+        } else {
+            match_pieces(x.text(i), m, i, i + 1, if invert { 0.0 } else { 1.0 })?
+        }
+        let v = val_list[i % val_list.len()]
+        let built = ""
+        if invert {
+            if v.len() == 0 { fail Error { message: "must have replacements for non-matches" } }
+            for k in 0..(u.len() + 1) {
+                built.push(v.strings[k % v.len()])
+                if k < u.len() { built.push(u.strings[k]) }
+            }
+        } else {
+            if u.len() > 1 && v.len() == 0 { fail Error { message: "must have replacements for matches" } }
+            for k in 0..u.len() {
+                built.push(u.strings[k])
+                if k + 1 < u.len() { built.push(v.strings[k % v.len()]) }
+            }
+        }
+        out.strings.push(move built)
     }
     out
 }

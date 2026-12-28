@@ -127,7 +127,7 @@ priv fn builtin_names(internal: bool) -> Value {
             "search","scan","save","sample","runif","rnorm","rlnorm","rhyper","rgeom","rgamma","rf",
             "rexp","returnValue","rep_len","rep.int","remove","regexpr","regexec","reg.finalizer",
             "readline","readLines","readDCF","readChar","readBin","rchisq","rcauchy","rbinom","rbind",
-            "rbeta","rawToChar","rawToBits","rawShift","rapply","rank","qwilcox","qweibull","qunif",
+            "rbeta","rawToChar","rawToBits","rawShift","rapply","rank","regmatches<-","qwilcox","qweibull","qunif",
             "quit","qtukey","qt","qsignrank","qpois","qnorm","qnchisq","qnbinom","qlogis","qlnorm",
             "qhyper","qgeom","qgamma","qf","qexp","qchisq","qcauchy","qbinom","qbeta","pwilcox",
             "pweibull","punif","ptukey","pt","psignrank","psigamma","pretty","ppois","polyroot",

@@ -50,7 +50,7 @@ priv fn raw_search(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let found = false
     while start <= text.len() {
         let .Some(hit) = search_pattern(pattern,text,start) else { break }
-        let .Some(span) = hit.get(0) else { break }
+        let .Some(span) = match_get(hit, 0) else { break }
         let lo = at[span.lo]
         let hi = at[span.hi]
         found = true

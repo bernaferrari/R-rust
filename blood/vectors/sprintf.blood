@@ -24,10 +24,11 @@ priv fn field_number(fmt: str, mut cursor: u64) -> u64 fails { Error } {
     n
 }
 
-priv fn format_conversion_bytes(spec: Conversion, x: Value, i: u64) -> (Vec<u8>, bool, bool) fails { Error } {
+priv fn format_conversion_bytes(spec: Conversion, x: Value, i: u64) -> (Vec<u8>, bool, bool, bool) fails { Error } {
     if spec.code == 's' {
         let is_bytes = x.kind == .Character && byte_mark(x, i)
         let is_lat1 = x.kind == .Character && latin1_mark(x, i)
+        let is_utf8 = x.kind == .Character && !x.is_na(i) && !is_bytes && !is_lat1 && !value_is_ascii(x, i)
         let raw: Vec<u8> = if x.is_na(i) { [78u8, 65u8] }
             else if x.kind == .Character && is_lat1 {
                 let lb = value_raw_bytes(x, i)
@@ -54,10 +55,10 @@ priv fn format_conversion_bytes(spec: Conversion, x: Value, i: u64) -> (Vec<u8>,
             for _ in 0..pad { out.push(32) }
             for b in body { out.push(b) }
         }
-        return (out, is_bytes, false)
+        return (out, is_bytes, false, is_utf8)
     }
     let text = format_conversion(spec, x, i)?
-    (std.bytes.of_str(text), false, false)
+    (std.bytes.of_str(text), false, false, false)
 }
 
 priv fn field(magnitude: str, prefix: str, spec: Conversion, numeric: bool) -> str {
@@ -160,12 +161,27 @@ priv fn format_conversion(spec: Conversion, x: Value, i: u64) -> str fails { Err
     field(digits, sign, spec, true)
 }
 
-priv fn render_format_value(fmt: str, args: Vec<Value>, row: u64) -> (str, Vec<u8>, bool, bool) fails { Error } {
+priv fn is_sprintf_spec_code(b: u8) -> bool {
+    b is 'd' | 'i' | 'o' | 's' | 'f' | 'e' | 'E' | 'g' | 'G' | 'x' | 'X' | 'a' | 'A'
+}
+
+priv fn sprintf_invalid_format_error(raw_spec: str, arg: Value) -> Error {
+    match arg.kind {
+        .Logical => Error { message: "invalid format '$raw_spec'; use format %d or %i for logical objects" }
+        .Integer => Error { message: "invalid format '$raw_spec'; use format %d, %i, %o, %x or %X for integer objects" }
+        .Double => Error { message: "invalid format '$raw_spec'; use format %f, %e, %g or %a for numeric objects" }
+        .Character => Error { message: "invalid format '$raw_spec'; use format %s for character objects" }
+        _ => Error { message: "invalid format '$raw_spec'" }
+    }
+}
+
+priv fn render_format_value(fmt: str, fmt_utf8: bool, args: Vec<Value>, row: u64) -> (str, Vec<u8>, bool, bool, bool) fails { Error } {
     let cursor: u64 = 0
     let next_arg: u64 = 1
     let out_bytes: Vec<u8> = []
     let saw_bytes = false
     let saw_lat1 = false
+    let saw_utf8 = fmt_utf8
     while cursor < fmt.len() {
         let start = fmt.find_from("%", cursor) ?? fmt.len()
         for b in std.bytes.of_str(fmt[cursor..start]) { out_bytes.push(b) }
@@ -176,6 +192,16 @@ priv fn render_format_value(fmt: str, args: Vec<Value>, row: u64) -> (str, Vec<u
             cursor += 1
             continue
         }
+        let end_code = fmt.len()
+        let scan = start + 1
+        while scan < fmt.len() {
+            if is_sprintf_spec_code(fmt.byte(scan)) { end_code = scan; break }
+            scan += 1
+        }
+        if end_code == fmt.len() {
+            fail Error { message: "unrecognised format specification '${fmt[start..fmt.len()]}'" }
+        }
+        let raw_spec = fmt[start..(end_code + 1)].clone()
         let positional = field_number(fmt, mut cursor)?
         let index = next_arg
         if cursor < fmt.len() && fmt.byte(cursor) == '$' {
@@ -212,19 +238,21 @@ priv fn render_format_value(fmt: str, args: Vec<Value>, row: u64) -> (str, Vec<u
             }
         }
         if index == 0 || index >= args.len() { fail Error { message: "too few arguments" } }
-        if cursor >= fmt.len() { fail Error { message: "incomplete format specification" } }
+        if cursor != end_code {
+            fail sprintf_invalid_format_error(raw_spec, args[index])
+        }
         spec.code = fmt.byte(cursor)
-        if !std.text.is_ascii_alpha(spec.code) { fail Error { message: "unrecognised format specification" } }
         cursor += 1
         let part = format_conversion_bytes(spec, args[index], row % args[index].len())?
         for b in part.0 { out_bytes.push(b) }
         if part.1 { saw_bytes = true }
         if part.2 { saw_lat1 = true }
+        if part.3 { saw_utf8 = true }
     }
     if (try std.text.from_utf8(out_bytes)) is .Ok(text) {
-        return (text, [], saw_bytes, saw_lat1)
+        return (text, [], saw_bytes, saw_lat1, saw_utf8)
     }
-    ("", out_bytes, saw_bytes, saw_lat1)
+    ("", out_bytes, saw_bytes, saw_lat1, saw_utf8)
 }
 
 priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
@@ -247,12 +275,14 @@ priv fn sprintf(args: Vec<Value>) -> Value fails { Error } {
         let j = i % args[0].len()
         if args[0].is_na(j) { append_na(mut result) }
         else {
-            let rv = render_format_value(args[0].strings[j], args, i)?
+            let fmt_utf8 = !byte_mark(args[0], j) && !latin1_mark(args[0], j) && !value_is_ascii(args[0], j)
+            let rv = render_format_value(args[0].strings[j], fmt_utf8, args, i)?
             let idx = result.strings.len()
             result.strings.push(rv.0)
             if !rv.1.is_empty() { set_raw_slot(mut result, idx, rv.1) }
             if rv.2 { mark_bytes(mut result, idx) }
             else if rv.3 { mark_latin1(mut result, idx) }
+            else if rv.4 { mark_utf8(mut result, idx) }
         }
     }
     result

@@ -14,6 +14,7 @@ priv struct VectorFormatOptions {
     small_interval: u64
     drop_zeros: bool
     zero: Option<str>
+    na_encode: bool = true
 }
 
 priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormatOptions fails { Error } {
@@ -25,9 +26,17 @@ priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormat
     if argument(names, "zero.print", std.u64.MAX) is .Some(k) && args[k].kind == .Character {
         zero = .Some(args[k].text(0))
     }
-    let digits = checked_length(numeric_arg(args, names, "digits", 2, 7.0))?
+    let digits: u64 = 7
+    if argument(names, "digits", 2) is .Some(di) && args[di].kind != .Null {
+        let dval = coerce_vector(args[di], .Integer)
+        let raw_d: i64 = if dval.len() == 0 || dval.is_na(0) { -2147483648 } else { dval.nums[0].to_i64() }
+        if raw_d < 1 || raw_d > 22 {
+            fail Error { message: "invalid value $raw_d for 'digits' argument" }
+        }
+        digits = raw_d.to_u64()
+    }
     let nsmall = checked_length(numeric_arg(args, names, "nsmall", 3, 0.0))?
-    if digits == 0 || digits > 18 || nsmall > 18 { fail Error { message: "invalid number of digits" } }
+    if nsmall > 20 { fail Error { message: "invalid number of digits" } }
     VectorFormatOptions {
         width: checked_length(numeric_arg(args, names, "width", std.u64.MAX, 0.0))?
         nsmall
@@ -42,6 +51,7 @@ priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormat
         small_interval: std.num.max(1, checked_length(numeric_arg(args, names, "small.interval", std.u64.MAX, 5.0))?)
         drop_zeros: numeric_arg(args, names, "drop0trailing", std.u64.MAX, 0.0) != 0.0
         zero: move zero
+        na_encode: numeric_arg(args, names, "na.encode", std.u64.MAX, 1.0) != 0.0
     }
 }
 
@@ -55,7 +65,7 @@ priv fn choose_precision(x: Value, options: VectorFormatOptions, imaginary: bool
     for i in 0..x.len() {
         let n = if imaginary { x.imag[i] } else { x.nums[i] }
         if x.is_na(i) || !n.is_finite() || n == 0.0 { continue }
-        let parts = std.text.fmt_f64_sci(n.abs(), options.digits - 1).split("e")
+        let parts = std.text.fmt_f64_sci(n.abs(), std.num.min(options.digits, 18) - 1).split("e")
         let mantissa = trim_fraction(parts[0])
         let digits = if mantissa.len() > 1 { mantissa.len().to_i64() - 2 } else { 0 }
         let exponent = if scientific { 0 } else { std.num.parse_i64(parts[1]) ?? 0 }
@@ -68,8 +78,9 @@ priv fn marked_number(n: f64, spec: RealFormat, opts: VectorFormatOptions) -> st
     if !n.is_finite() { return decimal(n, opts.digits) }
     if n == 0.0 && opts.zero is .Some(z) { return z.clone() }
     let value = if n == 0.0 { 0.0 } else { n }
-    let raw = if spec.scientific { std.text.fmt_f64_sci(value, spec.places) }
-        else { std.text.fmt_f64_fixed_ties_even(value, spec.places) }
+    let places = std.num.min(spec.places, 18)
+    let raw = if spec.scientific { std.text.fmt_f64_sci(value, places) }
+        else { std.text.fmt_f64_fixed_ties_even(value, places) }
     let parts = raw.split("e")
     let text = if opts.drop_zeros { trim_fraction(parts[0]) } else { parts[0].clone() }
     let point = text.find(".") ?? text.len()
@@ -97,6 +108,10 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
     let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
     let width = opts.width
     for i in 0..x.len() {
+        if x.kind == .Character && !opts.na_encode && x.is_na(i) {
+            append_na(mut out)
+            continue
+        }
         let cell_opts = opts.clone()
         if imaginary && x.kind == .Complex && !x.is_na(i) && !x.nums[i].is_finite() {
             cell_opts.drop_zeros = false
@@ -119,13 +134,15 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
     let align = if x.kind == .Character { opts.justify.clone() } else { "right" }
     if align == "none" { return out }
     if opts.trim || opts.drop_zeros { width = opts.width }
-    for cell in mut out.strings {
+    for idx in 0..out.strings.len() {
+        if out.is_na(idx) { continue }
+        let cell = out.strings[idx]
         let n = std.text.str_width(cell)
         if n >= width { continue }
         let pad = width - n
         let left = if align == "left" { 0 } else if align == "centre" { pad / 2 } else { pad }
         let text = "${" ".repeat(left)}$cell${" ".repeat(pad - left)}"
-        cell = move text
+        out.strings[idx] = move text
     }
     out
 }

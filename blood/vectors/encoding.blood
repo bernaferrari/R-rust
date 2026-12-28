@@ -5,6 +5,7 @@ namespace rblood
 // before borrowing a substring. ASCII results have no encoding mark.
 priv fn byte_mark(x: Value, index: u64) -> bool { x.bytes.get_cloned(index) ?? false }
 priv fn latin1_mark(x: Value, index: u64) -> bool { x.latin1.get_cloned(index) ?? false }
+priv fn utf8_mark(x: Value, index: u64) -> bool { x.utf8.get_cloned(index) ?? false }
 
 priv fn has_raw_bytes(x: Value, i: u64) -> bool {
     i < x.raw_strings.len() && !x.raw_strings[i].is_empty()
@@ -46,6 +47,12 @@ priv fn mark_latin1(mut x: Value, i: u64) {
     x.latin1[i] = true
 }
 
+priv fn mark_utf8(mut x: Value, i: u64) {
+    if i >= x.strings.len() || value_is_ascii(x, i) { return }
+    while x.utf8.len() <= i { x.utf8.push(false) }
+    x.utf8[i] = true
+}
+
 priv fn copy_string_meta(mut dst: Value, di: u64, src: Value, si: u64) {
     if has_raw_bytes(src, si) { set_raw_slot(mut dst, di, src.raw_strings[si].clone()) }
     if byte_mark(src, si) {
@@ -56,6 +63,10 @@ priv fn copy_string_meta(mut dst: Value, di: u64, src: Value, si: u64) {
         while dst.latin1.len() <= di { dst.latin1.push(false) }
         dst.latin1[di] = true
     }
+    if utf8_mark(src, si) {
+        while dst.utf8.len() <= di { dst.utf8.push(false) }
+        dst.utf8[di] = true
+    }
 }
 
 priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
@@ -65,10 +76,12 @@ priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
     let result = args[0].clone()
     result.bytes.clear()
     result.latin1.clear()
+    result.utf8.clear()
     for i in 0..result.len() {
         let encoding = args[1].text(i % args[1].len())
         if encoding == "bytes" { mark_bytes(mut result, i) }
         else if encoding == "latin1" { mark_latin1(mut result, i) }
+        else if encoding == "UTF-8" { mark_utf8(mut result, i) }
     }
     result
 }
@@ -191,6 +204,33 @@ priv fn hex_byte_tag(b: u8) -> str {
     let hi = (b >> 4).to_u64()
     let lo = (b & 0xf).to_u64()
     "<${hx[hi..hi+1]}${hx[lo..lo+1]}>"
+}
+
+priv fn invalid_utf8_preview(raw: Vec<u8>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b < 128 {
+            out.push(std.text.from_scalar(b.to_u32()))
+            i += 1
+            continue
+        }
+        let width: u64 = if b >= 0xC2 && b <= 0xDF { 2 }
+            else if b >= 0xE0 && b <= 0xEF { 3 }
+            else if b >= 0xF0 && b <= 0xF4 { 4 }
+            else { 0 }
+        if width > 0 && i + width <= raw.len() {
+            if (try std.text.from_utf8(raw.slice(i, i + width))) is .Ok(ch) {
+                out.push(ch)
+                i += width
+                continue
+            }
+        }
+        out.push(hex_byte_tag(b))
+        i += 1
+    }
+    out
 }
 
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

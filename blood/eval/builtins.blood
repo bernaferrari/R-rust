@@ -862,6 +862,63 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 coerced[idx] = builtin(mut s, env, "as.double", [av.clone()], [""])?
             }
         }
+        let max_len: u64 = 0
+        let any_empty = false
+        for av in coerced {
+            if av.len() == 0 { any_empty = true; break }
+            max_len = std.num.max(max_len, av.len())
+        }
+        let divisible = !any_empty && max_len > 0
+        if divisible {
+            for av in coerced {
+                if max_len % av.len() != 0 { divisible = false; break }
+            }
+        }
+        if divisible {
+            for row in 0..max_len {
+                let rfmt = coerced[0].text(row % coerced[0].len())
+                if coerced[0].is_na(row % coerced[0].len()) { continue }
+                let rc: u64 = 0
+                let rnext: u64 = 1
+                while rc < rfmt.len() {
+                    let st = rfmt.find_from("%", rc) ?? rfmt.len()
+                    if st == rfmt.len() { break }
+                    rc = st + 1
+                    if rc < rfmt.len() && rfmt.byte(rc) == '%' { rc += 1; continue }
+                    let num_start = rc
+                    let pos_val: u64 = 0
+                    while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) {
+                        pos_val = pos_val * 10 + (rfmt.byte(rc) - '0').to_u64()
+                        rc += 1
+                    }
+                    let idx = rnext
+                    if rc < rfmt.len() && rfmt.byte(rc) == '$' { idx = pos_val; rc += 1 }
+                    else { rc = num_start; rnext += 1 }
+                    while rc < rfmt.len() && (rfmt.byte(rc) is '-' | '+' | ' ' | '0' | '#') { rc += 1 }
+                    while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) { rc += 1 }
+                    if rc < rfmt.len() && rfmt.byte(rc) == '.' {
+                        rc += 1
+                        if rc < rfmt.len() && rfmt.byte(rc) == '*' {
+                            rc += 1
+                            idx = rnext
+                            rnext += 1
+                        } else {
+                            while rc < rfmt.len() && std.text.is_ascii_digit(rfmt.byte(rc)) { rc += 1 }
+                        }
+                    }
+                    if rc >= rfmt.len() { break }
+                    let rcode = rfmt.byte(rc)
+                    rc += 1
+                    if rcode == 's' && rc - st > 2 && idx > 0 && idx < coerced.len() {
+                        let av = coerced[idx]
+                        let ai = row % av.len()
+                        if av.kind == .Character && !av.is_na(ai) && value_raw_bytes(av, ai).len() > 8191 {
+                            signal(mut s, "warning", "likely truncation of character string to 8191 characters")?
+                        }
+                    }
+                }
+            }
+        }
         return sprintf(coerced)?
     }
     if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
@@ -1198,6 +1255,39 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 call_args[0].attrs = s.frames[fid].env_attrs.clone()
                 call_args[0].classes = s.frames[fid].env_classes.clone()
                 call_args[0].s4 = s.frames[fid].env_s4
+            }
+            if name == "charToRaw" && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
+                signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
+            }
+            if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "regexec" | "strsplit" {
+                let is_sub = name == "sub" || name == "gsub"
+                let is_split = name == "strsplit"
+                let is_exec = name == "regexec"
+                let fold_pos: u64 = if is_sub { 3 } else { 2 }
+                let perl_pos: u64 = if is_sub { 4 } else if is_exec { 5 } else if is_split { 3 } else { 3 }
+                let fixed_pos: u64 = if is_sub { 5 } else if name == "grepl" { 4 } else if is_exec { 3 } else if is_split { 2 } else if name is "regexpr" | "gregexpr" { 4 } else { 5 }
+                let bytes_pos: u64 = if is_sub { 6 } else if name == "grepl" { 5 } else if is_exec { 4 } else if is_split { 4 } else if name is "regexpr" | "gregexpr" { 5 } else { 6 }
+                let w_fixed = if argument(names, "fixed", fixed_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_fold = if !is_split && argument(names, "ignore.case", fold_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_perl = if argument(names, "perl", perl_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                let w_bytes = if argument(names, "useBytes", bytes_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
+                if w_fixed && w_fold {
+                    signal(mut s, "warning", "argument 'ignore.case = TRUE' will be ignored")?
+                }
+                if w_fixed && w_perl {
+                    signal(mut s, "warning", "argument 'perl = TRUE' will be ignored")?
+                }
+                if (name is "grep" | "grepl") && !w_bytes && call_args.len() >= 2 {
+                    let gv = call_args[1]
+                    for gi in 0..gv.len() {
+                        if !gv.is_na(gi) && !byte_mark(gv, gi) && !latin1_mark(gv, gi) &&
+                            has_raw_bytes(gv, gi) && !valid_utf8_bytes(gv.raw_strings[gi]) {
+                            let preview = invalid_utf8_preview(gv.raw_strings[gi])
+                            signal(mut s, "warning", "unable to translate '$preview' to a wide string")?
+                            signal(mut s, "warning", "input string ${gi + 1} is invalid")?
+                        }
+                    }
+                }
             }
             if name == "$" && args.len() >= 2 && (args[0].kind is .List | .Language | .Expression) &&
                 option_flag(s, "warnPartialMatchDollar") {

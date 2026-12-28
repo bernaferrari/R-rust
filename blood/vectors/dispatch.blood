@@ -82,7 +82,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "paste" | "paste0" | "file.path" => .Some(.Paste)
         "format" | "format.default" | "format.info" | "format.data.frame" |
         "sprintf" |
-        "regexpr" | "gregexpr" | "regexec" | "regmatches" | "strwrap" |
+        "regexpr" | "gregexpr" | "regexec" | "regmatches" | "regmatches<-" | "strwrap" |
         "grepRaw" | "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
         "toString" | "nchar" | "nzchar" | "Encoding" | "Encoding<-" | "startsWith" | "endsWith" | "strrep" | "strtrim" |
         "substr" | "substring" | "substr<-" | "substring<-" | "toupper" | "tolower" | "chartr" | "trimws" |

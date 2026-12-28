@@ -30,6 +30,7 @@ pub struct Value {
     pub strings: Vec<str> = []
     pub raw_strings: Vec<Vec<u8>> = []
     pub latin1: Vec<bool> = []
+    pub utf8: Vec<bool> = []
     pub items: Vec<Value> = []
     pub na: Vec<bool> = []
     pub bytes: Vec<bool> = []
@@ -136,6 +137,7 @@ pub fn Value.at(v: Value, i: u64) -> Value {
             let x = string(v.strings[i])
             if v.bytes.get_cloned(i) ?? false { x.bytes = [true] }
             if v.latin1.get_cloned(i) ?? false { x.latin1 = [true] }
+            if v.utf8.get_cloned(i) ?? false { x.utf8 = [true] }
             if i < v.raw_strings.len() && !v.raw_strings[i].is_empty() { x.raw_strings = [v.raw_strings[i].clone()] }
             x
         }

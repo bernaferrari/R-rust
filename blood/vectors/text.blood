@@ -128,6 +128,13 @@ priv fn substring_value(name: str, args: Vec<Value>) -> Value fails { Error } {
         let s = x.text(i)
         let from = std.f64.max(1.0, start.nums[j]).to_u64() - 1
         let to = std.f64.max(0.0, end.nums[h]).to_u64()
+        if !byte_mark(x, i) && !latin1_mark(x, i) && has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i]) {
+            if from >= to {
+                out.strings.push(if replacing { s.clone() } else { "" })
+                continue
+            }
+            fail Error { message: "invalid multibyte string, element ${i + 1}" }
+        }
         if byte_mark(x, i) || (has_raw_bytes(x, i) && !replacing) {
             if byte_mark(x, i) && !has_raw_bytes(x, i) {
                 let replacement = if replacing { args[last].text(k % args[last].len()) } else { "" }
@@ -205,6 +212,7 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
             let enc = if byte_mark(x, i) { "bytes" }
                 else if latin1_mark(x, i) { "latin1" }
                 else if value_is_ascii(x, i) { "unknown" }
+                else if utf8_mark(x, i) { "UTF-8" }
                 else if has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i]) { "unknown" }
                 else { "UTF-8" }
             out.strings.push(enc)
@@ -264,9 +272,9 @@ priv fn repeat_text(name: str, args: Vec<Value>) -> Value fails { Error } {
     let counts = coerce_vector(args[1], .Integer)
     let x = args[0]
     let out = Value { kind: .Character }
-    if trim && (counts.len() == 0 || x.len() % counts.len() != 0) { fail Error { message: "invalid 'width' argument" } }
+    if trim && (counts.len() == 0 || (counts.len() < x.len() && x.len() % counts.len() != 0)) { fail Error { message: "invalid 'width' argument" } }
     if x.len() == 0 || counts.len() == 0 { return out }
-    let n = std.num.max(x.len(), counts.len())
+    let n = if trim { x.len() } else { std.num.max(x.len(), counts.len()) }
     if x.len() == n { out.names = x.names.clone() }
     let remaining = MAX_LENGTH
     if trim {
@@ -421,6 +429,7 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "sprintf" => sprintf(args)?
         "regexpr" | "gregexpr" | "regexec" => match_positions(name, args, names)?
         "regmatches" => extract_matches(args, names)?
+        "regmatches<-" => replace_matches(args, names)?
         "strwrap" => wrap_words(args, names)?
         "grepRaw" => raw_search(args,names)?
         "trimws" => return trim_whitespace(args, names)?
