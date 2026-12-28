@@ -8,6 +8,8 @@ priv fn option_defaults() -> Map<str, Value> {
     options.insert("scipen", integer(0))
     options.insert("max.print", integer(99999))
     options.insert("warnPartialMatchArgs", logical(false))
+    options.insert("warnPartialMatchDollar", logical(false))
+    options.insert("warnPartialMatchAttr", logical(false))
     options.insert("warn", integer(0))
     options.insert("OutDec", string("."))
     options.insert("prompt", string("> "))

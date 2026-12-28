@@ -314,10 +314,10 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
     // Guard the warning handler too. It may recursively force the same
     // promise or transfer control before evaluation has even restarted.
     s.promises[id].state = .Forcing
+    if state == .Interrupted { signal(mut s,"warning","restarting interrupted promise evaluation")? }
     defer {
         s.promises[id].state = if s.promises[id].result.is_some() { .Pending } else { .Interrupted }
     }
-    if state == .Interrupted { signal(mut s,"warning","restarting interrupted promise evaluation")? }
     if s.promises[id].lazy_record is .Some(record) {
         let result = force_package_record(mut s,record)?
         let handle = heap_store(mut s.heap,result.clone(),0)?

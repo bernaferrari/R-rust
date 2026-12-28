@@ -140,7 +140,7 @@ priv fn evaluation_scope(mut s: Runtime, env: u64, target: Value, enclosure: Val
         .Environment => enclosure.id
         .Missing => if target.kind is .List | .Null { env } else { 2u64 }
         .Null => 2u64
-        _ => fail Error { message: "invalid 'enclos' argument of type '${storage_name(enclosure.kind)}'" }
+        _ => fail Error { message: "invalid 'enclos' argument of type 'NULL'" }
     }
     if parent >= s.frames.len() { fail Error { message: "invalid 'enclos' argument" } }
     match target.kind {
@@ -153,6 +153,9 @@ priv fn evaluation_scope(mut s: Runtime, env: u64, target: Value, enclosure: Val
         .List => data_mask(mut s,parent,target)?
         .Integer | .Double => {
             if target.len() != 1 { fail Error { message: "numeric 'envir' arg not of length one" } }
+            if target.is_na(0) || target.is_nan(0) {
+                fail Error { message: "invalid 'envir' argument of type '${storage_name(target.kind)}'" }
+            }
             let n = stack_index(target,"envir")?
             let depth = s.stack.len()
             let position = if n < 0 { stack_offset(depth,n+1,false)? } else { stack_offset(depth,n,true)? }

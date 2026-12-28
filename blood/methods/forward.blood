@@ -29,22 +29,14 @@ priv fn forward_method_arguments(mut s: Runtime, env: u64, actuals: Vec<Actual>)
 // Explicit named overrides can replace a positional actual, a named
 // actual, or an existing ... element. The forwarded value remains lazy.
 priv fn override_method_arguments(s: Runtime, env: u64, mut actuals: Vec<Actual>, changes: Vec<Actual>) fails { Error } {
-    let .Some(id) = s.frames[env].function_id else { fail Error { message: "missing calling method" } }
-    let formals = s.code[s.closures[id].node].names
-    let matches = match_promises(s,formals,actuals)?
-    let slots = matches.slots
+    let .Some(_) = s.frames[env].function_id else { fail Error { message: "missing calling method" } }
     let seen: Set<str> = Set.new()
     for item in changes {
         if item.name.is_empty() { actuals.push(item.clone()); continue }
         if !seen.insert(item.name.clone()) { fail Error { message: "formal argument \"${item.name}\" matched by multiple actual arguments" } }
         let matched: Option<u64> = .None
-        for j in 0..formals.len() {
-            if formals[j] == item.name { matched = slots[j]; break }
-        }
-        if matched.is_none() {
-            for i in 0..actuals.len() {
-                if actuals[i].name == item.name { matched = .Some(i); break }
-            }
+        for i in 0..actuals.len() {
+            if actuals[i].name == item.name { matched = .Some(i); break }
         }
         if matched is .Some(i) { actuals[i].promise = item.promise }
         else { actuals.push(item.clone()) }

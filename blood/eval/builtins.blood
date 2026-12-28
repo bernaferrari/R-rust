@@ -105,6 +105,11 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
 
 priv fn is_builtin(name: str) -> bool { family(name).is_some() }
 
+priv fn option_flag(s: Runtime, key: str) -> bool {
+    let opt = s.options.lookup(key) ?? logical(false)
+    opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
+}
+
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
     if name == "which" && !args.is_empty() && args[0].kind == .Logical && io_flag(args, names, "arr.ind", 1, false) && args[0].dim.len() >= 2 {
@@ -272,6 +277,79 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         let u: Vec<f64> = []
         for _ in 0..non_na { u.push(uniform(mut s.random)) }
         return rank_vector_random(args, names, u)?
+    }
+    if name == "attr" && !args.is_empty() {
+        let formals: Vec<str> = ["x", "which", "exact"]
+        let slots: Vec<Option<u64>> = [Option.None, .None, .None]
+        let consumed: Vec<bool> = Vec.filled(args.len(), false)
+        for j in 0..3 {
+            for i in 0..args.len() {
+                let tag = names.get_cloned(i) ?? ""
+                if tag == formals[j] {
+                    slots[j] = .Some(i)
+                    consumed[i] = true
+                    break
+                }
+            }
+        }
+        let partials: Vec<(u64, u64)> = []
+        for j in 0..3 {
+            if slots[j].is_some() { continue }
+            for i in 0..args.len() {
+                if consumed[i] { continue }
+                let tag = names.get_cloned(i) ?? ""
+                if !tag.is_empty() && formals[j].starts_with(tag) {
+                    slots[j] = .Some(i)
+                    consumed[i] = true
+                    partials.push((i, j))
+                    break
+                }
+            }
+        }
+        let next_s: u64 = 0
+        for i in 0..args.len() {
+            if consumed[i] { continue }
+            let tag = names.get_cloned(i) ?? ""
+            if !tag.is_empty() { continue }
+            while next_s < 3 && slots[next_s].is_some() { next_s += 1 }
+            if next_s < 3 {
+                slots[next_s] = .Some(i)
+                consumed[i] = true
+                next_s += 1
+            }
+        }
+        if !partials.is_empty() && option_flag(s, "warnPartialMatchArgs") {
+            for pair in partials {
+                let key = names.get_cloned(pair.0) ?? ""
+                let full = formals[pair.1]
+                signal(mut s, "warning", "partial argument match of '$key' to '$full'")?
+            }
+        }
+        let xi = slots[0] ?? 0
+        let x = args[xi].clone()
+        if x.kind == .Environment && x.id < s.frames.len() {
+            x.attrs = s.frames[x.id].env_attrs.clone()
+            x.classes = s.frames[x.id].env_classes.clone()
+            x.s4 = s.frames[x.id].env_s4
+        }
+        let which_key = if slots[1] is .Some(wi) { args[wi].text(0) } else { "" }
+        let exact = if slots[2] is .Some(ei) { condition_true(args[ei])? } else { false }
+        let value = attribute(x, which_key)
+        if value.kind != .Null || exact || which_key.is_empty() {
+            s.visible = true
+            return value
+        }
+        let all = attributes(x)
+        let pos = name_index(all.names, which_key, true)
+        if pos != NA_INDEX {
+            if option_flag(s, "warnPartialMatchAttr") {
+                signal(mut s, "warning", "partial match of '$which_key' to '${all.names[pos]}'")?
+            }
+            s.visible = true
+            return all.items[pos].clone()
+        }
+        s.visible = true
+        return Value {}
     }
     if name == "seq_len" {
         if args.len() != 1 { fail Error { message: "'seq_len' requires one argument" } }
@@ -1120,6 +1198,16 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 call_args[0].attrs = s.frames[fid].env_attrs.clone()
                 call_args[0].classes = s.frames[fid].env_classes.clone()
                 call_args[0].s4 = s.frames[fid].env_s4
+            }
+            if name == "$" && args.len() >= 2 && (args[0].kind is .List | .Language | .Expression) &&
+                option_flag(s, "warnPartialMatchDollar") {
+                let needle = args[1].text(0)
+                if !needle.is_empty() && !args[0].names.contains(needle) {
+                    let pos = name_index(args[0].names, needle, true)
+                    if pos != NA_INDEX {
+                        signal(mut s, "warning", "partial match of '$needle' to '${args[0].names[pos]}'")?
+                    }
+                }
             }
             let out = vectors(name, call_args, names) catch {
                 Error { message, call } => {

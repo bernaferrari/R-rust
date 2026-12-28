@@ -43,9 +43,10 @@ priv struct ArgumentMatches {
     slots: Vec<Option<u64>>
     consumed: Vec<bool>
     partial: Vec<PartialArgument> = []
+    ambiguous_error: Option<str> = .None
 }
 
-priv fn match_arguments(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool>) -> ArgumentMatches fails { Error } {
+priv fn match_arguments_raw(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool>) -> ArgumentMatches fails { Error } {
     let result = ArgumentMatches { slots: Vec.filled(formals.len(),.None),consumed: Vec.filled(actuals.len(),false) }
     let dots = formals.len()
     for j in 0..formals.len() {
@@ -69,7 +70,8 @@ priv fn match_arguments(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool
             if key.is_empty() || !formals[j].starts_with(key) { continue }
             if result.consumed[i] {
                 if formals.contains(key) { continue }
-                fail Error { message: "argument ${i+1} matches multiple formal arguments" }
+                result.ambiguous_error = .Some("argument ${i+1} matches multiple formal arguments")
+                return result
             }
             if result.slots[j].is_some() {
                 fail Error { message: "formal argument \"${formals[j]}\" matched by multiple actual arguments" }
@@ -93,6 +95,12 @@ priv fn match_arguments(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool
         next += 1
     }
     result
+}
+
+priv fn match_arguments(formals: Vec<str>, actuals: Vec<Actual>, empty: Vec<bool>) -> ArgumentMatches fails { Error } {
+    let m = match_arguments_raw(formals, actuals, empty)?
+    if m.ambiguous_error is .Some(msg) { fail Error { message: msg.clone() } }
+    m
 }
 
 priv fn match_promises(s: Runtime, formals: Vec<str>, actuals: Vec<Actual>) -> ArgumentMatches fails { Error } {
@@ -190,8 +198,21 @@ priv fn prepare_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actua
     let fun = s.code[s.closures[id].node].clone()
     let frame = Frame { caller, parent: .Some(s.closures[id].env), actuals: actuals.clone(),
         first: fun.names.get_cloned(0) ?? "", invocation: s.current_call, method }
-    let matches = checked_arguments(s,fun.names,actuals)?
+    let empty: Vec<bool> = []
+    for a in actuals { empty.push(s.promises[a.promise].absent) }
+    let matches = match_arguments_raw(fun.names, actuals, empty)?
     warn_partial_arguments(mut s,caller,fun.names,actuals,matches)?
+    if matches.ambiguous_error is .Some(msg) { fail Error { message: msg.clone() } }
+    if !fun.names.contains("...") {
+        let unused: Vec<str> = []
+        for i in 0..actuals.len() {
+            if matches.consumed[i] { continue }
+            let p = s.promises[actuals[i].promise]
+            let expr = if p.result is .Some(x) { deparse_value(heap_value(s.heap,x)?) } else if p.lazy_record.is_some() { "<lazy-load>" } else { syntax_text(s,p.node,0) }
+            unused.push(argument_text(actuals[i].name,expr))
+        }
+        report_unused(unused)?
+    }
     let env = s.frames.len()
     let slots = matches.slots
     for j in 0..fun.names.len() {
