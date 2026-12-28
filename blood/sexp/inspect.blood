@@ -156,6 +156,14 @@ priv fn trace_replacement(mut s: Runtime, before: Option<Sexp>, scope: u64, key:
 }
 
 priv fn sexp_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    for i in 0..args.len() {
+        if args[i].kind == .Missing { fail Error { message: "argument ${i+1} is empty" } }
+    }
+    if name == "inspect" && args.is_empty() {
+        s.visible = false
+        emit_output(mut s, "NILSXP\n")?
+        return Value {}
+    }
     if args.is_empty() { fail Error { message: "missing object argument" } }
     let x = if inspected_argument(s,env,name) is .Some(handle) { handle }
         else { heap_store(mut s.heap,args[0].clone(),0)? }

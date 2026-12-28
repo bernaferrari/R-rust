@@ -115,7 +115,49 @@ priv fn builtin_names(internal: bool) -> Value {
         if available { out.strings.push(key.clone()) }
     }
     if !internal {
-        for key in ["eval", "mean", "get", "length", "cat", "print", "list", "c", "sum", "prod", "min", "max"] {
+        let extras: Vec<str> = [
+            "writeLines","writeChar","writeBin","which.min","which.max","which","warning","vector",
+            "vapply","validUTF8","validEnc","utf8ToInt","url","unserialize","unlockBinding","unlist",
+            "unlink","unique","undebug","toupper","topenv","tolower","textConnectionValue","textConnection",
+            "tempfile","tempdir","tabulate","t.default","system","sys.parents","sys.parent","sys.on.exit",
+            "sys.nframe","sys.function","sys.frames","sys.frame","sys.calls","sys.call","summary.connection",
+            "substr<-","substr","sub","strtrim","strtoi","strsplit","strrep","strptime","str2lang",
+            "str2expression","stop","stdout","stdin","stderr","startsWith","sprintf","split","sort",
+            "sink.number","sink","setwd","seterrmessage","set.seed","serialize","sequence","seek",
+            "search","scan","save","sample","runif","rnorm","rlnorm","rhyper","rgeom","rgamma","rf",
+            "rexp","returnValue","rep_len","rep.int","remove","regexpr","regexec","reg.finalizer",
+            "readline","readLines","readDCF","readChar","readBin","rchisq","rcauchy","rbinom","rbind",
+            "rbeta","rawToChar","rawToBits","rawShift","rapply","rank","qwilcox","qweibull","qunif",
+            "quit","qtukey","qt","qsignrank","qpois","qnorm","qnchisq","qnbinom","qlogis","qlnorm",
+            "qhyper","qgeom","qgamma","qf","qexp","qchisq","qcauchy","qbinom","qbeta","pwilcox",
+            "pweibull","punif","ptukey","pt","psignrank","psigamma","pretty","ppois","polyroot",
+            "pnorm","pnchisq","pnbinom","plogis","plnorm","phyper","pgeom","pgamma","pf","pexp",
+            "pchisq","pcauchy","pbinom","pbeta","path.expand","paste0","paste","parse","parent.frame",
+            "parent.env<-","parent.env","packBits","order","options","open","normalizePath","ngettext",
+            "new.env","nchar","mget","merge","memDecompress","memCompress","mean","max.col","matrix",
+            "match.call","match","mapply","makeActiveBinding","make.unique","make.names","ls",
+            "lockEnvironment","lockBinding","load","list2env","list.files","list.dirs","lengths",
+            "lchoose","lbeta","lapply","l10n_info","is.vector","is.unsorted","is.loaded","isOpen",
+            "inherits","identical","iconv","gzfile","gsub","grepl","grepRaw","grep","gregexpr",
+            "getwd","gettext","geterrmessage","getOption","getConnection","get0","get","gctorture2",
+            "gctorture","gcinfo","gc","formatC","format.info","format","formals","flush","findInterval",
+            "file.symlink","file.show","file.rename","file.remove","file.path","file.link","file.info",
+            "file.exists","file.create","file.copy","file.choose","file.append","file.access","file",
+            "exists","eval","environmentName","environmentIsLocked","environment","endsWith","encodeString",
+            "eapply","dwilcox","dweibull","duplicated","dunif","dump","dtukey","dt","dsignrank","drop",
+            "dput","dpois","do.call","dnorm","dnchisq","dnbinom","dlogis","dlnorm","dirname","dir.exists",
+            "dir.create","diag","dhyper","dgeom","dgamma","df","dexp","detach","deparse","delayedAssign",
+            "debugonce","debug","dchisq","dcauchy","dbinom","dbeta","date","comment<-","comment",
+            "commandArgs","colSums","colMeans","col","close","choose","chartr","charmatch","charToRaw",
+            "cbind","cat","capabilities","bzfile","builtins","body","bindtextdomain","bindingIsLocked",
+            "bindingIsActive","beta","besselY","besselK","besselJ","besselI","basename","backsolve",
+            "attach","atan2","assign","asplit","as.vector","as.POSIXlt","as.POSIXct","array","args",
+            "aregexec","aperm","anyDuplicated","all.names","agrepl","agrep","adist","activeBindingFunction",
+            "abbreviate","Sys.which","Sys.unsetenv","Sys.umask","Sys.time","Sys.sleep","Sys.setlocale",
+            "Sys.setenv","Sys.readlink","Sys.localeconv","Sys.info","Sys.glob","Sys.getpid","Sys.getlocale",
+            "Sys.getenv","Sys.chmod","Recall","RNGkind","R.home","NextMethod","Encoding",
+        ]
+        for key in extras {
             if !out.strings.contains(key) { out.strings.push(key.clone()) }
         }
     }

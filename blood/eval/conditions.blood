@@ -132,7 +132,10 @@ priv fn print_values_opts(args: Vec<Value>, names: Vec<str>, separator: str, dig
         if name == "sep" { sep = args[i].text(0); continue }
         if name is "file" | "append" | "fill" | "labels" | "use.names" { continue }
         if args[i].kind is .List | .Environment | .Closure | .Builtin {
-            fail Error { message: "argument ${i+1} cannot be handled by 'cat'" }
+            let tname = if args[i].kind == .Builtin && primitive_special(args[i].strings.get_cloned(0) ?? "") {
+                "special"
+            } else { storage_name(args[i].kind) }
+            fail Error { message: "argument ${i+1} (type '$tname') cannot be handled by 'cat'" }
         }
         for j in 0..args[i].len() {
             let v = args[i]

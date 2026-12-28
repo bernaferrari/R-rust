@@ -147,6 +147,15 @@ priv fn parse_diagnostic(source: str, offset: u64, message: str) -> Error {
     if message.starts_with("'=>' is disabled") {
         return Error { message: "$message (<input>:$row:$col)" }
     }
+    if message == "unexpected end of input" {
+        return Error { message: "unexpected end of input" }
+    }
+    if message == "unexpected ')'" {
+        let lines = source.split("\n")
+        let line = lines.get_cloned(if row > 0 { row - 1 } else { 0 }) ?? ""
+        let prefix = if col > 0 && col <= line.len() { line[0..col].clone() } else { line.clone() }
+        return Error { message: "unexpected ')' in \"$prefix\"" }
+    }
     Error { message: "line $row, column $col (at byte $offset): $message" }
 }
 

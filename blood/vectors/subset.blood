@@ -105,7 +105,10 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     let v = args[0]
     if v.kind is .Null { return Value {} }
     if v.is_reference() {
-        fail Error { message: "object of type '${storage_name(v.kind)}' is not subsettable" }
+        let tname = if v.kind == .Builtin && primitive_special(v.strings.get_cloned(0) ?? "") {
+            "special"
+        } else { storage_name(v.kind) }
+        fail Error { message: "object of type '$tname' is not subsettable" }
     }
     if name == "$" {
         if !(v.kind is .List | .Language | .Expression) { fail Error { message: "$$ operator is invalid for atomic vectors" } }

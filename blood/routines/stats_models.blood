@@ -519,9 +519,56 @@ priv fn replace_dot_in_formula(expr: Value, replacement: Value) -> Value {
     if expr.kind == .Language && !expr.items.is_empty() {
         let items: Vec<Value> = []
         for item in expr.items { items.push(replace_dot_in_formula(item, replacement)) }
-        return Value { kind: .Language, items }
+        let out = Value { kind: .Language, items, names: expr.names.clone() }
+        refresh_syntax(mut out)
+        return out
     }
     expr.clone()
+}
+
+priv fn collect_formula_terms(expr: Value, positive: bool, mut plus: Vec<Value>, mut minus: Vec<Value>) {
+    if expr.kind == .Language && expr.items.len() == 3 && expr.items[0].kind == .Symbol {
+        let op = expr.items[0].text(0)
+        if op == "+" {
+            collect_formula_terms(expr.items[1], positive, mut plus, mut minus)
+            collect_formula_terms(expr.items[2], positive, mut plus, mut minus)
+            return
+        }
+        if op == "-" {
+            collect_formula_terms(expr.items[1], positive, mut plus, mut minus)
+            collect_formula_terms(expr.items[2], !positive, mut plus, mut minus)
+            return
+        }
+    }
+    if positive { plus.push(expr.clone()) } else { minus.push(expr.clone()) }
+}
+
+priv fn simplify_formula_rhs(expr: Value) -> Value {
+    let plus: Vec<Value> = []
+    let minus: Vec<Value> = []
+    collect_formula_terms(expr, true, mut plus, mut minus)
+    let dropped: Set<str> = Set.new()
+    for m in minus { let _ = dropped.insert(deparse_value(m)) }
+    let kept: Vec<Value> = []
+    let offsets: Vec<Value> = []
+    let seen: Set<str> = Set.new()
+    for p in plus {
+        let key = deparse_value(p)
+        if dropped.contains(key) || !seen.insert(move key) { continue }
+        if p.kind == .Language && !p.items.is_empty() && p.items[0].kind == .Symbol && p.items[0].text(0) == "offset" {
+            offsets.push(p.clone())
+        } else {
+            kept.push(p.clone())
+        }
+    }
+    for off in offsets { kept.push(off.clone()) }
+    if kept.is_empty() { return number(1.0) }
+    let acc = kept[0].clone()
+    for i in 1..kept.len() {
+        acc = make_lang("+", [acc, kept[i].clone()])
+        refresh_syntax(mut acc)
+    }
+    acc
 }
 
 priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
@@ -530,16 +577,23 @@ priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
         let new_has_lhs = new_f.items.len() == 3
         let old_rhs = if old_has_lhs { old.items[2] } else { old.items[1] }
         let new_rhs = if new_has_lhs { new_f.items[2] } else { new_f.items[1] }
-        let rhs = replace_dot_in_formula(new_rhs, old_rhs)
-        if new_has_lhs {
+        let rhs = simplify_formula_rhs(replace_dot_in_formula(new_rhs, old_rhs))
+        let out = if new_has_lhs {
             let lhs = if old_has_lhs { replace_dot_in_formula(new_f.items[1], old.items[1]) } else { new_f.items[1].clone() }
             if lhs.kind == .Symbol && lhs.text(0) == "." {
-                return make_lang("~", [rhs])
+                make_lang("~", [rhs])
+            } else {
+                make_lang("~", [lhs, rhs])
             }
-            return make_lang("~", [lhs, rhs])
+        } else if old_has_lhs {
+            make_lang("~", [old.items[1].clone(), rhs])
+        } else {
+            make_lang("~", [rhs])
         }
-        if old_has_lhs { return make_lang("~", [old.items[1].clone(), rhs]) }
-        return make_lang("~", [rhs])
+        out.classes = old.classes.clone()
+        out.attrs = old.attrs.clone()
+        refresh_syntax(mut out)
+        return out
     }
     if new_f.kind == .Language && new_f.items.len() >= 2 { return new_f.clone() }
     old.clone()

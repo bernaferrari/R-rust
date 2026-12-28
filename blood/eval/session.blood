@@ -488,9 +488,7 @@ priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Ju
         }
         .Symbol | .Quoted => {
             if named_constant(node) is .Some(value) { return value.clone() }
-            let result = eval_variable(mut s,env,text,false,false)?
-            s.visible = true
-            result
+            eval_variable(mut s,env,text,false,false)?
         }
     }
 }

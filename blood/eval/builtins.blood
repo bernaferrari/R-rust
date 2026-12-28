@@ -299,6 +299,12 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
         return condition_builtin(mut s,env,name,args,names)?
     }
+    if name == "is.na" && !args.is_empty() && args[0].kind == .Builtin && primitive_special(args[0].strings.get_cloned(0) ?? "") {
+        let loc = as_call([symbol("is.na"), symbol("alias")], [])?
+        let msg = "is.na() applied to non-(list or vector) of type 'special'"
+        let cond = simple_condition("warning", string(msg), loc.clone())
+        signal_resumable(mut s, cond, true, msg, loc, false)?
+    }
     if name == "is.na" && !args.is_empty() && args[0].kind == .Expression {
         let loc = as_call([symbol("is.na"), symbol("x")], [])?
         let msg = "is.na() applied to non-(list or vector) of type 'expression'"
@@ -524,7 +530,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Primitive => {
             if name == "geterrmessage" { return string(s.last_error) }
             let key = io_string(args,names,"name",0,"")
-            if !is_builtin(key) && !is_special(key) { fail Error { message: "no such primitive function" } }
+            if (key is "eval" | "options" | "cbind" | "do.call") || (!is_builtin(key) && !is_special(key)) {
+                fail Error { message: "no such primitive function" }
+            }
             return Value { kind: .Builtin, strings: [key] }
         }
         .Search => {

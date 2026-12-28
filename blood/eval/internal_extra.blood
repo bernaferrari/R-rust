@@ -105,7 +105,7 @@ priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, l
             return Value {}
         }
         "address" => {
-            if a.is_empty() { fail Error { message: "missing argument" } }
+            if a.len() != 1 { fail Error { message: "${a.len()} arguments passed to .Internal(address) which requires 1" } }
             let id = if a[0].kind is .Environment | .Closure | .ExternalPtr | .WeakRef { a[0].id }
                 else { value_hash(a[0], "identical", 0) }
             return string("0x${std.text.fmt_hex_u64(id, 12)}")
