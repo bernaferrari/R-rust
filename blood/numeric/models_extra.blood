@@ -149,7 +149,9 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return args[1].clone()
         }
         "naprint" => {
-            if args.is_empty() || args[0].kind == .Null || args[0].len() == 0 { return string("") }
+            if args.is_empty() || !(args[0].classes.contains("omit") || args[0].classes.contains("exclude")) || args[0].len() == 0 {
+                return string("")
+            }
             let n = args[0].len()
             let word = if n == 1 { "observation" } else { "observations" }
             return string("$n $word deleted due to missingness")
@@ -189,17 +191,30 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "dmultinom" => {
             let x = numeric_slice(args[0])
-            let prob = if args.len() >= 3 && args[2].kind != .Null { numeric_slice(args[2]) }
-                else if args.len() >= 2 { numeric_slice(args[1]) }
-                else { [] }
+            let prob_val = if argument(names, "prob", 2) is .Some(i) && args[i].kind != .Null {
+                args[i].clone()
+            } else {
+                Value { kind: .Double, nums: Vec.filled(x.len(), 1.0) }
+            }
+            if x.len() != prob_val.len() {
+                fail Error { message: "x[] and prob[] must be equal length vectors." }
+            }
+            let total_p: f64 = 0.0
+            for i in 0..prob_val.len() {
+                if prob_val.is_na(i) || prob_val.is_nan(i) || !prob_val.numeric_at(i).is_finite() || prob_val.numeric_at(i) < 0.0 {
+                    fail Error { message: "probabilities must be finite, non-negative and not all 0" }
+                }
+                total_p += prob_val.numeric_at(i)
+            }
+            if total_p <= 0.0 {
+                fail Error { message: "probabilities must be finite, non-negative and not all 0" }
+            }
             let logged = io_flag(args, names, "log", 3, false)
-            let n = 0.0
+            let n: f64 = 0.0
             for v in x { n += v }
-            let total_p = 0.0
-            for p in prob { total_p += p }
             let lp = log_gamma(n + 1.0)
             for i in 0..x.len() {
-                let p = if i < prob.len() && total_p > 0.0 { prob[i] / total_p } else { 0.0 }
+                let p = prob_val.numeric_at(i) / total_p
                 lp -= log_gamma(x[i] + 1.0)
                 if x[i] > 0.0 { lp += x[i] * p.ln() }
             }
@@ -210,16 +225,67 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let sizes = numeric_slice(args[1])
             let nx = if sizes.len() >= 1 { sizes[0].to_u64() } else { 1 }
             let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
+            let exact = io_flag(args, names, "exact", std.u64.MAX, nx * ny < 10000)
             let out = Value { kind: .Double, nums: Vec.with_capacity(q.len()) }
             for v in q {
-                out.nums.push(1.0 - smirnov_two_exact(nx, ny, [], v * (nx * ny).to_f64(), .Both)?)
+                if exact {
+                    out.nums.push(1.0 - smirnov_two_exact(nx, ny, [], v * (nx * ny).to_f64(), .Both)?)
+                } else {
+                    let lam = v * ((nx * ny).to_f64() / (nx + ny).to_f64()).sqrt()
+                    let s_sum: f64 = 0.0
+                    let k: u64 = 1
+                    while k <= 100 {
+                        let term = (-2.0 * (k * k).to_f64() * lam * lam).exp()
+                        if term < 1e-16 { break }
+                        if k % 2 == 1 { s_sum += term } else { s_sum -= term }
+                        k += 1
+                    }
+                    let p = 1.0 - 2.0 * s_sum
+                    out.nums.push(if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p })
+                }
             }
             return out
         }
         "qsmirnov" => {
-            let p = numeric_slice(args[0])
-            let out = Value { kind: .Double, nums: Vec.with_capacity(p.len()) }
-            for v in p { out.nums.push(if v <= 0.0 { 0.0 } else if v >= 1.0 { 1.0 } else { v }) }
+            let p_vals = numeric_slice(args[0])
+            let sizes: Vec<f64> = if args.len() >= 2 { numeric_slice(args[1]) } else { [10.0, 10.0] }
+            let nx = if sizes.len() >= 1 { sizes[0].to_u64() } else { 1 }
+            let ny = if sizes.len() >= 2 { sizes[1].to_u64() } else { 1 }
+            let exact = io_flag(args, names, "exact", std.u64.MAX, nx * ny < 10000)
+            let out = Value { kind: .Double, nums: Vec.with_capacity(p_vals.len()) }
+            for target in p_vals {
+                if target <= 0.0 { out.nums.push(0.0); continue }
+                if target >= 1.0 { out.nums.push(1.0); continue }
+                if !exact {
+                    let lo_f: f64 = 0.0
+                    let hi_f: f64 = 1.0
+                    for _ in 0..80 {
+                        let mid = 0.5 * (lo_f + hi_f)
+                        let lam = mid * ((nx * ny).to_f64() / (nx + ny).to_f64()).sqrt()
+                        let s_sum: f64 = 0.0
+                        let k: u64 = 1
+                        while k <= 100 {
+                            let term = (-2.0 * (k * k).to_f64() * lam * lam).exp()
+                            if term < 1e-16 { break }
+                            if k % 2 == 1 { s_sum += term } else { s_sum -= term }
+                            k += 1
+                        }
+                        if 1.0 - 2.0 * s_sum < target { lo_f = mid } else { hi_f = mid }
+                    }
+                    let grid = std.num.max(nx, ny).to_f64()
+                    out.nums.push((hi_f * grid).ceil() / grid)
+                    continue
+                }
+                let nm = (nx * ny).to_f64()
+                let lo: u64 = 0
+                let hi: u64 = nx * ny
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    let cdf = 1.0 - smirnov_two_exact(nx, ny, [], mid.to_f64(), .Both)?
+                    if cdf < target { lo = mid + 1 } else { hi = mid }
+                }
+                out.nums.push(lo.to_f64() / nm)
+            }
             return out
         }
         "rWishart" => {
@@ -380,11 +446,87 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         "varimax" => {
             let x = args[0]
             let (n, p) = matrix_shape(x)?
-            let loadings = x.clone()
+            let normalize = io_flag(args, names, "normalize", 1, true)
+            let eps = io_number(args, names, "eps", 2, 1e-5)
+            let h: Vec<f64> = Vec.filled(n, 1.0)
+            let mat: Vec<f64> = Vec.filled(n * p, 0.0)
+            for i in 0..n {
+                for j in 0..p { mat[i + j * n] = x.numeric_at(i + j * n) }
+            }
+            if normalize {
+                for i in 0..n {
+                    let s2: f64 = 0.0
+                    for j in 0..p { s2 += mat[i + j * n] * mat[i + j * n] }
+                    let sc = if s2 > 0.0 { s2.sqrt() } else { 1.0 }
+                    h[i] = sc
+                    for j in 0..p { mat[i + j * n] /= sc }
+                }
+            }
             let rot = Value { kind: .Double, dim: [p, p], nums: Vec.filled(p * p, 0.0) }
             for j in 0..p { rot.nums[j + j * p] = 1.0 }
-            let _ = n
-            return Value { kind: .List, classes: ["varimax"], names: ["loadings", "rotmat"], items: [loadings, rot] }
+            let nf = n.to_f64()
+            let d_prev: f64 = 0.0
+            for _ in 0..1000 {
+                // z = mat %*% rot
+                let z_nums: Vec<f64> = Vec.filled(n * p, 0.0)
+                for i in 0..n {
+                    for j in 0..p {
+                        for k in 0..p { z_nums[i + j * n] += mat[i + k * n] * rot.nums[k + j * p] }
+                    }
+                }
+                // colsums of z^2
+                let col_ss: Vec<f64> = Vec.filled(p, 0.0)
+                for j in 0..p {
+                    for i in 0..n { col_ss[j] += z_nums[i + j * n] * z_nums[i + j * n] }
+                }
+                // target = mat' %*% (z^3 - z * col_ss / n)
+                let tgt: Vec<f64> = Vec.filled(p * p, 0.0)
+                for a in 0..p {
+                    for b in 0..p {
+                        let s_ab: f64 = 0.0
+                        for i in 0..n {
+                            let zv = z_nums[i + b * n]
+                            s_ab += mat[i + a * n] * (zv * zv * zv - zv * col_ss[b] / nf)
+                        }
+                        tgt[a + b * p] = s_ab
+                    }
+                }
+                let sv = spectral("svd", [Value { kind: .Double, dim: [p, p], nums: tgt }], ["x"])?
+                let d_vec = model_field(sv, "d")?
+                let u_mat = model_field(sv, "u")?
+                let v_mat = model_field(sv, "v")?
+                let d_sum: f64 = 0.0
+                for j in 0..d_vec.len() { d_sum += d_vec.numeric_at(j) }
+                // rot = u %*% t(v)
+                let next_rot: Vec<f64> = Vec.filled(p * p, 0.0)
+                for i in 0..p {
+                    for j in 0..p {
+                        for k in 0..p { next_rot[i + j * p] += u_mat.numeric_at(i + k * p) * v_mat.numeric_at(j + k * p) }
+                    }
+                }
+                rot.nums = next_rot
+                if d_sum < d_prev * (1.0 + eps) { break }
+                d_prev = d_sum
+            }
+            let out_mat: Vec<f64> = Vec.filled(n * p, 0.0)
+            for i in 0..n {
+                for j in 0..p {
+                    for k in 0..p { out_mat[i + j * n] += mat[i + k * n] * rot.nums[k + j * p] }
+                }
+            }
+            if normalize {
+                for i in 0..n {
+                    for j in 0..p { out_mat[i + j * n] *= h[i] }
+                }
+            }
+            return Value {
+                kind: .List, classes: ["varimax"],
+                names: ["loadings", "rotmat"],
+                items: [
+                    Value { kind: .Double, dim: [n, p], nums: out_mat, classes: ["loadings"] },
+                    rot,
+                ],
+            }
         }
         "type.convert" => {
             let x = args[0]
@@ -457,11 +599,34 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return out
         }
         "pairwise.table" => {
-            let out = Value { kind: .Double, dim: [1, 1], nums: [1.0] }
+            let fun = args[0]
+            let lvls = args[1]
+            let m = lvls.len()
+            let dim = if m > 1 { m - 1 } else { 0 }
+            let out = Value { kind: .Double, dim: [dim, dim] }
+            for j in 0..dim {
+                for i in 0..dim {
+                    if i < j { append_na(mut out) }
+                    else {
+                        let v = invoke_values(mut s, env, fun, [integer((i + 2).to_i64()), integer((j + 1).to_i64())], ["", ""])?
+                        out.nums.push(v.numeric_at(0))
+                    }
+                }
+            }
             return out
         }
-        "selfStart" => return args[0].clone()
-        "getInitial" => return Value { kind: .Double }
+        "selfStart" => {
+            let out = args[0].clone()
+            if args.len() >= 2 { out.attrs.insert("initial", args[1].clone()) }
+            if args.len() >= 3 { out.attrs.insert("pnames", args[2].clone()) }
+            return out
+        }
+        "getInitial" => {
+            if args.len() >= 2 && args[0].attrs.lookup("initial") is .Some(init_fn) {
+                return invoke_values(mut s, env, init_fn, [Value {}, args[1].clone(), Value {}], ["", "", ""])?
+            }
+            return Value { kind: .Double }
+        }
         "regularize.values" => return Value { kind: .List, names: ["x", "y"], items: [args[0].clone(), args[1].clone()] }
         "hyman_filter" | "spl_coef_conv" => return args[0].clone()
         ".formula2varlist" => return Value { kind: .List }

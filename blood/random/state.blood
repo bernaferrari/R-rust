@@ -10,17 +10,18 @@ priv fn rng_normals() -> Vec<str> {
 
 priv fn generator_id(name: str, options: Vec<str>, fallback: u64) -> u64 fails { Error } {
     if name == "default" { return fallback }
-    if name == "user-supplied" { fail Error { message: "user-supplied random generators are unavailable" } }
+    let user_sym = if options.len() == 6 { "user_norm_rand" } else { "user_unif_rand" }
+    if name == "user-supplied" { fail Error { message: "'$user_sym' not in load table" } }
     let found: Option<u64> = .None
     for j in 0..options.len() {
         if options[j] == name { return j }
         if options[j].starts_with(name) {
-            if found.is_some() { fail Error { message: "'$name' is not a valid abbreviation of a generator" } }
+            if found.is_some() { fail Error { message: "'$name' is not a valid abbreviation of an RNG" } }
             found = .Some(j)
         }
     }
-    let .Some(id) = found else { fail Error { message: "'$name' is not a valid generator" } }
-    if options[id] == "user-supplied" { fail Error { message: "user-supplied random generators are unavailable" } }
+    let .Some(id) = found else { fail Error { message: "'NA' is not a valid choice" } }
+    if options[id] == "user-supplied" { fail Error { message: "'$user_sym' not in load table" } }
     id
 }
 

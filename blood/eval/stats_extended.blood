@@ -216,7 +216,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     }
                 }
                 let pad = if stem_v >= 0 && stem_v < 10 { " " } else { "" }
-                out.push("$pad$stem_v | $leaves\n")
+                out.push(" $pad$stem_v | $leaves\n")
             }
             out.push("\n")
             emit_output(mut s, out)?
@@ -926,7 +926,13 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let d = 1.0 - (2.0 * pf * pf + pf + 2.0) / (6.0 * pf * df)
             let chi = -d * df * w.ln()
             let dof = pf * (pf + 1.0) * 0.5 - 1.0
-            let pval = if w >= 1.0 - 1e-12 { 1.0 } else { gamma_probability(chi * 0.5, dof * 0.5, false).exp() }
+            let w2 = (pf + 2.0) * (pf - 1.0) * (pf - 2.0) * (2.0 * pf * pf * pf + 6.0 * pf * pf + 3.0 * pf + 2.0) /
+                (288.0 * pf * pf * df * df)
+            let pval = if w >= 1.0 - 1e-12 { 1.0 } else {
+                let p1 = gamma_probability(chi * 0.5, dof * 0.5, false).exp()
+                let p2 = gamma_probability(chi * 0.5, (dof + 4.0) * 0.5, false).exp()
+                p1 + w2 * (p2 - p1)
+            }
             return Value {
                 kind: .List, classes: ["htest"],
                 names: ["statistic", "p.value", "method"],
@@ -968,9 +974,10 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let y: Vec<f64> = Vec.with_capacity(n * 2)
             import_random(mut s)?
             for _ in 0..n { y.push(draw_variate(mut s.random, .Uniform, 0.0, 1.0, 0.0)) }
+            let ed = delta.exp()
             for _ in 0..n {
                 let u = draw_variate(mut s.random, .Uniform, 0.0, 1.0, 0.0)
-                y.push(if delta == 0.0 { u } else { 1.0 - (1.0 - u).pow(1.0 / (delta.exp())) })
+                y.push(if delta == 0.0 { u } else { (u * ed) / (1.0 + u * (ed - 1.0)) })
             }
             export_random(mut s)
             let gval = Value { kind: .Integer, classes: ["factor"], nums: Vec.from_fn(n * 2) { i => if i < n { 1.0 } else { 2.0 } } }

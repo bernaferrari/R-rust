@@ -86,6 +86,32 @@ priv fn format_conversion(spec: Conversion, x: Value, i: u64) -> str fails { Err
     }
     if n.is_nan() { return field("NaN", "", spec, false) }
     if n.is_infinite() { return field("Inf", sign, spec, false) }
+    if spec.code is 'a' | 'A' {
+        let upper = spec.code == 'A'
+        if n == 0.0 {
+            let frac = if spec.precision is .Some(prec) && prec > 0 { ".${"0".repeat(prec)}" } else { "" }
+            return field("0x0${frac}p+0", sign, spec, true)
+        }
+        let bits = n.to_bits()
+        let exp_raw = ((bits >> 52) & 0x7ff).to_i64()
+        let frac = bits & 0x000f_ffff_ffff_ffff
+        let lead = if exp_raw == 0 { "0" } else { "1" }
+        let exp = if exp_raw == 0 { -1022 } else { exp_raw - 1023 }
+        let hex_chars = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        let mant = ""
+        for shift in 0..13 {
+            let nibble = (frac >> ((12 - shift) * 4)) & 0xf
+            mant.push(hex_chars[nibble..nibble + 1].clone())
+        }
+        while !mant.is_empty() && mant.byte(mant.len() - 1) == '0' {
+            mant = mant[0..mant.len() - 1].clone()
+        }
+        let body = if mant.is_empty() { lead } else { "$lead.$mant" }
+        let esign = if exp >= 0 { "+" } else { "-" }
+        let px = if upper { "0X" } else { "0x" }
+        let pe = if upper { "P" } else { "p" }
+        return field("$px$body$pe$esign${exp.abs()}", sign, spec, true)
+    }
     let p = spec.precision ?? 6
     if p > 18 { fail Error { message: "precision above 18 digits is unsupported" } }
     let digits = match spec.code {

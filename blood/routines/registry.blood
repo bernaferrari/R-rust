@@ -137,7 +137,10 @@ priv fn routine_call(mut s: Runtime, env: u64, name: str, input: Vec<Value>, lab
             args.push(input[j].clone())
         }
     }
-    let .Some(i) = find_routine(s,package,key,.Some(kind))? else { fail Error { message: "unregistered $name routine '$key'" } }
+    let .Some(i) = find_routine(s,package,key,.Some(kind))? else {
+        if name == ".External.graphics" { fail Error { message: "'$key' not in load table" } }
+        fail Error { message: "unregistered $name routine '$key'" }
+    }
     let spec = s.routines[i].clone()
     if spec.arity >= 0 && args.len() != spec.arity.to_u64() {
         fail Error { message: "routine '$key' expects ${spec.arity} arguments, got ${args.len()}" }

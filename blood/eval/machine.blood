@@ -28,7 +28,7 @@ priv fn machine_properties() -> Value {
 
 priv fn heap_profile(heap: SexpHeap) -> Value {
     let labels = ["NULL","symbol","pairlist","closure","environment","promise","language","special",
-        "builtin","char","logical","","","integer","double","complex","character","...","","list",
+        "builtin","char","logical","","","integer","double","complex","character","...","any","list",
         "expression","bytecode","externalptr","weakref","raw","S4"]
     let counts = Vec.filled<f64>(labels.len(),0.0)
     for cell in heap.slots {

@@ -159,6 +159,10 @@ priv fn trig_pi(name: str, x: f64) -> f64 {
     if p == 0.5 || p == 1.5 {
         return match name { "tanpi" => std.f64.NAN, "cospi" => 0.0, _ => 2.0 - 2.0 * p }
     }
+    if name == "tanpi" {
+        if p == 0.25 || p == 1.25 { return 1.0 }
+        if p == 0.75 || p == 1.75 { return -1.0 }
+    }
     let angle = std.f64.PI * (if p > 1.0 { p - 2.0 } else { p })
     match name { "sinpi" => angle.sin(), "cospi" => angle.cos(), _ => angle.tan() }
 }

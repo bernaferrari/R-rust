@@ -145,9 +145,12 @@ priv fn transpose_matrix(x: Value) -> Value fails { Error } {
 }
 
 priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let (rows, cols) = matrix_shape(x)?
     let by_row = name.starts_with("row")
     if name == "row" || name == "col" {
+        if x.dim.len() != 2 || matrix_count(x.dim)? != x.len() {
+            fail Error { message: "a matrix-like object is required as argument to '$name'" }
+        }
+        let rows = x.dim[0]
         let out = Value { kind: .Integer, dim: x.dim.clone(), nums: Vec.with_capacity(x.len()) }
         for i in 0..x.len() {
             let index = if by_row { i % rows } else { i / rows }
@@ -155,9 +158,37 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
         }
         return out
     }
+    if x.dim.len() < 2 { fail Error { message: "'x' must be an array of at least two dimensions" } }
     if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
     let remove = math_arg(args, names, "na.rm", 1, 0.0)? != 0.0
-    let out = Value { kind: .Double, names: axis_labels(x, if by_row { 0 } else { 1 }) }
+    let dims_n = math_arg(args, names, "dims", 2, 1.0)?.trunc().to_u64()
+    if dims_n == 0 || dims_n >= x.dim.len() {
+        fail Error { message: "invalid 'dims'" }
+    }
+    let rows: u64 = 1
+    let cols: u64 = 1
+    for i in 0..dims_n { rows *= x.dim[i] }
+    for i in dims_n..x.dim.len() { cols *= x.dim[i] }
+    let out = Value { kind: .Double }
+    if by_row && dims_n == 1 {
+        out.names = axis_labels(x, 0)
+    } else if !by_row && x.dim.len() - dims_n == 1 {
+        out.names = axis_labels(x, x.dim.len() - 1)
+    } else {
+        let out_dim: Vec<u64> = []
+        let start = if by_row { 0u64 } else { dims_n }
+        let stop = if by_row { dims_n } else { x.dim.len() }
+        for i in start..stop { out_dim.push(x.dim[i]) }
+        out.dim = out_dim
+        if x.attrs.lookup("dimnames") is .Some(dn) && dn.kind == .List {
+            let out_dn = Value { kind: .List }
+            for i in start..stop {
+                out_dn.items.push(dn.items.get_cloned(i) ?? Value {})
+                out_dn.names.push(dn.names.get_cloned(i) ?? "")
+            }
+            out.attrs.insert("dimnames", out_dn)
+        }
+    }
     let (n, span) = if by_row { (rows, cols) } else { (cols, rows) }
     for i in 0..n {
         let sum = Accumulator {}

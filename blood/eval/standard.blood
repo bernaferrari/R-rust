@@ -36,7 +36,7 @@ priv fn standard_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         return terminal_connection(if name == "stdin" { 0 } else if name == "stdout" { 1 } else { 2 })
     }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
-    if name == "is.single" { return logical(false) }
+    if name == "is.single" { fail Error { message: "type \"single\" unimplemented in R" } }
     if name is "enc2native" | "enc2utf8" {
         if args[0].kind != .Character { fail Error { message: "argument is not a character vector" } }
         // Blood's native character representation is UTF-8. Preserve the

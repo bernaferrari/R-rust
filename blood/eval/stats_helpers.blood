@@ -8,7 +8,7 @@ priv fn stats_helper_name(name: str) -> bool {
         "update" | "update.default" | "cophenetic" | "TukeyHSD" |
         "pbirthday" | "qbirthday" | "Pair" | "DF2formula" | "replications" |
         ".MFclass" | ".vcov.aliased" | "loglin" | "makepredictcall" |
-        "ls.diag" | "ls.print" | "nobs"
+        "ls.diag" | "ls.print" | "nobs" | "na.action"
 }
 
 priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -446,6 +446,10 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 names: ["summary", "coef.table"],
                 items: [Value {}, list_tbl],
             }
+        }
+        "na.action" => {
+            if args.is_empty() { return Value {} }
+            return args[0].attrs.lookup("na.action") ?? Value {}
         }
         "nobs" => return regression_builtin("nobs", args, names)?
         _ => fail Error { message: "unknown stats helper '$name'" }

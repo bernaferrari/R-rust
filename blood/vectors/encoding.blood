@@ -58,7 +58,7 @@ priv fn encoding_name(label: str) -> str fails { Error } {
 
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "iconvlist" {
-        return Value { kind: .Character, strings: ["ASCII", "US-ASCII", "UTF-8", "UTF8", "latin1", "ISO-8859-1", "CP1252"] }
+        return Value { kind: .Character, strings: ["ASCII", "CP1252", "ISO-8859-1", "US-ASCII", "UTF-8", "UTF8", "latin1"] }
     }
     if args.is_empty() { fail Error { message: "missing character vector" } }
     let x = args[0]

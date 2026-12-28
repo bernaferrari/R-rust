@@ -162,7 +162,9 @@ priv fn package_files(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) 
 }
 
 priv fn is_package_version_dispatch(name: str, args: Vec<Value>) -> bool {
-    (name is "as.character" | "format") && !args.is_empty() && args[0].classes.contains("numeric_version")
+    if (name is "as.character" | "format") && !args.is_empty() && args[0].classes.contains("numeric_version") { return true }
+    (name is "==" | "!=" | "<" | "<=" | ">" | ">=") && args.len() == 2 &&
+        (args[0].classes.contains("numeric_version") || args[1].classes.contains("numeric_version"))
 }
 
 priv fn package_version_text(version: Value) -> Value fails { Error } {
@@ -219,6 +221,10 @@ priv fn package_versions(source: Value, kind: str) -> Value fails { Error } {
         else { ["package_version","numeric_version"] }
     let result = Value { kind: .List, classes, names: source.names.clone() }
     for i in 0..source.len() {
+        if source.is_na(i) {
+            result.items.push(missing(.Integer))
+            continue
+        }
         let text = source.text(i)
         let parts = package_version_parts(text)?
         if kind != "numeric_version" && parts.len() < 2 { fail Error { message: "invalid package version '$text'" } }

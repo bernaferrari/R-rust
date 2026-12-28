@@ -139,7 +139,7 @@ priv fn series_coordinates(name: str, x: Value, args: Vec<Value>, names: Vec<str
         "end" => return coordinate_value(axis_end(axis),axis.rate)
         _ => {}
     }
-    if axis.rows == 0 { fail Error { message: "empty time series" } }
+    if axis.rows == 0 { fail Error { message: "'ts' object must have one or more observations" } }
     if name is "time" | "cycle" {
         let offset = math_arg(args,names,"offset",1,0.0)?
         let out = Value { kind: .Double }

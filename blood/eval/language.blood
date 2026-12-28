@@ -68,14 +68,25 @@ priv fn deparse_value(v: Value) -> str {
     if v.kind == .Language && v.strings.is_empty() && !v.items.is_empty() {
         let op = v.items[0].text(0)
         if v.items.len() == 2 {
-            let arg = deparse_value(v.items[1])
-            if op == "-" || op == "+" { return "$op$arg" }
+            let inner = v.items[1]
+            let arg = deparse_value(inner)
+            if op == "-" || op == "+" {
+                let wrap = inner.kind == .Language && inner.strings.is_empty() && inner.items.len() == 3 &&
+                    (inner.items[0].text(0) is "/" | "+" | "-")
+                return if wrap { "$op($arg)" } else { "$op$arg" }
+            }
             return "$op($arg)"
         }
         if v.items.len() == 3 {
             let lhs = deparse_value(v.items[1])
-            let rhs = deparse_value(v.items[2])
-            if op == "^" || op == "/" { return "$lhs$op$rhs" }
+            let rhs_v = v.items[2]
+            let rhs = deparse_value(rhs_v)
+            if op == "/" {
+                let wrap = rhs_v.kind == .Language && rhs_v.strings.is_empty() && rhs_v.items.len() == 3 &&
+                    (rhs_v.items[0].text(0) is "+" | "-")
+                return if wrap { "$lhs/($rhs)" } else { "$lhs/$rhs" }
+            }
+            if op == "^" { return "$lhs^$rhs" }
             return "$lhs $op $rhs"
         }
     }

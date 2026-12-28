@@ -61,6 +61,9 @@ pub fn numeric(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
     if args.is_empty() && !(group is .Summary | .Matrix | .Glm) {
         fail Error { message: "argument \"x\" is missing, with no default" }
     }
+    if group is .Math && args[0].classes.contains("factor") {
+        fail Error { message: "'$name' not meaningful for factors" }
+    }
     match group {
         .Operator => .Some(math_operator(name, args)?)
         .Math => .Some(math_function(name, args, names)?)

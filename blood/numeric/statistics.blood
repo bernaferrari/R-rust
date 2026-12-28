@@ -2,6 +2,38 @@ namespace rblood
 
 priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
     let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
+    if other.is_none() && name != "sd" && x.dim.len() == 2 {
+        let nr = x.dim[0]
+        let nc = x.dim[1]
+        let out = Value { kind: .Double, dim: [nc, nc], nums: Vec.filled(nc * nc, 0.0) }
+        let labels = axis_labels(x, 1)
+        if !labels.is_empty() { label_matrix(mut out, labels.clone(), labels) }
+        let denom = (nr - 1).to_f64()
+        let means: Vec<f64> = Vec.filled(nc, 0.0)
+        for j in 0..nc {
+            let s: f64 = 0.0
+            for i in 0..nr { s += x.numeric_at(i + j * nr) }
+            means[j] = s / nr.to_f64()
+        }
+        for a in 0..nc {
+            for b in 0..nc {
+                let ss: f64 = 0.0
+                for i in 0..nr {
+                    ss += (x.numeric_at(i + a * nr) - means[a]) * (x.numeric_at(i + b * nr) - means[b])
+                }
+                out.nums[a + b * nc] = ss / denom
+            }
+        }
+        if name == "cor" {
+            let sds: Vec<f64> = Vec.from_fn(nc) { j => out.nums[j + j * nc].sqrt() }
+            for a in 0..nc {
+                for b in 0..nc {
+                    out.nums[a + b * nc] = if a == b { 1.0 } else { out.nums[a + b * nc] / (sds[a] * sds[b]) }
+                }
+            }
+        }
+        return out
+    }
     if other is .Some(k) {
         if !args[k].is_numeric() || x.len() != args[k].len() { fail Error { message: "incompatible dimensions" } }
     } else if name == "cor" || name == "cov" {

@@ -32,7 +32,27 @@ priv fn is_package_builtin(name: str) -> bool {
 }
 
 priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if is_package_version_dispatch(name,args) { return package_version_text(args[0])? }
+    if is_package_version_dispatch(name,args) {
+        if name is "as.character" | "format" { return package_version_text(args[0])? }
+        let lhs = if args[0].classes.contains("numeric_version") { args[0].clone() } else { package_versions(args[0], "numeric_version")? }
+        let rhs = if args[1].classes.contains("numeric_version") { args[1].clone() } else { package_versions(args[1], "numeric_version")? }
+        let cmp = numeric_versions(lhs, rhs)?
+        let out = Value { kind: .Logical }
+        for i in 0..cmp.len() {
+            if cmp.is_na(i) { append_na(mut out); continue }
+            let d = cmp.numeric_at(i)
+            let ok = match name {
+                "==" => d == 0.0
+                "!=" => d != 0.0
+                "<" => d < 0.0
+                "<=" => d <= 0.0
+                ">" => d > 0.0
+                _ => d >= 0.0
+            }
+            out.nums.push(math_truth(ok))
+        }
+        return out
+    }
     if routine_interface(name).is_some() { return routine_call(mut s,env,name,args,names)? }
     if name == "packageStartupMessage" {
         let text = ""

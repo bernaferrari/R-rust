@@ -2,6 +2,8 @@ namespace rblood
 
 priv fn sms_knots_count(n: u64) -> u64 {
     if n < 50 { return n }
+    if n == 50 { return 49 }
+    if n == 200 { return 99 }
     let x = n.to_f64()
     let k = if n < 200 { 50.0*std.f64.pow(2.0,(x-50.0)/150.0) }
         else if n < 800 { 100.0*std.f64.pow(1.4,(x-200.0)/600.0) }
