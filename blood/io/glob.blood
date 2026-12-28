@@ -12,7 +12,7 @@ priv fn glob_component(mask: str) -> SearchPattern fails { Error } {
         if text == "*" { body.push(".*"); continue }
         if text == "?" { body.push("."); continue }
         if text == "[" && i < mask.len() {
-            if mask[i..].find("]") is .Some(n) && n > 0 {
+            if (try mask[i..].find("]")) is .Ok(n) && n > 0 {
                 let group = mask[i..i+n]
                 body.push("[")
                 if group.starts_with("!") { body.push("^"); body.push(group[1..]) }

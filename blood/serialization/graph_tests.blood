@@ -16,7 +16,7 @@ test "a delayed binding stays unevaluated while its frame is serialized" {
 }
 
 test "lazy-load records preserve the shared enclosure of different closures" {
-    for mode in [0,1,2,3] {
+    for mode in [0u64,1u64,2u64,3u64] {
         let session = Session.new()
         let _ = session.run("make <- function() { n <- 0L; list(inc=function() n <<- n + 1L, get=function() n) }; makeLazyLoadDB(make(),'db',compress=$mode)")?
         let dest = Session.new()

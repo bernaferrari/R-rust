@@ -97,7 +97,7 @@ priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args:
         }
         "R_selectMethod" => {
             let f = args[0].text(0)
-            let sig = args[1]
+            let sig = args[1].clone()
             let _ = args[2]; let _ = args[3]
             return formal_operation(mut s, env, "selectMethod", [string(f), sig], ["f", "signature"])?
         }

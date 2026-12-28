@@ -25,7 +25,9 @@ priv fn heap_chain(mut heap: SexpHeap, kind: Sexptype, move values: Vec<Value>, 
 }
 
 priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u64) -> Sexp fails { Error } {
-    if std.mem.replace(mut x.custom,.None) is .Some(c) {
+    let saved_custom = x.custom.clone()
+    x.custom = .None
+    if saved_custom is .Some(c) {
         // A Value can cross session boundaries. Resolve methods in the
         // receiving registry before publishing, never transplant callbacks.
         let cls = registered_class(heap,c.cls.package,c.cls.name)?
@@ -52,7 +54,8 @@ priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u6
         .Nil => Sexp {}
         .Symbol => if x.kind == .Missing { heap_marker(mut heap,true) } else { heap_symbol(mut heap,x.text(0)) }
         .Pairlist | .Language => {
-            let items = std.mem.take(mut x.items)
+            let items = x.items.clone()
+            x.items = []
             let names = std.mem.take(mut x.names)
             heap_chain(mut heap,kind,move items,names,depth)?
         }
@@ -97,7 +100,8 @@ priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u6
         }
         .Vector | .Expression | .Bytecode | .S4 => {
             let children = Vec.with_capacity<Sexp>(n)
-            let items = std.mem.take(mut x.items)
+            let items = x.items.clone()
+            x.items = []
             for item in move items { children.push(heap_store(mut heap,move item,depth+1)?) }
             heap_alloc(mut heap,kind,.Children(move children),n)
         }
@@ -123,7 +127,8 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
     if handle.is_nil() || kind == .Symbol { return handle }
     let syntax = kind is .Language | .Closure | .Expression | .Bytecode
     if !syntax && plain && x.id == 0 && (x.strings.is_empty() || kind is .String | .Special | .Builtin) { return handle }
-    let attrs = std.mem.replace(mut x.attrs,Map.new())
+    let attrs = x.attrs.clone()
+    x.attrs = Map.new()
     let edges: Map<str,Sexp> = Map.new()
     for key in attrs.keys_view() {
         let .Some(child) = attrs.lookup(key) else { continue }

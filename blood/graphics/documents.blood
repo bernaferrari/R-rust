@@ -99,8 +99,8 @@ priv fn document_shape(line: str) -> str fails { Error } {
 
 priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
     let out = "q 1 0 0 -1 0 ${svg_num(d.height)} cm\n"
-    let strokes = ["none"]
-    let widths = ["0.75"]
+    let strokes: Vec<str> = ["none"]
+    let widths: Vec<str> = ["0.75"]
     let clips: Map<str,str> = Map.new()
     for line in d.body.split("\n") {
         if line.starts_with("<defs><clipPath ") {
@@ -130,7 +130,7 @@ priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
             let start = line.find(">") ?? line.len()
             let end = line.find("</text>") ?? line.len()
             if start >= end { continue }
-            let label = line[start+1..end].replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&apos;","'").replace("&amp;","&")
+            let label = line[start+1..end].clone().replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&apos;","'").replace("&amp;","&")
             let size = graph_scale(d,"ps",12.0)
             let x = mark_number(line,"x")-size*0.25*label.len().to_f64()
             let y = mark_number(line,"y")
@@ -160,7 +160,7 @@ priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
 priv fn pdf_document(pages: Vec<str>, box: str) -> str {
     let kids = ""
     for i in 0..pages.len() { kids.push("${4+2*i} 0 R ") }
-    let objects = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [$kids] /Count ${pages.len()} >>",
+    let objects: Vec<str> = ["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [$kids] /Count ${pages.len()} >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
     for i in 0..pages.len() {
         objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $box] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5+2*i} 0 R >>")

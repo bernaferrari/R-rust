@@ -37,7 +37,7 @@ priv fn max_columns(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value 
     let out = Value { kind: .Integer }
     let started = false
     for row in 0..rows {
-        let scale = 0.0
+        let scale: f64 = 0.0
         let missing = cols == 0
         for col in 0..cols {
             let j = row+col*rows
@@ -48,7 +48,7 @@ priv fn max_columns(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value 
         let tol = if random { 1.0e-5*scale } else { 0.0 }
         let best = x.nums[row]
         let winner: u64 = 0
-        let ties = 1.0
+        let ties: f64 = 1.0
         for col in 1..cols {
             let y = x.nums[row+col*rows]
             if y > best+tol || (last && y == best) { winner = col; best = y; ties = 1.0 }

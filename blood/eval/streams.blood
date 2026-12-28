@@ -220,7 +220,8 @@ priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -
     }
     if channel != "output" { fail Error { message: "invalid capture type" } }
     let saved = std.mem.take(mut s.output)
-    let previous = std.mem.take(mut s.streams.output)
+    let previous = s.streams.output.clone()
+    s.streams.output = []
     defer { s.streams.output = previous.clone(); s.output = saved.clone() }
     for node in body {
         let x = eval(mut s,env,node)?

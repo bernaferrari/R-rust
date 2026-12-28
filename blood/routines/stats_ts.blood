@@ -33,7 +33,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let order = arima_order_from_vec(a[1])?
             let base = numeric_slice(a[0])
             let n = base.len()
-            let jac = Vec.filled(n * n, 0.0)
+            let jac: Vec<f64> = Vec.filled(n * n, 0.0)
             let eps = 1e-6
             for j in 0..n {
                 let plus = base.clone()
@@ -84,8 +84,8 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let _ = tol
             let r = std.num.max(phi.len(), theta.len() + 1)
             if r == 0 { return Value { kind: .Double, dim: [0, 0] } }
-            let q = Vec.filled(r * r, 0.0)
-            let psi = Vec.filled(r + 64, 0.0)
+            let q: Vec<f64> = Vec.filled(r * r, 0.0)
+            let psi: Vec<f64> = Vec.filled(r + 64, 0.0)
             psi[0] = 1.0
             for j in 1..psi.len() {
                 let s_val = if j - 1 < theta.len() { theta[j - 1] } else { 0.0 }
@@ -148,7 +148,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
         "ar2ma" => {
             let ar = numeric_slice(a[0])
             let n = internal_natural(a[1])?
-            let psi = Vec.filled(n, 0.0)
+            let psi: Vec<f64> = Vec.filled(n, 0.0)
             for i in 0..n {
                 let acc = 0.0
                 for j in 0..ar.len() {
@@ -287,7 +287,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let order = ArimaOrder { p: m.p, d: 0, q: m.q, sp: m.sp, sd: 0, sq: m.sq, period: m.speriod, intercept: false }
             let base = numeric_slice(a[1])
             let n = base.len()
-            let jac = Vec.filled(n * n, 0.0)
+            let jac: Vec<f64> = Vec.filled(n * n, 0.0)
             let eps = 1e-6
             for j in 0..n {
                 let plus = base.clone()
@@ -306,9 +306,9 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let lr = internal_natural(a[0])?
             let r = numeric_slice(a[1])
             let g = numeric_slice(a[2])
-            let f = Vec.filled(lr, 0.0)
-            let var = Vec.filled(lr, 0.0)
-            let wk = Vec.filled(lr, 0.0)
+            let f: Vec<f64> = Vec.filled(lr, 0.0)
+            let var: Vec<f64> = Vec.filled(lr, 0.0)
+            let wk: Vec<f64> = Vec.filled(lr, 0.0)
             if lr > 0 && r.len() >= lr && r[0] != 0.0 && g.len() >= lr {
                 let v = r[0]
                 let d = if r.len() > 1 { r[1] } else { 0.0 }
@@ -320,7 +320,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
                     let hold = 0.0
                     for i in 0..l { hold += wk[i] * r[l - i] }
                     let beta = -hold / v
-                    let nw = Vec.filled(lr, 0.0)
+                    let nw: Vec<f64> = Vec.filled(lr, 0.0)
                     for i in 0..=l {
                         let t1 = if i < l { wk[i] } else { 0.0 }
                         let t2 = if i > 0 { wk[l - i] } else { 0.0 }
@@ -395,7 +395,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let n = std.num.min(xl, x.len())
             let lv = Vec.filled(n, level)
             let tr = Vec.filled(n, trend)
-            let se = Vec.filled(n + period, 0.0)
+            let se: Vec<f64> = Vec.filled(n + period, 0.0)
             for j in 0..std.num.min(period, s0.len()) { se[j] = s0[j] }
             let start_i = if doseason { period } else { 1 }
             for i in start_i..n {
@@ -455,7 +455,7 @@ priv fn arima_order_from_vec(arma: Value) -> ArimaOrder fails { Error } {
 
 priv fn arima_css_eval(y: Vec<f64>, phi: Vec<f64>, theta: Vec<f64>, ncond: u64) -> (f64, Vec<f64>) {
     let n = y.len()
-    let resid = Vec.filled(n, 0.0)
+    let resid: Vec<f64> = Vec.filled(n, 0.0)
     let ssq = 0.0
     for t in ncond..n {
         let tmp = y[t]
@@ -472,10 +472,10 @@ priv fn arima_css_eval(y: Vec<f64>, phi: Vec<f64>, theta: Vec<f64>, ncond: u64) 
 }
 
 priv fn levinson_pacf(acf_v: Vec<f64>, lagmax: u64) -> Vec<f64> {
-    let out = Vec.filled(lagmax, 0.0)
+    let out: Vec<f64> = Vec.filled(lagmax, 0.0)
     if acf_v.len() < 2 || lagmax == 0 { return out }
-    let a = Vec.filled(lagmax, 0.0)
-    let b = Vec.filled(lagmax, 0.0)
+    let a: Vec<f64> = Vec.filled(lagmax, 0.0)
+    let b: Vec<f64> = Vec.filled(lagmax, 0.0)
     let k0 = std.num.min(lagmax, acf_v.len() - 1)
     let v = acf_v[0]
     if v == 0.0 { return out }
@@ -495,8 +495,8 @@ priv fn levinson_pacf(acf_v: Vec<f64>, lagmax: u64) -> Vec<f64> {
 
 priv fn sample_acf_raw(x: Value, lagmax: u64, is_cov: bool) -> Value fails { Error } {
     let n = x.len()
-    let mean = 0.0
-    let count = 0.0
+    let mean: f64 = 0.0
+    let count: f64 = 0.0
     for i in 0..n {
         if !x.is_na(i) { mean += x.numeric_at(i); count += 1.0 }
     }

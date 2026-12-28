@@ -182,7 +182,7 @@ priv fn mapping_element(mut s: Runtime, env: u64, x: Value, i: u64, multi: bool)
 // Preserve the element expression for substitute() and the callback's
 // own call for match.call(). The values themselves are bound per row.
 priv fn mapping_invocation(mut s: Runtime, plan: Mapping) -> u64 fails { Error } {
-    let items = [symbol("FUN")]
+    let items: Vec<Value> = [symbol("FUN")]
     let names: Vec<str> = [""]
     for j in 0..plan.inputs.len() {
         let input = if plan.multi {
@@ -400,8 +400,8 @@ priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Val
             fail Error { message: "'FUN' may not have an argument named '$name'" }
         }
     }
-    let varying = [symbol("c"),as_call([symbol("list"),symbol("FUN")],["","FUN"])?]
-    let fixed = [symbol("c")]
+    let varying: Vec<Value> = [symbol("c"),as_call([symbol("list"),symbol("FUN")],["","FUN"])?]
+    let fixed: Vec<Value> = [symbol("c")]
     for name in params.names {
         if name == "..." { fixed.push(as_call([symbol("list"),symbol("...")],[])?); continue }
         let absent = as_call([symbol("missing"),symbol(name)],[])?

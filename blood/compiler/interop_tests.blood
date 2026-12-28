@@ -4,7 +4,7 @@ namespace rblood
 // instruction words for the supported version and exercise the fallback
 // separately. The stream contains symbols shared with the formal list.
 test "GNU v12 closure loads and a future version falls back to source" {
-    for version in [12,43] {
+    for version in [12u64,43u64] {
         let session = Session.new()
         let text = "A\n2\n263936\n131840\n1027\n253\n1026\n1\n262153\n1\nx\n251\n254\n21\n1\n13\n8\n$version\n20\n1\n16\n2\n44\n0\n1\n4\n6\n254\n0\n1\n262153\n1\n+\n2\n254\n0\n511\n2\n254\n0\n14\n1\n1\n0\n254\n1\n511\n14\n14\n1\n1\n13\n781\n8\nNA\n1\n1\n2\n2\n0\n0\n0\n1026\n1\n262153\n5\nclass\n16\n1\n262153\n16\nexpressionsIndex\n254\n"
         session.write_file("closure.rds",std.bytes.of_str(text))?

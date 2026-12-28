@@ -6,12 +6,12 @@ namespace rblood
 priv fn run_classes() -> Map<str,AltClass> {
     let registry: Map<str,AltClass> = Map.new()
     for cls in [
-        AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
-        AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
-        AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
-        AltClass { package: "rblood",name: "runs_string",length: string_run_count,read: .String(string_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
-        AltClass { package: "rblood",name: "runs_raw",length: raw_run_count,read: .Raw(raw_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
-        AltClass { package: "rblood",name: "runs_complex",length: complex_run_count,read: .Complex(complex_run),region: .Some(run_region),slice_state: .Some(slice_runs) }
+        AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_string",length: string_run_count,read: .String(string_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_raw",length: raw_run_count,read: .Raw(raw_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_complex",length: complex_run_count,read: .Complex(complex_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) }
     ] {
         registry.insert(alt_class_key(cls.package,cls.name),cls.clone())
     }

@@ -165,8 +165,8 @@ priv fn internal_condition(mut s: Runtime, env: u64, name: str, args: Vec<Value>
                 fail Jump.Return { target: exit.id,value: args[1].clone() }
             }
         }
-        let supplied = [args[0].clone()]
-        let tags = [""]
+        let supplied: Vec<Value> = [args[0].clone()]
+        let tags: Vec<str> = [""]
         for i in 0..args[1].items.len() {
             supplied.push(args[1].items[i].clone())
             tags.push(args[1].names.get_cloned(i) ?? "")

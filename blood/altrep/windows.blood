@@ -5,7 +5,7 @@ namespace rblood
 priv fn custom_window(v: CustomVector, start: u64, count: u64) -> Value fails { Error } {
     if start > v.count || count > v.count-start { fail Error { message: "invalid ALTREP window" } }
     if count > 0 && v.cls.slice_state is .Some(slice) && (v.cls.package != "rblood" || count > MAX_LENGTH) {
-        let state = match slice(v.data[0],start,count) { .Ok(x) => x, .Err(e) => fail e }
+        let state = match slice(v.data[0],start,count) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
         let out = custom_vector(v.cls,move state)?
         if out.len() != count { fail Error { message: "ALTREP slice has wrong length" } }
         return out
@@ -85,7 +85,7 @@ priv fn transform_runs(name: str, args: Vec<Value>) -> Option<Value> fails { Err
 
 priv fn duplicate_custom(v: CustomVector, deep: bool) -> CustomVector fails { Error } {
     let .Some(copy_state) = v.cls.duplicate_state else { return v.clone() }
-    let state = match copy_state(v.data[0],deep) { .Ok(x) => x, .Err(e) => fail e }
+    let state = match copy_state(v.data[0],deep) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
     let out = custom_vector(v.cls,move state)?
     if out.len() != v.count { fail Error { message: "ALTREP duplicate changed length" } }
     let .Some(result) = out.custom else { fail Error { message: "invalid ALTREP duplicate" } }

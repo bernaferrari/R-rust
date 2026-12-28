@@ -3,7 +3,7 @@ namespace rblood
 // Candidate names from the pinned GNU R_FunTab in src/main/names.c.
 // Execution and enumeration use the same availability predicates.
 priv fn builtin_names(internal: bool) -> Value {
-    let candidates = if internal {
+    let candidates: Vec<str> = if internal {
         [
             "zstdfile","xzfile","writeLines","writeChar","writeBin","wrap_meta","withVisible","which.min",
             "which.max","which","warning","vhash","vector","vapply","validUTF8","validEnc",

@@ -3,7 +3,7 @@ namespace rblood
 // A heap node holds an entry ID and a fixed byte extent. A detached Value
 // also owns a read snapshot, so pure kernels never borrow through a mutable
 // session. Only the path and mapping options go into a version 3 stream.
-priv struct FileMapping {
+struct FileMapping {
     id: u64
     path: str
     entry: u64
@@ -15,15 +15,15 @@ priv struct FileMapping {
     serialize: bool
 }
 
-priv fn FileMapping.width(m: FileMapping) -> u64 { if m.real { 8 } else { 4 } }
-priv fn FileMapping.count(m: FileMapping) -> u64 { m.extent/m.width() }
-priv fn FileMapping.label(m: FileMapping) -> str { if m.real { "mmap_real" } else { "mmap_integer" } }
+fn FileMapping.width(m: FileMapping) -> u64 { if m.real { 8 } else { 4 } }
+fn FileMapping.count(m: FileMapping) -> u64 { m.extent/m.width() }
+fn FileMapping.label(m: FileMapping) -> str { if m.real { "mmap_real" } else { "mmap_integer" } }
 
-priv fn FileMapping.number(m: FileMapping, index: u64) -> f64 {
+fn FileMapping.number(m: FileMapping, index: u64) -> f64 {
     m.read_word_at(m.bytes,index)
 }
 
-priv fn FileMapping.read_word_at(m: FileMapping, bytes: Vec<u8>, index: u64) -> f64 {
+fn FileMapping.read_word_at(m: FileMapping, bytes: Vec<u8>, index: u64) -> f64 {
     if index >= m.count() || bytes.len() < m.extent { return std.f64.from_bits(NA_REAL_BITS) }
     let width = m.width()
     let word = get_word(bytes,index*width,width,false)

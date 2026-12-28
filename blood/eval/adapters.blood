@@ -46,7 +46,7 @@ priv fn internal_matrix(name: str, a: Vec<Value>) -> Value fails { Error } {
             if name == "row" { (i%n+1).to_f64() } else { (i/n+1).to_f64() }
         } }
     }
-    let dims = [internal_natural(a[1])?,internal_natural(a[2])?]
+    let dims: Vec<u64> = [internal_natural(a[1])?,internal_natural(a[2])?]
     let count = matrix_count(dims)?
     if count > a[0].len() { fail Error { message: "'x' is too short" } }
     let data = a[0].clone()
@@ -171,7 +171,7 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
         let fields = a[0].items.clone()
         let keys = Vec.filled(fields.len(),"")
         for i in 1..a.len() { fields.push(a[i].clone()) }
-        if name == "cat" { keys.append_copy(["file","sep","fill","labels","append"]) }
+        if name == "cat" { keys.append_cloned(["file","sep","fill","labels","append"]) }
         else { keys.push("fsep") }
         return builtin(mut s,env,name,fields,keys)?
     }
@@ -187,8 +187,8 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
     }
     if name == "print.default" {
         let opts = a[1]
-        let fields = [a[0].clone()]
-        let keys = ["x"]
+        let fields: Vec<Value> = [a[0].clone()]
+        let keys: Vec<str> = ["x"]
         for i in 0..opts.items.len() {
             if i < a[2].len() && a[2].numeric_at(i) != 0.0 { continue }
             fields.push(opts.items[i].clone())

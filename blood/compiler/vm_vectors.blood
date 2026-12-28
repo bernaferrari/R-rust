@@ -104,7 +104,7 @@ priv fn vm_dollar(mut s: Runtime, mut vm: GnuVm, op: u64, index: u64, field: u64
     if key.kind != .Symbol || s.code[id].names.len() != count || vm.stack.len() < count-1 { fail bc_invalid() }
     let base = vm.stack.len()-(count-1)
     // '$' never looks the field up in the calling environment.
-    let args = [vm.stack.read(s.heap,base)?,string(key.text(0))]
+    let args: Vec<Value> = [vm.stack.read(s.heap,base)?,string(key.text(0))]
     let labels = s.code[id].names.clone()
     if op == 74 {
         args.push(take_operand(s.heap,mut vm.stack)?)

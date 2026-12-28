@@ -117,7 +117,7 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
     let effects = model_field(fit,"effects")?
     if ids.len() != q.p || effects.len() < q.rank { fail Error { message: "invalid model effects" } }
     for k in 0..titles.len() {
-        let count = 0.0
+        let count: f64 = 0.0
         let sum = 0.0
         for i in 0..q.rank {
             if ids.numeric_at(q.pivot[i]) != (k+1).to_f64() { continue }

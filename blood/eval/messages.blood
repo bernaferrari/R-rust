@@ -29,7 +29,7 @@ priv fn message_quote(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) 
 priv fn translated_format(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let slots = match_evaluated(["fmt","...","domain","trim"],args,names)?
     let .Some(fmt) = slots[0] else { fail Error { message: "missing format" } }
-    let values = [args[fmt].clone()]
+    let values: Vec<Value> = [args[fmt].clone()]
     for i in 0..args.len() {
         if i != fmt && slots[2] != .Some(i) && slots[3] != .Some(i) { values.push(args[i].clone()) }
     }

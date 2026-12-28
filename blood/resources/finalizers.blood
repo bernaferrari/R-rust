@@ -24,7 +24,8 @@ priv fn take_finalizers(mut s: Runtime, marks: ResourceMarks, shutdown: bool) ->
         if shutdown {
             if !s.resources.weak[i].on_exit { continue }
         } else if weak_key_alive(marks,s.resources.weak[i].key) { continue }
-        let ref = std.mem.replace(mut s.resources.weak[i],WeakResource {})
+        let ref = s.resources.weak[i].clone()
+        s.resources.weak[i] = WeakResource {}
         if ref.finalizer.kind != .Null {
             queue.push(FinalizerCall { key: move ref.key,fun: move ref.finalizer })
         }
@@ -65,7 +66,8 @@ priv fn drain_resource_callbacks(mut s: Runtime, queue: Vec<FinalizerCall>) {
 
 priv fn run_weak_now(mut s: Runtime, env: u64, reference: Value) fails { Error, Jump } {
     let id = weak_index(s,reference)?
-    let ref = std.mem.replace(mut s.resources.weak[id],WeakResource {})
+    let ref = s.resources.weak[id].clone()
+    s.resources.weak[id] = WeakResource {}
     run_resource_callback(mut s,env,ref.key,ref.finalizer)?
 }
 

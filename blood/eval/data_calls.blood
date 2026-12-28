@@ -13,7 +13,7 @@ priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
     defer release_call(mut s,mark)
     let actuals = collect_actuals(mut s,env,call)?
     let transform = name.starts_with("transform")
-    let formals = if transform { ["_data","..."] } else { ["x","subset","select","drop","..."] }
+    let formals: Vec<str> = if transform { ["_data","..."] } else { ["x","subset","select","drop","..."] }
     let slots = match_formals(s,formals,actuals)?
     let .Some(first) = slots[0] else { fail Error { message: "missing data argument" } }
     let x = force_promise(mut s,actuals[first].promise,formals[0],env)?

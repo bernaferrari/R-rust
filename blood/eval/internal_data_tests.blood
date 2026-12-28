@@ -22,10 +22,10 @@ test "internal group and array operations preserve label order and endpoint rule
 
 test "namespace registry aliases observe registration and removal" {
     let s = Session.new()
-    let result = s.run("r <- getNamespaceRegistry(); z <- new.env(); .Internal(registerNamespace('example',z)); identical(r$example,z)")?
+    let result = s.run("r <- getNamespaceRegistry(); z <- new.env(); .Internal(registerNamespace('example',z)); identical(r$$example,z)")?
     assert result.nums == [1.0]
     assert s.run("identical(topenv(new.env(parent=z)),z)")?.nums == [1.0]
-    assert s.run(".Internal(unregisterNamespace('example')); is.null(r$example)")?.nums == [1.0]
+    assert s.run(".Internal(unregisterNamespace('example')); is.null(r$$example)")?.nums == [1.0]
 }
 
 test "cumulative sample variance and civil date labels" {

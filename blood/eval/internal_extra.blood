@@ -30,10 +30,8 @@ priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, l
             if known_inc != decr && nalast == 0 { return logical(true) }
         }
         if x.custom is .Some(v) && v.cls.sorted is .Some(check_sorted) {
-            let code = check_sorted(v.data[0])
-            if code != NA_INTEGER && code != 0 {
-                let known_inc = code > 0
-                if known_inc != decr && nalast == 0 { return logical(true) }
+            if check_sorted(v.data[0], decr, nalast == 1) is .Some(ok) {
+                return logical(ok)
             }
         }
         if (x.custom.is_some() || x.mapping.is_some()) && !decr && nalast == 0 {

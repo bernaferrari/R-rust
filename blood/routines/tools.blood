@@ -176,7 +176,7 @@ priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names
         "parseRd" => {
             let src = a[0]
             let text = if src.kind == .Character { std.text.join(src.strings, "\n") }
-                else { file_text(s.heap.files, src.text(0)) catch { _ => "" } }
+                else { file_text(s.heap.files, src.text(0))? }
             return parse_markup_tree(text, "Rd", "Rd_tag")
         }
         "parseLatex" => {
@@ -225,14 +225,14 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
         if b == '%' {
             if !buf.is_empty() {
                 let t = string(buf)
-                t.attrs.insert(tag_attr, string("TEXT"))
+                t.attrs.insert(tag_attr.clone(), string("TEXT"))
                 nodes.items.push(move t)
                 buf = ""
             }
             let start = pos
             while pos < text.len() && text.byte(pos) != '\n' { pos += 1 }
             let c = string(text[start..pos].clone())
-            c.attrs.insert(tag_attr, string("COMMENT"))
+            c.attrs.insert(tag_attr.clone(), string("COMMENT"))
             nodes.items.push(move c)
             continue
         }
@@ -246,7 +246,7 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
             if std.text.is_ascii_alpha(next) {
                 if !buf.is_empty() {
                     let t = string(buf)
-                    t.attrs.insert(tag_attr, string("TEXT"))
+                    t.attrs.insert(tag_attr.clone(), string("TEXT"))
                     nodes.items.push(move t)
                     buf = ""
                 }
@@ -262,19 +262,19 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
                     while pos < text.len() && text.byte(pos) != ']' { pos += 1 }
                     let opt = string(text[opt_start..pos].clone())
                     if pos < text.len() { pos += 1 }
-                    opt.attrs.insert(tag_attr, string("TEXT"))
+                    opt.attrs.insert(tag_attr.clone(), string("TEXT"))
                     let arg = Value { kind: .List, items: [move opt] }
-                    arg.attrs.insert(tag_attr, string("OPT"))
+                    arg.attrs.insert(tag_attr.clone(), string("OPT"))
                     nodes.items.push(move arg)
                 }
                 if depth < 64 && pos < text.len() && text.byte(pos) == '{' {
                     pos += 1
                     let inner = parse_markup_group(text, mut pos, true, tag_attr, depth + 1)
-                    inner.attrs.insert(tag_attr, string(move macro_name))
+                    inner.attrs.insert(tag_attr.clone(), string(macro_name))
                     nodes.items.push(move inner)
                 } else {
                     let m = string("")
-                    m.attrs.insert(tag_attr, string(move macro_name))
+                    m.attrs.insert(tag_attr.clone(), string(macro_name))
                     nodes.items.push(move m)
                 }
                 continue
@@ -283,13 +283,13 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
         if b == '{' && depth < 64 {
             if !buf.is_empty() {
                 let t = string(buf)
-                t.attrs.insert(tag_attr, string("TEXT"))
+                t.attrs.insert(tag_attr.clone(), string("TEXT"))
                 nodes.items.push(move t)
                 buf = ""
             }
             pos += 1
             let inner = parse_markup_group(text, mut pos, true, tag_attr, depth + 1)
-            inner.attrs.insert(tag_attr, string("LIST"))
+            inner.attrs.insert(tag_attr.clone(), string("LIST"))
             nodes.items.push(move inner)
             continue
         }
@@ -298,7 +298,7 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
     }
     if !buf.is_empty() {
         let t = string(buf)
-        t.attrs.insert(tag_attr, string("TEXT"))
+        t.attrs.insert(tag_attr.clone(), string("TEXT"))
         nodes.items.push(move t)
     }
     nodes

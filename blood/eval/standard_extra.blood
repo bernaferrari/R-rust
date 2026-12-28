@@ -125,7 +125,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "is.leaf" => return logical(!args.is_empty() && (args[0].attrs.lookup("leaf") is .Some(v) && (v.numeric_at(0) != 0.0)))
         "data.class" => {
             if args.is_empty() { fail Error { message: "missing argument" } }
-            let x = args[0]
+            let x = args[0].clone()
             if !x.classes.is_empty() { return string(x.classes[0]) }
             if x.dim.len() == 2 { return string("matrix") }
             if x.dim.len() > 2 { return string("array") }
@@ -186,12 +186,12 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
         }
         ".traceback" => return inspection_builtin(mut s, env, "traceback", args, names)?
-        "sort.int" => return vectors("sort", args, names) ?? Value {}
+        "sort.int" => return vectors("sort", args, names)? ?? Value {}
         "pmax.int" => return builtin(mut s, env, "pmax", args, names)?
         "pmin.int" => return builtin(mut s, env, "pmin", args, names)?
         "shQuote" => {
             if args.is_empty() { fail Error { message: "missing string" } }
-            let x = args[0]
+            let x = args[0].clone()
             let out = Value { kind: .Character, names: x.names.clone() }
             for i in 0..x.len() {
                 if x.is_na(i) { append_na(mut out); continue }
@@ -201,7 +201,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "simplify2array" => {
             if args.is_empty() || args[0].kind != .List { return args[0].clone() }
-            let x = args[0]
+            let x = args[0].clone()
             if x.items.is_empty() { return Value { kind: .List } }
             let len0 = x.items[0].len()
             let uniform = true
@@ -214,7 +214,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "sweep" => {
             if args.len() < 3 { fail Error { message: "missing arguments to sweep" } }
-            let x = args[0]
+            let x = args[0].clone()
             let margin = internal_natural(args[1])?
             let stats = args[2]
             let fun = if args.len() >= 4 { args[3].clone() } else { string("-") }
@@ -254,7 +254,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return out
         }
         "determinant" => {
-            let x = args[0]
+            let x = args[0].clone()
             let log_flag = io_flag(args, names, "logarithm", 1, true)
             let d = linear_algebra("det", [x], ["x"])?.numeric_at(0)
             let sign: f64 = if d < 0.0 { -1.0 } else { 1.0 }
@@ -293,7 +293,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "format.pval" => {
             if args.is_empty() { fail Error { message: "missing p-values" } }
-            let x = args[0]
+            let x = args[0].clone()
             let eps = io_number(args, names, "eps", 2, 2.220446049250313e-16)
             let out = Value { kind: .Character, names: x.names.clone() }
             for i in 0..x.len() {
@@ -305,7 +305,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return out
         }
         "xy.coords" => {
-            let x = args[0]
+            let x = args[0].clone()
             let y = if args.len() >= 2 && args[1].kind != .Null { args[1].clone() } else { Value {} }
             let xs = if y.kind == .Null { Value { kind: .Double, nums: Vec.from_fn(x.len()) { i => (i + 1).to_f64() } } } else { x.clone() }
             let ys = if y.kind == .Null { x.clone() } else { y }
@@ -315,7 +315,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
         }
         "xyz.coords" => {
-            let x = args[0]
+            let x = args[0].clone()
             let y = if args.len() >= 2 && args[1].kind != .Null { args[1].clone() } else { Value {} }
             let z = if args.len() >= 3 && args[2].kind != .Null { args[2].clone() } else { Value {} }
             return Value {

@@ -34,7 +34,7 @@ priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
     let pos: u64 = if indexed { 1 } else { 0 }
     let scope = if args.len() > pos { lookup_environment(s,args[pos])? } else { env }
     let inherit = args.len() <= pos+1 || condition_true(args[pos+1])?
-    let found = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots { .Some(scope) } else { .None }
+    let found: Option<u64> = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots { .Some(scope) } else { .None }
     if name == "dotsExist" { return logical(found.is_some()) }
     let .Some(frame) = found else { fail Error { message: "'...' used in an incorrect context" } }
     if !indexed { return dots_builtin(mut s,frame,if name == "dotsLength" { "...length" } else { "...names" },[])? }

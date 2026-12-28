@@ -21,7 +21,7 @@ pub struct AltClass {
     pub name: str
     pub length: fn(Value) -> Result<u64,Error>
     pub read: AltReader
-    pub region: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
+    pub read_region: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
     pub slice_state: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
     pub duplicate_state: Option<fn(Value,bool) -> Result<Value,Error>> = .None
     pub coerce: Option<fn(Value,Type) -> Option<Value>> = .None
@@ -33,7 +33,7 @@ pub struct AltClass {
     pub serialize: bool = true
 }
 
-priv fn AltClass.kind(cls: AltClass) -> Type {
+fn AltClass.kind(cls: AltClass) -> Type {
     match cls.read {
         .Logical(_) => .Logical
         .Integer(_) => .Integer
@@ -47,7 +47,7 @@ priv fn AltClass.kind(cls: AltClass) -> Type {
 
 // Indirection keeps the size of Value independent of the captured state.
 // No hidden arena handles are allowed in this data-only tree.
-priv struct CustomVector {
+struct CustomVector {
     cls: AltClass
     count: u64
     data: Vec<Value>
@@ -102,7 +102,7 @@ priv fn custom_vector(cls: AltClass, move state: Value) -> Value fails { Error }
     let length_method = cls.length
     let n = match length_method(state) {
         .Ok(size) => size
-        .Err(e) => fail e
+        .Err(e) => fail e.clone()
     }
     if n > XLEN_LIMIT { fail Error { message: "invalid ALTREP length" } }
     let custom = CustomVector { cls: cls.clone(),count: n,data: [move state] }
@@ -129,14 +129,14 @@ pub fn Session.altrep_package(s: Session, x: Sexp) -> str fails { Error } {
     "base"
 }
 
-priv fn CustomVector.list_item(v: CustomVector, i: u64) -> Value fails { Error } {
+fn CustomVector.list_item(v: CustomVector, i: u64) -> Value from {} fails { Error } {
     let .List(read) = v.cls.read else { fail Error { message: "expected an ALTREP list" } }
-    let child = read(v.data[0],i)
+    let child = read(v.data[0],i).clone()
     check_alt_data(child,0)?
     child
 }
 
-priv fn CustomVector.element(v: CustomVector, i: u64) -> Value {
+fn CustomVector.element(v: CustomVector, i: u64) -> Value {
     if i >= v.count { return Value {} }
     let state = v.data[0]
     match v.cls.read {
@@ -155,26 +155,27 @@ priv fn CustomVector.element(v: CustomVector, i: u64) -> Value {
             else { Value { kind: .Complex,nums: [z.real],imag: [z.imaginary] } }
         }
         .Raw(read) => Value { kind: .Raw,nums: [read(state,i).to_f64()] }
-        .String(read) => if read(state,i) is .Some(text) { string(text) } else { missing(.Character) }
+        .String(read) => if read(state,i) is .Some(text) { string(text.clone()) } else { missing(.Character) }
         // Infallible Value access follows at()'s NULL convention. Heap and
         // evaluator reads go through region() and propagate invalid data.
-        .List(_) => {
-            let .Ok(item) = try v.list_item(i) else { return Value {} }
-            item
+        .List(read) => {
+            let child = read(state,i).clone()
+            let .Ok(_) = try check_alt_data(child,0) else { return Value {} }
+            child
         }
     }
 }
 
-priv fn CustomVector.region(v: CustomVector, start: u64, count: u64) -> Value fails { Error } {
+fn CustomVector.region(v: CustomVector, start: u64, count: u64) -> Value fails { Error } {
     if start > v.count || count > v.count-start || count > MAX_LENGTH {
         fail Error { message: "invalid ALTREP region" }
     }
     let kind = v.cls.kind()
     if count == 0 { return Value { kind } }
-    if v.cls.region is .Some(read) {
+    if v.cls.read_region is .Some(read) {
         let result = match read(v.data[0],start,count) {
-            .Ok(chunk) => chunk
-            .Err(e) => fail e
+            .Ok(chunk) => chunk.clone()
+            .Err(e) => fail e.clone()
         }
         if result.kind != kind || result.len() != count || result.pairlist || result.wrapper.is_some() ||
             result.sequence.is_some() || result.deferred.is_some() || !result.classes.is_empty() ||

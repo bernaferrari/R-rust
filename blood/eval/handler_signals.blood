@@ -72,7 +72,7 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             for j in 0..x.len() { text.push(x.text(j)) }
         }
         if message && io_flag(args,names,"appendLF",std.u64.MAX,true) { text.push("\n") }
-        let site = if message { s.current_call }
+        let site: Option<u64> = if message { s.current_call }
             else if io_flag(args,names,"call.",std.u64.MAX,true) { s.frames[env].invocation }
             else { .None }
         location = condition_origin(mut s,env,site)?

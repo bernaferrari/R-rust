@@ -6,7 +6,7 @@ priv fn make_ftable(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
     let x = args[0]
     let _ = names
     if x.classes.contains("ftable") { return x.clone() }
-    let dims = if x.dim.is_empty() { [x.len()] } else { x.dim.clone() }
+    let dims: Vec<u64> = if x.dim.is_empty() { [x.len()] } else { x.dim.clone() }
     let nr: u64 = 1
     let nc = dims[dims.len() - 1]
     for i in 0..(dims.len() - 1) { nr *= dims[i] }

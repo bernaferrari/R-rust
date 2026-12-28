@@ -206,7 +206,8 @@ priv fn lazy_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     }
     let pkg = package_caller(s,target) ?? ""
     let id = package_open_database(mut s,base,pkg,target)?
-    let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+    let keys = s.packages.databases[id].variables.clone()
+    s.packages.databases[id].variables = Value {}
     if argument(names,"filter",2) is .Some(k) && args[k].kind != .Missing {
         let vars = Value { kind: .Character,strings: keys.names.clone() }
         let selection = invoke_values(mut s,env,args[k],[vars],[""])?

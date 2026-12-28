@@ -64,7 +64,7 @@ priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
     if keys.is_empty() {
         let n = s.datasets.names.len()
         let packages = Value { kind: .Character, strings: Vec.filled(n,pkg.clone()) }
-        let libraries = Value { kind: .Character, strings: Vec.filled(n,PACKAGE_LIBRARY) }
+        let libraries = Value { kind: .Character, strings: Vec.filled(n,PACKAGE_LIBRARY.clone()) }
         let titles = Value { kind: .Character, strings: Vec.filled(n,"") }
         let datasets = Value { kind: .Character, strings: s.datasets.names.clone() }
         return package_table([packages,libraries,datasets,titles],["Package","LibPath","Item","Title"],"packageIQR")?
@@ -193,7 +193,7 @@ priv fn package_installed(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Valu
     let packages = Value { kind: .Character }
     let records: Vec<Map<str,str>> = []
     for lib in paths {
-        let path = [lib.clone()]
+        let path: Vec<str> = [lib.clone()]
         for pkg in package_inventory(s,path) {
             let .Some(root) = package_root(s,pkg,path) else { continue }
             let fields = package_description(s.heap.files,root)?

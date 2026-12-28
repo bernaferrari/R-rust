@@ -211,7 +211,7 @@ priv fn hashtab_map(mut s: Runtime, env: u64, h: Value, fun: Value) -> Value fai
     if !(fun.kind is .Closure | .Builtin) { fail Error { message: "FUN must be a function" } }
     let snapshot = s.hashtabs[id].entries.clone()
     for entry in snapshot {
-        let _ = invoke_values(mut s, env, fun, [entry.key, entry.value], ["", ""])?
+        let _ = invoke_values(mut s, env, fun, [entry.key.clone(), entry.value.clone()], ["", ""])?
     }
     Value {}
 }

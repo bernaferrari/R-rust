@@ -14,7 +14,8 @@ priv fn range_match(name: str, args: Vec<Value>, names: Vec<str>, table: Compact
         let value = 0.0
         if text_table || query.kind == .Character {
             let label = query.text(i)
-            if (try std.num.parse_i64(label)) is .Ok(n) && std.text.show(n) == label { value = n.to_f64() }
+            let parsed: Option<i64> = try std.num.parse_i64(label)
+            if parsed is .Some(n) && std.text.show(n) == label { value = n.to_f64() }
             else { canonical = false }
         } else { value = query.numeric_at(i) }
         let offset = (value-table.first)*table.step

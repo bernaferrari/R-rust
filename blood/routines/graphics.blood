@@ -38,7 +38,7 @@ priv fn graphics_routine(mut s: Runtime, key: str, input: Vec<Value>, labels: Ve
     if key == "C_contourDef" { return Value { kind: .List } }
     if key == "C_StemLeaf" {
         let x = numeric_slice(a[0])
-        x.sort_by { (u, v) => if u < v { .Less } else if u > v { .Greater } else { .Equal } }
+        x.sort_by { u, v => if u < v { .Less } else if u > v { .Greater } else { .Equal } }
         let out = ""
         for v in x { out.push("${v.round().to_i64()} |\n") }
         emit_output(mut s, out)?
@@ -124,14 +124,14 @@ priv fn graphics_routine(mut s: Runtime, key: str, input: Vec<Value>, labels: Ve
     }
     if key is "C_convertX" | "C_convertY" {
         let op = if key == "C_convertX" { "grconvertX" } else { "grconvertY" }
-        let args = [a[0].clone(),coordinate_unit(a[1])?,coordinate_unit(a[2])?]
+        let args: Vec<Value> = [a[0].clone(),coordinate_unit(a[1])?,coordinate_unit(a[2])?]
         return graphics_builtin(mut s.device,mut s.heap.files,op,args,["x","from","to"])?
     }
     if key == "C_layout" {
         if a.len() < 6 { fail Error { message: "missing layout parameters" } }
         let mat = a[2].clone()
         mat.dim = [internal_natural(a[0])?,internal_natural(a[1])?]
-        let args = [move mat,a[4].clone(),a[5].clone()]
+        let args: Vec<Value> = [move mat,a[4].clone(),a[5].clone()]
         return graphics_builtin(mut s.device,mut s.heap.files,"layout",args,["mat","widths","heights"])?
     }
     let op = match key {

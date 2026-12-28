@@ -112,7 +112,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         }
     } else {
         let candidates = package_standard_keys(ns.name)
-        candidates.append_copy(additional_exports(ns.name))
+        candidates.append_cloned(additional_exports(ns.name))
         for key in candidates {
             if !base_symbol(key) { continue }
             let x = lookup_symbol(mut s,2,key,false)?
@@ -228,7 +228,8 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
     if entry_id(s.heap.files,"$data.rdx").is_some() {
         let scope = package_frame(mut s,"lazydata:${ns.name}",1)
         let id = package_open_database(mut s,data,ns.name,ns.scope)?
-        let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+        let keys = s.packages.databases[id].variables.clone()
+        s.packages.databases[id].variables = Value {}
         package_install_keys(mut s,id,scope,keys)?
         package_seal(mut s,scope)
         ns.lazy_data = .Some(scope)

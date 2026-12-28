@@ -40,7 +40,7 @@ priv fn draw_ahrens(mut rng: Random) -> f64 {
         0.70104740
     ]
     let u = uniform(mut rng)
-    let sign = if u > 0.5 { -1.0 } else { 1.0 }
+    let sign: f64 = if u > 0.5 { -1.0 } else { 1.0 }
     u = (u+u-(if sign < 0.0 { 1.0 } else { 0.0 }))*32.0
     let i = std.num.min(u.to_u64(),31)
     if i > 0 {
@@ -97,7 +97,7 @@ priv fn draw_kinderman(mut rng: Random, legacy: bool) -> f64 {
             if v*v < a*a/t { return if u < 0.986655477086949 { t.sqrt() } else { -t.sqrt() } }
         }
     }
-    let (base,slope,cut,weight) = if u >= 0.958720824790463 {
+    let (base,slope,cut,weight): (f64,f64,f64,f64) = if u >= 0.958720824790463 {
         (a,-0.630834801921960,0.755591531667601,0.034240503750111)
     } else if u >= 0.911312780288703 {
         (0.479727404222441,1.10547366102207,0.872834976671790,0.049264496373128)

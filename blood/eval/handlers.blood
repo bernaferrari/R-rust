@@ -125,7 +125,7 @@ priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, n
     let key = if name == "suppressWarnings" { "warning" }
         else if name == "suppressMessages" { "message" }
         else { "packageStartupMessage" }
-    let classes = [key.clone()]
+    let classes: Vec<str> = [key.clone()]
     if argument(call.names,"classes",1) is .Some(i) && i+1 != select {
         let labels = eval(mut s,env,call.args[i+1])?
         if labels.kind != .Character { fail Error { message: "'what' must be a character vector" } }
@@ -171,12 +171,13 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
         }
         let suspended = s.handlers.slice(i,s.handlers.len())
         s.handlers.truncate(i)
-        defer { for item in suspended { s.handlers.push(item.clone()) } }
+        defer { for item in suspended.clone() { s.handlers.push(item.clone()) } }
         signaled = true
         call_handler(mut s,h,cond)?
     }
     if s.global_handlers.is_empty() { return signaled }
-    let local = std.mem.take(mut s.handlers)
+    let local = s.handlers.clone()
+    s.handlers = []
     defer { s.handlers = move local }
     i = s.global_handlers.len()
     while i > 0 {
@@ -185,7 +186,7 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
         if !cond.classes.contains(h.name) { continue }
         // Restore the complete previous stack even if a callback changes
         // global handlers. The remaining search cursor belongs to it.
-        let previous = std.mem.take(mut s.global_handlers)
+        let previous = s.global_handlers.clone()
         s.global_handlers = previous.slice(0,i)
         defer { s.global_handlers = move previous }
         signaled = true

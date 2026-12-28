@@ -42,7 +42,7 @@ priv fn heap_profile(heap: SexpHeap) -> Value {
 }
 
 priv fn guest_capabilities(args: Vec<Value>) -> Value {
-    let supported = ["jpeg","png","tiff","tcltk","X11","aqua","http/ftp","sockets","libxml","fifo",
+    let supported: Vec<str> = ["jpeg","png","tiff","tcltk","X11","aqua","http/ftp","sockets","libxml","fifo",
         "cledit","iconv","NLS","Rprof","profmem","cairo","ICU","long.double","libcurl"]
     let result = Value { kind: .Logical }
     if args.is_empty() || args[0].kind == .Null {

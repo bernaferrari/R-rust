@@ -62,7 +62,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
                 hi += s_hi
             }
             let len = if hi >= lo { hi - lo + 1 } else { 1 }
-            let dist = Vec.filled(len, 0.0)
+            let dist: Vec<f64> = Vec.filled(len, 0.0)
             dist[0] = 1.0
             let cur_len: u64 = 1
             for i in 0..k {
@@ -73,7 +73,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
                 let s_hi = std.num.min(mi, ti)
                 let span = if s_hi >= s_lo { s_hi - s_lo + 1 } else { 1 }
                 let next_len = std.num.min(len, cur_len + span - 1)
-                let next = Vec.filled(next_len, 0.0)
+                let next: Vec<f64> = Vec.filled(next_len, 0.0)
                 let log_den = log_choose_count((mi + ni).to_f64(), ti.to_f64())
                 for j in 0..cur_len {
                     if dist[j] == 0.0 { continue }
@@ -110,7 +110,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
             }
             if sum > 20000 { sum = 20000 }
             if key == "dpermdist1" {
-                let dp = Vec.filled(sum + 1, 0.0)
+                let dp: Vec<f64> = Vec.filled(sum + 1, 0.0)
                 dp[0] = 1.0
                 for v in vals {
                     if v > sum { continue }
@@ -127,7 +127,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
                 return Value { kind: .Double, nums: dp }
             }
             let m = std.num.min(n, a[1].len())
-            let dp = Vec.filled((m + 1) * (sum + 1), 0.0)
+            let dp: Vec<f64> = Vec.filled((m + 1) * (sum + 1), 0.0)
             dp[0] = 1.0
             for v in vals {
                 let c = m
@@ -143,7 +143,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
                     c -= 1
                 }
             }
-            let out = Vec.filled(sum + 1, 0.0)
+            let out: Vec<f64> = Vec.filled(sum + 1, 0.0)
             let tot = 0.0
             for j in 0..=sum {
                 let v = dp[m * (sum + 1) + j]
@@ -282,10 +282,10 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
             }
             let chol = cholesky_upper(numeric_slice(sigma), p)?
             let psqr = p * p
-            let out = Vec.filled(psqr * n, 0.0)
+            let out: Vec<f64> = Vec.filled(psqr * n, 0.0)
             for k in 0..n {
                 // Bartlett decomposition: lower triangular A with A[i,i] ~ sqrt(chi2(nu - i)) and A[i,j] ~ N(0,1)
-                let mat = Vec.filled(psqr, 0.0)
+                let mat: Vec<f64> = Vec.filled(psqr, 0.0)
                 for i in 0..p {
                     let df = nu - i.to_f64()
                     let diag = draw_gamma(mut s.random, df * 0.5, 2.0).sqrt()
@@ -295,7 +295,7 @@ priv fn stats_tests_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>,
                     }
                 }
                 // L = chol^T * A^T, then W = L * L^T = R^T * A * A^T * R
-                let ra = Vec.filled(psqr, 0.0)
+                let ra: Vec<f64> = Vec.filled(psqr, 0.0)
                 for i in 0..p {
                     for j in 0..p {
                         let sum = 0.0

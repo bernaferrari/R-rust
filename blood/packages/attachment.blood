@@ -56,7 +56,7 @@ priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> V
     package_hook(mut s,ns,".onAttach")?
     package_seal(mut s,target.id)
     done = true
-    target
+    target.clone()
 }
 
 priv fn package_users(s: Runtime, pkg: str) -> Vec<str> {

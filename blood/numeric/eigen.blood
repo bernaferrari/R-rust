@@ -13,7 +13,7 @@ priv fn real_eigen(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails {
     if n == 0 || p != n || !finite_design(x) { fail Error { message: "finite square matrix required" } }
     let only = io_flag(args,names,"only.values",2,false)
     let a = x.nums.clone()
-    let scale = 0.0
+    let scale: f64 = 0.0
     for z in a { scale = scale.max(z.abs()) }
     if scale == 0.0 { scale = 1.0 }
     let symmetric = true
@@ -45,7 +45,7 @@ priv fn real_eigen(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails {
                 let right = a[j+j*n]
                 if h.abs() <= 2.22e-16*(left.abs()+right.abs()) { continue }
                 let tau = (right-left)/(2.0*h)
-                let t = 1.0.copysign(tau)/(tau.abs()+tau.hypot(1.0))
+                let t = 1.0f64.copysign(tau)/(tau.abs()+tau.hypot(1.0))
                 let c = 1.0/t.hypot(1.0)
                 let sn = c*t
                 done = false

@@ -19,7 +19,7 @@ pub fn Session.set_command_args(mut s: Session, move args: Vec<str>) {
 }
 
 pub fn Session.set_process_time(mut s: Session, user: f64, system: f64, elapsed: f64, children_user: f64, children_system: f64) fails { Error } {
-    let reading = [user,system,elapsed,children_user,children_system]
+    let reading: Vec<f64> = [user,system,elapsed,children_user,children_system]
     for t in reading {
         if t < 0.0 || !t.is_finite() { fail Error { message: "invalid process time" } }
     }

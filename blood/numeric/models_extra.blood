@@ -35,7 +35,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
             let base = if name == "contr.SAS" { n } else { 1 }
             let cols = n - 1
-            let mat = Vec.filled(n * cols, 0.0)
+            let mat = Vec.filled(n * cols, 0.0f64)
             let c: u64 = 0
             for j in 1..=n {
                 if j == base { continue }
@@ -48,7 +48,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
             let cols = n - 1
-            let mat = Vec.filled(n * cols, 0.0)
+            let mat = Vec.filled(n * cols, 0.0f64)
             for j in 0..cols {
                 mat[j + j * n] = 1.0
                 mat[(n - 1) + j * n] = -1.0
@@ -59,7 +59,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
             let cols = n - 1
-            let mat = Vec.filled(n * cols, 0.0)
+            let mat = Vec.filled(n * cols, 0.0f64)
             for j in 0..cols {
                 for i in 0..=j { mat[i + j * n] = -1.0 }
                 mat[(j + 1) + j * n] = (j + 1).to_f64()
@@ -70,7 +70,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let n = if args[0].is_numeric() && args[0].len() == 1 { internal_natural(args[0])? } else { args[0].len() }
             if n < 2 { fail Error { message: "contrasts not defined for 0 degrees of freedom" } }
             let cols = n - 1
-            let mat = Vec.filled(n * cols, 0.0)
+            let mat = Vec.filled(n * cols, 0.0f64)
             for j in 0..cols {
                 let norm = 0.0
                 for i in 0..n {
@@ -182,8 +182,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let vals = numeric_slice(x)
             let n = vals.len()
             if n == 0 { fail Error { message: "invalid time series" } }
-            let level = Vec.filled(n, vals[0])
-            let slope = Vec.filled(n, 0.0)
+            let level: Vec<f64> = Vec.filled(n, vals[0])
             let ssq = 0.0
             let mean = 0.0
             for v in vals { if v.is_finite() { mean += v } }
@@ -197,7 +196,6 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 let err = vals[i] - prev
                 ssq += err * err
                 level[i] = prev + gain * err
-                slope[i] = level[i] - prev
             }
             let coef = if kind == "level" {
                 Value { kind: .Double, names: ["level", "epsilon"], nums: [var * 0.5, var * 0.5] }
@@ -225,14 +223,14 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let vals = numeric_slice(x)
             let n = vals.len()
             let np = std.num.max(2, axis.rate.round().to_u64())
-            let season = Vec.filled(n, 0.0)
-            let trend = Vec.filled(n, 0.0)
+            let season: Vec<f64> = Vec.filled(n, 0.0)
+            let trend: Vec<f64> = Vec.filled(n, 0.0)
             let xs = Vec.from_fn(n) { i => i.to_f64() }
             if n > 0 {
                 trend = lowess_curve(xs, vals, std.num.min(1.0, 0.5), 1, 0.0)
                 let rem = Vec.from_fn(n) { i => vals[i] - trend[i] }
-                let means = Vec.filled(np, 0.0)
-                let counts = Vec.filled(np, 0.0)
+                let means: Vec<f64> = Vec.filled(np, 0.0)
+                let counts: Vec<f64> = Vec.filled(np, 0.0)
                 for i in 0..n { means[i % np] += rem[i]; counts[i % np] += 1.0 }
                 for j in 0..np { if counts[j] > 0.0 { means[j] /= counts[j] } }
                 let avg = 0.0
@@ -267,7 +265,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let raw = io_flag(args, names, "raw", 3, false)
             let n = x.len()
             if n == 0 { fail Error { message: "empty input to poly" } }
-            let cols = Vec.filled(n * degree, 0.0)
+            let cols: Vec<f64> = Vec.filled(n * degree, 0.0)
             for j in 0..degree {
                 let p = (j + 1).to_f64()
                 for i in 0..n { cols[i + j * n] = x[i].pow(p) }

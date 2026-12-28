@@ -39,7 +39,7 @@ priv fn task_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str
 
 priv fn call_task(mut s: Runtime, task: TaskCallback, node: u64, result: Value, visible: bool) -> bool fails { Error, Jump } {
     let expr = quoted(mut s,0,node,"quote",0)?
-    let args = [expr,result.clone(),logical(true),logical(visible)]
+    let args: Vec<Value> = [expr,result.clone(),logical(true),logical(visible)]
     if task.extra { args.push(task.data.clone()) }
     let keep = invoke_values(mut s,0,task.fun,args,Vec.filled(args.len(),""))?
     if keep.kind != .Logical { s.diagnostics.push("top-level task callback did not return a logical value\n") }

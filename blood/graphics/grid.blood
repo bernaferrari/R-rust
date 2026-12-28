@@ -17,7 +17,7 @@ priv fn raster_value(x: Value, maximum: f64) -> Value fails { Error } {
         if matrix.kind == .List { fail Error { message: "invalid raster columns" } }
         return raster_value(matrix,maximum)?
     }
-    let shape = if x.dim.is_empty() { [x.len(),1u64] } else { x.dim.clone() }
+    let shape: Vec<u64> = if x.dim.is_empty() { [x.len(),1u64] } else { x.dim.clone() }
     if shape.len() < 2 || shape.len() > 3 || matrix_count(shape)? != x.len() { fail Error { message: "invalid raster dimensions" } }
     let layers = shape.get_cloned(2) ?? 1
     if !(layers is 1 | 3 | 4) { fail Error { message: "invalid raster channels" } }

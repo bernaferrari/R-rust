@@ -86,7 +86,7 @@ priv fn color_matrix(args: Vec<Value>, names: Vec<str>, hsv: bool) -> Value fail
             out.nums.push(v)
         }
     }
-    let labels = if hsv { ["h","s","v"] } else if alpha { ["red","green","blue","alpha"] } else { ["red","green","blue"] }
+    let labels: Vec<str> = if hsv { ["h","s","v"] } else if alpha { ["red","green","blue","alpha"] } else { ["red","green","blue"] }
     label_matrix(mut out,move labels,if hsv { axis_labels(x,1) } else { x.names.clone() })
     out
 }

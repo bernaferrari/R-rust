@@ -137,7 +137,7 @@ priv enum Family {
 }
 
 @derive(Copy)
-priv struct Law {
+struct Law {
     family: Family
     a: f64
     b: f64 = 1.0
@@ -145,7 +145,7 @@ priv struct Law {
     ncp: f64 = 0.0
 }
 
-priv fn Law.valid(law: Law) -> bool {
+pub fn Law.valid(law: Law) -> bool {
     let a = law.a
     let b = law.b
     if a.is_nan() || b.is_nan() || law.c.is_nan() || !law.ncp.is_finite() { return false }
@@ -174,7 +174,7 @@ priv fn Law.valid(law: Law) -> bool {
     }
 }
 
-priv fn Law.discrete(law: Law) -> bool {
+pub fn Law.discrete(law: Law) -> bool {
     law.family is .Poisson | .Binomial | .NegativeBinomial | .Geometric | .Hypergeometric | .SignedRank | .Wilcoxon
 }
 
@@ -189,7 +189,7 @@ priv fn log_choose_count(n: f64, k: f64) -> f64 {
     -small.ln()-prob_log_beta(small,n-small+1.0)
 }
 
-priv fn Law.density(law: Law, x: f64) -> f64 {
+pub fn Law.density(law: Law, x: f64) -> f64 {
     let a = law.a
     let b = law.b
     if !x.is_finite() { return -std.f64.INFINITY }
@@ -329,7 +329,7 @@ priv fn hyper_probability(law: Law, x: f64, lower: bool) -> f64 {
     log_tail(start + sum.ln(), down == lower)
 }
 
-priv fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
+pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
     let a = law.a
     let b = law.b
     let x = if law.discrete() { q.floor() } else { q }
@@ -384,7 +384,7 @@ priv fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
 
 // Monotone inversion. A discrete quantile is the *smallest* integer
 // meeting the probability, not a rounded continuous solution.
-priv fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
+pub fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
     let discrete = law.discrete()
     let start = if law.family == .Hypergeometric { std.num.max(0.0, law.c - law.b) } else { 0.0 }
     let stop = match law.family {
@@ -426,7 +426,7 @@ priv fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
     hi
 }
 
-priv fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
+pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
     if (logged && x > 0.0) || (!logged && (x < 0.0 || x > 1.0)) { return std.f64.NAN }
     let a = law.a
     let b = law.b

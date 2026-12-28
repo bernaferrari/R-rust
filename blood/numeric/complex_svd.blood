@@ -56,7 +56,7 @@ priv fn cx_complete_column(mut x: Value, n: u64, col: u64) fails { Error } {
                 for i in 0..n { candidate[i] = cx_sub(candidate[i],cx_mul(matrix_complex(x,i+j*n),dot)) }
             }
         }
-        let norm = 0.0
+        let norm: f64 = 0.0
         for z in candidate { norm = norm.hypot(cx_abs(z)) }
         if norm <= 1.0e-10 { continue }
         for i in 0..n { cx_set(mut x,i+col*n,cx_scale(candidate[i],1.0/norm)) }
@@ -85,7 +85,7 @@ priv fn complex_singular_system(x: Value) -> SingularSystem fails { Error } {
     let p = std.num.min(rows,cols)
     let work = if wide { cx_adjoint(x)? } else { x.clone() }
     let basis = complex_identity(p)?
-    let scale = 0.0
+    let scale: f64 = 0.0
     for i in 0..x.len() { scale = scale.maximum(x.nums[i].abs()).maximum(x.imag[i].abs()) }
     if scale > 0.0 {
         for i in 0..work.len() { work.nums[i] /= scale; work.imag[i] /= scale }

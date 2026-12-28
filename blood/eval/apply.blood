@@ -82,7 +82,7 @@ priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     let keep = Value { kind: .Logical }
     for i in 0..x.len() {
         let item = mapping_element(mut s,env,x,i,false)?
-        let params = [move item]
+        let params: Vec<Value> = [move item]
         let tags: Vec<str> = [""]
         for k in 2..args.len() {
             let tag = names.get_cloned(k) ?? ""
@@ -195,7 +195,7 @@ priv fn reduce_values(mut s: Runtime, env: u64, actuals: Vec<Actual>, slots: Vec
         trim_binding_heap(mut s)
         let at = if right { n-1-k } else { k }
         let element = mapping_element(mut s,env,x,at,false)?
-        let args = if right { [move element,move acc] } else { [move acc,move element] }
+        let args: Vec<Value> = if right { [move element,move acc] } else { [move acc,move element] }
         acc = invoke_values(mut s,env,fun,args,["",""])?
         if accumulate {
             let size = value_cells(acc)

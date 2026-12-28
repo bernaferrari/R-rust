@@ -98,7 +98,7 @@ priv fn utils_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Val
             return zip_extract_all(mut s.heap.files, zip_path, selected, list_only, overwrite, junkpaths, exdir)?
         }
         "readtablehead" => {
-            let con = a[0]
+            let con = a[0].clone()
             let nlines = if a[1].is_numeric() { internal_natural(a[1])? } else { 5 }
             let text = table_text(mut s.heap.files, [con], ["file"])?
             let lines = text.lines()

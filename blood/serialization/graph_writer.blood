@@ -120,18 +120,18 @@ priv fn stream_environment(mut s: Runtime, mut w: RWriter, value: Value, depth: 
         stream_int(mut w,if id == 0 { 253 } else if id == 1 { 242 } else { 241 })
         return
     }
-    let namespace = namespace_of_frame(s,id)
-    if namespace == .Some("base") { stream_int(mut w,250); return }
+    let ns_name = namespace_of_frame(s,id)
+    if ns_name == .Some("base") { stream_int(mut w,250); return }
     let label = s.frames[id].label.clone()
     let attached = label.starts_with("package:") && s.search.contains(id)
-    if namespace.is_none() && !attached {
+    if ns_name.is_none() && !attached {
         if w.lazy_database { lazy_stream_environment(mut w,value)?; return }
         if stream_persistent(mut s,mut w,value)? { return }
     }
     if w.environments.lookup(id) is .Some(index) { stream_reference(mut w,index); return }
     w.references += 1
     w.environments.insert(id,w.references)
-    if namespace is .Some(name) {
+    if ns_name is .Some(name) {
         stream_key(mut w,249,[name.clone()])
         return
     }

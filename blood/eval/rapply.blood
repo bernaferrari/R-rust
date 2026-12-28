@@ -34,7 +34,7 @@ priv fn map_branch(mut s: Runtime, env: u64, x: Value, plan: RecursiveMapping,
 }
 
 priv fn recursive_mapping(mut s: Runtime, env: u64, actuals: Vec<Actual>, internal: bool) -> Value fails { Error, Jump } {
-    let fields = ["object","f","classes","deflt","how","..."]
+    let fields: Vec<str> = ["object","f","classes","deflt","how","..."]
     let matches = checked_arguments(s,fields,actuals)?
     let .Some(i) = matches.slots[0] else { fail Error { message: "missing object" } }
     let .Some(j) = matches.slots[1] else { fail Error { message: "missing function" } }

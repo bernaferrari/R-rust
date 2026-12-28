@@ -14,36 +14,36 @@ priv enum VmOperand {
     Assignment(VmTarget)
 }
 
-priv struct VmStack {
+struct VmStack {
     slots: Vec<VmOperand> = []
     synced: u64 = 0
 }
 
-priv fn VmStack.len(stack: VmStack) -> u64 { stack.slots.len() }
-priv fn VmStack.is_empty(stack: VmStack) -> bool { stack.slots.is_empty() }
+pub fn VmStack.len(stack: VmStack) -> u64 { stack.slots.len() }
+pub fn VmStack.is_empty(stack: VmStack) -> bool { stack.slots.is_empty() }
 
-priv fn VmStack.push(mut stack: VmStack, move x: Value) {
+pub fn VmStack.push(mut stack: VmStack, move x: Value) {
     stack.slots.push(.Local(move x))
 }
 
-priv fn VmStack.truncate(mut stack: VmStack, n: u64) {
+pub fn VmStack.truncate(mut stack: VmStack, n: u64) {
     stack.slots.truncate(n)
     stack.synced = std.num.min(stack.synced,n)
 }
 
-priv fn VmStack.pop_slot(mut stack: VmStack) -> VmOperand fails { Error } {
+pub fn VmStack.pop_slot(mut stack: VmStack) -> VmOperand fails { Error } {
     let .Ok(x) = try stack.slots.pop() else { fail bc_invalid() }
     stack.synced = std.num.min(stack.synced,stack.len())
     x
 }
 
-priv fn VmStack.copy_slot(stack: VmStack, i: u64) -> VmOperand fails { Error } {
+pub fn VmStack.copy_slot(stack: VmStack, i: u64) -> VmOperand fails { Error } {
     if i >= stack.len() { fail bc_invalid() }
     if stack.slots[i] is .Assignment(_) { fail bc_invalid() }
     stack.slots[i].clone()
 }
 
-priv fn VmStack.read(stack: VmStack, heap: SexpHeap, i: u64) -> Value fails { Error } {
+pub fn VmStack.read(stack: VmStack, heap: SexpHeap, i: u64) -> Value fails { Error } {
     if i >= stack.len() { fail bc_invalid() }
     match stack.slots[i] {
         .Local(x) => x.clone()

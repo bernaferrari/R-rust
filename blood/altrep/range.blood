@@ -111,7 +111,9 @@ priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool 
 // and coercion from modifying other names bound to the same compact range.
 priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error } {
     if depth > 160 { fail Error { message: "vector nested too deeply" } }
-    if std.mem.replace(mut x.custom,.None) is .Some(v) {
+    let saved_custom = x.custom.clone()
+    x.custom = .None
+    if saved_custom is .Some(v) {
         if v.count > budget { fail Error { message: "custom vector too large to materialize" } }
         budget -= v.count
         let data = v.region(0,v.count)?

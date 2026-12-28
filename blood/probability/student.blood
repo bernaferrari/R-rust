@@ -84,7 +84,7 @@ priv fn student_integral(spec: StudentIntegral) -> f64 {
     let scale = (spec.df*(2.0*mode).exp()).sqrt()
     let width = 0.5/scale.hypot(w).max(1.0)
     let total: f64 = 0.0
-    for direction in [-1.0,1.0] {
+    for direction in [-1.0f64,1.0] {
         let step = width
         let start = mode
         for _ in 0..128 {

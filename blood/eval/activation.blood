@@ -57,6 +57,7 @@ priv fn activation_outcome(mut s: Runtime, env: u64, body: ActivationBody) -> Co
         Jump.Next(target) => .Transfer(.Next(target))
         Jump.Tail(request) => .Transfer(.Tail(request))
         Jump.AbortBrowser => .Transfer(.AbortBrowser)
+        Jump.Quit(status) => .Transfer(.Quit(status))
         Jump.Muffle => .Transfer(.Muffle)
     }
 }

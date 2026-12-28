@@ -118,7 +118,7 @@ priv fn schur_vector(s: Schur, col: u64) -> Vec<RComplex> {
         if mag > 1.0 { for j in i..(col+1) { y[j] = cx_scale(y[j],1.0/mag) } }
     }
     let z = Vec.filled(n,cx(0.0,0.0))
-    let norm = 0.0
+    let norm: f64 = 0.0
     let peak: u64 = 0
     for row in 0..n {
         let total = cx(0.0,0.0)
@@ -135,7 +135,7 @@ priv fn schur_eigen(x: Value, only: bool, hermitian: bool) -> Value fails { Erro
     let (n,p) = matrix_shape(x)?
     if n == 0 || n != p { fail Error { message: "non-square matrix in 'eigen'" } }
     let s = Schur { n,h: [] }
-    let scale = 0.0
+    let scale: f64 = 0.0
     for i in 0..x.len() {
         let a = x.nums[i]
         let b = x.imag.get_cloned(i) ?? 0.0

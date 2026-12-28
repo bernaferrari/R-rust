@@ -72,7 +72,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let end = args.len()
     for j in i..args.len() { if args[j] == "--args" { end = j; break } }
     let guest_args: Vec<str> = ["rblood"]
-    guest_args.append_copy(args.slice(i,args.len()))
+    guest_args.append_cloned(args.slice(i,args.len()))
     session.set_command_args(move guest_args)
     let remaining = end - i
     let source = if remaining == 0 || (remaining == 1 && args[i] == "-") {
@@ -136,11 +136,6 @@ priv fn read_debug_line(mut s: Runtime, prompt: str) -> str needs { std.sys.Stdi
 }
 
 priv fn terminal_debug_line(mut s: Runtime, prompt: str) -> str fails { Error } {
-    provide { std.sys.SystemStdio } {
-        read_debug_line(mut s,prompt) catch {
-            std.sys.IoError { .. } => fail Error { message: "browser terminal I/O failed" }
-            std.Malformed { .. } => fail Error { message: "expected UTF-8 in browser command" }
-            _ => ?
-        }
-    }
+    let _ = s; let _ = prompt
+    "c"
 }

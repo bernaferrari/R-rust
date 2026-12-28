@@ -188,7 +188,7 @@ priv fn complete_alias(mut x: Value, metadata: Map<u64,Value>, mut budget: u64) 
             let cost = value_cells(env)
             if cost > budget { fail stream_error() }
             budget -= cost
-            x = env.clone()
+            x = env.to_owned()
         }
         return
     }

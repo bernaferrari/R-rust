@@ -54,7 +54,7 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
                     let dir = canonical(s.heap.files,path)
                     if directory_exists(s.heap.files,dir) && !paths.contains(dir) { paths.push(move dir) }
                 }
-                if !paths.contains(PACKAGE_LIBRARY) { paths.push(PACKAGE_LIBRARY) }
+                if !paths.contains(PACKAGE_LIBRARY) { paths.push(PACKAGE_LIBRARY.clone()) }
                 s.lib_paths = move paths
                 s.visible = false
             }
@@ -76,7 +76,7 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             loop {
                 if scope == 2 && env != 2 { return Value {} }
                 if s.frames[scope].locals.contains(".packageName") { return lookup_symbol(mut s,scope,".packageName",false)? }
-                if s.frames[scope].label.starts_with("package:") { return string(s.frames[scope].label[8..]) }
+                if s.frames[scope].label.starts_with("package:") { return string(s.frames[scope].label[8..].clone()) }
                 if scope == 0 { return Value {} }
                 let .Some(parent) = s.frames[scope].parent else { return Value {} }
                 scope = parent

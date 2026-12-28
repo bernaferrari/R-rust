@@ -235,7 +235,7 @@ priv fn scan_record(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, 
         let white = c.trim().is_empty()
         if c == syntax.separator || (!delimited && white) {
             if delimited || started {
-                let done = scan_emit(mut state,field[0..keep],syntax)?
+                let done = scan_emit(mut state,field[0..keep].clone(),syntax)?
                 if done {
                     if !syntax.records && state.row >= syntax.limit && i < line.len() {
                         if !delimited {
@@ -264,7 +264,7 @@ priv fn scan_record(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, 
         started = true
     }
     if started || (delimited && fields != 0) || (fields == 0 && !syntax.skip_blank) {
-        let _ = scan_emit(mut state,field[0..keep],syntax)?
+        let _ = scan_emit(mut state,field[0..keep].clone(),syntax)?
     }
 }
 

@@ -44,7 +44,7 @@ priv fn compiler_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value f
         s.captures += 1
         return result
     }
-    let expressions = if x.kind is .Expression { x.items.clone() } else { [x.clone()] }
+    let expressions: Vec<Value> = if x.kind is .Expression { x.items.clone() } else { [x.clone()] }
     let source = if expressions.len() == 1 { expressions[0].clone() } else {
         let block = expressions.clone()
         block.insert(0,symbol("{")) catch { std.NotFound { .. } => fail bc_invalid() }
@@ -71,7 +71,7 @@ priv fn plan_label(id: u64) -> str {
 // nested argument and closure plans see the same optimization setting.
 priv fn compiler_apply(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if !(name is "cmpfun" | "compile") { return compiler_builtin(mut s,name,args)? }
-    let formals = if name == "cmpfun" { ["f","options"] } else { ["e","env","options","srcref"] }
+    let formals: Vec<str> = if name == "cmpfun" { ["f","options"] } else { ["e","env","options","srcref"] }
     let slots = match_evaluated(formals,args,names)?
     let .Some(input) = slots[0] else { fail Error { message: "missing argument to '$name'" } }
     if name == "compile" && slots[1] is .Some(i) && args[i].kind != .Environment {

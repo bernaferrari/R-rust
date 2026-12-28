@@ -62,7 +62,7 @@ priv fn package_external_data(mut s: Runtime, pkg: str, scope: u64, keys: Vec<st
     let overwrite = io_flag(args,names,"overwrite",std.u64.MAX,true)
     for key in keys {
         let alias = package_field(aliases,key)
-        let selected = if alias.kind == .Character { alias.strings.clone() } else { [key.clone()] }
+        let selected: Vec<str> = if alias.kind == .Character { alias.strings.clone() } else { [key.clone()] }
         let found = false
         if lazy is .Some(data) {
             for symbol in selected {

@@ -68,7 +68,9 @@ priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>
     let args = actuals.clone()
     let dispatch = move method
     loop {
-        let env = prepare_closure(mut s,caller,function_id,args,std.mem.replace(mut dispatch,.None))?
+        let saved_dispatch = dispatch.clone()
+    dispatch = .None
+    let env = prepare_closure(mut s,caller,function_id,args,move saved_dispatch)?
         let fun = s.code[s.closures[function_id].node]
         let body = fun.args[fun.names.len()]
         let transfer = run_activation(mut s,env,env,.Closure { id: function_id,body }) catch {

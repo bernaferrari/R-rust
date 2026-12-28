@@ -260,7 +260,7 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
             }
             if value.s4 && show_formal_result(mut s.runtime,value)? { continue }
             if value.classes.contains("object_size") {
-                let _ = size_builtin(mut s.runtime,"print.object_size",[value],[""])?
+                let _ = size_builtin(mut s.runtime,"print.object_size",[value.clone()],[""])?
                 s.runtime.visible = true
                 continue
             }

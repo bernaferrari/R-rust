@@ -16,7 +16,7 @@ priv fn smooth_candidate(n: u64, factors: Vec<u64>, index: u64, product: u64, bo
     best
 }
 
-priv fn next_smooth(x: Value, f: Value) -> Value fails { Error } {
+priv fn routine_next_smooth(x: Value, f: Value) -> Value fails { Error } {
     if !x.is_numeric() || !f.is_numeric() || f.len() == 0 || f.len() > 32 { fail Error { message: "invalid factors" } }
     let factors: Vec<u64> = []
     for i in 0..f.len() {
@@ -75,9 +75,9 @@ priv fn routine_clusters(key: str, a: Vec<Value>, names: Vec<str>) -> Value fail
 
 priv fn pair_moment(x: Value, y: Value, correlation: bool, kendall: bool) -> Value fails { Error } {
     if !kendall { return moments(if correlation { "cor" } else { "cov" },x,[x.clone(),y.clone()],["x","y"],false)? }
-    let concordance = 0.0
-    let count_x = 0.0
-    let count_y = 0.0
+    let concordance: f64 = 0.0
+    let count_x: f64 = 0.0
+    let count_y: f64 = 0.0
     for i in 0..x.len() {
         if x.is_na(i) || y.is_na(i) || x.is_nan(i) || y.is_nan(i) { return missing(.Double) }
         for j in 0..i {

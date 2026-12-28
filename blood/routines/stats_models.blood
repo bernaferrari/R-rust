@@ -50,7 +50,7 @@ priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: 
             let base = eval_language(mut s, rho, expr)?
             let n = base.len()
             let p = theta.len()
-            let grad = Vec.filled(n * p, 0.0)
+            let grad: Vec<f64> = Vec.filled(n * p, 0.0)
             let eps = 1.4901161193847656e-8
             for j in 0..p {
                 let name = theta.text(j)
@@ -72,7 +72,7 @@ priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: 
             return cut_hierarchy([a[0].clone(), a[1].clone()], ["tree", "k"])?
         }
         "Cdist" => {
-            let x = a[0]
+            let x = a[0].clone()
             let method = internal_natural(a[1])?
             let labels: Vec<str> = ["euclidean", "maximum", "manhattan", "canberra", "binary", "minkowski"]
             let mname = if method >= 1 && method <= 6 { labels[method - 1].clone() } else { "euclidean" }
@@ -237,8 +237,8 @@ priv fn loglin_fit(a: Vec<Value>) -> Value fails { Error } {
             let msize: u64 = 1
             let mstrides: Vec<u64> = []
             for ax in axes { mstrides.push(msize); msize *= dims[ax] }
-            let obs_m = Vec.filled(msize, 0.0)
-            let fit_m = Vec.filled(msize, 0.0)
+            let obs_m: Vec<f64> = Vec.filled(msize, 0.0)
+            let fit_m: Vec<f64> = Vec.filled(msize, 0.0)
             for i in 0..size {
                 let mi: u64 = 0
                 for k in 0..axes.len() {
@@ -300,7 +300,7 @@ priv fn rcont2_sample(mut rng: Random, rows: Vec<u64>, cols: Vec<u64>) -> Vec<u6
         for i in 0..nr { mat[i] = rows[i] }
         return mat
     }
-    let fact = Vec.filled(total + 1, 0.0)
+    let fact: Vec<f64> = Vec.filled(total + 1, 0.0)
     for i in 2..=total { fact[i] = fact[i - 1] + i.to_f64().ln() }
     let jwork = cols.clone()
     let jc: i64 = total.to_i64()
@@ -390,34 +390,34 @@ priv fn is_const_num(x: Value, target: f64) -> bool {
 }
 
 priv fn make_add(a: Value, b: Value) -> Value {
-    if is_const_num(a, 0.0) { return b }
-    if is_const_num(b, 0.0) { return a }
+    if is_const_num(a, 0.0) { return b.clone() }
+    if is_const_num(b, 0.0) { return a.clone() }
     if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
         return number(a.numeric_at(0) + b.numeric_at(0))
     }
-    make_lang("+", [a, b])
+    make_lang("+", [a.clone(), b.clone()])
 }
 
 priv fn make_sub(a: Value, b: Value) -> Value {
-    if is_const_num(b, 0.0) { return a }
-    if is_const_num(a, 0.0) { return make_lang("-", [b]) }
-    make_lang("-", [a, b])
+    if is_const_num(b, 0.0) { return a.clone() }
+    if is_const_num(a, 0.0) { return make_lang("-", [b.clone()]) }
+    make_lang("-", [a.clone(), b.clone()])
 }
 
 priv fn make_mul(a: Value, b: Value) -> Value {
     if is_const_num(a, 0.0) || is_const_num(b, 0.0) { return number(0.0) }
-    if is_const_num(a, 1.0) { return b }
-    if is_const_num(b, 1.0) { return a }
+    if is_const_num(a, 1.0) { return b.clone() }
+    if is_const_num(b, 1.0) { return a.clone() }
     if a.is_numeric() && a.len() == 1 && b.is_numeric() && b.len() == 1 {
         return number(a.numeric_at(0) * b.numeric_at(0))
     }
-    make_lang("*", [a, b])
+    make_lang("*", [a.clone(), b.clone()])
 }
 
 priv fn make_div(a: Value, b: Value) -> Value {
     if is_const_num(a, 0.0) { return number(0.0) }
-    if is_const_num(b, 1.0) { return a }
-    make_lang("/", [a, b])
+    if is_const_num(b, 1.0) { return a.clone() }
+    make_lang("/", [a.clone(), b.clone()])
 }
 
 priv fn symbolic_diff(expr: Value, var: str) -> Value {
@@ -429,41 +429,41 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
         let op = expr.items[0].text(0)
         if op == "(" { return symbolic_diff(expr.items[1], var) }
         if expr.items.len() == 2 {
-            let u = expr.items[1]
+            let u = expr.items[1].clone()
             let du = symbolic_diff(u, var)
             if is_const_num(du, 0.0) { return number(0.0) }
             match op {
                 "-" => return make_lang("-", [du])
                 "+" => return du
-                "sin" => return make_mul(make_lang("cos", [u]), du)
-                "cos" => return make_mul(make_lang("-", [make_lang("sin", [u])]), du)
-                "tan" => return make_div(du, make_lang("^", [make_lang("cos", [u]), number(2.0)]))
-                "asin" => return make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u, number(2.0)]))]))
-                "acos" => return make_lang("-", [make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u, number(2.0)]))]))])
-                "atan" => return make_div(du, make_add(number(1.0), make_lang("^", [u, number(2.0)])))
-                "sinh" => return make_mul(make_lang("cosh", [u]), du)
-                "cosh" => return make_mul(make_lang("sinh", [u]), du)
-                "tanh" => return make_div(du, make_lang("^", [make_lang("cosh", [u]), number(2.0)]))
-                "exp" => return make_mul(make_lang("exp", [u]), du)
-                "expm1" => return make_mul(make_lang("exp", [u]), du)
+                "sin" => return make_mul(make_lang("cos", [u.clone()]), du)
+                "cos" => return make_mul(make_lang("-", [make_lang("sin", [u.clone()])]), du)
+                "tan" => return make_div(du, make_lang("^", [make_lang("cos", [u.clone()]), number(2.0)]))
+                "asin" => return make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u.clone(), number(2.0)]))]))
+                "acos" => return make_lang("-", [make_div(du, make_lang("sqrt", [make_sub(number(1.0), make_lang("^", [u.clone(), number(2.0)]))]))])
+                "atan" => return make_div(du, make_add(number(1.0), make_lang("^", [u.clone(), number(2.0)])))
+                "sinh" => return make_mul(make_lang("cosh", [u.clone()]), du)
+                "cosh" => return make_mul(make_lang("sinh", [u.clone()]), du)
+                "tanh" => return make_div(du, make_lang("^", [make_lang("cosh", [u.clone()]), number(2.0)]))
+                "exp" => return make_mul(make_lang("exp", [u.clone()]), du)
+                "expm1" => return make_mul(make_lang("exp", [u.clone()]), du)
                 "log" => return make_div(du, u)
                 "log1p" => return make_div(du, make_add(number(1.0), u))
                 "log2" => return make_div(du, make_mul(u, number(2.0f64.ln())))
                 "log10" => return make_div(du, make_mul(u, number(10.0f64.ln())))
-                "sqrt" => return make_div(du, make_mul(number(2.0), make_lang("sqrt", [u])))
-                "sinpi" => return make_mul(make_mul(number(std.f64.PI), make_lang("cospi", [u])), du)
-                "cospi" => return make_mul(make_lang("-", [make_mul(number(std.f64.PI), make_lang("sinpi", [u]))]), du)
-                "lgamma" => return make_mul(make_lang("digamma", [u]), du)
-                "digamma" => return make_mul(make_lang("trigamma", [u]), du)
-                "trigamma" => return make_mul(make_lang("psigamma", [u, integer(2)]), du)
-                "pnorm" => return make_mul(make_lang("dnorm", [u]), du)
-                "dnorm" => return make_mul(make_lang("-", [make_mul(u, make_lang("dnorm", [u]))]), du)
+                "sqrt" => return make_div(du, make_mul(number(2.0), make_lang("sqrt", [u.clone()])))
+                "sinpi" => return make_mul(make_mul(number(std.f64.PI), make_lang("cospi", [u.clone()])), du)
+                "cospi" => return make_mul(make_lang("-", [make_mul(number(std.f64.PI), make_lang("sinpi", [u.clone()]))]), du)
+                "lgamma" => return make_mul(make_lang("digamma", [u.clone()]), du)
+                "digamma" => return make_mul(make_lang("trigamma", [u.clone()]), du)
+                "trigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(2)]), du)
+                "pnorm" => return make_mul(make_lang("dnorm", [u.clone()]), du)
+                "dnorm" => return make_mul(make_lang("-", [make_mul(u.clone(), make_lang("dnorm", [u.clone()]))]), du)
                 _ => return number(0.0)
             }
         }
         if expr.items.len() == 3 {
-            let u = expr.items[1]
-            let v = expr.items[2]
+            let u = expr.items[1].clone()
+            let v = expr.items[2].clone()
             let du = symbolic_diff(u, var)
             let dv = symbolic_diff(v, var)
             if op == "+" { return make_add(du, dv) }
@@ -471,17 +471,17 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
             if op == "*" { return make_add(make_mul(du, v), make_mul(u, dv)) }
             if op == "/" {
                 let num = make_sub(make_mul(du, v), make_mul(u, dv))
-                let den = make_lang("^", [v, number(2.0)])
+                let den = make_lang("^", [v.clone(), number(2.0)])
                 return make_div(num, den)
             }
             if op == "^" {
                 if v.is_numeric() && v.len() == 1 {
                     let n = v.numeric_at(0)
-                    let p = make_mul(number(n), make_lang("^", [u, number(n - 1.0)]))
+                    let p = make_mul(number(n), make_lang("^", [u.clone(), number(n - 1.0)]))
                     return make_mul(p, du)
                 }
-                let term = make_add(make_mul(dv, make_lang("log", [u])), make_div(make_mul(v, du), u))
-                return make_mul(make_lang("^", [u, v]), term)
+                let term = make_add(make_mul(dv, make_lang("log", [u.clone()])), make_div(make_mul(v.clone(), du), u))
+                return make_mul(make_lang("^", [u.clone(), v.clone()]), term)
             }
         }
     }
@@ -490,7 +490,7 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value {
 
 priv fn make_lang(op: str, args: Vec<Value>) -> Value {
     let items: Vec<Value> = [Value { kind: .Symbol, strings: [op.clone()] }]
-    for arg in args { items.push(arg) }
+    for arg in args { items.push(arg.clone()) }
     Value { kind: .Language, items }
 }
 
@@ -498,7 +498,7 @@ priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: V
     let _ = s; let _ = env; let _ = fun_arg; let _ = hessian; let _ = rho
     let out = Value { kind: .Expression }
     let e = if expr.kind == .Expression && !expr.items.is_empty() { expr.items[0] } else { expr }
-    out.items.push(e)
+    out.items.push(e.clone())
     for i in 0..namevec.len() {
         out.items.push(symbolic_diff(e, namevec.text(i)))
     }

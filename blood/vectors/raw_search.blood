@@ -19,7 +19,7 @@ priv fn byte_piece(x: Value, first: u64, last: u64) -> Value {
 }
 
 priv fn raw_search(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let fields = ["pattern","x","offset","ignore.case","value","fixed","all","invert"]
+    let fields: Vec<str> = ["pattern","x","offset","ignore.case","value","fixed","all","invert"]
     let slots = match_evaluated(fields,args,names)?
     let .Some(a) = slots[0] else { fail Error { message: "missing pattern" } }
     let .Some(b) = slots[1] else { fail Error { message: "missing raw input" } }

@@ -78,7 +78,7 @@ test "wire state is portable but callbacks stay in the receiving registry" {
 test "bad count, invalid storage and duplicate or reserved classes fail before publication" {
     let s = Session.new()
     let cls = fixture_class()
-    cls.region = .Some(wrong_region)
+    cls.read_region = .Some(wrong_region)
     s.register_altrep(move cls)?
     assert (try s.make_altrep("example","counter",number(-1.0))).is_err()
     let h = s.make_altrep("example","counter",number(5.0))?

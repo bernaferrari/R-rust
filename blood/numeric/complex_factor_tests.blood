@@ -4,8 +4,8 @@ test "complex QR applies mutually adjoint reflectors and reverses column pivots"
     let x = Value { kind: .Complex, dim: [3,2], nums: [1.0,0.0,1.0,4.0,2.0,0.0], imag: [1.0,0.0,0.0,0.0,1.0,0.0] }
     let q = complex_qr(x)?
     assert model_field(q,"pivot")?.nums == [2.0,1.0]
-    let y = complex_qr_result("qr.qty",[q,x],["",""])?
-    let restored = complex_qr_result("qr.qy",[q,y],["",""])?
+    let y = complex_qr_result("qr.qty",[q.clone(),x.clone()],["",""])?
+    let restored = complex_qr_result("qr.qy",[q.clone(),y],["",""])?
     for i in 0..x.len() {
         assert cx_abs(cx_sub(matrix_complex(x,i),matrix_complex(restored,i))) < 1.0e-12
     }

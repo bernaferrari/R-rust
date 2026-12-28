@@ -159,7 +159,7 @@ priv fn bc_emit_expression(mut s: Runtime, mut out: GnuCode, expr: Value, index:
     let optimize = level.numeric_at(0) > 0.0
     if name == "function" && (n == 2 || n == 3) {
         let plan = bc_emit_body(mut s,expr.items[2],depth+1)?
-        let parts = [expr.items[1].clone(),bytecode_value(s,plan)?]
+        let parts: Vec<Value> = [expr.items[1].clone(),bytecode_value(s,plan)?]
         if n == 3 { parts.push(expr.items[3].clone()) }
         let declaration = bc_add(mut out,Value { kind: .List,items: move parts })
         bc_put(mut out,41,declaration)

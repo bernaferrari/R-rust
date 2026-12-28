@@ -12,7 +12,7 @@ priv fn hull_half(x: Vec<f64>, y: Vec<f64>, sorted: Vec<u64>, reverse: bool) -> 
             let a = chain[chain.len()-2]
             let b = chain[chain.len()-1]
             if (x[b]-x[a])*(y[c]-y[a]) > (y[b]-y[a])*(x[c]-x[a]) { break }
-            let _ = chain.pop()
+            let _ = try chain.pop()
         }
         chain.push(c)
     }

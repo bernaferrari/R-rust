@@ -118,7 +118,7 @@ priv fn bc_collect_places(place: Value, mut path: Vec<Value>, depth: u64) -> Opt
             if place.items[i].kind is .Language | .Symbol { return .None }
         }
     }
-    let items = [place.items[0].clone(),symbol("*tmp*")]
+    let items: Vec<Value> = [place.items[0].clone(),symbol("*tmp*")]
     for i in 2..place.items.len() { items.push(place.items[i].clone()) }
     path.push(as_call(move items,place.names.clone())?)
     bc_collect_places(place.items[1],mut path,depth+1)?

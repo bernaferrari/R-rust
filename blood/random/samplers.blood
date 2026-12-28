@@ -62,7 +62,7 @@ priv fn draw_gamma(mut rng: Random, shape: f64, scale: f64) -> f64 {
     let r = 1.0/shape
     let q = ((((((0.0002424*r+0.00024511)*r-0.00007388)*r+0.00144121)*r+0.00801191)*r+0.02083148)*r+0.04166669)*r
     if x > 0.0 && (1.0-u).ln() <= gamma_acceptance(z,s,s2,q) { return scale*(x*x) }
-    let (b,sigma,c) = if shape <= 3.686 {
+    let (b,sigma,c): (f64,f64,f64) = if shape <= 3.686 {
         (0.463+s+0.178*s2,1.235,0.195/s-0.079+0.16*s)
     } else if shape <= 13.022 {
         (1.654+0.0076*s2,1.68/s+0.275,0.062/s+0.024)

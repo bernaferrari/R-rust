@@ -142,7 +142,8 @@ priv fn package_install_keys(mut s: Runtime, id: u64, scope: u64, keys: Value) f
 
 priv fn package_install_database(mut s: Runtime, base: str, pkg: str, scope: u64) fails { Error } {
     let id = package_open_database(mut s,base,pkg,scope)?
-    let keys = std.mem.replace(mut s.packages.databases[id].variables,Value {})
+    let keys = s.packages.databases[id].variables.clone()
+    s.packages.databases[id].variables = Value {}
     package_install_keys(mut s,id,scope,keys)?
 }
 

@@ -34,7 +34,7 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
         let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
         file_cat(mut s.heap.files,std.path.join(root,"DESCRIPTION"),description,false)?
     }
-    if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY) }
+    if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY.clone()) }
     s.packages.initialized = true
 }
 

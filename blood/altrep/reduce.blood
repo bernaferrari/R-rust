@@ -11,7 +11,7 @@ priv struct RegionSummary {
     center: f64 = 0.0
     m2: f64 = 0.0
     low: f64 = std.f64.INFINITY
-    high: f64 = -std.f64.INFINITY
+    high: f64 = std.f64.NEG_INFINITY
     least: u64 = 0
     greatest: u64 = 0
     previous: Value = Value {}

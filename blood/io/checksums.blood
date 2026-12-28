@@ -125,7 +125,7 @@ priv fn md5_hex(data: [u8]) -> str {
     }
     let digest: Vec<u8> = []
     for word in [a0, b0, c0, d0] {
-        for i in 0..4 { digest.push(((word >> (i * 8)) & 0xff).to_u8()) }
+        for i in 0..4 { digest.push(((word >> (i.to_u32() * 8)) & 0xff).to_u8()) }
     }
     bytes_hex_lower(digest.view_of())
 }

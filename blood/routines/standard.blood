@@ -127,7 +127,7 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
         }
         return out
     }
-    if key == "nextn" { return next_smooth(args[0],args[1])? }
+    if key == "nextn" { return routine_next_smooth(args[0],args[1])? }
     if key == "DoubleCentre" { return double_center(args[0])? }
     if key == "pKendall" {
         let n = internal_natural(args[1])?

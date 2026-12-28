@@ -193,7 +193,7 @@ priv fn gzcon_connection(mut fs: Files, con: Value) -> Value fails { Error } {
 
 priv fn build_data_frame(columns: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let nrows = if columns.is_empty() { 0 } else { columns[0].len() }
-    let out = Value { kind: .List, classes: ["data.frame"], items: columns, names }
+    let out = Value { kind: .List, classes: ["data.frame"], items: columns.clone(), names: names.clone() }
     let row_names = Value { kind: .Integer, nums: [std.f64.NAN, -(nrows.to_f64())] }
     row_names.mark_na(0)
     out.attrs.insert("row.names", move row_names)

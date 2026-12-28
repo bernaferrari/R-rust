@@ -14,8 +14,8 @@ priv fn restore_custom(heap: SexpHeap, info: Value, move state: Value) -> Value 
     check_alt_data(state,0)?
     if cls.decode is .Some(decode) {
         let restored = match decode(state) {
-            .Ok(data) => data
-            .Err(e) => fail e
+            .Ok(data) => data.clone()
+            .Err(e) => fail e.clone()
         }
         return custom_vector(cls,move restored)?
     }
@@ -25,8 +25,8 @@ priv fn restore_custom(heap: SexpHeap, info: Value, move state: Value) -> Value 
 priv fn stream_custom(mut s: Runtime, mut w: RWriter, x: Value, v: CustomVector, depth: u64) fails { Error, Jump } {
     let state = if v.cls.encode is .Some(encode) {
         match encode(v.data[0]) {
-            .Ok(data) => data
-            .Err(e) => fail e
+            .Ok(data) => data.clone()
+            .Err(e) => fail e.clone()
         }
     } else { v.data[0].clone() }
     check_alt_data(state,0)?

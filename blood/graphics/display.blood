@@ -55,7 +55,8 @@ priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: 
     if !device.active || !device.current.recording || !display_operation(name) ||
         !io_flag(args,names,"plot",std.u64.MAX,true) { return out }
     if before != 0 && device.current.page != before {
-        let old = std.mem.take(mut device.current.display)
+        let old = device.current.display.clone()
+    device.current.display = []
         for cmd in move old {
             if cmd.items[0].text(0) is "par" | "layout" { device.current.display.push(move cmd) }
         }

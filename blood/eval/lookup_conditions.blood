@@ -31,7 +31,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
         fail error
     }
     let location = condition_origin(mut s,env,site)?
-    let classes = match kind {
+    let classes: Vec<str> = match kind {
         .BytecodeMissing => ["getvarError","missingArgError","error","condition"]
         .Missing => ["evalError","missingArgError","error","condition"]
         .GetMissing => ["getMissingError","missingArgError","error","condition"]

@@ -234,8 +234,8 @@ priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     keys.strings.sort()
     let remove_temp = safe
     defer { if remove_temp { let _ = remove_entry(mut s.heap.files,target,false) } }
-    let values = [keys,string(target),version,ascii,compress,Value { kind: .Environment,id: 0 }]
-    let tags = ["list","file","version","ascii","compress","envir"]
+    let values: Vec<Value> = [keys,string(target),version,ascii,compress,Value { kind: .Environment,id: 0 }]
+    let tags: Vec<str> = ["list","file","version","ascii","compress","envir"]
     let _ = persistence(mut s,0,"save",values,tags)?
     if safe {
         remove_temp = false

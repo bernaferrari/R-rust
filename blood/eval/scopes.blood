@@ -3,7 +3,7 @@ namespace rblood
 // Keep the original node for quoted expressions, including calls to
 // return() and on.exit(). Only the environment selectors run in the caller.
 priv fn eval_quoted(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
-    let fields = if name == "local" { ["expr","envir"] } else { ["expr","envir","enclos"] }
+    let fields: Vec<str> = if name == "local" { ["expr","envir"] } else { ["expr","envir","enclos"] }
     let slots = syntax_slots(s,call,fields)?
     let .Some(i) = slots[0] else { return lookup_failure(mut s,env,"expr",.Missing)? }
     let node = call.args[i+1]

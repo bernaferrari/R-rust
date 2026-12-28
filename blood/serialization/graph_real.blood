@@ -58,7 +58,8 @@ priv fn read_hex_real(text: str) -> f64 fails { Error } {
     if !found || i >= text.len() { fail stream_error() }
     i += 1
     if i < text.len() && text.byte(i) == '+' { i += 1 }
-    let .Ok(exponent) = try std.num.parse_i64(text[i..]) else { fail stream_error() }
+    let parsed: Option<i64> = try std.num.parse_i64(text[i..])
+    let .Some(exponent) = parsed else { fail stream_error() }
     scale += std.num.clamp(exponent,-10000,10000)
     if mantissa == 0 { return std.f64.from_bits(sign) }
     let head = mantissa

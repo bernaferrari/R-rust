@@ -187,7 +187,7 @@ priv fn current_exits(mut s: Runtime, env: u64) -> Value fails { Error, Jump } {
     let exits = frame.exits.slice(frame.exit_cursor,frame.exits.len())
     if exits.is_empty() { return Value {} }
     if exits.len() == 1 { return quoted(mut s,env,exits[0],"quote",0)? }
-    let items = [symbol("{")]
+    let items: Vec<Value> = [symbol("{")]
     for id in exits { items.push(quoted(mut s,env,id,"quote",0)?) }
     as_call(move items,[])?
 }

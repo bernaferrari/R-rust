@@ -128,7 +128,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     let partial = numeric_arg(args, names, "exact", std.u64.MAX, 1.0) == 0.0
     if v.classes.contains("data.frame") && (name == "[" || two_axes) {
         if selectors.len() > 2 { fail Error { message: "incorrect number of dimensions" } }
-        let data = [v.clone()]
+        let data: Vec<Value> = [v.clone()]
         for j in selectors { data.push(args[j].clone()) }
         let result = frame_subset(data,two_axes,drop || name == "[[")?
         if name == "[[" {

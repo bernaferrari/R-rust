@@ -14,9 +14,9 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             if n == 0 || y.len() != n { fail Error { message: "invalid spline arguments" } }
             let natural = method == 2
             let slopes = opt_slopes(x, y, natural)
-            let b = Vec.filled(n, 0.0)
-            let c = Vec.filled(n, 0.0)
-            let d = Vec.filled(n, 0.0)
+            let b: Vec<f64> = Vec.filled(n, 0.0)
+            let c: Vec<f64> = Vec.filled(n, 0.0)
+            let d: Vec<f64> = Vec.filled(n, 0.0)
             if method == 3 && n >= 2 {
                 // Periodic / mono fallback using natural spline coefficients
                 slopes = opt_slopes(x, y, true)
@@ -121,7 +121,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let lo = a[2].numeric_at(0)
             let hi = a[3].numeric_at(0)
             let n = internal_natural(a[4])?
-            let y = Vec.filled(n, 0.0)
+            let y: Vec<f64> = Vec.filled(n, 0.0)
             if n >= 2 && hi > lo {
                 let delta = (hi - lo) / (n - 1).to_f64()
                 for i in 0..x.len() {
@@ -217,9 +217,9 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let out = a.clone()
             let res = numeric_slice(a[0])
             let n = internal_natural(a[1])?
-            let rw = Vec.filled(n, 1.0)
+            let rw: Vec<f64> = Vec.filled(n, 1.0)
             let absr = res.map { v => v.abs() }
-            absr.sort_by { (x, y) => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+            absr.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
             let cmad = if absr.is_empty() { 0.0 } else { 6.0 * absr[absr.len() / 2] }
             if cmad > 0.0 {
                 for i in 0..std.num.min(n, res.len()) {
@@ -242,7 +242,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let coef = numeric_slice(a[2])
             let x = numeric_slice(a[4])
             let order = internal_natural(a[6])?
-            let res = Vec.filled(n, 0.0)
+            let res: Vec<f64> = Vec.filled(n, 0.0)
             for i in 0..std.num.min(n, x.len()) {
                 res[i] = sms_evaluate(knot, coef, x[i], order)
             }
@@ -280,9 +280,9 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let ns = std.num.max(3, internal_natural(a[3])?)
             let nt = std.num.max(3, internal_natural(a[4])?)
             let ni = std.num.max(1, internal_natural(a[12])?)
-            let season = Vec.filled(n, 0.0)
-            let trend = Vec.filled(n, 0.0)
-            let rw = Vec.filled(n, 1.0)
+            let season: Vec<f64> = Vec.filled(n, 0.0)
+            let trend: Vec<f64> = Vec.filled(n, 0.0)
+            let rw: Vec<f64> = Vec.filled(n, 1.0)
             for _ in 0..ni {
                 let detrend = Vec.from_fn(n) { i => y[i] - trend[i] }
                 for j in 0..np {

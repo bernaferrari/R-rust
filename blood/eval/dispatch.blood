@@ -44,7 +44,7 @@ priv struct S3Method {
 priv fn s3_classes(s: Runtime, obj: Value) -> Vec<str> {
     let classes = class_names(obj)
     if obj.s4 && !classes.is_empty() {
-        if s.methods.extensions.get_view(classes[0]) is .Some(cached) { return cached.clone() }
+        if s.methods.extensions.get_view(classes[0]) is .Some(cached) { return cached.to_owned() }
         for parent in class_path(s,classes[0]).keys {
             if !classes.contains(parent) { classes.push(parent.clone()) }
         }

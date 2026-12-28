@@ -15,7 +15,7 @@ test "psi recurrence, reflection and the large-argument limit" {
 }
 
 test "psi poles and higher derivatives use R's supported order range" {
-    for x in [0.0,-1.0,-23.0] {
+    for x in [0.0f64,-1.0,-23.0] {
         assert psi_value(x,0.0).is_nan()
         assert psi_value(x,1.0) == std.f64.INFINITY
         assert psi_value(x,2.0).is_nan()

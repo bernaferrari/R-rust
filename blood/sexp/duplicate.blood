@@ -58,7 +58,8 @@ priv fn duplicate_object(mut s: Runtime, x: Sexp, deep: bool) -> Sexp fails { Er
             } else if deep { pair.cdr = copy_link(mut s,mut work,pair.cdr)? }
             s.heap.slots[slot].payload = .Cons(pair)
         } else if deep && (kind is .Vector | .Expression | .S4) && s.heap.slots[slot].payload is .Children(_) {
-            let data = std.mem.replace(mut s.heap.slots[slot].payload,.Vacant)
+            let data = s.heap.slots[slot].payload.clone()
+    s.heap.slots[slot].payload = .Vacant
             let .Children(items) = data else { fail stale_sexp() }
             for i in 0..items.len() {
                 let child = items[i]

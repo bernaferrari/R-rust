@@ -57,7 +57,7 @@ priv fn scale_columns(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
         let constants = if automatic { Value { kind: .Double,names: axis_labels(out,1) } } else { option.clone() }
         for col in 0..p {
             if automatic {
-                let count = 0.0
+                let count: f64 = 0.0
                 let sum = 0.0
                 for row in 0..n {
                     let i = row+col*n

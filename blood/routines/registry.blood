@@ -155,7 +155,7 @@ priv fn routine_call(mut s: Runtime, env: u64, name: str, input: Vec<Value>, lab
         }
     }
     if spec.callback is .Some(invoke) {
-        let result = match invoke(args,names) { .Ok(x) => x, .Err(e) => fail e }
+        let result = match invoke(args,names) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
         validate_host_value(s,result,0)?
         if buffers {
             if result.kind != .List || result.items.len() != args.len() { fail Error { message: "invalid buffer result" } }

@@ -218,10 +218,10 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         return Value { kind:.Character,strings:move fields }
     }
     if name=="validObject" {
-        let test = io_flag(args,names,"test",1,false)
+        let testing = io_flag(args,names,"test",1,false)
         let complete = io_flag(args,names,"complete",2,false)
         validate_instance_tree(mut s,env,x,def,complete,0) catch {
-            Error { message,.. } if test => return string(message)
+            Error { message,.. } if testing => return string(message)
             _ => ?
         }
         s.visible = true

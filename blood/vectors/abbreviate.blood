@@ -21,7 +21,7 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
     let trimmed = input.trim()
     if trimmed.char_count() <= minlen { return trimmed.clone() }
     let chars: Vec<u32> = []
-    for c in trimmed.chars() { chars.push(c) }
+    for c in trimmed.chars() { chars.push(c.to_u64().to_u32()) }
     let n = chars.len()
     if n <= minlen { return trimmed.clone() }
     let keep = Vec.filled(n, true)

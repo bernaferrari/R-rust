@@ -105,7 +105,8 @@ priv fn warn_partial_arguments(mut s: Runtime, env: u64, formals: Vec<str>, actu
     if matches.partial.is_empty() { return }
     let enabled = s.options.lookup("warnPartialMatchArgs") ?? logical(false)
     if enabled.kind != .Logical || enabled.len() != 1 || enabled.is_na(0) || enabled.nums[0] == 0.0 { return }
-    let location = condition_origin(mut s,env,s.current_call)?
+    let call_expr = s.current_call
+    let location = condition_origin(mut s,env,call_expr)?
     let visible = s.visible
     for pair in matches.partial {
         let key = actuals[pair.actual].name

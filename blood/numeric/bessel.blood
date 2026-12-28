@@ -49,8 +49,8 @@ priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
     let n = 512u64+8*std.num.min(4096u64,(x+nu).to_u64())
     let end = math_scalar("asinh",(50.0+nu*10.0)/x,0.0).max(1.0).min(708.0)
     let phase = std.f64.PI*nu
-    let circular = 0.0
-    let tail = 0.0
+    let circular: f64 = 0.0
+    let tail: f64 = 0.0
     for i in 0..(n+1) {
         let w = if i == 0 || i == n { 1.0 } else if i%2 == 0 { 2.0 } else { 4.0 }
         let u = i.to_f64()/n.to_f64()
