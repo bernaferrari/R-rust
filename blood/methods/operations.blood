@@ -59,6 +59,19 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if name is "getGenerics" | "showMethods" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
     if name is "callNextMethod" | "callGeneric" { return next_formal_method(mut s,env,name=="callGeneric",args,names)? }
     if args.is_empty() { fail Error { message:"missing generic name" } }
+    if name==".cache_class" {
+        internal_arity(name,args.len(),2)?
+        if args[0].kind != .Character || args[0].len()==0 || args[0].is_na(0) {
+            fail Error { message:"invalid class argument to internal .class_cache" }
+        }
+        let key = args[0].text(0)
+        if args[1].kind == .Null { s.methods.extensions.remove(key) }
+        else {
+            if args[1].kind != .Character { fail Error { message:"expected a character class vector" } }
+            s.methods.extensions.insert(key.clone(),args[1].strings.clone())
+        }
+        return args[1].clone()
+    }
     if name==".class2" { return Value { kind:.Character,strings:s3_classes(s,args[0]) } }
     if name=="isS3stdGeneric" {
         let fun = if args[0].kind==.Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }

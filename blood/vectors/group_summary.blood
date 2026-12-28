@@ -61,19 +61,26 @@ priv fn grouped_row_sums(args: Vec<Value>, names: Vec<str>) -> Value fails { Err
     let remove_na = io_flag(args, names, "na.rm", 3, false)
     let keys = unique_vector("unique", groups, false, Value {})
     let labels = if reorder { order_vector("sort", [keys, logical(true)], ["", "na.last"])? } else { keys.clone() }
+    row_sums_by_label(x,groups,labels,remove_na,coerce_vector(labels,.Character),x.classes.contains("data.frame"))?
+}
+
+priv fn row_sums_by_label(x: Value, groups: Value, labels: Value, remove_na: bool, display: Value, frame: bool) -> Value fails { Error } {
+    if display.kind != .Character || display.len() != labels.len() || frame != (x.kind == .List) {
+        fail Error { message: "invalid row sum arguments" }
+    }
+    if !frame && row_count(x) != groups.len() { fail Error { message: "incorrect length for 'group'" } }
     let index = sets("match", [groups.clone(), labels.clone()], ["", ""])?
     let n = labels.len()
-    let frame = x.classes.contains("data.frame")
     let cols = if frame { x.len() } else { x.dim.get_cloned(1) ?? 1 }
     let out = Value { kind: x.kind }
     if n > 0 && cols > MAX_LENGTH/n { fail Error { message: "result is too large" } }
-    let row_labels = coerce_vector(labels, .Character)
+    let row_labels = display.clone()
     for j in 0..cols {
         let col = if frame { x.items[j].clone() } else { gather(x, Vec.from_fn(groups.len()) { i => i+j*groups.len() }, false) }
         if !(col.kind is .Integer | .Double) || col.len() != groups.len() { fail Error { message: "'x' must be numeric" } }
         let sums = empty_vector(col.kind, n)
         for i in 0..groups.len() {
-            if index.is_na(i) { continue }
+            if index.is_na(i) { fail Error { message: "group missing from unique groups" } }
             let k = index.nums[i].to_u64()-1
             if remove_na && (col.is_na(i) || col.is_nan(i)) { continue }
             if col.is_na(i) { sums.mark_na(k) }

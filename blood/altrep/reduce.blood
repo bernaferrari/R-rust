@@ -1,0 +1,116 @@
+namespace rblood
+
+// State shared across block boundaries. A run contributes a weighted
+// observation, while a dense region supplies a sequence of unit weights.
+priv struct RegionSummary {
+    n: u64 = 0
+    na: bool = false
+    nan: bool = false
+    total: Accumulator = Accumulator {}
+    product: f64 = 1.0
+    center: f64 = 0.0
+    m2: f64 = 0.0
+    low: f64 = std.f64.INFINITY
+    high: f64 = -std.f64.INFINITY
+    least: u64 = 0
+    greatest: u64 = 0
+    previous: Value = Value {}
+    unordered: bool = false
+}
+
+priv fn region_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    if !(name is "sum" | "mean" | "any" | "all" | "min" | "max" | "range" | "anyNA" | "prod" |
+        "var" | "sd" | "which.min" | "which.max" | "is.unsorted") { return .None }
+    if !x.is_numeric() && !(name == "anyNA" && x.kind != .List) && !(name == "is.unsorted" && x.kind == .Character) {
+        return .None
+    }
+    if name == "is.unsorted" {
+        if args.len() > 3 { return .None }
+    } else if args.len() != 1 && !(args.len() == 2 && names[1] == "na.rm" && !(name is "anyNA" | "which.max" | "which.min")) { return .None }
+    let remove = if name == "is.unsorted" { io_flag(args,names,"na.rm",1,false) }
+        else { args.len() == 2 && condition_true(args[1])? }
+    let strict = name == "is.unsorted" && io_flag(args,names,"strictly",2,false)
+    let summary = RegionSummary {}
+    let cursor: u64 = 0
+    let run: u64 = 0
+    while cursor < x.len() {
+        let weight: u64 = 1
+        let count = std.num.min(8192u64,x.len()-cursor)
+        let chunk = if x.custom is .Some(v) {
+            if v.cls.package == "rblood" {
+                weight = v.data[0].items[0].numeric_at(run).to_u64()-cursor
+                run += 1
+                v.data[0].items[1].at(run-1)
+            } else { v.region(cursor,count)? }
+        } else { x.region(cursor,count)? }
+        for i in 0..chunk.len() {
+            let position = cursor+1
+            cursor += weight
+            if chunk.is_na(i) || chunk.is_nan(i) {
+                if name == "anyNA" { return .Some(logical(true)) }
+                if chunk.is_na(i) { summary.na = true } else { summary.nan = true }
+                continue
+            }
+            if name == "anyNA" { continue }
+            if name == "is.unsorted" {
+                if strict && weight > 1 { summary.unordered = true }
+                if summary.previous.kind != .Null {
+                    let cmp = if x.kind == .Character { summary.previous.text(0).cmp(chunk.text(i)) }
+                        else { summary.previous.numeric_at(0).cmp(chunk.numeric_at(i)) }
+                    if cmp is .Greater || (strict && cmp is .Equal) { summary.unordered = true }
+                }
+                summary.previous = chunk.at(i)
+                continue
+            }
+            let z = chunk.numeric_at(i)
+            if name == "any" && z != 0.0 { return .Some(logical(true)) }
+            if name == "all" && z == 0.0 { return .Some(logical(false)) }
+            if summary.n == 0 || z < summary.low { summary.low = z; summary.least = position }
+            if summary.n == 0 || z > summary.high { summary.high = z; summary.greatest = position }
+            let w = weight.to_f64()
+            summary.n += weight
+            if name is "sum" | "mean" { accumulate_number(mut summary.total,z*w) }
+            if name == "prod" { summary.product *= if weight == 1 { z } else { z.pow(w) } }
+            if name is "sd" | "var" {
+                let delta = z-summary.center
+                summary.center += delta*(w/summary.n.to_f64())
+                summary.m2 += w*delta*(z-summary.center)
+            }
+        }
+    }
+    if name == "anyNA" { return .Some(logical(false)) }
+    if name is "which.max" | "which.min" {
+        if summary.n == 0 { return .Some(Value { kind: .Integer }) }
+        let position = if name == "which.max" { summary.greatest } else { summary.least }
+        let result = range_position(position)
+        if position <= x.names.len() { result.names = [x.names[position-1].clone()] }
+        return .Some(result)
+    }
+    let logical_result = name is "all" | "any" | "is.unsorted"
+    let integer_result = x.kind != .Double && (name is "sum" | "min" | "max" | "range")
+    if !remove && (summary.na || summary.nan) {
+        if logical_result { return .Some(missing(.Logical)) }
+        let result = if !summary.na { number(std.f64.NAN) } else { missing(if integer_result { .Integer } else { .Double }) }
+        if name == "range" { let first = result.nums[0]; result.nums.push(first); if summary.na { result.mark_na(1) } }
+        return .Some(result)
+    }
+    if name == "is.unsorted" { return .Some(logical(summary.unordered)) }
+    if logical_result { return .Some(logical(name == "all")) }
+    if name is "var" | "sd" {
+        if summary.n < 2 { return .Some(missing(.Double)) }
+        let variance = summary.m2/(summary.n-1).to_f64()
+        return .Some(number(if name == "sd" { variance.sqrt() } else { variance }))
+    }
+    if name == "range" {
+        return .Some(Value { kind: if integer_result && summary.n != 0 { .Integer } else { .Double },nums: [summary.low,summary.high] })
+    }
+    let result = match name {
+        "mean" => accumulated_number(summary.total)/summary.n.to_f64()
+        "prod" => summary.product
+        "max" => summary.high
+        "min" => summary.low
+        _ => accumulated_number(summary.total)
+    }
+    if integer_result && fits_integer(result) { return .Some(integer(result.to_i64())) }
+    .Some(number(result))
+}

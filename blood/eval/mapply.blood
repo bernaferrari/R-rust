@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn mapping_name(name: str) -> bool {
-    functional_name(name) || name is "apply" | "lapply" | "sapply" | "vapply" | "mapply" | ".mapply" | "Map" | "Vectorize"
+    functional_name(name) || name is "rapply" | "apply" | "lapply" | "sapply" | "vapply" | "mapply" | ".mapply" | "Map" | "Vectorize"
 }
 
 // Each row gets fresh, forced element promises. Extra arguments retain
@@ -39,6 +39,7 @@ priv fn mapping_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 
 priv fn mapping_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
     let n: u64 = match name {
+        "rapply" => 5
         "lapply" => 2
         "vapply" => 4
         "mapply" => 3
@@ -50,11 +51,12 @@ priv fn mapping_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>) 
     defer release_call(mut s,mark)
     let actuals: Vec<Actual> = []
     for i in 0..args.len() {
-        actuals.push(value_actual(mut s,if i == 3 { "USE.NAMES" } else { "" },args[i].clone())?)
+        actuals.push(value_actual(mut s,if i == 3 && name == "vapply" { "USE.NAMES" } else { "" },args[i].clone())?)
     }
     if dots_scope(s,env) is .Some(scope) {
         for arg in s.frames[scope].dots { actuals.push(arg.clone()) }
     }
+    if name == "rapply" { return recursive_mapping(mut s,env,actuals,true)? }
     mapping_actuals(mut s,env,name,actuals)?
 }
 
@@ -91,6 +93,7 @@ priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error
 }
 
 priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual>) -> Value fails { Error, Jump } {
+    if name == "rapply" { return recursive_mapping(mut s,env,actuals,false)? }
     if name == "apply" { return apply_array(mut s,env,actuals)? }
     if functional_name(name) { return functional_apply(mut s,env,name,actuals)? }
     let fields = mapping_formals(name)?

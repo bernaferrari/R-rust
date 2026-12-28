@@ -110,10 +110,16 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
             return .Some(vector_metadata(name,args,names)?)
         }
     }
+    if args[0].custom.is_some() || (args.len() == 2 && args[1].custom.is_some()) {
+        if transform_runs(name,args)? is .Some(result) { return .Some(result.clone()) }
+    }
     if args[0].custom.is_some() { return custom_operation(name,args,names)? }
     if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") &&
         args[1].classes.is_empty() && (args[1].kind == .Integer || args[0].kind != .Character || args[1].kind == .Character) {
         return range_match(name,args,names,table)?
+    }
+    if args[0].mapping.is_some() && !args[0].s4 && args[0].classes.is_empty() && args[0].dim.is_empty() {
+        if region_summary(name,args[0],args,names)? is .Some(value) { return .Some(value.clone()) }
     }
     if args[0].mapping.is_some() && args.len() == 2 && args[0].classes.is_empty() && args[0].names.is_empty() &&
         args[0].dim.is_empty() && !args[0].s4 && (name is "[" | "[[" | ".subset" | ".subset2") {

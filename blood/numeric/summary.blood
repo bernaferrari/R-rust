@@ -32,6 +32,7 @@ priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     if !x.is_numeric() && x.kind != .Null { fail Error { message: "argument must be numeric" } }
     match name {
         "which" | "which.min" | "which.max" => math_which(name, x)?
+        "cumvar" => cumulative_variance(x)
         "cumsum" | "cumprod" | "cummin" | "cummax" => cumulative(name, x)
         "diff" => differences(x, args, names)?
         "cor" | "cov" | "var" | "sd" => moments(name, x, args, names, remove)?
@@ -174,6 +175,24 @@ priv fn math_which(name: str, x: Value) -> Value fails { Error } {
     if best < x.len() {
         out.nums.push((best + 1).to_f64())
         if best < x.names.len() { out.names.push(x.names[best].clone()) }
+    }
+    out
+}
+
+// Update the sample variance in one pass without subtracting squared sums.
+priv fn cumulative_variance(x: Value) -> Value {
+    let out = Value { kind: .Double, names: x.names.clone(), nums: Vec.with_capacity(x.len()) }
+    let mean = 0.0
+    let squares = Accumulator {}
+    let missing = false
+    for i in 0..x.len() {
+        missing = missing || x.is_na(i)
+        if missing { append_na(mut out); continue }
+        let delta = x.nums[i] - mean
+        mean += delta / (i+1).to_f64()
+        if i == 0 { append_na(mut out); continue }
+        accumulate_number(mut squares, delta * (x.nums[i] - mean))
+        math_push(mut out, accumulated_number(squares) / i.to_f64(), false)
     }
     out
 }

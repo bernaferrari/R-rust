@@ -22,6 +22,11 @@ pub struct AltClass {
     pub length: fn(Value) -> Result<u64,Error>
     pub read: AltReader
     pub region: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
+    pub slice_state: Option<fn(Value,u64,u64) -> Result<Value,Error>> = .None
+    pub duplicate_state: Option<fn(Value,bool) -> Result<Value,Error>> = .None
+    pub coerce: Option<fn(Value,Type) -> Option<Value>> = .None
+    pub no_missing: Option<fn(Value) -> bool> = .None
+    pub sorted: Option<fn(Value,bool,bool) -> Option<bool>> = .None
     pub summary: Option<fn(Value,str,bool) -> Option<Value>> = .None
     pub encode: Option<fn(Value) -> Result<Value,Error>> = .None
     pub decode: Option<fn(Value) -> Result<Value,Error>> = .None

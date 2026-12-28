@@ -1,0 +1,66 @@
+namespace rblood
+
+// Date counts civil days. A requested zone labels midnight and must not
+// shift the day across a zone boundary.
+priv fn cal_date_components(x: Value, zone: Value) -> Value fails { Error } {
+    if !x.is_numeric() || zone.kind != .Character || zone.len() != 1 || zone.is_na(0) {
+        fail Error { message: "invalid date or time zone" }
+    }
+    let tz = zone.text(0)
+    if tz.is_empty() { tz = "UTC" }
+    let out = cal_lt(tz)
+    for i in 0..x.len() {
+        cal_append_lt(mut out,"UTC",CalStamp { seconds: x.numeric_at(i).floor()*86400.0 },x.is_na(i))
+        out.items[9].strings[i] = tz.clone()
+        out.items[10].nums[i] = 0.0
+        if i < out.items[10].na.len() { out.items[10].na[i] = false }
+    }
+    out.items[5].names = x.names.clone()
+    out.attrs.insert("balanced",logical(true))
+    out
+}
+
+priv fn cal_filled(x: Value) -> Value fails { Error } {
+    if x.kind != .List || x.items.len() < 9 || x.items.len() > 11 {
+        fail Error { message: "invalid POSIXlt structure" }
+    }
+    let n = cal_lt_length(x)
+    let out = x.clone()
+    for k in 0..x.items.len() {
+        let col = x.items[k]
+        if (k == 9 && col.kind != .Character) || (k != 9 && !col.is_numeric()) || (n > 0 && col.len() == 0) {
+            fail Error { message: "invalid POSIXlt component ${k+1}" }
+        }
+        if col.len() == n { continue }
+        let filled = Value { kind: col.kind }
+        for j in 0..n {
+            append_element(mut filled,col,j % col.len())
+            if !col.names.is_empty() { filled.names.push(col.names.get_cloned(j % col.len()) ?? "") }
+        }
+        out.items[k] = move filled
+    }
+    out
+}
+
+priv fn cal_component_dates(x: Value) -> Value fails { Error } {
+    let filled = cal_filled(x)?
+    let out = cal_from_lt(filled,"UTC")
+    out.classes = ["Date"]
+    out.attrs.remove("tzone")
+    for value in mut out.nums { value = (value/86400.0).floor() }
+    out
+}
+
+priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error } {
+    let out = cal_filled(x)?
+    let marker = logical(true)
+    if fill { marker.mark_na(0) }
+    else {
+        let zone = cal_attr(x,"tzone","UTC")
+        let ct = cal_from_lt(out,zone)
+        out = cal_to_lt(ct,zone)
+    }
+    if !classed { out.classes.clear() }
+    out.attrs.insert("balanced",move marker)
+    out
+}

@@ -18,7 +18,7 @@ priv fn math_group(name: str) -> MathGroup {
         "beta" | "lbeta" | "Re" | "Im" | "Arg" | "Mod" | "Conj" => .Math
         "sum" | "prod" | "min" | "max" | "range" | "mean" | "mean.default" |
         "median" | "median.default" | "sd" | "var" | "cor" | "cov" | "weighted.mean" |
-        "quantile" | "IQR" | "diff" | "cumsum" | "cumprod" | "cummin" | "cummax" |
+        "quantile" | "IQR" | "diff" | "cumvar" | "cumsum" | "cumprod" | "cummin" | "cummax" |
         "any" | "all" | "which" | "which.min" | "which.max" | "pmin" | "pmax" => .Summary
         "matrix" | "array" | "diag" | "row" | "col" | "t" | "rowMeans" | "colMeans" |
         "rowSums" | "colSums" | "%*%" | "crossprod" | "tcrossprod" |

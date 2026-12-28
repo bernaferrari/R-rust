@@ -36,6 +36,7 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
             check_binding(s,env,binding)?
             let _ = s.frames[env].locals.remove(binding)
         }
+        s.methods.extensions = Map.new()
         let removed = s.classes.remove(key).is_some()
         s.visible = false
         return logical(removed)

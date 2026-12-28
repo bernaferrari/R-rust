@@ -1,0 +1,65 @@
+namespace rblood
+
+// asplit receives an array whose inner axes have already been permuted
+// together. Read each contiguous block just once, even with empty margins.
+priv fn internal_array_parts(a: Vec<Value>) -> Value fails { Error } {
+    let width = internal_natural(a[5])?
+    let count = internal_natural(a[6])?
+    if matrix_count([width,count])? != a[0].len() { fail Error { message: "inconsistent split dimensions" } }
+    let drop = condition_true(a[7])?
+    let out = Value { kind: .List }
+    for i in 0..count {
+        let part = Value { kind: a[0].kind }
+        for j in 0..width { append_element(mut part,a[0],i*width+j) }
+        if !drop && a[2].len() > 0 {
+            set_dim(mut part,a[2])?
+            if a[4].len() > 0 { set_attribute(mut part,"dimnames",a[4])? }
+        }
+        out.items.push(move part)
+    }
+    set_dim(mut out,a[1])?
+    if a[3].len() > 0 { set_attribute(mut out,"dimnames",a[3])? }
+    out
+}
+
+priv fn max_columns(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["m","ties.method"],args,names)?
+    let .Some(k) = slots[0] else { fail Error { message: "missing matrix" } }
+    let x = args[k]
+    let method = if slots[1] is .Some(t) && args[t].len() > 0 { args[t].text(0) } else { "random" }
+    let random = method is "random" | "1"
+    let last = method is "last" | "3"
+    if !random && !last && !(method is "first" | "2") { fail Error { message: "invalid ties method" } }
+    if !x.is_numeric() || (!x.dim.is_empty() && x.dim.len() != 2) { fail Error { message: "expected a numeric matrix" } }
+    let rows = x.dim.get_cloned(0) ?? x.len()
+    let cols = x.dim.get_cloned(1) ?? 1
+    if matrix_count([rows,cols])? != x.len() { fail Error { message: "invalid matrix dimensions" } }
+    let out = Value { kind: .Integer }
+    let started = false
+    for row in 0..rows {
+        let scale = 0.0
+        let missing = cols == 0
+        for col in 0..cols {
+            let j = row+col*rows
+            if x.is_na(j) || x.is_nan(j) { missing = true; break }
+            if x.nums[j].is_finite() { scale = scale.maximum(x.nums[j].abs()) }
+        }
+        if missing { append_na(mut out); continue }
+        let tol = if random { 1.0e-5*scale } else { 0.0 }
+        let best = x.nums[row]
+        let winner: u64 = 0
+        let ties = 1.0
+        for col in 1..cols {
+            let y = x.nums[row+col*rows]
+            if y > best+tol || (last && y == best) { winner = col; best = y; ties = 1.0 }
+            else if random && y >= best-tol {
+                if !started { import_random(mut s)?; started = true }
+                ties += 1.0
+                if uniform(mut s.random)*ties < 1.0 { winner = col }
+            }
+        }
+        out.nums.push((winner+1).to_f64())
+    }
+    if started { export_random(mut s) }
+    out
+}

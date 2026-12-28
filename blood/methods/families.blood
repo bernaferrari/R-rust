@@ -8,7 +8,7 @@ priv fn standard_members(key: str) -> Vec<str> {
         "Arith" => ["+","-","*","^","%%","%/%","/"]
         "Compare" => ["==",">","<","!=",">=","<="]
         "Logic" => ["&","|","!"]
-        "Math" => ["abs","sign","sqrt","ceiling","floor","trunc","cummax","cummin","cumprod","cumsum",
+        "Math" => ["abs","sign","sqrt","ceiling","floor","trunc","cummax","cummin","cumprod","cumvar","cumsum",
             "log","log10","log2","log1p","exp","expm1","acos","acosh","asin","asinh","atan","atanh",
             "cos","cosh","cospi","sin","sinh","sinpi","tan","tanh","tanpi","gamma","lgamma","digamma","trigamma"]
         "Math2" => ["round","signif"]

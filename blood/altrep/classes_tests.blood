@@ -133,3 +133,39 @@ test "the remaining typed run readers preserve logical, real, raw and complex el
         assert s.run("z <- inverse.rle(list(lengths=1e9,values=$src)); identical(z[[1e9]],$src)")?.text(0) == "TRUE"
     }
 }
+
+priv fn fixture_bad_duplicate(state: Value, deep: bool) -> Result<Value,Error> { .Ok(number(9.0)) }
+priv fn fixture_bad_slice(state: Value, start: u64, count: u64) -> Result<Value,Error> { .Ok(number(0.0)) }
+priv fn fixture_bad_coerce(state: Value, target: Type) -> Option<Value> { .Some(string("invalid")) }
+
+test "class transforms reject invalid length or storage and list copies keep the reader" {
+    let s = Session.new()
+    let cls = fixture_class()
+    cls.slice_state = .Some(fixture_bad_slice)
+    cls.duplicate_state = .Some(fixture_bad_duplicate)
+    cls.coerce = .Some(fixture_bad_coerce)
+    s.register_altrep(move cls)?
+    let x = s.make_altrep("example","counter",number(10.0))?
+    assert (try s.duplicate(x)).is_err()
+    let env = s.global_env()
+    let key = s.install("x")?
+    s.define_var(key,x,env)?
+    assert (try s.run("head(x,4)")).is_err()
+    assert (try s.run("as.double(x)")).is_err()
+    s.register_altrep(AltClass { package: "example",name: "labels",length: fixture_length,read: .List(fixture_list) })?
+    let labels = s.make_altrep("example","labels",number(3e9))?
+    let copied = s.duplicate(labels)?
+    let first = s.vector_elt(copied,0)?
+    assert s.value(first)?.text(0) == "first"
+}
+
+test "run arithmetic and long windows remain compressed across type changes" {
+    let s = Session.new()
+    let _ = s.run("x <- inverse.rle(list(lengths=c(1e9,1e9),values=c(2L,4L))); y <- tail(10 - x*2,1.5e9); invisible(y)")?
+    assert s.run("range(y)")?.nums == [2.0,6.0]
+    assert s.run("sum(y)")?.nums == [5000000000.0]
+    assert s.run("which.min(y)")?.nums == [500000001.0]
+    assert s.run("is.unsorted(x)")?.text(0) == "FALSE"
+    assert s.run("all(as.integer(x) >= 2L)")?.text(0) == "TRUE"
+    assert s.run("sum(x[500000001:1500000000])")?.nums == [3000000000.0]
+}

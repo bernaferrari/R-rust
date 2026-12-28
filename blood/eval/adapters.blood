@@ -74,8 +74,19 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
         "serializeToConn" | "unserialize" | "unserializeFromConn" | "serializeInfoFromConn" {
         return internal_stream(mut s,env,name,input)?
     }
+    if name == "rapply" { return mapping_internal(mut s,env,name,input)? }
     if name == "options" { return builtin(mut s,env,name,input,labels)? }
     let a = dense_arguments(input)?
+    if name == "bincode" { return bin_codes(a,["","","",""])? }
+    if name == "asplit" { return internal_array_parts(a)? }
+    if name == "max.col" { return max_columns(mut s,a,["m","ties.method"])? }
+    if name == "merge" { return merge_indices(a)? }
+    if name is "rowsum_df" | "rowsum_matrix" {
+        return row_sums_by_label(a[0],a[1],a[2],condition_true(a[3])?,a[4],name=="rowsum_df")?
+    }
+    if name == "balancePOSIXlt" { return cal_balance(a[0],condition_true(a[1])?,condition_true(a[2])?)? }
+    if name == "Date2POSIXlt" { return cal_date_components(a[0],a[1])? }
+    if name == "POSIXlt2Date" { return cal_component_dates(a[0])? }
     if name == "qr_qy_real" {
         return regression_builtin(if condition_true(a[2])? { "qr.qty" } else { "qr.qy" },a,["qr","y","transpose"])?
     }

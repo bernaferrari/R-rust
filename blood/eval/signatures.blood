@@ -4,6 +4,13 @@ namespace rblood
 // counts evaluated arguments after dots expansion. -1 denotes varargs.
 priv fn adapter_arity(name: str) -> Option<i64> {
     match name {
+        "max.col" => .Some(2)
+        "merge" | "bincode" => .Some(4)
+        "rapply" | "rowsum_matrix" | "rowsum_df" => .Some(5)
+        "asplit" => .Some(8)
+        "POSIXlt2Date" => .Some(1)
+        "Date2POSIXlt" => .Some(2)
+        "balancePOSIXlt" => .Some(3)
         "commandArgs" | "getAllConnections" => .Some(0)
         "isatty" | "readline" | "summary.connection" => .Some(1)
         "setFileTime" | "memCompress" | "memDecompress" => .Some(2)

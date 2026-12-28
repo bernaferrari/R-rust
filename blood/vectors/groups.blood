@@ -261,6 +261,12 @@ priv fn cut_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             result.levels = coerce_vector(args[k], .Character).strings
         }
     }
+    assign_bins(mut result,x,breaks,right,lowest)
+    result
+}
+
+priv fn assign_bins(mut result: Value, x: Value, breaks: Value, right: bool, lowest: bool) {
+    let n = breaks.len()-1
     for i in 0..x.len() {
         let y = x.nums[i]
         if x.is_na(i) || x.is_nan(i) || y < breaks.nums[0] || y > breaks.nums[n] ||
@@ -277,5 +283,23 @@ priv fn cut_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         }
         result.nums.push(hi.to_f64())
     }
+}
+
+priv fn bin_codes(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["x","breaks","right","include.lowest"],args,names)?
+    let .Some(i) = slots[0] else { fail Error { message: "missing x" } }
+    let .Some(k) = slots[1] else { fail Error { message: "missing breaks" } }
+    let x = args[i]
+    let breaks = args[k]
+    if !x.is_numeric() || !breaks.is_numeric() || breaks.len() < 2 { fail Error { message: "invalid input to .bincode" } }
+    for j in 0..breaks.len() {
+        if breaks.is_na(j) || breaks.is_nan(j) || (j > 0 && breaks.nums[j] < breaks.nums[j-1]) {
+            fail Error { message: "'breaks' is not sorted" }
+        }
+    }
+    let right = if slots[2] is .Some(j) { condition_true(args[j])? } else { true }
+    let lowest = if slots[3] is .Some(j) { condition_true(args[j])? } else { false }
+    let result = Value { kind: .Integer }
+    assign_bins(mut result,x,breaks,right,lowest)
     result
 }

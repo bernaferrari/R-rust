@@ -31,6 +31,7 @@ priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -
 
 priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() != names.len() { fail Error { message: "invalid random generator arguments" } }
+    if name == "max.col" { return max_columns(mut s,args,names)? }
     if name != "set.seed" { import_random(mut s)? }
     if name is "RNGkind" | "set.seed" { return configure_random(mut s,name == "set.seed",args,names)? }
     if args.is_empty() { fail Error { message: "argument \"n\" is missing, with no default" } }
@@ -40,7 +41,7 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if name is "sample" | "sample.int" { return sample_values(mut s.random,name,args,names)? }
     if name == "rmultinom" { return multinomial_sample(mut s.random,args,names)? }
     let .Some(family) = family_of("q${name[1..]}") else { fail Error { message: "unknown random generator '$name'" } }
-    let keys: Vec<str> = [if family == .Hypergeometric { "nn" } else { "n" }]
+    let keys: Vec<str> = [if family is .Hypergeometric | .Wilcoxon | .SignedRank { "nn" } else { "n" }]
     for key in move distribution_parameters(family) { keys.push(move key) }
     let slots = match_evaluated(keys,args,names)?
     let .Some(first) = slots[0] else { fail Error { message: "missing sample size" } }

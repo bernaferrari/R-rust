@@ -6,12 +6,12 @@ namespace rblood
 priv fn run_classes() -> Map<str,AltClass> {
     let registry: Map<str,AltClass> = Map.new()
     for cls in [
-        AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),region: .Some(run_region),summary: .Some(run_summary) },
-        AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),region: .Some(run_region),summary: .Some(run_summary) },
-        AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),region: .Some(run_region),summary: .Some(run_summary) },
-        AltClass { package: "rblood",name: "runs_string",length: string_run_count,read: .String(string_run),region: .Some(run_region),summary: .Some(run_summary) },
-        AltClass { package: "rblood",name: "runs_raw",length: raw_run_count,read: .Raw(raw_run),region: .Some(run_region),summary: .Some(run_summary) },
-        AltClass { package: "rblood",name: "runs_complex",length: complex_run_count,read: .Complex(complex_run),region: .Some(run_region),summary: .Some(run_summary) }
+        AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_string",length: string_run_count,read: .String(string_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_raw",length: raw_run_count,read: .Raw(raw_run),region: .Some(run_region),slice_state: .Some(slice_runs) },
+        AltClass { package: "rblood",name: "runs_complex",length: complex_run_count,read: .Complex(complex_run),region: .Some(run_region),slice_state: .Some(slice_runs) }
     ] {
         registry.insert(alt_class_key(cls.package,cls.name),cls.clone())
     }
@@ -98,49 +98,6 @@ priv fn run_region(state: Value, start: u64, count: u64) -> Result<Value,Error> 
     .Ok(move out)
 }
 
-priv fn run_summary(state: Value, name: str, remove: bool) -> Option<Value> {
-    let values = state.items[1]
-    if name == "anyNA" {
-        for j in 0..values.len() { if values.is_na(j) || values.is_nan(j) { return .Some(logical(true)) } }
-        return .Some(logical(false))
-    }
-    if !values.is_numeric() { return .None }
-    let total = 0.0
-    let n = 0.0
-    let low = std.f64.INFINITY
-    let high = -std.f64.INFINITY
-    let previous = 0.0
-    let na = false
-    let nan = false
-    let truth = false
-    let falsity = false
-    for j in 0..values.len() {
-        let end = state.items[0].numeric_at(j)
-        let length = end-previous
-        previous = end
-        if values.is_na(j) { na = true; continue }
-        if values.is_nan(j) { nan = true; continue }
-        let z = values.numeric_at(j)
-        n += length
-        total += length*z
-        low = low.min(z)
-        high = high.max(z)
-        if z == 0.0 { falsity = true } else { truth = true }
-    }
-    if name == "any" && truth { return .Some(logical(true)) }
-    if name == "all" && falsity { return .Some(logical(false)) }
-    if (na || nan) && !remove {
-        if name is "all" | "any" { return .Some(missing(.Logical)) }
-        if !na { return .Some(number(std.f64.NAN)) }
-        return .Some(missing(if values.kind == .Double || name == "mean" { .Double } else { .Integer }))
-    }
-    if name is "all" | "any" { return .Some(logical(name == "all")) }
-    if name == "mean" { return .Some(number(if n == 0.0 { std.f64.NAN } else { total/n })) }
-    let result = if name == "min" { low } else if name == "max" { high } else { total }
-    if values.kind != .Double && fits_integer(result) { return .Some(integer(result.to_i64())) }
-    .Some(number(result))
-}
-
 // Preserve ordinary dense results and their standard GNU stream format
 // whenever rep.int can represent them. Large results use compact runs.
 priv fn inverse_runs(s: Runtime, x: Value) -> Option<Value> fails { Error } {
@@ -152,15 +109,7 @@ priv fn inverse_runs(s: Runtime, x: Value) -> Option<Value> fails { Error } {
     let values = x.items[b]
     if !lengths.is_numeric() || lengths.len() != values.len() || lengths.len() > MAX_LENGTH ||
         !values.classes.is_empty() || values.s4 || values.bytes.contains(true) { return .None }
-    let label = match values.kind {
-        .Integer => "runs_integer"
-        .Double => "runs_real"
-        .Logical => "runs_logical"
-        .Complex => "runs_complex"
-        .Character => "runs_string"
-        .Raw => "runs_raw"
-        _ => return .None
-    }
+    let .Some(label) = run_class_name(values.kind) else { return .None }
     let total: u64 = 0
     for i in 0..lengths.len() {
         let n = lengths.numeric_at(i).trunc()

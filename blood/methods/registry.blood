@@ -2,6 +2,7 @@ namespace rblood
 
 priv struct MethodRegistry {
     enabled: bool = true
+    extensions: Map<str,Vec<str>> = Map.new()
     generics: Map<str,FormalGeneric> = Map.new()
     coercions: Map<str,Map<str,Value>> = Map.new()
     replacements: Map<str,Map<str,Value>> = Map.new()
@@ -42,7 +43,7 @@ priv fn is_formal_operation(name: str) -> bool {
         "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "findMethods" |
         "showMethods" | "standardGeneric" | "callNextMethod" | "callGeneric" | "setReplaceMethod" |
         "getReplaceMethod" | "removeReplaceMethod" | "setGroupGeneric" | "getGroup" | "getGroupMembers" |
-        "isGroup" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric"
+        "isGroup" | ".cache_class" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric"
 }
 
 priv fn primitive_signature(name: str) -> Vec<str> {
@@ -72,7 +73,7 @@ priv fn formal_group(name: str) -> str {
         "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "log" | "log10" | "log2" | "exp" |
         "sin" | "cos" | "tan" | "acos" | "asin" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" |
         "atanh" | "cospi" | "sinpi" | "tanpi" | "log1p" | "expm1" | "gamma" | "lgamma" | "digamma" |
-        "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" => "Math"
+        "trigamma" | "cumvar" | "cumsum" | "cumprod" | "cummax" | "cummin" => "Math"
         "round" | "signif" => "Math2"
         "Re" | "Im" | "Mod" | "Arg" | "Conj" => "Complex"
         _ => ""

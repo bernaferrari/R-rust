@@ -1,0 +1,50 @@
+namespace rblood
+
+// The R wrapper numbers keys shared by both tables. Nonpositive keys
+// represent unmatched rows. Keep the original row order within a key.
+priv fn indexed_keys(x: Value, mut alone: Value) -> Vec<u64> fails { Error } {
+    if !(x.kind is .Integer | .Double) { fail Error { message: "invalid merge index" } }
+    let rows: Vec<u64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || x.nums[i] <= 0.0 {
+            if alone.kind == .Integer { alone.nums.push((i+1).to_f64()) }
+        } else {
+            if !x.nums[i].is_finite() || x.nums[i] != x.nums[i].trunc() { fail Error { message: "invalid merge index" } }
+            rows.push(i)
+        }
+    }
+    rows.sort_by { a,b => vector_order(x,a,b) }
+    rows
+}
+
+priv fn merge_indices(a: Vec<Value>) -> Value fails { Error } {
+    let x = a[0]
+    let y = a[1]
+    let left = if condition_true(a[2])? { Value { kind: .Integer } } else { Value {} }
+    let right = if condition_true(a[3])? { Value { kind: .Integer } } else { Value {} }
+    let ix = indexed_keys(x,mut left)?
+    let iy = indexed_keys(y,mut right)?
+    let xi = Value { kind: .Integer }
+    let yi = Value { kind: .Integer }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < ix.len() && j < iy.len() {
+        let key = x.nums[ix[i]]
+        if y.nums[iy[j]] < key { j += 1; continue }
+        if y.nums[iy[j]] > key { i += 1; continue }
+        let start_x = i
+        let start_y = j
+        while i < ix.len() && x.nums[ix[i]] == key { i += 1 }
+        while j < iy.len() && y.nums[iy[j]] == key { j += 1 }
+        if i-start_x > (MAX_LENGTH-xi.len())/(j-start_y) {
+            fail Error { message: "number of rows in the result exceeds maximum vector length" }
+        }
+        for k in start_x..i {
+            for l in start_y..j {
+                xi.nums.push((ix[k]+1).to_f64())
+                yi.nums.push((iy[l]+1).to_f64())
+            }
+        }
+    }
+    Value { kind: .List, names: ["xi","yi","x.alone","y.alone"], items: [move xi,move yi,move left,move right] }
+}

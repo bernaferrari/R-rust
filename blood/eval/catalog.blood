@@ -110,7 +110,7 @@ priv fn builtin_names(internal: bool) -> Value {
     }
     let out = Value { kind: .Character }
     for key in candidates {
-        let available = if internal { internal_value_name(key) || (key is "Recall" | "eapply") }
+        let available = if internal { internal_value_name(key) || (key is "Recall" | "eapply" | "withVisible" | "NextMethod") }
             else { is_builtin(key) || is_special(key) || key == "function" }
         if available { out.strings.push(key.clone()) }
     }

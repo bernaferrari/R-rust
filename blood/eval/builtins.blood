@@ -60,7 +60,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "is.loaded" | "getNativeSymbolInfo" | "getDLLRegisteredRoutines" | "getLoadedDLLs" => .Some(.Loader)
         "RNGkind" | "set.seed" | "sample" | "sample.int" | "runif" | "rnorm" | "rlnorm" | "rweibull" |
         "rexp" | "rlogis" | "rcauchy" | "rgamma" | "rpois" | "rgeom" | "rbeta" | "rt" | "rf" |
-        "rsignrank" | "rwilcox" | "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
+        "max.col" | "rsignrank" | "rwilcox" | "rchisq" | "rbinom" | "rnbinom" | "rmultinom" | "rhyper" | "r2dtable" | "rsmirnov" => .Some(.Random)
         "model.matrix" | "model.matrix.lm" | "model.matrix.default" | "formula" | "as.formula" | "terms" | "terms.formula" |
         "model.frame" | "model.frame.default" | "model.response" | "model.extract" | "model.weights" | "model.offset" |
         ".getXlevels" | "delete.response" | "drop.terms" | "drop.scope" | "add.scope" | "factor.scope" |
@@ -72,7 +72,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "sys.frames" | "sys.calls" | "sys.parents" | "sys.status" | "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
         "environmentName" | "parent.env" | "emptyenv" | "globalenv" => .Some(.Environment)
-        "mapply" | ".mapply" | "Vectorize" | "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Find" | "Position" | "Negate" | "Map" => .Some(.Apply)
+        "rapply" | "mapply" | ".mapply" | "Vectorize" | "by" | "tapply" | "lapply" | "sapply" | "vapply" | "apply" | "do.call" | "Reduce" | "Filter" | "Find" | "Position" | "Negate" | "Map" => .Some(.Apply)
         "(" | "identity" | "force" | "I" => .Some(.Identity)
         "...length" | "...names" | "...elt" => .Some(.Dots)
         "invokeRestart" | "tryInvokeRestart" | "findRestart" | "computeRestarts" | "isRestart" | "restartDescription" | "restartFormals" | "print.restart" | "invokeRestartInteractively" => .Some(.Restarts)

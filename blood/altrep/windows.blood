@@ -1,0 +1,104 @@
+namespace rblood
+
+// A slice method returns state for a new instance of the same class. The
+// ordinary region method always returns bounded, dense storage.
+priv fn custom_window(v: CustomVector, start: u64, count: u64) -> Value fails { Error } {
+    if start > v.count || count > v.count-start { fail Error { message: "invalid ALTREP window" } }
+    if count > 0 && v.cls.slice_state is .Some(slice) && (v.cls.package != "rblood" || count > MAX_LENGTH) {
+        let state = match slice(v.data[0],start,count) { .Ok(x) => x, .Err(e) => fail e }
+        let out = custom_vector(v.cls,move state)?
+        if out.len() != count { fail Error { message: "ALTREP slice has wrong length" } }
+        return out
+    }
+    v.region(start,count)?
+}
+
+priv fn slice_runs(state: Value, start: u64, count: u64) -> Result<Value,Error> {
+    let values = state.items[1]
+    let ends = Value { kind: .Double }
+    let items = Value { kind: values.kind }
+    let j = run_index(state,start)
+    let p = start
+    while p < start+count {
+        p = std.num.min(start+count,state.items[0].numeric_at(j).to_u64())
+        ends.nums.push((p-start).to_f64())
+        append_element(mut items,values,j)
+        j += 1
+    }
+    .Ok(Value { kind: .List,items: [ends,items] })
+}
+
+priv fn alt_target(name: str) -> Option<Type> {
+    match name {
+        "as.numeric" | "as.double" => .Some(.Double)
+        "as.integer" => .Some(.Integer)
+        "as.logical" => .Some(.Logical)
+        "as.complex" => .Some(.Complex)
+        "as.raw" => .Some(.Raw)
+        "as.character" => .Some(.Character)
+        _ => .None
+    }
+}
+
+priv fn run_class_name(kind: Type) -> Option<str> {
+    match kind {
+        .Raw => .Some("runs_raw")
+        .Character => .Some("runs_string")
+        .Logical => .Some("runs_logical")
+        .Integer => .Some("runs_integer")
+        .Double => .Some("runs_real")
+        .Complex => .Some("runs_complex")
+        _ => .None
+    }
+}
+
+// Scalar operations over runs touch each stored value once. The result
+// may have a different storage class, for example division or comparison.
+priv fn transform_runs(name: str, args: Vec<Value>) -> Option<Value> fails { Error } {
+    if args.is_empty() || args.len() > 2 { return .None }
+    let index: u64 = if args[0].custom.is_some() { 0 } else { 1 }
+    if index >= args.len() { return .None }
+    let x = args[index]
+    let .Some(v) = x.custom else { return .None }
+    if v.cls.package != "rblood" || x.s4 || !x.classes.is_empty() || !x.names.is_empty() || !x.dim.is_empty() { return .None }
+    let values = v.data[0].items[1]
+    let data = if args.len() == 1 && alt_target(name) is .Some(target) {
+        coerce_vector(values,target)
+    } else if args.len() == 1 && (name is "+" | "-" | "!" | "abs" | "sqrt" | "exp" | "log" | "floor" | "ceiling" | "trunc" | "sign") {
+        if name is "+" | "-" | "!" { math_unary(name,values)? }
+        else { math_function(name,[values.clone()],["x"])? }
+    } else if args.len() == 2 && (name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" |
+        "==" | "!=" | ">" | "<" | ">=" | "<=" | "&" | "|" | "xor") {
+        let scalar = args[1-index]
+        if scalar.len() != 1 || !scalar.classes.is_empty() || scalar.s4 || !scalar.names.is_empty() ||
+            !scalar.dim.is_empty() || scalar.kind == .List { return .None }
+        let operands = args.clone()
+        operands[index] = values.clone()
+        operands[1-index] = scalar.materialized()?
+        math_operator(name,operands)?
+    } else { return .None }
+    let .Some(label) = run_class_name(data.kind) else { return .None }
+    let .Some(cls) = run_classes().lookup(alt_class_key("rblood",label)) else { fail Error { message: "invalid run class" } }
+    let state = Value { kind: .List,items: [v.data[0].items[0].clone(),data] }
+    .Some(custom_vector(cls,move state)?)
+}
+
+priv fn duplicate_custom(v: CustomVector, deep: bool) -> CustomVector fails { Error } {
+    let .Some(copy_state) = v.cls.duplicate_state else { return v.clone() }
+    let state = match copy_state(v.data[0],deep) { .Ok(x) => x, .Err(e) => fail e }
+    let out = custom_vector(v.cls,move state)?
+    if out.len() != v.count { fail Error { message: "ALTREP duplicate changed length" } }
+    let .Some(result) = out.custom else { fail Error { message: "invalid ALTREP duplicate" } }
+    result.clone()
+}
+
+priv fn custom_coercion(v: CustomVector, target: Type) -> Option<Value> fails { Error } {
+    if target == v.cls.kind() { return .Some(Value { kind: target,custom: .Some(v.clone()) }) }
+    let .Some(coerce) = v.cls.coerce else { return .None }
+    let .Some(result) = coerce(v.data[0],target) else { return .None }
+    check_alt_data(result,0)?
+    if result.kind != target || result.len() != v.count || result.pairlist || !result.classes.is_empty() {
+        fail Error { message: "incompatible ALTREP coercion" }
+    }
+    .Some(result.clone())
+}

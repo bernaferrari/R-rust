@@ -51,6 +51,8 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
     let call = s.code[node].clone()
     if call.kind != .Call || call.args.is_empty() { fail Error { message: "invalid .Internal() argument" } }
     let name = s.code[call.args[0]].text.clone()
+    if name == "withVisible" { return with_context(mut s,env,call,name)? }
+    if name == "NextMethod" { return next_s3_method(mut s,env,call)? }
     if name == "Recall" { return internal_recall(mut s,env)? }
     if name == "eapply" { return internal_eapply(mut s,env,call)? }
     require_internal(name)?

@@ -1,0 +1,64 @@
+namespace rblood
+
+priv struct RecursiveMapping {
+    mapping: Mapping
+    classes: Vec<str>
+    fallback: Value
+    replace: bool
+}
+
+// Preserve attributes in replace mode. In list mode only the names of
+// the original lists survive, including the names of empty branches.
+priv fn map_branch(mut s: Runtime, env: u64, x: Value, plan: RecursiveMapping,
+                   depth: u64, mut remaining: u64) -> Value fails { Error, Jump } {
+    if depth > 256 { fail Error { message: "recursive list is too deep" } }
+    if x.kind is .List | .Expression | .Null {
+        if x.len() > remaining { fail Error { message: "recursive result is too large" } }
+        remaining -= x.len()
+        let out = Value { kind: .List, names: x.names.clone() }
+        if plan.replace {
+            out = x.clone()
+            out.custom = .None
+            out.items.clear()
+        }
+        for i in 0..x.len() {
+            let child = x.at(i)
+            out.items.push(map_branch(mut s,env,child,plan,depth+1,mut remaining)?)
+        }
+        return out
+    }
+    let hit = plan.classes.get_cloned(0) == .Some("ANY")
+    for key in class_names(x) { if plan.classes.contains(key) { hit = true; break } }
+    if hit { return mapping_arguments(mut s,env,plan.mapping,[x.clone()])? }
+    if plan.replace { x.clone() } else { plan.fallback.clone() }
+}
+
+priv fn recursive_mapping(mut s: Runtime, env: u64, actuals: Vec<Actual>, internal: bool) -> Value fails { Error, Jump } {
+    let fields = ["object","f","classes","deflt","how","..."]
+    let matches = checked_arguments(s,fields,actuals)?
+    let .Some(i) = matches.slots[0] else { fail Error { message: "missing object" } }
+    let .Some(j) = matches.slots[1] else { fail Error { message: "missing function" } }
+    let x = force_promise(mut s,actuals[i].promise,"object",env)?
+    if !(x.kind is .List | .Expression) { fail Error { message: "'object' must be a list or expression" } }
+    let fun = mapping_function(mut s,env,actuals[j].promise,"f")?
+    let mapping = Mapping { fun: move fun, tags: [""] }
+    for k in 0..actuals.len() { if !matches.consumed[k] { mapping.extras.push(actuals[k].clone()) } }
+    let options = [string("ANY"),Value {},string("unlist")]
+    for k in 2..5 {
+        if matches.slots[k] is .Some(index) {
+            options[k-2] = force_promise(mut s,actuals[index].promise,fields[k],env)?
+        }
+    }
+    if options[0].kind != .Character || options[0].len() == 0 { fail Error { message: "invalid 'classes' argument" } }
+    if options[2].kind != .Character || options[2].len() != 1 { fail Error { message: "invalid 'how' argument" } }
+    let how = options[2].text(0)
+    if !(how is "list" | "replace" | "unlist") { fail Error { message: "invalid 'how' argument" } }
+    let plan = RecursiveMapping { mapping: move mapping, classes: options[0].strings.clone(),
+        fallback: options[1].clone(), replace: how == "replace" }
+    let saved = begin_mapping(mut s)
+    defer end_mapping(mut s,saved)
+    let remaining = MAX_LENGTH
+    let result = map_branch(mut s,env,x,plan,0,mut remaining)?
+    if how == "unlist" && !internal { return convert_vector("unlist",[move result],[""])? }
+    result
+}

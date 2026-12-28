@@ -202,6 +202,7 @@ priv fn declare_prototype(mut def: ClassDef, value: Value) fails { Error } {
 // as the dispatcher. Publish only after the definition is fully built.
 priv fn publish_class(mut s: Runtime, env: u64, key: str, move def: ClassDef) fails { Error, Jump } {
     bind_value(mut s,env,".__C__$key",class_metadata(key,def))?
+    s.methods.extensions = Map.new()
     s.classes.insert(key.clone(),move def)
 }
 

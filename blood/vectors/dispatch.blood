@@ -72,7 +72,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
         "rep" | "rep.int" | "rep_len" => .Some(.Repeat)
         "addNA" | "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
-        "cut" | "cut.default" => .Some(.Cut)
+        ".bincode" | "cut" | "cut.default" => .Some(.Cut)
         "split" | "unsplit" => .Some(.Split)
         "prop.table" | "proportions" => .Some(.Proportions)
         "data.frame" => .Some(.Frame)
@@ -128,7 +128,7 @@ pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
         .Sets => sets(name, args, names)?
         .Order => order_vector(name, args, names)?
         .Repeat => repeat_vector(name, args, names)?
-        .Cut => cut_values(args, names)?
+        .Cut => if name == ".bincode" { bin_codes(args,names)? } else { cut_values(args, names)? }
         .Factor => factor_builtin(name, args, names)?
         .Split => grouped_rows(name, args, names)?
         .Proportions => proportions(args, names)?

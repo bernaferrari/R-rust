@@ -6,7 +6,7 @@ priv fn is_calendar(v: Value) -> bool {
 
 priv fn is_calendar_builtin(name: str) -> bool {
     match name {
-        "Sys.time" | "Sys.Date" | "date" | "OlsonNames" | "Sys.getlocale" | "Sys.setlocale" |
+        "balancePOSIXlt" | "unCfillPOSIXlt" | "Sys.time" | "Sys.Date" | "date" | "OlsonNames" | "Sys.getlocale" | "Sys.setlocale" |
         "as.Date" | "as.POSIXlt" | "as.POSIXct" | ".Date" | ".POSIXct" | ".POSIXlt" | "ISOdate" | "ISOdatetime" |
         "strptime" | "strftime" | "weekdays" | "months" | "quarters" | "julian" | "difftime" | "as.difftime" | "units" | "units<-" |
         "as.Date.POSIXct" | "as.Date.POSIXlt" | "as.Date.character" | "as.Date.numeric" | "as.Date.factor" |
@@ -55,6 +55,15 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
     let local_day = ((now + cal_zone(session,now).offset.to_f64()) / 86400.0).floor()
     let today = civil_day(local_day.to_i64())
     match name {
+        "unCfillPOSIXlt" | "balancePOSIXlt" => {
+            if args.is_empty() { fail Error { message: "invalid POSIXlt argument" } }
+            if name == "unCfillPOSIXlt" { internal_arity(name,args.len(),1)?; return cal_balance(args[0],true,false)? }
+            let slots = match_evaluated(["x","fill.only","classed"],args,names)?
+            let .Some(i) = slots[0] else { fail Error { message: "missing POSIXlt argument" } }
+            let fill = if slots[1] is .Some(j) { condition_true(args[j])? } else { false }
+            let classed = if slots[2] is .Some(j) { condition_true(args[j])? } else { true }
+            return cal_balance(args[i],fill,classed)?
+        }
         "Sys.time" => { let out = cal_ct(""); out.nums.push(now); return out }
         "Sys.Date" => { let out = cal_date(); out.nums.push(local_day); return out }
         "date" => return string(cal_format_one(now,session,"%a %b %e %H:%M:%S %Y",false))
