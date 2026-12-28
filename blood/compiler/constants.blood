@@ -1,0 +1,40 @@
+namespace rblood
+
+priv fn constant_buffer(mut s: Runtime, env: u64, name: str, a: Vec<Value>) -> Value fails { Error, Jump } {
+    let buffer = a[0]
+    if buffer.kind != .List || buffer.custom.is_some() { fail Error { message: "constant buffer must be a generic vector" } }
+    if name == "growconst" {
+        if buffer.len() > MAX_LENGTH/2 { fail Error { message: "constant buffer is too large" } }
+        let out = Value { kind: .List,items: buffer.items.clone() }
+        for _ in 0..buffer.len() { out.items.push(Value {}) }
+        return out
+    }
+    let count = internal_natural(a[1])?
+    if count > buffer.len() || (name == "putconst" && count == buffer.len()) { fail Error { message: "bad constCount value" } }
+    if name == "getconst" { return Value { kind: .List,items: buffer.items.slice(0,count) } }
+    for i in 0..count {
+        if session_identical(s,[buffer.items[i].clone(),a[2].clone()],["",""]).nums[0] != 0.0 {
+            return integer(i.to_i64())
+        }
+    }
+    // The compiler captures constBuf in the enclosing code builder.
+    // Publish a fresh binding there so unrelated SEXP aliases stay immutable.
+    let .Some(node) = s.current_call else { fail Error { message: "missing constant buffer call" } }
+    let call = s.code[node]
+    if call.args.len() != 4 || s.code[call.args[0]].text != "putconst" {
+        fail Error { message: "invalid putconst call" }
+    }
+    let target = s.code[call.args[1]]
+    if !(target.kind is .Symbol | .Quoted) { fail Error { message: "expected a named constant buffer" } }
+    let key = target.text.clone()
+    let .Some(scope) = locate_binding(s,env,key) else { fail Error { message: "unknown constant buffer" } }
+    let .Some(handle) = stored_symbol(s,env,call.args[1]) else { fail Error { message: "invalid constant buffer binding" } }
+    let current = heap_value(s.heap,handle)?
+    if session_identical(s,[current,buffer.clone()],["",""]).nums[0] == 0.0 {
+        fail Error { message: "constant buffer changed during evaluation" }
+    }
+    let updated = buffer.clone()
+    updated.items[count] = a[2].clone()
+    bind_value(mut s,scope,key,move updated)?
+    integer(count.to_i64())
+}

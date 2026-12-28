@@ -1,0 +1,62 @@
+namespace rblood
+
+// Report the numeric representation used by guest values. The Blood
+// kernels use binary64 also for operations that C may promote to long double.
+priv fn machine_properties() -> Value {
+    let data = Value { kind: .List }
+    model_add(mut data,"double.eps",number(std.f64.EPSILON))
+    model_add(mut data,"double.neg.eps",number(std.f64.EPSILON/2.0))
+    model_add(mut data,"double.xmin",number(std.f64.MIN_POSITIVE))
+    model_add(mut data,"double.xmax",number(std.f64.MAX))
+    model_add(mut data,"double.base",integer(2))
+    model_add(mut data,"double.digits",integer(53))
+    model_add(mut data,"double.rounding",integer(5))
+    model_add(mut data,"double.guard",integer(0))
+    model_add(mut data,"double.ulp.digits",integer(-52))
+    model_add(mut data,"double.neg.ulp.digits",integer(-53))
+    model_add(mut data,"double.exponent",integer(11))
+    model_add(mut data,"double.min.exp",integer(-1022))
+    model_add(mut data,"double.max.exp",integer(1024))
+    model_add(mut data,"integer.max",integer(2147483647))
+    model_add(mut data,"sizeof.long",integer(8))
+    model_add(mut data,"sizeof.longlong",integer(8))
+    model_add(mut data,"sizeof.longdouble",integer(8))
+    model_add(mut data,"sizeof.pointer",integer(8))
+    model_add(mut data,"sizeof.time_t",integer(8))
+    data
+}
+
+priv fn heap_profile(heap: SexpHeap) -> Value {
+    let labels = ["NULL","symbol","pairlist","closure","environment","promise","language","special",
+        "builtin","char","logical","","","integer","double","complex","character","...","","list",
+        "expression","bytecode","externalptr","weakref","raw","S4"]
+    let counts = Vec.filled<f64>(labels.len(),0.0)
+    for cell in heap.slots {
+        if cell.serial != 0 { counts[cell.kind.code().to_u64()] += 1.0 }
+    }
+    let result = Value { kind: .Integer }
+    for i in 0..labels.len() {
+        if !labels[i].is_empty() { result.names.push(labels[i].clone()); result.nums.push(counts[i]) }
+    }
+    result
+}
+
+priv fn guest_capabilities(args: Vec<Value>) -> Value {
+    let supported = ["jpeg","png","tiff","tcltk","X11","aqua","http/ftp","sockets","libxml","fifo",
+        "cledit","iconv","NLS","Rprof","profmem","cairo","ICU","long.double","libcurl"]
+    let result = Value { kind: .Logical }
+    if args.is_empty() || args[0].kind == .Null {
+        result.names = supported.clone()
+    } else {
+        for key in args[0].strings { if supported.contains(key) { result.names.push(key.clone()) } }
+    }
+    for key in result.names { result.nums.push(if key == "iconv" && is_builtin("iconv") { 1.0 } else { 0.0 }) }
+    result
+}
+
+priv fn guest_locale() -> Value {
+    Value { kind: .Character, names: ["decimal_point","thousands_sep","grouping","int_curr_symbol",
+        "currency_symbol","mon_decimal_point","mon_thousands_sep","mon_grouping","positive_sign","negative_sign",
+        "int_frac_digits","frac_digits","p_cs_precedes","p_sep_by_space","n_cs_precedes","n_sep_by_space","p_sign_posn","n_sign_posn"],
+        strings: [".","","","","","","","","","","127","127","127","127","127","127","127","127"] }
+}

@@ -1,0 +1,50 @@
+namespace rblood
+
+// Cylindrical CIE L*u*v* with a D65 reference white, followed by the
+// linear sRGB matrix and transfer curve. Clip only after conversion.
+priv fn hcl_channel(linear: f64) -> f64 {
+    if linear <= 0.0031308 { 12.92*linear }
+    else { 1.055*std.f64.pow(linear,1.0/2.4)-0.055 }
+}
+
+priv fn hcl_colors(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let hue = color_component(args,names,"h",0,0.0)
+    let chroma = color_component(args,names,"c",1,35.0)
+    let light = color_component(args,names,"l",2,85.0)
+    let opacity = color_component(args,names,"alpha",3,1.0)
+    let explicit = if argument(names,"alpha",3) is .Some(i) { args[i].kind != .Null } else { false }
+    let fix = if argument(names,"fixup",4) is .Some(i) { condition_true(args[i])? } else { true }
+    let out = Value { kind: .Character }
+    let n: u64 = 0
+    for component in [hue,chroma,light,opacity] {
+        if !component.is_numeric() { fail Error { message: "invalid HCL color component" } }
+        if component.len() == 0 { return out }
+        n = std.num.max(n,component.len())
+    }
+    for i in 0..n {
+        let h = plot_number(hue,i)*std.f64.PI/180.0
+        let c = plot_number(chroma,i)
+        let l = plot_number(light,i)
+        let alpha = plot_number(opacity,i)
+        if !h.is_finite() || !l.is_finite() || !c.is_finite() || !alpha.is_finite() { append_na(mut out); continue }
+        if l < 0.0 || l > 100.0 || c < 0.0 || alpha < 0.0 || alpha > 1.0 {
+            fail Error { message: "invalid hcl color" }
+        }
+        if l == 0.0 { out.strings.push(color_hex(0.0,0.0,0.0,alpha,explicit)?); continue }
+        let u = 0.1978398248214078+c*h.cos()/(13.0*l)
+        let v = 0.4683363029324097+c*h.sin()/(13.0*l)
+        if v == 0.0 { append_na(mut out); continue }
+        let y = if l <= 8.0 { l/903.2962962962963 } else { std.f64.pow((l+16.0)/116.0,3.0) }
+        let x = 9.0*y*u/(4.0*v)
+        let z = y*(12.0-3.0*u-20.0*v)/(4.0*v)
+        let r = hcl_channel(3.2404542*x-1.5371385*y-0.4985314*z)
+        let g = hcl_channel(-0.969266*x+1.8760108*y+0.041556*z)
+        let b = hcl_channel(0.0556434*x-0.2040259*y+1.0572252*z)
+        if !fix && (r < -0.00196 || g < -0.00196 || b < -0.00196 || r > 1.00196 || g > 1.00196 || b > 1.00196) {
+            append_na(mut out)
+        } else {
+            out.strings.push(color_hex(r.max(0.0).min(1.0),g.max(0.0).min(1.0),b.max(0.0).min(1.0),alpha,explicit)?)
+        }
+    }
+    out
+}

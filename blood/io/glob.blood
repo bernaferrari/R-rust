@@ -1,0 +1,95 @@
+namespace rblood
+
+// Match one path component at a time. A star cannot consume a directory
+// boundary, and hidden entries require an explicit leading dot.
+priv fn glob_component(mask: str) -> SearchPattern fails { Error } {
+    let body = "^"
+    let i: u64 = 0
+    while i < mask.len() {
+        let ch = std.text.decode_char(mask,i)
+        let text = std.text.from_scalar(ch.c)
+        i += ch.len
+        if text == "*" { body.push(".*"); continue }
+        if text == "?" { body.push("."); continue }
+        if text == "[" && i < mask.len() {
+            if mask[i..].find("]") is .Some(n) && n > 0 {
+                let group = mask[i..i+n]
+                body.push("[")
+                if group.starts_with("!") { body.push("^"); body.push(group[1..]) }
+                else { body.push(group) }
+                body.push("]")
+                i += n+1
+                continue
+            }
+        }
+        if text == "\\" && i < mask.len() {
+            let escaped = std.text.decode_char(mask,i)
+            text = std.text.from_scalar(escaped.c)
+            i += escaped.len
+        }
+        if "\\.^$$*+?()[]{}|".contains(text) { body.push("\\") }
+        body.push(text)
+    }
+    body.push("$$")
+    compile_pattern(body,false,false,false,false)?
+}
+
+priv fn guest_glob(fs: Files, paths: Value, mark: bool) -> Value fails { Error } {
+    if paths.kind != .Character { fail Error { message: "invalid 'paths' argument" } }
+    let out = Value { kind: .Character }
+    let candidates: Vec<str> = []
+    for path in fs.names.keys_view() { candidates.push(path.clone()) }
+    for path in fs.links.keys_view() { candidates.push(path.clone()) }
+    candidates.sort()
+    for i in 0..paths.len() {
+        if paths.is_na(i) || paths.text(i).is_empty() { continue }
+        let original = expand_home(fs,paths.text(i))
+        let absolute = canonical(fs,original)
+        let pieces = absolute.split("/")
+        let patterns: Vec<SearchPattern> = []
+        for piece in pieces { patterns.push(glob_component(piece)?) }
+        for path in candidates {
+            let parts = path.split("/")
+            if parts.len() != patterns.len() { continue }
+            let ok = true
+            for j in 0..parts.len() {
+                if (parts[j].starts_with(".") && !pieces[j].starts_with(".")) ||
+                    search_pattern(patterns[j],parts[j],0).is_none() { ok = false; break }
+            }
+            if !ok { continue }
+            let directory = directory_exists(fs,path)
+            if original.ends_with("/") && !directory { continue }
+            let result = path.clone()
+            if !original.starts_with("/") {
+                let prefix = if fs.cwd == "/" { "/" } else { "${fs.cwd}/" }
+                if path.starts_with(prefix) { result = path[prefix.len()..].clone() }
+                if original.starts_with("./") { result = "./$result" }
+            }
+            if (mark || original.ends_with("/")) && directory && !result.ends_with("/") { result.push("/") }
+            if out.len() == MAX_LENGTH { fail Error { message: "too many path matches" } }
+            out.strings.push(move result)
+        }
+    }
+    out
+}
+
+priv fn guest_which(fs: Files, commands: Value) -> Value fails { Error } {
+    if commands.kind != .Character { fail Error { message: "invalid command names" } }
+    let paths = fs.variables.lookup("PATH") ?? ""
+    let out = Value { kind: .Character, names: commands.strings.clone() }
+    for i in 0..commands.len() {
+        let command = commands.text(i)
+        let result = ""
+        if !command.is_empty() && !commands.is_na(i) {
+            for root in paths.split(":") {
+                let path = if command.contains("/") || root.is_empty() { command.clone() } else { std.path.join(root,command) }
+                if entry_id(fs,path) is .Some(id) && !fs.entries[id].directory && (fs.entries[id].mode & 73) != 0 {
+                    result = path.clone()
+                    break
+                }
+            }
+        }
+        out.strings.push(move result)
+    }
+    out
+}

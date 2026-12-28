@@ -312,8 +312,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     match name {
         "pi" => number(std.f64.PI)
         "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
-        ".Machine" => Value { kind: .List, names: ["double.eps", "double.xmin", "double.xmax", "integer.max"],
-            items: [number(std.f64.EPSILON), number(std.f64.MIN_POSITIVE), number(std.f64.MAX), integer(2147483647)] }
+        ".Machine" => machine_properties()
         "T" => logical(true)
         "F" => logical(false)
         ".GlobalEnv" => Value { kind: .Environment }

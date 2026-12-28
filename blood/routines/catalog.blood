@@ -5,10 +5,26 @@ namespace rblood
 priv fn standard_routines() -> Vec<RoutineSpec> {
     let table: Vec<RoutineSpec> = []
     for key in [
+        "C_abline","C_arrows","C_axis","C_box","C_layout","C_mtext","C_par","C_plotXY",
+        "C_plot_window","C_polygon","C_rect","C_segments","C_text","C_title",
+    ] { table.push(RoutineSpec { package: "graphics",symbol: key.clone(),interface: .External,arity: -1 }) }
+    for key in ["C_convertX","C_convertY"] {
+        table.push(RoutineSpec { package: "graphics",symbol: key.clone(),interface: .External,arity: 3 })
+    }
+    for key in ["C_plot_new"] {
+        table.push(RoutineSpec { package: "graphics",symbol: key.clone(),interface: .External,arity: 0 })
+    }
+    for key in ["C_BinCount"] {
+        table.push(RoutineSpec { package: "graphics",symbol: key.clone(),interface: .Call,arity: 4 })
+    }
+    for key in ["hcl"] {
+        table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 5 })
+    }
+    for key in [
         "colors",
     ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 0 }) }
     for key in [
-        "RGB2hsv","palette",
+        "RGB2hsv","chull","palette",
     ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 1 }) }
     for key in [
         "col2rgb","gray",
@@ -20,10 +36,10 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
         "rgb",
     ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .Call,arity: 6 }) }
     for key in [
-        "devcur","devsize","getSnapshot",
+        "devcur","devdisplaylist","devsize","getSnapshot",
     ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .External,arity: 0 }) }
     for key in [
-        "devnext","devoff","devprev","devset","playSnapshot",
+        "devcontrol","devcopy","devnext","devoff","devprev","devset","playSnapshot",
     ] { table.push(RoutineSpec { package: "grDevices",symbol: key.clone(),interface: .External,arity: 1 }) }
     for key in [
         "R_externalptr_prototype_object","Rf_allocS4Object",

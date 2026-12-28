@@ -84,6 +84,13 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
         return namespace_registration(mut s,name,input)?
     }
     if name == "topenv" { return top_environment(s,env,input,["",""])? }
+    if name is "growconst" | "putconst" | "getconst" { return constant_buffer(mut s,env,name,input)? }
+    if name == "match.call" { return matched_invocation(mut s,env,input,["definition","call","expand.dots","envir"])? }
+    if name == "machine" { return machine_properties() }
+    if name == "capabilitiesX11" { return logical(false) }
+    if name is "R.home" | "memory.profile" | "capabilities" | "Sys.localeconv" | "l10n_info" | "Sys.glob" | "Sys.which" {
+        return portable_builtin(mut s,name,dense_arguments(input)?,Vec.filled(input.len(),""))?
+    }
     if name == "rapply" { return mapping_internal(mut s,env,name,input)? }
     if name == "options" { return builtin(mut s,env,name,input,labels)? }
     let a = dense_arguments(input)?

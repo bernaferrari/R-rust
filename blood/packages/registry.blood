@@ -120,7 +120,8 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
     }
     for i in 0..s.routines.len() {
         if s.routines[i].package != ns.name { continue }
-        let key = "C_${s.routines[i].symbol}"
+        let symbol = s.routines[i].symbol.clone()
+        let key = if symbol.starts_with("C_") { symbol.clone() } else { "C_$symbol" }
         let descriptor = routine_descriptor(s.routines[i])
         store_local(mut s,ns.scope,key,move descriptor)?
     }

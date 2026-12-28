@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn color_operation(name: str) -> bool {
-    name is "rgb" | "hsv" | "col2rgb" | "rgb2hsv" | "gray" | "grey" | "rainbow" | "gray.colors" |
+    name is "hcl" | "chull" | "rgb" | "hsv" | "col2rgb" | "rgb2hsv" | "gray" | "grey" | "rainbow" | "gray.colors" |
         "grey.colors" | "colors" | "colours" | "palette" | "palette.colors" | "adjustcolor" | "as.raster" | "is.raster"
 }
 
@@ -128,6 +128,8 @@ priv fn color_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
 }
 
 priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "hcl" { return hcl_colors(args,names)? }
+    if name == "chull" { return convex_hull(args)? }
     if name is "colors" | "colours" {
         let result = Value { kind: .Character }
         let seen: Set<str> = Set.new()

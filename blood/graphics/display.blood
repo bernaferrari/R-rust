@@ -4,7 +4,7 @@ namespace rblood
 // raw SVG or device-management calls. Replaying recalculates geometry.
 priv fn display_operation(name: str) -> bool {
     is_graphics_builtin(name) && !color_operation(name) && !device_operation(name) &&
-        !(name is "recordPlot" | "replayPlot" | "dev.control" | "unit" | "gpar" | "viewport" | "current.viewport" |
+        !(name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "unit" | "gpar" | "viewport" | "current.viewport" |
             "pretty" | "pretty.default" | "grconvertX" | "grconvertY" | "axTicks")
 }
 
@@ -32,6 +32,7 @@ priv fn replay_display(mut device: Device, mut files: Files, plot: Value) fails 
 }
 
 priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "dev.displaylist" { return logical(device.active && device.current.recording) }
     if name == "recordPlot" {
         if !device.active { fail Error { message: "no current device to record from" } }
         return Value { kind: .List,classes: ["recordedplot"],items: device.current.display.clone() }

@@ -72,6 +72,12 @@ priv fn internal_call(mut s: Runtime, env: u64, node: u64) -> Value fails { Erro
             names.push(call.names[i-1].clone())
         }
     }
+    if name == "putconst" {
+        let saved = s.current_call
+        s.current_call = .Some(node)
+        defer { s.current_call = saved }
+        return internal_values(mut s,env,name,args,names)?
+    }
     internal_values(mut s,env,name,args,names)?
 }
 

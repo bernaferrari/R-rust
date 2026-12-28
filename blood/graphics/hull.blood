@@ -1,0 +1,58 @@
+namespace rblood
+
+priv fn hull_half(x: Vec<f64>, y: Vec<f64>, sorted: Vec<u64>, reverse: bool) -> Vec<u64> {
+    let chain: Vec<u64> = []
+    for j in 0..sorted.len() {
+        let c = sorted[if reverse { sorted.len()-1-j } else { j }]
+        if !chain.is_empty() {
+            let prev = chain[chain.len()-1]
+            if x[c] == x[prev] && y[c] == y[prev] { continue }
+        }
+        while chain.len() >= 2 {
+            let a = chain[chain.len()-2]
+            let b = chain[chain.len()-1]
+            if (x[b]-x[a])*(y[c]-y[a]) > (y[b]-y[a])*(x[c]-x[a]) { break }
+            let _ = chain.pop()
+        }
+        chain.push(c)
+    }
+    chain
+}
+
+priv fn convex_hull(args: Vec<Value>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "missing coordinates" } }
+    let x = args[0].clone()
+    let y = if args.len() > 1 { args[1].clone() } else { Value {} }
+    if y.kind == .Null {
+        if x.kind == .List && x.items.len() >= 2 { y = x.items[1].clone(); x = x.items[0].clone() }
+        else if x.dim.len() == 2 {
+            let (n,p) = matrix_shape(x)?
+            if p < 2 { fail Error { message: "two columns required" } }
+            y = gather(x,Vec.from_fn(n) { i => n+i },false)
+            x = gather(x,Vec.from_fn(n) { i => i },false)
+        } else { y = x.clone(); x = row_numbers(y.len()) }
+    }
+    if !x.is_numeric() || !y.is_numeric() { fail Error { message: "numeric coordinates required" } }
+    let out = Value { kind: .Integer }
+    if x.len() == 0 || y.len() == 0 { return out }
+    let n = std.num.max(x.len(),y.len())
+    let xs = Vec.from_fn(n) { i => plot_number(x,i) }
+    let ys = Vec.from_fn(n) { i => plot_number(y,i) }
+    for i in 0..n { if !xs[i].is_finite() || !ys[i].is_finite() { fail Error { message: "finite coordinates are needed" } } }
+    let sorted = Vec.from_fn(n) { i => i }
+    sorted.sort_by { a,b =>
+        if xs[a] < xs[b] || (xs[a] == xs[b] && ys[a] < ys[b]) { .Less }
+        else if xs[a] == xs[b] && ys[a] == ys[b] { .Equal }
+        else { .Greater }
+    }
+    let lower = hull_half(xs,ys,sorted,false)
+    let upper = hull_half(xs,ys,sorted,true)
+    let vertices = lower.clone()
+    if upper.len() > 2 { for i in 1..(upper.len()-1) { vertices.push(upper[i]) } }
+    let mx = 0.0
+    let my = 0.0
+    for i in vertices { mx += xs[i]/vertices.len().to_f64(); my += ys[i]/vertices.len().to_f64() }
+    let angles = Vec.from_fn(vertices.len()) { i => (ys[vertices[i]]-my).atan2(mx-xs[vertices[i]]) }
+    for i in sample_order(angles) { out.nums.push((vertices[i]+1).to_f64()) }
+    out
+}

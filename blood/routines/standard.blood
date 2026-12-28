@@ -26,7 +26,19 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
             }
         }
     }
+    if spec.package == "graphics" { return graphics_routine(mut s,key,args,names)? }
     if spec.package == "grDevices" {
+        if key == "devcopy" { return device_copy(mut s,internal_natural(args[0])?)? }
+        if key == "devdisplaylist" { return logical(s.device.active && s.device.current.recording) }
+        if key == "devcontrol" {
+            let enabled = condition_true(args[0])?
+            let mode = if enabled { "enable" } else { "inhibit" }
+            let _ = graphics_builtin(mut s.device,mut s.heap.files,"dev.control",[string(mode)],["displaylist"])?
+            return logical(enabled)
+        }
+        if key == "rgb" {
+            return color_builtin(mut s.device,key,args,["red","green","blue","alpha","maxColorValue","names"])?
+        }
         let op = match key {
             "getSnapshot" => "recordPlot"
             "playSnapshot" => "replayPlot"

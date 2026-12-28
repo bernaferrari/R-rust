@@ -70,11 +70,35 @@ priv fn connection_summary(fs: Files, x: Value) -> Value fails { Error } {
 }
 
 priv fn portable_name(name: str) -> bool {
-    name is "proc.time" | "commandArgs" | "memCompress" | "memDecompress" | "readline" |
+    name is "Sys.glob" | "Sys.which" | "Sys.localeconv" | "l10n_info" | "R.home" | "capabilities" | "memory.profile" |
+        "proc.time" | "commandArgs" | "memCompress" | "memDecompress" | "readline" |
         "getAllConnections" | "isatty" | "summary.connection" | "setFileTime" | "Sys.setFileTime"
 }
 
 priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error,Jump } {
+    if name == "memory.profile" { return heap_profile(s.heap) }
+    if name == "capabilities" { return guest_capabilities(args) }
+    if name == "Sys.localeconv" { return guest_locale() }
+    if name == "l10n_info" {
+        return Value { kind: .List,names: ["MBCS","UTF-8","Latin-1","codeset"],items: [logical(true),logical(true),logical(false),string("UTF-8")] }
+    }
+    if name == "R.home" {
+        package_library_setup(mut s)?
+        let component = io_string(args,names,"component",0,"home")
+        if component == "home" { return string("/rport") }
+        if component == "library" { return string(PACKAGE_LIBRARY) }
+        if !(component is "bin" | "doc" | "etc" | "modules" | "share" | "include") { fail Error { message: "invalid R.home component" } }
+        return string("/rport/$component")
+    }
+    if name is "Sys.glob" | "Sys.which" {
+        initialize_files(mut s.heap.files)
+        if name == "Sys.which" {
+            if args.is_empty() { fail Error { message: "missing command names" } }
+            return guest_which(s.heap.files,args[0])?
+        }
+        let .Some(i) = argument(names,"paths",0) else { fail Error { message: "missing paths" } }
+        return guest_glob(s.heap.files,args[i],io_flag(args,names,"dirmark",1,false))?
+    }
     if name == "proc.time" {
         return Value { kind: .Double,classes: ["proc_time"],nums: s.input.timing.clone(),
             names: ["user.self","sys.self","elapsed","user.child","sys.child"] }

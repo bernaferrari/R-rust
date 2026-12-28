@@ -35,3 +35,18 @@ test "cumulative sample variance and civil date labels" {
     let dates = s.run(".Internal(POSIXlt2Date(.Internal(Date2POSIXlt(c(-0.5,0,1),'UTC'))))")?
     assert dates.nums == [-1.0,0.0,1.0]
 }
+
+test "compiler constant pool updates the captured binding and preserves aliases" {
+    let s = Session.new()
+    let result = s.run("buf <- vector('list',2); before <- buf; put <- function(x) .Internal(putconst(buf,0L,x)); put(42); list(before, .Internal(getconst(buf,1L)), .Internal(putconst(buf,1L,42)))")?
+    assert result.items[0].items[0].kind == .Null
+    assert result.items[1].items[0].nums == [42.0]
+    assert result.items[2].nums == [0.0]
+}
+
+test "guest glob respects dot files, directory boundaries and character classes" {
+    let s = Session.new()
+    let found = s.run("dir.create('d'); file.create('d/.skip.R','d/foo.R','d/bar.R','d/foo.txt'); Sys.glob('d/*.R')")?
+    assert found.strings == ["d/bar.R","d/foo.R"]
+    assert s.run("Sys.glob('d/[bf]??.R')")?.strings == found.strings
+}
