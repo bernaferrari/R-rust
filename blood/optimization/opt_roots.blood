@@ -1,91 +1,463 @@
 namespace rblood
 
-// Aberth-Ehrlich simultaneous iteration. The reciprocal distance term
-// discourages different estimates from converging to the same simple root.
-// Horner evaluation obtains both p and p' without separate power vectors.
+// Faithful port of GNU R's cpoly (TOMS Algorithm 419, Jenkins and Traub,
+// Comm. ACM 15 (1972) 97-99) from r-source/src/main/complex.c /
+// crates/r-stats/src/cpoly.rs.
+
+const CPOLY_ETA: f64 = 2.2204460492503131e-16
+const CPOLY_ARE: f64 = 2.2204460492503131e-16
+const CPOLY_MRE: f64 = 2.0 * 1.4142135623730951 * 2.2204460492503131e-16
+const CPOLY_INFIN: f64 = 1.7976931348623157e308
+const CPOLY_SMALNO: f64 = 2.2250738585072014e-308
+const CPOLY_BASE: f64 = 2.0
+
+priv fn cpoly_divid(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    if br == 0.0 && bi == 0.0 {
+        return (std.f64.INFINITY, std.f64.INFINITY)
+    }
+    if br.abs() >= bi.abs() {
+        let r = bi / br
+        let d = br + r * bi
+        ((ar + ai * r) / d, (ai - ar * r) / d)
+    } else {
+        let r = br / bi
+        let d = bi + r * br
+        ((ar * r + ai) / d, (ai * r - ar) / d)
+    }
+}
+
+priv fn cpoly_pow_di(base: f64, n_in: i32) -> f64 {
+    let n = n_in
+    let x = base
+    let result = 1.0
+    if n < 0 {
+        n = -n
+        while n > 0 {
+            if (n & 1) != 0 { result *= x }
+            x *= x
+            n >>= 1
+        }
+        1.0 / result
+    } else {
+        while n > 0 {
+            if (n & 1) != 0 { result *= x }
+            x *= x
+            n >>= 1
+        }
+        result
+    }
+}
+
+priv struct CpolyState {
+    nn: u64 = 0
+    pr: Vec<f64> = []
+    pi: Vec<f64> = []
+    hr: Vec<f64> = []
+    hi: Vec<f64> = []
+    qpr: Vec<f64> = []
+    qpi: Vec<f64> = []
+    qhr: Vec<f64> = []
+    qhi: Vec<f64> = []
+    shr: Vec<f64> = []
+    shi: Vec<f64> = []
+    sr: f64 = 0.0
+    si: f64 = 0.0
+    tr: f64 = 0.0
+    ti: f64 = 0.0
+    pvr: f64 = 0.0
+    pvi: f64 = 0.0
+}
+
+priv fn cpoly_new(cap: u64) -> CpolyState {
+    CpolyState {
+        nn: 0,
+        pr: Vec.filled(cap, 0.0),
+        pi: Vec.filled(cap, 0.0),
+        hr: Vec.filled(cap, 0.0),
+        hi: Vec.filled(cap, 0.0),
+        qpr: Vec.filled(cap, 0.0),
+        qpi: Vec.filled(cap, 0.0),
+        qhr: Vec.filled(cap, 0.0),
+        qhi: Vec.filled(cap, 0.0),
+        shr: Vec.filled(cap, 0.0),
+        shi: Vec.filled(cap, 0.0),
+    }
+}
+
+priv fn cpoly_polyev_p(mut st: CpolyState) -> (f64, f64) {
+    st.qpr[0] = st.pr[0]
+    st.qpi[0] = st.pi[0]
+    let vr = st.qpr[0]
+    let vi = st.qpi[0]
+    for i in 1..st.nn {
+        let t = vr * st.sr - vi * st.si + st.pr[i]
+        vi = vr * st.si + vi * st.sr + st.pi[i]
+        st.qpi[i] = vi
+        vr = t
+        st.qpr[i] = vr
+    }
+    (vr, vi)
+}
+
+priv fn cpoly_polyev_h(mut st: CpolyState, n: u64) -> (f64, f64) {
+    st.qhr[0] = st.hr[0]
+    st.qhi[0] = st.hi[0]
+    let vr = st.qhr[0]
+    let vi = st.qhi[0]
+    for i in 1..n {
+        let t = vr * st.sr - vi * st.si + st.hr[i]
+        vi = vr * st.si + vi * st.sr + st.hi[i]
+        st.qhi[i] = vi
+        vr = t
+        st.qhr[i] = vr
+    }
+    (vr, vi)
+}
+
+priv fn cpoly_errev(st: CpolyState, ms: f64, mp: f64) -> f64 {
+    let e = st.qpr[0].hypot(st.qpi[0]) * CPOLY_MRE / (CPOLY_ETA + CPOLY_MRE)
+    for i in 0..st.nn {
+        e = e * ms + st.qpr[i].hypot(st.qpi[i])
+    }
+    e * (CPOLY_ETA + CPOLY_MRE) - mp * CPOLY_MRE
+}
+
+priv fn cpoly_cauchy(mut st: CpolyState) -> f64 {
+    let n = st.nn
+    let n1 = n - 1
+    st.shr[n1] = -st.shr[n1]
+    let x = ((-st.shr[n1]).ln() - st.shr[0].ln()) / n1.to_f64()
+    x = x.exp()
+    if st.shr[n1 - 1] != 0.0 {
+        let xm = -st.shr[n1] / st.shr[n1 - 1]
+        if xm < x { x = xm }
+    }
+    loop {
+        let xm = x * 0.1
+        let f = st.shr[0]
+        for i in 1..n { f = f * xm + st.shr[i] }
+        if f <= 0.0 { break }
+        x = xm
+    }
+    let dx = x
+    while (dx / x).abs() > 0.005 {
+        st.shi[0] = st.shr[0]
+        for i in 1..n { st.shi[i] = st.shi[i - 1] * x + st.shr[i] }
+        let f = st.shi[n1]
+        let delf = st.shi[0]
+        for i in 1..n1 { delf = delf * x + st.shi[i] }
+        dx = f / delf
+        x -= dx
+    }
+    x
+}
+
+priv fn cpoly_scale(st: CpolyState, n: u64) -> f64 {
+    let high = CPOLY_INFIN.sqrt()
+    let lo = CPOLY_SMALNO / CPOLY_ETA
+    let max_ = 0.0
+    let min_ = CPOLY_INFIN
+    for i in 0..n {
+        let x = st.shr[i]
+        if x > max_ { max_ = x }
+        if x != 0.0 && x < min_ { min_ = x }
+    }
+    if min_ < lo || max_ > high {
+        let x = lo / min_
+        let sc = if x <= 1.0 {
+            1.0 / (max_.sqrt() * min_.sqrt())
+        } else if CPOLY_INFIN / x > max_ {
+            1.0
+        } else {
+            x
+        }
+        let ell = (sc.ln() / CPOLY_BASE.ln() + 0.5).to_i32()
+        cpoly_pow_di(CPOLY_BASE, ell)
+    } else {
+        1.0
+    }
+}
+
+priv fn cpoly_calct(mut st: CpolyState) -> bool {
+    let n = st.nn - 1
+    let (hvr, hvi) = cpoly_polyev_h(mut st, n)
+    let h_s_0 = hvr.hypot(hvi) <= CPOLY_ARE * 10.0 * st.hr[n - 1].hypot(st.hi[n - 1])
+    if !h_s_0 {
+        let (tr, ti) = cpoly_divid(-st.pvr, -st.pvi, hvr, hvi)
+        st.tr = tr
+        st.ti = ti
+    } else {
+        st.tr = 0.0
+        st.ti = 0.0
+    }
+    h_s_0
+}
+
+priv fn cpoly_nexth(mut st: CpolyState, h_s_0: bool) {
+    let n = st.nn - 1
+    if !h_s_0 {
+        for j in 1..n {
+            let t1 = st.qhr[j - 1]
+            let t2 = st.qhi[j - 1]
+            st.hr[j] = st.tr * t1 - st.ti * t2 + st.qpr[j]
+            st.hi[j] = st.tr * t2 + st.ti * t1 + st.qpi[j]
+        }
+        st.hr[0] = st.qpr[0]
+        st.hi[0] = st.qpi[0]
+    } else {
+        for j in 1..n {
+            st.hr[j] = st.qhr[j - 1]
+            st.hi[j] = st.qhi[j - 1]
+        }
+        st.hr[0] = 0.0
+        st.hi[0] = 0.0
+    }
+}
+
+priv fn cpoly_noshft(mut st: CpolyState, l1: u64) {
+    let n = st.nn - 1
+    let nm1 = n - 1
+    for i in 0..n {
+        let xni = (st.nn - i - 1).to_f64()
+        st.hr[i] = xni * st.pr[i] / n.to_f64()
+        st.hi[i] = xni * st.pi[i] / n.to_f64()
+    }
+    for _jj in 0..l1 {
+        if st.hr[n - 1].hypot(st.hi[n - 1]) <= CPOLY_ETA * 10.0 * st.pr[n - 1].hypot(st.pi[n - 1]) {
+            for i in 1..(nm1 + 1) {
+                let j = st.nn - i
+                st.hr[j - 1] = st.hr[j - 2]
+                st.hi[j - 1] = st.hi[j - 2]
+            }
+            st.hr[0] = 0.0
+            st.hi[0] = 0.0
+        } else {
+            let (tr, ti) = cpoly_divid(-st.pr[st.nn - 1], -st.pi[st.nn - 1], st.hr[n - 1], st.hi[n - 1])
+            st.tr = tr
+            st.ti = ti
+            for i in 1..(nm1 + 1) {
+                let j = st.nn - i
+                let t1 = st.hr[j - 2]
+                let t2 = st.hi[j - 2]
+                st.hr[j - 1] = st.tr * t1 - st.ti * t2 + st.pr[j - 1]
+                st.hi[j - 1] = st.tr * t2 + st.ti * t1 + st.pi[j - 1]
+            }
+            st.hr[0] = st.pr[0]
+            st.hi[0] = st.pi[0]
+        }
+    }
+}
+
+priv fn cpoly_vrshft(mut st: CpolyState, l3: u64, zr_in: f64, zi_in: f64) -> Option<(f64, f64)> {
+    let b = false
+    st.sr = zr_in
+    st.si = zi_in
+    let omp: f64 = 0.0
+    let relstp: f64 = 0.0
+    for i in 1..(l3 + 1) {
+        let (pvr, pvi) = cpoly_polyev_p(mut st)
+        st.pvr = pvr
+        st.pvi = pvi
+        let mp = pvr.hypot(pvi)
+        let ms = st.sr.hypot(st.si)
+        if mp <= 20.0 * cpoly_errev(st, ms, mp) {
+            return .Some((st.sr, st.si))
+        }
+        if i != 1 {
+            if !b && mp >= omp && relstp < 0.05 {
+                let tp = relstp
+                b = true
+                if relstp < CPOLY_ETA { tp = CPOLY_ETA }
+                let r1 = tp.sqrt()
+                let r2 = st.sr * (r1 + 1.0) - st.si * r1
+                st.si = st.sr * r1 + st.si * (r1 + 1.0)
+                st.sr = r2
+                let (npvr, npvi) = cpoly_polyev_p(mut st)
+                st.pvr = npvr
+                st.pvi = npvi
+                for _j in 0..5 {
+                    let h0 = cpoly_calct(mut st)
+                    cpoly_nexth(mut st, h0)
+                }
+                omp = CPOLY_INFIN
+                let h0 = cpoly_calct(mut st)
+                cpoly_nexth(mut st, h0)
+                let h0b = cpoly_calct(mut st)
+                if !h0b {
+                    relstp = st.tr.hypot(st.ti) / st.sr.hypot(st.si)
+                    st.sr += st.tr
+                    st.si += st.ti
+                }
+                continue
+            } else if mp * 0.1 > omp {
+                return .None
+            }
+        }
+        omp = mp
+        let h0 = cpoly_calct(mut st)
+        cpoly_nexth(mut st, h0)
+        let h0b = cpoly_calct(mut st)
+        if !h0b {
+            relstp = st.tr.hypot(st.ti) / st.sr.hypot(st.si)
+            st.sr += st.tr
+            st.si += st.ti
+        }
+    }
+    .None
+}
+
+priv fn cpoly_fxshft(mut st: CpolyState, l2: u64) -> Option<(f64, f64)> {
+    let n = st.nn - 1
+    let (pvr, pvi) = cpoly_polyev_p(mut st)
+    st.pvr = pvr
+    st.pvi = pvi
+    let do_test = true
+    let pasd = false
+    let zr = 0.0
+    let zi = 0.0
+    let h_s_0 = cpoly_calct(mut st)
+    for j in 1..(l2 + 1) {
+        let otr = st.tr
+        let oti = st.ti
+        cpoly_nexth(mut st, h_s_0)
+        h_s_0 = cpoly_calct(mut st)
+        zr = st.sr + st.tr
+        zi = st.si + st.ti
+        if !h_s_0 && do_test && j != l2 {
+            if (st.tr - otr).hypot(st.ti - oti) >= zr.hypot(zi) * 0.5 {
+                pasd = false
+            } else if !pasd {
+                pasd = true
+            } else {
+                for i in 0..n {
+                    st.shr[i] = st.hr[i]
+                    st.shi[i] = st.hi[i]
+                }
+                let svsr = st.sr
+                let svsi = st.si
+                if cpoly_vrshft(mut st, 10, zr, zi) is .Some(z) {
+                    return .Some(z)
+                }
+                do_test = false
+                for i in 0..n {
+                    st.hr[i] = st.shr[i]
+                    st.hi[i] = st.shi[i]
+                }
+                st.sr = svsr
+                st.si = svsi
+                let (npvr, npvi) = cpoly_polyev_p(mut st)
+                st.pvr = npvr
+                st.pvi = npvi
+                h_s_0 = cpoly_calct(mut st)
+            }
+        }
+    }
+    cpoly_vrshft(mut st, 10, zr, zi)
+}
+
 priv fn opt_roots(args: Vec<Value>) -> Value fails { Error } {
     if args.is_empty() || !(args[0].is_numeric() || args[0].kind == .Complex) {
         fail Error { message: "unsupported type for polyroot" }
     }
-    let a = coerce_vector(args[0],.Complex)
+    let a = coerce_vector(args[0], .Complex)
     let result = Value { kind: .Complex }
     let end = a.len()
     for i in 0..end {
-        if a.is_na(i) || !a.nums[i].is_finite() || !a.imag[i].is_finite() { fail Error { message: "invalid polynomial coefficient" } }
+        if a.is_na(i) || !a.nums[i].is_finite() || !a.imag[i].is_finite() {
+            fail Error { message: "invalid polynomial coefficient" }
+        }
     }
-    while end > 0 && a.nums[end-1] == 0.0 && a.imag[end-1] == 0.0 { end -= 1 }
+    while end > 0 && a.nums[end - 1] == 0.0 && a.imag[end - 1] == 0.0 { end -= 1 }
     if end <= 1 { return result }
-    let start: u64 = 0
-    while start+1 < end && a.nums[start] == 0.0 && a.imag[start] == 0.0 {
-        result.nums.push(0.0)
-        result.imag.push(0.0)
-        start += 1
+    let degree = end - 1
+    // GNU R cpoly expects coefficients in DECREASING degree order.
+    let opr: Vec<f64> = Vec.filled(degree + 1, 0.0)
+    let opi: Vec<f64> = Vec.filled(degree + 1, 0.0)
+    for i in 0..(degree + 1) {
+        opr[i] = a.nums[degree - i]
+        opi[i] = a.imag[degree - i]
     }
-    let n = end-start-1
-    if n == 0 { return result }
-    if n == 1 {
-        let (x,y) = complex_quotient(-a.nums[start],-a.imag[start],a.nums[start+1],a.imag[start+1])
-        result.nums.push(x)
-        result.imag.push(y)
-        return result
+    let cosr: f64 = -0.06975647374412529990
+    let sinr: f64 = 0.99756405025982424767
+    let xx: f64 = 0.70710678118654752440
+    let yy: f64 = -xx
+    let zeror: Vec<f64> = Vec.filled(degree, 0.0)
+    let zeroi: Vec<f64> = Vec.filled(degree, 0.0)
+    let d1 = degree - 1
+    let nn = degree
+    if opr[0] == 0.0 && opi[0] == 0.0 {
+        fail Error { message: "root finding code failed" }
     }
-    let lead = a.nums[end-1].hypot(a.imag[end-1]).ln()
-    let radius: f64 = 0.0
-    for j in start..(end-1) {
-        let size = a.nums[j].hypot(a.imag[j])
-        if size != 0.0 { radius = radius.max(((size.ln()-lead)/(end-1-j).to_f64()).exp()) }
+    while opr[nn] == 0.0 && opi[nn] == 0.0 {
+        let d_n = d1 + 1 - nn
+        zeror[d_n] = 0.0
+        zeroi[d_n] = 0.0
+        nn -= 1
     }
-    if radius == 0.0 || !radius.is_finite() { fail Error { message: "root finding code failed" } }
-    let re: Vec<f64> = []
-    let im: Vec<f64> = []
-    for i in 0..n {
-        let angle = 6.283185307179586*(i.to_f64()+0.25)/n.to_f64()
-        re.push(radius*angle.cos())
-        im.push(radius*angle.sin())
-    }
-    for _ in 0..256 {
-        let done = true
-        for i in 0..n {
-            let x = re[i]
-            let y = im[i]
-            let u = a.nums[end-1]
-            let v = a.imag[end-1]
-            let du: f64 = 0.0
-            let dv: f64 = 0.0
-            for k in 1..(n+1) {
-                let real = du*x-dv*y+u
-                dv = du*y+dv*x+v
-                du = real
-                let prev = u
-                u = u*x-v*y+a.nums[end-1-k]
-                v = prev*y+v*x+a.imag[end-1-k]
-            }
-            if u == 0.0 && v == 0.0 { continue }
-            let sumx = 0.0
-            let sumy = 0.0
-            for j in 0..n {
-                if j == i { continue }
-                let (r,t) = complex_quotient(1.0,0.0,x-re[j],y-im[j])
-                sumx += r
-                sumy += t
-            }
-            let (dx,dy) = complex_quotient(u,v,du-u*sumx+v*sumy,dv-u*sumy-v*sumx)
-            if !dx.is_finite() || !dy.is_finite() { fail Error { message: "root finding code failed" } }
-            re[i] = x-dx
-            im[i] = y-dy
-            if dx.hypot(dy) > 2.0e-14*x.hypot(y).max(1e-300) { done = false }
+    nn += 1
+    if nn > 1 {
+        let st = cpoly_new(nn)
+        for i in 0..nn {
+            st.pr[i] = opr[i]
+            st.pi[i] = opi[i]
+            st.shr[i] = opr[i].hypot(opi[i])
         }
-        if done {
-            for i in 0..n {
-                let x = re[i]
-                let y = im[i]
-                result.nums.push(if x.abs() < 1e-15*y.abs() { 0.0f64.copysign(x) } else { x })
-                result.imag.push(if y.abs() < 1e-15*x.abs() { 0.0f64.copysign(y) } else { y })
+        let bnd = cpoly_scale(st, nn)
+        if bnd != 1.0 {
+            for i in 0..nn {
+                st.pr[i] *= bnd
+                st.pi[i] *= bnd
             }
-            return result
         }
+        st.nn = nn
+        let failed = false
+        while st.nn > 2 {
+            for i in 0..st.nn {
+                st.shr[i] = st.pr[i].hypot(st.pi[i])
+            }
+            let cbnd = cpoly_cauchy(mut st)
+            let converged: Option<(f64, f64)> = .None
+            for _i1 in 0..2 {
+                cpoly_noshft(mut st, 5)
+                for i2 in 1..10 {
+                    let xxx = cosr * xx - sinr * yy
+                    yy = sinr * xx + cosr * yy
+                    xx = xxx
+                    st.sr = cbnd * xx
+                    st.si = cbnd * yy
+                    if cpoly_fxshft(mut st, i2 * 10) is .Some(z) {
+                        converged = .Some(z)
+                        break
+                    }
+                }
+                if converged.is_some() { break }
+            }
+            if converged is .Some(z) {
+                let d_n = d1 + 2 - st.nn
+                zeror[d_n] = z.0
+                zeroi[d_n] = z.1
+                st.nn -= 1
+                for i in 0..st.nn {
+                    st.pr[i] = st.qpr[i]
+                    st.pi[i] = st.qpi[i]
+                }
+            } else {
+                failed = true
+                break
+            }
+        }
+        if failed {
+            fail Error { message: "root finding code failed" }
+        }
+        let (cr, ci) = cpoly_divid(-st.pr[1], -st.pi[1], st.pr[0], st.pi[0])
+        zeror[d1] = cr
+        zeroi[d1] = ci
     }
-    fail Error { message: "root finding code failed" }
+    for i in 0..degree {
+        result.nums.push(zeror[i])
+        result.imag.push(zeroi[i])
+    }
+    result
 }
 
 priv fn opt_zapsmall(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

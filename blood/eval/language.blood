@@ -321,15 +321,20 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
         "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
         "deparse1" | "deparse" => {
-            let text = deparse_value(x)
+            let want_quote = false
+            let show_attrs = true
             if name == "deparse" && argument(names, "control", 2) is .Some(ci) && args[ci].kind == .Character {
-                let want_quote = false
                 for k in 0..args[ci].len() {
                     if args[ci].text(k) is "all" | "quoteExpressions" { want_quote = true; break }
                 }
-                if want_quote && x.kind is .Language | .Symbol {
-                    text = "quote($text)"
-                }
+            }
+            let text = if name == "deparse" && x.kind is .Language | .Expression && !x.items.is_empty() {
+                let cut = numeric_arg(args, names, "width.cutoff", 1, 60.0)
+                let cutoff = if cut >= 20.0 && cut <= 500.0 { cut.to_u64() } else { 60u64 }
+                dput_formatted_opts(x, cutoff, show_attrs, want_quote, true)
+            } else {
+                let t = deparse_value(x)
+                if want_quote && x.kind is .Language | .Symbol { "quote($t)" } else { t }
             }
             if name == "deparse" {
                 return Value { kind: .Character, strings: text.split("\n") }
@@ -437,6 +442,11 @@ priv struct DeparseBuf {
     col: u64 = 0
     indent: u64 = 0
     cutoff: u64 = 60
+    incurly: u64 = 0
+    inlist: bool = false
+    show_attributes: bool = true
+    quote_expressions: bool = false
+    trailing_comma_space: bool = false
 }
 
 priv fn db_push(mut db: DeparseBuf, s: str) {
@@ -508,14 +518,18 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
         db_push(mut db, "${v.text(0)}:${v.text(v.len() - 1)}")
         return
     }
-    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name {
+    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name && db.show_attributes {
         db_push(mut db, "structure(${v.text(0)}:${v.text(v.len() - 1)}, names = ")
         let nm_v = Value { kind: .Character, strings: v.names.clone(), na: v.name_na.clone() }
         dput_write_atomic(mut db, nm_v)
         db_push(mut db, ")")
         return
     }
-    if has_na_name && !v.names.is_empty() && v.names.len() == v.len() {
+    if int_seq && !db.show_attributes {
+        db_push(mut db, "${v.text(0)}:${v.text(v.len() - 1)}")
+        return
+    }
+    if has_na_name && !v.names.is_empty() && v.names.len() == v.len() && db.show_attributes {
         db_push(mut db, "structure(")
         let plain = v.clone()
         plain.names.clear()
@@ -529,12 +543,13 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
     }
     db_push(mut db, "c(")
     for i in 0..v.len() {
-        let nm = v.names.get_cloned(i) ?? ""
+        let nm = if db.show_attributes { v.names.get_cloned(i) ?? "" } else { "" }
         let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na)}" }
             else { dput_element_text(v, i, has_non_na) }
         if i > 0 {
             db_push(mut db, ",")
             if db.col >= db.cutoff {
+                if db.trailing_comma_space { db_push(mut db, " ") }
                 db_newline(mut db)
             } else {
                 db_push(mut db, " ")
@@ -547,17 +562,109 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
     if v.kind is .Raw { db_push(mut db, ")") }
 }
 
+priv fn is_curly_call(v: Value) -> bool {
+    v.kind == .Language && !v.items.is_empty() && v.items[0].kind == .Symbol && v.items[0].text(0) == "{"
+}
+
+priv fn dput_write_language(mut db: DeparseBuf, x: Value) {
+    if x.kind == .Expression {
+        db_push(mut db, "expression(")
+        for i in 0..x.items.len() {
+            if i > 0 { db_push(mut db, ", ") }
+            let nm = x.names.get_cloned(i) ?? ""
+            if !nm.is_empty() { db_push(mut db, "${quote_name(nm)} = ") }
+            dput_write_value(mut db, x.items[i], false)
+        }
+        db_push(mut db, ")")
+        return
+    }
+    if x.items.is_empty() {
+        db_push(mut db, x.strings.get_cloned(0) ?? "")
+        return
+    }
+    let head = if x.items[0].kind == .Symbol { x.items[0].text(0) } else { "" }
+    if head == "{" {
+        db_push(mut db, "{")
+        db.incurly += 1
+        db.indent += 1
+        if x.items.len() > 1 {
+            for i in 1..x.items.len() {
+                db_newline(mut db)
+                dput_write_value(mut db, x.items[i], false)
+            }
+        }
+        db.indent -= 1
+        db_newline(mut db)
+        db_push(mut db, "}")
+        db.incurly -= 1
+        return
+    }
+    if head == "if" && x.items.len() >= 3 {
+        db_push(mut db, "if (")
+        dput_write_value(mut db, x.items[1], false)
+        db_push(mut db, ") ")
+        let lookahead = is_curly_call(x.items[2])
+        if db.incurly > 0 && !db.inlist && !lookahead {
+            db.indent += 1
+            db_newline(mut db)
+        }
+        dput_write_value(mut db, x.items[2], false)
+        if x.items.len() >= 4 {
+            if db.incurly > 0 && !db.inlist {
+                if !lookahead { db.indent -= 1 }
+                db_newline(mut db)
+            } else {
+                db_push(mut db, " ")
+            }
+            db_push(mut db, "else ")
+            dput_write_value(mut db, x.items[3], false)
+        } else if db.incurly > 0 && !lookahead && !db.inlist {
+            db.indent -= 1
+        }
+        return
+    }
+    if head is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "%*%" | "%in%" | "==" | "!=" | "<" | "<=" | ">" | ">=" |
+        "&" | "&&" | "|" | "||" | "<-" | "<<-" | "=" | "~" | ":" | "$" | "::" | ":::" | "@" | "!" | "while" | "for" |
+        "function" | "break" | "next" | "[" | "[[" | "(" | "?" {
+        db_push(mut db, x.strings.get_cloned(0) ?? deparse_value(x))
+        return
+    }
+    if x.items[0].kind == .Symbol {
+        db_push(mut db, quote_name(x.items[0].text(0)))
+    } else {
+        dput_write_value(mut db, x.items[0], false)
+    }
+    db_push(mut db, "(")
+    for i in 1..x.items.len() {
+        if i > 1 { db_push(mut db, ", ") }
+        let nm = x.names.get_cloned(i) ?? ""
+        if !nm.is_empty() { db_push(mut db, "${quote_name(nm)} = ") }
+        dput_write_value(mut db, x.items[i], false)
+    }
+    db_push(mut db, ")")
+}
+
 priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     if x.s4 { db_push(mut db, deparse_instance(x)); return }
     if x.kind is .Language | .Symbol {
-        db_push(mut db, if top { "quote(${deparse_value(x)})" } else { deparse_value(x) })
+        if top && db.quote_expressions { db_push(mut db, "quote(") }
+        if x.kind == .Language && !x.items.is_empty() {
+            dput_write_language(mut db, x)
+        } else {
+            db_push(mut db, deparse_value(x))
+        }
+        if top && db.quote_expressions { db_push(mut db, ")") }
+        return
+    }
+    if x.kind == .Expression && !x.items.is_empty() && x.bytecode.is_none() {
+        dput_write_language(mut db, x)
         return
     }
     if x.kind is .Null | .Builtin | .Environment | .Closure | .Expression | .ExternalPtr | .WeakRef | .Missing {
         db_push(mut db, deparse_value(x))
         return
     }
-    let attrs = attributes(x)
+    let attrs = if db.show_attributes { attributes(x) } else { Value { kind: .List } }
     let has_struct = false
     for i in 0..attrs.len() {
         if attrs.names[i] != "names" { has_struct = true; break }
@@ -603,11 +710,15 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     }
 }
 
-priv fn dput_formatted(x: Value, cutoff: u64) -> str {
+priv fn dput_formatted_opts(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool) -> str {
     if x.s4 { return wrap_dump(deparse_instance(x)) }
-    let db = DeparseBuf { cutoff }
+    let db = DeparseBuf { cutoff, show_attributes, quote_expressions, trailing_comma_space }
     dput_write_value(mut db, x, true)
     db.out
+}
+
+priv fn dput_formatted(x: Value, cutoff: u64) -> str {
+    dput_formatted_opts(x, cutoff, true, false, false)
 }
 
 priv fn wrap_dump(text: str) -> str {

@@ -247,6 +247,29 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             else if args[0].len() == 0 || args[1].len() == 0 { 0u64 }
             else { std.num.max(args[0].len(), args[1].len()) }
         if !ordered && args.len() == 2 && (name is "==" | "!=") {
+            if args[0].classes.contains("factor") && args[1].classes.contains("factor") {
+                let l1 = args[0].levels.clone()
+                let l2 = args[1].levels.clone()
+                let same = l1.len() == l2.len()
+                if same {
+                    for a in 1..l1.len() {
+                        let key = l1[a].clone()
+                        let j = a
+                        while j > 0 && l1[j - 1] > key { l1[j] = l1[j - 1].clone(); j -= 1 }
+                        l1[j] = key
+                    }
+                    for a in 1..l2.len() {
+                        let key = l2[a].clone()
+                        let j = a
+                        while j > 0 && l2[j - 1] > key { l2[j] = l2[j - 1].clone(); j -= 1 }
+                        l2[j] = key
+                    }
+                    same = l1 == l2
+                }
+                if !same {
+                    fail Error { message: "level sets of factors are different" }
+                }
+            }
             let out = Value { kind: .Logical }
             for i in 0..n {
                 let ia = i % args[0].len()
@@ -711,12 +734,14 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
-            if name is "dbinom" | "pbinom" | "qbinom" && args.len() >= 2 && args[1].is_numeric() {
-                for i in 0..args[1].len() {
-                    if args[1].is_na(i) || args[1].is_nan(i) { continue }
-                    let nv = args[1].numeric_at(i)
-                    if nv.is_finite() && nv != nv.round_ties_even() {
-                        signal(mut s, "warning", "non-integer n = ${std.text.fmt_f64_fixed_ties_even(nv, 6)}")?
+            if name is "dbinom" | "pbinom" | "qbinom" {
+                if argument(names, "size", 1) is .Some(si) && args[si].is_numeric() {
+                    for i in 0..args[si].len() {
+                        if args[si].is_na(i) || args[si].is_nan(i) { continue }
+                        let nv = args[si].numeric_at(i)
+                        if nv.is_finite() && nv != nv.round_ties_even() {
+                            signal(mut s, "warning", "non-integer n = ${std.text.fmt_f64_fixed_ties_even(nv, 6)}")?
+                        }
                     }
                 }
             }

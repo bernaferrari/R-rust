@@ -348,7 +348,11 @@ priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
                     out.push("<bytecode: 0x${plan_label(id)}>\n")
                     return
                 }
-                out.push("${v.strings.get_cloned(0) ?? ""}\n")
+                if !v.items.is_empty() && v.kind is .Language | .Expression {
+                    out.push("${dput_formatted_opts(v, 60, false, false, false)}\n")
+                } else {
+                    out.push("${v.strings.get_cloned(0) ?? ""}\n")
+                }
                 return
             },
             .Closure => {

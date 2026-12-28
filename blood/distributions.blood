@@ -459,7 +459,14 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
         .Poisson if a == 0.0 => 0.0,
         .ChiSquare if a == 0.0 && law.ncp > 0.0 && below <= -0.5*law.ncp => 0.0,
         .Gamma | .ChiSquare if a == 0.0 && law.ncp == 0.0 => if above.is_infinite() { std.f64.INFINITY } else { 0.0 },
-        .Tukey => tukey_quantile(below.exp(), a, b, law.c),
+        .Tukey => {
+            let p_low = if logged {
+                if lower { x.exp() } else { -x.expm1() }
+            } else {
+                if lower { x } else { 1.0 - x }
+            }
+            tukey_quantile(p_low, a, b, law.c)
+        },
         .Beta if a == 0.0 || b == 0.0 => {
             if below.is_infinite() { return 0.0 }
             if above.is_infinite() { return 1.0 }
@@ -575,8 +582,13 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
     for i in 0..parameters {
         if slots[i] is .Some(j) {
             let v = args[j]
-            if v.kind == .Null || v.len() == 0 { return .Some(move out) }
-            if !v.is_numeric() { fail Error { message: "Non-numeric argument to mathematical function" } }
+            if family == .Exponential && i == 1 {
+                if v.kind == .Null { return .Some(move out) }
+                if !v.is_numeric() { fail Error { message: "non-numeric argument to binary operator" } }
+            } else {
+                if !v.is_numeric() { fail Error { message: "Non-numeric argument to mathematical function" } }
+            }
+            if v.len() == 0 { return .Some(move out) }
             if v.len() > n {
                 n = v.len()
                 out.names = v.names.clone()
@@ -593,7 +605,7 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
         }
     }
     if family == .NegativeBinomial && slots[2].is_some() && slots[3].is_some() {
-        fail Error { message: "specify 'mu' or 'prob', not both" }
+        fail Error { message: "'prob' and 'mu' both specified" }
     }
     out.nums.reserve(n)
     for i in 0..n {
