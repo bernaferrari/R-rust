@@ -196,6 +196,24 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
             let cases = if y.names.is_empty() { Vec.from_fn<str>(y.len()) { i => "${i+1}" } } else { y.names }
             Value { kind: .Character, strings: cases }
         }
+        "weighted.residuals" => {
+            let r = restore_excluded(x, model_field(x, "residuals")?)?
+            let drop_zero = io_flag(args, names, "drop", 1, true)
+            if x.kind == .List && x.names.contains("weights") {
+                let w = model_weights(x, false)?
+                if w.is_numeric() && w.len() == r.len() {
+                    let out = Value { kind: .Double }
+                    for i in 0..r.len() {
+                        if drop_zero && !w.is_na(i) && w.nums[i] == 0.0 { continue }
+                        if r.is_na(i) || w.is_na(i) { append_na(mut out) }
+                        else { out.nums.push(r.nums[i] * w.nums[i].sqrt()) }
+                        if !r.names.is_empty() { out.names.push(r.names.get_cloned(i) ?? "") }
+                    }
+                    return out
+                }
+            }
+            r
+        }
         _ => {
             let style = if argument(names, "type", 1) is .Some(i) { args[i].text(0) } else { "working" }
             let r = restore_excluded(x, model_field(x, "residuals")?)?

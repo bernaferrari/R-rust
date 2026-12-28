@@ -226,6 +226,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     }
     if name == "summary" && !args.is_empty() {
         let sx = args[0]
+        if sx.classes.contains("warnings") {
+            return condition_builtin(mut s, env, "summary.warnings", args, names)?
+        }
         if sx.classes.contains("Date") {
             let out = numeric_description(sx)?
             out.classes = ["summaryDefault", "Date"]
@@ -1369,6 +1372,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name == "charToRaw" && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
                 signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
+            }
+            if (name is "==" | "!=" | "<" | "<=" | ">" | ">=") && call_args.len() == 2 &&
+                (call_args[0].kind is .List | .Expression || call_args[1].kind is .List | .Expression) &&
+                !(call_args[0].classes.contains("data.frame") || call_args[1].classes.contains("data.frame")) &&
+                !call_args[0].pairlist && !call_args[1].pairlist &&
+                !(call_args[0].kind is .List | .Expression && call_args[1].kind is .List | .Expression) {
+                let l0 = call_args[0].len()
+                let l1 = call_args[1].len()
+                if l0 > 0 && l1 > 0 && (if l0 > l1 { l0 % l1 } else { l1 % l0 }) != 0 {
+                    signal(mut s, "warning", "longer object length is not a multiple of shorter object length")?
+                }
             }
             if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "regexec" | "strsplit" {
                 let is_sub = name == "sub" || name == "gsub"

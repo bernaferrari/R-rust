@@ -121,7 +121,7 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
     }
     if name is "seek" | "isSeekable" | "truncate" { return connection_cursor(mut fs,id,name,args,names)? }
     match name {
-        "close" => {
+        "close" | "close.connection" => {
             if fs.connections[id].backing is .Some(backing) && fs.connections[id].entry is .Some(plain) {
                 if connection_can_write(fs.connections[id].mode) {
                     let compressed = if fs.connections[id].codec == "xzfile" {

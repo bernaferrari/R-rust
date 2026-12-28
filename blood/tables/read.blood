@@ -254,6 +254,7 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
             }
         }
     }
+    let has_row_names = false
     for r in start_row..raw_rows.len() {
         let rline = raw_rows[r].0
         let fields = raw_rows[r].1
@@ -263,6 +264,7 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         let row_offset: u64 = 0
         if header && fields.len() == columns.len() + 1 {
             row_offset = 1
+            has_row_names = true
         }
         if row_offset == 0 && (fields.len() > columns.len() || (!fill && fields.len() != columns.len())) {
             fail Error { message: "line $rline did not have ${columns.len()} elements" }
@@ -295,7 +297,10 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     for j in 0..columns.len() {
         let requested = "NA"
         if classes is .Some(i) && args[i].len() > 0 {
-            let k = if args[i].names.is_empty() { j % args[i].len() } else { name_index(args[i].names, labels[j], false) }
+            let k = if args[i].names.is_empty() {
+                if has_row_names && args[i].len() == columns.len() + 1 { j + 1 }
+                else { j % args[i].len() }
+            } else { name_index(args[i].names, labels[j], false) }
             if k < args[i].len() { requested = args[i].text(k) }
         }
         if requested == "NULL" { continue }

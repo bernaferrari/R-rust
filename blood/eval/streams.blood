@@ -154,7 +154,7 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 }
 
 priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if name == "close" && !args.is_empty() && args[0].classes.contains("txtProgressBar") {
+    if name is "close" | "close.connection" && !args.is_empty() && args[0].classes.contains("txtProgressBar") {
         let kill_i = name_index(args[0].names, "kill", false)
         if kill_i < args[0].items.len() {
             let _ = invoke_values(mut s, 0, args[0].items[kill_i].clone(), [], [])?
@@ -162,7 +162,7 @@ priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         s.visible = false
         return Value {}
     }
-    if name == "close" && !args.is_empty() && args[0].classes.contains("connection") {
+    if name is "close" | "close.connection" && !args.is_empty() && args[0].classes.contains("connection") {
         let id = handle(s.heap.files,args[0])?
         for sink in s.streams.output {
             if sink.con.id == id { fail Error { message: "cannot close 'output' sink connection" } }

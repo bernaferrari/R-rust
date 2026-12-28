@@ -385,6 +385,9 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 emit_output(mut s, out)?
             }
             else if name == "print" && args[0].classes.contains("warnings") { emit_output(mut s,format_warnings(args[0]))? }
+            else if name == "print" && args[0].classes.contains("summary.warnings") {
+                let _ = condition_builtin(mut s, env, "print.summary.warnings", args, names)?
+            }
             else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
             else {
                 let p_args = args.clone()

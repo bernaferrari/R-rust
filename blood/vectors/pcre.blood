@@ -427,6 +427,7 @@ priv fn pcre_needs_vm(pattern: str) -> bool {
                     continue
                 }
                 if e == 'K' || (e >= '1' && e <= '9') { return true }
+                if (e is 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'b' | 'B') && !pattern.contains("(*UCP)") { return true }
                 i = std.num.min(i + 2, len)
                 continue
             }
@@ -847,7 +848,9 @@ priv fn pcre_emit(mut c: PcreCompiler, id: u64, depth: u64, scope: u64) fails { 
         .Anchor(ch) => c.code.push(.Anchor(ch))
         .Class { spec, caseless } => {
             let prefix = if caseless { "(?i)" } else { "" }
-            let matcher = regex.Matcher.compile("$prefix\\A(?:$spec)", regex.CompileOptions { unicode: !c.bytes, longest: false }) catch {
+            let ascii_shorthand = spec is "\\w" | "\\W" | "\\d" | "\\D" | "\\s" | "\\S"
+            let use_unicode = !c.bytes && !ascii_shorthand
+            let matcher = regex.Matcher.compile("$prefix\\A(?:$spec)", regex.CompileOptions { unicode: use_unicode, longest: false }) catch {
                 regex.Refused { why, .. } => fail Error { message: "invalid character class '$spec': $why" }
             }
             c.code.push(.Atom(move matcher))

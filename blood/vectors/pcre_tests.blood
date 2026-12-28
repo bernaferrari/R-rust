@@ -1,0 +1,58 @@
+namespace rblood
+
+priv fn pcre_find_text(pattern: str, text: str) -> Option<(u64, u64)> fails { Error } {
+    let warnings: Vec<str> = []
+    let pat = compile_pattern_w(pattern, false, true, false, false, mut warnings)?
+    match search_pattern_r(pat, text, 0) {
+        .Matched(r) => {
+            if match_get(r, 0) is .Some(sp) { return .Some((sp.lo, sp.hi)) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+test "pcre startup directives and limits" {
+    let warnings: Vec<str> = []
+    let pat = compile_pattern_w("(*LIMIT_MATCH=1)(a+)+b", false, true, false, false, mut warnings)?
+    match search_pattern_r(pat, "aaaaaaaaaa", 0) {
+        .LimitError(_) => {}
+        _ => fail Error { message: "expected PCRE match limit error" }
+    }
+    assert pcre_find_text("(*NO_START_OPT)ab", "xxab")?.is_some()
+    assert pcre_find_text("(*NOTEMPTY)a*", "bb")?.is_none()
+    assert pcre_find_text("(*NOTEMPTY)a*", "baa")? == .Some((1, 3))
+}
+
+test "pcre control verbs" {
+    assert pcre_find_text("a(*FAIL)|b", "ab")? == .Some((1, 2))
+    assert pcre_find_text("a(*PRUNE)b|ac", "ac")?.is_none()
+    assert pcre_find_text("ab(*SKIP)z|b", "ab")?.is_none()
+    assert pcre_find_text("ab(*SKIP)z|b", "abb")? == .Some((2, 3))
+    assert pcre_find_text("ab(*ACCEPT)c", "ab")? == .Some((0, 2))
+    assert pcre_find_text("(*COMMIT)ab|bc", "abc")? == .Some((0, 2))
+    assert pcre_find_text("(*THEN)a|b", "b")? == .Some((0, 1))
+    assert pcre_find_text("a(*MARK:tag)b", "xxab")? == .Some((2, 4))
+}
+
+test "pcre alpha assertions, atomic groups, conditionals, and backreferences" {
+    assert pcre_find_text("(*pla:ab)a", "ab")? == .Some((0, 1))
+    assert pcre_find_text("(*nla:ab)a", "ac")? == .Some((0, 1))
+    assert pcre_find_text("(*nla:ab)a", "ab")?.is_none()
+    assert pcre_find_text("(*plb:a)b", "ab")? == .Some((1, 2))
+    assert pcre_find_text("(*nlb:a)b", "cb")? == .Some((1, 2))
+    assert pcre_find_text("(?>a+)a", "aaa")?.is_none()
+    assert pcre_find_text("(a)?(?(1)b|c)", "ab")? == .Some((0, 2))
+    assert pcre_find_text("(a)?(?(1)b|c)", "c")? == .Some((0, 1))
+    assert pcre_find_text("(?(?=a)ab|cd)", "ab")? == .Some((0, 2))
+    assert pcre_find_text("([a-z]+)-\\1", "foo-foo")? == .Some((0, 7))
+    assert pcre_find_text("([a-z]+)-\\1", "foo-bar")?.is_none()
+}
+
+test "pcre word shorthand is ascii without ucp" {
+    assert pcre_find_text("\\w", "a")? == .Some((0, 1))
+    assert pcre_find_text("\\w", "é")?.is_none()
+    assert pcre_find_text("\\w", "β")?.is_none()
+    assert pcre_find_text("\\bfoo\\b", "foo bar")? == .Some((0, 3))
+    assert pcre_find_text("\\d+", "abc123")? == .Some((3, 6))
+}
