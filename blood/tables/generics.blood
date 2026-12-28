@@ -50,7 +50,7 @@ priv fn scale_columns(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
     out.kind = .Double
     for j in 0..2 {
         let key = if j == 0 { "center" } else { "scale" }
-        let option = if argument(names,key,j+1) is .Some(k) { args[k].clone() } else { logical(true) }
+        let option = if argument(names,key,j+1) is .Some(k) && args[k].kind != .Missing { args[k].clone() } else { logical(true) }
         let automatic = option.kind == .Logical
         if automatic && !condition_true(option)? { continue }
         if !automatic && (!option.is_numeric() || option.len() != p) { fail Error { message: "length of '$key' must equal the number of columns of 'x'" } }

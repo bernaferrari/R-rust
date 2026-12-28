@@ -56,3 +56,26 @@ test "pcre word shorthand is ascii without ucp" {
     assert pcre_find_text("\\bfoo\\b", "foo bar")? == .Some((0, 3))
     assert pcre_find_text("\\d+", "abc123")? == .Some((3, 6))
 }
+
+test "iconv translit and ignore suffixes" {
+    let x = Value { kind: .Character, strings: ["Ekstrøm", "Jöreskog", "bißchen Zürcher"] }
+    let tr = transcode("iconv", [x.clone(), string("UTF-8"), string("ASCII//TRANSLIT")], ["", "", ""])?
+    assert tr.text(0) == "Ekstrom"
+    assert tr.text(1) == "Joreskog"
+    assert tr.text(2) == "bisschen Zurcher"
+    let ig = transcode("iconv", [x, string("UTF-8"), string("ASCII//IGNORE")], ["", "", ""])?
+    assert ig.text(0) == "Ekstrm"
+    assert ig.text(1) == "Jreskog"
+    assert ig.text(2) == "bichen Zrcher"
+}
+
+test "sub and gsub case directives and empty fixed pattern" {
+    let res = find_text("sub", [string("(a)(Bc)"), string("\\Uab\\1\\Ecd\\2"), string("aBc"), logical(false), logical(true)], ["", "", "", "ignore.case", "perl"])?
+    assert res.text(0) == "abAcdBc"
+    let res2 = find_text("gsub", [string("([a-z])"), string("\\U\\1:\\L\\1"), string("ab"), logical(false), logical(true)], ["", "", "", "ignore.case", "perl"])?
+    assert res2.text(0) == "A:aB:b"
+    let res3 = find_text("sub", [string("(é)"), string("\\U\\1"), string("é"), logical(false), logical(true), logical(false), logical(true)], ["", "", "", "ignore.case", "perl", "fixed", "useBytes"])?
+    assert res3.text(0) == "é"
+    let empty_err = try find_text("sub", [string(""), string("x"), string("abc"), logical(true)], ["", "", "", "fixed"])
+    assert empty_err is .Err(Error { message: "zero-length pattern", .. })
+}

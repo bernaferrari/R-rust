@@ -1,5 +1,21 @@
 namespace rblood
 
+priv fn builtin_formals(name: str) -> Option<Value> {
+    let missing = Value { kind: .Missing }
+    match name {
+        "invisible" => .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [Value {}] })
+        "c" => .Some(Value { kind: .List, pairlist: true, names: ["..."], items: [missing] })
+        "sum" => .Some(Value { kind: .List, pairlist: true, names: ["...", "na.rm"], items: [missing, logical(false)] })
+        "length" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "sqrt" | "exp" | "missing" =>
+            .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [missing] })
+        "seq_len" => .Some(Value { kind: .List, pairlist: true, names: ["length.out"], items: [missing] })
+        "seq_along" => .Some(Value { kind: .List, pairlist: true, names: ["along.with"], items: [missing] })
+        "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
+        "nargs" => .Some(Value { kind: .List, pairlist: true })
+        _ => .None
+    }
+}
+
 priv fn is_reflection_builtin(name: str) -> bool {
     name is "body<-" | "formals<-" | "environment<-" | "as.function" | "as.function.default" | "as.list.function" |
         "asOneSidedFormula" | "all.names" | "all.vars" | "get_all_vars" | "removeSource" |
@@ -218,6 +234,14 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
         }
         "args" | "formalArgs" => {
             let fun = function_value(mut s,env,x)?
+            if fun.kind == .Builtin {
+                let bname = fun.strings.get_cloned(0) ?? ""
+                if builtin_formals(bname) is .Some(params) {
+                    if name == "formalArgs" { return Value { kind: .Character, strings: params.names.clone() } }
+                    return build_function(mut s,0,params,Value {})?
+                }
+                return Value {}
+            }
             if fun.kind != .Closure { return Value {} }
             let definition = closure_parts(mut s,fun)?
             if name == "formalArgs" { return Value { kind: .Character, strings: definition.items[1].names.clone() } }

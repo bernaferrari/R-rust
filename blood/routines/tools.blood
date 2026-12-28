@@ -89,21 +89,46 @@ priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names
             let open = if delims.len() >= 1 { delims.text(0) } else { "{" }
             let close = if delims.len() >= 2 { delims.text(1) } else { "}" }
             let out = Value { kind: .Integer, nums: Vec.with_capacity(x.len()) }
+            let ml = Value { kind: .Integer, nums: Vec.with_capacity(x.len()) }
             for i in 0..x.len() {
+                if x.is_na(i) {
+                    append_na(mut out)
+                    append_na(mut ml)
+                    continue
+                }
+                if has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i]) {
+                    fail Error { message: "invalid multibyte string" }
+                }
                 let line = x.text(i)
                 let depth: i64 = 0
-                let unmatched = false
-                for j in 0..line.len() {
-                    let ch = line[j..j + 1]
-                    if ch == open { depth += 1 }
-                    else if ch == close {
-                        if depth == 0 { unmatched = true; break }
-                        depth -= 1
+                let start: i64 = -1
+                let mlen: i64 = -1
+                let pos: i64 = 0
+                for c in line.chars() {
+                    pos += 1
+                    let ch = std.text.from_scalar(c.to_u64().to_u32())
+                    if ch == open {
+                        if depth == 0 { start = pos }
+                        depth += 1
+                    } else if ch == close {
+                        if depth > 0 {
+                            depth -= 1
+                            if depth == 0 {
+                                mlen = pos - start + 1
+                                break
+                            }
+                        }
                     }
                 }
-                if unmatched || depth != 0 { out.nums.push(-1.0) }
-                else { out.nums.push(1.0) }
+                if depth == 0 && start > 0 && mlen >= 0 {
+                    out.nums.push(start.to_f64())
+                    ml.nums.push(mlen.to_f64())
+                } else {
+                    out.nums.push(-1.0)
+                    ml.nums.push(-1.0)
+                }
             }
+            out.attrs.insert("match.length", ml)
             return out
         }
         "deparseRd" => {

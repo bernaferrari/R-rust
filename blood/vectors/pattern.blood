@@ -85,6 +85,50 @@ priv fn bytes_to_scalar_str(raw: Vec<u8>) -> str {
     tmp
 }
 
+priv fn scalar_str_to_bytes(s: str) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    for c in s.chars() { raw.push(c.to_u64().to_u8()) }
+    raw
+}
+
+priv fn r_upper_str(text: str, use_bytes: bool) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code = c.to_u64()
+        if use_bytes {
+            if code >= 97 && code <= 122 { out.push(std.text.from_scalar((code - 32).to_u32())) }
+            else { out.push(std.text.from_scalar(code.to_u32())) }
+        } else if code == 0x00DF {
+            out.push("ß")
+        } else if code >= 0x1F80 && code <= 0x1F87 {
+            out.push(std.text.from_scalar((code + 8).to_u32()))
+        } else {
+            let s1 = std.text.from_scalar(code.to_u32())
+            let u = std.text.upper(s1)
+            out.push(if u.char_count() == 1 { u } else { s1 })
+        }
+    }
+    out
+}
+
+priv fn r_lower_str(text: str, use_bytes: bool) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code = c.to_u64()
+        if use_bytes {
+            if code >= 65 && code <= 90 { out.push(std.text.from_scalar((code + 32).to_u32())) }
+            else { out.push(std.text.from_scalar(code.to_u32())) }
+        } else if code == 0x0130 {
+            out.push("i")
+        } else {
+            let s1 = std.text.from_scalar(code.to_u32())
+            let l = std.text.lower(s1)
+            out.push(if l.char_count() == 1 { l } else { s1 })
+        }
+    }
+    out
+}
+
 priv fn decode_latin1_or_text(x: Value, i: u64) -> str {
     if latin1_mark(x, i) && has_raw_bytes(x, i) { return bytes_to_scalar_str(x.raw_strings[i]) }
     x.text(i)
@@ -225,24 +269,41 @@ priv fn next_search(s: str, span: MatchSpan) -> u64 {
     span.hi + std.text.decode_char(s, span.hi).len
 }
 
-priv fn replacement_text(template: str, cap: MatchResult, s: str) -> str {
+priv fn replacement_text(template: str, cap: MatchResult, s: str, perl: bool, use_bytes: bool) -> str {
     let out = ""
     let escaped = false
+    let case_mode: i64 = 0
     for c in template.chars() {
-        if escaped && c >= '1' && c <= '9' { out.push(match_text(cap, s, c.to_u64() - 48) ?? "") }
-        else if !escaped && c == '\\' { escaped = true; continue }
-        else { out.push(std.text.from_scalar(c)) }
-        escaped = false
+        if !escaped && c == '\\' { escaped = true; continue }
+        if escaped {
+            escaped = false
+            if c >= '1' && c <= '9' {
+                let piece = match_text(cap, s, c.to_u64() - 48) ?? ""
+                if perl && case_mode == 1 { piece = r_upper_str(piece, use_bytes) }
+                else if perl && case_mode == -1 { piece = r_lower_str(piece, use_bytes) }
+                out.push(piece)
+            } else if perl && c == 'U' {
+                case_mode = 1
+            } else if perl && c == 'L' {
+                case_mode = -1
+            } else if perl && c == 'E' {
+                case_mode = 0
+            } else {
+                out.push(std.text.from_scalar(c))
+            }
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
     }
     out
 }
 
 priv fn replace_pattern(s: str, pat: SearchPattern, template: str, all: bool) -> Option<str> fails { Error } {
     let warnings: Vec<str> = []
-    replace_pattern_w(s, pat, template, all, 1, mut warnings)?
+    replace_pattern_w(s, pat, template, all, 1, false, false, mut warnings)?
 }
 
-priv fn replace_pattern_w(s: str, pat: SearchPattern, template: str, all: bool, elem: u64, mut warnings: Vec<str>) -> Option<str> fails { Error } {
+priv fn replace_pattern_w(s: str, pat: SearchPattern, template: str, all: bool, elem: u64, perl: bool, use_bytes: bool, mut warnings: Vec<str>) -> Option<str> fails { Error } {
     let out = ""
     let cursor: u64 = 0
     let last: u64 = 0
@@ -265,7 +326,7 @@ priv fn replace_pattern_w(s: str, pat: SearchPattern, template: str, all: bool, 
         found = true
         out.push(s[last..span.lo])
         if pat.matcher.is_none() && pat.pcre.is_none() { out.push(template) }
-        else { out.push(replacement_text(template, cap, s)) }
+        else { out.push(replacement_text(template, cap, s, perl, use_bytes)) }
         if out.len() > MAX_LENGTH { fail Error { message: "replacement string too large" } }
         last = span.hi
         if !all { break }
@@ -295,18 +356,33 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     let fixed = strict_bool_flag(args, names, "fixed", fixed_pos, false)?
     let bytes = strict_bool_flag(args, names, "useBytes", bytes_pos, false)?
     let invert = if name == "grep" { strict_bool_flag(args, names, "invert", 7, false)? } else { false }
-    let pat_text = if bytes && !sub && fixed { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
+    if sub && fixed && !args[0].is_na(0) && args[0].text(0).is_empty() {
+        fail Error { message: "zero-length pattern" }
+    }
+    let pat_text = if bytes && (fixed || sub) { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
+    let repl_text = if sub && bytes { bytes_to_scalar_str(value_raw_bytes(args[1], 0)) } else if sub { args[1].text(0) } else { "" }
     let pat = compile_pattern_w(pat_text, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
     if sub { out.names = x.names.clone() }
     for i in 0..x.len() {
         let invalid_utf8 = !bytes && !sub && !x.is_na(i) && !byte_mark(x, i) && !latin1_mark(x, i) &&
             has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i])
-        let s = if bytes && !sub { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { factor_label(x, i) }
+        let s = if bytes { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { factor_label(x, i) }
         if sub {
             if x.is_na(i) || args[0].is_na(0) { append_na(mut out) }
-            else if replace_pattern_w(s, pat, args[1].text(0), name == "gsub", i + 1, mut warnings)? is .Some(replaced) {
-                if args[1].is_na(0) { append_na(mut out) } else { out.strings.push(move replaced) }
+            else if replace_pattern_w(s, pat, repl_text, name == "gsub", i + 1, perl && !fixed, bytes, mut warnings)? is .Some(replaced) {
+                if args[1].is_na(0) { append_na(mut out) }
+                else if bytes {
+                    let raw_out = scalar_str_to_bytes(replaced)
+                    let idx = out.strings.len()
+                    if (try std.text.from_utf8(raw_out)) is .Ok(t) { out.strings.push(t) }
+                    else { out.strings.push(""); set_raw_slot(mut out, idx, raw_out) }
+                } else { out.strings.push(move replaced) }
+            } else if bytes {
+                let raw_out = scalar_str_to_bytes(s)
+                let idx = out.strings.len()
+                if (try std.text.from_utf8(raw_out)) is .Ok(t) { out.strings.push(t) }
+                else { out.strings.push(""); set_raw_slot(mut out, idx, raw_out) }
             } else { out.strings.push(move s) }
             continue
         }

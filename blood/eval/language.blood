@@ -340,6 +340,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
         "deparse1" | "deparse" => {
             let want_quote = false
+            let want_digits17 = false
             let s_compat = false
             let show_attrs = true
             let backtick = io_flag(args, names, "backtick", 2, x.kind is .Language | .Expression | .Closure)
@@ -349,6 +350,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                         for m in 0..args[k].len() {
                             let ctl = args[k].text(m)
                             if ctl is "all" | "quoteExpressions" { want_quote = true }
+                            if ctl is "all" | "digits17" { want_digits17 = true }
                             if ctl == "S_compatible" { s_compat = true }
                         }
                     }
@@ -386,7 +388,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                 }
                 if want_quote { "quote($t)" } else { t }
             } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List) {
-                dput_formatted_bt(x, cutoff, show_attrs, want_quote, true, backtick)
+                dput_formatted_bt_d17(x, cutoff, show_attrs, want_quote, true, backtick, want_digits17)
             } else {
                 let t = deparse_value(x)
                 if want_quote && x.kind is .Language | .Symbol { "quote($t)" } else { t }
@@ -503,6 +505,7 @@ priv struct DeparseBuf {
     quote_expressions: bool = false
     trailing_comma_space: bool = false
     backtick: bool = true
+    digits17: bool = false
 }
 
 priv fn db_push(mut db: DeparseBuf, s: str) {
@@ -522,7 +525,7 @@ priv fn db_newline(mut db: DeparseBuf) {
     db.col = pad.len()
 }
 
-priv fn dput_element_text(v: Value, i: u64, has_non_na: bool) -> str {
+priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) -> str {
     if v.is_na(i) {
         return match v.kind {
             .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
@@ -536,7 +539,7 @@ priv fn dput_element_text(v: Value, i: u64, has_non_na: bool) -> str {
         .Character => quote_string(v.text(i))
         .Integer => "${v.text(i)}L"
         .Raw => "0x${v.text(i)}"
-        .Double => decimal(v.nums[i], 15)
+        .Double => decimal(v.nums[i], if digits17 { 17 } else { 15 })
         .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
         _ => v.text(i)
     }
@@ -571,7 +574,7 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
         db_push(mut db, "as.raw(")
     }
     if v.len() == 1 && v.names.is_empty() {
-        db_push(mut db, dput_element_text(v, 0, has_non_na))
+        db_push(mut db, dput_element_text(v, 0, has_non_na, db.digits17))
         if v.kind is .Raw { db_push(mut db, ")") }
         return
     }
@@ -605,8 +608,8 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
     db_push(mut db, "c(")
     for i in 0..v.len() {
         let nm = if db.show_attributes { v.names.get_cloned(i) ?? "" } else { "" }
-        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na)}" }
-            else { dput_element_text(v, i, has_non_na) }
+        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na, db.digits17)}" }
+            else { dput_element_text(v, i, has_non_na, db.digits17) }
         if i > 0 {
             db_push(mut db, ",")
             if db.col >= db.cutoff {
@@ -871,11 +874,15 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     }
 }
 
-priv fn dput_formatted_bt(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool) -> str {
+priv fn dput_formatted_bt_d17(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool, digits17: bool) -> str {
     if x.s4 { return wrap_dump(deparse_instance(x)) }
-    let db = DeparseBuf { cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick }
+    let db = DeparseBuf { cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick, digits17 }
     dput_write_value(mut db, x, true)
     db.out
+}
+
+priv fn dput_formatted_bt(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool) -> str {
+    dput_formatted_bt_d17(x, cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick, false)
 }
 
 priv fn dput_formatted_opts(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool) -> str {

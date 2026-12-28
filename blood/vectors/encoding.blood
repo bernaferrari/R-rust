@@ -233,14 +233,80 @@ priv fn invalid_utf8_preview(raw: Vec<u8>) -> str {
     out
 }
 
+priv struct EncodingSpec {
+    name: str
+    translit: bool
+    ignore: bool
+}
+
+priv fn parse_encoding_spec(label: str) -> EncodingSpec fails { Error } {
+    let s = std.text.upper(label)
+    let translit = false
+    let ignore = false
+    loop {
+        if s.ends_with("//TRANSLIT") {
+            translit = true
+            s = s[0..s.len() - 10].clone()
+        } else if s.ends_with("//IGNORE") {
+            ignore = true
+            s = s[0..s.len() - 8].clone()
+        } else {
+            break
+        }
+    }
+    EncodingSpec { name: encoding_name(s)?, translit, ignore }
+}
+
+priv fn ascii_translit(cp: u32) -> str {
+    if cp >= 0x00C0 && cp <= 0x00C5 { return "A" }
+    if cp >= 0x00C8 && cp <= 0x00CB { return "E" }
+    if cp >= 0x00CC && cp <= 0x00CF { return "I" }
+    if (cp >= 0x00D2 && cp <= 0x00D6) || cp == 0x00D8 { return "O" }
+    if cp >= 0x00D9 && cp <= 0x00DC { return "U" }
+    if cp >= 0x00E0 && cp <= 0x00E5 { return "a" }
+    if cp >= 0x00E8 && cp <= 0x00EB { return "e" }
+    if cp >= 0x00EC && cp <= 0x00EF { return "i" }
+    if (cp >= 0x00F2 && cp <= 0x00F6) || cp == 0x00F8 { return "o" }
+    if cp >= 0x00F9 && cp <= 0x00FC { return "u" }
+    match cp {
+        0x00C6 => "AE"
+        0x00C7 => "C"
+        0x00D0 => "D"
+        0x00D1 => "N"
+        0x00DD => "Y"
+        0x00DE => "TH"
+        0x00DF => "ss"
+        0x00E6 => "ae"
+        0x00E7 => "c"
+        0x00F0 => "d"
+        0x00F1 => "n"
+        0x00FD | 0x00FF => "y"
+        0x00FE => "th"
+        0x00A0 => " "
+        0x00AB => "<<"
+        0x00BB => ">>"
+        0x00B5 => "u"
+        0x00D7 => "x"
+        0x00F7 => "/"
+        0x2013 | 0x2014 => "-"
+        0x2018 | 0x2019 => "'"
+        0x201C | 0x201D => "\""
+        0x2026 => "..."
+        0x20AC => "EUR"
+        _ => "?"
+    }
+}
+
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "iconvlist" {
         return Value { kind: .Character, strings: ["ASCII", "CP1251", "CP1252", "ISO-8859-1", "ISO-8859-15", "ISO-8859-2", "KOI8-R", "US-ASCII", "UTF-8", "UTF8", "WINDOWS-1251", "WINDOWS-1252", "latin1"] }
     }
     if args.is_empty() { fail Error { message: "missing character vector" } }
     let x = args[0]
-    let from = encoding_name(string_arg(args, names, "from", 1, ""))?
-    let to = encoding_name(string_arg(args, names, "to", 2, ""))?
+    let from_spec = parse_encoding_spec(string_arg(args, names, "from", 1, ""))?
+    let to_spec = parse_encoding_spec(string_arg(args, names, "to", 2, ""))?
+    let from = from_spec.name
+    let to = to_spec.name
     let substitution = argument(names, "sub", 3)
     let raw = io_flag(args, names, "toRaw", 5, false)
     let sub_str: Option<str> = if substitution is .Some(k) && !args[k].is_na(0) { .Some(args[k].text(0)) } else { .None }
@@ -296,6 +362,10 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
             for cp in scalars {
                 if sbcs_encode_cp(to, cp) is .Some(b) {
                     raw_bytes.push(b)
+                } else if to_spec.ignore {
+                    continue
+                } else if to_spec.translit && to == "ASCII" {
+                    for b in std.bytes.of_str(ascii_translit(cp)) { raw_bytes.push(b) }
                 } else if sub_str is .Some(ss) {
                     let repl = if ss == "byte" {
                         if cp <= 255 && from != "UTF-8" {

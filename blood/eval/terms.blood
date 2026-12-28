@@ -238,8 +238,18 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
 priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "missing variables" } }
     let frame = model_field(args[0],"model")?
-    let terms = parse_terms(args[1],frame.names)?
-    let parent = if args[1].attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let extras = if args[1].kind == .Character {
+        let expr = if args[1].len() == 1 && args[1].text(0).trim().starts_with("~") {
+            args[1].text(0)
+        } else {
+            "~${std.text.join(args[1].strings, " + ")}"
+        }
+        formula_builtin(mut s, env, "as.formula", [string(expr)], [""])?
+    } else {
+        args[1].clone()
+    }
+    let terms = parse_terms(extras,frame.names)?
+    let parent = if extras.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let scope = data_mask(mut s,parent,frame)?

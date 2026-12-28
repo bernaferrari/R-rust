@@ -1,5 +1,15 @@
 namespace rblood
 
+priv fn autoload_env(mut s: Runtime) -> Value {
+    for fid in 0..s.frames.len() {
+        if s.frames[fid].label == "Autoloads" { return Value { kind: .Environment, id: fid } }
+    }
+    let id = s.frames.len()
+    s.captures += 1
+    s.frames.push(Frame { parent: .Some(2), label: "Autoloads" })
+    Value { kind: .Environment, id }
+}
+
 // All R-visible writes use this path, including replacement, loop variables,
 // load() and superassignment. Only initial formal bindings bypass the checks.
 priv fn check_binding(s: Runtime, scope: u64, key: str) fails { Error } {
@@ -95,13 +105,7 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
         return list_environment(mut s,x,id)?
     }
     if x.kind == .Character && x.len() == 1 && x.text(0) == "Autoloads" {
-        for fid in s.search {
-            if s.frames[fid].label == "Autoloads" { return Value { kind: .Environment, id: fid } }
-        }
-        let id = s.frames.len()
-        s.captures += 1
-        s.frames.push(Frame { parent: .Some(2), label: "Autoloads" })
-        return Value { kind: .Environment, id }
+        return autoload_env(mut s)
     }
     if x.kind == .Character && x.len() == 1 && x.text(0).starts_with("package:") {
         let pkg = x.text(0)[8..].clone()

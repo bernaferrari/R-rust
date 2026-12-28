@@ -229,6 +229,37 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if sx.classes.contains("infl") {
             let infmat = model_field(sx, "infmat")?
             let is_inf = model_field(sx, "is.inf")?
+            if infmat.dim.len() == 3 {
+                let nr = infmat.dim[0]
+                let nc = infmat.dim[1]
+                let nm = infmat.dim[2]
+                let rnames = axis_labels(infmat, 0)
+                let cnames = axis_labels(infmat, 1)
+                let mnames = axis_labels(infmat, 2)
+                let list_out = Value { kind: .List, names: mnames }
+                let plane = nr * nc
+                for k in 0..nm {
+                    let keep: Vec<u64> = []
+                    for i in 0..nr {
+                        let any_flag = false
+                        for j in 0..nc {
+                            let idx = i + j * nr + k * plane
+                            if is_inf.nums[idx] != 0.0 && !is_inf.is_na(idx) {
+                                any_flag = true; break
+                            }
+                        }
+                        if any_flag { keep.push(i) }
+                    }
+                    let slice_out = Value { kind: .Double, dim: [keep.len(), nc], nums: Vec.with_capacity(keep.len() * nc) }
+                    for j in 0..nc {
+                        for r in keep { slice_out.nums.push(infmat.nums[r + j * nr + k * plane]) }
+                    }
+                    let kept_rn: Vec<str> = keep.map { r => rnames.get_cloned(r) ?? "${r + 1}" }
+                    label_matrix(mut slice_out, kept_rn, cnames.clone())
+                    list_out.items.push(slice_out)
+                }
+                return list_out
+            }
             let (nr, nc) = matrix_shape(infmat)?
             let keep: Vec<u64> = []
             for i in 0..nr {

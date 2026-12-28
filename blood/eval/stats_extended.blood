@@ -958,6 +958,93 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "influence.measures" => {
             let fit = args[0]
+            let resid = model_field(fit, "residuals")?
+            let call_v = if fit.kind == .List && fit.names.contains("call") { model_field(fit, "call")? } else { Value {} }
+            if resid.dim.len() == 2 && resid.dim[1] > 1 {
+                let n = resid.dim[0]
+                let m = resid.dim[1]
+                let row_names = axis_labels(resid, 0)
+                if row_names.is_empty() { row_names = Vec.from_fn(n) { i => "${i + 1}" } }
+                let resp_names = axis_labels(resid, 1)
+                let col_names: Vec<str> = []
+                let mat = Value { kind: .Double }
+                let is_inf = Value { kind: .Logical }
+                let cols: u64 = 0
+                for k in 0..m {
+                    let r_k = Value { kind: .Double, nums: resid.nums.slice(k * n, (k + 1) * n), names: row_names.clone() }
+                    let fit_k = fit.clone()
+                    let ridx = name_index(fit_k.names, "residuals", false)
+                    if ridx != NA_INDEX { fit_k.items[ridx] = r_k }
+                    let new_classes: Vec<str> = []
+                    for cls in fit_k.classes {
+                        if cls != "mlm" { new_classes.push(cls.clone()) }
+                    }
+                    fit_k.classes = new_classes
+                    let dfb = regression_influence("dfbetas", [fit_k.clone()], [""])?
+                    let dff = regression_influence("dffits", [fit_k.clone()], [""])?
+                    let covr = regression_influence("covratio", [fit_k.clone()], [""])?
+                    let cook = regression_influence("cooks.distance", [fit_k.clone()], [""])?
+                    let hat = regression_influence("hatvalues", [fit_k.clone()], [""])?
+                    let (_, p) = matrix_shape(dfb)?
+                    if k == 0 {
+                        let dfb_names = axis_labels(dfb, 1)
+                        cols = p + 4
+                        for j in 0..p {
+                            let cn = dfb_names.get_cloned(j) ?? "b${j + 1}"
+                            col_names.push("dfb.$cn")
+                        }
+                        col_names.push("dffit")
+                        col_names.push("cov.r")
+                        col_names.push("cook.d")
+                        col_names.push("hat")
+                        mat.nums = Vec.with_capacity(n * cols * m)
+                        is_inf.nums = Vec.with_capacity(n * cols * m)
+                    }
+                    let dff_thr = 3.0 * (p.to_f64() / std.num.max(1, n - p).to_f64()).sqrt()
+                    let cov_thr = 3.0 * p.to_f64() / std.num.max(1, n - p).to_f64()
+                    let hat_thr = 3.0 * p.to_f64() / std.num.max(1, n).to_f64()
+                    for j in 0..p {
+                        for i in 0..n {
+                            let v = dfb.nums[i + j * n]
+                            mat.nums.push(v)
+                            is_inf.nums.push(if v.abs() > 1.0 { 1.0 } else { 0.0 })
+                        }
+                    }
+                    for i in 0..n {
+                        let v = dff.nums[i]
+                        mat.nums.push(v)
+                        is_inf.nums.push(if v.abs() > dff_thr { 1.0 } else { 0.0 })
+                    }
+                    for i in 0..n {
+                        let v = covr.nums[i]
+                        mat.nums.push(v)
+                        is_inf.nums.push(if (1.0 - v).abs() > cov_thr { 1.0 } else { 0.0 })
+                    }
+                    for i in 0..n {
+                        let v = cook.nums[i]
+                        mat.nums.push(v)
+                        is_inf.nums.push(if v > 1.0 { 1.0 } else { 0.0 })
+                    }
+                    for i in 0..n {
+                        let v = hat.nums[i]
+                        mat.nums.push(v)
+                        is_inf.nums.push(if v > hat_thr { 1.0 } else { 0.0 })
+                    }
+                }
+                mat.dim = [n, cols, m]
+                is_inf.dim = [n, cols, m]
+                let dn = Value {
+                    kind: .List,
+                    items: [
+                        Value { kind: .Character, strings: row_names },
+                        Value { kind: .Character, strings: col_names },
+                        Value { kind: .Character, strings: resp_names },
+                    ],
+                }
+                mat.attrs.insert("dimnames", dn.clone())
+                is_inf.attrs.insert("dimnames", dn)
+                return Value { kind: .List, classes: ["infl"], names: ["infmat", "is.inf", "call"], items: [mat, is_inf, call_v] }
+            }
             let dfb = regression_influence("dfbetas", [fit.clone()], [""])?
             let dff = regression_influence("dffits", [fit.clone()], [""])?
             let covr = regression_influence("covratio", [fit.clone()], [""])?
@@ -1008,7 +1095,6 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
             label_matrix(mut mat, row_names.clone(), col_names.clone())
             label_matrix(mut is_inf, row_names, col_names)
-            let call_v = if fit.kind == .List && fit.names.contains("call") { model_field(fit, "call")? } else { Value {} }
             return Value { kind: .List, classes: ["infl"], names: ["infmat", "is.inf", "call"], items: [mat, is_inf, call_v] }
         }
         "proj" => {
