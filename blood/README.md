@@ -2,7 +2,7 @@
 
 This is an independent, partial R implementation. The parser, evaluator,
 bytecode compiler, numerical routines, package loader, virtual filesystem
-and SVG renderer are written in Blood. The CLI does not invoke Rust R,
+and graphics devices are written in Blood. The CLI does not invoke Rust R,
 GNU R, an external math library or a subprocess to evaluate R code. The
 package pins Blood 0.0.25 and the Blood project's CSV, regex and XZ packages. The toolchain is pre-alpha.
 
@@ -28,7 +28,17 @@ printf 'mean(1:10)\n' | ./rblood -
 The executable accepts one UTF-8 script, one expression string after `-e`,
 or stdin. Each invocation starts a new session. Visible expressions and
 explicit output go to stdout. Diagnostics go to stderr. The process exits
-with status 1 for a script error and 2 for incorrect usage.
+with status 1 for a script error and 2 for incorrect usage. Use `--args`
+after the script or expression to pass trailing arguments. For example,
+`./rblood -e 'commandArgs(TRUE)' --args one two` makes both words available
+to the guest.
+
+Embedded sessions accept input through `set_stdin(text)` and command-line
+arguments through `set_command_args(args)`. Include the `--args` separator
+when setting a full argument vector. Guest input is independent of browser
+commands. The default input is empty. Use `set_process_time(user, system,
+elapsed, children_user, children_system)` to supply the five values for
+`proc.time()`. They default to zero.
 
 ### Debug a script
 
@@ -42,15 +52,17 @@ For example, the following script stops before the assignment to `y`.
 At the first prompt, enter `x <- 10`, then `n`, then `y` to inspect the new
 local value. Use `s` to step into a closure, `f` to finish the current loop
 or function, `where` to show the call stack, `c` to continue, or `Q` to quit
-the current submission. Each input line is one submission. A paused frame
+the current submission. An incomplete expression continues on the next line. A paused frame
 shares its bindings with the command evaluator. Debugging can execute
 arbitrary R expressions with the same guest access as the script.
 
 Embedded sessions can supply a sequence with
 `session.set_debug_commands(["x <- 10", "n", "y", "c"])`. An empty queue
-continues automatically unless terminal input is enabled. Debug stops use
-the interpreter while retaining the function's compiled plan. Terminal mode
-also routes calls through source so explicit `browser()` calls can step.
+continues automatically unless terminal input is enabled. Source stepping retains the compiled plan.
+Use `--debug-bytecode` or `session.set_bytecode_debugging(true)` to step
+through compiled closures by GNU word offset and opcode. The internal
+`bcprofstart`, `bcprofcounts` and `bcprofstop` operations count executed VM
+instructions per session. They do not sample wall time.
 
 R file paths belong to the session. To move data across the host boundary,
 give the CLI a pair of paths for each file or use `--import-dir HOST GUEST`
@@ -256,6 +268,19 @@ bzip2 and raw LZMA2 payloads. Import dependencies into the same library
 or add their guest directories to `.libPaths()`. Guest code cannot load
 a shared library from the host.
 
+### Register a Blood routine
+
+`Session.register_routine` accepts a [BloodRoutine](routines/registry.blood)
+with a package name, symbol, interface, fixed arity and callback. A callback
+receives evaluated values and argument names. The package and interface
+must agree with the calling symbol. For `.C` and `.Fortran`, return a list
+of buffers in the original order with their original types and lengths.
+The registry checks the result before returning it to R.
+
+The [standard table](routines/catalog.blood) supplies built-in implementations.
+Use `getNativeSymbolInfo`, `getDLLRegisteredRoutines` or `is.loaded` to inspect
+the session. Registration never opens a host library.
+
 ## Test and compare
 
 Run all commands from this directory so fixture paths resolve correctly.
@@ -322,7 +347,10 @@ Time zone support uses a limited set of civil rules and lacks a full
 historical database. Some functions accept only common argument combinations.
 
 File operations are in memory. Multiple graphics devices can retain separate
-plot state. SVG is the file output format and `pdf(NULL)` discards output.
+plot state. File output supports SVG, PDF and PostScript. `pdf(NULL)` discards
+output. Recorded plots replay evaluated drawing commands at the target
+device size. Font metrics, transparency and shape rendering can differ
+between devices. Interactive windows and bitmap devices remain incomplete.
 
 The evaluator limits nesting to 160 and steps to five million per submission.
 Many vector operations cap dense lengths at ten million. Conversion from a

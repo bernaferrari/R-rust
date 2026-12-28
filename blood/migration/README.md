@@ -1,21 +1,50 @@
 # Remaining R work in Blood
 
-## Implementation since the audit
+## Source inventory at fc829b51b
 
-The TSV files below describe revision `9b477f14c`. Keep them as the baseline for a later comparison. The following changes are source milestones. Compilation, runtime behavior and numerical accuracy remain unverified.
+The implementation is incomplete. The current snapshot covers the Blood
+source at [fc829b51b](https://github.com/bernaferrari/R-rust/tree/fc829b51b/blood).
+Builds, tests and comparisons remain deferred.
 
-| Area | New implementation | Important limits |
+| Surface | Reference entries | Remaining source gaps |
+| --- | ---: | --- |
+| GNU internal functions | 561 | [60 names without a detected route](remaining-internal.tsv) |
+| Package routines | 445 | [270 registrations without a matching adapter](remaining-native.tsv) |
+| Previously absent public primitives | 20 | All 20 names now appear outside the candidate catalog. Calling semantics still need review. |
+
+For internals, the scan compared the names in [the catalog](../eval/catalog.blood)
+with selectors reachable from [internal dispatch](../eval/internal.blood),
+[adapter signatures](../eval/signatures.blood), [distribution families](../eval/internal_math.blood)
+and the four syntax handlers for Recall, eapply, withVisible and NextMethod.
+Name matches can include aliases and routes that forward to partial public
+implementations. Some names are platform-specific or refer to a different
+GNU source revision.
+
+For package routines, the scan matched the package, interface, symbol and
+arity in [the standard routine table](../routines/catalog.blood) against
+[native.tsv](native.tsv). The unmatched registrations include 104 in stats,
+38 in utils, 32 in grDevices, 21 in tools, 20 each in parallel and tcltk,
+19 in graphics and 16 in methods. Public R wrappers can sometimes bypass
+these registrations. The package export inventory has not been recounted.
+
+These counts measure source coverage. They cannot establish compatibility
+or be combined into a percentage. The usage columns retain the original
+audit's source and fixture counts.
+
+## Current implementation and limits
+
+| Area | Implemented in Blood | Remaining work |
 | --- | --- | --- |
-| Evaluator | [Tail transfers](../eval/tail.blood), [binding inspection](../eval/inspection.blood), [scripted and terminal debugging](../eval/debugger.blood), published tracebacks, [task callbacks](../eval/tasks.blood), [nested parse data and source text](../eval/source_refs.blood) | Active debugging uses the source interpreter. Commands accept one line at a time. Parse IDs and grammar labels can differ from GNU R. |
-| Internal functions | [Standard routes](../eval/standard.blood), active bindings, standard connections and [Bessel functions](../numeric/bessel.blood) cover the 23 previously blocked names. [Builtin enumeration](../eval/catalog.blood) filters the pinned GNU name list through the runtime registry. | The 23 names are a subset of all missing internals. Standard input currently reports EOF. Extreme orders and arguments need numerical checks. |
-| Base and models | [Data masks](../eval/data_calls.blood) support subset and transform. [Table methods](../tables/generics.blood) implement frame conversion, scaling and split replacement. [Model methods](../numeric/likelihood.blood) add likelihood, AIC, BIC, sequential and multiple-model linear ANOVA. | The single-model ANOVA path requires an lm fit. Analysis of deviance and additional S3 methods remain open. |
-| SEXP and ALTREP | [Deferred numeric strings](../altrep/deferred.blood), [base wrappers](../altrep/wrappers.blood), [shared guest mappings](../altrep/mapped_writes.blood), [registered classes](../altrep/classes.blood), [lazy run-length vectors](../altrep/runs.blood) and [cyclic attribute archives](../sexp/attribute_graph.blood) | Mappings use the virtual filesystem. Custom version 3 streams need registered Blood readers. No native library loading or raw host pointers. Dense cyclic snapshots remain unsupported. |
-| Numerical methods | [Symmetric rotations and Cholesky](../numeric/eigen.blood), [complex Schur iteration](../numeric/schur.blood), column-pivoted QR, full SVD bases, complex inverse functions, GLM standard errors and [optimizer directions](../optimization/directions.blood) | The algorithms are native Blood implementations. Pivoted QR retains the existing packed representation. Projected limited-memory BFGS shares a line search with the other gradient methods. |
-| Graphics | [Color conversion](../graphics/colors.blood), [grid and raster drawing](../graphics/grid.blood), and [multipage PDF and PostScript](../graphics/documents.blood) | The document writers translate the shapes emitted by the plotter, approximate curves and composite alpha onto white. Raster cells use nearest-neighbor drawing. Font metrics, transforms, replay and bitmap output remain incomplete. |
-
-The broader package and native routine migration stays separate. The grid registration here exposes the new drawing primitives.
+| Evaluator and VM | [Signatures](../eval/signatures.blood), [argument adapters](../eval/adapters.blood), recursive mapping with forwarded promises, constant pools, [multiline debugging and instruction stops](../eval/debugger.blood) | Validate promise forcing, argument defaults, nonlocal transfers, visibility and source references. Constant insertion expects a named buffer. Instruction profiling counts executions instead of timer samples. |
+| Packages and methods | [Routine registry](../routines/registry.blood), [live namespace registration](../packages/registration.blood), package export candidates, S4 class cache, S3 dispatch and method forwarding | Supply the remaining routines and exported closures, complete S4 metadata and method selection, and cover more installed namespace directives. Guest native library loading is outside the current interface. |
+| SEXP and streams | [Pairlist cell streams](../sexp/cell_stream.blood), promise and dots attributes, binding metadata, graph references and [cyclic attribute archives](../sexp/attribute_graph.blood) | The direct host reader handles dotted pairlist roots. Dense evaluator lists cannot preserve every nested improper tail or arbitrary cycle. Live resources need reconstruction. |
+| ALTREP | [Shared writable guest mappings](../altrep/mapped_writes.blood), registered classes, [lazy windows](../altrep/windows.blood), scalar run transforms and [bounded reductions](../altrep/reduce.blood) | General operations can still require dense expansion. Version 3 custom streams require a matching reader. Guest mappings do not expose host pointers. |
+| Numerics | [Complex QR](../numeric/complex_qr.blood), [complex SVD](../numeric/complex_svd.blood), [linear systems](../numeric/lapack.blood), [B-splines](../learning/bspline.blood), [stream jumps](../random/streams.blood) and rank samplers | Compare numerical tolerances, pivots, basis phases, degenerate inputs, tails and seeded draws. Sparse spline designs and many stats routines remain open. |
+| Graphics | [Recorded drawing commands](../graphics/display.blood), [graphics wrappers](../routines/graphics.blood), HCL, convex hulls, SVG, PDF and PostScript | Complete device operations, bitmap output, interactive events, font metrics, transforms and display list fidelity. |
+| Guest I/O | [Session input, timing and compression](../io/portable.blood), [path search](../io/glob.blood), raw search, file times and command arguments | Extend archive connections, time limits, locale and timezone support. Network, subprocess and GUI APIs need explicit host integration. |
 
 ## Original inventory
+
 
 Source audit at [9b477f14c](https://github.com/bernaferrari/R-rust/tree/9b477f14c). Start with **argument and binding inspection, missing base generics, and the internal dispatch table**. These affect interpreted code, imported bytecode and package closures together. This is a source inventory. No interpreter, fixture or oracle was run.
 
@@ -29,7 +58,9 @@ Source audit at [9b477f14c](https://github.com/bernaferrari/R-rust/tree/9b477f14
 
 The rows overlap. A missing adapter can affect many exported closures. A function implemented directly in Blood may work without the corresponding native entry point. Counts include conditional platform entries, package metadata and helpers. They cannot be added into a remaining function count or used as a conformance percentage.
 
-## Recommended order
+## Historical recommendations at 9b477f14c
+
+The sections below preserve the original findings. Use the current tables above for outstanding internal and native entries.
 
 ### 1. Repair evaluator and bytecode entry points
 

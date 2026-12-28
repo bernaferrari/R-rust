@@ -93,3 +93,19 @@ and values. This permits indexed reads, summaries, equality and re-encoding
 without allocating the expanded vector. Version 3 streams for these classes
 require the corresponding `rblood` readers. The [class cases](classes_tests.blood)
 include list access, invalid regions and cross-session decoding.
+
+## Optional operations for large vectors
+
+A class can provide `slice_state(state, start, count)` to represent a
+contiguous window in the same class. Indices start at zero. The result
+must describe exactly `count` elements. The `duplicate_state(state, deep)`
+hook uses the same class and preserves the original length. A `coerce`
+hook can return a value of the requested storage type or decline with
+`.None`. The `sorted` and `no_missing` hooks supply ordering and missingness
+information. See [AltClass](classes.blood) for the signatures.
+
+[Region summaries](reduce.blood) read numeric data in blocks of up to
+8,192 elements. Run-length vectors can instead use run counts as weights.
+[Scalar transforms and windows](windows.blood) can preserve compressed
+storage. Attributes, incompatible types and operations without a lazy
+implementation can still require expansion subject to the dense limit.
