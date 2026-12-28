@@ -273,7 +273,15 @@ priv fn complex_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error
         for k in 0..total {
             let r_na = re.len() > 0 && re.is_na(k % re.len())
             let i_na = im.len() > 0 && im.is_na(k % im.len())
-            if r_na || i_na { append_na(mut out); continue }
+            if r_na && i_na { append_na(mut out); continue }
+            if r_na || i_na {
+                let r = if r_na { std.f64.from_bits(NA_REAL_BITS) } else if re.len() > 0 { re.nums[k % re.len()] } else { 0.0 }
+                let v = if i_na { std.f64.from_bits(NA_REAL_BITS) } else if im.len() > 0 { im.nums[k % im.len()] } else { 0.0 }
+                out.mark_na(out.len())
+                out.nums.push(r)
+                out.imag.push(v)
+                continue
+            }
             let r = if re.len() > 0 { re.nums[k % re.len()] } else { 0.0 }
             let v = if im.len() > 0 { im.nums[k % im.len()] } else { 0.0 }
             out.nums.push(r)

@@ -67,6 +67,14 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
             out.imag.push(pair.1)
             continue
         }
+        if name == "Re" && x.kind == .Complex {
+            math_push(mut out, v, is_na_real(v) || (na && !im.is_nan() && v == 0.0 && im == 0.0))
+            continue
+        }
+        if name == "Im" && x.kind == .Complex {
+            math_push(mut out, im, is_na_real(im) || (na && !v.is_nan() && v == 0.0 && im == 0.0))
+            continue
+        }
         let result = match name {
             "Re" | "Conj" => v
             "Im" => im

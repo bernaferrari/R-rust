@@ -27,7 +27,7 @@ priv fn standard_extra_name(name: str) -> bool {
         "is.leaf" | "extractAIC" | "deviance.lm" | "qr.lm" |
         "StructTS" | "stl" | "poly" | "polym" | "update.formula" |
         "varimax" | "type.convert" | "attr.all.equal" | "all.equal.character" |
-        "all.equal.list" | "formatDL" | "contrasts<-" | "qr.Q" | "qr.R" |
+        "all.equal.list" | "formatDL" | "contrasts<-" |
         "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
         ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
@@ -281,6 +281,22 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return regression_builtin("qr.coef", [q, args[1].clone()], ["qr", "y"])?
         }
         "qr.X" => {
+            if model_field(args[0], "qr")?.kind == .Complex {
+                let qm = complex_qr_result("qr.Q", [args[0].clone()], [""])?
+                let rm = complex_qr_result("qr.R", [args[0].clone()], [""])?
+                let prod = matrix_product("%*%", qm, rm)?
+                let piv = model_field(args[0], "pivot")?
+                let (n, p) = matrix_shape(prod)?
+                let out = complex_zeros(n, p)?
+                for j in 0..p {
+                    let dst = piv.nums[j].to_u64() - 1
+                    for i in 0..n {
+                        out.nums[i + dst * n] = prod.nums[i + j * n]
+                        out.imag[i + dst * n] = prod.imag[i + j * n]
+                    }
+                }
+                return out
+            }
             let q = decode_qr(args[0])?
             return q_matrix(q, q.p)?
         }

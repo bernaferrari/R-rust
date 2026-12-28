@@ -94,8 +94,22 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
             if complex { out.imag.push(0.0) }
         } else if complex {
             let pair = complex_operation(op, a, ia, b, ib)
-            math_push(mut out, pair.0, x_na || y_na)
-            out.imag.push(pair.1)
+            if x_na || y_na {
+                out.mark_na(out.len())
+                let only_a_re = op is "+" | "-" && !y_na && x_na && is_na_real(a) && !is_na_real(ia)
+                let only_a_im = op is "+" | "-" && !y_na && x_na && !is_na_real(a) && is_na_real(ia)
+                let only_b_re = op is "+" | "-" && !x_na && y_na && is_na_real(b) && !is_na_real(ib)
+                let only_b_im = op is "+" | "-" && !x_na && y_na && !is_na_real(b) && is_na_real(ib)
+                let na_re = if only_a_re || only_b_re { std.f64.from_bits(NA_REAL_BITS) }
+                    else if only_a_im || only_b_im { pair.0 } else { 0.0 }
+                let na_im = if only_a_im || only_b_im { std.f64.from_bits(NA_REAL_BITS) }
+                    else if only_a_re || only_b_re { pair.1 } else { 0.0 }
+                out.nums.push(na_re)
+                out.imag.push(na_im)
+            } else {
+                out.nums.push(pair.0)
+                out.imag.push(pair.1)
+            }
         } else {
             math_push(mut out, real_operation(op, a, b), x_na || y_na)
         }

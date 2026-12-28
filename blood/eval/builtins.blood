@@ -203,7 +203,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if !(ordered && args.len() == 2 && (name is "==" | "!=" | "<" | "<=" | ">" | ">=")) {
             let cls_fn = if ordered { "Ops.ordered" } else { "Ops.factor" }
             let msg = if ordered { "'$name' is not meaningful for ordered factors" }
-                else { "'$name' not meaningful for factors" }
+                else { "‘$name’ not meaningful for factors" }
             let loc = Value {}
             if s.current_call is .Some(cid) && cid < s.code.len() {
                 let items: Vec<Value> = [symbol(cls_fn)]
@@ -386,6 +386,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 signal(mut s, "warning", "argument is not numeric or logical: returning NA")?
                 s.visible = true
                 return missing(.Double)
+            }
+            if name is "qr" | "qr.default" && !args.is_empty() && args[0].kind == .Character {
+                let loc = as_call([symbol("<-"), as_call([symbol("storage.mode"), symbol("x")], [])?, string("double")], [])?
+                let cond = simple_condition("warning", string("NAs introduced by coercion"), loc.clone())
+                signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
             numeric(name, args, names)?

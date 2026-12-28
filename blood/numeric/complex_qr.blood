@@ -125,9 +125,15 @@ priv fn complex_qr_result(name: str, args: Vec<Value>, names: Vec<str>) -> Value
         return out
     }
     if args.len() < 2 || n == 0 { fail Error { message: "missing or incompatible response" } }
+    if name is "qr.qy" | "qr.qty" && args[1].kind != .Complex {
+        fail Error { message: "complex matrix requires complex 'y'" }
+    }
+    if name is "qr.resid" | "qr.fitted" {
+        fail Error { message: "not implemented for complex QR" }
+    }
     finite_matrix_data(args[1])?
     let y = coerce_vector(args[1],.Complex)
-    y.dim = args[1].dim.clone()
+    y.dim = if args[1].dim.is_empty() && (name is "qr.qy" | "qr.qty" | "qr_qy_cmplx") { [n, 1] } else { args[1].dim.clone() }
     let transpose = if name == "qr_qy_cmplx" { condition_true(args[2])? } else { name != "qr.qy" }
     cx_apply_q(a,tau,mut y,transpose)?
     if name is "qr.qy" | "qr.qty" | "qr_qy_cmplx" { return y }

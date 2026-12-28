@@ -636,9 +636,15 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             for j in 0..k {
                 let m = sums[j] / counts[j]
                 means.push(m)
-                vars.push((ssqs[j] - counts[j] * m * m) / (counts[j] - 1.0))
+                vars.push(0.0)
                 grand += sums[j]
             }
+            for i in 0..n {
+                let g = (rhs.numeric_at(i) - 1.0).to_u64()
+                let d = lhs.numeric_at(i) - means[g]
+                vars[g] += d * d
+            }
+            for j in 0..k { vars[j] /= counts[j] - 1.0 }
             grand /= n.to_f64()
             let df1 = (k - 1).to_f64()
             if var_eq {
@@ -674,9 +680,9 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 num += w[j] * (means[j] - wm) * (means[j] - wm)
                 tmp += (1.0 - w[j] / wsum) * (1.0 - w[j] / wsum) / (counts[j] - 1.0)
             }
-            let denom = 1.0 + 2.0 * (k - 2).to_f64() / (k * k - 1).to_f64() * tmp
-            let fstat = (num / df1) / denom
-            let df2 = (k * k - 1).to_f64() / (3.0 * tmp)
+            tmp /= (k * k - 1).to_f64()
+            let fstat = num / (df1 * (1.0 + 2.0 * (k - 2).to_f64() * tmp))
+            let df2 = 1.0 / (3.0 * tmp)
             let pval = beta_probability(df2 / (df2 + df1 * fstat), df2 * 0.5, df1 * 0.5, true).exp()
             return Value {
                 kind: .List, classes: ["htest"],

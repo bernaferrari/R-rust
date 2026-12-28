@@ -25,7 +25,7 @@ priv fn s3_primitive(name: str) -> bool {
         "logLik" | "AIC" | "BIC" | "sigma" | "deviance" | "df.residual" | "nobs" |
         "confint" | "weights" | "chooseOpsMethod" | "rstandard" | "rstudent" |
         "cooks.distance" | "dffits" | "hatvalues" | "case.names" | "variable.names" |
-        "update" | "TukeyHSD" | "cophenetic"
+        "update" | "TukeyHSD" | "cophenetic" | "qr"
 }
 
 priv fn prefer_ops(mut s: Runtime, env: u64, x: Value, y: Value, left: S3Method, right: S3Method, reverse: bool) -> bool fails { Error, Jump } {

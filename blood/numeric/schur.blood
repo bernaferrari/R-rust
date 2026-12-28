@@ -164,7 +164,12 @@ priv fn schur_eigen(x: Value, only: bool, hermitian: bool) -> Value fails { Erro
         let j = i
         while j > 0 {
             let prev = s.h[order[j-1]*(n+1)]
-            let larger = if hermitian { z.real > prev.real } else { cx_abs(z) > cx_abs(prev) }
+            let larger = if hermitian { z.real > prev.real }
+                else {
+                    let dz = cx_abs(z)
+                    let dp = cx_abs(prev)
+                    if (dz - dp).abs() <= 1e-12 * dz.max(1.0) { z.real < prev.real } else { dz > dp }
+                }
             if !larger { break }
             let previous = order[j-1]
             order[j] = previous

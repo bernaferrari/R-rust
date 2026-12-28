@@ -214,7 +214,10 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
 // The strides represent transpose views, so crossprod and tcrossprod don't
 // allocate intermediate matrices.
 priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
-    if !x.is_numeric() || !y.is_numeric() { fail Error { message: "requires numeric/complex matrix/vector arguments" } }
+    let is_cx = x.kind == .Complex || y.kind == .Complex
+    if (!x.is_numeric() && x.kind != .Complex) || (!y.is_numeric() && y.kind != .Complex) {
+        fail Error { message: "requires numeric/complex matrix/vector arguments" }
+    }
     let (xr, xc) = if x.dim.len() == 2 { matrix_shape(x)? } else { (x.len(), 1u64) }
     let (yr, yc) = if y.dim.len() == 2 { matrix_shape(y)? } else { (y.len(), 1u64) }
     let trans_x = name == "crossprod" || (name == "%*%" && x.dim.len() != 2 && (y.dim.len() != 2 || x.len() == yr))
@@ -223,6 +226,29 @@ priv fn matrix_product(name: str, x: Value, y: Value) -> Value fails { Error } {
     let (height, cols) = if trans_y { (yc, yr) } else { (yr, yc) }
     if inner != height { fail Error { message: "non-conformable arguments" } }
     let size = matrix_count([rows, cols])?
+    if is_cx {
+        let out = Value { kind: .Complex, dim: [rows, cols], nums: Vec.with_capacity(size), imag: Vec.with_capacity(size) }
+        for j in 0..cols {
+            for i in 0..rows {
+                let re: f64 = 0.0
+                let im: f64 = 0.0
+                let na = false
+                for k in 0..inner {
+                    let a = if trans_x { k + i * xr } else { i + k * xr }
+                    let b = if trans_y { j + k * yr } else { k + j * yr }
+                    na = na || x.is_na(a) || y.is_na(b)
+                    let ar = x.nums[a]
+                    let ai = if x.kind == .Complex { x.imag[a] } else { 0.0 }
+                    let br = y.nums[b]
+                    let bi = if y.kind == .Complex { y.imag[b] } else { 0.0 }
+                    re += ar * br - ai * bi
+                    im += ar * bi + ai * br
+                }
+                if na { append_na(mut out) } else { out.nums.push(re); out.imag.push(im) }
+            }
+        }
+        return out
+    }
     let out = Value { kind: .Double, dim: [rows,cols], nums: Vec.with_capacity(size) }
     for j in 0..cols {
         for i in 0..rows {

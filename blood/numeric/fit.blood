@@ -117,11 +117,15 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
         }
         "qr" | "qr.default" => {
             if x.classes.contains("lm") { return model_field(x,"qr")? }
-            let largest = io_flag(args,names,"LAPACK",2,false)
-            let tol = math_arg(args,names,"tol",1,1e-7)?
             let design = x.clone()
             if design.dim.is_empty() { design.dim = [x.len(),1] }
             if design.kind == .Complex { return complex_qr(design)? }
+            if design.kind == .Null { fail Error { message: "unimplemented vector type 'NULL'" } }
+            let largest = io_flag(args,names,"LAPACK",2,false)
+            let tol = math_arg(args,names,"tol",1,1e-7)?
+            if design.kind == .Character {
+                fail Error { message: "NA/NaN/Inf in foreign function call (arg 1)" }
+            }
             let result = encode_qr(decompose_columns(design,tol,largest)?,false)
             if largest { result.attrs.insert("useLAPACK",logical(true)) }
             result
