@@ -336,7 +336,10 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
     let a = law.a
     let b = law.b
     let x = if law.discrete() { q.floor() } else { q }
-    if x.is_infinite() { return log_boundary(lower == (x > 0.0)) }
+    if x.is_infinite() {
+        if law.family == .Gamma && x > 0.0 && b.is_infinite() { return std.f64.NAN }
+        return log_boundary(lower == (x > 0.0))
+    }
     if law.discrete() && x < 0.0 { return log_boundary(!lower) }
     if law.ncp != 0.0 { return noncentral_value(law,x,false,lower) }
     match law.family {

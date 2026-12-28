@@ -310,6 +310,14 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
                     } else if ss == "Unicode" {
                         let hx = std.text.upper(std.text.fmt_hex_u64(cp.to_u64(), 4))
                         "<U+$hx>"
+                    } else if ss == "c99" {
+                        if cp <= 0xffff {
+                            let hx = std.text.lower(std.text.fmt_hex_u64(cp.to_u64(), 4))
+                            "\\u$hx"
+                        } else {
+                            let hx = std.text.lower(std.text.fmt_hex_u64(cp.to_u64(), 8))
+                            "\\U$hx"
+                        }
                     } else {
                         ss.clone()
                     }

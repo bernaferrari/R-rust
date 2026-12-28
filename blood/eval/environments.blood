@@ -94,6 +94,15 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
         s.frames.push(Frame { parent: .Some(1) })
         return list_environment(mut s,x,id)?
     }
+    if x.kind == .Character && x.len() == 1 && x.text(0) == "Autoloads" {
+        for fid in s.search {
+            if s.frames[fid].label == "Autoloads" { return Value { kind: .Environment, id: fid } }
+        }
+        let id = s.frames.len()
+        s.captures += 1
+        s.frames.push(Frame { parent: .Some(2), label: "Autoloads" })
+        return Value { kind: .Environment, id }
+    }
     if x.kind == .Character && x.len() == 1 && x.text(0).starts_with("package:") {
         let pkg = x.text(0)[8..].clone()
         if pkg == "base" { return Value { kind: .Environment, id: 2 } }

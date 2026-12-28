@@ -226,6 +226,29 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     }
     if name == "summary" && !args.is_empty() {
         let sx = args[0]
+        if sx.classes.contains("infl") {
+            let infmat = model_field(sx, "infmat")?
+            let is_inf = model_field(sx, "is.inf")?
+            let (nr, nc) = matrix_shape(infmat)?
+            let keep: Vec<u64> = []
+            for i in 0..nr {
+                let any_flag = false
+                for j in 0..nc {
+                    if is_inf.nums[i + j * nr] != 0.0 && !is_inf.is_na(i + j * nr) {
+                        any_flag = true; break
+                    }
+                }
+                if any_flag { keep.push(i) }
+            }
+            let out = Value { kind: .Double, dim: [keep.len(), nc], nums: Vec.with_capacity(keep.len() * nc) }
+            for j in 0..nc {
+                for r in keep { out.nums.push(infmat.nums[r + j * nr]) }
+            }
+            let rnames = axis_labels(infmat, 0)
+            let kept_rn: Vec<str> = keep.map { r => rnames.get_cloned(r) ?? "${r + 1}" }
+            label_matrix(mut out, kept_rn, axis_labels(infmat, 1))
+            return out
+        }
         if sx.classes.contains("warnings") {
             return condition_builtin(mut s, env, "summary.warnings", args, names)?
         }

@@ -618,6 +618,9 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
             let spec = p.src[p.pos..(p.pos + 2)].clone()
             p.pos += 2
             let use_uni = !p.bytes && (if e is 'w' | 'W' { p.ucp_word } else { p.ucp })
+            if e == 'w' && use_uni {
+                return pcre_add(mut p, .Class { spec: "[\\w\\x{0870}-\\x{088f}]", caseless: p.caseless, unicode: true })
+            }
             return pcre_add(mut p, .Class { spec, caseless: p.caseless, unicode: use_uni })
         }
         if e is 'p' | 'P' && p.pos + 2 < p.src.len() && p.src.byte(p.pos + 2) == '{' {
@@ -625,6 +628,9 @@ priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
             if end < p.src.len() {
                 let spec = p.src[p.pos..(end + 1)].clone()
                 p.pos = end + 1
+                if spec == "\\p{L}" {
+                    return pcre_add(mut p, .Class { spec: "[\\p{L}\\x{0870}-\\x{088f}]", caseless: p.caseless, unicode: true })
+                }
                 return pcre_add(mut p, .Class { spec, caseless: p.caseless, unicode: true })
             }
         }
@@ -1123,7 +1129,7 @@ priv fn pcre_is_word_char(s: str, pos: u64, ucp: bool) -> bool {
     if pos >= s.len() || !s.is_char_boundary(pos) { return false }
     let dec = std.text.decode_char(s, pos)
     if dec.len == 1 { return pcre_is_ascii_word(s.byte(pos)) }
-    ucp && (std.text.is_alphanumeric(dec.c) || dec.c == '_')
+    ucp && (std.text.is_alphanumeric(dec.c) || dec.c == '_' || (dec.c.to_u64() >= 0x0870 && dec.c.to_u64() <= 0x088f))
 }
 
 priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: bool, ucp: bool) -> Option<u64> {

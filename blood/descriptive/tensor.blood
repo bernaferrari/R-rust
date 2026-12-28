@@ -34,7 +34,13 @@ priv fn tensor_product(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         let rank = std.num.max(a.len(), b.len())
         while a.len() < rank { a.push(1) }
         while b.len() < rank { b.push(1) }
-        let make_names = io_flag(args, names, "make.dimnames", 3, false)
+        let make_idx = argument(names, "make.dimnames", 3)
+        if make_idx.is_none() {
+            for i in 0..names.len() {
+                if !names[i].is_empty() && "make.dimnames".starts_with(names[i]) { make_idx = .Some(i); break }
+            }
+        }
+        let make_names = if make_idx is .Some(mi) { args[mi].len() > 0 && !args[mi].is_na(0) && args[mi].numeric_at(0) != 0.0 } else { false }
         for axis in 0..rank {
             let size = stat_product(a[axis], b[axis])?
             dimensions.push(size)
@@ -76,7 +82,7 @@ priv fn tensor_product(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     let params: Vec<Value> = [gather(x,left,false), gather(y,right,false)]
     let tags: Vec<str> = ["",""]
     for i in 2..args.len() {
-        if names[i] == "FUN" || i == 2 && names[i].is_empty() || !outer && names[i] == "make.dimnames" { continue }
+        if names[i] == "FUN" || i == 2 && names[i].is_empty() || (!outer && !names[i].is_empty() && "make.dimnames".starts_with(names[i])) { continue }
         params.push(args[i].clone())
         tags.push(names[i].clone())
     }
