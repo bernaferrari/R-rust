@@ -128,6 +128,7 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
 
 priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if x.kind is .Language | .Symbol | .Expression { return string(deparse_value(x)) }
     if name == "format.data.frame" && x.len() == 0 { return x.clone() }
     let opts = vector_format_options(args, names)?
     let info = name == "format.info"

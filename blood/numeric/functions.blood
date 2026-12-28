@@ -233,7 +233,7 @@ priv fn complex_function(name: str, x: f64, y: f64, param: f64) -> (f64,f64) {
             let base = match name { "log2" => std.f64.ln(2.0), "log10" => std.f64.ln(10.0), _ => param.ln() }
             (x.hypot(y).ln()/base,y.atan2(x)/base)
         }
-        "exp" => (x.exp()*y.cos(),x.exp()*y.sin())
+        "exp" => if y == 0.0 { (x.exp(), y) } else { (x.exp()*y.cos(), x.exp()*y.sin()) }
         "sqrt" => {
             if x == 0.0 && y == 0.0 { return (0.0,y) }
             let a = (0.5*x.hypot(y)+0.5*x.abs()).sqrt()
@@ -244,10 +244,14 @@ priv fn complex_function(name: str, x: f64, y: f64, param: f64) -> (f64,f64) {
         "sinh" => (x.sinh()*y.cos(),x.cosh()*y.sin())
         "cosh" => (x.cosh()*y.cos(),x.sinh()*y.sin())
         "tan" => {
+            if y > 20.0 { return (0.0, 1.0) }
+            if y < -20.0 { return (0.0, -1.0) }
             let d = (2.0*x).cos()+(2.0*y).cosh()
             ((2.0*x).sin()/d,(2.0*y).sinh()/d)
         }
         _ => {
+            if x > 20.0 { return (1.0, 0.0) }
+            if x < -20.0 { return (-1.0, 0.0) }
             let d = (2.0*x).cosh()+(2.0*y).cos()
             ((2.0*x).sinh()/d,(2.0*y).sin()/d)
         }

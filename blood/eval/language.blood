@@ -23,9 +23,35 @@ priv fn quote_string(text: str) -> str {
     "\"$escaped\""
 }
 
+priv fn is_syntactic_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    if name is "if" | "else" | "repeat" | "while" | "function" | "for" | "in" | "next" | "break" |
+        "TRUE" | "FALSE" | "NULL" | "Inf" | "NaN" | "NA" | "NA_integer_" | "NA_real_" |
+        "NA_complex_" | "NA_character_" | "..." {
+        return false
+    }
+    let first = name.byte(0)
+    let ok_start = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '.'
+    if !ok_start { return false }
+    if first == '.' && name.len() > 1 {
+        let second = name.byte(1)
+        if second >= '0' && second <= '9' { return false }
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn quote_name(name: str) -> str {
+    if is_syntactic_name(name) { name.clone() } else { "`$name`" }
+}
+
 priv fn argument_text(name: str, value: str) -> str {
     if name.is_empty() { return value.clone() }
-    "$name = $value"
+    "${quote_name(name)} = $value"
 }
 
 priv fn call_text(head: str, fields: Vec<str>) -> str {
@@ -90,7 +116,8 @@ priv fn deparse_value(v: Value) -> str {
             return "$lhs $op $rhs"
         }
     }
-    if v.kind is .Language | .Expression | .Symbol | .Closure { return v.strings.get_cloned(0) ?? "" }
+    if v.kind is .Symbol { return quote_name(v.strings.get_cloned(0) ?? "") }
+    if v.kind is .Language | .Expression | .Closure { return v.strings.get_cloned(0) ?? "" }
     if v.kind is .Builtin { return ".Primitive(${quote_string(v.strings[0])})" }
     if v.len() == 0 { return "${storage_name(v.kind)}(0)" }
     if v.kind is .Environment { return "<environment>" }
@@ -148,9 +175,10 @@ priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { E
     for i in 1..items.len() {
         fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
     }
+    let head = if items[0].kind == .Symbol { items[0].text(0) } else { deparse_value(items[0]) }
     let text = if items.len() >= 3 && items[0].kind == .Symbol && items[0].text(0) == "function" {
         function_text(items[1],items[2])
-    } else { call_text(deparse_value(items[0]), fields) }
+    } else { call_text(head, fields) }
     let result = Value { kind: .Language, items, strings: [text] }
     for name in names { if !name.is_empty() { result.names = names.clone(); break } }
     result

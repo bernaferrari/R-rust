@@ -69,6 +69,32 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    if a.kind == .Complex || b.kind == .Complex {
+        if !(a.kind == .Complex || a.is_numeric()) || !(b.kind == .Complex || b.is_numeric()) { return string("Values differ") }
+        let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
+        let distance: f64 = 0.0
+        let scale: f64 = 0.0
+        let n: u64 = 0
+        for i in 0..a.len() {
+            if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
+            if a.is_na(i) || a.is_nan(i) { continue }
+            let ar = a.nums[i]
+            let ai = if a.kind == .Complex { a.imag[i] } else { 0.0 }
+            let br = b.nums[i]
+            let bi = if b.kind == .Complex { b.imag[i] } else { 0.0 }
+            if ar == br && ai == bi { continue }
+            if !ar.is_finite() || !ai.is_finite() || !br.is_finite() || !bi.is_finite() { return string("Non-finite values differ") }
+            distance += (ar - br).hypot(ai - bi)
+            scale += ar.hypot(ai)
+            n += 1
+        }
+        if n == 0 { return logical(true) }
+        let relative = scale > tolerance * n.to_f64()
+        let difference = distance / (if relative { scale } else { n.to_f64() })
+        if difference <= tolerance { return logical(true) }
+        let measure = if relative { "relative" } else { "absolute" }
+        return string("Mean $measure difference: ${decimal(difference, 7)}")
+    }
     if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
     let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
     let distance: f64 = 0.0

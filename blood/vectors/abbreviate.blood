@@ -95,11 +95,12 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
                     abbrev_remove_at(mut s, i)
                 }
             }
-            // 5. Remaining non-space chars from right to left (including word starts/uppercase)
+            // 5. Remaining non-space non-word-start chars from right to left
             i = s.len()
             while i > 1 && s.len() - nspace > minlen {
                 i -= 1
-                if !is_ascii_space_u32(s[i]) {
+                let prev_sp = is_ascii_space_u32(s[i - 1])
+                if !prev_sp && !is_ascii_space_u32(s[i]) {
                     abbrev_remove_at(mut s, i)
                 }
             }
@@ -206,53 +207,43 @@ priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     let abbr: Vec<str> = []
     if strict {
         for u in uniq { abbr.push(strip_string(u, minlen, use_classes)) }
-    } else if method == "both.sides" {
-        let rev_u: Vec<str> = uniq.map { u => rev_string(u) }
-        let cur: Vec<str> = []
-        for u in uniq { cur.push(strip_string(u, minlen, use_classes)) }
-        let ml = minlen
-        let both: u64 = 0
-        let max_len: u64 = 0
-        for u in uniq { if u.len() > max_len { max_len = u.len() } }
-        while abbrev_has_dups(cur) && ml < max_len {
-            let next_cur = cur.clone()
-            let counts: Map<str, u64> = Map.new()
-            for v in cur { counts.insert(v.clone(), (counts.lookup(v) ?? 0) + 1) }
-            if both % 2 == 0 {
-                for j in 0..uniq.len() {
-                    if (counts.lookup(cur[j]) ?? 0) > 1 {
-                        next_cur[j] = rev_string(strip_string(rev_u[j], ml + 1, use_classes))
-                    }
-                }
-            } else {
-                ml += 1
-                for j in 0..uniq.len() {
-                    if (counts.lookup(cur[j]) ?? 0) > 1 {
-                        next_cur[j] = strip_string(uniq[j], ml, use_classes)
-                    }
-                }
-            }
-            both += 1
-            cur = next_cur
-        }
-        abbr = cur
     } else {
-        let cur: Vec<str> = []
-        for u in uniq { cur.push(strip_string(u, minlen, use_classes)) }
+        let rev_u: Vec<str> = if method == "both.sides" { uniq.map { u => rev_string(u) } } else { [] }
+        let cur: Vec<str> = Vec.filled(uniq.len(), "")
+        let dup2: Vec<bool> = Vec.filled(uniq.len(), true)
         let ml = minlen
         let max_len: u64 = 0
         for u in uniq { if u.len() > max_len { max_len = u.len() } }
-        while abbrev_has_dups(cur) && ml < max_len {
-            ml += 1
-            let counts: Map<str, u64> = Map.new()
-            for v in cur { counts.insert(v.clone(), (counts.lookup(v) ?? 0) + 1) }
-            let next_cur = cur.clone()
+        loop {
             for j in 0..uniq.len() {
-                if (counts.lookup(cur[j]) ?? 0) > 1 {
-                    next_cur[j] = strip_string(uniq[j], ml, use_classes)
-                }
+                if dup2[j] { cur[j] = strip_string(uniq[j], ml, use_classes) }
             }
-            cur = next_cur
+            let seen: Map<str, bool> = Map.new()
+            let any_dup = false
+            for j in 0..uniq.len() {
+                let is_d = seen.lookup(cur[j]).is_some()
+                dup2[j] = is_d
+                if is_d { any_dup = true } else { seen.insert(cur[j].clone(), true) }
+            }
+            if !any_dup { break }
+            if method == "both.sides" {
+                for j in 0..uniq.len() {
+                    if dup2[j] { cur[j] = rev_string(strip_string(rev_u[j], ml, use_classes)) }
+                }
+                let seen2: Map<str, bool> = Map.new()
+                let any_dup2 = false
+                for j in 0..uniq.len() {
+                    let is_d = seen2.lookup(cur[j]).is_some()
+                    dup2[j] = is_d
+                    if is_d { any_dup2 = true } else { seen2.insert(cur[j].clone(), true) }
+                }
+                if !any_dup2 { break }
+            }
+            if ml >= max_len { break }
+            ml += 1
+            let dup_vals: Map<str, bool> = Map.new()
+            for j in 0..uniq.len() { if dup2[j] { dup_vals.insert(cur[j].clone(), true) } }
+            for j in 0..uniq.len() { if dup_vals.lookup(cur[j]).is_some() { dup2[j] = true } }
         }
         abbr = cur
     }

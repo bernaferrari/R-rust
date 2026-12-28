@@ -144,7 +144,8 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
                 _ => { append_na(mut out); return }
             }
         } else {
-            std.num.parse_f64(s) catch { std.Malformed { .. } => { append_na(mut out); return } }
+            if parse_hex_numeric(s) is .Some(hx) { hx }
+            else { std.num.parse_f64(s) catch { std.Malformed { .. } => { append_na(mut out); return } } }
         }
     } else {
         if v.mapping.is_some() || v.sequence.is_some() { v.numeric_at(i) } else { v.nums.get_cloned(i) ?? std.f64.NAN }
@@ -257,22 +258,53 @@ priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
 }
 
 priv fn complex_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let n = checked_length(numeric_arg(args, names, "length.out", 0, 0.0))?
-    let polar = argument(names, "modulus", 3).is_some() || argument(names, "argument", 4).is_some()
-    let a = argument(names, if polar { "modulus" } else { "real" }, if polar { 3 } else { 1 })
-    let b = argument(names, if polar { "argument" } else { "imaginary" }, if polar { 4 } else { 2 })
-    let x = if a is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
-    let y = if b is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
-    n = std.num.max(n, std.num.max(x.len(), y.len()))
+    let slots = match_evaluated(["length.out", "real", "imaginary", "modulus", "argument"], args, names)?
+    let polar = slots[3].is_some() || slots[4].is_some()
+    if !polar {
+        let n: u64 = if slots[0] is .Some(i) {
+            let lv = coerce_vector(args[i], .Double)
+            if lv.len() == 0 || lv.is_na(0) { fail Error { message: "invalid length" } }
+            checked_length(lv.nums[0].trunc())?
+        } else { 0u64 }
+        let re = if slots[1] is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
+        let im = if slots[2] is .Some(i) { coerce_vector(args[i], .Double) } else { Value {} }
+        let total = std.num.max(n, std.num.max(re.len(), im.len()))
+        let out = Value { kind: .Complex }
+        for k in 0..total {
+            let r_na = re.len() > 0 && re.is_na(k % re.len())
+            let i_na = im.len() > 0 && im.is_na(k % im.len())
+            if r_na || i_na { append_na(mut out); continue }
+            let r = if re.len() > 0 { re.nums[k % re.len()] } else { 0.0 }
+            let v = if im.len() > 0 { im.nums[k % im.len()] } else { 0.0 }
+            out.nums.push(r)
+            out.imag.push(v)
+        }
+        return out
+    }
+    let m = if slots[3] is .Some(i) { coerce_vector(args[i], .Double) } else { number(1.0) }
+    let a = if slots[4] is .Some(i) { coerce_vector(args[i], .Double) } else { number(0.0) }
+    let len_out: u64 = if slots[0] is .Some(i) {
+        let lv = coerce_vector(args[i], .Double)
+        if lv.len() == 0 { 0u64 }
+        else {
+            let v = lv.nums[0]
+            if lv.is_na(0) || !std.f64.is_finite(v) || v < 0.0 || v > MAX_LENGTH.to_f64() {
+                fail Error { message: "invalid 'length.out' value" }
+            }
+            v.trunc().to_u64()
+        }
+    } else { 0u64 }
+    let total = std.num.max(len_out, std.num.max(m.len(), a.len()))
     let out = Value { kind: .Complex }
-    for k in 0..n {
-        let i = k % std.num.max(1, x.len())
-        let j = k % std.num.max(1, y.len())
-        if x.is_na(i) || y.is_na(j) { append_na(mut out); continue }
-        let u = x.nums.get_cloned(i) ?? (if polar { 1.0 } else { 0.0 })
-        let v = y.nums.get_cloned(j) ?? 0.0
-        out.nums.push(if polar { u * v.cos() } else { u })
-        out.imag.push(if polar { u * v.sin() } else { v })
+    for k in 0..total {
+        if m.len() == 0 || a.len() == 0 { append_na(mut out); continue }
+        let mi = k % m.len()
+        let ai = k % a.len()
+        if m.is_na(mi) || a.is_na(ai) { append_na(mut out); continue }
+        let u = m.nums[mi]
+        let v = a.nums[ai]
+        out.nums.push(u * v.cos())
+        out.imag.push(u * v.sin())
     }
     out
 }

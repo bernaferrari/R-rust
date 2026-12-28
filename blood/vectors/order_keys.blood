@@ -23,11 +23,25 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
     for k in 0..keys.len() {
         let x = keys[k]
         if x.len() != n { fail Error { message: "argument lengths differ" } }
-        if !x.is_numeric() && !(x.kind is .Complex | .Character | .Raw | .Null) { fail Error { message: "invalid ordering key" } }
         if reverse.is_na(k%reverse.len()) { fail Error { message: "invalid 'decreasing' value" } }
     }
     let drop = missing_last.is_na(0)
     let last = !drop && condition_true(missing_last)?
+    let bad_k: Option<u64> = .None
+    for k in 0..keys.len() {
+        let x = keys[k]
+        if n > 1 && !x.is_numeric() && !(x.kind is .Complex | .Character | .Null) {
+            bad_k = .Some(k)
+            break
+        }
+    }
+    let cmp_keys = if bad_k is .Some(bk) {
+        if bk == 0 {
+            let op = if keys.len() == 1 { "orderVector1" } else { "listgreater" }
+            fail Error { message: "unimplemented type '${storage_name(keys[0].kind)}' in '$op'\n" }
+        }
+        keys.slice(0, bk)
+    } else { keys.clone() }
     let ix: Vec<u64> = []
     for i in 0..n {
         let skip = false
@@ -35,8 +49,15 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
         if !skip { ix.push(i) }
     }
     ix.sort_by { i,j =>
-        let cmp = compare_keys(keys,reverse,last,i,j)
+        let cmp = compare_keys(cmp_keys,reverse,last,i,j)
         if cmp is .Equal { i.cmp(j) } else { cmp }
+    }
+    if bad_k is .Some(bk) {
+        for p in 1..ix.len() {
+            if compare_keys(cmp_keys,reverse,last,ix[p-1],ix[p]) is .Equal {
+                fail Error { message: "unimplemented type '${storage_name(keys[bk].kind)}' in 'listgreater'\n" }
+            }
+        }
     }
     let out = Value { kind: .Integer,nums: ix.map { i => (i+1).to_f64() } }
     if groups {

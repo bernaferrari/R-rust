@@ -144,6 +144,9 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
             if data.is_na(0) { fail Error { message: "invalid value" } }
             let n = checked_length(data.nums.get_cloned(0) ?? -1.0)?
             let changed = gather(v, positions(n), true)
+            for i in v.len()..n {
+                if i < changed.name_na.len() { changed.name_na[i] = false }
+            }
             v = move changed
         }
         "storage.mode" | "mode" => {

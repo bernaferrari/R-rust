@@ -357,6 +357,12 @@ priv fn format_str_value(x: Value, depth: u64) -> str {
     if depth > 4 { return " .." }
     let pad = "  ".repeat(depth)
     if x.kind == .Null { return " NULL" }
+    if x.kind == .Symbol { return " symbol ${x.text(0)}" }
+    if x.kind == .Language {
+        let txt = deparse_value(x).replace("\n    ", "; ").replace("\n}", " }").replace("{; ", "{  ")
+        return " language $txt"
+    }
+    if x.kind == .Expression { return "  ${deparse_value(x)}" }
     if x.classes.contains("data.frame") {
         let nrows = if x.items.is_empty() { 0 } else { x.items[0].len() }
         let out = "'data.frame':\t$nrows obs. of  ${x.items.len()} variables:"

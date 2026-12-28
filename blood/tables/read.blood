@@ -22,12 +22,51 @@ priv fn table_text(mut files: Files, args: Vec<Value>, names: Vec<str>) -> str f
     std.text.from_utf8_slice(bytes[offset..size]) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" } }
 }
 
+priv fn parse_hex_numeric(s: str) -> Option<f64> {
+    let body = s.trim()
+    let neg = body.starts_with("-")
+    if neg || body.starts_with("+") { body = body[1..body.len()].clone() }
+    if !body.starts_with("0x") && !body.starts_with("0X") { return .None }
+    let hex = body[2..body.len()]
+    if hex.is_empty() { return .None }
+    let p_pos = hex.find("p") ?? (hex.find("P") ?? hex.len())
+    let mant_str = hex[0..p_pos]
+    let exp: i64 = if p_pos < hex.len() {
+        let e_opt: Option<i64> = try std.num.parse_i64(hex[p_pos + 1..hex.len()])
+        let .Some(e) = e_opt else { return .None }
+        e
+    } else { 0 }
+    let val: f64 = 0.0
+    let frac = false
+    let frac_scale: f64 = 1.0
+    let digits: u64 = 0
+    for i in 0..mant_str.len() {
+        let b = mant_str.byte(i)
+        if b == '.' { if frac { return .None }; frac = true; continue }
+        let d: i64 = if b >= '0' && b <= '9' { (b - '0').to_i64() }
+            else if b >= 'a' && b <= 'f' { (b - 'a').to_i64() + 10 }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_i64() + 10 }
+            else { return .None }
+        digits += 1
+        if frac {
+            frac_scale *= 16.0
+            val += d.to_f64() / frac_scale
+        } else {
+            val = val * 16.0 + d.to_f64()
+        }
+    }
+    if digits == 0 { return .None }
+    if exp != 0 { val *= 2.0f64.pow(exp.to_f64()) }
+    .Some(if neg { -val } else { val })
+}
+
 priv fn table_number(s: str, decimal_mark: str) -> Option<f64> {
     match s {
         "NaN" => .Some(std.f64.NAN)
         "+Inf" | "Inf" => .Some(std.f64.INFINITY)
         "-Inf" => .Some(std.f64.NEG_INFINITY)
         _ => {
+            if parse_hex_numeric(s) is .Some(hx) { return .Some(hx) }
             let normalized = if decimal_mark != "." { s.replace(decimal_mark, ".") } else { s.clone() }
             let parsed = try std.num.parse_f64(normalized)
             parsed.ok()
@@ -41,11 +80,16 @@ priv fn infer_column(values: Value, decimal_mark: str) -> Type {
     let real = true
     for i in 0..values.len() {
         if values.is_na(i) { continue }
-        let s = values.strings[i].trim()
+        let raw = values.strings[i]
+        let s = raw.trim()
         if s.is_empty() { continue }
         if !(s is "TRUE" | "T" | "FALSE" | "F") { boolean = false }
-        let n = std.num.parse_i64(s) ?? -2147483648
-        if n <= -2147483648 || n > 2147483647 { integral = false }
+        let trailing_ws = raw.ends_with(" ") || raw.ends_with("\t") || raw.ends_with("\r") || raw.ends_with("\n")
+        if trailing_ws { integral = false }
+        else {
+            let n = std.num.parse_i64(s) ?? -2147483648
+            if n <= -2147483648 || n > 2147483647 { integral = false }
+        }
         if table_number(s, decimal_mark).is_none() { real = false }
     }
     if boolean { .Logical } else if integral { .Integer } else if real { .Double } else { .Character }
