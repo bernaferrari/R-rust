@@ -308,10 +308,16 @@ priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value fails { 
 }
 
 priv fn internal_file_show(mut s: Runtime, a: Vec<Value>) -> Value fails { Error } {
-    if a.is_empty() || a[0].kind != .Character { fail Error { message: "invalid file.show arguments" } }
+    if a.is_empty() || a[0].kind != .Character || a[0].len() == 0 {
+        fail Error { message: "invalid filename specification" }
+    }
+    let delete_file = a.len() >= 4 && a[3].len() > 0 && !a[3].is_na(0) && a[3].numeric_at(0) != 0.0
     for path in a[0].strings {
         let text = file_text(s.heap.files, path)?
-        emit_output(mut s, text)?
+        emit_output(mut s, "$text\n")?
+        if delete_file {
+            let _ = remove_entry(mut s.heap.files, path, false)
+        }
     }
     s.visible = false
     Value {}

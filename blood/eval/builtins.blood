@@ -156,6 +156,32 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
         }
     }
+    if name is "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "round" | "signif" |
+        "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
+        "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" |
+        "gamma" | "lgamma" | "digamma" | "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" &&
+        !args.is_empty() && args[0].classes.contains("factor") {
+        let call = if s.current_call is .Some(cid) && cid < s.code.len() {
+            let items: Vec<Value> = [symbol("Math.factor")]
+            for ai in 1..s.code[cid].args.len() {
+                items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+            }
+            deparse_value(as_call(move items, [])?)
+        } else { "Math.factor(x)" }
+        fail Error { message: "‘$name’ not meaningful for factors", call }
+    }
+    if name == "relevel" && !args.is_empty() && args[0].classes.contains("factor") {
+        let call = if s.current_call is .Some(cid) && cid < s.code.len() {
+            let items: Vec<Value> = [symbol("relevel.factor")]
+            for ai in 1..s.code[cid].args.len() {
+                items.push(quoted(mut s, env, s.code[cid].args[ai], "quote", 0)?)
+            }
+            deparse_value(as_call(move items, [])?)
+        } else { "relevel.factor(x)" }
+        return factor_builtin(name, args, names) catch {
+            Error { message, .. } => fail Error { message, call }
+        }
+    }
     if name == "structure" {
         let has_dep = false
         for key in names {
@@ -314,6 +340,24 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return result
         }
         .Graphics => {
+            if name == "plot" && argument(names, "type", 2) is .Some(ti) && args[ti].kind == .Character && args[ti].len() > 0 {
+                let raw = args[ti].text(0)
+                if raw.len() > 1 {
+                    let loc = as_call([symbol("plot.xy"), symbol("xy"), symbol("type"), symbol("...")], [])?
+                    let msg = "plot type '$raw' will be truncated to first character"
+                    let cond = simple_condition("warning", string(msg), loc.clone())
+                    signal_resumable(mut s, cond, true, msg, loc, false)?
+                    let ch = raw[0..1].clone()
+                    if !(ch is "p" | "l" | "b" | "o" | "s" | "S" | "h" | "n" | "t" | "c") {
+                        fail Error { message: "invalid plot type '$ch'", call: "plot.xy(xy, type, ...)" }
+                    }
+                    let fixed = args.clone()
+                    fixed[ti] = string(ch)
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, name, fixed, names)?
+                    s.visible = graphics_visible(name, fixed, names)
+                    return result
+                }
+            }
             if name == "hist" && argument(names,"breaks",1) is .Some(i) && args[i].kind is .Closure | .Builtin {
                 let .Some(x) = argument(names,"x",0) else { fail Error { message: "missing histogram data" } }
                 let resolved = args.clone()

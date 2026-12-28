@@ -36,6 +36,9 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if name == "search" || name == "searchpaths" {
         let out = Value { kind: .Character }
         for id in s.search { out.strings.push(s.frames[id].label.clone()) }
+        if name == "search" && !out.strings.contains("package:datasets") && s.datasets.kind != .Null {
+            out.strings.push("package:datasets")
+        }
         return out
     }
     if name == "find" {

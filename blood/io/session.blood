@@ -97,8 +97,8 @@ priv fn connection_status(fs: Files, id: u64, rw: str) -> Value fails { Error } 
     let open = fs.connections[id].entry.is_some()
     if rw.is_empty() { return logical(open) }
     let mode = fs.connections[id].mode
-    if rw == "read" { return logical(open && connection_can_read(mode)) }
-    if rw == "write" { return logical(open && connection_can_write(mode)) }
+    if "read".starts_with(rw) { return logical(open && connection_can_read(mode)) }
+    if "write".starts_with(rw) { return logical(open && connection_can_write(mode)) }
     fail Error { message: "invalid 'rw' argument" }
 }
 

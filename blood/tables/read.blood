@@ -210,7 +210,10 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
 priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let .Some(k) = argument(names, "widths", 1) else { fail Error { message: "missing 'widths'" } }
     let widths = coerce_vector(args[k], .Integer)
-    if widths.len() == 0 || !widths.na.is_empty() { fail Error { message: "invalid widths" } }
+    if widths.len() == 0 {
+        fail Error { message: "invalid 'length.out' value", call: "rep_len(sep, length(first) - 1L)" }
+    }
+    if !widths.na.is_empty() { fail Error { message: "invalid widths" } }
     let columns: Vec<Value> = []
     for width in widths.nums { if width >= 0.0 { columns.push(Value { kind: .Character }) } }
     if columns.is_empty() { fail Error { message: "no columns to read" } }

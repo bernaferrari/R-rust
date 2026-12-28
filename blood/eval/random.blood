@@ -91,7 +91,9 @@ priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<s
             if w > 0.0 { positive += 1 }
             weights.push(w)
         }
-        if positive == 0 || (!replace && positive < size) { fail Error { message: "too few positive probabilities" } }
+        if positive == 0 || (!replace && positive < size) {
+            fail Error { message: "too few positive probabilities", call: "sample.int(length(x), size, replace, prob)" }
+        }
     }
     let pool: Vec<u64> = []
     if !replace || !weights.is_empty() { pool = Vec.from_fn(n) { i => i } }
