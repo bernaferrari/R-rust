@@ -401,7 +401,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 for i in 0..args[0].len() {
                     if args[0].is_na(i) || args[0].is_nan(i) { continue }
                     let xv = args[0].numeric_at(i)
-                    if xv.is_finite() && xv != xv.round_ties_even() {
+                    if xv >= 0.0 && xv.is_finite() && xv != xv.round_ties_even() {
                         signal(mut s, "warning", "non-integer x = ${std.text.fmt_f64_fixed_ties_even(xv, 6)}")?
                     }
                 }

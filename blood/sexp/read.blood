@@ -122,8 +122,9 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
         .Complex(values) => {
             out.kind = .Complex
             for z in values {
-                if is_na_real(z.real) || is_na_real(z.imaginary) { append_na(mut out) }
-                else { out.nums.push(z.real); out.imag.push(z.imaginary) }
+                if is_na_real(z.real) || is_na_real(z.imaginary) { out.mark_na(out.len()) }
+                out.nums.push(z.real)
+                out.imag.push(z.imaginary)
             }
         }
         .Raw(values) => { out.kind = .Raw; out.nums = values.map { b => b.to_f64() } }

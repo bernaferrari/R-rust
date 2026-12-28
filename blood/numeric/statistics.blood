@@ -125,10 +125,11 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
         for i in skip..(n - skip) { accumulate_number(mut total, sorted[i]) }
         return number(accumulated_number(total) / (n - 2 * skip).to_f64())
     }
-    if math_arg(args, names, "type", std.u64.MAX, 7.0)? != 7.0 { fail Error { message: "only quantile type 7 is supported" } }
+    let qtype = math_arg(args, names, "type", std.u64.MAX, 7.0)?.round_ties_even().to_i64()
+    if qtype < 1 || qtype > 9 { fail Error { message: "quantile type must be between 1 and 9" } }
     if name == "IQR" {
         if n == 0 { return missing(.Double) }
-        return number(type_seven(sorted, 0.75) - type_seven(sorted, 0.25))
+        return number(sample_quantile(sorted, 0.75, qtype) - sample_quantile(sorted, 0.25, qtype))
     }
     let probs = if argument(names, "probs", 1) is .Some(k) { args[k].clone() }
         else { Value { kind: .Double, nums: [0.0, 0.25, 0.5, 0.75, 1.0] } }
@@ -138,17 +139,48 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
     for i in 0..probs.len() {
         let p = probs.nums[i]
         if p < 0.0 || p > 1.0 { fail Error { message: "'probs' outside [0,1]" } }
-        if probs.is_na(i) || p.is_nan() || n == 0 { append_na(mut out) } else { out.nums.push(type_seven(sorted, p)) }
-        if named { out.names.push(if probs.is_na(i) { "NA" } else { "${number(p * 100.0).text(0)}%" }) }
+        if probs.is_na(i) || p.is_nan() || n == 0 { append_na(mut out) }
+        else { out.nums.push(sample_quantile(sorted, p, qtype)) }
+        if named { out.names.push(if probs.is_na(i) || p.is_nan() { "" } else { "${number(p * 100.0).text(0)}%" }) }
     }
     out
 }
 
-priv fn type_seven(sorted: Vec<f64>, p: f64) -> f64 {
-    let offset = (sorted.len() - 1).to_f64() * p
-    let lo = offset.floor().to_u64()
-    let hi = offset.ceil().to_u64()
-    if lo == hi || sorted[lo] == sorted[hi] { return sorted[lo] }
-    let part = offset - lo.to_f64()
-    (1.0 - part) * sorted[lo] + part * sorted[hi]
+priv fn sample_quantile(sorted: Vec<f64>, p: f64, qtype: i64) -> f64 {
+    let n = sorted.len()
+    let nf = n.to_f64()
+    let fuzz = 4.0 * std.f64.EPSILON
+    if qtype <= 3 {
+        let nppm = nf * p + (if qtype == 3 { -0.5 } else { 0.0 })
+        let j = nppm.floor()
+        let h: f64 = if qtype == 1 {
+            if nppm > j { 1.0 } else { 0.0 }
+        } else if qtype == 2 {
+            ((if nppm > j { 1.0 } else { 0.0 }) + 1.0) * 0.5
+        } else {
+            let ji = j.to_i64()
+            if nppm != j || (ji % 2 != 0) { 1.0 } else { 0.0 }
+        }
+        let idx = j.to_i64()
+        let lo = if idx <= 0 { sorted[0] } else if idx >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64() - 1] }
+        let hi = if idx + 1 <= 0 { sorted[0] } else if idx + 1 >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64()] }
+        if h == 0.0 { return lo }
+        if h == 1.0 { return hi }
+        return if lo == hi { lo } else { (1.0 - h) * lo + h * hi }
+    }
+    let a: f64 = match qtype { 4 => 0.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
+    let b: f64 = match qtype { 4 => 1.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
+    let nppm = a + p * (nf + 1.0 - a - b)
+    let j = (nppm + fuzz).floor()
+    let h = nppm - j
+    if h.abs() < fuzz { h = 0.0 }
+    let idx = j.to_i64()
+    let lo = if idx <= 0 { sorted[0] } else if idx >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64() - 1] }
+    let hi = if idx + 1 <= 0 { sorted[0] } else if idx + 1 >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64()] }
+    if h == 0.0 { return lo }
+    if h == 1.0 { return hi }
+    if lo == hi { return lo }
+    (1.0 - h) * lo + h * hi
 }
+
+priv fn type_seven(sorted: Vec<f64>, p: f64) -> f64 { sample_quantile(sorted, p, 7) }

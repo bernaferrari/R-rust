@@ -121,14 +121,25 @@ priv fn deparse_value(v: Value) -> str {
     if v.kind is .Builtin { return ".Primitive(${quote_string(v.strings[0])})" }
     if v.len() == 0 { return "${storage_name(v.kind)}(0)" }
     if v.kind is .Environment { return "<environment>" }
+    let has_non_na = false
+    for i in 0..v.len() { if !v.is_na(i) { has_non_na = true; break } }
+    let has_na_name = false
+    for i in 0..v.name_na.len() { if v.name_na[i] { has_na_name = true; break } }
+    let int_seq = false
+    if v.kind is .Integer && v.na.is_empty() && v.len() > 1 {
+        let by = v.nums[1] - v.nums[0]
+        let ok = by.abs() == 1.0
+        for i in 1..v.len() { if v.nums[i] != v.nums[i-1] + by { ok = false; break } }
+        int_seq = ok
+    }
     let fields: Vec<str> = []
     for i in 0..v.len() {
         let text = if v.is_na(i) {
             match v.kind {
-                .Integer => "NA_integer_"
-                .Character => "NA_character_"
-                .Double => "NA_real_"
-                .Complex => "NA_complex_"
+                .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
+                .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
+                .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
+                .Complex => if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
                 _ => "NA"
             }
         } else {
@@ -140,16 +151,31 @@ priv fn deparse_value(v: Value) -> str {
                 _ => v.text(i)
             }
         }
-        fields.push(argument_text(v.names.get_cloned(i) ?? "", text))
+        let nm = if i < v.name_na.len() && v.name_na[i] { "" } else { v.names.get_cloned(i) ?? "" }
+        fields.push(argument_text(nm, text))
     }
     if v.kind is .List { return call_text(if v.pairlist { "pairlist" } else { "list" }, fields) }
     if v.kind is .Raw { return "as.raw(${call_text("c", fields)})" }
     if v.len() == 1 && v.names.is_empty() { return fields[0].clone() }
-    if v.kind is .Integer && v.names.is_empty() && v.na.is_empty() && v.len() > 1 {
-        let by = v.nums[1] - v.nums[0]
-        let sequence = by.abs() == 1.0
-        for i in 1..v.len() { if v.nums[i] != v.nums[i-1] + by { sequence = false; break } }
-        if sequence { return "${v.text(0)}:${v.text(v.len()-1)}" }
+    if int_seq && v.names.is_empty() { return "${v.text(0)}:${v.text(v.len()-1)}" }
+    if int_seq && !v.names.is_empty() && v.names.len() == v.len() && !has_na_name {
+        let nms = v.names.map { nm => quote_string(nm) }
+        return "structure(${v.text(0)}:${v.text(v.len()-1)}, names = ${call_text("c", nms)})"
+    }
+    if has_na_name && v.names.len() == v.len() {
+        let bare: Vec<str> = []
+        let nms: Vec<str> = []
+        for i in 0..v.len() {
+            let text = if v.is_na(i) {
+                if has_non_na && v.len() > 1 { "NA" }
+                else { match v.kind { .Integer => "NA_integer_", .Character => "NA_character_", .Double => "NA_real_", .Complex => "NA_complex_", _ => "NA" } }
+            } else {
+                match v.kind { .Character => quote_string(v.text(i)), .Integer => "${v.text(i)}L", .Raw => "0x${v.text(i)}", _ => v.text(i) }
+            }
+            bare.push(text)
+            if i < v.name_na.len() && v.name_na[i] { nms.push("NA") } else { nms.push(quote_string(v.names[i])) }
+        }
+        return "structure(${call_text("c", bare)}, names = ${call_text("c", nms)})"
     }
     call_text("c", fields)
 }
@@ -293,7 +319,18 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "is.call" => logical(x.kind is .Language)
         "is.language" => logical(x.kind is .Symbol | .Language | .Expression)
         "is.expression" => logical(x.kind == .Expression && x.bytecode.is_none())
-        "deparse1" | "deparse" => string(deparse_value(x))
+        "deparse1" | "deparse" => {
+            if name == "deparse" && argument(names, "control", 2) is .Some(ci) && args[ci].kind == .Character {
+                let want_quote = false
+                for k in 0..args[ci].len() {
+                    if args[ci].text(k) is "all" | "quoteExpressions" { want_quote = true; break }
+                }
+                if want_quote && x.kind is .Language | .Symbol {
+                    return string("quote(${deparse_value(x)})")
+                }
+            }
+            string(deparse_value(x))
+        }
         "source" | "sys.source" | "dget" => {
             let path = canonical(s.heap.files, x.text(0))
             let text = file_text(s.heap.files, path)?
