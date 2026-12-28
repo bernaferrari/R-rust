@@ -12,7 +12,7 @@ test "CALL uses the resolved function and MAKEPROM uses the nested program" {
 
 test "compiled promises survive closure capture and graph serialization without forcing" {
     let s = Session.new()
-    let result = s.run("hold <- function(x) function() list(substitute(x), x); arg <- .Internal(mkCode(c(12L,16L,1L,1L),list(quote(unbound),17L))); b <- .Internal(mkCode(c(12L,23L,1L,29L,2L,38L,3L,1L),list(NULL,quote(hold),arg,quote(hold(unbound))))); h <- unserialize(serialize(eval(b),NULL)); h()")?
+    let result = s.run("hold <- function(x) function() list(substitute(x, parent.env(environment())), x); arg <- .Internal(mkCode(c(12L,16L,1L,1L),list(quote(unbound),17L))); b <- .Internal(mkCode(c(12L,23L,1L,29L,2L,38L,3L,1L),list(NULL,quote(hold),arg,quote(hold(unbound))))); h <- unserialize(serialize(eval(b),NULL)); h()")?
     assert same_value(result.items[0],symbol("unbound"))
     assert same_value(result.items[1],integer(17))
     let forced = s.run("k <- unserialize(serialize(h,NULL)); k()")?

@@ -155,8 +155,8 @@ priv fn memory_codec(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         bytes = Vec.from_fn(text.len()) { i => text.byte(i) }
     } else if source.kind == .Raw { bytes = source.nums.map { n => n.to_u8() } }
     else { fail Error { message: "expected raw data" } }
-    let codec = if args.len() >= 2 && args[1].is_numeric() {
-        match internal_natural(args[1])? {
+    let codec = match argument(names,"type",1) {
+        .Some(i) if args[i].kind is .Integer | .Double => match internal_natural(args[i])? {
             1 => "none"
             2 => "gzip"
             3 => "bzip2"
@@ -164,7 +164,9 @@ priv fn memory_codec(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
             5 if !encode => "unknown"
             _ => fail Error { message: "unsupported compression method" }
         }
-    } else { io_string(args,names,"type",1,if encode { "gzip" } else { "unknown" }) }
+        .Some(_) => io_string(args,names,"type",1,if encode { "gzip" } else { "unknown" })
+        .None => if encode { "gzip" } else { "unknown" }
+    }
     if !encode && codec == "unknown" {
         codec = if is_bzip2(bytes) { "bzip2" }
             else if bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd { "xz" }

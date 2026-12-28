@@ -50,7 +50,8 @@ test "log probabilities avoid cancellation and underflow" {
 }
 
 test "studentized range probabilities and secant quantiles" {
-    assert !is_distribution("dtukey")
+    assert is_distribution("dtukey")
+    assert (distribution_scalar("dtukey", [3.151064, 2.0, 10.0, 1.0])? - 0.05994143).abs() < 1e-6
     assert (distribution_scalar("ptukey", [2.0, 2.0, 10.0])? - 0.8123301).abs() < 5e-8
     assert (distribution_scalar("qtukey", [0.95, 2.0, 10.0])? - 3.151064).abs() < 5e-7
     assert (distribution_scalar("qtukey", [0.5, 4.0, 21.0, 2.0])? - 2.532997277437).abs() < 1e-12

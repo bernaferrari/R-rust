@@ -5,7 +5,7 @@ namespace rblood
 // closure, so subsequent edits to the caller's vectors have no effect.
 priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, right: bool, empirical: bool) -> Value fails { Error, Jump } {
     let scope = s.frames.len()
-    let frame = Frame {}
+    let frame = Frame { parent: .Some(2) }
     frame.locals.insert("x", stored_binding(mut s.heap,move knots)?)
     frame.locals.insert("y", stored_binding(mut s.heap,move levels)?)
     frame.locals.insert("right", stored_binding(mut s.heap,logical(right))?)
