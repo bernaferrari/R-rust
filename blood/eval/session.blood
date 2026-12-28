@@ -233,6 +233,7 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
     for root in roots {
         defer unwind_internal(mut s.runtime,0)
         s.runtime.pending_trace.clear()
+        s.runtime.interrupts_suspended = false
         value = eval_submission(mut s.runtime,root) catch {
             Jump.Reported(e) => { publish_traceback(mut s.runtime); fail e }
             Jump.AbortBrowser => fail Error { message: "browser quit" }
@@ -446,7 +447,7 @@ priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Ju
         .Constant => s.literals[node.literal].clone()
         .Number | .Integer | .Imaginary | .String | .Missing => {
             let v = literal_value(node)?
-            if node.kind == .Integer && v.kind == .Double {
+            if node.l_suffix || (node.kind == .Integer && v.kind == .Double) {
                 let msg = "non-integer value ${node.text}L qualified with L; using numeric value"
                 let cond = simple_condition("warning", string(msg), Value {})
                 signal_resumable(mut s, cond, true, msg, Value {}, false)?

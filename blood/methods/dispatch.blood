@@ -102,7 +102,7 @@ priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec
 }
 
 priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { Error, Jump } {
-    let .Some(g) = s.methods.generics.lookup(key) else { fail Error { message:"no generic function '$key' is defined" } }
+    let .Some(g) = s.methods.generics.lookup(key) else { fail Error { message:"call to standardGeneric(\"$key\") apparently not from the body of that generic function" } }
     if env==0 || env>=s.frames.len() || s.frames[env].function_id.is_none() {
         fail Error { message:"'standardGeneric' called from outside a generic function" }
     }

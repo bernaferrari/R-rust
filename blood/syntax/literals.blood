@@ -88,6 +88,7 @@ priv fn number(source: str, mut i: u64) -> Token fails { Error } {
         if n >= 0.0 && n == n.to_i32().to_f64() {
             return Token { offset, tag: .Integer, text: "${n.to_i32()}" }
         }
+        return Token { offset, tag: .Number, text, l_suffix: true }
     } else if byte(source, i) == 'i' {
         i += 1
         return Token { offset, tag: .Imaginary, text }

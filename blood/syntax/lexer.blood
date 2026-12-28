@@ -16,6 +16,7 @@ priv struct Token {
     tag: Tag
     text: str
     offset: u64
+    l_suffix: bool = false
 }
 
 priv fn byte(source: str, i: u64) -> u8 {

@@ -471,7 +471,12 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "na.action" => {
             if args.is_empty() { return Value {} }
-            return args[0].attrs.lookup("na.action") ?? Value {}
+            if args[0].attrs.lookup("na.action") is .Some(v) { return v }
+            if args[0].kind == .List {
+                let idx = name_index(args[0].names, "na.action", false)
+                if idx != NA_INDEX { return args[0].items[idx].clone() }
+            }
+            return Value {}
         }
         "nobs" => return regression_builtin("nobs", args, names)?
         _ => fail Error { message: "unknown stats helper '$name'" }
