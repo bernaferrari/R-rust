@@ -67,8 +67,7 @@ priv fn lookup_position(mut s: Runtime, caller: u64, x: Value) -> u64 fails { Er
         if x.len() != 1 { fail Error { message: "invalid 'pos' argument" } }
         let pos = stack_index(x,"pos")?
         if pos == -1 { return caller }
-        if pos <= 0 || pos.to_u64() > s.search.len() { fail Error { message: "invalid 'pos' argument" } }
-        return s.search[pos.to_u64()-1]
+        return search_pos_frame(s, pos)?
     }
     if x.kind is .Environment | .List { return as_environment(mut s,"as.environment",[x.clone()])?.id }
     let i = search_index(s,x)?

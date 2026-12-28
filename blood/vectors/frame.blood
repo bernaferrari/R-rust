@@ -243,10 +243,11 @@ priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
     }
     for i in 0..v.nums.len() {
         if v.is_na(i) { continue }
-        if !(v.nums[i] >= 1.0 && v.nums[i] <= codes.len().to_f64()) { fail Error { message: "malformed factor" } }
-        let code = codes[v.nums[i].to_u64() - 1]
-        if code == 0 { v.mark_na(i) }
-        v.nums[i] = code.to_f64()
+        if v.nums[i] >= 1.0 && v.nums[i] <= codes.len().to_f64() {
+            let code = codes[v.nums[i].to_u64() - 1]
+            if code == 0 { v.mark_na(i) }
+            v.nums[i] = code.to_f64()
+        }
     }
     v.levels = move distinct
     v.missing_level = .None

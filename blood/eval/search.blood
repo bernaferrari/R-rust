@@ -16,6 +16,20 @@ priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {
     }
 }
 
+priv fn has_datasets_slot(s: Runtime) -> bool {
+    s.datasets.kind != .Null || !s.dataset_bytes.is_empty()
+}
+
+priv fn search_pos_frame(s: Runtime, pos: i64) -> u64 fails { Error } {
+    let extra: u64 = if has_datasets_slot(s) { 1 } else { 0 }
+    let total = s.search.len() + extra
+    if pos <= 0 || pos.to_u64() > total { fail Error { message: "invalid 'pos' argument" } }
+    let idx = pos.to_u64() - 1
+    if extra == 1 && idx + 1 == total { return s.search[s.search.len() - 1] }
+    if extra == 1 && idx + 2 == total { return s.search[s.search.len() - 1] }
+    s.search[idx]
+}
+
 priv fn search_index(s: Runtime, value: Value) -> u64 fails { Error } {
     if value.kind == .Character && value.len() == 1 {
         let label = value.text(0)
@@ -26,7 +40,13 @@ priv fn search_index(s: Runtime, value: Value) -> u64 fails { Error } {
     }
     if value.len() == 1 && value.is_numeric() && !value.is_na(0) {
         let pos = value.nums[0]
-        if pos >= 1.0 && pos <= s.search.len().to_f64() { return pos.to_u64()-1 }
+        let extra: u64 = if has_datasets_slot(s) { 1 } else { 0 }
+        let total = s.search.len() + extra
+        if pos >= 1.0 && pos <= total.to_f64() {
+            let idx = pos.to_u64() - 1
+            if extra == 1 && idx + 1 >= s.search.len() { return s.search.len() - 1 }
+            return idx
+        }
     }
     fail Error { message: "invalid 'pos' argument" }
 }
@@ -36,8 +56,11 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if name == "search" || name == "searchpaths" {
         let out = Value { kind: .Character }
         for id in s.search { out.strings.push(s.frames[id].label.clone()) }
-        if name == "search" && !out.strings.contains("package:datasets") && s.datasets.kind != .Null {
-            out.strings.push("package:datasets")
+        if has_datasets_slot(s) && !out.strings.contains("package:datasets") && !out.strings.is_empty() {
+            let last = out.strings.len() - 1
+            let base_lbl = out.strings[last].clone()
+            out.strings[last] = "package:datasets"
+            out.strings.push(base_lbl)
         }
         return out
     }

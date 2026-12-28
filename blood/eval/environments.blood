@@ -79,8 +79,7 @@ priv fn as_environment(mut s: Runtime, name: str, args: Vec<Value>) -> Value fai
                 s.captures += 1
                 s.frames[s.stack[s.stack.len()-1]].caller
             } else {
-                if position <= 0 || position.to_u64() > s.search.len() { fail Error { message: "invalid 'pos' argument" } }
-                s.search[position.to_u64()-1]
+                search_pos_frame(s, position)?
             }
             out.items.push(Value { kind: .Environment,id })
         }

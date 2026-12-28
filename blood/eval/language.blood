@@ -27,7 +27,7 @@ priv fn is_syntactic_name(name: str) -> bool {
     if name.is_empty() { return false }
     if name is "if" | "else" | "repeat" | "while" | "function" | "for" | "in" | "next" | "break" |
         "TRUE" | "FALSE" | "NULL" | "Inf" | "NaN" | "NA" | "NA_integer_" | "NA_real_" |
-        "NA_complex_" | "NA_character_" | "..." {
+        "NA_complex_" | "NA_character_" {
         return false
     }
     let first = name.byte(0)
@@ -77,6 +77,7 @@ priv fn call_text(head: str, fields: Vec<str>) -> str {
     if head == "while" && fields.len() == 2 { return "while (${fields[0]}) ${fields[1]}" }
     if head == "for" && fields.len() == 3 { return "for (${fields[0]} in ${fields[1]}) ${fields[2]}" }
     if head is "break" | "next" && fields.is_empty() { return head.clone() }
+    if head == "?" { return "`?`(${std.text.join(fields, ", ")})" }
     "$head(${std.text.join(fields, ", ")})"
 }
 
@@ -418,7 +419,7 @@ priv fn wrap_dump(text: str) -> str {
             if b == 92 { escaped = true }
             else if b == quote { quote = 0 }
         } else if b == 34 || b == 39 || b == 96 { quote = b }
-        else if b == 44 && i < text.len() && text.byte(i) == 32 && i-start > 60 {
+        else if b == 44 && i < text.len() && text.byte(i) == 32 && i - start > 60 {
             i += 1
             out.push(text[start..i])
             out.push("\n")

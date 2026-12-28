@@ -182,6 +182,20 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             Error { message, .. } => fail Error { message, call }
         }
     }
+    if name is "basename" | "dirname" && !args.is_empty() {
+        if args[0].kind != .Character { fail Error { message: "a character vector argument expected" } }
+        let expanded = args[0].clone()
+        for i in 0..expanded.len() {
+            if !expanded.is_na(i) && expanded.strings[i].starts_with("~") {
+                expanded.strings[i] = expand_home(s.heap.files, expanded.strings[i])
+            }
+        }
+        let fixed = args.clone()
+        fixed[0] = move expanded
+        let .Some(v) = vectors(name, fixed, names)? else { fail Error { message: "unimplemented '$name'" } }
+        s.visible = true
+        return v
+    }
     if name == "structure" {
         let has_dep = false
         for key in names {
@@ -244,6 +258,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             for _ in 0..n { append_na(mut out) }
             s.visible = true
             return out
+        }
+    }
+    if (name is "as.character" | "print" | "print.default") && !args.is_empty() && args[0].classes.contains("factor") {
+        let f = args[0]
+        if f.kind != .Integer { fail Error { message: "malformed factor" } }
+        for i in 0..f.len() {
+            if f.is_na(i) { continue }
+            let code = f.nums[i]
+            if code < 1.0 || code > f.levels.len().to_f64() || code != code.trunc() {
+                fail Error { message: "malformed factor" }
+            }
         }
     }
     if name == "as.character" && !args.is_empty() && args[0].classes.contains("condition") {
@@ -437,7 +462,19 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
-            numeric(name, args, names)?
+            let res = numeric(name, args, names)?
+            if res is .Some(v) && name is "log" | "log10" | "log2" | "log1p" | "sqrt" | "gamma" | "lgamma" | "asin" | "acos" | "acosh" | "atanh" | "factorial" | "lfactorial" | "beta" | "lbeta" {
+                let any_nan = false
+                for i in 0..v.len() { if v.is_nan(i) { any_nan = true; break } }
+                if any_nan {
+                    let input_nan = false
+                    for arg in args {
+                        for j in 0..arg.len() { if arg.is_nan(j) { input_nan = true; break } }
+                    }
+                    if !input_nan { signal(mut s, "warning", "NaNs produced")? }
+                }
+            }
+            res
         }
         .Vector => vectors(name, args, names)?
         .Distribution => {

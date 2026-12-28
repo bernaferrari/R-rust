@@ -86,10 +86,10 @@ priv fn tensor_product(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     } else {
         let f = if fun.kind == .Character {
             let key = fun.text(0)
-            lookup_symbol(mut s, env, key, true) catch {
-                Error { .. } => fail Error { message: "object '$key' of mode 'function' was not found" }
-                _ => ?
+            if locate_binding(s, env, key).is_none() && !is_builtin(key) && !is_special(key) {
+                fail Error { message: "object '$key' of mode 'function' was not found" }
             }
+            lookup_symbol(mut s, env, key, true)?
         } else { function_value(mut s, env, fun)? }
         invoke_values(mut s, env, f, params, tags)?
     }

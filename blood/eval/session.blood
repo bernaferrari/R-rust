@@ -444,7 +444,15 @@ priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Ju
     let text = node.text
     match node.kind {
         .Constant => s.literals[node.literal].clone()
-        .Number | .Integer | .Imaginary | .String | .Missing => literal_value(node)?
+        .Number | .Integer | .Imaginary | .String | .Missing => {
+            let v = literal_value(node)?
+            if node.kind == .Integer && v.kind == .Double {
+                let msg = "non-integer value ${node.text}L qualified with L; using numeric value"
+                let cond = simple_condition("warning", string(msg), Value {})
+                signal_resumable(mut s, cond, true, msg, Value {}, false)?
+            }
+            v
+        }
         .Function => {
             s.captures += 1
             let id_closure = s.closures.len()
