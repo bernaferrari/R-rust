@@ -118,16 +118,28 @@ priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     for i in 0..args[0].len() { wider(mut limits,plot_number(args[0],i)) }
     if !limits.low.is_finite() { return Value { kind:.Double } }
     let n = checked_count(io_number(args,names,"n",1,5.0))?
-    let minimum = checked_count(io_number(args,names,"min.n",2,(n/3).to_f64()))?
-    let shrink = math_arg(args,names,"shrink.sml",3,0.75)?
+    let min_v = if argument(names,"min.n",2).is_some() { io_number(args,names,"min.n",2,(n/3).to_f64()) }
+        else if argument(names,"min",std.u64.MAX).is_some() { io_number(args,names,"min",std.u64.MAX,(n/3).to_f64()) }
+        else { (n/3).to_f64() }
+    let minimum = checked_count(min_v)?
+    let shrink = if argument(names,"shrink.sml",3).is_some() { math_arg(args,names,"shrink.sml",3,0.75)? }
+        else if argument(names,"shr",std.u64.MAX).is_some() { math_arg(args,names,"shr",std.u64.MAX,0.75)? }
+        else if argument(names,"shrink",std.u64.MAX).is_some() { math_arg(args,names,"shrink",std.u64.MAX,0.75)? }
+        else { 0.75 }
     let h_arg = if argument(names, "high.u.bias", 4).is_some() { math_arg(args,names,"high.u.bias",4,1.5)? }
         else if argument(names, "h", std.u64.MAX).is_some() { math_arg(args,names,"h",std.u64.MAX,1.5)? }
         else if argument(names, "hi", std.u64.MAX).is_some() { math_arg(args,names,"hi",std.u64.MAX,1.5)? }
         else { 1.5 }
     let h = h_arg
-    let h5 = math_arg(args,names,"u5.bias",5,0.5+1.5*h)?
-    let correction = checked_count(math_arg(args,names,"eps.correct",6,0.0)?)?
-    let floor_scale = math_arg(args,names,"f.min",7,0.00000095367431640625)?
+    let h5 = if argument(names,"u5.bias",5).is_some() { math_arg(args,names,"u5.bias",5,0.5+1.5*h)? }
+        else if argument(names,"u5",std.u64.MAX).is_some() { math_arg(args,names,"u5",std.u64.MAX,0.5+1.5*h)? }
+        else { 0.5+1.5*h }
+    let correction = checked_count(if argument(names,"eps.correct",6).is_some() { math_arg(args,names,"eps.correct",6,0.0)? }
+        else if argument(names,"eps",std.u64.MAX).is_some() { math_arg(args,names,"eps",std.u64.MAX,0.0)? }
+        else { 0.0 })?
+    let floor_scale = if argument(names,"f.min",7).is_some() { math_arg(args,names,"f.min",7,0.00000095367431640625)? }
+        else if argument(names,"f.m",std.u64.MAX).is_some() { math_arg(args,names,"f.m",std.u64.MAX,0.00000095367431640625)? }
+        else { 0.00000095367431640625 }
     let bias = Value { kind: .Double,nums: [h,h5,floor_scale] }
     let scale = pretty_scale(limits.low,limits.high,n,minimum,shrink,bias,correction)?
     if scale.divisions >= MAX_LENGTH { fail Error { message: "too many pretty intervals" } }

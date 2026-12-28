@@ -170,12 +170,16 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
             labels = Vec.from_fn(fields.len()) { i => "V${i + 1}" }
         }
         if nrows >= 0.0 && n.to_f64() >= nrows { break }
-        if fields.len() > columns.len() || (!fill && fields.len() != columns.len()) {
+        if n >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
+        let row_offset: u64 = 0
+        if header && fields.len() == columns.len() + 1 {
+            row_offset = 1
+        }
+        if row_offset == 0 && (fields.len() > columns.len() || (!fill && fields.len() != columns.len())) {
             fail Error { message: "line $line did not have ${columns.len()} elements" }
         }
-        if n >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
         for i in 0..columns.len() {
-            let s = fields.get_cloned(i) ?? ""
+            let s = fields.get_cloned(i + row_offset) ?? ""
             if missing_text.contains(s) { append_na(mut columns[i]) }
             else { columns[i].strings.push(move s) }
         }

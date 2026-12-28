@@ -14,6 +14,32 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
     let complex = x.kind == .Complex || y.kind == .Complex
     let text = x.kind == .Character || y.kind == .Character || !x.levels.is_empty() || !y.levels.is_empty()
     if compare && (x.kind == .List || y.kind == .List) {
+        if x.classes.contains("data.frame") || y.classes.contains("data.frame") {
+            let df = if x.classes.contains("data.frame") { x } else { y }
+            let other = if x.classes.contains("data.frame") { y } else { x }
+            let nr = frame_rows(df)
+            let nc = df.items.len()
+            let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
+            if nc > 0 {
+                let rn = df.attrs.lookup("row.names") ?? Value {}
+                let rl = if rn.kind == .Character { rn } else { coerce_vector(rn, .Character) }
+                let cl = Value { kind: .Character, strings: df.names.clone() }
+                out.attrs.insert("dimnames", Value { kind: .List, items: [rl, cl] })
+            }
+            for j in 0..nc {
+                let col_a = if x.classes.contains("data.frame") { x.items[j].clone() }
+                    else if nr == 1 && x.len() == nc { x.at(j) } else { x.clone() }
+                let col_b = if y.classes.contains("data.frame") { y.items[j].clone() }
+                    else if nr == 1 && y.len() == nc { y.at(j) } else { y.clone() }
+                let cmp = math_operator(op, [col_a, col_b])?
+                for i in 0..nr {
+                    let k = i % std.num.max(1, cmp.len())
+                    if cmp.is_na(k) { out.mark_na(i + j * nr) }
+                    else { out.nums[i + j * nr] = cmp.nums[k] }
+                }
+            }
+            return out
+        }
         fail Error { message: "comparison of these types is not implemented" }
     }
     if compare && !text && complex && op != "==" && op != "!=" && x.len() != 0 && y.len() != 0 {

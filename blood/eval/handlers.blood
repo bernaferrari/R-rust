@@ -113,7 +113,7 @@ priv fn global_handlers(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Va
         while i > 0 {
             i -= 1
             let old = s.global_handlers[i]
-            if old.name == h.name && same_value(old.fun,h.fun) {
+            if old.name == h.name && session_identical(s, [old.fun.clone(), h.fun.clone()], ["", ""]).numeric_at(0) != 0.0 {
                 let _ = s.global_handlers.remove(i) ?? h.clone()
             }
         }

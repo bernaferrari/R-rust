@@ -31,7 +31,9 @@ priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     let x = if args[k].kind == .Character && (name is "which.min" | "which.max" | "cumsum" | "cumprod" | "cummin" | "cummax") {
         coerce_vector(args[k], .Double)
     } else { args[k].clone() }
-    if !x.is_numeric() && x.kind != .Null { fail Error { message: "argument must be numeric" } }
+    if !x.is_numeric() && x.kind != .Null && !(x.kind == .Complex && (name is "cumsum" | "cumprod")) {
+        fail Error { message: "argument must be numeric" }
+    }
     match name {
         "which" | "which.min" | "which.max" => math_which(name, x)?
         "cumvar" => cumulative_variance(x)
@@ -223,6 +225,28 @@ priv fn cumulative_variance(x: Value) -> Value {
 }
 
 priv fn cumulative(name: str, x: Value) -> Value {
+    if x.kind == .Complex {
+        let out = Value { kind: .Complex, names: x.names.clone(), nums: Vec.with_capacity(x.len()), imag: Vec.with_capacity(x.len()) }
+        let re: f64 = if name == "cumprod" { 1.0 } else { 0.0 }
+        let im: f64 = 0.0
+        let na = false
+        for i in 0..x.len() {
+            if x.is_na(i) { na = true }
+            if na { append_na(mut out); continue }
+            let xr = x.nums[i]
+            let xi = x.imag[i]
+            if name == "cumprod" {
+                let nr = re * xr - im * xi
+                let ni = re * xi + im * xr
+                re = nr; im = ni
+            } else {
+                re += xr; im += xi
+            }
+            out.nums.push(re)
+            out.imag.push(im)
+        }
+        return out
+    }
     let kind: Type = if name == "cumprod" || x.kind == .Double { .Double } else { .Integer }
     let out = Value { kind, names: x.names.clone(), nums: Vec.with_capacity(x.len()) }
     let state: f64 = match name { "cumprod" => 1.0, "cummin" => std.f64.INFINITY, "cummax" => std.f64.NEG_INFINITY, _ => 0.0 }
