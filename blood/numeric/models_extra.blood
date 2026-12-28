@@ -359,6 +359,8 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             }
             let out = Value { kind: .Double, dim: [n, degree], nums: cols, classes: ["poly", "matrix", "array"] }
             out.attrs.insert("degree", Value { kind: .Integer, nums: Vec.from_fn(degree) { j => (j + 1).to_f64() } })
+            let cnames = Value { kind: .Character, strings: Vec.from_fn<str>(degree) { j => "${j + 1}" } }
+            out.attrs.insert("dimnames", Value { kind: .List, items: [Value {}, cnames] })
             return out
         }
         "update.formula" => return update_formula_pair(args[0], args[1])?

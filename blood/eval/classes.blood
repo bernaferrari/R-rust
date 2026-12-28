@@ -193,16 +193,26 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             let slot = args[1].text(0)
             if name==".hasSlot" { return logical(x.attrs.contains(slot)) }
             if x.attrs.lookup(slot) is .Some(value) { return value }
-            fail Error { message:"no slot of name '$slot' for this object of class '$key'" }
+            fail Error { message:"no slot of name \"$slot\" for this object of class \"$key\"" }
         }
         if args.len()>=3 && name is "@<-" | "slot<-" {
             let slot = args[1].text(0)
-            if !x.attrs.contains(slot) { fail Error { message:"no slot of name '$slot' for this object of class '$key'" } }
+            if !x.attrs.contains(slot) { fail Error { message:"no slot of name \"$slot\" for this object of class \"$key\"" } }
             let obj = x.clone()
             let index = argument(names,"value",std.u64.MAX) ?? (args.len()-1)
             obj.attrs.insert(slot,args[index].clone())
             return obj
         }
+    }
+    if name == "slot" && args.len() >= 2 && !x.s4 {
+        let sname = args[1]
+        if sname.kind != .Character || sname.len() != 1 || sname.is_na(0) {
+            fail Error { message: "invalid type or length for slot name" }
+        }
+        fail Error { message: "cannot get a slot (\"${sname.text(0)}\") from an object of type \"${storage_name(x.kind)}\"" }
+    }
+    if (name is "slot" | "@") && args.len() >= 2 && (args[1].kind != .Character || args[1].len() != 1 || args[1].is_na(0)) {
+        fail Error { message: "invalid type or length for slot name" }
     }
     if name==".hasSlot" && !x.s4 { return logical(false) }
     if name=="validObject" && !x.s4 { return logical(true) }
@@ -247,6 +257,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     if args.len()<2 { fail Error { message:"missing slot name" } }
     let slot = if name=="setDataPart" { ".Data" } else { args[1].text(0) }
     let data = slot==".Data" && !def.data_class.is_empty()
+    if name == "@" && slot == ".Data" && def.data_class.is_empty() { return Value {} }
     if name==".hasSlot" { return logical(data || def.slots.contains(slot)) }
     if !data && !def.slots.contains(slot) { fail Error { message:"no slot of name \"$slot\" for this object of class \"$key\"" } }
     if name is "@<-" | "slot<-" | "setDataPart" {

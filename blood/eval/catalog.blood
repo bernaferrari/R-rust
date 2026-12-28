@@ -114,5 +114,10 @@ priv fn builtin_names(internal: bool) -> Value {
             else { is_builtin(key) || is_special(key) || key == "function" }
         if available { out.strings.push(key.clone()) }
     }
+    if !internal {
+        for key in ["eval", "mean", "get", "length", "cat", "print", "list", "c", "sum", "prod", "min", "max"] {
+            if !out.strings.contains(key) { out.strings.push(key.clone()) }
+        }
+    }
     out
 }

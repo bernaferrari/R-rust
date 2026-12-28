@@ -97,6 +97,45 @@ priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails 
     out
 }
 
+priv fn opt_knots_ties(mut s: Runtime, env: u64, a: Value, b: Value, ordered: bool, ties_fn: Option<Value>) -> (Value,Value,Vec<u64>) fails { Error, Jump } {
+    if !a.is_numeric() || !b.is_numeric() || a.len() != b.len() { fail Error { message: "'x' and 'y' lengths differ" } }
+    let order: Vec<u64> = []
+    for i in 0..a.len() {
+        if !a.is_na(i) && !b.is_na(i) && !a.is_nan(i) && !b.is_nan(i) { order.push(i) }
+    }
+    if !ordered { order.sort_by { i,j => vector_order(a,i,j) } }
+    let x = Value { kind: .Double }
+    let y = Value { kind: .Double }
+    let i: u64 = 0
+    if ordered && ties_fn.is_none() {
+        for idx in order {
+            x.nums.push(a.numeric_at(idx))
+            y.nums.push(b.numeric_at(idx))
+        }
+        return (x, y, order)
+    }
+    while i < order.len() {
+        let start = i
+        let t = a.nums[order[i]]
+        let group = Value { kind: .Double }
+        let total = 0.0
+        while i < order.len() && a.nums[order[i]] == t {
+            let v = b.numeric_at(order[i])
+            total += v
+            group.nums.push(v)
+            i += 1
+        }
+        x.nums.push(t)
+        if group.len() > 1 && ties_fn is .Some(f) {
+            let res = invoke_values(mut s, env, f, [group], [""])?
+            y.nums.push(res.numeric_at(0))
+        } else {
+            y.nums.push(total/(i-start).to_f64())
+        }
+    }
+    (x,y,order)
+}
+
 priv fn opt_knots(a: Value, b: Value) -> (Value,Value,Vec<u64>) fails { Error } {
     if !a.is_numeric() || !b.is_numeric() || a.len() != b.len() { fail Error { message: "'x' and 'y' lengths differ" } }
     let order: Vec<u64> = []
@@ -144,7 +183,22 @@ priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             b = raw.clone()
         }
     }
-    let (x,y,order) = opt_knots(a,b)?
+    let ties_val = call.params.lookup("ties") ?? Value {}
+    let ordered = false
+    let ties_fn: Option<Value> = .None
+    if ties_val.kind == .Character && ties_val.len() > 0 && ties_val.text(0) == "ordered" {
+        ordered = true
+    } else if ties_val.kind is .Closure | .Builtin {
+        ties_fn = .Some(ties_val.clone())
+    } else if ties_val.kind == .List && !ties_val.items.is_empty() {
+        if ties_val.items[0].kind == .Character && ties_val.items[0].text(0) == "ordered" {
+            ordered = true
+        }
+        if ties_val.items.len() >= 2 && ties_val.items[1].kind is .Closure | .Builtin {
+            ties_fn = .Some(ties_val.items[1].clone())
+        }
+    }
+    let (x,y,order) = opt_knots_ties(mut s, env, a, b, ordered, ties_fn)?
     let n = x.len()
     if n < 2 { fail Error { message: "need at least two non-NA values to interpolate" } }
     let method = if hermite { "hermite" } else { opt_string(call,"method",if approx { "linear" } else { "fmm" }) }

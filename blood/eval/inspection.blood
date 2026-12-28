@@ -63,7 +63,14 @@ priv fn publish_traceback(mut s: Runtime) {
 }
 
 priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
-    if name == "builtins" { return builtin_names(io_flag(args,names,"internal",0,false)) }
+    if name == "builtins" {
+        let internal = false
+        if !args.is_empty() && args[0].len() > 0 {
+            let coerced = coerce_vector(args[0], .Logical)
+            internal = !coerced.is_na(0) && coerced.nums[0] != 0.0
+        }
+        return builtin_names(internal)
+    }
     if name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" { return task_builtin(mut s,name,args,names)? }
     if name.starts_with("dot") || name == "getDotType" { return inspect_dots(mut s,env,name,args)? }
     if name == "traceback" {

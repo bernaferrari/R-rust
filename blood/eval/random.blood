@@ -70,6 +70,49 @@ priv fn draw_index(mut rng: Random, n: u64) -> u64 {
     }
 }
 
+// Exact port of GNU R src/main/sort.c revsort() (descending heapsort).
+priv fn revsort_pool(mut a: Vec<f64>, mut ib: Vec<u64>) {
+    let n = a.len()
+    if n <= 1 { return }
+    let l = (n >> 1) + 1
+    let ir = n
+    loop {
+        let ra: f64 = 0.0
+        let ii: u64 = 0
+        if l > 1 {
+            l -= 1
+            ra = a[l - 1]
+            ii = ib[l - 1]
+        } else {
+            ra = a[ir - 1]
+            ii = ib[ir - 1]
+            a[ir - 1] = a[0]
+            ib[ir - 1] = ib[0]
+            ir -= 1
+            if ir == 1 {
+                a[0] = ra
+                ib[0] = ii
+                return
+            }
+        }
+        let i = l
+        let j = l << 1
+        while j <= ir {
+            if j < ir && a[j - 1] > a[j] { j += 1 }
+            if ra > a[j - 1] {
+                a[i - 1] = a[j - 1]
+                ib[i - 1] = ib[j - 1]
+                i = j
+                j += i
+            } else {
+                j = ir + 1
+            }
+        }
+        a[i - 1] = ra
+        ib[i - 1] = ii
+    }
+}
+
 priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     let range = name == "sample.int" || (x.is_numeric() && x.len() == 1 && !x.is_na(0) && x.nums[0] >= 1.0 && x.classes.is_empty())
@@ -97,7 +140,10 @@ priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<s
     }
     let pool: Vec<u64> = []
     if !replace || !weights.is_empty() { pool = Vec.from_fn(n) { i => i } }
-    if !weights.is_empty() { pool.sort_by { a, b => weights[b].cmp(weights[a]) } }
+    if !weights.is_empty() {
+        let sorted_w = weights.clone()
+        revsort_pool(mut sorted_w, mut pool)
+    }
     let indices = Value { kind: .Integer, nums: Vec.with_capacity(size) }
     let left = n
     for _ in 0..size {

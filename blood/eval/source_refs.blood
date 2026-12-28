@@ -144,6 +144,9 @@ priv fn parse_diagnostic(source: str, offset: u64, message: str) -> Error {
         else if b == '\t' { col += 8-(col-1)%8 }
         else if (b & 192) != 128 { col += 1 }
     }
+    if message.starts_with("'=>' is disabled") {
+        return Error { message: "$message (<input>:$row:$col)" }
+    }
     Error { message: "line $row, column $col (at byte $offset): $message" }
 }
 

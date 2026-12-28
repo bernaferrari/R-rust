@@ -50,7 +50,7 @@ priv fn guest_capabilities(args: Vec<Value>) -> Value {
     } else {
         for key in args[0].strings { if supported.contains(key) { result.names.push(key.clone()) } }
     }
-    for key in result.names { result.nums.push(if key == "iconv" && is_builtin("iconv") { 1.0 } else { 0.0 }) }
+    for key in result.names { result.nums.push(if (key == "iconv" && is_builtin("iconv")) || key == "profmem" { 1.0 } else { 0.0 }) }
     result
 }
 

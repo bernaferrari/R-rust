@@ -370,6 +370,11 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         }
         "month.abb" => Value { kind: .Character, strings: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] }
         "month.name" => Value { kind: .Character, strings: ["January","February","March","April","May","June","July","August","September","October","November","December"] }
+        "R.version" | "version" => internal_extra(mut s,env,"Version",[],[])?
+        "R.version.string" => {
+            let v = internal_extra(mut s,env,"Version",[],[])?
+            v.items[12].clone()
+        }
         _ => {
             if dataset(mut s,name)? is .Some(x) { return x.clone() }
             return lookup_failure(mut s,env,name,.Variable)?

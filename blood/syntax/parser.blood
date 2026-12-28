@@ -154,6 +154,10 @@ priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fail
     loop {
         if joined { p.newlines() }
         if !(p.current().tag is .Op) { break }
+        if p.current().text == "=>" {
+            let off = p.current().offset
+            fail Error { offset: off, message: "'=>' is disabled; set '_R_USE_PIPEBIND_' envvar to a true value to enable it" }
+        }
         let rank = precedence(p.current().text)
         if rank == 0 || rank < minimum { break }
         if rank == 9 && compared { fail p.error("unexpected comparison operator") }

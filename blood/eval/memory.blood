@@ -65,7 +65,7 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     reclaim_files(mut s.heap)
     let live = trace_runtime(s,Value {})
     let (heap_nodes,heap_cells) = heap_usage(s.heap)
-    let cells = heap_cells+value_cells(s.datasets)+s.random.words.len()
+    let cells = std.num.max(1, heap_cells+value_cells(s.datasets)+s.random.words.len())
     let nodes = heap_nodes+live.code.len()+live.frames.len()+live.closures.len()+live.promises.len()
     for id in live.plans.items_view() {
         if id >= s.plans.len() { continue }
@@ -119,7 +119,6 @@ priv fn memory_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     let cols = Value { kind: .Character, strings: ["used","(Mb)","gc trigger","(Mb)","max used","(Mb)"] }
     out.attrs.insert("dimnames",Value { kind: .List,items: [rows,cols] })
     for pass in 0..3 {
-        if pass == 1 { for _ in 0..4 { append_na(mut out) }; continue }
         let a = if pass == 0 { nodes } else { s.memory.peak_nodes }
         let b = if pass == 0 { cells } else { s.memory.peak_cells }
         out.nums.push(a.to_f64())
