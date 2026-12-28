@@ -32,13 +32,16 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         }
     }
     if a_has_missing {
-        let rhs_out = if argument(names, "b", 1) is .Some(k) {
-            right_hand_side(args[k], rows, false)?
-        } else {
-            Value { kind: .Double, nums: Vec.filled(a.len(), 0.0), dim: [rows, rows] }
+        if argument(names, "b", 1) is .Some(k) {
+            let b = args[k]
+            let (b_rows, b_cols) = if b.dim.len() == 2 { matrix_shape(b)? } else { (b.len(), 1u64) }
+            if !b.is_numeric() || b_rows != rows || b_cols == 0 {
+                fail Error { message: "incompatible dimensions" }
+            }
+            let dim_out: Vec<u64> = if b.dim.len() == 2 { [rows, b_cols] } else { [] }
+            return Value { kind: .Double, dim: dim_out, nums: Vec.filled(rows * b_cols, std.f64.NAN) }
         }
-        let out = Value { kind: .Double, dim: rhs_out.dim.clone(), names: rhs_out.names.clone(), nums: Vec.filled(rhs_out.len(), std.f64.NAN) }
-        return out
+        return Value { kind: .Double, dim: [rows, rows], nums: Vec.filled(rows * rows, std.f64.NAN) }
     }
     if name == "chol" {
         if io_flag(args,names,"pivot",1,false) { return pivoted_cholesky(a,rows,math_arg(args,names,"tol",2,-1.0)?)? }
@@ -53,7 +56,21 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     } else { rows }
     if n == 0 || n > rows || n > cols { fail Error { message: "invalid 'k' argument" } }
     let rhs = if argument(names, "b", 1) is .Some(k) {
-        right_hand_side(args[k], n, triangular)?
+        let b = args[k]
+        if name == "solve" {
+            let (b_rows, b_cols) = if b.dim.len() == 2 { matrix_shape(b)? } else { (b.len(), 1u64) }
+            if !b.is_numeric() || b_rows != n || b_cols == 0 { fail Error { message: "incompatible dimensions" } }
+            let b_missing = false
+            for j in 0..b.len() {
+                if b.is_na(j) || b.nums[j].is_nan() { b_missing = true }
+                else if !b.nums[j].is_finite() { fail Error { message: "infinite values in right hand side" } }
+            }
+            if b_missing {
+                let dim_out: Vec<u64> = if b.dim.len() == 2 { [n, b_cols] } else { [] }
+                return Value { kind: .Double, dim: dim_out, nums: Vec.filled(n * b_cols, std.f64.NAN) }
+            }
+        }
+        right_hand_side(b, n, triangular)?
     } else {
         if triangular { fail Error { message: "missing 'b' argument" } }
         let identity = Value { kind: .Double, nums: Vec.filled(a.len(), 0.0), dim: [n, n] }

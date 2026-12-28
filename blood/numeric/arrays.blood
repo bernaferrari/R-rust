@@ -134,6 +134,9 @@ priv fn reordered_array(x: Value, order: Vec<u64>) -> Value fails { Error } {
     if x.attrs.get_view("dimnames") is .Some(old) {
         let labels = Value { kind: .List }
         for j in order { labels.items.push(old.items.get_cloned(j) ?? Value {}) }
+        if !old.names.is_empty() {
+            for j in order { labels.names.push(old.names.get_cloned(j) ?? "") }
+        }
         out.attrs.insert("dimnames", labels)
     }
     for i in 0..x.len() {

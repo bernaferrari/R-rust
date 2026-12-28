@@ -39,13 +39,18 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
     let items = Value { kind: .List }
     let found = Value { kind: .Integer }
     let widths = Value { kind: .Integer }
+    let g_capture = all && perl && groups > 0
     for i in 0..x.len() {
+        let g_starts: Vec<Vec<f64>> = Vec.filled(groups, [])
+        let g_lengths: Vec<Vec<f64>> = Vec.filled(groups, [])
+        let g_na: Vec<bool> = []
         if x.is_na(i) {
             append_na(mut found)
             append_na(mut widths)
             if capture_matrix {
                 for j in 0..groups { starts.mark_na(i + j*x.len()); lengths.mark_na(i + j*x.len()) }
             }
+            if g_capture { g_na.push(true) }
         } else {
             let text = x.text(i)
             let offset: u64 = 0
@@ -61,6 +66,9 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
                         warnings.push("PCRE error\n\t'$reason'\n\tfor element ${i + 1}")
                         found.nums.truncate(first)
                         widths.nums.truncate(first)
+                        if g_capture {
+                            for j in 0..groups { g_starts[j].clear(); g_lengths[j].clear() }
+                        }
                         break
                     }
                 }
@@ -72,10 +80,11 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
                 let length = if bytes { span.hi - span.lo } else { text[span.lo..span.hi].char_count() }
                 found.nums.push((position + 1).to_f64())
                 widths.nums.push(length.to_f64())
-                if exec || capture_matrix {
+                if exec || capture_matrix || g_capture {
                     for j in 0..groups {
                         let (at, size) = match_coordinates(text, match_get(cap, j+1), bytes)?
                         if exec { found.nums.push(at); widths.nums.push(size) }
+                        else if g_capture { g_starts[j].push(at); g_lengths[j].push(size) }
                         else { starts.nums[i+j*x.len()] = at; lengths.nums[i+j*x.len()] = size }
                     }
                     if exec {
@@ -95,11 +104,32 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
                 if capture_matrix {
                     for j in 0..groups { starts.nums[i+j*x.len()] = -1.0; lengths.nums[i+j*x.len()] = -1.0 }
                 }
+                if g_capture {
+                    for j in 0..groups { g_starts[j].push(-1.0); g_lengths[j].push(-1.0) }
+                }
             }
         }
         if all || exec {
             if exec && perl && (bytes || ascii) { found.attrs.insert("match.length", widths.clone()); found.attrs.insert("useBytes", logical(true)) }
             match_attributes(mut found, widths, bytes, (bytes || ascii) && !x.is_na(i))
+            if g_capture && !x.is_na(i) {
+                let nm = found.len()
+                let cs = Value { kind: .Integer, dim: [nm, groups], nums: Vec.with_capacity(nm * groups) }
+                let cl = Value { kind: .Integer, dim: [nm, groups], nums: Vec.with_capacity(nm * groups) }
+                for j in 0..groups {
+                    for m in 0..nm {
+                        cs.nums.push(g_starts[j].get_cloned(m) ?? -1.0)
+                        cl.nums.push(g_lengths[j].get_cloned(m) ?? -1.0)
+                    }
+                }
+                let labels = Value { kind: .Character, strings: pat.groups.clone() }
+                let dn = Value { kind: .List, items: [Value {}, labels.clone()] }
+                cs.attrs.insert("dimnames", dn.clone())
+                cl.attrs.insert("dimnames", move dn)
+                found.attrs.insert("capture.start", move cs)
+                found.attrs.insert("capture.length", move cl)
+                found.attrs.insert("capture.names", move labels)
+            }
             items.items.push(move found)
             found = Value { kind: .Integer }
             widths = Value { kind: .Integer }

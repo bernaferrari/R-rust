@@ -42,21 +42,37 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let by = argument(names, "by", 2)
     let along = argument(names, "along.with", 4)
     let count = argument(names, "length.out", 3)
+    if count.is_none() {
+        for i in 0..names.len() {
+            if !names[i].is_empty() && "length.out".starts_with(names[i]) { count = .Some(i); break }
+        }
+    }
+    if along.is_none() {
+        for i in 0..names.len() {
+            if !names[i].is_empty() && "along.with".starts_with(names[i]) { along = .Some(i); break }
+        }
+    }
     if (along.is_some() || count.is_some()) && by is .Some(bi) && args[bi].len() > 0 && (args[bi].is_na(0) || args[bi].is_nan(0)) {
         let n = if along is .Some(i) { args[i].len() }
-            else { compact_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
+            else {
+                let ci = count ?? 3
+                compact_count(args[ci].numeric_at(0).ceil())?
+            }
         return Value { kind: .Double, nums: Vec.filled(n, 0.0), na: Vec.filled(n, true) }
     }
     let integer_args = true
     for i in 0..args.len() {
-        if names[i] == "along.with" || (names[i] == "length.out" && (by.is_some() || args.len() == 1)) { continue }
+        if names[i] == "along.with" || (count == .Some(i) && (by.is_some() || args.len() == 1)) { continue }
         if args[i].kind == .Double { integer_args = false }
     }
     let step = math_arg(args, names, "by", 2, if start <= end { 1.0 } else { -1.0 })?
     if !step.is_finite() { fail Error { message: "invalid '(to - from)/by'" } }
     if along.is_some() || count.is_some() {
         let n = if along is .Some(i) { args[i].len() }
-            else { compact_count(math_arg(args, names, "length.out", 3, -1.0)?.ceil())? }
+            else {
+                let ci = count ?? 3
+                compact_count(args[ci].numeric_at(0).ceil())?
+            }
         if n == 0 { return Value { kind: .Integer } }
         let intervals = (n - 1).to_f64()
         let has_start = argument(names, "from", 0).is_some()

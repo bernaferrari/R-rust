@@ -100,7 +100,7 @@ priv fn matrix_shape(x: Value) -> (u64, u64) fails { Error } {
 }
 
 priv fn diagonal(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if !x.dim.is_empty() {
+    if !x.dim.is_empty() && x.dim.len() != 1 {
         let (rows, cols) = matrix_shape(x)?
         let out = Value { kind: x.kind }
         let n = std.num.min(rows, cols)

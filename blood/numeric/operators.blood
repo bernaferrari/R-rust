@@ -78,7 +78,7 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
         fail Error { message: "level sets of factors are different" }
     }
     for a in args {
-        if !a.is_numeric() && !(a.kind is .Complex | .Null) && !(compare && a.kind == .Character) {
+        if !a.is_numeric() && !(a.kind is .Complex | .Null) && !(compare && a.kind is .Character | .Raw) {
             fail Error { message: "non-numeric argument to binary operator" }
         }
     }

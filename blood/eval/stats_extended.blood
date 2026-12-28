@@ -958,12 +958,58 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "influence.measures" => {
             let fit = args[0]
-            let diag = stats_helper_builtin(mut s, env, "ls.diag", [fit.clone()], [""])?
-            let hat_v = model_field(diag, "hat")?
-            let n = hat_v.len()
-            let mat = Value { kind: .Double, dim: [n, 1], nums: hat_v.nums.clone() }
-            label_matrix(mut mat, Vec.from_fn(n) { i => "${i + 1}" }, ["hat"])
-            return Value { kind: .List, classes: ["infl"], names: ["infmat"], items: [mat] }
+            let dfb = regression_influence("dfbetas", [fit.clone()], [""])?
+            let dff = regression_influence("dffits", [fit.clone()], [""])?
+            let covr = regression_influence("covratio", [fit.clone()], [""])?
+            let cook = regression_influence("cooks.distance", [fit.clone()], [""])?
+            let hat = regression_influence("hatvalues", [fit.clone()], [""])?
+            let (n, p) = matrix_shape(dfb)?
+            let dfb_names = axis_labels(dfb, 1)
+            let row_names = if !hat.names.is_empty() { hat.names.clone() } else { Vec.from_fn(n) { i => "${i + 1}" } }
+            let cols = p + 4
+            let mat = Value { kind: .Double, dim: [n, cols], nums: Vec.with_capacity(n * cols) }
+            let is_inf = Value { kind: .Logical, dim: [n, cols], nums: Vec.with_capacity(n * cols) }
+            let col_names: Vec<str> = []
+            for j in 0..p {
+                let cn = dfb_names.get_cloned(j) ?? "b${j + 1}"
+                col_names.push("dfb.$cn")
+                for i in 0..n {
+                    let v = dfb.nums[i + j * n]
+                    mat.nums.push(v)
+                    is_inf.nums.push(if v.abs() > 1.0 { 1.0 } else { 0.0 })
+                }
+            }
+            let dff_thr = 3.0 * (p.to_f64() / std.num.max(1, n - p).to_f64()).sqrt()
+            let cov_thr = 3.0 * p.to_f64() / std.num.max(1, n - p).to_f64()
+            let hat_thr = 3.0 * p.to_f64() / std.num.max(1, n).to_f64()
+            col_names.push("dffit")
+            for i in 0..n {
+                let v = dff.nums[i]
+                mat.nums.push(v)
+                is_inf.nums.push(if v.abs() > dff_thr { 1.0 } else { 0.0 })
+            }
+            col_names.push("cov.r")
+            for i in 0..n {
+                let v = covr.nums[i]
+                mat.nums.push(v)
+                is_inf.nums.push(if (1.0 - v).abs() > cov_thr { 1.0 } else { 0.0 })
+            }
+            col_names.push("cook.d")
+            for i in 0..n {
+                let v = cook.nums[i]
+                mat.nums.push(v)
+                is_inf.nums.push(if v > 1.0 { 1.0 } else { 0.0 })
+            }
+            col_names.push("hat")
+            for i in 0..n {
+                let v = hat.nums[i]
+                mat.nums.push(v)
+                is_inf.nums.push(if v > hat_thr { 1.0 } else { 0.0 })
+            }
+            label_matrix(mut mat, row_names.clone(), col_names.clone())
+            label_matrix(mut is_inf, row_names, col_names)
+            let call_v = if fit.kind == .List && fit.names.contains("call") { model_field(fit, "call")? } else { Value {} }
+            return Value { kind: .List, classes: ["infl"], names: ["infmat", "is.inf", "call"], items: [mat, is_inf, call_v] }
         }
         "proj" => {
             let fit = args[0]
