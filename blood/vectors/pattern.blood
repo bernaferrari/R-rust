@@ -108,13 +108,33 @@ priv struct SearchPattern {
     matcher: Option<regex.Matcher> = .None
     longest_matcher: Option<regex.Matcher> = .None
     anchored_matcher: Option<regex.Matcher> = .None
+    pcre: Option<PcreProgram> = .None
     behind: str = ""
     negative: bool = false
     groups: Vec<str> = []
 }
 
 priv fn compile_pattern(pattern: str, fixed: bool, perl: bool, fold: bool, bytes: bool) -> SearchPattern fails { Error } {
+    let warnings: Vec<str> = []
+    compile_pattern_w(pattern, fixed, perl, fold, bytes, mut warnings)?
+}
+
+priv fn compile_pattern_w(pattern: str, fixed: bool, perl: bool, fold: bool, bytes: bool, mut warnings: Vec<str>) -> SearchPattern fails { Error } {
     if fixed { return SearchPattern { literal: pattern.clone() } }
+    if perl {
+        if pcre_diagnose(pattern) is .Some((reason, offset)) {
+            let tail = if offset <= pattern.len() && pattern.is_char_boundary(offset) {
+                pattern[offset..pattern.len()].clone()
+            } else { "" }
+            warnings.push("PCRE pattern compilation error\n\t'$reason'\n\tat '$tail'")
+            fail Error { message: "invalid regular expression '$pattern'" }
+        }
+        if pcre_needs_vm(pattern) {
+            let prog = pcre_compile(pattern, fold, bytes)?
+            let groups = prog.groups.clone()
+            return SearchPattern { pcre: .Some(move prog), groups }
+        }
+    }
     let result = SearchPattern {}
     let body = pattern.clone()
     if perl && (pattern.starts_with("(?<=") || pattern.starts_with("(?<!")) {
@@ -150,7 +170,16 @@ priv fn compile_pattern(pattern: str, fixed: bool, perl: bool, fold: bool, bytes
     result
 }
 
+priv fn search_pattern_r(p: SearchPattern, s: str, from: u64) -> PcreRunResult {
+    if p.pcre is .Some(prog) { return pcre_run_from(prog, s, from) }
+    if search_pattern(p, s, from) is .Some(cap) { .Matched(cap) } else { .NoMatch }
+}
+
 priv fn search_pattern(p: SearchPattern, s: str, from: u64) -> Option<MatchResult> {
+    if p.pcre is .Some(prog) {
+        if pcre_run_from(prog, s, from) is .Matched(cap) { return .Some(cap) }
+        return .None
+    }
     if p.matcher is .Some(m) {
         let cursor = from
         while cursor <= s.len() {
@@ -209,19 +238,33 @@ priv fn replacement_text(template: str, cap: MatchResult, s: str) -> str {
 }
 
 priv fn replace_pattern(s: str, pat: SearchPattern, template: str, all: bool) -> Option<str> fails { Error } {
+    let warnings: Vec<str> = []
+    replace_pattern_w(s, pat, template, all, 1, mut warnings)?
+}
+
+priv fn replace_pattern_w(s: str, pat: SearchPattern, template: str, all: bool, elem: u64, mut warnings: Vec<str>) -> Option<str> fails { Error } {
     let out = ""
     let cursor: u64 = 0
     let last: u64 = 0
     let found = false
     while cursor <= s.len() {
-        let .Some(cap) = search_pattern(pat, s, cursor) else { break }
+        let sr = search_pattern_r(pat, s, cursor)
+        let cap = MatchResult {}
+        match sr {
+            .Matched(c) => cap = c
+            .NoMatch => break
+            .LimitError(reason) => {
+                warnings.push("PCRE error\n\t'$reason'\n\tfor element $elem")
+                return .None
+            }
+        }
         let .Some(span) = match_get(cap, 0) else { break }
         if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
         cursor = next_search(s, span)
         if found && span.hi == last { continue }
         found = true
         out.push(s[last..span.lo])
-        if pat.matcher.is_none() { out.push(template) }
+        if pat.matcher.is_none() && pat.pcre.is_none() { out.push(template) }
         else { out.push(replacement_text(template, cap, s)) }
         if out.len() > MAX_LENGTH { fail Error { message: "replacement string too large" } }
         last = span.hi
@@ -233,6 +276,11 @@ priv fn replace_pattern(s: str, pat: SearchPattern, template: str, all: bool) ->
 }
 
 priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let warnings: Vec<str> = []
+    find_text_w(name, args, names, mut warnings)?
+}
+
+priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
     let sub = name == "sub" || name == "gsub"
     let input: u64 = if sub { 2 } else { 1 }
     if args.len() <= input || args[0].len() == 0 { fail Error { message: "missing text argument" } }
@@ -248,7 +296,7 @@ priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let bytes = strict_bool_flag(args, names, "useBytes", bytes_pos, false)?
     let invert = if name == "grep" { strict_bool_flag(args, names, "invert", 7, false)? } else { false }
     let pat_text = if bytes && !sub && fixed { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
-    let pat = compile_pattern(pat_text, fixed, perl && !fixed, fold && !fixed, bytes)?
+    let pat = compile_pattern_w(pat_text, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
     if sub { out.names = x.names.clone() }
     for i in 0..x.len() {
@@ -257,12 +305,22 @@ priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         let s = if bytes && !sub { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { factor_label(x, i) }
         if sub {
             if x.is_na(i) || args[0].is_na(0) { append_na(mut out) }
-            else if replace_pattern(s, pat, args[1].text(0), name == "gsub")? is .Some(replaced) {
+            else if replace_pattern_w(s, pat, args[1].text(0), name == "gsub", i + 1, mut warnings)? is .Some(replaced) {
                 if args[1].is_na(0) { append_na(mut out) } else { out.strings.push(move replaced) }
             } else { out.strings.push(move s) }
             continue
         }
-        let found = !x.is_na(i) && !invalid_utf8 && search_pattern(pat, s, 0).is_some()
+        let found = false
+        if !x.is_na(i) && !invalid_utf8 {
+            match search_pattern_r(pat, s, 0) {
+                .Matched(_) => found = true
+                .NoMatch => found = false
+                .LimitError(reason) => {
+                    warnings.push("PCRE error\n\t'$reason'\n\tfor element ${i + 1}")
+                    found = false
+                }
+            }
+        }
         if name == "grepl" { out.nums.push(if found { 1.0 } else { 0.0 }) }
         else if found != invert {
             if values {
@@ -291,6 +349,11 @@ priv fn find_byte_subslice(hay: Vec<u8>, needle: Vec<u8>, from: u64) -> Option<u
 }
 
 priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let warnings: Vec<str> = []
+    split_text_w(args, names, mut warnings)?
+}
+
+priv fn split_text_w(args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 || args[0].kind != .Character {
         fail Error { message: "non-character argument" }
     }
@@ -303,7 +366,7 @@ priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     for k in 0..split_arg.len() {
         let sep_text = if use_bytes { bytes_to_scalar_str(value_raw_bytes(split_arg, k)) }
             else { decode_latin1_or_text(split_arg, k) }
-        separators.push(compile_pattern(sep_text, fixed, eff_perl, false, use_bytes)?)
+        separators.push(compile_pattern_w(sep_text, fixed, eff_perl, false, use_bytes, mut warnings)?)
     }
     let out = Value { kind: .List, names: args[0].names.clone() }
     for i in 0..args[0].len() {
@@ -362,9 +425,17 @@ priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
                     let search_from: u64 = 0
                     while cursor < s.len() {
                         if search_from > s.len() { tmp.strings.push(s[cursor..s.len()].clone()); break }
-                        let .Some(cap) = search_pattern(separators[j], s, search_from) else {
-                            tmp.strings.push(s[cursor..s.len()].clone())
-                            break
+                        let sr = search_pattern_r(separators[j], s, search_from)
+                        let cap = MatchResult {}
+                        match sr {
+                            .Matched(c) => cap = c
+                            .NoMatch => { tmp.strings.push(s[cursor..s.len()].clone()); break }
+                            .LimitError(reason) => {
+                                warnings.push("PCRE error\n\t'$reason'\n\tfor element ${i + 1}")
+                                tmp.strings.clear()
+                                tmp.strings.push(s.clone())
+                                break
+                            }
                         }
                         let .Some(span) = match_get(cap, 0) else { break }
                         if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
@@ -432,9 +503,20 @@ priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
                         pieces.strings.push(s[cursor..s.len()].clone())
                         break
                     }
-                    let .Some(cap) = search_pattern(separators[j], s, search_from) else {
-                        pieces.strings.push(s[cursor..s.len()].clone())
-                        break
+                    let sr = search_pattern_r(separators[j], s, search_from)
+                    let cap = MatchResult {}
+                    match sr {
+                        .Matched(c) => cap = c
+                        .NoMatch => {
+                            pieces.strings.push(s[cursor..s.len()].clone())
+                            break
+                        }
+                        .LimitError(reason) => {
+                            warnings.push("PCRE error\n\t'$reason'\n\tfor element ${i + 1}")
+                            pieces.strings.clear()
+                            pieces.strings.push(s.clone())
+                            break
+                        }
                     }
                     let .Some(span) = match_get(cap, 0) else { break }
                     if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }

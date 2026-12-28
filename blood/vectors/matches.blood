@@ -10,6 +10,11 @@ priv fn match_coordinates(s: str, capture: Option<MatchSpan>, bytes: bool) -> (f
 }
 
 priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let warnings: Vec<str> = []
+    match_positions_w(name, args, names, mut warnings)?
+}
+
+priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid 'pattern' argument" } }
     let all = name == "gregexpr"
     let exec = name == "regexec"
@@ -18,7 +23,7 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
     let fixed = strict_bool_flag(args, names, "fixed", if exec { 3 } else { 4 }, false)?
     let perl = strict_bool_flag(args, names, "perl", if exec { 5 } else { 3 }, false)?
     let fold = strict_bool_flag(args, names, "ignore.case", 2, false)?
-    let pat = compile_pattern(pattern, fixed, perl && !fixed, fold && !fixed, bytes)?
+    let pat = compile_pattern_w(pattern, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
     let ascii = pattern.len() == pattern.char_count()
     let x = args[1]
     for i in 0..x.len() {
@@ -47,7 +52,18 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             let position: u64 = 0
             let first = found.len()
             while offset <= text.len() {
-                let .Some(cap) = search_pattern(pat, text, offset) else { break }
+                let sr = search_pattern_r(pat, text, offset)
+                let cap = MatchResult {}
+                match sr {
+                    .Matched(c) => cap = c
+                    .NoMatch => break
+                    .LimitError(reason) => {
+                        warnings.push("PCRE error\n\t'$reason'\n\tfor element ${i + 1}")
+                        found.nums.truncate(first)
+                        widths.nums.truncate(first)
+                        break
+                    }
+                }
                 let .Some(span) = match_get(cap, 0) else { break }
                 if !bytes && (!text.is_char_boundary(span.lo) || !text.is_char_boundary(span.hi)) {
                     fail Error { message: "invalid match boundary" }

@@ -1,0 +1,1417 @@
+namespace rblood
+
+@derive(Copy, Eq)
+priv enum PcreVerb {
+    Fail
+    Accept
+    Commit
+    Skip
+    Prune
+    Then
+    Mark
+}
+
+@derive(Copy, Eq)
+priv enum PcreRegion {
+    Atomic
+    Positive
+    Negative
+}
+
+priv struct PcreStartup {
+    end: u64 = 0
+    no_start_opt: bool = false
+    not_empty: bool = false
+    not_empty_atstart: bool = false
+    limit_match: Option<u64> = .None
+    limit_depth: Option<u64> = .None
+    limit_heap: Option<u64> = .None
+}
+
+priv struct PcreLimitRes {
+    ok: bool = false
+    end: u64 = 0
+    kind: u64 = 0
+    value: u64 = 0
+    err_offset: u64 = 0
+}
+
+priv struct PcreVerbRes {
+    len: u64 = 0
+    kind: PcreVerb = .Fail
+    name: Option<str> = .None
+}
+
+priv struct PcreAlphaRes {
+    len: u64 = 0
+    kind: PcreRegion = .Positive
+    behind: bool = false
+}
+
+priv fn pcre_starts_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() { return false }
+    for k in 0..prefix.len() {
+        if s.byte(at + k) != prefix.byte(k) { return false }
+    }
+    true
+}
+
+priv fn pcre_find_byte(s: str, from: u64, target: u8) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == target { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn pcre_parse_limit(s: str, at: u64) -> Option<PcreLimitRes> {
+    if !pcre_starts_at(s, at, "(*") { return .None }
+    let limits: Vec<str> = ["LIMIT_MATCH=", "LIMIT_DEPTH=", "LIMIT_RECURSION=", "LIMIT_HEAP="]
+    let kind: u64 = 4
+    let begin: u64 = 0
+    for k in 0..4 {
+        if pcre_starts_at(s, at + 2, limits[k]) {
+            kind = k
+            begin = at + 2 + limits[k].len()
+            break
+        }
+    }
+    if kind == 4 { return .None }
+    let value: u64 = 0
+    let i = begin
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ')' && i != begin {
+            return .Some(PcreLimitRes { ok: true, end: i + 1, kind, value })
+        }
+        if !std.text.is_ascii_digit(b) || value >= 429496729 {
+            return .Some(PcreLimitRes { ok: false, err_offset: i })
+        }
+        value = value * 10 + (b - '0').to_u64()
+        i += 1
+    }
+    .Some(PcreLimitRes { ok: false, err_offset: s.len() })
+}
+
+priv fn pcre_startup_settings(pattern: str) -> PcreStartup {
+    let st = PcreStartup {}
+    let fixed: Vec<str> = [
+        "(*UCP)", "(*UTF)", "(*UTF8)", "(*CR)", "(*LF)", "(*CRLF)",
+        "(*ANYCRLF)", "(*ANY)", "(*BSR_ANYCRLF)", "(*BSR_UNICODE)",
+        "(*NO_AUTO_POSSESS)", "(*NO_START_OPT)", "(*NO_DOTSTAR_ANCHOR)",
+        "(*NO_JIT)", "(*NOTEMPTY)", "(*NOTEMPTY_ATSTART)",
+    ]
+    let at: u64 = 0
+    loop {
+        let matched = false
+        for tok in fixed {
+            if pcre_starts_at(pattern, at, tok) {
+                if tok == "(*NO_START_OPT)" { st.no_start_opt = true }
+                else if tok == "(*NOTEMPTY)" { st.not_empty = true }
+                else if tok == "(*NOTEMPTY_ATSTART)" { st.not_empty_atstart = true }
+                at += tok.len()
+                matched = true
+                break
+            }
+        }
+        if matched { continue }
+        if pcre_parse_limit(pattern, at) is .Some(lim) && lim.ok {
+            if lim.kind == 0 { st.limit_match = .Some(lim.value) }
+            else if lim.kind == 1 || lim.kind == 2 { st.limit_depth = .Some(lim.value) }
+            else if lim.kind == 3 { st.limit_heap = .Some(lim.value) }
+            at = lim.end
+            continue
+        }
+        break
+    }
+    st.end = at
+    st
+}
+
+priv fn pcre_control_verb(s: str, at: u64) -> Option<PcreVerbRes> {
+    if !pcre_starts_at(s, at, "(*") { return .None }
+    let names: Vec<str> = ["ACCEPT", "COMMIT", "PRUNE", "THEN", "MARK", "FAIL", "SKIP", "F"]
+    let kinds: Vec<PcreVerb> = [.Accept, .Commit, .Prune, .Then, .Mark, .Fail, .Skip, .Fail]
+    for k in 0..names.len() {
+        let nm = names[k]
+        if !pcre_starts_at(s, at + 2, nm) { continue }
+        let name_end = at + 2 + nm.len()
+        if name_end >= s.len() { return .None }
+        let ch = s.byte(name_end)
+        if ch == ')' {
+            if kinds[k] == .Mark { return .None }
+            return .Some(PcreVerbRes { len: (name_end + 1) - at, kind: kinds[k], name: .None })
+        }
+        if ch == ':' {
+            let .Some(close) = pcre_find_byte(s, name_end + 1, ')') else { return .None }
+            if kinds[k] == .Mark && close == name_end + 1 { return .None }
+            let arg: Option<str> = if close > name_end + 1 { .Some(s[(name_end + 1)..close].clone()) } else { .None }
+            return .Some(PcreVerbRes { len: (close + 1) - at, kind: kinds[k], name: move arg })
+        }
+    }
+    if pcre_starts_at(s, at, "(*:") {
+        let .Some(close) = pcre_find_byte(s, at + 3, ')') else { return .None }
+        if close > at + 3 {
+            return .Some(PcreVerbRes { len: (close + 1) - at, kind: .Mark, name: .Some(s[(at + 3)..close].clone()) })
+        }
+    }
+    .None
+}
+
+priv fn pcre_alpha_opener(s: str, at: u64) -> Option<PcreAlphaRes> {
+    let prefixes: Vec<str> = [
+        "(*positive_lookahead:", "(*negative_lookahead:",
+        "(*positive_lookbehind:", "(*negative_lookbehind:",
+        "(*pla:", "(*nla:", "(*plb:", "(*nlb:",
+    ]
+    let kinds: Vec<PcreRegion> = [.Positive, .Negative, .Positive, .Negative, .Positive, .Negative, .Positive, .Negative]
+    let behinds: Vec<bool> = [false, false, true, true, false, false, true, true]
+    for k in 0..prefixes.len() {
+        if pcre_starts_at(s, at, prefixes[k]) {
+            return .Some(PcreAlphaRes { len: prefixes[k].len(), kind: kinds[k], behind: behinds[k] })
+        }
+    }
+    .None
+}
+
+priv fn pcre_scan_class(s: str, start: u64) -> u64 {
+    let i = start + 1
+    if i < s.len() && s.byte(i) == '^' { i += 1 }
+    if i < s.len() && s.byte(i) == ']' { i += 1 }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            i = std.num.min(i + 2, s.len())
+            continue
+        }
+        if b == ']' { return i + 1 }
+        if b == '[' && i + 1 < s.len() && s.byte(i + 1) == ':' {
+            let end = s.find_from(":]", i + 2) ?? s.len()
+            if end < s.len() {
+                i = end + 2
+                continue
+            }
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn pcre_parse_braced_quant(s: str, start: u64) -> Option<(u64, u64, u64)> {
+    let len = s.len()
+    let i = start + 1
+    let min_start = i
+    let min_val: u64 = 0
+    while i < len && std.text.is_ascii_digit(s.byte(i)) {
+        min_val = min_val * 10 + (s.byte(i) - '0').to_u64()
+        if min_val > 65536 { min_val = 65536 }
+        i += 1
+    }
+    if i == min_start { return .None }
+    let max_val = min_val
+    if i < len && s.byte(i) == ',' {
+        i += 1
+        let max_start = i
+        max_val = 0
+        while i < len && std.text.is_ascii_digit(s.byte(i)) {
+            max_val = max_val * 10 + (s.byte(i) - '0').to_u64()
+            if max_val > 65536 { max_val = 65536 }
+            i += 1
+        }
+        if i == max_start { max_val = std.u64.MAX }
+    }
+    if i < len && s.byte(i) == '}' { return .Some((i, min_val, max_val)) }
+    .None
+}
+
+priv fn pcre_is_ascii_word(b: u8) -> bool {
+    std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '_'
+}
+
+priv fn pcre_diagnose(source: str) -> Option<(str, u64)> {
+    let len = source.len()
+    let startup = pcre_startup_settings(source)
+    let i = startup.end
+    if pcre_parse_limit(source, i) is .Some(lim) && !lim.ok {
+        return .Some(("(*VERB) not recognized or malformed", lim.err_offset))
+    }
+    let depth: u64 = 0
+    let repeatable = false
+    let just_quantified = false
+    while i < len {
+        let b = source.byte(i)
+        if b == '\\' {
+            if i + 1 >= len { return .Some(("\\ at end of pattern", len)) }
+            let e = source.byte(i + 1)
+            if e == 'Q' {
+                i += 2
+                while i + 1 < len && !(source.byte(i) == '\\' && source.byte(i + 1) == 'E') { i += 1 }
+                i = if i + 1 < len { i + 2 } else { len }
+                repeatable = true
+                just_quantified = false
+                continue
+            }
+            if (e == 'x' && i + 2 < len && source.byte(i + 2) == '{') || e == 'o' {
+                let end = pcre_find_byte(source, i + 3, '}') ?? len
+                i = if end < len { end + 1 } else { len }
+            } else if e == 'c' {
+                i = std.num.min(i + 3, len)
+            } else {
+                i = std.num.min(i + 2, len)
+            }
+            repeatable = true
+            just_quantified = false
+        } else if b == '[' {
+            i = pcre_scan_class(source, i)
+            repeatable = true
+            just_quantified = false
+        } else if b == '(' {
+            if pcre_starts_at(source, i, "(*") {
+                if pcre_alpha_opener(source, i) is .Some(ao) {
+                    depth += 1
+                    i += ao.len
+                    repeatable = false
+                    just_quantified = false
+                    continue
+                }
+                if pcre_control_verb(source, i) is .Some(cv) {
+                    i += cv.len
+                    repeatable = cv.kind == .Accept
+                    just_quantified = false
+                    continue
+                }
+                if pcre_starts_at(source, i, "(*MARK)") || pcre_starts_at(source, i, "(*MARK:)") || pcre_starts_at(source, i, "(*:)") {
+                    let close = pcre_find_byte(source, i + 2, ')') ?? len
+                    return .Some(("(*MARK) must have an argument", close))
+                }
+                if i + 2 < len && source.byte(i + 2) >= 'a' && source.byte(i + 2) <= 'z' {
+                    let close = pcre_find_byte(source, i + 2, ')') ?? len
+                    let j = i + 2
+                    let colon: Option<u64> = .None
+                    while j < close {
+                        if source.byte(j) == ':' { colon = .Some(j); break }
+                        j += 1
+                    }
+                    if colon is .Some(c) {
+                        return .Some(("(*alpha_assertion) not recognized", c))
+                    }
+                    let end_name = i + 2
+                    while end_name < len && pcre_is_ascii_word(source.byte(end_name)) { end_name += 1 }
+                    let offset = if end_name < len { end_name + 1 } else { len }
+                    return .Some(("(*alpha_assertion) not recognized", offset))
+                }
+                if i + 2 < len && source.byte(i + 2) == ')' {
+                    return .Some(("quantifier does not follow a repeatable item", i + 2))
+                }
+                let close = pcre_find_byte(source, i + 2, ')') ?? len
+                let j = i + 2
+                let colon: Option<u64> = .None
+                while j < close {
+                    if source.byte(j) == ':' { colon = .Some(j); break }
+                    j += 1
+                }
+                if close == len && pcre_control_verb("${source[i..len]})", 0).is_some() {
+                    return .Some(("(*VERB) not recognized or malformed", len))
+                }
+                if colon is .Some(c) {
+                    return .Some(("(*VERB) not recognized or malformed", c))
+                }
+                let end_name = i + 2
+                while end_name < len && pcre_is_ascii_word(source.byte(end_name)) { end_name += 1 }
+                let offset = if end_name < len { end_name } else { len }
+                return .Some(("(*VERB) not recognized or malformed", offset))
+            }
+            if pcre_starts_at(source, i, "(?#") {
+                let close = pcre_find_byte(source, i + 3, ')') ?? len
+                if close == len { return .Some(("missing ) after (?# comment", len)) }
+                i = close + 1
+                repeatable = true
+                just_quantified = false
+                continue
+            }
+            if i + 1 < len && source.byte(i + 1) == '?' {
+                if i + 2 >= len {
+                    depth += 1
+                    i = len
+                    repeatable = false
+                    just_quantified = false
+                    continue
+                }
+                let j = i + 2
+                while j < len && (source.byte(j) is 'i' | 'r' | 'm' | 's' | 'x' | 'U' | 'J' | '-') { j += 1 }
+                if j > i + 2 && j < len && source.byte(j) == ')' {
+                    i = j + 1
+                    repeatable = true
+                    just_quantified = false
+                    continue
+                }
+                if j > i + 2 && j < len && source.byte(j) == ':' {
+                    depth += 1
+                    i = j + 1
+                    repeatable = false
+                    just_quantified = false
+                    continue
+                }
+                if pcre_starts_at(source, i, "(?<=") || pcre_starts_at(source, i, "(?<!") { i += 4 }
+                else if pcre_starts_at(source, i, "(?=") || pcre_starts_at(source, i, "(?!") { i += 3 }
+                else { i += 2 }
+                depth += 1
+            } else {
+                depth += 1
+                i += 1
+            }
+            repeatable = false
+            just_quantified = false
+        } else if b == ')' {
+            if depth == 0 { return .Some(("unmatched closing parenthesis", i + 1)) }
+            depth -= 1
+            i += 1
+            repeatable = true
+            just_quantified = false
+        } else if b is '*' | '+' | '?' {
+            if !repeatable || just_quantified {
+                return .Some(("quantifier does not follow a repeatable item", i + 1))
+            }
+            i += 1
+            if i < len && (source.byte(i) is '?' | '+') { i += 1 }
+            repeatable = true
+            just_quantified = true
+        } else if b == '{' {
+            let .Some((close, min_v, max_v)) = pcre_parse_braced_quant(source, i) else {
+                i += 1
+                repeatable = true
+                just_quantified = false
+                continue
+            }
+            if !repeatable || just_quantified {
+                return .Some(("quantifier does not follow a repeatable item", close + 1))
+            }
+            if min_v > 65535 || (max_v != std.u64.MAX && max_v > 65535) {
+                return .Some(("number too big in {} quantifier", close))
+            }
+            if max_v != std.u64.MAX && min_v > max_v {
+                return .Some(("numbers out of order in {} quantifier", close))
+            }
+            i = close + 1
+            if i < len && (source.byte(i) is '?' | '+') { i += 1 }
+            repeatable = true
+            just_quantified = true
+        } else if b == '|' {
+            i += 1
+            repeatable = false
+            just_quantified = false
+        } else {
+            let dec = std.text.decode_char(source, i)
+            i += dec.len
+            repeatable = true
+            just_quantified = false
+        }
+    }
+    .None
+}
+
+priv fn pcre_needs_vm(pattern: str) -> bool {
+    let i: u64 = 0
+    let len = pattern.len()
+    while i < len {
+        let b = pattern.byte(i)
+        if b == '[' { i = pcre_scan_class(pattern, i); continue }
+        if b == '\\' {
+            if i + 1 < len {
+                let e = pattern.byte(i + 1)
+                if e == 'Q' {
+                    i += 2
+                    while i + 1 < len && !(pattern.byte(i) == '\\' && pattern.byte(i + 1) == 'E') { i += 1 }
+                    i = if i + 1 < len { i + 2 } else { len }
+                    continue
+                }
+                if e == 'K' || (e >= '1' && e <= '9') { return true }
+                i = std.num.min(i + 2, len)
+                continue
+            }
+            break
+        }
+        if b == '(' {
+            if pcre_starts_at(pattern, i, "(*") || pcre_starts_at(pattern, i, "(?>") ||
+                pcre_starts_at(pattern, i, "(?(") || pcre_starts_at(pattern, i, "(?=") ||
+                pcre_starts_at(pattern, i, "(?!") || pcre_starts_at(pattern, i, "(?<=") ||
+                pcre_starts_at(pattern, i, "(?<!") {
+                return true
+            }
+        }
+        let dec = std.text.decode_char(pattern, i)
+        i += dec.len
+    }
+    false
+}
+
+priv enum PcreNode {
+    Empty
+    Literal { text: str, caseless: bool }
+    Any(bool)
+    Class { spec: str, caseless: bool }
+    Anchor(u8)
+    Concat(Vec<u64>)
+    Alt(Vec<u64>)
+    Group { id: u64, child: u64 }
+    NonCap(u64)
+    Repeat { child: u64, lo: u64, hi: u64, greedy: bool, possessive: bool }
+    Region { kind: PcreRegion, behind: bool, child: u64 }
+    Conditional { group: Option<u64>, cond_node: Option<u64>, yes: u64, no: u64 }
+    Verb { kind: PcreVerb, name: Option<str> }
+    Backref { group: u64, caseless: bool }
+    Keep
+}
+
+priv struct PcreParser {
+    src: str
+    pos: u64 = 0
+    nodes: Vec<PcreNode> = []
+    group_names: Vec<str> = []
+    caseless: bool = false
+    dotall: bool = false
+    multiline: bool = false
+    bytes: bool = false
+}
+
+priv fn pcre_add(mut p: PcreParser, node: PcreNode) -> u64 {
+    let id = p.nodes.len()
+    p.nodes.push(node.clone())
+    id
+}
+
+priv fn pcre_parse_ident(s: str, start: u64, close: u8) -> Option<u64> {
+    let i = start
+    if i >= s.len() { return .None }
+    let first = s.byte(i)
+    if !std.text.is_ascii_alpha(first) && first != '_' { return .None }
+    i += 1
+    while i < s.len() && pcre_is_ascii_word(s.byte(i)) { i += 1 }
+    if i < s.len() && s.byte(i) == close { .Some(i) } else { .None }
+}
+
+priv fn pcre_parse_alt(mut p: PcreParser, stop_paren: bool) -> u64 fails { Error } {
+    let branches: Vec<u64> = []
+    loop {
+        branches.push(pcre_parse_concat(mut p, stop_paren)?)
+        if p.pos < p.src.len() && p.src.byte(p.pos) == '|' {
+            p.pos += 1
+            continue
+        }
+        break
+    }
+    if branches.len() == 1 { return branches[0] }
+    pcre_add(mut p, .Alt(branches))
+}
+
+priv fn pcre_parse_concat(mut p: PcreParser, stop_paren: bool) -> u64 fails { Error } {
+    let parts: Vec<u64> = []
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if b == '|' { break }
+        if b == ')' {
+            if stop_paren { break }
+            fail Error { message: "invalid regular expression '${p.src}': unmatched ')'" }
+        }
+        let atom = pcre_parse_atom(mut p)?
+        // Parse optional quantifier(s)
+        if p.pos < p.src.len() {
+            let qb = p.src.byte(p.pos)
+            let lo: u64 = 0
+            let hi: u64 = 0
+            let has_q = false
+            if qb == '*' { lo = 0; hi = std.u64.MAX; p.pos += 1; has_q = true }
+            else if qb == '+' { lo = 1; hi = std.u64.MAX; p.pos += 1; has_q = true }
+            else if qb == '?' { lo = 0; hi = 1; p.pos += 1; has_q = true }
+            else if qb == '{' {
+                if pcre_parse_braced_quant(p.src, p.pos) is .Some((close, min_v, max_v)) {
+                    lo = min_v
+                    hi = max_v
+                    p.pos = close + 1
+                    has_q = true
+                }
+            }
+            if has_q {
+                let greedy = true
+                let possessive = false
+                if p.pos < p.src.len() {
+                    if p.src.byte(p.pos) == '?' { greedy = false; p.pos += 1 }
+                    else if p.src.byte(p.pos) == '+' { possessive = true; p.pos += 1 }
+                }
+                atom = pcre_add(mut p, .Repeat { child: atom, lo, hi, greedy, possessive })
+            }
+        }
+        parts.push(atom)
+    }
+    if parts.is_empty() { return pcre_add(mut p, .Empty) }
+    if parts.len() == 1 { return parts[0] }
+    pcre_add(mut p, .Concat(parts))
+}
+
+priv fn pcre_parse_atom(mut p: PcreParser) -> u64 fails { Error } {
+    let b = p.src.byte(p.pos)
+    if b == '.' {
+        p.pos += 1
+        return pcre_add(mut p, .Any(p.dotall))
+    }
+    if b == '^' { p.pos += 1; return pcre_add(mut p, .Anchor('^')) }
+    if b == '$' { p.pos += 1; return pcre_add(mut p, .Anchor('$')) }
+    if b == '[' {
+        let start = p.pos
+        let end = pcre_scan_class(p.src, start)
+        p.pos = end
+        return pcre_add(mut p, .Class { spec: p.src[start..end].clone(), caseless: p.caseless })
+    }
+    if b == '\\' {
+        if p.pos + 1 >= p.src.len() { fail Error { message: "invalid escape" } }
+        let e = p.src.byte(p.pos + 1)
+        if e == 'Q' {
+            p.pos += 2
+            let lits: Vec<u64> = []
+            while p.pos < p.src.len() {
+                if p.pos + 1 < p.src.len() && p.src.byte(p.pos) == '\\' && p.src.byte(p.pos + 1) == 'E' {
+                    p.pos += 2
+                    break
+                }
+                let dec = std.text.decode_char(p.src, p.pos)
+                let piece = p.src[p.pos..(p.pos + dec.len)].clone()
+                p.pos += dec.len
+                lits.push(pcre_add(mut p, .Literal { text: piece, caseless: p.caseless }))
+            }
+            if lits.is_empty() { return pcre_add(mut p, .Empty) }
+            if lits.len() == 1 { return lits[0] }
+            return pcre_add(mut p, .Concat(lits))
+        }
+        if e == 'K' { p.pos += 2; return pcre_add(mut p, .Keep) }
+        if e is 'A' | 'z' | 'Z' | 'b' | 'B' | 'G' {
+            p.pos += 2
+            return pcre_add(mut p, .Anchor(e))
+        }
+        if e is 'd' | 'D' | 'w' | 'W' | 's' | 'S' {
+            let spec = p.src[p.pos..(p.pos + 2)].clone()
+            p.pos += 2
+            return pcre_add(mut p, .Class { spec, caseless: p.caseless })
+        }
+        if e == 'n' { p.pos += 2; return pcre_add(mut p, .Literal { text: "\n", caseless: false }) }
+        if e == 'r' { p.pos += 2; return pcre_add(mut p, .Literal { text: "\r", caseless: false }) }
+        if e == 't' { p.pos += 2; return pcre_add(mut p, .Literal { text: "\t", caseless: false }) }
+        if e >= '1' && e <= '9' {
+            p.pos += 1
+            let g: u64 = 0
+            while p.pos < p.src.len() && std.text.is_ascii_digit(p.src.byte(p.pos)) {
+                g = g * 10 + (p.src.byte(p.pos) - '0').to_u64()
+                p.pos += 1
+            }
+            return pcre_add(mut p, .Backref { group: g, caseless: p.caseless })
+        }
+        p.pos += 1
+        let dec = std.text.decode_char(p.src, p.pos)
+        let piece = p.src[p.pos..(p.pos + dec.len)].clone()
+        p.pos += dec.len
+        return pcre_add(mut p, .Literal { text: piece, caseless: p.caseless })
+    }
+    if b == '(' {
+        if pcre_alpha_opener(p.src, p.pos) is .Some(ao) {
+            p.pos += ao.len
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: ao.kind, behind: ao.behind, child })
+        }
+        if pcre_control_verb(p.src, p.pos) is .Some(cv) {
+            p.pos += cv.len
+            return pcre_add(mut p, .Verb { kind: cv.kind, name: move cv.name })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?#") {
+            let close = pcre_find_byte(p.src, p.pos + 3, ')') ?? fail Error { message: "missing )" }
+            p.pos = close + 1
+            return pcre_add(mut p, .Empty)
+        }
+        if pcre_starts_at(p.src, p.pos, "(?:") {
+            p.pos += 3
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .NonCap(child))
+        }
+        if pcre_starts_at(p.src, p.pos, "(?>") {
+            p.pos += 3
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: .Atomic, behind: false, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?=") {
+            p.pos += 3
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: .Positive, behind: false, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?!") {
+            p.pos += 3
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: .Negative, behind: false, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?<=") {
+            p.pos += 4
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: .Positive, behind: true, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?<!") {
+            p.pos += 4
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Region { kind: .Negative, behind: true, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?(") {
+            p.pos += 3
+            let cond_group: Option<u64> = .None
+            let cond_node: Option<u64> = .None
+            if p.pos < p.src.len() && std.text.is_ascii_digit(p.src.byte(p.pos)) {
+                let g: u64 = 0
+                while p.pos < p.src.len() && std.text.is_ascii_digit(p.src.byte(p.pos)) {
+                    g = g * 10 + (p.src.byte(p.pos) - '0').to_u64()
+                    p.pos += 1
+                }
+                if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing ) in conditional" } }
+                p.pos += 1
+                cond_group = .Some(g)
+            } else if p.pos < p.src.len() && (p.src.byte(p.pos) == '?' || p.src.byte(p.pos) == '*') {
+                p.pos -= 1
+                cond_node = .Some(pcre_parse_atom(mut p)?)
+            } else if p.pos < p.src.len() && p.src.byte(p.pos) == '(' {
+                cond_node = .Some(pcre_parse_atom(mut p)?)
+            } else {
+                fail Error { message: "unsupported conditional" }
+            }
+            let yes = pcre_parse_concat(mut p, true)?
+            let no = if p.pos < p.src.len() && p.src.byte(p.pos) == '|' {
+                p.pos += 1
+                pcre_parse_concat(mut p, true)?
+            } else {
+                pcre_add(mut p, .Empty)
+            }
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing ) closing conditional" } }
+            p.pos += 1
+            return pcre_add(mut p, .Conditional { group: cond_group, cond_node, yes, no })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?<") || pcre_starts_at(p.src, p.pos, "(?P<") || pcre_starts_at(p.src, p.pos, "(?'") {
+            let start = p.pos + if pcre_starts_at(p.src, p.pos, "(?P<") { 4 } else { 3 }
+            let close_b: u8 = if pcre_starts_at(p.src, p.pos, "(?'") { '\'' } else { '>' }
+            let .Some(end) = pcre_parse_ident(p.src, start, close_b) else { fail Error { message: "invalid group name" } }
+            let nm = p.src[start..end].clone()
+            p.pos = end + 1
+            p.group_names.push(nm)
+            let gid = p.group_names.len()
+            let child = pcre_parse_alt(mut p, true)?
+            if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+            p.pos += 1
+            return pcre_add(mut p, .Group { id: gid, child })
+        }
+        if pcre_starts_at(p.src, p.pos, "(?") {
+            let j = p.pos + 2
+            let old_ci = p.caseless
+            let old_dot = p.dotall
+            let old_ml = p.multiline
+            let off = false
+            while j < p.src.len() && (p.src.byte(j) is 'i' | 's' | 'm' | '-') {
+                let fb = p.src.byte(j)
+                if fb == '-' { off = true }
+                else if fb == 'i' { p.caseless = !off }
+                else if fb == 's' { p.dotall = !off }
+                else if fb == 'm' { p.multiline = !off }
+                j += 1
+            }
+            if j < p.src.len() && p.src.byte(j) == ')' {
+                p.pos = j + 1
+                return pcre_add(mut p, .Empty)
+            }
+            if j < p.src.len() && p.src.byte(j) == ':' {
+                p.pos = j + 1
+                let child = pcre_parse_alt(mut p, true)?
+                if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+                p.pos += 1
+                p.caseless = old_ci
+                p.dotall = old_dot
+                p.multiline = old_ml
+                return pcre_add(mut p, .NonCap(child))
+            }
+            fail Error { message: "unsupported group construct in '${p.src}'" }
+        }
+        p.pos += 1
+        p.group_names.push("")
+        let gid = p.group_names.len()
+        let child = pcre_parse_alt(mut p, true)?
+        if p.pos >= p.src.len() || p.src.byte(p.pos) != ')' { fail Error { message: "missing )" } }
+        p.pos += 1
+        return pcre_add(mut p, .Group { id: gid, child })
+    }
+    let dec = std.text.decode_char(p.src, p.pos)
+    let piece = p.src[p.pos..(p.pos + dec.len)].clone()
+    p.pos += dec.len
+    pcre_add(mut p, .Literal { text: piece, caseless: p.caseless })
+}
+
+priv fn pcre_fixed_width(nodes: Vec<PcreNode>, id: u64, depth: u64) -> Option<u64> {
+    if depth > 48 || id >= nodes.len() { return .None }
+    match nodes[id] {
+        .Empty | .Anchor(_) | .Verb { .. } | .Region { .. } | .Keep => .Some(0)
+        .Literal { .. } | .Any(_) | .Class { .. } => .Some(1)
+        .Group { child, .. } | .NonCap(child) => pcre_fixed_width(nodes, child, depth + 1)
+        .Concat(parts) => {
+            let total: u64 = 0
+            for part in parts {
+                let .Some(w) = pcre_fixed_width(nodes, part, depth + 1) else { return .None }
+                total += w
+            }
+            .Some(total)
+        }
+        .Repeat { child, lo, hi, .. } => {
+            if lo != hi { return .None }
+            let .Some(w) = pcre_fixed_width(nodes, child, depth + 1) else { return .None }
+            let prod = w * lo
+            if prod > 255 { .None } else { .Some(prod) }
+        }
+        _ => .None
+    }
+}
+
+priv enum PcreOp {
+    Literal { text: str, caseless: bool }
+    Any(bool)
+    Atom(regex.Matcher)
+    Anchor(u8)
+    Open(u64)
+    Close(u64)
+    Jump(u64)
+    Split { target: u64, id: u64 }
+    Seal
+    IfMissing { group: u64, target: u64 }
+    Backref { group: u64, caseless: bool }
+    Reset(u64)
+    Loop { slot: u64, lo: u64, hi: u64, greedy: bool, exit: u64, group: bool, retry: bool }
+    Enter { kind: PcreRegion, after: u64, behind: u64 }
+    Leave
+    Verb { kind: PcreVerb, name: Option<str>, scope: u64 }
+    Keep
+}
+
+priv struct PcreProgram {
+    code: Vec<PcreOp> = []
+    groups: Vec<str> = []
+    repeats: u64 = 0
+    bytes: bool = false
+    multiline: bool = false
+    limit_match: Option<u64> = .None
+    limit_depth: Option<u64> = .None
+    limit_heap: Option<u64> = .None
+    not_empty: bool = false
+    not_empty_atstart: bool = false
+    first: Option<u64> = .None
+    last: Option<str> = .None
+    minimum: u64 = 0
+}
+
+priv struct PcreCompiler {
+    nodes: Vec<PcreNode>
+    code: Vec<PcreOp> = []
+    repeats: u64 = 0
+    repeat_depth: u64 = 0
+    bytes: bool = false
+    has_accept: bool = false
+}
+
+priv fn pcre_is_group_node(node: PcreNode) -> bool {
+    node is .Group { .. } | .NonCap(_) | .Concat(_) | .Alt(_)
+}
+
+priv fn pcre_is_atom_node(node: PcreNode) -> bool {
+    node is .Literal { .. } | .Any(_) | .Class { .. }
+}
+
+priv fn pcre_emit(mut c: PcreCompiler, id: u64, depth: u64, scope: u64) fails { Error } {
+    if depth > 48 || c.code.len() >= 8192 { fail Error { message: "regular expression is too large" } }
+    let next = depth + 1
+    match c.nodes[id] {
+        .Empty => {}
+        .Keep => c.code.push(.Keep)
+        .Literal { text, caseless } => c.code.push(.Literal { text: text.clone(), caseless })
+        .Any(dotall) => c.code.push(.Any(dotall))
+        .Anchor(ch) => c.code.push(.Anchor(ch))
+        .Class { spec, caseless } => {
+            let prefix = if caseless { "(?i)" } else { "" }
+            let matcher = regex.Matcher.compile("$prefix\\A(?:$spec)", regex.CompileOptions { unicode: !c.bytes, longest: false }) catch {
+                regex.Refused { why, .. } => fail Error { message: "invalid character class '$spec': $why" }
+            }
+            c.code.push(.Atom(move matcher))
+        }
+        .Backref { group, caseless } => c.code.push(.Backref { group, caseless })
+        .Verb { kind, name } => {
+            if kind == .Accept { c.has_accept = true }
+            c.code.push(.Verb { kind, name: name.clone(), scope })
+        }
+        .Concat(parts) => {
+            for part in parts { pcre_emit(mut c, part, next, scope)? }
+        }
+        .NonCap(child) => pcre_emit(mut c, child, next, scope)?
+        .Group { id: gid, child } => {
+            c.code.push(.Open(gid))
+            pcre_emit(mut c, child, next, scope)?
+            c.code.push(.Close(gid))
+        }
+        .Alt(parts) => {
+            let alt_id = c.code.len() + 1
+            let jumps: Vec<u64> = []
+            for k in 0..parts.len() {
+                let split_pc = c.code.len()
+                if k + 1 < parts.len() {
+                    c.code.push(.Split { target: 0, id: alt_id })
+                }
+                pcre_emit(mut c, parts[k], next, alt_id)?
+                if k + 1 < parts.len() {
+                    jumps.push(c.code.len())
+                    c.code.push(.Jump(0))
+                    c.code[split_pc] = .Split { target: c.code.len(), id: alt_id }
+                }
+            }
+            let end_pc = c.code.len()
+            for jpc in jumps { c.code[jpc] = .Jump(end_pc) }
+        }
+        .Repeat { child, lo, hi, greedy, possessive } => {
+            let enter_pc: Option<u64> = .None
+            if possessive {
+                enter_pc = .Some(c.code.len())
+                c.code.push(.Jump(0))
+            }
+            let slot = c.repeats
+            c.repeats += 1
+            c.code.push(.Reset(slot))
+            let loop_pc = c.code.len()
+            c.code.push(.Jump(0))
+            c.repeat_depth += 1
+            pcre_emit(mut c, child, next, scope)?
+            c.repeat_depth -= 1
+            c.code.push(.Jump(loop_pc))
+            let exit_pc = c.code.len()
+            c.code[loop_pc] = .Loop {
+                slot,
+                lo,
+                hi,
+                greedy,
+                exit: exit_pc,
+                group: pcre_is_group_node(c.nodes[child]),
+                retry: c.repeat_depth > 0 && pcre_is_atom_node(c.nodes[child]),
+            }
+            if enter_pc is .Some(epc) {
+                c.code.push(.Leave)
+                c.code[epc] = .Enter { kind: .Atomic, after: c.code.len(), behind: 0 }
+            }
+        }
+        .Region { kind, behind, child } => {
+            let width: u64 = 0
+            if behind {
+                let .Some(w) = pcre_fixed_width(c.nodes, child, next) else {
+                    fail Error { message: "lookbehind assertion is not fixed length" }
+                }
+                width = w
+            }
+            let pc = c.code.len()
+            c.code.push(.Jump(0))
+            pcre_emit(mut c, child, next, scope)?
+            c.code.push(.Leave)
+            c.code[pc] = .Enter { kind, after: c.code.len(), behind: width }
+        }
+        .Conditional { group, cond_node, yes, no } => {
+            let test_pc = c.code.len()
+            c.code.push(.Jump(0))
+            if cond_node is .Some(cn) {
+                pcre_emit(mut c, cn, next, 0)?
+                c.code.push(.Seal)
+            }
+            pcre_emit(mut c, yes, next, scope)?
+            let jump_pc = c.code.len()
+            c.code.push(.Jump(0))
+            let false_pc = c.code.len()
+            if group is .Some(g) {
+                c.code[test_pc] = .IfMissing { group: g, target: false_pc }
+            } else {
+                c.code[test_pc] = .Split { target: false_pc, id: 0 }
+            }
+            pcre_emit(mut c, no, next, scope)?
+            c.code[jump_pc] = .Jump(c.code.len())
+        }
+    }
+}
+
+priv fn pcre_first_atom(code: Vec<PcreOp>) -> Option<u64> {
+    let i: u64 = 0
+    while i < code.len() {
+        match code[i] {
+            .Open(_) | .Reset(_) => i += 1
+            .Loop { lo, .. } if lo >= 1 => i += 1
+            .Verb { kind, .. } if kind is .Mark | .Commit | .Prune | .Skip | .Then => i += 1
+            .Enter { kind: .Positive, after, behind: 0 } => i = after
+            .Split { target, .. } => {
+                if i + 1 < code.len() && target < code.len() {
+                    if code[i + 1] is .Literal { text: a, caseless: ca } &&
+                        code[target] is .Literal { text: b, caseless: cb } &&
+                        a == b && ca == cb {
+                        return .Some(i + 1)
+                    }
+                }
+                return .None
+            }
+            .Literal { .. } | .Any(_) | .Atom(_) => return .Some(i)
+            _ => return .None
+        }
+    }
+    .None
+}
+
+priv fn pcre_compile(pattern: str, fold: bool, bytes: bool) -> PcreProgram fails { Error } {
+    let startup = pcre_startup_settings(pattern)
+    let parser = PcreParser { src: pattern.clone(), pos: startup.end, caseless: fold, bytes }
+    let root = pcre_parse_alt(mut parser, false)?
+    if parser.pos < pattern.len() {
+        fail Error { message: "invalid regular expression '$pattern'" }
+    }
+    let compiler = PcreCompiler { nodes: move parser.nodes, bytes }
+    pcre_emit(mut compiler, root, 0, 0)?
+    let prog = PcreProgram {
+        code: move compiler.code,
+        groups: move parser.group_names,
+        repeats: compiler.repeats,
+        bytes,
+        multiline: parser.multiline,
+        limit_match: startup.limit_match,
+        limit_depth: startup.limit_depth,
+        limit_heap: startup.limit_heap,
+        not_empty: startup.not_empty,
+        not_empty_atstart: startup.not_empty_atstart,
+    }
+    if !startup.no_start_opt {
+        prog.first = pcre_first_atom(prog.code)
+        if !compiler.has_accept {
+            let pc: u64 = 0
+            while pc < prog.code.len() {
+                match prog.code[pc] {
+                    .Split { .. } | .IfMissing { .. } | .Jump(_) => break
+                    .Enter { after, .. } => { pc = after; continue }
+                    .Loop { lo: 0, exit, .. } => { pc = exit; continue }
+                    .Literal { text, caseless: false } => {
+                        prog.minimum += text.len()
+                        prog.last = .Some(text.clone())
+                    }
+                    _ => {}
+                }
+                pc += 1
+            }
+        }
+    }
+    prog
+}
+
+priv enum PcreRunResult {
+    Matched(MatchResult)
+    NoMatch
+    LimitError(str)
+}
+
+priv struct PcreState {
+    pc: u64 = 0
+    pos: u64 = 0
+    cap_lo: Vec<u64> = []
+    cap_hi: Vec<u64> = []
+    cnt_n: Vec<u64> = []
+    cnt_pos: Vec<u64> = []
+    depth: u64 = 0
+    active_region: Option<u64> = .None
+}
+
+priv enum PcreFrame {
+    Resume { state: PcreState, id: u64 }
+    Region { state: PcreState, kind: PcreRegion }
+    Mark { pc: u64, pos: u64 }
+    Cut { kind: PcreVerb, target: u64 }
+}
+
+priv fn pcre_eq_text(a: str, b: str, caseless: bool) -> bool {
+    if !caseless { return a == b }
+    std.text.lower(a) == std.text.lower(b)
+}
+
+priv fn pcre_is_word_char(s: str, pos: u64) -> bool {
+    if pos >= s.len() || !s.is_char_boundary(pos) { return false }
+    let dec = std.text.decode_char(s, pos)
+    if dec.len == 1 { return pcre_is_ascii_word(s.byte(pos)) }
+    false
+}
+
+priv fn pcre_eval_atom(op: PcreOp, text: str, pos: u64, start: u64, multiline: bool) -> Option<u64> {
+    match op {
+        .Literal { text: lit, caseless } => {
+            if pos >= text.len() { return .None }
+            if !caseless {
+                if pcre_starts_at(text, pos, lit) { return .Some(pos + lit.len()) }
+                return .None
+            }
+            if !text.is_char_boundary(pos) { return .None }
+            let dec = std.text.decode_char(text, pos)
+            let piece = text[pos..(pos + dec.len)]
+            if pcre_eq_text(piece, lit, true) { return .Some(pos + dec.len) }
+            .None
+        }
+        .Any(dotall) => {
+            if pos >= text.len() { return .None }
+            if !dotall && text.byte(pos) == '\n' { return .None }
+            if !text.is_char_boundary(pos) { return .Some(pos + 1) }
+            let dec = std.text.decode_char(text, pos)
+            .Some(pos + dec.len)
+        }
+        .Atom(matcher) => {
+            if pos >= text.len() || !text.is_char_boundary(pos) { return .None }
+            let slice = text[pos..text.len()]
+            if matcher.captures_at(slice, 0) is .Some(cap) && cap.get(0) is .Some(sp) && sp.lo == 0 {
+                return .Some(pos + sp.hi)
+            }
+            .None
+        }
+        .Anchor(ch) => {
+            let ok = match ch {
+                'A' => pos == 0
+                'z' => pos == text.len()
+                'Z' => pos == text.len() || (pos + 1 == text.len() && text.byte(pos) == '\n')
+                '^' => pos == 0 || (multiline && pos > 0 && text.byte(pos - 1) == '\n')
+                '$' => pos == text.len() || (pos + 1 == text.len() && text.byte(pos) == '\n') || (multiline && text.byte(pos) == '\n')
+                'G' => pos == start
+                'b' => {
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1) } else { false }
+                    let cur_w = pcre_is_word_char(text, pos)
+                    prev_w != cur_w
+                }
+                'B' => {
+                    let prev_w = if pos > 0 { pcre_is_word_char(text, pos - 1) } else { false }
+                    let cur_w = pcre_is_word_char(text, pos)
+                    prev_w == cur_w
+                }
+                _ => false
+            }
+            if ok { .Some(pos) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn pcre_charge(prog: PcreProgram, mut st: PcreState, mut calls: u64) -> Option<str> {
+    calls += 1
+    st.depth += 1
+    if prog.limit_match is .Some(n) && calls > n { return .Some("match limit exceeded") }
+    if prog.limit_depth is .Some(n) && st.depth > n { return .Some("matching depth limit exceeded") }
+    if prog.limit_heap is .Some(n) && st.depth * (128 + 16 * prog.groups.len()) > n * 1024 {
+        return .Some("heap limit exceeded")
+    }
+    .None
+}
+
+priv fn pcre_leave(mut s: PcreState, mut stack: Vec<PcreFrame>) -> bool {
+    let .Some(idx) = s.active_region else { return false }
+    if idx >= stack.len() { return false }
+    stack.truncate(idx + 1)
+    let .Ok(frame) = try stack.pop() else { return false }
+    match frame {
+        .Region { state: saved, kind } => {
+            s.active_region = saved.active_region
+            s.pc = saved.pc
+            if kind != .Atomic { s.pos = saved.pos }
+            kind != .Negative
+        }
+        _ => false
+    }
+}
+
+priv fn pcre_clone_state(s: PcreState) -> PcreState {
+    PcreState {
+        pc: s.pc,
+        pos: s.pos,
+        cap_lo: s.cap_lo.clone(),
+        cap_hi: s.cap_hi.clone(),
+        cnt_n: s.cnt_n.clone(),
+        cnt_pos: s.cnt_pos.clone(),
+        depth: s.depth,
+        active_region: s.active_region,
+    }
+}
+
+priv fn pcre_step_back(text: str, pos: u64, count: u64) -> Option<u64> {
+    let cur = pos
+    let rem = count
+    while rem > 0 {
+        if cur == 0 { return .None }
+        cur -= 1
+        while cur > 0 && !text.is_char_boundary(cur) { cur -= 1 }
+        rem -= 1
+    }
+    .Some(cur)
+}
+
+priv fn pcre_run_from(prog: PcreProgram, text: str, start: u64) -> PcreRunResult {
+    let unset: u64 = std.u64.MAX
+    if start > text.len() { return .NoMatch }
+    if prog.limit_heap is .Some(h) && h == 0 { return .LimitError("heap limit exceeded") }
+    let steps: u64 = 1_000_000
+    let max_frames: u64 = 16384
+    let stack: Vec<PcreFrame> = []
+    let last_pos = text.len()
+    if prog.last is .Some(lc) && !lc.is_empty() {
+        let found: Option<u64> = .None
+        let scan = text.len()
+        while scan >= start + lc.len() {
+            let p = scan - lc.len()
+            if pcre_starts_at(text, p, lc) { found = .Some(p); break }
+            if scan == 0 { break }
+            scan -= 1
+        }
+        if found is .Some(lp) { last_pos = lp } else { return .NoMatch }
+    }
+    let at = start
+    let n_caps = prog.groups.len() + 1
+    while at <= last_pos && text.len() - at >= prog.minimum {
+        let advance = if at < text.len() {
+            if text.is_char_boundary(at) { at + std.text.decode_char(text, at).len } else { at + 1 }
+        } else { text.len() + 1 }
+        if steps == 0 { return .LimitError("match limit exceeded") }
+        steps -= 1
+        if prog.first is .Some(fi) {
+            if pcre_eval_atom(prog.code[fi], text, at, start, prog.multiline).is_none() {
+                at = advance
+                continue
+            }
+        }
+        let s = PcreState {
+            pc: 0,
+            pos: at,
+            cap_lo: Vec.filled<u64>(n_caps, unset),
+            cap_hi: Vec.filled<u64>(n_caps, unset),
+            cnt_n: Vec.filled<u64>(prog.repeats, 0),
+            cnt_pos: Vec.filled<u64>(prog.repeats, unset),
+            depth: 0,
+            active_region: .None,
+        }
+        s.cap_lo[0] = at
+        let calls: u64 = 0
+        if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+        if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+        stack.clear()
+        let next_at = false
+        while !next_at {
+            if steps == 0 { return .LimitError("match limit exceeded") }
+            steps -= 1
+            if stack.len() >= max_frames { return .LimitError("heap limit exceeded") }
+            let pc = s.pc
+            s.pc += 1
+            let failed = false
+            let accepted = false
+            if pc >= prog.code.len() {
+                accepted = true
+            } else {
+                match prog.code[pc] {
+                    .Literal { .. } | .Any(_) | .Atom(_) | .Anchor(_) => {
+                        if pcre_eval_atom(prog.code[pc], text, s.pos, start, prog.multiline) is .Some(end) {
+                            s.pos = end
+                        } else { failed = true }
+                    }
+                    .Keep => s.cap_lo[0] = s.pos
+                    .Open(g) => {
+                        if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+                        s.cap_lo[g] = s.pos
+                        s.cap_hi[g] = unset
+                    }
+                    .Close(g) => { s.cap_hi[g] = s.pos }
+                    .Jump(target) => { s.pc = target }
+                    .Split { target, id } => {
+                        let other = pcre_clone_state(s)
+                        other.pc = target
+                        stack.push(.Resume { state: move other, id })
+                    }
+                    .Seal => { let _ = try stack.pop() }
+                    .IfMissing { group, target } => {
+                        if group >= s.cap_hi.len() || s.cap_hi[group] == unset { s.pc = target }
+                    }
+                    .Backref { group, caseless } => {
+                        if group < s.cap_hi.len() && s.cap_hi[group] != unset && s.cap_lo[group] <= s.cap_hi[group] {
+                            let needle = text[s.cap_lo[group]..s.cap_hi[group]]
+                            if !caseless {
+                                if pcre_starts_at(text, s.pos, needle) { s.pos += needle.len() }
+                                else { failed = true }
+                            } else {
+                                let nlen = needle.char_count()
+                                let cur = s.pos
+                                let matched = true
+                                for nc in needle.chars() {
+                                    if cur >= text.len() || !text.is_char_boundary(cur) { matched = false; break }
+                                    let dec = std.text.decode_char(text, cur)
+                                    let hc = text[cur..(cur + dec.len)]
+                                    if !pcre_eq_text(std.text.from_scalar(nc), hc, true) { matched = false; break }
+                                    cur += dec.len
+                                }
+                                let _ = nlen
+                                if matched { s.pos = cur } else { failed = true }
+                            }
+                        } else { failed = true }
+                    }
+                    .Reset(slot) => {
+                        s.cnt_n[slot] = 0
+                        s.cnt_pos[slot] = unset
+                    }
+                    .Loop { slot, lo, hi, greedy, exit, group, retry } => {
+                        let n = s.cnt_n[slot]
+                        let prev = s.cnt_pos[slot]
+                        if n >= hi || (n >= lo && s.pos == prev) {
+                            s.pc = exit
+                            continue
+                        }
+                        if group && (n > 0 || lo == 0) {
+                            if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+                        }
+                        s.cnt_n[slot] = n + 1
+                        s.cnt_pos[slot] = s.pos
+                        if n >= lo {
+                            let other = pcre_clone_state(s)
+                            if greedy { other.pc = exit } else { s.pc = exit }
+                            let rid: u64 = if retry && n > lo { unset } else { 0 }
+                            stack.push(.Resume { state: move other, id: rid })
+                        }
+                    }
+                    .Enter { kind, after, behind } => {
+                        let saved = pcre_clone_state(s)
+                        saved.pc = after
+                        s.active_region = .Some(stack.len())
+                        stack.push(.Region { state: move saved, kind })
+                        if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+                        if behind > 0 {
+                            if pcre_step_back(text, s.pos, behind) is .Some(np) { s.pos = np }
+                            else { failed = true }
+                        }
+                    }
+                    .Leave => { failed = !pcre_leave(mut s, mut stack) }
+                    .Verb { kind, name, scope } => {
+                        match kind {
+                            .Fail => { failed = true }
+                            .Accept => {
+                                while s.active_region is .Some(ridx) {
+                                    if ridx < stack.len() && stack[ridx] is .Region { kind: .Atomic, .. } {
+                                        let _ = pcre_leave(mut s, mut stack)
+                                    } else { break }
+                                }
+                                if s.active_region is .Some(ridx) {
+                                    if ridx < stack.len() && stack[ridx] is .Region { state: saved, .. } {
+                                        for g in 0..n_caps {
+                                            if (s.cap_lo[g] != saved.cap_lo[g] || s.cap_hi[g] != saved.cap_hi[g]) &&
+                                                s.cap_lo[g] != unset && s.cap_hi[g] == unset {
+                                                s.cap_hi[g] = s.pos
+                                            }
+                                        }
+                                    }
+                                    failed = !pcre_leave(mut s, mut stack)
+                                } else {
+                                    accepted = true
+                                }
+                            }
+                            .Mark => { stack.push(.Mark { pc, pos: s.pos }) }
+                            .Skip => {
+                                let target_pos: Option<u64> = if name is .Some(lbl) {
+                                    let found: Option<u64> = .None
+                                    let fi = stack.len()
+                                    while fi > 0 {
+                                        fi -= 1
+                                        if stack[fi] is .Mark { pc: mpc, pos: mpos } {
+                                            if prog.code[mpc] is .Verb { name: .Some(mlbl), .. } && mlbl == lbl {
+                                                found = .Some(mpos)
+                                                break
+                                            }
+                                        }
+                                    }
+                                    found
+                                } else {
+                                    .Some(s.pos)
+                                }
+                                if target_pos is .Some(tp) {
+                                    stack.push(.Cut { kind: .Skip, target: tp })
+                                }
+                            }
+                            _ => { stack.push(.Cut { kind, target: scope }) }
+                        }
+                    }
+                }
+            }
+            if accepted {
+                if s.pos >= s.cap_lo[0] &&
+                    (s.pos != s.cap_lo[0] || !(prog.not_empty || (prog.not_empty_atstart && at == start))) {
+                    let spans: Vec<Option<MatchSpan>> = []
+                    for g in 0..n_caps {
+                        let lo = s.cap_lo[g]
+                        let hi = s.cap_hi[g]
+                        if lo != unset {
+                            let end = if hi == unset { s.pos } else { hi }
+                            spans.push(.Some(MatchSpan { lo, hi: end }))
+                        } else {
+                            spans.push(.None)
+                        }
+                    }
+                    return .Matched(MatchResult { spans })
+                }
+                failed = true
+            }
+            if !failed { continue }
+            let cut: Option<(PcreVerb, u64)> = .None
+            let resumed = false
+            while stack.len() > 0 {
+                let .Ok(frame) = try stack.pop() else { break }
+                match frame {
+                    .Resume { state: saved, id } => {
+                        let allow = cut.is_none()
+                        if !allow && cut is .Some((.Then, scope)) {
+                            allow = id != 0 && id <= scope
+                        }
+                        if allow {
+                            s = move saved
+                            resumed = true
+                            if id == unset {
+                                if pcre_charge(prog, mut s, mut calls) is .Some(err) { return .LimitError(err) }
+                            } else if id != 0 {
+                                calls += 1
+                                if prog.limit_match is .Some(n) && calls > n {
+                                    return .LimitError("match limit exceeded")
+                                }
+                            }
+                            break
+                        }
+                    }
+                    .Cut { kind, target } => {
+                        if cut.is_none() { cut = .Some((kind, target)) }
+                    }
+                    .Region { state: saved, kind: .Negative } => {
+                        s = move saved
+                        resumed = true
+                        break
+                    }
+                    _ => {}
+                }
+            }
+            if !resumed {
+                if cut is .Some((.Commit, _)) { return .NoMatch }
+                if cut is .Some((.Skip, spos)) && spos > at { advance = spos }
+                at = advance
+                next_at = true
+            }
+        }
+    }
+    .NoMatch
+}

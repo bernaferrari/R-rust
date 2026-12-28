@@ -1288,6 +1288,21 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                         }
                     }
                 }
+                let pcre_warnings: Vec<str> = []
+                let pcre_res = if name == "strsplit" {
+                    try split_text_w(call_args, names, mut pcre_warnings)
+                } else if name is "regexpr" | "gregexpr" | "regexec" {
+                    try match_positions_w(name, call_args, names, mut pcre_warnings)
+                } else {
+                    try find_text_w(name, call_args, names, mut pcre_warnings)
+                }
+                for pw in pcre_warnings {
+                    signal(mut s, "warning", pw)?
+                }
+                return match pcre_res {
+                    .Ok(val) => move val
+                    .Err(err) => fail err
+                }
             }
             if name == "$" && args.len() >= 2 && (args[0].kind is .List | .Language | .Expression) &&
                 option_flag(s, "warnPartialMatchDollar") {
