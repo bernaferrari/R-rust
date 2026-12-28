@@ -2,6 +2,7 @@ namespace rblood
 
 priv fn option_defaults() -> Map<str, Value> {
     let options: Map<str, Value> = Map.new()
+    options.insert("useFancyQuotes",logical(true))
     options.insert("width", integer(80))
     options.insert("digits", integer(7))
     options.insert("scipen", integer(0))

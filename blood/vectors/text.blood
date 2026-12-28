@@ -289,6 +289,7 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "regexpr" | "gregexpr" | "regexec" => match_positions(name, args, names)?
         "regmatches" => extract_matches(args, names)?
         "strwrap" => wrap_words(args, names)?
+        "grepRaw" => raw_search(args,names)?
         "grep" | "grepl" | "sub" | "gsub" => find_text(name, args, names)?
         "strsplit" => split_text(args, names)?
         "nchar" | "nzchar" | "Encoding" => measure_string(name, args, names)?

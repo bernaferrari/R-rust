@@ -1,0 +1,80 @@
+namespace rblood
+
+priv struct PrettyScale {
+    lower: f64
+    upper: f64
+    step: f64
+    divisions: u64
+}
+
+// Calculate integer tick indices before multiplying by the selected
+// decimal unit. This avoids cumulative drift when many ticks are needed.
+priv fn pretty_scale(low: f64, high: f64, n: u64, minimum: u64, shrink: f64,
+                     bias: Value, correction: u64) -> PrettyScale fails { Error } {
+    if !low.is_finite() || !high.is_finite() || low > high || n > MAX_LENGTH || minimum > n ||
+        correction > 2 || !(shrink > 0.0 && shrink <= 1.0) || !bias.is_numeric() || bias.len() < 3 {
+        fail Error { message: "invalid pretty interval arguments" }
+    }
+    let h = bias.numeric_at(0)
+    let h5 = bias.numeric_at(1)
+    let floor_scale = bias.numeric_at(2)
+    if !(h >= 0.0 && h5 >= 0.0 && floor_scale > 0.0 && floor_scale <= 1.0) || bias.na.contains(true) {
+        fail Error { message: "invalid pretty unit bias" }
+    }
+    let spread = high-low
+    let count = std.num.max(1,n).to_f64()
+    let scale = low.abs().max(high.abs())
+    let bound = 1.0+(if h5 >= 1.5*h+0.5 { 1.0/(1.0+h) } else { 1.5/(1.0+h5) })
+    let small = scale == 0.0 || spread < scale*(3.0*bound*count*std.f64.EPSILON)
+    let cell = if spread.is_finite() { spread/count } else { high/count-low/count }
+    if small {
+        if scale == 0.0 { scale = 1.0 }
+        if scale > 10.0 { scale = 9.0+scale/10.0 }
+        cell = scale*shrink/std.num.max(1,minimum).to_f64()
+    }
+    cell = cell.max(floor_scale*std.f64.MIN_POSITIVE).min(std.f64.MAX/10.0)
+    let base = 10.0f64.pow(cell.log10().floor())
+    if !(base > 0.0) { fail Error { message: "pretty interval underflow" } }
+    let step = base
+    if 2.0*base-cell < h*(cell-step) {
+        step = 2.0*base
+        if 5.0*base-cell < h5*(cell-step) {
+            step = 5.0*base
+            if 10.0*base-cell < h*(cell-step) { step = 10.0*base }
+        }
+    }
+    let lo = low
+    let hi = high
+    if correction > 1 || (correction == 1 && !small) {
+        lo -= if low == 0.0 { step.min(std.f64.MIN_POSITIVE) } else { low.abs()*std.f64.EPSILON }
+        hi += if high == 0.0 { step.min(std.f64.MIN_POSITIVE) } else { high.abs()*std.f64.EPSILON }
+    }
+    let first = (lo/step+1.0e-10).floor()
+    let last = (hi/step-1.0e-10).ceil()
+    if !(first*step).is_finite() { first += 1.0 }
+    if !(last*step).is_finite() { last -= 1.0 }
+    let divisions = checked_count((last-first).max(0.0))?
+    if divisions < minimum {
+        let extra = minimum-divisions
+        let below = if low == 0.0 && high != 0.0 { 0u64 }
+            else if high == 0.0 && low != 0.0 { extra }
+            else if first >= 0.0 { (extra+1)/2 } else { extra/2 }
+        first -= below.to_f64()
+        last += (extra-below).to_f64()
+        divisions = minimum
+    }
+    PrettyScale { lower: first, upper: last, step, divisions }
+}
+
+priv fn internal_pretty(a: Vec<Value>) -> Value fails { Error } {
+    let names = Vec.filled<str>(8,"")
+    let low = math_arg(a,names,"lo",0,0.0)?
+    let high = math_arg(a,names,"up",1,0.0)?
+    let shrink = math_arg(a,names,"shrink.sml",4,0.0)?
+    let scale = pretty_scale(low,high,internal_natural(a[2])?,internal_natural(a[3])?,shrink,a[5],internal_natural(a[6])?)?
+    let n = integer(scale.divisions.to_i64())
+    if condition_true(a[7])? {
+        return Value { kind: .List,names: ["l","u","n"],items: [number(low.min(scale.lower*scale.step)),number(high.max(scale.upper*scale.step)),n] }
+    }
+    Value { kind: .List,names: ["ns","nu","n","unit"],items: [number(scale.lower),number(scale.upper),n,number(scale.step)] }
+}

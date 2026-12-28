@@ -1,0 +1,37 @@
+namespace rblood
+
+priv fn message_quote(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["x","q"],args,names)?
+    let .Some(i) = slots[0] else { fail Error { message: "missing text" } }
+    let q = if slots[1] is .Some(k) { args[k].clone() } else { s.options.lookup("useFancyQuotes") ?? Value {} }
+    let single = name == "sQuote"
+    let left = if single { "'" } else { "\"" }
+    let right = left.clone()
+    if q.kind == .Character && q.len() >= 4 {
+        left = q.text(if single { 0 } else { 2 })
+        right = q.text(if single { 1 } else { 3 })
+    } else if q.len() == 1 && !q.is_na(0) {
+        if (q.kind == .Logical && q.nums[0] != 0.0) || q.text(0) == "UTF-8" {
+            left = if single { "‘" } else { "“" }
+            right = if single { "’" } else { "”" }
+        } else if q.text(0) == "TeX" {
+            let tick = std.text.from_scalar(96)
+            left = if single { tick.clone() } else { "$tick$tick" }
+            right = if single { "'" } else { "''" }
+        }
+    }
+    let out = Value { kind: .Character }
+    let text = coerce_vector(args[i],.Character)
+    for j in 0..text.len() { out.strings.push("$left${text.text(j)}$right") }
+    out
+}
+
+priv fn translated_format(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["fmt","...","domain","trim"],args,names)?
+    let .Some(fmt) = slots[0] else { fail Error { message: "missing format" } }
+    let values = [args[fmt].clone()]
+    for i in 0..args.len() {
+        if i != fmt && slots[2] != .Some(i) && slots[3] != .Some(i) { values.push(args[i].clone()) }
+    }
+    sprintf(values)?
+}

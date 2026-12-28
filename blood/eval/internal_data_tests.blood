@@ -50,3 +50,19 @@ test "guest glob respects dot files, directory boundaries and character classes"
     assert found.strings == ["d/bar.R","d/foo.R"]
     assert s.run("Sys.glob('d/[bf]??.R')")?.strings == found.strings
 }
+
+test "raw matching uses byte coordinates and preserves empty pieces" {
+    let s = Session.new()
+    let result = s.run("grepRaw(as.raw(255),as.raw(c(255,0,255)),fixed=TRUE,all=TRUE)")?
+    assert result.nums == [1.0,3.0]
+    let pieces = s.run("grepRaw('a','aba',fixed=TRUE,value=TRUE,all=TRUE,invert=TRUE)")?
+    assert pieces.len() == 3 && pieces.items[0].len() == 0 && pieces.items[2].len() == 0
+    assert pieces.items[1].nums == [98.0]
+}
+
+test "pretty exposes unit indices for the base wrapper" {
+    let s = Session.new()
+    let ticks = s.run(".Internal(pretty(0,10,5L,1L,0.75,c(1.5,2.75,2^-20),0L,FALSE))")?
+    assert ticks.names == ["ns","nu","n","unit"]
+    assert ticks.items[3].nums == [2.0] && ticks.items[2].nums == [5.0]
+}

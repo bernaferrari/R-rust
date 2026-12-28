@@ -100,7 +100,16 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
         "package_dependencies_scan",
     ] { table.push(RoutineSpec { package: "tools",symbol: key.clone(),interface: .Call,arity: 1 }) }
     for key in [
-        "objectSize",
+        "nextStream","nextSubStream",
+    ] { table.push(RoutineSpec { package: "parallel",symbol: key.clone(),interface: .Call,arity: 1 }) }
+    for key in ["spline_basis"] {
+        table.push(RoutineSpec { package: "splines",symbol: key.clone(),interface: .Call,arity: 4 })
+    }
+    for key in ["spline_value"] {
+        table.push(RoutineSpec { package: "splines",symbol: key.clone(),interface: .Call,arity: 5 })
+    }
+    for key in [
+        "crc64","objectSize",
     ] { table.push(RoutineSpec { package: "utils",symbol: key.clone(),interface: .Call,arity: 1 }) }
     table
 }

@@ -86,6 +86,7 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
     if name == "topenv" { return top_environment(s,env,input,["",""])? }
     if name is "growconst" | "putconst" | "getconst" { return constant_buffer(mut s,env,name,input)? }
     if name == "match.call" { return matched_invocation(mut s,env,input,["definition","call","expand.dots","envir"])? }
+    if name == "crc64" { return string_crc64(input[0])? }
     if name == "machine" { return machine_properties() }
     if name == "capabilitiesX11" { return logical(false) }
     if name is "R.home" | "memory.profile" | "capabilities" | "Sys.localeconv" | "l10n_info" | "Sys.glob" | "Sys.which" {
@@ -96,6 +97,8 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
     let a = dense_arguments(input)?
     if name == "compareNumericVersion" { return numeric_versions(a[0],a[1])? }
     if name == "readDCF" { return package_dcf(mut s,"read.dcf",a,["file","fields","keep.white"])? }
+    if name == "pretty" { return internal_pretty(a)? }
+    if name == "grepRaw" { return raw_search(a,["pattern","x","offset","ignore.case","fixed","value","all","invert"])? }
     if name == "bincode" { return bin_codes(a,["","","",""])? }
     if name == "asplit" { return internal_array_parts(a)? }
     if name == "max.col" { return max_columns(mut s,a,["m","ties.method"])? }

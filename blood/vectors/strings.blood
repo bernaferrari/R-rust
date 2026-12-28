@@ -79,7 +79,7 @@ priv fn character_utility(name: str, args: Vec<Value>, names: Vec<str>) -> Value
     if name == "gettext" {
         let messages = Value { kind: .Character }
         for j in 0..args.len() {
-            if names[j] == "domain" { continue }
+            if names[j] is "domain" | "trim" { continue }
             for i in 0..args[j].len() { append_element(mut messages, args[j], i) }
         }
         return messages

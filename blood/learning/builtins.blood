@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_learning_builtin(name: str) -> bool {
-    name is "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
+    name is "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
         "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
         "smooth.spline" | "predict.smooth.spline" | "predict.smooth.spline.fit" |
         "fitted.smooth.spline" | "residuals.smooth.spline" | "hatvalues.smooth.spline" | ".nknots.smspl"
@@ -25,6 +25,7 @@ priv fn learn_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Valu
 
 priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len() != names.len() { fail Error { message: "invalid argument names" } }
+    if name is "splineDesign" | "spline.des" { return spline_design(name,args,names)? }
     if name == "loess.control" { return loess_control(args,names)? }
     if args.is_empty() { fail Error { message: "missing argument" } }
     let object = args[0]

@@ -1,0 +1,115 @@
+namespace rblood
+
+// A row has at most order nonzero entries. Starting with the knot span
+// containing x, raise the degree in place. For the last deriv levels
+// differentiate the lower-degree basis instead of interpolating it.
+priv fn bspline_row(t: Vec<f64>, order: u64, cursor: u64, x: f64, deriv: u64) -> Vec<f64> {
+    let row = Vec.filled<f64>(order,0.0)
+    if deriv > 0 && deriv == order-1 && x == t[t.len()-order] { return row }
+    row[order-1] = 1.0
+    for degree in 1..order {
+        let differentiate = degree >= order-deriv
+        for j in (order-1-degree)..order {
+            let i = cursor-order+j
+            let left = t[i+degree]-t[i]
+            let right = t[i+degree+1]-t[i+1]
+            let value = 0.0
+            if left > 0.0 { value = row[j]*(if differentiate { degree.to_f64() } else { x-t[i] })/left }
+            if j+1 < order && right > 0.0 {
+                value += row[j+1]*(if differentiate { -degree.to_f64() } else { t[i+degree+1]-x })/right
+            }
+            row[j] = value
+        }
+    }
+    row
+}
+
+priv fn bspline_cursor(t: Vec<f64>, order: u64, x: f64) -> Option<u64> {
+    let last = t.len()-order
+    if !x.is_finite() || x < t[order-1] || x > t[last] { return .None }
+    if x == t[last] {
+        let end = last
+        while end > order && t[end-1] == x { end -= 1 }
+        return .Some(end)
+    }
+    let lo = order-1
+    let hi = last
+    while hi-lo > 1 {
+        let mid = lo+(hi-lo)/2
+        if t[mid] <= x { lo = mid } else { hi = mid }
+    }
+    .Some(hi)
+}
+
+priv fn bspline_evaluate(knots: Value, order: u64, x: Value, derivs: Value, coefficients: Value,
+                          mode: str, outer: bool) -> Value fails { Error } {
+    if order == 0 || order > 1024 || knots.len() < order+1 || !knots.is_numeric() || !x.is_numeric() ||
+        !derivs.is_numeric() || (derivs.len() == 0 && x.len() > 0) { fail Error { message: "invalid spline arguments" } }
+    let t = knots.nums.clone()
+    for i in 0..t.len() {
+        if knots.is_na(i) || !t[i].is_finite() || (i > 0 && t[i] < t[i-1]) { fail Error { message: "invalid knots" } }
+    }
+    let cols = t.len()-order
+    let design = mode == "design"
+    let compact = mode == "spline_basis"
+    if !design && !compact && (!coefficients.is_numeric() || coefficients.len() != cols) {
+        fail Error { message: "invalid spline coefficients" }
+    }
+    let padding: u64 = 0
+    if outer {
+        padding = order-1
+        let padded = Vec.filled<f64>(padding,t[0])
+        padded.append_copy(t)
+        for _ in 0..padding { padded.push(t[t.len()-1]) }
+        t = move padded
+    }
+    if t.len() < 2*order { fail Error { message: "too few knots" } }
+    let dims: Vec<u64> = if design { [x.len(),cols] } else if compact { [order,x.len()] } else { [x.len()] }
+    let out = empty_vector(.Double,matrix_count(dims)?)
+    if design || compact { out.dim = dims.clone() }
+    let offsets = Value { kind: .Integer }
+    for i in 0..x.len() {
+        let d = internal_natural(derivs.at(i%derivs.len()))?
+        if d >= order { fail Error { message: "spline derivative must be less than the order" } }
+        let point = plot_number(x,i)
+        let .Some(cursor) = bspline_cursor(t,order,point) else {
+            if design {
+                if !outer { fail Error { message: "x values fall outside the inner knots" } }
+            } else if compact {
+                offsets.nums.push(-1.0)
+                for j in 0..order { out.nums[i*order+j] = std.f64.NAN }
+            } else { out.nums[i] = std.f64.NAN }
+            continue
+        }
+        let first = cursor-order
+        let basis = bspline_row(t,order,cursor,point,d)
+        if compact { offsets.nums.push(first.to_f64()) }
+        for j in 0..order {
+            if compact { out.nums[i*order+j] = basis[j]; continue }
+            if first+j < padding || first+j-padding >= cols { continue }
+            let k = first+j-padding
+            if design { out.nums[i+x.len()*k] = basis[j] }
+            else if coefficients.is_na(k) { out.mark_na(i) }
+            else { out.nums[i] += coefficients.nums[k]*basis[j] }
+        }
+    }
+    if compact { out.attrs.insert("Offsets",move offsets) }
+    out
+}
+
+priv fn spline_design(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let slots = match_evaluated(["knots","x","ord","derivs","outer.ok","sparse"],args,names)?
+    let .Some(k) = slots[0] else { fail Error { message: "missing knots" } }
+    let .Some(j) = slots[1] else { fail Error { message: "missing x" } }
+    let knots = args[k].clone()
+    if !knots.is_numeric() || knots.na.contains(true) { fail Error { message: "invalid knots" } }
+    sample_sort(mut knots.nums)
+    let order: u64 = if slots[2] is .Some(i) { internal_natural(args[i])? } else { 4 }
+    let derivs = if slots[3] is .Some(i) { args[i].clone() }
+        else if name == "spline.des" { empty_vector(.Integer,args[j].len()) } else { integer(0) }
+    let outer = if slots[4] is .Some(i) { condition_true(args[i])? } else { false }
+    if slots[5] is .Some(i) && condition_true(args[i])? { fail Error { message: "sparse spline designs require Matrix" } }
+    let matrix = bspline_evaluate(knots,order,args[j],derivs,Value {},"design",outer)?
+    if name == "splineDesign" { return matrix }
+    Value { kind: .List, names: ["knots","order","derivs","design"], items: [knots,integer(order.to_i64()),derivs,matrix] }
+}

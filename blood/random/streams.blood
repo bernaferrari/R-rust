@@ -1,0 +1,35 @@
+namespace rblood
+
+// Jump the two MRG32k3a recurrences by 2^76 or 2^127 steps using
+// the transition matrices from parallel/src/rngstream.c. The caller's
+// .Random.seed is neither imported nor advanced by a stream calculation.
+priv fn rng_stream(seed: Value, substream: bool) -> Value fails { Error } {
+    if seed.kind != .Integer || seed.len() != 7 || seed.is_na(0) || internal_natural(seed.at(0))?%100 != 7 {
+        fail Error { message: "invalid L'Ecuyer-CMRG seed" }
+    }
+    let jump: Vec<u64> = if substream {
+        [82758667,1871391091,4127413238,3672831523,69195019,1871391091,3672091415,3528743235,69195019,
+         1511326704,3759209742,1610795712,4292754251,1511326704,3889917532,3859662829,4292754251,3708466080]
+    } else {
+        [2427906178,3580155704,949770784,226153695,1230515664,3580155704,1988835001,986791581,1230515664,
+         1464411153,277697599,1610723613,32183930,1464411153,1022607788,2824425944,32183930,2093834863]
+    }
+    let out = Value { kind: .Integer, nums: [seed.nums[0]] }
+    for part in 0..2 {
+        let modulus: u64 = if part == 0 { 4294967087 } else { 4294944443 }
+        for i in 0..3 {
+            let total: u64 = 0
+            for j in 0..3 {
+                let k = 1+3*part+j
+                let signed = if seed.is_na(k) { -2147483648.0 } else { seed.nums[k] }
+                let word = if signed < 0.0 { (4294967296.0+signed).to_u64() } else { signed.to_u64() }
+                if word > 4294967295 { fail Error { message: "invalid seed word" } }
+                let term = (jump[part*9+i*3+j]*word)%modulus
+                total = (total+term)%modulus
+            }
+            if total == 2147483648 { append_na(mut out) }
+            else { out.nums.push(if total >= 2147483648 { total.to_f64()-4294967296.0 } else { total.to_f64() }) }
+        }
+    }
+    out
+}

@@ -1,14 +1,15 @@
 namespace rblood
 
-// Enumerate products in increasing order, stopping at the first product
-// above the requested bound. This also handles non-prime factors.
-priv fn smooth_candidate(n: u64, factors: Vec<u64>, index: u64, product: u64, bound: u64) -> u64 {
+// Bound the recursive product search even when many factors overlap.
+priv fn smooth_candidate(n: u64, factors: Vec<u64>, index: u64, product: u64, bound: u64, mut remaining: u64) -> u64 fails { Error } {
+    if remaining == 0 { fail Error { message: "nextn factor search limit exceeded" } }
+    remaining -= 1
     if product >= n { return std.num.min(product,bound) }
     if index == factors.len() { return bound }
     let best = bound
     let k = product
     while k < best {
-        best = smooth_candidate(n,factors,index+1,k,best)
+        best = smooth_candidate(n,factors,index+1,k,best,mut remaining)?
         if best == n || k > (best-1)/factors[index] { break }
         k *= factors[index]
     }
@@ -27,7 +28,8 @@ priv fn next_smooth(x: Value, f: Value) -> Value fails { Error } {
     for i in 0..x.len() {
         if x.is_na(i) { append_na(mut result); continue }
         let n = if x.nums[i] < 1.0 { 1u64 } else { internal_natural(x.at(i))? }
-        let value = smooth_candidate(n,factors,0,1,XLEN_LIMIT+1)
+        let remaining: u64 = 1000000
+        let value = smooth_candidate(n,factors,0,1,XLEN_LIMIT+1,mut remaining)?
         if value > XLEN_LIMIT { fail Error { message: "smooth number out of range" } }
         if value > 2147483647 { result.kind = .Double }
         result.nums.push(value.to_f64())

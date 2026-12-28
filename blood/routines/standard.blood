@@ -2,6 +2,13 @@ namespace rblood
 
 priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = spec.symbol
+    if spec.package == "parallel" { return rng_stream(args[0],key=="nextSubStream")? }
+    if spec.package == "splines" {
+        let a = dense_arguments(args)?
+        if key == "spline_basis" { return bspline_evaluate(a[0],internal_natural(a[1])?,a[2],a[3],Value {},key,false)? }
+        return bspline_evaluate(a[0],internal_natural(a[2])?,a[3],a[4],a[1],key,false)?
+    }
+    if spec.package == "utils" && key == "crc64" { return string_crc64(args[0])? }
     if spec.package == "utils" { return number(object_size_bytes(s,args[0])?.to_f64()) }
     if spec.package == "tools" { return package_scan_dependencies(args[0])? }
     if spec.package == "methods" {

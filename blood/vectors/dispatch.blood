@@ -83,7 +83,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "format" | "format.default" | "format.info" | "format.data.frame" |
         "sprintf" |
         "regexpr" | "gregexpr" | "regexec" | "regmatches" | "strwrap" |
-        "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
+        "grepRaw" | "grep" | "grepl" | "sub" | "gsub" | "strsplit" |
         "toString" | "nchar" | "nzchar" | "Encoding" | "Encoding<-" | "startsWith" | "endsWith" | "strrep" | "strtrim" |
         "substr" | "substring" | "substr<-" | "substring<-" | "toupper" | "tolower" | "chartr" | "trimws" |
         "basename" | "dirname" | "charToRaw" | "rawToChar" | "utf8ToInt" | "intToUtf8" => .Some(.Text)

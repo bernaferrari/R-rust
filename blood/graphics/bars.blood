@@ -119,20 +119,26 @@ priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if !limits.low.is_finite() { return Value { kind:.Double } }
     let n = checked_count(io_number(args,names,"n",1,5.0))?
     let minimum = checked_count(io_number(args,names,"min.n",2,(n/3).to_f64()))?
-    let span = limits.high-limits.low
-    let raw = if span == 0.0 { (limits.low.abs().max(1.0)*0.75)/std.num.max(1,minimum).to_f64() }
-        else { span/std.num.max(1,n).to_f64() }
-    let step = tick_step(raw,1.0)
-    if !(step > 0.0 && step.is_finite()) { fail Error { message:"invalid range" } }
-    let lower = (limits.low/step+1e-12).floor()
-    let upper = (limits.high/step-1e-12).ceil()
-    if upper-lower < minimum.to_f64() {
-        let extra = minimum.to_f64()-(upper-lower)
-        if lower >= 0.0 { lower -= extra.ceil().min(lower); upper = lower+minimum.to_f64() }
-        else { upper += extra.ceil().min(-upper.min(0.0)); lower = upper-minimum.to_f64() }
+    let shrink = math_arg(args,names,"shrink.sml",3,0.75)?
+    let h = math_arg(args,names,"high.u.bias",4,1.5)?
+    let h5 = math_arg(args,names,"u5.bias",5,0.5+1.5*h)?
+    let correction = checked_count(math_arg(args,names,"eps.correct",6,0.0)?)?
+    let floor_scale = math_arg(args,names,"f.min",7,0.00000095367431640625)?
+    let bias = Value { kind: .Double,nums: [h,h5,floor_scale] }
+    let scale = pretty_scale(limits.low,limits.high,n,minimum,shrink,bias,correction)?
+    if scale.divisions >= MAX_LENGTH { fail Error { message: "too many pretty intervals" } }
+    let bounds = io_flag(args,names,"bounds",8,true)
+    let low = scale.lower*scale.step
+    let high = scale.upper*scale.step
+    if bounds { low = low.min(limits.low); high = high.max(limits.high) }
+    let out = Value { kind: .Double }
+    for i in 0..(scale.divisions+1) {
+        let t = i.to_f64()/std.num.max(1,scale.divisions).to_f64()
+        let value = if i == 0 { low } else if i == scale.divisions { high } else { (1.0-t)*low+t*high }
+        if correction == 0 && value.abs() < 1.0e-14*scale.step { value = 0.0 }
+        out.nums.push(value)
     }
-    let count = checked_count(upper-lower+1.0)?
-    Value { kind:.Double, nums:Vec.from_fn(count) { i => (lower+i.to_f64())*step } }
+    out
 }
 
 priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {

@@ -1,0 +1,75 @@
+namespace rblood
+
+priv fn grep_bytes(x: Value) -> Value fails { Error } {
+    if x.kind == .Raw { return x.clone() }
+    raw_convert("charToRaw",[x.clone()],[""])?
+}
+
+// Project one byte to one Unicode scalar, including zero and bytes above
+// 127. Capture positions in the projected text are translated back before
+// slicing the original bytes. Arbitrary raw data need never decode as UTF-8.
+priv fn byte_projection(x: Value) -> str {
+    let text = ""
+    for b in x.nums { text.push(std.text.from_scalar(b.to_u32())) }
+    text
+}
+
+priv fn byte_piece(x: Value, first: u64, last: u64) -> Value {
+    Value { kind: .Raw,nums: x.nums.slice(first,last) }
+}
+
+priv fn raw_search(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fields = ["pattern","x","offset","ignore.case","value","fixed","all","invert"]
+    let slots = match_evaluated(fields,args,names)?
+    let .Some(a) = slots[0] else { fail Error { message: "missing pattern" } }
+    let .Some(b) = slots[1] else { fail Error { message: "missing raw input" } }
+    let needle = grep_bytes(args[a])?
+    let x = grep_bytes(args[b])?
+    let offset: u64 = if slots[2] is .Some(i) { internal_natural(args[i])? } else { 1 }
+    if offset == 0 { fail Error { message: "invalid 'offset' argument" } }
+    if offset > x.len() { return Value { kind: .Integer } }
+    let flags = Vec.filled<bool>(8,false)
+    for k in 3..8 { if slots[k] is .Some(i) { flags[k] = condition_true(args[i])? } }
+    let values = flags[4]
+    let all = flags[6]
+    let invert = values && flags[7]
+    let out = Value { kind: if !values { .Integer } else if all { .List } else { .Raw } }
+    if needle.len() == 0 { return out }
+    let pattern = compile_pattern(byte_projection(needle),flags[5],false,flags[3],false)?
+    let text = byte_projection(x)
+    let at = Vec.filled<u64>(text.len()+1,0)
+    let cursor: u64 = 0
+    let start: u64 = 0
+    for i in 0..x.len() {
+        if i == offset-1 { start = cursor }
+        at[cursor] = i
+        cursor += if x.nums[i] < 128.0 { 1 } else { 2 }
+    }
+    at[text.len()] = x.len()
+    let last: u64 = 0
+    let found = false
+    while start <= text.len() {
+        let .Some(hit) = search_pattern(pattern,text,start) else { break }
+        let .Some(span) = hit.get(0) else { break }
+        let lo = at[span.lo]
+        let hi = at[span.hi]
+        found = true
+        if !values { out.nums.push((lo+1).to_f64()) }
+        else if invert {
+            let before = byte_piece(x,last,lo)
+            if !all {
+                let rest = byte_piece(x,hi,x.len())
+                before.nums.append_copy(rest.nums)
+                return before
+            }
+            out.items.push(move before)
+        } else if all { out.items.push(byte_piece(x,lo,hi)) }
+        else { return byte_piece(x,lo,hi) }
+        if !all { break }
+        last = hi
+        start = next_search(text,span)
+    }
+    if invert && !found { return x }
+    if invert { out.items.push(byte_piece(x,last,x.len())) }
+    out
+}

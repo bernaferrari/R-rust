@@ -31,6 +31,10 @@ priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -
 
 priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() != names.len() { fail Error { message: "invalid random generator arguments" } }
+    if name is "nextRNGStream" | "nextRNGSubStream" {
+        internal_arity(name,args.len(),1)?
+        return rng_stream(args[0],name == "nextRNGSubStream")?
+    }
     if name == "max.col" { return max_columns(mut s,args,names)? }
     if name != "set.seed" { import_random(mut s)? }
     if name is "RNGkind" | "set.seed" { return configure_random(mut s,name == "set.seed",args,names)? }
@@ -114,7 +118,7 @@ priv fn random_with_conditions(mut s: Runtime, name: str, args: Vec<Value>, name
         let visible = s.visible
         for warning in warnings { signal(mut s,"warning",warning)? }
         s.visible = visible
-    } else if !(name is "sample" | "sample.int" | "rmultinom" | "r2dtable") {
+    } else if !(name is "nextRNGStream" | "nextRNGSubStream" | "max.col" | "sample" | "sample.int" | "rmultinom" | "r2dtable") {
         for i in 0..out.len() {
             if out.is_na(i) || out.is_nan(i) {
                 signal(mut s,"warning","NAs produced")?

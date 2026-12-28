@@ -1,0 +1,18 @@
+namespace rblood
+
+// CRC-64/XZ over the stored string bytes. R renders the integer in
+// lowercase hexadecimal without padding.
+priv fn string_crc64(x: Value) -> Value fails { Error } {
+    if x.kind != .Character || x.len() == 0 { fail Error { message: "input must be a character string" } }
+    let text = x.text(0)
+    let crc = std.u64.MAX
+    for i in 0..text.len() {
+        crc = crc ^ text.byte(i).to_u64()
+        for _ in 0..8 {
+            let low = crc & 1
+            crc = crc >> 1
+            if low != 0 { crc = crc ^ 0xc96c5795d7870f42 }
+        }
+    }
+    string(std.text.lower(std.text.fmt_hex_u64(crc ^ std.u64.MAX,1)))
+}
