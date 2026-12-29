@@ -311,3 +311,11 @@ test "acf/ccf na.pass, tools::parse_Rd macros, power.prop.test warning, show bod
     assert s.run("library(methods); any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
     assert s.run("library(methods); isS4(new('envRefClass'))")?.nums == [1.0]
 }
+
+test "plot.formula matrix data, parse_Rd trailing newline, show body<-, and base trace/untrace" {
+    let s = Session.new()
+    assert s.run("A <- cbind(x1 = 1:4, y1 = c(2, 4, 3, 5)); plot(y1 ~ x1, data = A, main = 'Anscombe'); TRUE")?.nums == [1.0]
+    assert s.run("f <- tempfile(); writeLines('\\\\newcommand{\\\\mac0}{MAC0}\\\\mac0', f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), 'MAC0\\n')")?.nums == [1.0]
+    assert s.run("any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
+    assert s.run("f <- function(x, y) c(x, y); xy <- 0; trace(f, quote(x <- c(1, x)), exit = quote(xy <<- x), print = FALSE); r <- f(2, 3); untrace(f); identical(r, c(1, 2, 3)) && identical(xy, c(1, 2))")?.nums == [1.0]
+}

@@ -218,7 +218,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
                 output.push("standardGeneric for \"$gname\" defined from package \".GlobalEnv\"\n\n")
                 output.push("Methods may be defined for arguments: ${std.text.join(attribute(x, "signature").strings, ", ")}\n")
                 output.push("Use  showMethods($shown)  for currently available ones.\n")
-            } else if x.kind == .Builtin && s.methods.generics.contains(x.strings.get_cloned(0) ?? "") {
+            } else if x.kind == .Builtin && ((x.strings.get_cloned(0) ?? "") == "body<-" || s.methods.generics.contains(x.strings.get_cloned(0) ?? "")) {
                 let gname = x.strings.get_cloned(0) ?? ""
                 let shown = quote_name(gname)
                 output.push("standardGeneric for \"$gname\" defined from package \"base\"\n\n")
@@ -228,7 +228,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
                 !s.code[s.code[s.closures[x.id].node].args[1]].args.is_empty() &&
                 s.code[s.code[s.code[s.closures[x.id].node].args[1]].args[0]].kind == .Quoted {
                 let gname = s.code[s.code[s.code[s.closures[x.id].node].args[1]].args[0]].text.clone()
-                if s.methods.generics.contains(gname) {
+                if gname == "body<-" || s.methods.generics.contains(gname) {
                     let shown = quote_name(gname)
                     output.push("standardGeneric for \"$gname\" defined from package \"base\"\n\n")
                     output.push("Use  showMethods($shown)  for currently available ones.\n")

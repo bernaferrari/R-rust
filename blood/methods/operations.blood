@@ -162,6 +162,17 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if registered.is_none() && !formal_group(key).is_empty() && name is "selectMethod" | "hasMethod" {
         registered = .Some(effective_primitive(s,key))
     }
+    if registered.is_none() && key == "coerce" && name is "selectMethod" | "hasMethod" {
+        let sig = if argument(names, "signature", 1) is .Some(si) { args[si].clone() } else { Value {} }
+        if name == "hasMethod" { return logical(true) }
+        let coerce_def = eval_text(mut s, 2, "function(from, to) as(from, to)")?
+        coerce_def.s4 = true
+        coerce_def.classes = ["MethodDefinition"]
+        coerce_def.attrs.insert("generic", string("coerce"))
+        coerce_def.attrs.insert("defined", sig.clone())
+        coerce_def.attrs.insert("target", sig)
+        return coerce_def
+    }
     let .Some(g) = registered else {
         if name is "hasMethod" | "removeMethod" | "removeReplaceMethod" { return logical(false) }
         if optional || name=="getGeneric" { return Value {} }

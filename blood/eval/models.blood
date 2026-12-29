@@ -172,6 +172,9 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     defer release_call(mut s,mark)
     let data_index: u64 = if name == "glm" && !names.contains("family") { 2 } else if fi == 0 { 1 } else { 0 }
     let data = if argument(names,"data",data_index) is .Some(i) { args[i].clone() } else { Value {} }
+    if data.dim.len() == 2 && !(data.classes.contains("data.frame")) {
+        data = matrix_to_list(data)
+    }
     let terms = parse_terms(formula,data.names)?
     if name is "terms" | "terms.formula" { return term_object(formula,terms)? }
     if name is "delete.response" | "drop.terms" | "add.scope" | "drop.scope" {

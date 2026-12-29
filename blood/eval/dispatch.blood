@@ -1,5 +1,19 @@
 namespace rblood
 
+priv fn matrix_to_list(data: Value) -> Value {
+    let nr = data.dim[0]
+    let nc = data.dim[1]
+    let cnames = axis_labels(data, 1)
+    let out = Value { kind: .List, classes: ["data.frame"] }
+    for j in 0..nc {
+        out.items.push(gather(data, Vec.from_fn(nr) { i => i + j * nr }, false))
+        let nm = cnames.get_cloned(j) ?? ""
+        out.names.push(if nm.is_empty() { "V${j + 1}" } else { nm })
+    }
+    out.attrs.insert("row.names", row_numbers(nr))
+    out
+}
+
 priv fn data_mask(mut s: Runtime, env: u64, data: Value) -> u64 fails { Error } {
     if data.kind is .Environment { return data.id }
     if data.kind is .Null { return env }
