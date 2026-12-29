@@ -173,13 +173,11 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             std.path.join(canonical(s.heap.files,args[1].text(0)),pkg)
         } else { package_root(s,pkg,paths) ?? "" }
         if name == "packageHasNamespace" { return logical(!root.is_empty() && entry_id(s.heap.files,"$root/NAMESPACE").is_some()) }
+        if name == "packageDate" { return package_date(mut s,pkg,root,args,names)? }
         if root.is_empty() { fail Error { message: "there is no package called '$pkg'" } }
         if name == "parseNamespaceFile" { return package_export_spec(package_namespace_manifest(mut s,root)?) }
         let fields = package_description(s.heap.files,root)?
-        if name == "packageTitle" { return string(fields.lookup("Title") ?? "") }
-        let date = fields.lookup("Date") ?? (fields.lookup("Date/Publication") ?? "")
-        if date.is_empty() { return missing(.Character) }
-        return string(date)
+        return string(fields.lookup("Title") ?? "")
     }
     let libs = s.lib_paths.clone()
     let ns = package_load(mut s,pkg,libs)?
@@ -187,4 +185,33 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     if name == ".getNamespaceInfo" { return package_info(s,ns,"getNamespaceInfo",args,names)? }
     if name == "getNamespaceMethods" { return package_method_matrix(ns.directives) }
     package_namespace_edit(mut s,ns,name,args,names)?
+}
+
+priv fn package_date(mut s: Runtime, pkg: str, root: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let keys: Vec<str> = if argument(names,"date.fields",2) is .Some(i) { args[i].strings.clone() }
+        else { ["Date","Packaged","Date/Publication","Built"] }
+    let formats: Vec<str> = if argument(names,"tryFormats",3) is .Some(i) { args[i].strings.clone() }
+        else { ["%Y-%m-%d","%Y/%m/%d","%m/%d/%y"] }
+    let fields: Map<str,str> = Map.new()
+    if argument(names,"desc",4) is .Some(i) {
+        let desc = args[i]
+        for j in 0..desc.names.len() {
+            if j < desc.items.len() && desc.items[j].len() > 0 { fields.insert(desc.names[j].clone(),desc.items[j].text(0)) }
+        }
+    } else if root.is_empty() {
+        signal(mut s,"warning","no package '$pkg' was found")?
+    } else { fields = package_description(s.heap.files,root)? }
+    let result = cal_date()
+    for key in keys {
+        let .Some(text) = fields.lookup(key) else { continue }
+        let stamp = if key == "Built" { (text.split(";").get_cloned(2) ?? "").trim() } else { text.trim() }
+        for format in formats {
+            if cal_parse(stamp,format,"UTC",Civil { year:1970,month:1,day:1 }) is .Some(parsed) {
+                result.nums.push((parsed.seconds/86400.0).floor())
+                return result
+            }
+        }
+    }
+    append_na(mut result)
+    result
 }

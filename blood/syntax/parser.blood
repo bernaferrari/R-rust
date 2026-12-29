@@ -117,7 +117,7 @@ priv fn Parser.statements(mut p: Parser, block: bool) -> Vec<u64> fails { Error 
 
 // The precedence tiers follow gram.y. Return zero for delimiters. Prefix
 // signs bind below ^, whereas ! includes comparisons and excludes &.
-priv fn precedence(op: str) -> u64 {
+pub fn precedence(op: str) -> u64 {
     match op {
         "?" => 1,
         "=" => 2,

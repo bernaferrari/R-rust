@@ -69,3 +69,11 @@ test "data-bearing S4 values retain the vector under slot replacement" {
     assert s.run("getDataPart(z)")?.nums == [1.0,2.0,3.0]
     assert s.run("z@.Data <- c(2,4); z@unit")?.text(0) == "s"
 }
+
+test "S4 rejects incompatible method formals before replacing an existing method" {
+    let s = Session.new()
+    let _ = s.run("setGeneric('pairValue',function(x,y) standardGeneric('pairValue'));setMethod('pairValue','character',function(x,y) x);stopifnot(pairValue('old',2)=='old')")?
+    let _ = s.run("stopifnot(inherits(try(setMethod('pairValue','character',function(x,...) 0),silent=TRUE),'try-error'),inherits(try(setMethod('pairValue','character',function(y,x) 0),silent=TRUE),'try-error'))")?
+    let _ = s.run("stopifnot(inherits(try(setMethod('pairValue',c('character','numeric'),function(x) 0),silent=TRUE),'try-error'),pairValue('old',2)=='old')")?
+    let _ = s.run("setGeneric('withExtra',function(x,...) standardGeneric('withExtra'));setMethod('withExtra','character',function(x,detail) detail);stopifnot(withExtra('x',detail=42)==42)")?
+}

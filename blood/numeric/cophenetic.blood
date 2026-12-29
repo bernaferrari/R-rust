@@ -1,0 +1,86 @@
+namespace rblood
+
+// Store only the strict lower triangle. A merge writes each pair once.
+priv fn cophenetic_join(mut out: Value, n: u64, a: u64, b: u64, height: f64) fails { Error } {
+    if a == b || a >= n || b >= n { fail Error { message:"invalid cluster membership" } }
+    let lo = std.num.min(a,b)
+    let hi = if a > b { a } else { b }
+    out.nums[lo*(2*n-lo-1)/2+hi-lo-1] = height
+}
+
+priv fn dendrogram_leaves(node: Value, mut labels: Vec<str>, depth: u64) fails { Error } {
+    if depth > 160 { fail Error { message:"dendrogram nested too deeply" } }
+    if node.kind != .List {
+        let .Some(label) = node.attrs.lookup("label") else { fail Error { message:"need dendrograms where all leaves have labels" } }
+        if label.len() != 1 { fail Error { message:"invalid dendrogram label" } }
+        labels.push(label.text(0))
+        return
+    }
+    if node.items.is_empty() { fail Error { message:"empty dendrogram" } }
+    for child in node.items { dendrogram_leaves(child,mut labels,depth+1)? }
+}
+
+priv fn dendrogram_distances(node: Value, mut out: Value, n: u64, start: u64) -> u64 fails { Error } {
+    if node.kind != .List { return start+1 }
+    let .Some(height) = node.attrs.lookup("height") else { fail Error { message:"missing dendrogram height" } }
+    if !height.is_numeric() || height.len() != 1 { fail Error { message:"invalid dendrogram height" } }
+    let pos = start
+    for child in node.items {
+        let end = dendrogram_distances(child,mut out,n,pos)?
+        for i in start..pos {
+            for j in pos..end { cophenetic_join(mut out,n,i,j,height.numeric_at(0))? }
+        }
+        pos = end
+    }
+    pos
+}
+
+priv fn cluster_distances(h: Value) -> Value fails { Error } {
+    let tree = h.classes.contains("dendrogram")
+    let labels = Value { kind:.Character }
+    let n: u64 = 0
+    if tree {
+        dendrogram_leaves(h,mut labels.strings,0)?
+        n = labels.len()
+    } else {
+        n = model_field(h,"height")?.len()+1
+        labels = model_field(h,"labels") ?? Value {}
+    }
+    if n == 0 || n > MAX_LENGTH || n*(n-1)/2 > MAX_LENGTH { fail Error { message:"invalid distance size" } }
+    let out = Value { kind:.Double,classes:["dist"],nums:Vec.filled(n*(n-1)/2,0.0) }
+    if tree {
+        let _ = dendrogram_distances(h,mut out,n,0)?
+    } else {
+        let merge = model_field(h,"merge")?
+        let height = model_field(h,"height")?
+        let m = n-1
+        if merge.dim != [m,2] || merge.len() != 2*m || !finite_design(merge) || !height.is_numeric() { fail Error { message:"invalid 'merge' matrix" } }
+        let groups: Vec<Vec<u64>> = []
+        let used: Set<i64> = Set.new()
+        for step in 0..m {
+            let joined: Vec<u64> = []
+            for index in [step,step+m] {
+                let raw = merge.numeric_at(index)
+                if raw < -n.to_f64() || raw > step.to_f64() || raw == 0.0 || raw != raw.trunc() || !used.insert(raw.to_i64()) {
+                    fail Error { message:"invalid 'merge' matrix" }
+                }
+                let child: Vec<u64> = if raw < 0.0 { [(-raw).to_u64()-1] } else { std.mem.take(mut groups[raw.to_u64()-1]) }
+                for a in joined {
+                    for b in child { cophenetic_join(mut out,n,a,b,height.numeric_at(step))? }
+                }
+                joined.append_cloned(child)
+            }
+            groups.push(move joined)
+        }
+    }
+    out.attrs.insert("Size",integer(n.to_i64()))
+    out.attrs.insert("Diag",logical(false))
+    out.attrs.insert("Upper",logical(false))
+    if labels.kind == .Character && labels.len() == n { out.attrs.insert("Labels",move labels) }
+    out
+}
+
+test "cophenetic distances use leaf order and preserve labels" {
+    let s = Session.new()
+    let _ = s.run("h <- hclust(dist(c(a=1,b=2,c=8))); d <- as.dendrogram(h); v <- cophenetic(d);stopifnot(length(attr(v,'Labels'))==3,identical(sort(as.numeric(v)),c(1,7,7)),identical(as.numeric(cophenetic(h)),c(1,7,7)))")?
+}

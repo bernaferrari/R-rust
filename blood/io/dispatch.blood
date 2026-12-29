@@ -68,7 +68,7 @@ priv fn file_builtin(mut files: Files, name: str, args: Vec<Value>, names: Vec<s
         "file.rename" | "file.copy" | "file.link" | "file.symlink" | "file.append" => transfer(mut files,name,args,names)?,
         "file.access" | "dir.exists" | "normalizePath" | "path.expand" | "Sys.readlink" |
         "Sys.chmod" | "Sys.setFileTime" => map_paths(mut files,name,args,names)?,
-        "dir" | "list.dirs" | "list.files" => list_paths(files,name,args,names),
+        "dir" | "list.dirs" | "list.files" => list_paths(files,name,args,names)?,
         "pipe" | "fifo" | "file" | "gzfile" | "bzfile" | "xzfile" | "url" | "open" | "close" | "close.connection" | "isOpen" | "flush" |
         "pushBack" | "clearPushBack" | "pushBackLength" | "rawConnection" | "rawConnectionValue" |
         "seek" | "isSeekable" | "truncate" | "isIncomplete" | "getConnection" => connection_op(mut files,name,args,names)?,

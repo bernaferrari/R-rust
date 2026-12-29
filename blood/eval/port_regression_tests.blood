@@ -8,7 +8,7 @@ test "parse conditions carry Unicode columns and the offending pipe expression" 
 
 test "kept closures print their own source range and removeSource strips it" {
     let s = Session.new()
-    let _ = s.run("options(keep.source=TRUE); f <- function(x=1) { # first\n  x + 2*x # last\n}; g <- function() 2; options(keep.source=FALSE)")?
+    let _ = s.run("options(keep.source=TRUE); f <- function(x=1) { # first\n  x + 2*x # last\n}; rm(f); gc(); f <- function(x=1) { # first\n  x + 2*x # last\n}; g <- function() 2; options(keep.source=FALSE)")?
     let _ = s.run("stopifnot(identical(f,removeSource(f)),!identical(f,removeSource(f),ignore.srcref=FALSE))")?
     let _ = s.run("stopifnot(identical(capture.output(f), c('function(x=1) { # first','  x + 2*x # last','}')), identical(capture.output(g),'function() 2'), is.null(attr(removeSource(f),'srcref')),f()==3)")?
 }
@@ -31,4 +31,46 @@ test "generic and method redispatch forward updated arguments and named dots" {
     let s = Session.new()
     let _ = s.run("setGeneric('rename',function(x,...) standardGeneric('rename'));setMethod('rename','character',function(x,upper=FALSE) if (upper) toupper(x) else x);setMethod('rename','factor',function(x,upper=FALSE) {x <- as.character(x);callGeneric()}); relay <- function(x,...) rename(x,...);stopifnot(identical(relay(factor('a'),upper=TRUE),'A'))")?
     let _ = s.run("setGeneric('change',function(x) {x <- c('a',x);standardGeneric('change')});setMethod('change','character',function(x) x);stopifnot(identical(change(2),c('a','2')))")?
+}
+
+test "deparse protects operator precedence and nonassociative right operands" {
+    let s = Session.new()
+    let _ = s.run("bang <- as.call(list(as.name('!'),2)); a <- call('+',call('+',1,bang),3); b <- call('-',10,call('-',4,3)); for (x in list(a,b)) stopifnot(identical(eval(x),eval(parse(text=deparse(x)))))")?
+}
+
+test "directory moves preserve descendant contents and open connection identities" {
+    let s = Session.new()
+    let _ = s.run("dir.create('from/sub',recursive=TRUE);writeLines('abc','from/sub/data');h <- file('from/sub/data','r');stopifnot(!file.rename('from','from/sub/loop'),file.rename('from','to'),!dir.exists('from'),identical(readLines(h),'abc'),readLines('to/sub/data')=='abc');close(h)")?
+}
+
+test "namespace imports retain the defining package of an S4 generic" {
+    let s = Session.new()
+    let _ = s.run("f <- stats4::show;ns <- asNamespace('stats4');stopifnot(identical(f,get('show',ns)),f@package=='methods',is.null(ns[['show']]))")?
+}
+
+test "package dates use metadata priority and missing Date values" {
+    let s = Session.new()
+    let _ = s.run("d <- packageDate('missingPkg',desc=list(Date='invalid',Packaged='2020-03-04 12:00:00 UTC; user'));stopifnot(identical(d,as.Date('2020-03-04'))); z <- suppressWarnings(packageDate('noSuchPkg'));stopifnot(inherits(z,'Date'),is.na(z))")?
+}
+
+test "list.files applies one regular expression to leaf names even when returning full paths" {
+    let s = Session.new()
+    let _ = s.run("dir.create('src');file.create('src/pkg_1.tar.gz','src/pkg_2.tar.xz','src/other'); files <- dir('src',pattern='^PKG_.*tar[.](gz|xz)$$',full.names=TRUE,ignore.case=TRUE);stopifnot(identical(files,c('src/pkg_1.tar.gz','src/pkg_2.tar.xz')),inherits(try(dir(pattern='['),silent=TRUE),'try-error'))")?
+    let _ = s.run("stopifnot(identical(seq(1:5),1:5),inherits(try(seq(1:50,by=5),silent=TRUE),'try-error'))")?
+}
+
+test "the null coalescing closure only forces the chosen fallback" {
+    let s = Session.new()
+    let _ = s.run("n <- 0; f <- function() { n <<- n+1; integer(0) }; stopifnot(identical(f() %||% stop('unused'),integer(0)),n==1,identical(NULL %||% 42,42),is.na(NA %||% 12))")?
+}
+
+test "installed packages preserve a relative library location" {
+    let s = Session.new()
+    let _ = s.run("dir.create('lib/p',recursive=TRUE);writeLines(c('Package: p','Version: 1.0'),'lib/p/DESCRIPTION');db <- installed.packages(lib.loc=c('lib','./lib'));stopifnot(nrow(db)==1,db[1,'LibPath']=='lib')")?
+}
+
+test "implicit two argument methods and dots-only generics keep their dispatch signatures" {
+    let s = Session.new()
+    let _ = s.run("f <- function(...) length(list(...));setGeneric('f');setMethod('f','character',function(...) callNextMethod());stopifnot(f('a','b','c')==3L)")?
+    let _ = s.run("setClass('CondExample',slots=c(x='numeric'));setMethod('rcond',c(x='CondExample',norm='character'),function(x,norm,...) norm);obj <- new('CondExample');stopifnot(rcond(obj,'I')=='I',rcond(obj)=='O')")?
 }

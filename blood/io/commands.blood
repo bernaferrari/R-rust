@@ -146,9 +146,13 @@ priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str
         }
     }
     match name {
+        "cp" => guest_copy(mut fs,argv)
         "R" | "/rport/bin/R" => {
             guest_package_command(mut fs,argv) catch {
-                Error { message,.. } => CommandResult { status: 1,diagnostic: "Error: $message\n" }
+                Error { message,.. } => {
+                    let prefix = if message.starts_with("Error in ") { "" } else { "Error: " }
+                    CommandResult { status: 1,diagnostic: "$prefix$message\n" }
+                }
             }
         }
         "sleep" => {
@@ -386,4 +390,47 @@ priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if wait && result.status == 127 { signal(mut s,"warning","error in running command")? }
     s.visible = false
     integer(if wait { result.status } else { 0 })
+}
+
+priv fn guest_copy(mut fs: Files, argv: Vec<str>) -> CommandResult {
+    let recursive = false
+    let overwrite = true
+    let options = true
+    let paths: Vec<str> = []
+    for i in 1..argv.len() {
+        let word = argv[i]
+        if options && word == "--" { options = false; continue }
+        if options && word.starts_with("-") && word.len() > 1 {
+            for k in 1..word.len() {
+                match word.byte(k) {
+                    'a' | 'R' | 'r' => { recursive = true }
+                    'f' => { overwrite = true }
+                    'n' => { overwrite = false }
+                    'p' => {}
+                    _ => return CommandResult { status:1,diagnostic:"cp: unknown option '$word'\n" }
+                }
+            }
+        } else { paths.push(word.clone()) }
+    }
+    if paths.len() < 2 { return CommandResult { status:1,diagnostic:"cp: missing operand\n" } }
+    let dest = resolved(fs,paths[paths.len()-1])
+    let directory = directory_exists(fs,dest)
+    if paths.len() > 2 && !directory { return CommandResult { status:1,diagnostic:"cp: target is not a directory\n" } }
+    let result = CommandResult {}
+    for i in 0..(paths.len()-1) {
+        let src = resolved(fs,paths[i])
+        let target = if directory { std.path.join(dest,gnu_basename(src)) } else { dest.clone() }
+        let id = entry_id(fs,src)
+        if !overwrite && entry_id(fs,target).is_some() && !directory_exists(fs,target) { continue }
+        if id.is_none() || (directory_exists(fs,src) && !recursive) || !copy_tree(mut fs,src,target,overwrite) {
+            result.status = 1
+            result.diagnostic.push("cp: cannot copy '$src' to '$target'\n")
+        }
+    }
+    result
+}
+
+test "guest recursive copy resolves directory destinations and rejects self-copy" {
+    let s = Session.new()
+    let _ = s.run("dir.create('a src/sub',recursive=TRUE);writeLines('x','a src/sub/data');dir.create('dst');stopifnot(system(\"cp -R 'a src' dst\")==0,readLines('dst/a src/sub/data')=='x',system('cp -r dst dst/sub',ignore.stderr=TRUE)!=0)")?
 }

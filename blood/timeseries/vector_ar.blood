@@ -1,0 +1,162 @@
+namespace rblood
+
+// The public AR object indexes lag first. The numerical kernels operate
+// on one square coefficient matrix per lag, with an initial identity block.
+priv fn mar_array(lags: u64, p: u64, labels: Vec<str>) -> Value fails { Error } {
+    let shape: Vec<u64> = [lags,p,p]
+    let count = matrix_count(shape)?
+    let names = if labels.is_empty() { Value {} } else { Value { kind:.Character,strings:labels.clone() } }
+    let lag_names = Value { kind:.Character }
+    for i in 0..lags { lag_names.strings.push("${i+1}") }
+    let result = Value { kind:.Double,dim:shape,nums:Vec.filled(count,0.0) }
+    result.attrs.insert("dimnames",Value { kind:.List,items:[move lag_names,names.clone(),move names] })
+    result
+}
+
+priv fn mar_fit(x: Value, observed: u64, order: u64, select: bool, demean: bool, burg: bool, method: u64) -> Value fails { Error } {
+    let (n,p) = matrix_shape(x)?
+    let cube = matrix_count([order+1,p,p])?
+    if burg && order != 0 { let _ = matrix_count([p,p,p,p])? }
+    if burg && !(method is 1 | 2) { fail Error { message:"Invalid vmethod" } }
+    let labels = axis_labels(x,1)
+    let center = Value { kind:.Double,nums:Vec.filled(p,0.0),names:labels.clone() }
+    let data = Value { kind:.Double,dim:[p,n],nums:Vec.filled(x.len(),0.0) }
+    for j in 0..p {
+        if demean {
+            let sum = 0.0
+            for t in 0..n { if !x.is_na(t) && !x.is_nan(t) { sum += x.nums[t+n*j] } }
+            center.nums[j] = sum/observed.to_f64()
+        }
+        for t in 0..n { data.nums[j+p*t] = if x.is_na(t) { std.f64.NAN } else { x.nums[t+n*j]-center.nums[j] } }
+    }
+    let identity = mar_zero(p)
+    for j in 0..p { identity.nums[j+j*p] = 1.0 }
+    let path = MarPath { variance:Vec.filled(cube,0.0) }
+    let partial = Vec.filled<f64>(cube,0.0)
+    if burg {
+        let _ = mar_burg(data,order,select,method,identity,mut path,mut partial)?
+    } else {
+        let acf: Vec<Value> = []
+        for lag in 0..=order {
+            let covariance = mar_zero(p)
+            for j in 0..p {
+                for i in 0..p {
+                    let sum = 0.0
+                    let pairs: u64 = 0
+                    for t in lag..n {
+                        let a = data.nums[i+p*t]
+                        let b = data.nums[j+p*(t-lag)]
+                        if a.is_nan() || b.is_nan() { continue }
+                        sum += a*b
+                        pairs += 1
+                    }
+                    if pairs == 0 { fail Error { message:"no complete pairs for lag $lag" } }
+                    covariance.nums[i+p*j] = sum/(pairs+lag).to_f64()
+                }
+            }
+            acf.push(move covariance)
+        }
+        mar_yule_walker(acf,observed,select,identity,mut path,mut partial)?
+    }
+    let k = path.selected
+    let ar = mar_array(k,p,labels)?
+    let pacf = mar_array(order,p,labels)?
+    for j in 0..p {
+        for i in 0..p {
+            for lag in 0..k { ar.nums[lag+k*(i+p*j)] = -path.best[lag+1].nums[i+p*j] }
+            for lag in 0..order { pacf.nums[lag+order*(i+p*j)] = partial[(lag+1)*p*p+i*p+j] }
+        }
+    }
+    let variance = mar_block(path.variance,k*p*p,p,p)
+    if !burg {
+        let df = observed.to_f64()-(p*(k+1)).to_f64()
+        for v in mut variance.nums { v *= observed.to_f64()/df }
+    }
+    label_matrix(mut variance,labels.clone(),labels.clone())
+    let residuals = Value { kind:.Double,dim:[n,p] }
+    for i in 0..p {
+        for t in 0..n {
+            if t < k { append_na(mut residuals);continue }
+            let e = data.nums[i+t*p]
+            for lag in 0..k {
+                for j in 0..p { e -= ar.nums[lag+k*(i+j*p)]*data.nums[j+(t-lag-1)*p] }
+            }
+            if e.is_nan() { append_na(mut residuals) } else { residuals.nums.push(e) }
+        }
+    }
+    label_matrix(mut residuals,axis_labels(x,0),labels.clone())
+    if x.classes.contains("ts") { series_stamp(mut residuals,series_axis(x)?,true) }
+    let minimum = path.scores[0]
+    for v in path.scores { minimum = minimum.min(v) }
+    let scores = Value { kind:.Double }
+    for lag in 0..=order {
+        scores.names.push("$lag")
+        scores.nums.push(path.scores[lag]-minimum)
+    }
+    let result = Value { kind:.List,classes:["ar"] }
+    model_add(mut result,"order",integer(k.to_i64()))
+    model_add(mut result,"ar",move ar)
+    model_add(mut result,"var.pred",move variance)
+    model_add(mut result,"x.mean",move center)
+    model_add(mut result,"aic",move scores)
+    model_add(mut result,"n.used",integer(n.to_i64()))
+    model_add(mut result,"n.obs",integer(observed.to_i64()))
+    model_add(mut result,"order.max",integer(order.to_i64()))
+    model_add(mut result,"partialacf",move pacf)
+    model_add(mut result,"resid",move residuals)
+    model_add(mut result,"method",string(if !burg { "Yule-Walker" } else if method == 2 { "Burg2" } else { "Burg" }))
+    model_add(mut result,"frequency",number(series_axis(x)?.rate))
+    model_add(mut result,"x",x.clone())
+    result
+}
+
+priv fn mar_predict(fit: Value, x: Value, ar: Value, h: u64, se: bool) -> Value fails { Error } {
+    let k = ar.dim[0]
+    let p = ar.dim[1]
+    let (n,cols) = series_shape(x)?
+    if p == 0 || p != ar.dim[2] || p != cols || n < k || h == 0 || !finite_design(x) ||
+        !finite_design(ar) || matrix_count(ar.dim)? != ar.len() { fail Error { message:"invalid multivariate prediction dimensions" } }
+    let center = model_vector(model_field(fit,"x.mean")?,p,0.0)?
+    let intercept = model_vector(model_field(fit,"x.intercept") ?? Value {},p,0.0)?
+    let size = matrix_count([h,p])?
+    let pred = Value { kind:.Double,dim:[h,p],nums:Vec.filled(size,0.0) }
+    for t in 0..h {
+        for i in 0..p {
+            let value = intercept.nums[i]
+            for lag in 0..k {
+                for j in 0..p {
+                    let last = if t > lag { pred.nums[t-1-lag+j*h] } else { x.nums[n+t-1-lag+j*n] }
+                    value += ar.nums[lag+k*(i+p*j)]*(last-center.nums[j])
+                }
+            }
+            pred.nums[t+i*h] = value+center.nums[i]
+        }
+    }
+    let axis = series_axis(x)?
+    let future = TimeAxis { first:axis_end(axis)+1.0/axis.rate,rate:axis.rate,rows:h }
+    label_matrix(mut pred,[],axis_labels(ar,1))
+    series_stamp(mut pred,future,true)
+    if !se { return pred }
+    // Match predict.ar's unavailable multivariate forecast errors.
+    let errors = Value { kind:.Double,dim:[h,p],nums:Vec.filled(size,0.0),na:Vec.filled(size,true) }
+    series_stamp(mut errors,future,true)
+    Value { kind:.List,names:["pred","se"],items:[move pred,move errors] }
+}
+
+test "vector autoregression predicts from all fitted lags in time order" {
+    let s = Session.new()
+    let _ = s.run("set.seed(42); u <- matrix(rnorm(200),100,2); y <- filter(u,filter=0.8,'recursive'); est <- ar(y,aic=FALSE,order.max=2); z <- predict(object=est,n.ahead=100,se.fit=FALSE);stopifnot(all(dim(z)==c(100,2)),all(abs(range(z))<1),all(dim(est$$ar)==c(2,2,2)))")?
+    let _ = s.run("mu <- est$$x.mean; f <- function(a,b) mu + drop(est$$ar[1,,] %*% (a-mu) + est$$ar[2,,] %*% (b-mu));stopifnot(max(abs(z[1,]-f(y[100,],y[99,])))<1e-10,max(abs(z[2,]-f(z[1,],y[100,])))<1e-10)")?
+}
+
+test "Burg and zero-lag vector fits retain two response dimensions" {
+    let s = Session.new()
+    let _ = s.run("set.seed(73); y <- matrix(rnorm(160),80,2); z <- ar.yw(y,order.max=0,aic=FALSE); stopifnot(all(dim(z$$ar)==c(0,2,2)),max(abs(predict(z,n.ahead=1,se.fit=FALSE)-colMeans(y)))<1e-10)")?
+    let _ = s.run("b <- ar.burg(y,order.max=1,aic=FALSE,var.method=2);stopifnot(b$$method=='Burg2',all(dim(b$$var.pred)==c(2,2)),all(is.finite(predict(b,n.ahead=2,se.fit=FALSE))))")?
+}
+
+test "Yule-Walker missing rows retain temporal gaps" {
+    let s = Session.new()
+    let _ = s.run("x <- c(1,2,NA,4,5,6); a <- ar(x,order.max=1,aic=FALSE,demean=FALSE,na.action=na.pass);stopifnot(a$$n.obs==5,a$$n.used==6,abs(a$$ar[1]-(52/4)/(82/5))<1e-10,is.na(a$$resid[3]),is.na(a$$resid[4]))")?
+    let _ = s.run("y <- cbind(x,c(4,1,NA,-2,1,0));b <- ar(y,order.max=1,aic=FALSE,na.action=na.pass);stopifnot(b$$n.obs==5,all(is.na(b$$resid[3:4,])));y[3,2]<-1;stopifnot(inherits(try(ar(y,na.action=na.pass),silent=TRUE),'try-error'))")?
+}

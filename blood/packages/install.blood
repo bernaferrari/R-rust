@@ -19,13 +19,26 @@ priv fn inspect_source(fs: Files, root: str, installing: bool) -> SourcePackage 
         fail Error { message: "package '$name' requires native compilation" }
     }
     let _ = package_manifest(fs,root)?
+    let desc = SourcePackage { name,version }
+    // Building an archive does not evaluate the code it contains. Validate
+    // each file independently before replacing an installed package.
+    if !installing { return desc }
     for file in package_sources(fs,root,fields)? {
         let source = file_text(fs,"$root/R/$file")?
         let _ = rblood.syntax.parse(source) catch {
-            rblood.syntax.Error { message,offset } => fail Error { message: "R/$file at byte $offset: $message" }
+            rblood.syntax.Error { message,offset } => {
+                let (_,line,col,_,alias) = parse_position(source,offset)
+                let path = if alias.is_empty() { "${desc.name}/R/$file" } else { alias }
+                let eof = offset >= source.len()
+                let column = if eof { 0u64 } else { col }
+                let detail = if eof && message.starts_with("expected ") { "unexpected end of input" }
+                    else if message.starts_with("unexpected token") { "syntax error, $message" }
+                    else { message }
+                fail Error { message: "Error in parse(file = '$path') :\n$path:$line:$column: $detail" }
+            }
         }
     }
-    SourcePackage { name,version }
+    desc
 }
 
 priv fn build_source(mut fs: Files, path: str) -> str fails { Error } {
@@ -63,7 +76,9 @@ priv fn library_target(fs: Files, lib: str, pkg: str) -> str fails { Error } {
         fail Error { message: "invalid or protected package '$pkg'" }
     }
     let root = std.path.join(dir,pkg)
-    if fs.links.contains(root) { fail Error { message: "package destination is a symbolic link" } }
+    // Replace or unlink the library entry itself. Never follow it into a
+    // different library during a staged update.
+    if fs.links.contains(root) { return root }
     if entry_id(fs,root).is_some() && package_description(fs,root)?.lookup("Package") != .Some(pkg.clone()) {
         fail Error { message: "refusing to replace unrelated directory '$root'" }
     }
@@ -76,7 +91,7 @@ priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str
     if local && (source == target || target.starts_with("$source/") || source.starts_with("$target/")) {
         fail Error { message: "source and destination overlap" }
     }
-    if entry_id(staged,target).is_some() && !remove_entry(mut staged,target,true) {
+    if (staged.links.contains(target) || entry_id(staged,target).is_some()) && !remove_entry(mut staged,target,true) {
         fail Error { message: "cannot replace '$target'" }
     }
     let .Some(root_id) = entry_id(fs,source) else { fail Error { message: "missing package source" } }
@@ -134,6 +149,7 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
             lib = argv.get_cloned(pos) ?? ""
         } else if item.starts_with("--library=") { lib = item[10..].clone() }
         else if !item.starts_with("-") { files.push(item.clone()) }
+        else if argv[2] == "INSTALL" && (item is "--no-help" | "--no-byte-compile") { }
         else if !(item is "--no-manual" | "--no-build-vignettes" | "--keep-empty-dirs" | "--no-resave-data" | "--no-multiarch" | "--no-test-load") {
             fail Error { message: "unsupported option '$item'" }
         }
@@ -145,6 +161,20 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
     }
     if !(argv[2] is "INSTALL" | "REMOVE") { fail Error { message: "invalid package command" } }
     CommandResult { output: change_packages(mut fs,files,lib,argv[2] == "REMOVE")? }
+}
+
+// tools:::run_Rcmd shares the guest shell, environment, timeout and
+// combined standard output/error destination with system2.
+priv fn run_rcmd(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["args","out","env","timeout"],args,names)?
+    let words = lookup_option(args,slots[0],Value {})
+    let out = lookup_option(args,slots[1],string(""))
+    let env = lookup_option(args,slots[2],string(""))
+    let timeout = lookup_option(args,slots[3],integer(0))
+    let params = string("CMD")
+    for i in 0..words.len() { params.strings.push(words.text(i)) }
+    system_command(mut s,"system2",[string("/rport/bin/R"),params,out.clone(),out,env,timeout],
+        ["command","args","stdout","stderr","env","timeout"])?
 }
 
 priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -165,10 +195,21 @@ test "local package build and archive installation preserve installed code acros
     let _ = s.run("writeLines('twice <- (','src/R/code.R'); stopifnot(inherits(try(install.packages('src',lib='lib',repos=NULL),silent=TRUE),'try-error')); library(demoPkg,lib.loc='lib'); stopifnot(twice(4)==8); remove.packages('demoPkg',lib='lib'); stopifnot(!dir.exists('lib/demoPkg'))")?
 }
 
+test "source archives defer parse errors to installation and identify the failing file" {
+    let s = Session.new()
+    let _ = s.run("dir.create('lib');dir.create('bad/R',recursive=TRUE);writeLines(c('Package: bad','Version: 1.0'),'bad/DESCRIPTION');writeLines(c('x <- 1','f <- function() {'),'bad/R/f.R');stopifnot(system('R CMD build bad')==0)")?
+    let _ = s.run("rc <- tools:::run_Rcmd(c('INSTALL','-l','lib','bad_1.0.tar.gz','--no-byte-compile'),out='log',timeout=10);stopifnot(rc==1L,!dir.exists('lib/bad'),any(grepl('bad/R/f.R:3:0: unexpected end of input',readLines('log'),fixed=TRUE)))")?
+}
+
 test "tar reads uncompressed binary payloads and rejects unsafe names and bad checksums" {
     let s = Session.new()
     let _ = s.run("writeBin(as.raw(c(0,1,255)),'a');writeLines('b','b');tar('files.tar',c('a','b'));untar('files.tar',files='a',exdir='dest');stopifnot(identical(readBin('dest/a','raw',3),as.raw(c(0,1,255))),!file.exists('dest/b'),all(file_test('-d','dest')),file_test('-f','dest/a'))")?
     let _ = s.run("bytes <- readBin('files.tar','raw',10000);bytes[1] <- as.raw(99);writeBin(bytes,'bad.tar');stopifnot(inherits(try(untar('bad.tar',exdir='bad'),silent=TRUE),'try-error'),!dir.exists('bad'))")?
     assert (try archive_name("x/../unsafe")).is_err()
     assert (try archive_name("/unsafe")).is_err()
+}
+
+test "replacing a linked installation leaves its previous target intact" {
+    let s = Session.new()
+    let _ = s.run("dir.create('old');dir.create('lib');dir.create('src');writeLines('original','old/file');writeLines(c('Package: tiny','Version: 1.0'),'src/DESCRIPTION');stopifnot(file.symlink('../old','lib/tiny'));install.packages('src',lib='lib',repos=NULL);stopifnot(!file_test('-L','lib/tiny'),file.exists('lib/tiny/DESCRIPTION'),readLines('old/file')=='original')")?
 }

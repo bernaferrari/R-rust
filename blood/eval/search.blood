@@ -13,7 +13,7 @@ priv fn base_s3_methods() -> Vec<str> {
 }
 
 priv fn base_symbol(key: str) -> bool {
-    is_builtin(key) || is_special(key) || base_s3_methods().contains(key) || key is ".handleSimpleError" | "mean.default" | "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "pi" | ".Machine" | ".Platform" | ".Library" | ".Device" | ".Devices" | ".BaseNamespaceEnv" | ".AutoloadEnv" | ".Options" | ".GenericArgsEnv" | ".ArgsEnv" | ".S3PrimitiveGenerics" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods" | ".leap.seconds"
+    is_builtin(key) || is_special(key) || base_s3_methods().contains(key) || key is "%||%" | ".handleSimpleError" | "mean.default" | "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "pi" | ".Machine" | ".Platform" | ".Library" | ".Device" | ".Devices" | ".BaseNamespaceEnv" | ".AutoloadEnv" | ".Options" | ".GenericArgsEnv" | ".ArgsEnv" | ".S3PrimitiveGenerics" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods" | ".leap.seconds"
 }
 
 priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {
@@ -81,7 +81,7 @@ priv fn search_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         for i in 0..s.search.len() {
             let id = s.search[i]
             let hit = if id == 2 {
-                base_symbol(key) && (mode == "any" || (((key is "callCC" | ".handleSimpleError") || is_builtin(key) || is_special(key)) && mode == "function"))
+                base_symbol(key) && (mode == "any" || (((key is "%||%" | "callCC" | ".handleSimpleError") || is_builtin(key) || is_special(key)) && mode == "function"))
             } else if s.frames[id].locals.contains(key) {
                 if plain_binding(s,id,key) is .Some(x) { mode == "any" || storage_name(x.kind) == mode || class_names(x).contains(mode) }
                 else { mode == "any" }

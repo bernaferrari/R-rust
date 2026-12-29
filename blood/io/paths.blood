@@ -114,23 +114,7 @@ priv fn map_paths(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -
     result
 }
 
-// Literal list.files filters also admit start/end anchors and escaped dots.
-priv fn list_filter(leaf: str, pattern: str, fold: bool) -> bool {
-    if pattern.is_empty() { return true }
-    let name = if fold { std.text.lower(leaf) } else { leaf.clone() }
-    let pat = if fold { std.text.lower(pattern) } else { pattern.clone() }
-    let prefix = pat.starts_with("^")
-    let suffix = pat.ends_with("$")
-    let from: u64 = if prefix { 1 } else { 0 }
-    let to = if suffix { pat.len() - 1 } else { pat.len() }
-    let token = pat[from..to].clone().replace("\\.", ".")
-    if prefix && suffix { return name == token }
-    if prefix { return name.starts_with(token) }
-    if suffix { return name.ends_with(token) }
-    name.contains(token)
-}
-
-priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value {
+priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let dirs = name == "list.dirs"
     let full = io_flag(args, names, "full.names", if dirs { 1 } else { 3 }, dirs)
     let recursive = io_flag(args, names, "recursive", if dirs { 2 } else { 4 }, dirs)
@@ -139,6 +123,8 @@ priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> V
     let include_dirs = dirs || io_flag(args,names,"include.dirs",6,false)
     let fold = io_flag(args,names,"ignore.case",5,false)
     let pattern = if dirs { "" } else { io_string(args,names,"pattern",1,"") }
+    let filter: Option<SearchPattern> = if pattern.is_empty() { .None }
+        else { .Some(compile_pattern(pattern,false,false,fold,false)?) }
     let paths: Vec<str> = if argument(names, "path", 0) is .Some(i) { args[i].strings.clone() } else { ["."] }
     let result = Value { kind: .Character }
     for path in paths {
@@ -148,9 +134,8 @@ priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> V
         if dirs && recursive { result.strings.push(if full { path.clone() } else { "" }) }
         if !dirs && hidden && !no_dots && !recursive {
             for dot in [".", ".."] {
-                if list_filter(dot,pattern,fold) {
-                    result.strings.push(if full { std.path.join(path,dot) } else { dot.clone() })
-                }
+                if filter is .Some(pat) && search_pattern(pat,dot,0).is_none() { continue }
+                result.strings.push(if full { std.path.join(path,dot) } else { dot.clone() })
             }
         }
         let candidates: Vec<str> = []
@@ -163,7 +148,7 @@ priv fn list_paths(fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> V
             if !hidden && (relative.starts_with(".") || relative.contains("/.")) { continue }
             let dir = directory_exists(fs,key)
             if (dirs && !dir) || (dir && recursive && !include_dirs) { continue }
-            if !list_filter(std.path.file_name(relative) ?? relative.clone(),pattern,fold) { continue }
+            if filter is .Some(pat) && search_pattern(pat,std.path.file_name(relative) ?? relative.clone(),0).is_none() { continue }
             result.strings.push(if full { std.path.join(path,relative) } else { relative.clone() })
         }
     }
@@ -196,6 +181,38 @@ priv fn copy_tree(mut fs: Files, source: str, target: str, overwrite: bool) -> b
         let _ = add_entry(mut fs, dest, move entry)
     }
     complete
+}
+
+// Rename directory entries without replacing file identities. Open
+// connections and hard links continue to refer to the same backing files.
+priv fn rename_path(mut fs: Files, source: str, target: str) -> bool {
+    if source == "/" || target == "/" || target.starts_with("$source/") { return false }
+    let link = fs.links.contains(source)
+    let directory = !link && directory_exists(fs,source)
+    if !link && !fs.names.contains(source) { return false }
+    if source == target { return true }
+    if fs.names.contains(target) {
+        if directory != directory_exists(fs,target) { return false }
+        if directory {
+            for path in fs.names.keys_view() { if path.starts_with("$target/") { return false } }
+            for path in fs.links.keys_view() { if path.starts_with("$target/") { return false } }
+        }
+    }
+    if directory && fs.links.contains(target) { return false }
+    let paths: Vec<str> = [source.clone()]
+    if directory {
+        for path in fs.names.keys_view() { if path.starts_with("$source/") { paths.push(path.clone()) } }
+        for path in fs.links.keys_view() { if path.starts_with("$source/") { paths.push(path.clone()) } }
+        if fs.cwd == source || fs.cwd.starts_with("$source/") { fs.cwd = "$target${fs.cwd[source.len()..]}" }
+    }
+    let _ = fs.links.remove(target)
+    let _ = fs.names.remove(target)
+    for path in paths {
+        let dest = "$target${path[source.len()..]}"
+        if fs.links.remove(path) is .Some(to) { fs.links.insert(dest,move to) }
+        else if fs.names.remove(path) is .Some(id) { fs.names.insert(dest,id) }
+    }
+    true
 }
 
 priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -267,6 +284,10 @@ priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) ->
             push_flag(mut out,false)
             continue
         }
+        if name == "file.rename" {
+            push_flag(mut out,rename_path(mut fs,source,target))
+            continue
+        }
         if name == "file.symlink" {
             fs.links.insert(target.clone(), src.clone())
             push_flag(mut out,true)
@@ -280,7 +301,6 @@ priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) ->
             if !copy_date { entry.modified = 0.0 }
             let _ = add_entry(mut fs,target,move entry)
         } else {
-            if name == "file.rename" { let _ = fs.names.remove(source) }
             fs.names.insert(target.clone(),id)
         }
         push_flag(mut out,true)

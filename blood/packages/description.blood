@@ -67,14 +67,17 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
 }
 
 priv fn package_paths(s: Runtime, args: Vec<Value>, names: Vec<str>, pos: u64) -> Vec<str> {
-    if argument(names,"lib.loc",pos) is .Some(k) && args[k].kind != .Null {
-        let paths: Vec<str> = []
-        for path in args[k].strings {
-            let dir = canonical(s.heap.files,path)
-            if !paths.contains(dir) { paths.push(move dir) }
-        }
-        return paths
+    let paths: Vec<str> = []
+    for path in package_locations(s,args,names,pos) {
+        let dir = canonical(s.heap.files,path)
+        if !paths.contains(dir) { paths.push(move dir) }
     }
+    paths
+}
+
+// installed.packages reports the spelling supplied by the caller.
+priv fn package_locations(s: Runtime, args: Vec<Value>, names: Vec<str>, pos: u64) -> Vec<str> {
+    if argument(names,"lib.loc",pos) is .Some(k) && args[k].kind != .Null { return args[k].strings.clone() }
     s.lib_paths.clone()
 }
 

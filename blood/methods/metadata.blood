@@ -2,6 +2,7 @@ namespace rblood
 
 priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = class_key(args[0])
+    if key == ".NULL" && name is "getClass" | "isClass" | "getClassDef" | "extends" { key = "NULL" }
     let known = s.classes.contains(key) || builtin_class(key)
     if name=="isClass" { return logical(known) }
     if name=="isClassDef" { return logical(args[0].s4 && args[0].classes.contains("classRepresentation")) }

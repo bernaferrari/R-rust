@@ -316,41 +316,7 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             if fit.classes.contains("aov") { updated.classes = ["aov", "lm"] }
             return updated
         }
-        "cophenetic" => {
-            let h = args[0]
-            let merge = model_field(h, "merge")?
-            let height = model_field(h, "height")?
-            let n = height.len() + 1
-            let m = n - 1
-            // Build cluster membership lists for each merge step.
-            let members: Vec<Vec<u64>> = []
-            let mat: Vec<f64> = Vec.filled(n * n, 0.0)
-            for step in 0..m {
-                let a = merge.numeric_at(step).to_i64()
-                let b = merge.numeric_at(step + m).to_i64()
-                let left: Vec<u64> = if a < 0 { [(-a - 1).to_u64()] } else { members[(a - 1).to_u64()].clone() }
-                let right: Vec<u64> = if b < 0 { [(-b - 1).to_u64()] } else { members[(b - 1).to_u64()].clone() }
-                let ht = height.numeric_at(step)
-                for li in left {
-                    for ri in right {
-                        mat[li + ri * n] = ht
-                        mat[ri + li * n] = ht
-                    }
-                }
-                let merged: Vec<u64> = left.clone()
-                for ri in right { merged.push(ri) }
-                members.push(move merged)
-            }
-            let lower: Vec<f64> = []
-            for j in 0..n {
-                for i in (j + 1)..n { lower.push(mat[i + j * n]) }
-            }
-            let out = Value { kind: .Double, classes: ["dist"], nums: lower }
-            out.attrs.insert("Size", integer(n.to_i64()))
-            out.attrs.insert("Diag", logical(false))
-            out.attrs.insert("Upper", logical(false))
-            return out
-        }
+        "cophenetic" => return cluster_distances(args[0])?
         "TukeyHSD" => {
             let fit = args[0]
             let conf = io_number(args, names, "conf.level", 3, 0.95)

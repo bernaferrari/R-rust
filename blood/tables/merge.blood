@@ -2,7 +2,13 @@ namespace rblood
 
 priv fn join_columns(frame: Value, keys: Vec<str>) -> Vec<u64> fails { Error } {
     let out: Vec<u64> = []
-    for key in keys { out.push(frame_column(frame, key)?) }
+    for key in keys {
+        let index = frame_column(frame,key)?
+        for i in 0..frame.names.len() {
+            if i != index && frame.names[i] == key { fail Error { message:"'by' must specify a uniquely valid column" } }
+        }
+        if !out.contains(index) { out.push(index) }
+    }
     out
 }
 
@@ -51,6 +57,7 @@ priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if x_keys.len() != y_keys.len() { fail Error { message: "'by.x' and 'by.y' specify different numbers of columns" } }
     let a = join_columns(x, x_keys)?
     let b = join_columns(y, y_keys)?
+    if a.len() != b.len() { fail Error { message: "incompatible join columns" } }
     let kinds: Vec<Type> = []
     for k in 0..a.len() {
         let left = x.items[a[k]]

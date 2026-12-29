@@ -1350,6 +1350,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 return out
             }
             let result = table_builtin(mut s.heap.files, name, args, names)?
+            if name is "merge" | "merge.data.frame" {
+                let seen: Set<str> = Set.new()
+                let duplicates: Vec<str> = []
+                for label in result.names {
+                    if !seen.insert(label.clone()) && !duplicates.contains(label) { duplicates.push(label.clone()) }
+                }
+                if !duplicates.is_empty() {
+                    let columns = std.text.join(duplicates,"', '")
+                    signal(mut s,"warning","column names '$columns' are duplicated in the result")?
+                }
+            }
             if name.starts_with("write.") {
                 if result.kind is .Character { emit_output(mut s,result.text(0))? }
                 s.visible = false

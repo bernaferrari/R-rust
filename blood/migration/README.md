@@ -3,11 +3,11 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and both release builds.
-All 549 unit tests passed without cached results. The CLI accepted
+All 565 unit tests passed, with 443 executed and 122 cached. The CLI accepted
 commands at browser stops and showed the updated local variable after
-stepping. Lint reported 123 warnings and no errors. Of those warnings, 105
+stepping. Lint reported 124 warnings and no errors. Of those warnings, 105
 concern public embedding APIs without CLI
-callers, 11 concern cloning in loops and seven concern error handling.
+callers, 12 concern cloning in loops and seven concern error handling.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -24,7 +24,21 @@ The standalone CLI completed 106 of 110 runtime fixture scripts and 48 of 69
 upstream scripts with exit status zero. Five of the latter exited early on
 offline checks, including the CRAN mirror probe. The CLI ran without a
 preloaded harness and with a 28-second timeout per script. These counts
-measure exit status only.
+measure exit status only. The local R checkout was at `d4cc5d9`.
+
+A separate run used all 68 top-level `.R` scripts from the repository’s
+[pinned corpus](../../tests/upstream-r/README.md) at GNU R revision
+`bac583951`. The CLI returned zero for 48 scripts. Each script had a
+fresh session with the fixture tree imported at `/`, graphics and stats
+demos in their guest libraries, and the license at `/rport/doc/COPYING`.
+The limits were 25 million steps and 50 seconds per script. This run
+checked exit status without comparing the output to an oracle. Both
+UTF-8 drivers, `structure.R`, `eval-etc.R` and `reg-IO2.R` completed.
+The pinned `classes-methods.R` reaches an assertion about restoring
+subclasses of a class union. The pinned `reg-tests-2.R` reaches a
+parse-data parent mismatch for a line directive. The next paragraphs
+describe the local checkout unless otherwise specified.
+
 The upstream `utf8-regex.R` script completes, including named captures,
 matrix extraction and replacement. `utf8.R` exceeds the default five million
 steps and completes with `--max-steps 25000000`. The `reg-IO2.R` script
@@ -84,14 +98,27 @@ formatting and binary downloads. `classes-methods.R` completes. The
 `reg-packages.R` script builds a source archive, installs and loads an S4
 package, checks its methods and inspects generated documentation. It
 exits early when the external `Pkgs` directory is absent. The standalone
-count includes that exit. With `--import ../r-source/tests/eval-fns.R /eval-fns.R`,
+count includes that exit. With the `Pkgs` directory supplied, the script
+checks replacement of a symlinked installation, verifies the parse
+locations of three intentionally broken packages, loads six valid packages
+and checks their installed paths. It then needs an example script that
+`R CMD check` would generate in `PR17501.Rcheck`. The guest package
+commands currently implement build, install and removal.
+
+With `--import ../r-source/tests/eval-fns.R /eval-fns.R`,
 `eval-etc.R` completes. The companion `eval-etc-2.R` needs the Matrix package.
 
 `reg-tests-1e.R` passes the checks for parser error classes, messages and
 locations, then encounters a different failure diagnostic for a large
-Fisher table. `reg-tests-2.R` now passes the identity-link Poisson fits
-with coefficient starts and step reduction. Its later cases require
-`arima.rda` and `EmbeddedNuls.csv` in the guest filesystem.
+Fisher table. `reg-tests-2.R` completes with both data files imported,
+including the identity-link Poisson fits with coefficient starts and step
+reduction.
+
+```sh
+./rblood --import ../r-source/tests/arima.rda /arima.rda \
+  --import ../r-source/tests/EmbeddedNuls.csv /EmbeddedNuls.csv \
+  ../r-source/tests/reg-tests-2.R
+```
 
 Registered stats routines now dispatch by symbol. Previously the k-means
 handler intercepted unrelated C and Fortran calls. The LOESS tests compare
@@ -126,7 +153,9 @@ does not reproduce the final contents of all Fortran scratch buffers.
 
 The registered Burg and Yule–Walker routines handle multiple series and
 return the selected coefficients plus covariance, partial correlation
-and AIC values for each order.
+and AIC values for each order. The public `ar()` interface uses those
+routines for matrix inputs and `predict.ar()` applies the selected lag
+matrices. Forecast standard errors for multiple series remain missing.
 The two-series Burg regression checks the pinned coefficients within
 2e-14 and the scores within 2e-13. Tests also cover order selection,
 residuals, a coupled Yule–Walker system and undersized buffers.

@@ -205,7 +205,7 @@ priv fn package_version_text(version: Value) -> Value fails { Error } {
 // The package matrix also serves as the "db" input to package_dependencies.
 // Keep NA distinct from empty DESCRIPTION fields and preserve library order.
 priv fn package_installed(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let paths = package_paths(s,args,names,0)
+    let locations = package_locations(s,args,names,0)
     let labels: Vec<str> = ["Package","LibPath","Version","Priority","Depends","Imports","LinkingTo",
         "Suggests","Enhances","License","License_is_FOSS","License_restricts_use","OS_type","MD5sum",
         "NeedsCompilation","Built"]
@@ -214,8 +214,12 @@ priv fn package_installed(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Valu
     }
     let packages = Value { kind: .Character }
     let records: Vec<Map<str,str>> = []
-    for lib in paths {
-        let path: Vec<str> = [lib.clone()]
+    let visited: Vec<str> = []
+    for lib in locations {
+        let dir = canonical(s.heap.files,lib)
+        if visited.contains(dir) { continue }
+        visited.push(dir.clone())
+        let path: Vec<str> = [move dir]
         for pkg in package_inventory(s,path) {
             let .Some(root) = package_root(s,pkg,path) else { continue }
             let fields = package_description(s.heap.files,root)?

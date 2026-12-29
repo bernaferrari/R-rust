@@ -190,7 +190,7 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     }
     if name=="getGeneric" { return g.definition.clone() }
     let spec = if argument(names,"signature",1) is .Some(i) { args[i].clone() } else { Value {} }
-    let target = normalize_signature(g,spec)?
+    let (target,_) = normalize_signature(g,spec)?
     if name is "removeMethod" | "removeReplaceMethod" {
         for j in 0..g.entries.len() {
             if g.entries[j].classes!=target { continue }

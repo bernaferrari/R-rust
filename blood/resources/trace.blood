@@ -9,6 +9,7 @@ priv struct ResourceMarks {
     promises: Set<u64> = Set.new()
     code: Set<u64> = Set.new()
     literals: Set<u64> = Set.new()
+    source_units: Set<u64> = Set.new()
     plans: Set<u64> = Set.new()
     gnu_code: Set<u64> = Set.new()
     databases: Set<u64> = Set.new()
@@ -295,6 +296,13 @@ priv fn trace_for_sweep(s: Runtime, result: Value, hold_registered: bool) -> Res
             .Node(id) => {
                 if id >= s.code.len() { continue }
                 let node = s.code[id]
+                if node.source_unit is .Some(unit) && unit < s.source_units.len() && t.live.source_units.insert(unit) {
+                    if s.source_units[unit].file is .Some(file) { trace_value(mut t,file) }
+                    for alias in s.source_units[unit].aliases { trace_value(mut t,alias) }
+                }
+                if node.source_ref is .Some(k) && k < s.literals.len() && t.live.literals.insert(k) {
+                    trace_value(mut t,s.literals[k])
+                }
                 if node.kind == .Constant && node.literal < s.literals.len() && t.live.literals.insert(node.literal) {
                     trace_value(mut t,s.literals[node.literal])
                 }

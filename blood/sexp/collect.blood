@@ -112,6 +112,9 @@ priv fn reclaim_heap(mut s: Runtime, marks: ResourceMarks) {
     for id in 0..s.promises.len() {
         if !marks.promises.contains(id) { s.promises[id] = Promise {} }
     }
+    for id in 0..s.source_units.len() {
+        if !marks.source_units.contains(id) { s.source_units[id] = SourceUnit { text:"",directives:[] } }
+    }
     for id in 0..s.literals.len() {
         if !marks.literals.contains(id) { s.literals[id] = Value {} }
     }

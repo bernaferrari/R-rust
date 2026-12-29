@@ -105,15 +105,19 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
 priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error, Jump } {
     if ns.name == "datasets" {
         let _ = dataset(mut s,"")?
+        let scope = package_frame(mut s,"lazydata:datasets",1)
         for i in 0..s.datasets.names.len() {
             let key = s.datasets.names[i].clone()
             let x = s.datasets.items[i].clone()
-            store_local(mut s,ns.scope,key,move x)?
-            ns.symbols.push(move key)
+            store_local(mut s,scope,key,move x)?
         }
+        package_seal(mut s,scope)
+        ns.lazy_data = .Some(scope)
     } else if ns.name == "stats4" {
         let mpaths = s.lib_paths.clone()
-        let _ = package_load(mut s, "methods", mpaths)?
+        let methods = package_load(mut s, "methods", mpaths)?
+        let show = package_binding(mut s,methods,"show")?
+        s.frames[ns.imports].locals.insert("show",move show)
         let _ = eval_text(mut s, ns.scope, "setClass(\"mle\", representation(call = \"language\", coef = \"numeric\", fullcoef = \"numeric\", fixed = \"numeric\", vcov = \"matrix\", min = \"numeric\", details = \"list\", minuslogl = \"function\", nobs = \"integer\", method = \"character\"))")?
         let _ = eval_text(mut s, ns.scope, "setClass(\"summary.mle\", representation(call = \"language\", coef = \"matrix\", m2logL = \"numeric\"))")?
         let _ = eval_text(mut s, ns.scope, "setClass(\"profile.mle\", representation(profile = \"list\", summary = \"summary.mle\"))")?
@@ -146,7 +150,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         let _ = eval_text(mut s, ns.scope, "setGeneric(\"update\")")?
         let _ = eval_text(mut s, ns.scope, "setMethod(\"update\", \"mle\", function(object, ..., evaluate = TRUE) { call <- object@call; extras <- match.call(expand.dots = FALSE)$$...; if (length(extras)) { existing <- !is.na(match(names(extras), names(call))); for (a in names(extras)[existing]) call[[a]] <- extras[[a]]; if (any(!existing)) { call <- c(as.list(call), extras[!existing]); call <- as.call(call) } }; if (evaluate) eval(call, parent.frame()) else call })")?
         for sym in ["AIC","BIC","coef","confint","logLik","mle","nobs","plot","profile","show","summary","update","vcov"] {
-            if !s.frames[ns.scope].locals.contains(sym) {
+            if !s.frames[ns.scope].locals.contains(sym) && !s.frames[ns.imports].locals.contains(sym) {
                 let val = if s.methods.generics.get_view(sym) is .Some(g) { g.definition.clone() } else { lookup_symbol(mut s, 2, sym, false)? }
                 store_local(mut s, ns.scope, sym, move val)?
             }
@@ -436,6 +440,12 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
         }
         if ns.name == "methods" {
+            let show = Value { kind:.Builtin,strings:["show"],classes:["standardGeneric"],s4:true }
+            show.attrs.insert("package",string("methods"))
+            show.attrs.insert("generic",string("show"))
+            show.attrs.insert("signature",string("object"))
+            store_local(mut s,ns.scope,"show",move show)?
+            if !ns.symbols.contains("show") { ns.symbols.push("show") }
             let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
             store_local(mut s, ns.scope, ".S4methods", move s4m)?
             let hm = eval_text(mut s, ns.scope, "function(f, env = topenv(parent.frame()), package) isGeneric(f)")?
@@ -457,7 +467,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
         }
         if ns.name == "tools" {
-            for key in ["CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
+            for key in ["run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
                 store_local(mut s,ns.scope,key,Value { kind: .Builtin,strings: [key.clone()] })?
             }
             store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?
@@ -539,7 +549,7 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
     if ns.standard && internal && key.starts_with("C_") {
         if find_routine(s,ns.name,key,.None)? is .Some(i) { return routine_descriptor(s.routines[i]) }
     }
-    if ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
+    if !internal && ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
         return lookup_symbol(mut s,data,key,false)?
     }
     if !internal && s.frames[ns.exports].locals.contains(key) {
@@ -716,7 +726,7 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
 }
 
 priv fn package_export(mut s: Runtime, env: u64, pkg: str, key: str, internal: bool) -> Value fails { Error, Jump } {
-    if pkg == "datasets" {
+    if pkg == "datasets" && !internal {
         if dataset(mut s,key)? is .Some(x) { return x.clone() }
         fail Error { message: "'$key' is not an exported object from 'namespace:datasets'" }
     }

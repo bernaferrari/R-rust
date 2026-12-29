@@ -22,13 +22,26 @@ priv fn ar_candidate(ar: Vec<f64>, variance: f64, center: f64, intercept: f64, n
 priv fn ar_lattice(x: Vec<f64>, center: f64, order: u64, burg: bool, residual_variance: bool) -> (Vec<ArCandidate>,Value) fails { Error } {
     let n = x.len()
     let covariance: Vec<f64> = []
+    let observed: u64 = 0
+    for v in x { if !v.is_nan() { observed += 1 } }
     for lag in 0..=order {
-        covariance.push(lagged_products(x,x,lag)/n.to_f64())
+        if observed == n { covariance.push(lagged_products(x,x,lag)/n.to_f64()) }
+        else {
+            let total = 0.0
+            let pairs: u64 = 0
+            for i in lag..n {
+                if x[i].is_nan() || x[i-lag].is_nan() { continue }
+                total += x[i]*x[i-lag]
+                pairs += 1
+            }
+            if pairs == 0 { fail Error { message:"no complete pairs for lag $lag" } }
+            covariance.push(total/(pairs+lag).to_f64())
+        }
         if burg { break }
     }
     let variance = covariance[0]
     if variance <= 0.0 { fail Error { message: "zero-variance series" } }
-    let candidates: Vec<ArCandidate> = [ar_candidate([],variance,center,0.0,n)]
+    let candidates: Vec<ArCandidate> = [ar_candidate([],variance,center,0.0,observed)]
     let pacf = Value { kind: .Double, dim: [order,1,1] }
     let forward = x.clone()
     forward.reverse()
@@ -67,7 +80,7 @@ priv fn ar_lattice(x: Vec<f64>, center: f64, order: u64, burg: bool, residual_va
             }
             if residual_variance { estimate = sum/(2.0*(n-k).to_f64()) }
         }
-        candidates.push(ar_candidate(ar,estimate,center,0.0,n))
+        candidates.push(ar_candidate(ar,estimate,center,0.0,observed))
     }
     (move candidates,move pacf)
 }
@@ -103,7 +116,7 @@ priv fn ar_likelihood_fit(x: Value, p: u64, mean: bool) -> ArCandidate fails { E
 
 priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
-    let n = x.len()
+    let (n,cols) = series_shape(x)?
     if name == "ar.mle" {
         if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
         if x.dim.len() == 2 && x.dim[1] > 1 { fail Error { message: "MLE only implemented for univariate series" } }
@@ -115,7 +128,7 @@ priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
             if om >= n.to_f64() { fail Error { message: "'order.max' must be < 'n.used'" } }
         }
     }
-    if !finite_design(x) || n < 2 || series_axis(x)?.rows != n { fail Error { message: "finite univariate series required" } }
+    if !x.is_numeric() || n < 2 || cols == 0 || series_axis(x)?.rows != n { fail Error { message: "finite time series required" } }
     let method = match name {
         "ar.burg" => "burg"
         "ar.ols" => "ols"
@@ -126,17 +139,46 @@ priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let burg = method == "burg"
     let yw = method is "yule-walker" | "yw" | "yule"
     if !yw && !burg && !(method is "ols" | "mle") { fail Error { message: "unrecognized AR estimator" } }
+    let action = series_arg(args,names,"na.action",std.u64.MAX)
+    let action_name = action.strings.get_cloned(0) ?? ""
+    let allow_na = yw && (action_name == "na.pass" || (action.kind == .Closure && action_name.contains(".Primitive(\"na.pass\")")))
+    let observed = n
+    for t in 0..n {
+        let absent = x.is_na(t) || x.is_nan(t)
+        if absent {
+            if !allow_na { fail Error { message:"missing values in object" } }
+            observed -= 1
+        }
+        for j in 0..cols {
+            let index = t+n*j
+            if (x.is_na(index) || x.is_nan(index)) != absent { fail Error { message:"NAs in 'x' must be the same row-wise" } }
+            if !absent && !x.numeric_at(index).is_finite() { fail Error { message:"infinite values in time series" } }
+        }
+    }
+    if observed < 2 { fail Error { message:"too few observations" } }
     let select = math_arg(args,names,"aic",1,1.0)? != 0.0
     let demean = math_flag(args,names,"demean",true)?
     let intercept = math_flag(args,names,"intercept",demean)?
-    let upper = if method == "ols" { (n-2)/2 } else { n-1 }
-    let default_order = (10.0*n.to_f64().log10()).floor().min(upper.to_f64())
+    let upper = if method == "ols" { (n-2)/2 } else { observed-1 }
+    let default_order = (10.0*observed.to_f64().log10()).floor().min(upper.to_f64())
     let specified = series_arg(args,names,"order.max",2)
     let order = if specified.kind == .Null { checked_count(default_order)? }
         else { checked_count(math_arg(args,names,"order.max",2,default_order)?)? }
-    if order >= n || order > 3000 || (method == "mle" && order > 100) { fail Error { message: "invalid autoregressive order" } }
-    let center = if demean { sample_moments(x.nums).mean } else { 0.0 }
-    let centered = Vec.from_fn<f64>(n) { i => x.nums[i]-center }
+    if order >= observed || order > 3000 || (method == "mle" && order > 100) { fail Error { message: "invalid autoregressive order" } }
+    if cols > 1 {
+        if !(yw || burg) { fail Error { message:"multivariate AR requires Yule-Walker or Burg estimation" } }
+        let variance_method = checked_count(math_arg(args,names,"var.method",std.u64.MAX,1.0)?)?
+        return mar_fit(x,observed,order,select,demean,burg,variance_method)?
+    }
+    let center = 0.0
+    if demean {
+        if observed == n { center = sample_moments(x.nums).mean }
+        else {
+            for i in 0..n { if !x.is_na(i) && !x.is_nan(i) { center += x.numeric_at(i) } }
+            center /= observed.to_f64()
+        }
+    }
+    let centered = Vec.from_fn<f64>(n) { i => if x.is_na(i) { std.f64.NAN } else { x.numeric_at(i)-center } }
     let first: u64 = if select || burg || yw { 0 } else { order }
     let candidates: Vec<ArCandidate> = []
     let pacf = Value {}
@@ -168,13 +210,13 @@ priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     }
     let best = candidates[chosen]
     let p = best.ar.len()
-    let variance = if yw { best.variance*n.to_f64()/(n-p-1).to_f64() } else { best.variance }
+    let variance = if yw { best.variance*observed.to_f64()/(observed-p-1).to_f64() } else { best.variance }
     let residuals = Value { kind: .Double }
     for i in 0..n {
         if i < p { append_na(mut residuals); continue }
-        let e = x.nums[i]-best.center-best.intercept
-        for j in 0..p { e -= best.ar[j]*(x.nums[i-1-j]-best.center) }
-        residuals.nums.push(e)
+        let e = centered[i]-best.intercept
+        for j in 0..p { e -= best.ar[j]*centered[i-1-j] }
+        if e.is_nan() { append_na(mut residuals) } else { residuals.nums.push(e) }
     }
     if x.classes.contains("ts") { series_stamp(mut residuals,series_axis(x)?,true) }
     let description = if burg { "Burg" } else if yw { "Yule-Walker" } else if method == "ols" { "Unconstrained LS" } else { "MLE" }
@@ -186,7 +228,7 @@ priv fn autoregression(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     if method == "ols" { model_add(mut result,"x.intercept",number(best.intercept)) }
     model_add(mut result,"aic",move aic)
     model_add(mut result,"n.used",integer(n.to_i64()))
-    model_add(mut result,"n.obs",integer(n.to_i64()))
+    model_add(mut result,"n.obs",integer(observed.to_i64()))
     model_add(mut result,"order.max",integer(order.to_i64()))
     model_add(mut result,"partialacf",move pacf)
     model_add(mut result,"resid",move residuals)
@@ -201,6 +243,7 @@ priv fn ar_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails
     let ar = model_field(fit,"ar")?
     let axis = series_axis(x)?
     let h = checked_count(math_arg(args,names,"n.ahead",2,1.0)?)?
+    if ar.dim.len() == 3 { return mar_predict(fit,x,ar,h,io_flag(args,names,"se.fit",3,true))? }
     if !finite_design(x) || !finite_design(ar) || x.len() < ar.len() || axis.rows != x.len() || h == 0 || x.len()+h > MAX_LENGTH {
         fail Error { message: "invalid time series or prediction horizon" }
     }

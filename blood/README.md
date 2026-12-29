@@ -199,7 +199,12 @@ tab-separated alias and page pairs from `help/AnIndex`.
   and related statistics. `optimization/` separates R callbacks from the
   numerical search and integration routines. `learning/` handles clustering
   and local regression. `timeseries/` covers time indexes, filtering,
-  state-space models, ARIMA and forecasting.
+  state-space models, ARIMA and forecasting. Vector autoregression shares
+  the multivariate Yule–Walker and Burg kernels with the stats routines.
+  `predict.ar()` uses the selected lag matrices and preserves the time
+  index. Multivariate forecast standard errors are returned as missing.
+  With `na.action = na.pass`, Yule–Walker fits retain gaps between
+  observations and require all columns to be missing on the same rows.
 * `random/` implements generator state, normal draws and distribution
   samplers. `eval/random.blood` owns the default engine and sampling logic.
   The global `.Random.seed` binding allows saving and restoring a stream.
@@ -325,10 +330,14 @@ Build and install a local R source package inside one guest session.
 '
 ```
 
-The installer also accepts a source directory. It checks the package name,
+The build command archives source files without parsing them. The installer
+also accepts a source directory. It checks the package name,
 version, namespace, source file order and R syntax, then commits the staged
 files to the session library. A failed batch leaves the library unchanged.
 The guest commands `R CMD INSTALL` and `R CMD REMOVE` accept `-l LIB`.
+The internal `tools:::run_Rcmd()` helper uses the guest command interpreter
+and can capture diagnostics in the same log as standard output. A parse
+error identifies the source file, line and column.
 This path does not run configure scripts, compile native code, download
 repository dependencies or build binary packages. Installation is local
 to the session. Export a source archive to keep it for another run.
@@ -349,7 +358,7 @@ vignette sources and products, and `tools::getVignetteInfo()` reads installed
 
 `system`, `system2`, and `pipe` run a small command interpreter inside
 the session. It handles quoting, variable expansion, assignments, pipelines,
-conditional lists and redirects. Its commands include `cat`, `echo`, `printf`,
+conditional lists and redirects. Its commands include `cat`, `cp`, `echo`, `printf`,
 `printenv`, `pwd`, `sleep`, `true`, `false`, `exit`, and `sh -c`. An unknown
 executable returns status 127. No command starts a host process. Commands run
 synchronously even for `wait = FALSE`. Pipe input and output are buffered as

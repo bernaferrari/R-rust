@@ -22,6 +22,7 @@ priv struct FormalGeneric {
     groups: Vec<str> = []
     group_members: Vec<str> = []
     primitive: bool = false
+    dots_only: bool = false
     entries: Vec<FormalMethod> = []
 }
 
@@ -65,6 +66,7 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "!" => ["e1","e2"]
         "signif" | "round" | "Math2" => ["x","digits"]
         "norm" => ["x","type"]
+        "rcond" => ["x","norm"]
         "plot" | "lines" | "points" | "text" | "merge" | "cor" | "cov" | "identical" |
         "setequal" | "union" | "intersect" | "setdiff" => ["x","y"]
         "image" | "contour" | "persp" => ["x","y","z"]
@@ -115,7 +117,7 @@ priv fn formal_signature(args: Vec<Value>, names: Vec<str>) -> Value fails { Err
     sig
 }
 
-priv fn normalize_signature(g: FormalGeneric, spec: Value) -> Vec<str> fails { Error } {
+priv fn normalize_signature(g: FormalGeneric, spec: Value) -> (Vec<str>,Vec<bool>) fails { Error } {
     if !(spec.kind is .Character | .Null) || spec.len()>g.signature.len() {
         fail Error { message:"more elements supplied in the method signature than in the generic signature for '${g.key}'" }
     }
@@ -137,7 +139,7 @@ priv fn normalize_signature(g: FormalGeneric, spec: Value) -> Vec<str> fails { E
         classes[position]=spec.text(k)
         used[position]=true
     }
-    classes
+    (classes,used)
 }
 
 // Retain the original defaults and lexical environment. A fresh syntax
@@ -198,8 +200,9 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         g.signature = g.formals.clone()
         g.definition = Value { kind:.Builtin,strings:[key.clone()] }
         if is_builtin(key) { g.fallback=g.definition.clone() }
-        if key == "norm" {
-            let norm_def = eval_text(mut s, 2, "function(x, type, ...) norm(x, type = \"O\", ...)")?
+        if key is "norm" | "rcond" {
+            let field = g.formals[1]
+            let norm_def = eval_text(mut s, 2, "function(x, $field, ...) $key(x, $field = \"O\", ...)")?
             let wrapped = method_value(g, ["ANY", "missing"], norm_def)
             g.entries.push(FormalMethod { classes: ["ANY", "missing"], definition: move wrapped })
         }
@@ -224,6 +227,9 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         for field in g.formals { if field!="..." { g.signature.push(field.clone()) } }
     }
     if g.signature.is_empty() && g.formals == ["..."] {
+        // The dispatch slot names below are synthetic. A method declared
+        // with dots alone can still receive every argument.
+        g.dots_only = true
         let pf = primitive_signature(key)
         g.signature = pf.clone()
         g.formals = pf
@@ -263,6 +269,44 @@ priv fn method_value(g: FormalGeneric, classes: Vec<str>, fun: Value) -> Value {
     out
 }
 
+// A method may leave generic arguments out, but it must preserve the
+// order of the ones it keeps. Extra arguments are matched through dots.
+priv fn conform_method(g: FormalGeneric, fields: Vec<str>, supplied: Vec<bool>, mut classes: Vec<str>) fails { Error } {
+    if g.dots_only && fields == ["..."] { return }
+    let next: u64 = 0
+    let dots = g.formals.contains("...")
+    for field in fields {
+        if (try g.formals.index_of(field)) is .Ok(pos) {
+            if pos < next {
+                fail Error { message:"formal arguments in method and generic do not appear in the same order" }
+            }
+            next = pos + 1
+        } else if !dots {
+            fail Error { message:"methods can add arguments to the generic '${g.key}' only if '...' is an argument to the generic" }
+        }
+    }
+    if (try g.formals.index_of("...")) is .Ok(pos) {
+        let count = g.formals.len() - pos - 1
+        for k in 0..count {
+            if fields.len() < count || fields[fields.len()-count+k] != g.formals[pos+1+k] {
+                fail Error { message:"arguments after '...' in the generic must appear at the end of the method argument list" }
+            }
+        }
+    }
+    for j in 0..g.signature.len() {
+        let field = g.signature[j]
+        if field == "..." || fields.contains(field) { continue }
+        if !(classes[j] is "ANY" | "missing") {
+            fail Error { message:"formal argument '$field' omitted in the method definition cannot be in the signature" }
+        }
+        // Only an explicitly supplied ANY constrains an omitted formal.
+        // Trailing padding in the normalized signature stays unrestricted.
+        if supplied[j] {
+            classes[j] = "missing"
+        }
+    }
+}
+
 priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let g = if s.methods.generics.lookup(key) is .Some(value) { value.clone() } else { install_generic(mut s,env,key,[],[])? }
     let signature = argument(names,"signature",1)
@@ -274,7 +318,11 @@ priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
     let .Some(k) = definition_index else { fail Error { message:"missing method definition" } }
     if !(args[k].kind is .Closure | .Builtin) { fail Error { message:"invalid method definition" } }
     let spec = if signature is .Some(i) { args[i].clone() } else { Value {} }
-    let classes = normalize_signature(g,spec)?
+    let (classes,supplied) = normalize_signature(g,spec)?
+    if !g.primitive && args[k].kind == .Closure && args[k].id < s.closures.len() {
+        let fields = s.code[s.closures[args[k].id].node].names
+        conform_method(g,fields,supplied,mut classes)?
+    }
     let definition = method_value(g,classes,args[k])
     let entry = FormalMethod { classes:classes.clone(),definition,sealed:io_flag(args,names,"sealed",std.u64.MAX,false) }
     for j in 0..g.entries.len() {

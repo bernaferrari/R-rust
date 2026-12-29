@@ -247,6 +247,30 @@ priv fn dput_text(x: Value) -> str {
     call_text("structure",parts)
 }
 
+priv fn deparse_rank(op: str, arity: u64) -> u64 {
+    if arity == 1 {
+        if op is "+" | "-" { return 14 }
+        if op == "!" { return 8 }
+        if op == "~" { return 5 }
+        return 0
+    }
+    if arity != 2 || op is "(" | "[" | "[[" { return 0 }
+    rblood.syntax.precedence(op)
+}
+
+priv fn group_operand(head: str, arity: u64, index: u64, child: Value) -> bool {
+    if child.kind != .Language || child.items.is_empty() || child.items[0].kind != .Symbol { return false }
+    let outer = deparse_rank(head,arity)
+    if outer == 0 { return false }
+    let inner = deparse_rank(child.items[0].text(0),child.items.len()-1)
+    if inner == 0 { return false }
+    if inner != outer { return inner < outer }
+    if arity == 1 { return false }
+    if outer == 9 { return true }
+    if head is "^" | "<-" | "<<-" | "=" | ":=" { return index == 1 }
+    index == 2
+}
+
 priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { Error } {
     if items.is_empty() { fail Error { message: "invalid length 0 argument" } }
     let fields: Vec<str> = []
@@ -254,6 +278,11 @@ priv fn as_call(move items: Vec<Value>, move names: Vec<str>) -> Value fails { E
         fields.push(argument_text(names.get_cloned(i) ?? "", deparse_value(items[i])))
     }
     let head = if items[0].kind == .Symbol { items[0].text(0) } else { deparse_value(items[0]) }
+    if items[0].kind == .Symbol {
+        for i in 1..items.len() {
+            if group_operand(head,items.len()-1,i,items[i]) { fields[i-1] = "(${fields[i-1]})" }
+        }
+    }
     if items.len() == 3 && items[0].kind == .Symbol && (head is "*" | "/" | "^" | ":" | "%%" | "%/%" | "%*%" | "%o%" | "%x%" | "%in%") {
         for k in 0..2 {
             if items[k + 1].kind == .Complex && items[k + 1].len() == 1 && !items[k + 1].is_na(0) && (names.get_cloned(k + 1) ?? "").is_empty() {
