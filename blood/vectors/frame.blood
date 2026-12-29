@@ -560,7 +560,9 @@ priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {
     if column.len() == 0 || column.len() > rows || rows % column.len() != 0 {
         fail Error { message: "replacement has ${column.len()} rows, data has $rows" }
     }
-    gather(column, Vec.from_fn(rows) { i => i % column.len() }, false)
+    let out = gather(column, Vec.from_fn(rows) { i => i % column.len() }, false)
+    if column.classes.contains("AsIs") { out.classes = column.classes.clone() }
+    out
 }
 
 /// A data frame is a list of equal-length columns. Replace whole columns

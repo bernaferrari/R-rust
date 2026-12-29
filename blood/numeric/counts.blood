@@ -261,6 +261,15 @@ priv fn contingency_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
 
 priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if name == "chisq.test" && x.dim.len() != 2 && argument(names, "y", 1) is .Some(yk) && args[yk].kind != .Null {
+        let y = args[yk]
+        if x.len() != y.len() { fail Error { message: "'x' and 'y' must have the same length" } }
+        let tbl = frequency_table([x.clone(), y.clone()], ["", ""])?
+        if tbl.dim.len() != 2 || tbl.dim[0] < 2 || tbl.dim[1] < 2 {
+            fail Error { message: "'x' and 'y' must have at least 2 levels" }
+        }
+        return contingency_test(tbl, args, names)?
+    }
     if !finite_design(x) { fail Error { message: "finite numeric counts required" } }
     for k in x.nums { if k < 0.0 { fail Error { message: "negative count" } } }
     match name {

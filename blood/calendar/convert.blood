@@ -106,7 +106,7 @@ priv fn cal_from_lt(x: Value, tz: str) -> Value {
             continue
         }
         if !sec.is_finite() || !minute.is_finite() || !hour.is_finite() || !day.is_finite() ||
-            !mon.is_finite() || !year.is_finite() || year.abs() > 1.0e9 || mon.abs() > 1.0e9 || day.abs() > 1.0e9 {
+            !mon.is_finite() || !year.is_finite() || year.abs() > 1.0e12 || mon.abs() > 1.0e9 || day.abs() > 1.0e9 {
             append_na(mut out)
             continue
         }

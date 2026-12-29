@@ -285,7 +285,11 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         "lengths" => {
             if x.len() > MAX_LENGTH { fail Error { message: "lengths result too large" } }
             let out = Value { kind: .Integer, names: x.names.clone() }
-            for i in 0..x.len() { out.nums.push(x.at(i).len().to_f64()) }
+            for i in 0..x.len() {
+                let item = x.at(i)
+                let n = if item.classes.contains("POSIXlt") { cal_lt_length(item) } else { item.len() }
+                out.nums.push(n.to_f64())
+            }
             out
         }
         "nlevels" => integer(x.levels.len().to_i64())

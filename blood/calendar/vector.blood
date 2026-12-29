@@ -7,6 +7,75 @@ priv fn cal_restore(move result: Value, source: Value, lt: bool) -> Value {
     result
 }
 
+priv fn cal_combine_lt(args: Vec<Value>, tz: str, today: Civil) -> Value fails { Error } {
+    let items: Vec<Value> = []
+    let all_balanced = true
+    let want_11 = false
+    for a in args {
+        if a.kind == .Null { continue }
+        let part = if a.classes.contains("POSIXlt") {
+            let atz = cal_attr(a, "tzone", "")
+            let bal = a.attrs.get_view("balanced") is .Some(bv) &&
+                bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+            if !bal { all_balanced = false }
+            if atz == tz || (tz == "UTC" && atz.is_empty()) {
+                cal_balance(a, true, false)?
+            } else {
+                all_balanced = false
+                let filled = cal_filled(a)?
+                let fractions: Vec<f64> = []
+                for i in 0..filled.items[0].nums.len() {
+                    let f = filled.items[0].nums[i]
+                    fractions.push(f - f.floor())
+                    filled.items[0].nums[i] = f.floor()
+                }
+                let seconds = cal_atomic(filled)
+                let converted = cal_to_lt(seconds, tz)
+                for i in 0..std.num.min(fractions.len(), seconds.len()) {
+                    if seconds.nums[i].abs() < 9007199254740992.0 {
+                        converted.items[0].nums[i] += fractions[i]
+                    }
+                }
+                converted
+            }
+        } else {
+            cal_coerce(a, false, true, tz, "", 0.0, today)?
+        }
+        if part.items.len() >= 11 { want_11 = true }
+        items.push(move part)
+    }
+    if items.is_empty() { return cal_lt(tz) }
+    let ncomp: u64 = if want_11 { 11 } else { 9 }
+    for idx in 0..items.len() {
+        if items[idx].items.len() == 9 && want_11 {
+            let len = cal_lt_length(items[idx])
+            items[idx].items.push(Value { kind: .Character, strings: Vec.filled(len, tz.clone()) })
+            items[idx].items.push(Value { kind: .Integer, nums: Vec.filled(len, 0.0) })
+            if items[idx].names.len() == 9 {
+                items[idx].names.push("zone")
+                items[idx].names.push("gmtoff")
+            }
+        }
+    }
+    let out_names: Vec<str> = if items[0].names.len() >= ncomp { items[0].names.clone() } else {
+        ["sec","min","hour","mday","mon","year","wday","yday","isdst","zone","gmtoff"]
+    }
+    if out_names.len() > ncomp { out_names.truncate(ncomp) }
+    let out = Value { kind: .List, names: out_names, classes: ["POSIXlt", "POSIXt"] }
+    for k in 0..ncomp {
+        let col_vals: Vec<Value> = []
+        for item in items { col_vals.push(item.items[k].clone()) }
+        out.items.push(concatenate(col_vals, [])?)
+    }
+    if args[0].attrs.get_view("tzone") is .Some(tza) {
+        out.attrs.insert("tzone", tza.to_owned())
+    } else {
+        out.attrs.insert("tzone", cal_tzone_attr(tz))
+    }
+    out.attrs.insert("balanced", if all_balanced { logical(true) } else { missing(.Logical) })
+    out
+}
+
 priv fn cal_combine(x: Value, args: Vec<Value>, names: Vec<str>, lt: bool, today: Civil) -> Value fails { Error } {
     let values: Vec<Value> = []
     let unit = cal_attr(x,"units","secs")
@@ -162,6 +231,10 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
             resized.attrs.insert("tzone", tz.to_owned())
         }
         return resized
+    }
+    if lt && op == "c" {
+        let tz = cal_attr(args[0], "tzone", "UTC")
+        return cal_combine_lt(args, tz, today)?
     }
     let x = cal_atomic(args[0])
     let duration = x.classes.contains("difftime")

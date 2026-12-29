@@ -106,7 +106,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "boxplot.default","clip","frame","grconvertX","grconvertY","grid",
             "hist.default","layout","legend","matlines","matplot","matpoints","symbols","curve",
             "mtext","par","pie","plot.default","plot.new","plot.window",
-            "polygon","rug","stem","plot.xy",
+            "polygon","rug","stem","plot.xy","pairs","pairs.default","persp","contour","contour.default",
         ]
         "utils" => [
             ".S3methods","?","adist","aregexec","assignInNamespace","capture.output",

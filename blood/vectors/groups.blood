@@ -45,6 +45,27 @@ priv fn factor_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         return make_factor([x.clone(), labels], ["", "levels"], false)?
     }
     if name == "as.ordered" { return make_factor([args[0].clone()], [""], true)? }
+    if name == "droplevels" && args[0].classes.contains("data.frame") {
+        let except_val = argument(names, "except", 1)
+        let out = args[0].clone()
+        for k in 0..out.items.len() {
+            let skip = if except_val is .Some(ei) {
+                let ev = args[ei]
+                let matched = false
+                if ev.kind == .Character {
+                    let cname = out.names.get_cloned(k) ?? ""
+                    for s in ev.strings { if s == cname { matched = true; break } }
+                } else if ev.is_numeric() {
+                    for v in ev.nums { if v.to_u64() == k + 1 { matched = true; break } }
+                }
+                matched
+            } else { false }
+            if !skip && out.items[k].classes.contains("factor") {
+                out.items[k] = grouped_factor(out.items[k], true)?
+            }
+        }
+        return out
+    }
     grouped_factor(args[0], name == "droplevels")?
 }
 
