@@ -5,7 +5,7 @@ namespace rblood
 priv fn stats_extended_name(name: str) -> bool {
     name is "stem" | "supsmu" | "cancor" | "princomp" | "spec.pgram" | "spectrum" |
         "spec.ar" | "is.tskernel" | "deriv3" | "power.anova.test" | "PP.test" |
-        "promax" | "loadings" | "oneway.test" | "drop1" | "add1" | "step" | "factanal" |
+        "promax" | "loadings" | "oneway.test" | "drop1" | "drop1.default" | "add1" | "add1.default" | "step" | "factanal" |
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
         "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" |
@@ -689,8 +689,11 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 ],
             }
         }
-        "drop1" => {
+        "drop1" | "drop1.default" => {
             let fit = args[0]
+            if name == "drop1.default" && fit.names.contains("na.action") {
+                fail Error { message: "number of rows in use has changed: remove missing values?" }
+            }
             let resid = model_field(fit, "residuals")?
             let n = resid.len().to_f64()
             let rss_full = rss_of(resid)
@@ -715,7 +718,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             df.attrs.insert("row.names", Value { kind: .Character, strings: ["<none>", "x"] })
             return df
         }
-        "add1" => {
+        "add1" | "add1.default" => {
             let fit = args[0]
             let resid = model_field(fit, "residuals")?
             let n = resid.len().to_f64()
@@ -735,13 +738,17 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 let scope_vars: Vec<str> = []
                 formula_labels(args[1].items[args[1].items.len() - 1], mut scope_vars)?
                 for v in scope_vars {
-                    if base_vars.contains(v) { continue }
+                    if v == "." || base_vars.contains(v) { continue }
                     let rhs = std.text.join(base_vars, " + ")
                     let src = "lm($y_name ~ $rhs + $v)"
                     let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
                     let roots = install_program(mut s, move parsed)
                     let refit = eval(mut s, env, roots[0])?
-                    let r_new = rss_of(model_field(refit, "residuals")?)
+                    let ref_resid = model_field(refit, "residuals")?
+                    if name == "add1.default" && ref_resid.len() != resid.len() {
+                        fail Error { message: "number of rows in use has changed: remove missing values?" }
+                    }
+                    let r_new = rss_of(ref_resid)
                     let p_new = model_field(refit, "coefficients")?.len().to_f64()
                     df_vals.push(p_new - p_base)
                     ss_vals.push(rss_base - r_new)

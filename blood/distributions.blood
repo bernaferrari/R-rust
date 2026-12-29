@@ -615,7 +615,7 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             if law.c >= 0.0 { (Law { family: .Poisson, a: law.c }).quantile(x, lower, logged) }
             else if b == 1.0 || below.is_infinite() { 0.0 } else { std.f64.INFINITY }
         },
-        .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
+        .NegativeBinomial if a == 0.0 || (law.c < 0.0 && b == 1.0) || law.c == 0.0 => 0.0,
         .Geometric if a == 1.0 => 0.0,
         _ => {
             let target = std.num.min(below, above)

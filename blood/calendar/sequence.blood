@@ -143,7 +143,7 @@ priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
             out.nums.push(t / scale)
         }
-        if !step.local && (has_count || !has_by || src_val.kind == .Integer) {
+        if !step.local && (has_count || (date && step.seconds.abs() == 86400.0) || src_val.kind == .Integer) {
             let all_int = true
             for val in out.nums {
                 if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
@@ -173,7 +173,7 @@ priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
         out.nums.push(t / scale)
     }
-    if !step.local && (has_count || !has_by || src_val.kind == .Integer) {
+    if !step.local && (has_count || (date && step.seconds.abs() == 86400.0) || src_val.kind == .Integer) {
         let all_int = true
         for val in out.nums {
             if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {

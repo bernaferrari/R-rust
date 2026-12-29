@@ -192,7 +192,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                   "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
                   "interaction.plot" | "model.extract" | "loess" | "numericDeriv" |
                   "dmultinom" | "relevel" | "constrOptim" | "aov" | "manova" |
-                  "update" | "update.default" | "step" | "drop1" | "add1" |
+                  "update" | "update.default" | "step" | "drop1" | "drop1.default" | "add1" | "add1.default" |
                   "get_all_vars" | "expand.model.frame" | "model.frame.default" |
                   "model.matrix.default" | "model.matrix.lm" | "formula" | "as.formula" |
                   "asOneSidedFormula" | "terms" | "terms.formula" | "update.formula" |

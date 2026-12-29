@@ -180,6 +180,12 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
         }
         math_push(mut fitted,accumulated_number(sum),na)
     }
+    if design.attrs.lookup(".pred_offset") is .Some(off) && off.len() == n {
+        for i in 0..n {
+            if off.is_na(i) { fitted.mark_na(i) }
+            else if !fitted.is_na(i) { fitted.nums[i] += off.numeric_at(i) }
+        }
+    }
     if !standard && interval == "none" { return fitted }
     let level = math_arg(args,names,"level",std.u64.MAX,0.95)?
     if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }

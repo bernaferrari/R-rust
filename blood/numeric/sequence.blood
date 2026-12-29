@@ -113,8 +113,10 @@ priv fn unit_sequence(start: f64, end: f64) -> Value fails { Error } {
         fail Error { message: "result would be too long a vector" }
     }
     let n = compact_count(span)?
-    let kind: Type = if fits_integer(start) && end.abs() <= 2147483647.0 { .Integer } else { .Double }
-    make_sequence(start, if start <= end { 1.0 } else { -1.0 }, n, kind, .None)?
+    let delta = if start <= end { 1.0 } else { -1.0 }
+    let last = start + delta * (n - 1).to_f64()
+    let kind: Type = if fits_integer(start) && fits_integer(last) { .Integer } else { .Double }
+    make_sequence(start, delta, n, kind, .None)?
 }
 
 priv fn make_sequence(start: f64, delta: f64, n: u64, kind: Type, last: Option<f64>) -> Value fails { Error } {

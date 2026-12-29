@@ -159,5 +159,32 @@ priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) 
     let terms = parse_terms(formula,columns)?
     let levels = model_field(fit,"xlevels") ?? Value {}
     let frame = resolve_frame(mut s,scope,formula,terms,newdata,false,levels)?
-    model_design(terms,frame)?
+    let design = model_design(terms,frame)?
+    let n = design.dim[0]
+    let offset_exprs: Vec<Value> = terms.offsets.clone()
+    if (try model_field(fit, "call")) is .Ok(call_v) && call_v.kind == .Language {
+        let oi = name_index(call_v.names, "offset", false)
+        if oi != NA_INDEX && oi < call_v.items.len() {
+            offset_exprs.push(call_v.items[oi].clone())
+        }
+    }
+    if !offset_exprs.is_empty() {
+        let off_vec = Value { kind: .Double, nums: Vec.filled(n, 0.0), na: Vec.filled(n, false) }
+        for expr in offset_exprs {
+            let v = predictor(mut s, scope, expr)?
+            if v.is_numeric() && v.len() == n {
+                for i in 0..n {
+                    if v.is_na(i) { off_vec.na[i] = true }
+                    else { off_vec.nums[i] += v.numeric_at(i) }
+                }
+            } else if v.is_numeric() && v.len() == 1 {
+                for i in 0..n {
+                    if v.is_na(0) { off_vec.na[i] = true }
+                    else { off_vec.nums[i] += v.numeric_at(0) }
+                }
+            }
+        }
+        design.attrs.insert(".pred_offset", move off_vec)
+    }
+    design
 }
