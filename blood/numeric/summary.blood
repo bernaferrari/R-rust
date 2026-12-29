@@ -132,9 +132,22 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
     let n: u64 = 0
     let empty = false
     let slots: Vec<u64> = []
+    let has_ordered = false
+    let ref_ord_slot: u64 = 0
     for i in 0..args.len() {
         if names[i] == "na.rm" || (name == "range" && names[i] == "finite") { continue }
         let x = args[i]
+        if parallel && x.classes.contains("ordered") {
+            if !has_ordered { ref_ord_slot = i; has_ordered = true }
+            n = std.num.max(n, x.len())
+            empty = empty || x.len() == 0
+            slots.push(i)
+            continue
+        }
+        if parallel && x.classes.contains("data.frame") {
+            slots.push(i)
+            continue
+        }
         if !x.is_numeric() && !(x.kind is .Null | .Character) { fail Error { message: "invalid type of argument" } }
         kind = common_type(kind, x.kind)
         n = std.num.max(n, x.len())
@@ -142,7 +155,99 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
         slots.push(i)
     }
     if parallel && slots.is_empty() { fail Error { message: "no arguments" } }
-    if parallel && empty { return Value { kind } }
+    if parallel && args[slots[0]].classes.contains("data.frame") {
+        let df0 = args[slots[0]]
+        let nrows = frame_rows(df0)
+        let ncols = df0.items.len()
+        let out_df = Value { kind: .List, classes: df0.classes.clone(), names: df0.names.clone(), attrs: df0.attrs.clone() }
+        for c in 0..ncols {
+            let col_args: Vec<Value> = []
+            let col_names: Vec<str> = []
+            for k in slots {
+                let ak = args[k]
+                if ak.classes.contains("data.frame") {
+                    if c >= ak.items.len() { fail Error { message: "incompatible data frames" } }
+                    col_args.push(ak.items[c].clone())
+                } else if ak.dim.len() == 2 && ak.dim[1] == ncols {
+                    let sub_idx = Vec.from_fn(nrows) { r => r + c * nrows }
+                    col_args.push(gather(ak, sub_idx, false))
+                } else {
+                    col_args.push(ak.clone())
+                }
+                col_names.push("")
+            }
+            out_df.items.push(extremes(name, col_args, col_names, remove)?)
+        }
+        return out_df
+    }
+    if parallel && has_ordered {
+        let ref_f = args[ref_ord_slot]
+        let levs = ref_f.levels.clone()
+        for k in slots {
+            if args[k].classes.contains("ordered") && args[k].levels != levs {
+                fail Error { message: "level sets of factors are different" }
+            }
+        }
+        if empty {
+            return Value { kind: .Integer, classes: ref_f.classes.clone(), levels: levs }
+        }
+        let maximum = name == "pmax"
+        let first = args[slots[0]]
+        let mmm = Value { kind: .Integer, classes: ref_f.classes.clone(), levels: levs.clone(), nums: Vec.with_capacity(n) }
+        if first.len() == n {
+            mmm.names = first.names.clone()
+            mmm.name_na = first.name_na.clone()
+        }
+        for i in 0..n {
+            let j = i % first.len()
+            if first.is_na(j) { append_na(mut mmm) }
+            else if first.classes.contains("ordered") { mmm.nums.push(first.nums[j]) }
+            else {
+                let li = name_index(levs, factor_label(first, j), false)
+                if li < levs.len() { mmm.nums.push((li + 1).to_f64()) } else { append_na(mut mmm) }
+            }
+        }
+        for si in 1..slots.len() {
+            let each = args[slots[si]]
+            for i in 0..n {
+                let j = i % each.len()
+                let a_na = mmm.is_na(i)
+                let a_code = mmm.nums[i]
+                let b_na = each.is_na(j)
+                let b_matched = false
+                let b_code: f64 = 0.0
+                if !b_na {
+                    if each.classes.contains("ordered") {
+                        b_code = each.nums[j]
+                        b_matched = true
+                    } else {
+                        let li = name_index(levs, factor_label(each, j), false)
+                        if li < levs.len() {
+                            b_code = (li + 1).to_f64()
+                            b_matched = true
+                        }
+                    }
+                }
+                if a_na && !b_na {
+                    if remove && b_matched {
+                        mmm.nums[i] = b_code
+                        if i < mmm.na.len() { mmm.na[i] = false }
+                    }
+                } else if !a_na && b_na {
+                    if !remove { mmm.mark_na(i) }
+                } else if !a_na && !b_na && b_matched {
+                    if (b_code > a_code) == maximum { mmm.nums[i] = b_code }
+                }
+            }
+        }
+        return mmm
+    }
+    if parallel && empty {
+        if args[slots[0]].len() == 0 && !args[slots[0]].classes.is_empty() {
+            return args[slots[0]].clone()
+        }
+        return Value { kind }
+    }
     let out = Value { kind }
     if parallel && args[slots[0]].len() == n {
         let x = args[slots[0]]

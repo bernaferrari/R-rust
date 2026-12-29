@@ -10,6 +10,16 @@ priv struct TableStyle {
     rows: bool
     header: bool
     blank_header: bool
+    quote_cols: Option<Vec<u64>> = .None
+}
+
+priv fn cell_style(style: TableStyle, col_1based: u64) -> TableStyle {
+    if style.quote_cols is .Some(cols) {
+        let out = style.clone()
+        out.quote = cols.contains(col_1based)
+        return out
+    }
+    style.clone()
 }
 
 priv fn table_style(name: str, args: Vec<Value>, names: Vec<str>) -> TableStyle {
@@ -21,9 +31,25 @@ priv fn table_style(name: str, args: Vec<Value>, names: Vec<str>) -> TableStyle 
         else { io_string(args, names, "sep", 4, " ") }
     let decimal_mark = if csv_mode { if name == "write.csv" { "." } else { "," } }
         else { io_string(args, names, "dec", 7, ".") }
+    let quote_cols: Option<Vec<u64>> = .None
+    let quote_flag = true
+    if argument(names, "quote", 3) is .Some(qi) {
+        if args[qi].kind == .Logical {
+            quote_flag = args[qi].len() > 0 && !args[qi].is_na(0) && args[qi].nums[0] != 0.0
+        } else if args[qi].is_numeric() {
+            let qlist: Vec<u64> = []
+            for k in 0..args[qi].len() {
+                if !args[qi].is_na(k) && args[qi].nums[k] >= 1.0 {
+                    qlist.push(args[qi].nums[k].to_u64())
+                }
+            }
+            quote_cols = .Some(qlist)
+            quote_flag = true
+        }
+    }
     TableStyle {
-        separator, decimal_mark, rows
-        quote: io_flag(args, names, "quote", 3, true)
+        separator, decimal_mark, rows, quote_cols
+        quote: quote_flag
         double: csv_mode || io_string(args, names, "qmethod", 10, "escape") == "double"
         eol: io_string(args, names, "eol", 5, "\n")
         na: io_string(args, names, "na", 6, "NA")
@@ -48,7 +74,17 @@ priv fn table_string(mut out: std.bytes.Bytes, s: str, style: TableStyle) {
 priv fn table_cell(mut out: std.bytes.Bytes, col: Value, row: u64, style: TableStyle) fails { Error } {
     if row >= col.len() { fail Error { message: "invalid column length" } }
     if col.is_na(row) || col.is_nan(row) { out.push_str(style.na); return }
-    if col.kind == .Character || col.classes.contains("factor") {
+    if col.classes.contains("Date") || col.classes.contains("POSIXt") {
+        let formatted = cal_strings(col, "", cal_attr(col, "tzone", "UTC"), false, .None)
+        table_string(mut out, formatted.text(row), style)
+    } else if col.kind == .List {
+        let item = col.items[row]
+        if item.len() == 1 && !(item.kind is .List | .Null) {
+            table_cell(mut out, item, 0, style)?
+        } else {
+            table_string(mut out, deparse_value(item), style)
+        }
+    } else if col.kind == .Character || col.classes.contains("factor") {
         table_string(mut out, factor_label(col, row), style)
     } else if col.kind is .Double | .Complex {
         out.push_str(col.text(row).replace(".", style.decimal_mark))
@@ -60,9 +96,30 @@ priv fn serialize_table(x: Value, style: TableStyle) -> str fails { Error } {
     let frame = x.classes.contains("data.frame")
     let matrix = x.dim.len() == 2
     let rows = row_count(x)
-    let cols = if frame { x.items.len() } else if matrix { x.dim[1] } else { 1 }
+    let exp_cols: Vec<Value> = []
+    let exp_labels: Vec<str> = []
+    if frame {
+        for j in 0..x.items.len() {
+            let col = x.items[j]
+            let base = x.names.get_cloned(j) ?? "V${j + 1}"
+            if col.dim.len() == 2 && col.dim[1] > 0 {
+                let nc = col.dim[1]
+                let cnames = axis_labels(col, 1)
+                for k in 0..nc {
+                    let sub_idx = Vec.from_fn(rows) { r => r + k * rows }
+                    exp_cols.push(gather(col, sub_idx, false))
+                    let cn = cnames.get_cloned(k) ?? ""
+                    exp_labels.push(if !cn.is_empty() { cn } else { "$base.${k + 1}" })
+                }
+            } else {
+                exp_cols.push(col.clone())
+                exp_labels.push(base)
+            }
+        }
+    }
+    let cols = if frame { exp_cols.len() } else if matrix { x.dim[1] } else { 1 }
     let row_labels = attribute(x, "rownames")
-    let col_labels = if frame { x.names.clone() } else { axis_labels(x, 1) }
+    let col_labels = if frame { exp_labels } else { axis_labels(x, 1) }
     let out = std.bytes.Bytes.new()
     if style.header {
         if cols == 0 || style.blank_header { table_string(mut out, "", style) }
@@ -76,8 +133,9 @@ priv fn serialize_table(x: Value, style: TableStyle) -> str fails { Error } {
         if style.rows { table_string(mut out, row_labels.strings.get_cloned(i) ?? "${i + 1}", style) }
         for j in 0..cols {
             if j > 0 || style.rows { out.push_str(style.separator) }
-            if frame { table_cell(mut out, x.items[j], i, style)? }
-            else { table_cell(mut out, x, i + j * rows, style)? }
+            let cs = cell_style(style, j + 1)
+            if frame { table_cell(mut out, exp_cols[j], i, cs)? }
+            else { table_cell(mut out, x, i + j * rows, cs)? }
         }
         out.push_str(style.eol)
     }

@@ -145,29 +145,48 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         for idx in ord { sorted.push(diffs[idx]) }
         let nd = sorted.len()
         let est = if nd % 2 == 1 { sorted[nd / 2] } else { 0.5 * (sorted[nd / 2 - 1] + sorted[nd / 2]) }
-        let alpha = tail_alpha(options)
-        let z_crit = normal_quantile(1.0 - alpha)
-        let corr = if corrected { 0.5 } else { 0.0 }
-        let mean_stat = if signed {
-            let na = a.len().to_f64()
-            na * (na + 1.0) * 0.25
+        let lo_val = -std.f64.INFINITY
+        let hi_val = std.f64.INFINITY
+        if exact && ties == 0.0 {
+            let alpha = if options.side == .Both { (1.0 - options.level) * 0.5 } else { 1.0 - options.level }
+            let toler = 10.0 * std.f64.EPSILON
+            let law = if signed {
+                Law { family: .SignedRank, a: a.len().to_f64() }
+            } else {
+                Law { family: .Wilcoxon, a: a.len().to_f64(), b: b.len().to_f64() }
+            }
+            let qu_f = law.invert(alpha.ln(), true)
+            if law.probability(qu_f, true).exp() <= alpha + toler { qu_f += 1.0 }
+            let qu = qu_f.to_u64()
+            if qu > 0 && qu <= nd {
+                lo_val = if options.side == .Less { -std.f64.INFINITY } else { sorted[qu - 1] }
+                hi_val = if options.side == .Greater { std.f64.INFINITY } else { sorted[nd - qu] }
+            }
         } else {
-            a.len().to_f64() * b.len().to_f64() * 0.5
+            let alpha = tail_alpha(options)
+            let z_crit = normal_quantile(1.0 - alpha)
+            let corr = if corrected { 0.5 } else { 0.0 }
+            let mean_stat = if signed {
+                let na = a.len().to_f64()
+                na * (na + 1.0) * 0.25
+            } else {
+                a.len().to_f64() * b.len().to_f64() * 0.5
+            }
+            let sd_stat = if signed {
+                let na = a.len().to_f64()
+                (na * (na + 1.0) * (2.0 * na + 1.0) / 24.0).sqrt()
+            } else {
+                let na = a.len().to_f64()
+                let nb = b.len().to_f64()
+                (na * nb * (na + nb + 1.0) / 12.0).sqrt()
+            }
+            let lo_k = (mean_stat - z_crit * sd_stat - corr).floor()
+            let hi_k = (mean_stat + z_crit * sd_stat + corr).ceil()
+            let lo_idx: u64 = if lo_k <= 0.0 { 0 } else if lo_k >= (nd - 1).to_f64() { nd - 1 } else { lo_k.to_u64() }
+            let hi_idx: u64 = if hi_k <= 0.0 { 0 } else if hi_k >= (nd - 1).to_f64() { nd - 1 } else { hi_k.to_u64() }
+            lo_val = if options.side == .Less { -std.f64.INFINITY } else { sorted[lo_idx] }
+            hi_val = if options.side == .Greater { std.f64.INFINITY } else { sorted[hi_idx] }
         }
-        let sd_stat = if signed {
-            let na = a.len().to_f64()
-            (na * (na + 1.0) * (2.0 * na + 1.0) / 24.0).sqrt()
-        } else {
-            let na = a.len().to_f64()
-            let nb = b.len().to_f64()
-            (na * nb * (na + nb + 1.0) / 12.0).sqrt()
-        }
-        let lo_k = (mean_stat - z_crit * sd_stat - corr).floor()
-        let hi_k = (mean_stat + z_crit * sd_stat + corr).ceil()
-        let lo_idx: u64 = if lo_k <= 0.0 { 0 } else if lo_k >= (nd - 1).to_f64() { nd - 1 } else { lo_k.to_u64() }
-        let hi_idx: u64 = if hi_k <= 0.0 { 0 } else if hi_k >= (nd - 1).to_f64() { nd - 1 } else { hi_k.to_u64() }
-        let lo_val = if options.side == .Less { -std.f64.INFINITY } else { sorted[lo_idx] }
-        let hi_val = if options.side == .Greater { std.f64.INFINITY } else { sorted[hi_idx] }
         let ci = Value { kind: .Double, nums: [lo_val, hi_val] }
         ci.attrs.insert("conf.level", number(options.level))
         model_add(mut fit, "conf.int", move ci)

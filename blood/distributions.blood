@@ -451,6 +451,19 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
                 if law.c >= 0.0 { return gamma_probability(law.c, x + 1.0, !lower) }
                 return if b == 1.0 { log_boundary(lower) } else { log_boundary(!lower) }
             }
+            if law.c >= 0.0 {
+                if law.c == 0.0 { return log_boundary(lower) }
+                if law.c <= a {
+                    let r = law.c / a
+                    let lx = -r.log1p()
+                    let ly = law.c.ln() - a.ln() - r.log1p()
+                    return prob_beta_logs(lx, ly, a, x + 1.0, lower)
+                }
+                let r = a / law.c
+                let lx = a.ln() - law.c.ln() - r.log1p()
+                let ly = -r.log1p()
+                return prob_beta_logs(lx, ly, a, x + 1.0, lower)
+            }
             beta_probability(b, a, x + 1.0, lower)
         },
         .Geometric => log_tail((x + 1.0) * (-a).log1p(), !lower),

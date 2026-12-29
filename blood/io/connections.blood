@@ -103,6 +103,13 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
     if name is "pipe" | "fifo" | "file" | "url" | "gzfile" | "bzfile" | "xzfile" {
         let path = io_string(args,names,"description",0,"")
         let mode = io_string(args,names,"open",1,"")
+        let enc = io_string(args,names,"encoding",3,"")
+        let enc_low = std.text.lower(enc)
+        if !enc_low.is_empty() && !(enc_low is "native.enc" | "utf-8" | "utf8" | "ascii" | "latin1" | "latin-1" |
+            "iso-8859-1" | "iso8859-1" | "cp1252" | "windows-1252" | "macroman" | "bytes" | "c" | "posix" |
+            "ucs-2" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "iso-8859-2" | "iso-8859-15") {
+            fail Error { message: "unsupported conversion from '$enc' to 'UTF-8'" }
+        }
         let remote = (name is "file" | "url") && web_url(path)
         if name != "pipe" && !remote { path = connection_path(path,name == "url")? }
         if name is "pipe" | "fifo" && path.is_empty() { fail Error { message: "invalid 'description' argument" } }
