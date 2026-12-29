@@ -68,9 +68,93 @@ priv fn replicate_expr(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     results
 }
 
+priv fn by_rows(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let x = args[0]
+    let is_df = x.classes.contains("data.frame")
+    let nr = if is_df { frame_rows(x) } else { x.dim[0] }
+    let idx_list: Vec<Value> = if args[1].kind == .List && !args[1].classes.contains("data.frame") {
+        args[1].items.clone()
+    } else {
+        [args[1].clone()]
+    }
+    if idx_list.is_empty() { fail Error { message: "arguments must have same length" } }
+    let fun = function_value(mut s, env, args[2])?
+    let levels_list: Vec<Vec<str>> = []
+    let dims: Vec<u64> = []
+    let codes: Vec<Vec<u64>> = []
+    for k in 0..idx_list.len() {
+        let g = idx_list[k]
+        if g.len() != nr { fail Error { message: "arguments must have same length" } }
+        let levs: Vec<str> = if g.classes.contains("factor") {
+            attribute(g, "levels").strings.clone()
+        } else {
+            let uniq: Vec<str> = []
+            for i in 0..nr {
+                if g.is_na(i) { continue }
+                let lbl = g.text(i)
+                if !uniq.contains(lbl) { uniq.push(lbl) }
+            }
+            uniq.sort()
+            uniq
+        }
+        let col_codes: Vec<u64> = []
+        for i in 0..nr {
+            if g.is_na(i) { col_codes.push(NA_INDEX); continue }
+            let lbl = factor_label(g, i)
+            col_codes.push(levs.index_of(lbl) ?? NA_INDEX)
+        }
+        dims.push(levs.len())
+        levels_list.push(move levs)
+        codes.push(move col_codes)
+    }
+    let total: u64 = 1
+    for d in dims { total *= d }
+    let items: Vec<Value> = []
+    for cell in 0..total {
+        let target_coords: Vec<u64> = []
+        let rem = cell
+        for d in dims {
+            target_coords.push(rem % d)
+            rem /= d
+        }
+        let rows: Vec<u64> = []
+        for i in 0..nr {
+            let ok = true
+            for k in 0..dims.len() {
+                if codes[k][i] != target_coords[k] { ok = false; break }
+            }
+            if ok { rows.push(i) }
+        }
+        if rows.is_empty() {
+            items.push(Value {})
+        } else {
+            let rvec = Value { kind: .Integer, nums: rows.map { r => (r + 1).to_f64() } }
+            let sub = builtin(mut s, env, "[", [x.clone(), rvec, Value { kind: .Missing }, logical(false)], ["", "", "", "drop"])?
+            let params: Vec<Value> = [move sub]
+            let tags: Vec<str> = [""]
+            for a_i in 3..args.len() {
+                params.push(args[a_i].clone())
+                tags.push(names.get_cloned(a_i) ?? "")
+            }
+            items.push(invoke_values(mut s, env, fun, params, tags)?)
+        }
+    }
+    let out = Value { kind: .List, classes: ["by"], dim: dims, items }
+    let dn = Value { kind: .List }
+    for levs in levels_list { dn.items.push(Value { kind: .Character, strings: levs.clone() }) }
+    if dn.items.len() == 1 && s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].args.len() >= 3 {
+        dn.names = [syntax_text(s, s.code[cid].args[2], 0)]
+    }
+    out.attrs.insert("dimnames", move dn)
+    out
+}
+
 priv fn apply_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "do.call" { return do_call(mut s,env,args,names)? }
     if name is "tapply" | "by" {
+        if name == "by" && args.len() >= 3 && (args[0].dim.len() == 2 || args[0].classes.contains("data.frame")) {
+            return by_rows(mut s, env, args, names)?
+        }
         let answer = tapply(mut s, env, args, names)?
         if name == "by" {
             answer.classes = ["by"]

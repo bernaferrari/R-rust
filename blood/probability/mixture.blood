@@ -33,8 +33,13 @@ priv fn mixture_term(series: NoncentralSeries, k: f64, density: bool, lower: boo
     let scale = if series.beta { prob_beta_scale(series.lx,series.ly,a,series.second) }
         else if series.lx < -700.0 { a*series.lx-log_gamma(a) }
         else { prob_gamma_scale(series.lx.exp(),a) }
-    let value = if density { scale-series.lx-series.ly }
-        else if series.beta { prob_beta_logs(series.lx,series.ly,a,series.second,lower) }
+    let value = if density {
+        if series.beta {
+            let t1 = if a == 1.0 { 0.0 } else { (a - 1.0) * series.lx }
+            let t2 = if series.second == 1.0 { 0.0 } else { (series.second - 1.0) * series.ly }
+            t1 + t2 - prob_log_beta(a, series.second)
+        } else { scale - series.lx - series.ly }
+    } else if series.beta { prob_beta_logs(series.lx,series.ly,a,series.second,lower) }
         else { prob_gamma_log_x(series.lx,a,lower) }
     MixtureTerm { k, weight, value, correction: scale-a.ln() }
 }

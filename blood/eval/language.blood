@@ -561,6 +561,15 @@ priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) ->
         .Integer => "${v.text(i)}L"
         .Raw => "0x${v.text(i)}"
         .Double => decimal(v.nums[i], if digits17 { 17 } else { 15 })
+        .Complex => {
+            if digits17 {
+                let re = decimal(v.nums[i], 17)
+                let im_v = imaginary_part(v, i)
+                if im_v.is_nan() { "${re}+NaNi" }
+                else if im_v < 0.0 || (im_v == 0.0 && (1.0 / im_v) < 0.0) { "${re}${decimal(im_v, 17)}i" }
+                else { "${re}+${decimal(im_v, 17)}i" }
+            } else { v.text(i) }
+        }
         .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
         _ => v.text(i)
     }

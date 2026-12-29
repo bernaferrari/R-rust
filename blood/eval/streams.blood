@@ -154,6 +154,13 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
 }
 
 priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "closeAllConnections" {
+        for id in 3..s.heap.files.connections.len() {
+            s.heap.files.connections[id].closed = true
+        }
+        s.visible = false
+        return Value {}
+    }
     if name is "close" | "close.connection" && !args.is_empty() && args[0].classes.contains("txtProgressBar") {
         let kill_i = name_index(args[0].names, "kill", false)
         if kill_i < args[0].items.len() {

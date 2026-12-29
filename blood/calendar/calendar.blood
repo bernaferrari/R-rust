@@ -176,10 +176,16 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         let digits_secs: Option<u64> = if argument(names,"digits",std.u64.MAX) is .Some(di) && args[di].is_numeric() && !args[di].is_na(0) {
             .Some(std.f64.max(0.0, args[di].numeric_at(0)).to_u64())
         } else { .None }
-        if argument(names,"format",1) is .Some(k) && args[k].kind == .Character && args[k].len() != 1 {
-            return cal_multi_format(x,args[k],zone,use_tz,digits_secs)
+        let out = if argument(names,"format",1) is .Some(k) && args[k].kind == .Character && args[k].len() != 1 {
+            cal_multi_format(x,args[k],zone,use_tz,digits_secs)
+        } else {
+            cal_strings(x,fmt,zone,use_tz,digits_secs)
         }
-        return cal_strings(x,fmt,zone,use_tz,digits_secs)
+        if op == "as.character" {
+            out.names.clear()
+            out.name_na.clear()
+        }
+        return out
     }
     if op is "months" | "weekdays" | "quarters" {
         return cal_labels(op,x,numeric_arg(args,names,"abbreviate",1,0.0) != 0.0,default_zone)

@@ -1352,7 +1352,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
             }
             let x = stream_file(mut s,name,args,names)?
-            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "close.connection" | "open" | "flush" |
+            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "close.connection" | "closeAllConnections" | "open" | "flush" |
                 "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {
                 s.visible = false
             }
