@@ -400,21 +400,27 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
 }
 
 priv fn deparse_instance(x: Value) -> str {
+    deparse_instance_d17(x, false)
+}
+
+priv fn deparse_instance_d17(x: Value, digits17: bool) -> str {
     let fields: Vec<str> = [quote_string(x.classes.get_cloned(0) ?? "")]
     if x.kind == .List && !x.items.is_empty() {
         let data = Value { kind:.List,names:x.names.clone(),items:x.items.clone() }
-        fields.push(argument_text(".Data",deparse_value(data)))
+        fields.push(argument_text(".Data",dput_formatted_bt_d17(data, 500, true, true, false, false, digits17)))
     } else if x.kind!=.List && x.len()>0 {
         let data = x.clone()
         data.s4 = false
         data.formal = false
         data.classes.clear()
         data.attrs = Map.new()
-        fields.push(argument_text(".Data",deparse_value(data)))
+        fields.push(argument_text(".Data",dput_formatted_bt_d17(data, 500, true, true, false, false, digits17)))
     }
     for key in x.attrs.keys_view() {
         if x.kind == .Language && key == ".Environment" { continue }
-        if x.attrs.get_view(key) is .Some(slot) { fields.push(argument_text(key,deparse_value(slot))) }
+        if x.attrs.get_view(key) is .Some(slot) {
+            fields.push(argument_text(key,dput_formatted_bt_d17(slot, 500, true, true, false, false, digits17)))
+        }
     }
     call_text("new",fields)
 }
