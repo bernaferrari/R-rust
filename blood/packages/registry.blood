@@ -115,9 +115,43 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         candidates.append_cloned(additional_exports(ns.name))
         for key in candidates {
             if !base_symbol(key) { continue }
+            if ns.name == "utils" && key == "data" {
+                let data_src = "function(..., list = character(), package = NULL, lib.loc = NULL, verbose = getOption(\"verbose\"), envir = .GlobalEnv, overwrite = TRUE) { dots <- as.character(substitute(list(...))[-1L]); list <- c(dots, list); .Primitive(\"data\")(list = list, package = package, lib.loc = lib.loc, verbose = verbose, envir = envir, overwrite = overwrite) }"
+                let dfun = eval_text(mut s, ns.scope, data_src)?
+                store_local(mut s, ns.scope, "data", move dfun)?
+                ns.symbols.push("data")
+                continue
+            }
             let x = lookup_symbol(mut s,2,key,false)?
-            store_local(mut s,ns.scope,key,move x)?
+            if ns.name != "base" && ns.name != "compiler" && x.kind == .Builtin &&
+                !(key is "?" | "help" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |
+                  "aggregate" | "subset" | "transform" | "within" | "with" | "library" |
+                  "require" | "requireNamespace" | "rm" | "save" | "substitute" | "quote" |
+                  "expression" | "bquote" | "eval" | "evalq" | "local" | "on.exit" |
+                  "missing" | "switch" | "try" | "tryCatch" | "withCallingHandlers" |
+                  "suppressWarnings" | "suppressMessages" | "capture.output" | "curve" |
+                  "plot" | "barplot" | "boxplot" | "pairs" | "coplot" | "persp" |
+                  "contour" | "image" | "matplot" | "mosaicplot" | "spineplot" |
+                  "cdplot" | "sunflowerplot" | "stars" | "symbols" | "stripchart" |
+                  "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
+                  "interaction.plot" | "model.extract") {
+                let params = Value { kind: .List, pairlist: true, names: ["..."], items: [Value { kind: .Missing }] }
+                let body = as_call([x, symbol("...")], [])?
+                let wrapped = build_function(mut s, ns.scope, params, body)?
+                store_local(mut s, ns.scope, key, move wrapped)?
+            } else {
+                store_local(mut s,ns.scope,key,move x)?
+            }
             ns.symbols.push(key.clone())
+        }
+        if ns.name == "methods" {
+            let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
+            store_local(mut s, ns.scope, ".S4methods", move s4m)?
+            let hm = eval_text(mut s, ns.scope, "function(f, env = topenv(parent.frame()), package) isGeneric(f)")?
+            store_local(mut s, ns.scope, "hasMethods", move hm)?
+            for extra_sym in [".S4methods", "hasMethods"] {
+                if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
+            }
         }
         if ns.name == "tools" {
             let _ = eval_text(mut s, ns.scope, ".print.via.format <- function(x, ...) { writeLines(format(x, ...)); invisible(x) }")?
@@ -155,12 +189,12 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
     if ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
         return lookup_symbol(mut s,data,key,false)?
     }
-    if ns.standard && ns.name != "datasets" && base_symbol(key) {
-        return lookup_symbol(mut s,2,key,false)?
-    }
     if (internal || ns.symbols.contains(key)) &&
         (s.frames[ns.scope].locals.contains(key) || s.frames[ns.imports].locals.contains(key)) {
         return lookup_symbol(mut s,ns.scope,key,false)?
+    }
+    if ns.standard && ns.name != "datasets" && base_symbol(key) {
+        return lookup_symbol(mut s,2,key,false)?
     }
     if internal { fail Error { message: "object '$key' not found" } }
     fail Error { message: "'$key' is not an exported object from 'namespace:${ns.name}'" }

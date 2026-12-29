@@ -110,7 +110,16 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         "isNamespace" => {
             if args.is_empty() || args[0].kind != .Environment { return logical(false) }
-            return logical((try package_name(s,args[0])) is .Ok(_))
+            if (try package_name(s,args[0])) is .Ok(_) { return logical(true) }
+            let id = args[0].id
+            if id < s.frames.len() && s.frames[id].locals.contains(".__NAMESPACE__.") {
+                let info = lookup_symbol(mut s, id, ".__NAMESPACE__.", false)?
+                if info.kind == .Environment && s.frames[info.id].locals.contains("spec") {
+                    let spec = lookup_symbol(mut s, info.id, "spec", false)?
+                    if spec.kind == .Character && spec.len() >= 1 { return logical(true) }
+                }
+            }
+            return logical(false)
         }
         _ => {}
     }
@@ -141,6 +150,14 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     s.visible = true
     if name == "getExportedValue" {
         let key = io_string(args,names,"name",1,"")
+        if key.is_empty() { fail Error { message: "invalid 'name' argument" } }
+        if s.frames[ns.exports].locals.contains(key) {
+            let entry = lookup_symbol(mut s, ns.exports, key, false)?
+            if entry.kind == .Character && entry.len() == 1 && !entry.is_na(0) {
+                return lookup_symbol(mut s, ns.scope, entry.text(0), false)?
+            }
+            return entry
+        }
         return package_member(mut s,ns,key,false)?
     }
     if name == "getFromNamespace" {

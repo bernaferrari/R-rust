@@ -79,12 +79,12 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "plot.spec.coherency","plot.spec.phase","rect.hclust","qqline",
         ]
         "methods" => [
-            ".hasSlot","Arith","Compare","Complex","Logic","Math",
+            ".S4methods",".hasSlot","Arith","Compare","Complex","Logic","Math",
             "Math2","Ops","S3Class","Summary","as","as<-",
             "body<-","callGeneric","callNextMethod","className","extends","findMethods",
             "formalArgs","getClass","getClassDef","getClasses","getDataPart","getGeneric",
             "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
-            "getValidity","hasMethod","initialize","isClass","isClassDef","isClassUnion",
+            "getValidity","hasMethod","hasMethods","initialize","isClass","isClassDef","isClassUnion",
             "isGeneric","isGroup","isSealedClass","isVirtualClass","kronecker","matrixOps",
             "prototype","removeClass","removeGeneric","removeMethod","representation","selectMethod",
             "selectSuperClasses","setAs","setClassUnion","setDataPart","setGeneric","setGroupGeneric",

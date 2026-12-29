@@ -1850,10 +1850,32 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             if args[0].attrs.lookup(".Environment") is .Some(scope) { return scope.clone() }
             return Value {}
         }
-        "parent.env" | "environmentName" => {
+        "environmentName" => {
+            if args.is_empty() || !(args[0].kind is .Environment) { return string("") }
+            let id = args[0].id
+            if id == 0 { return string("R_GlobalEnv") }
+            if id == 1 { return string("R_EmptyEnv") }
+            if id == 2 { return string("base") }
+            if s.frames[id].env_attrs.lookup("name") is .Some(nv) && nv.kind == .Character && nv.len() >= 1 && nv.text(0).starts_with("package:") {
+                return string(nv.text(0))
+            }
+            if s.frames[id].locals.contains(".__NAMESPACE__.") {
+                let info = lookup_symbol(mut s, id, ".__NAMESPACE__.", false)?
+                if info.kind == .Environment && s.frames[info.id].locals.contains("spec") {
+                    let spec = lookup_symbol(mut s, info.id, "spec", false)?
+                    if spec.kind == .Character && spec.len() >= 1 {
+                        let ni = name_index(spec.names, "name", false)
+                        if ni != NA_INDEX && ni < spec.len() { return string(spec.text(ni)) }
+                        return string(spec.text(0))
+                    }
+                }
+            }
+            if s.frames[id].env_attrs.lookup("name") is .Some(nv) { return nv.clone() }
+            return string(s.frames[id].label.clone())
+        }
+        "parent.env" => {
             if args.is_empty() || !(args[0].kind is .Environment) { fail Error { message: "argument is not an environment" } }
             let id = args[0].id
-            if name == "environmentName" { return string(match id { 0 => "R_GlobalEnv", 1 => "R_EmptyEnv", 2 => "base", _ => s.frames[id].label.clone() }) }
             let .Some(parent) = s.frames[id].parent else { fail Error { message: "the empty environment has no parent" } }
             return Value { kind: .Environment, id: parent }
         }

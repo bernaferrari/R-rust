@@ -181,11 +181,48 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if formula.items.len() != 3 || frame.items.is_empty() { fail Error { message: "missing response in model formula" } }
     let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,args,names)?
     model_add(mut fit,"terms",move metadata)
-    model_add(mut fit,"call",as_call([symbol(name),formula.clone()],["","formula"])?)
+    let call_obj = if s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].kind == .Call &&
+        !s.code[cid].args.is_empty() && s.code[s.code[cid].args[0]].text == name {
+        quoted(mut s, env, cid, "quote", 0)?
+    } else {
+        as_call([symbol(name),formula.clone()],["","formula"])?
+    }
+    model_add(mut fit,"call",move call_obj)
     model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
     if io_flag(args,names,"x",std.u64.MAX,false) { model_add(mut fit,"x",design.clone()) }
     if io_flag(args,names,"y",std.u64.MAX,false) { model_add(mut fit,"y",frame.items[0].clone()) }
-    if io_flag(args,names,"model",std.u64.MAX,true) { model_add(mut fit,"model",move frame) }
+    if io_flag(args,names,"model",std.u64.MAX,true) {
+        let model_out = frame.clone()
+        if argument(names,"subset",std.u64.MAX).is_some() {
+            let selected = model_option(mut s,scope,args,names,"subset")?
+            model_out = frame_subset([model_out,selected,Value { kind: .Missing }],true,false)?
+        }
+        if fit.names.contains("na.action") {
+            let na_act = model_field(fit, "na.action")?
+            if na_act.len() > 0 && na_act.classes.contains("omit") {
+                let nrows = frame_rows(model_out)
+                let drop_set: Set<u64> = Set.new()
+                for k in 0..na_act.len() {
+                    if !na_act.is_na(k) && na_act.nums[k] >= 1.0 {
+                        let _ = drop_set.insert(na_act.nums[k].to_u64() - 1)
+                    }
+                }
+                let keep_rows: Vec<u64> = []
+                let keep_rn: Vec<str> = []
+                let old_rn = frame_row_names(model_out)
+                for i in 0..nrows {
+                    if !drop_set.contains(i) {
+                        keep_rows.push(i)
+                        keep_rn.push(old_rn.get_cloned(i) ?? "${i + 1}")
+                    }
+                }
+                if keep_rows.len() < nrows {
+                    model_out = subset_frame_rows(model_out, keep_rows, keep_rn)?
+                }
+            }
+        }
+        model_add(mut fit,"model",move model_out)
+    }
     s.visible = true
     fit
 }

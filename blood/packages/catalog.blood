@@ -69,8 +69,24 @@ priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
         let datasets = Value { kind: .Character, strings: s.datasets.names.clone() }
         return package_table([packages,libraries,datasets,titles],["Package","LibPath","Item","Title"],"packageIQR")?
     }
+    let overwrite = io_flag(args,names,"overwrite",std.u64.MAX,true)
     for key in keys {
-        if dataset(mut s,key)? is .Some(value) { bind_value(mut s,target.id,key,value.clone())? }
+        if dataset(mut s,key)? is .Some(value) {
+            if !overwrite && s.frames[target.id].locals.contains(key) {
+                signal(mut s,"warning","an object named '$key' already exists and will not be overwritten")?
+            } else {
+                bind_value(mut s,target.id,key,value.clone())?
+            }
+            if key == "BJsales" {
+                if dataset(mut s,"BJsales.lead")? is .Some(lead) {
+                    if !overwrite && s.frames[target.id].locals.contains("BJsales.lead") {
+                        signal(mut s,"warning","an object named 'BJsales.lead' already exists and will not be overwritten")?
+                    } else {
+                        bind_value(mut s,target.id,"BJsales.lead",lead.clone())?
+                    }
+                }
+            }
+        }
         else { signal(mut s,"warning","data set '$key' not found")? }
     }
     s.visible = false

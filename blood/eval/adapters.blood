@@ -184,7 +184,18 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
         for i in 1..a.len() { fields.push(a[i].clone()) }
         if name == "cat" { keys.append_cloned(["file","sep","fill","labels","append"]) }
         else { keys.push("fsep") }
-        return builtin(mut s,env,name,fields,keys)?
+        return builtin(mut s,env,name,fields,keys) catch {
+            Error { message, call } => {
+                if name == "file.path" && !s.handlers.is_empty() {
+                    let top = s.handlers[s.handlers.len() - 1]
+                    if top.mode == .Exiting && top.env == env {
+                        fail Error { message, call: "doTryCatch(return(expr), name, parentenv, handler)" }
+                    }
+                }
+                fail Error { message, call }
+            }
+            _ => ?
+        }
     }
     if name == "Sys.setenv" {
         if a[0].kind != .Character || a[1].kind != .Character || a[0].len() != a[1].len() { fail Error { message: "wrong length for argument" } }
@@ -205,7 +216,18 @@ priv fn internal_adapter(mut s: Runtime, env: u64, name: str, input: Vec<Value>,
             fields.push(opts.items[i].clone())
             keys.push(opts.names.get_cloned(i) ?? "")
         }
-        return builtin(mut s,env,name,fields,keys)?
+        return builtin(mut s,env,name,fields,keys) catch {
+            Error { message, call } => {
+                if name == "file.path" && !s.handlers.is_empty() {
+                    let top = s.handlers[s.handlers.len() - 1]
+                    if top.mode == .Exiting && top.env == env {
+                        fail Error { message, call: "doTryCatch(return(expr), name, parentenv, handler)" }
+                    }
+                }
+                fail Error { message, call }
+            }
+            _ => ?
+        }
     }
     if name is "pmax" | "pmin" {
         if a.len() < 2 { fail Error { message: "no arguments" } }
