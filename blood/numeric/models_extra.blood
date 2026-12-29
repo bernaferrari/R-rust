@@ -81,14 +81,15 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                     let fixed_names: Vec<str> = ["formula"]
                     for i in 1..args.len() {
                         let nm = names.get_cloned(i) ?? ""
-                        if nm is "data" | "subset" | "na.action" {
+                        let eff = if nm.is_empty() && i == 1 { "data" } else { nm }
+                        if eff is "data" | "subset" | "na.action" {
                             err_args.push(args[i].clone())
-                            err_names.push(nm.clone())
+                            err_names.push(eff.clone())
                             fixed_args.push(args[i].clone())
-                            fixed_names.push(nm.clone())
-                        } else if nm == "contrasts" {
+                            fixed_names.push(eff.clone())
+                        } else if eff == "contrasts" {
                             fixed_args.push(args[i].clone())
-                            fixed_names.push(nm.clone())
+                            fixed_names.push(eff.clone())
                         }
                     }
                     err_args.push(logical(true))

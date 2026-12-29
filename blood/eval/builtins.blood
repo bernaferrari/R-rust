@@ -216,27 +216,39 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "xtfrm" && !args.is_empty() && args[0].classes.contains("data.frame") {
         fail Error { message: "cannot xtfrm data frames" }
     }
+    if name == "reorder" && !args.is_empty() && args[0].classes.contains("dendrogram") {
+        let wts = if args.len() > 1 { args[1].clone() } else { Value {} }
+        return reorder_dendrogram(args[0], wts)
+    }
     if (name == "summary" || name == "summary.data.frame") && !args.is_empty() && args[0].classes.contains("data.frame") {
         let df = args[0]
         let ncols = df.items.len()
         let cols: Vec<Vec<str>> = []
         let col_names: Vec<str> = []
         let col_bytes: Vec<bool> = []
+        let col_latin1: Vec<bool> = []
+        let col_raw: Vec<Vec<u8>> = []
         let max_rows: u64 = 0
         for j in 0..ncols {
             let col = df.items[j]
             let nm = df.names.get_cloned(j) ?? ""
+            let nm_has_raw = j < df.name_raw.len() && !df.name_raw[j].is_empty()
+            let nm_bytes: Vec<u8> = if nm_has_raw { df.name_raw[j].clone() } else { std.bytes.of_str(nm) }
             let entries: Vec<str> = []
             if col.dim.len() == 2 {
                 let nr = col.dim[0]
                 let nc = col.dim[1]
-                let sub_names = axis_labels(col, 1)
-                let sub_bytes: Vec<bool> = if col.attrs.get_view("dimnames") is .Some(d) && d.items.len() > 1 {
-                    d.items[1].bytes.clone()
-                } else { [] }
+                let sub_val = if col.attrs.get_view("dimnames") is .Some(d) && d.items.len() > 1 && d.items[1].kind == .Character {
+                    d.items[1].clone()
+                } else { Value { kind: .Character } }
+                let sub_names = sub_val.strings.clone()
+                let sub_bytes: Vec<bool> = sub_val.bytes.clone()
                 let sub_cols: Vec<Vec<str>> = []
                 let sub_max: u64 = 0
                 let name_parts: Vec<str> = []
+                let raw_acc: Vec<u8> = []
+                let any_raw = nm_has_raw || !sub_val.raw_strings.is_empty()
+                let any_latin1 = (j < df.name_latin1.len() && df.name_latin1[j]) || sub_val.latin1.contains(true)
                 for c in 0..nc {
                     let sub_v = gather(col, Vec.from_fn(nr) { r => r + c * nr }, false)
                     let sub_e: Vec<str> = []
@@ -275,6 +287,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     sub_cols.push(sub_e)
                     let sn = sub_names.get_cloned(c) ?? "V${c + 1}"
                     name_parts.push("$nm.$sn")
+                    if any_raw {
+                        if c > 0 { raw_acc.push(' '); raw_acc.push(' ') }
+                        for b in nm_bytes { raw_acc.push(b) }
+                        raw_acc.push('.')
+                        let sn_raw: Vec<u8> = if c < sub_val.raw_strings.len() && !sub_val.raw_strings[c].is_empty() {
+                            sub_val.raw_strings[c].clone()
+                        } else {
+                            std.bytes.of_str(sn)
+                        }
+                        for b in sn_raw { raw_acc.push(b) }
+                    }
                 }
                 for r in 0..sub_max {
                     let row_parts: Vec<str> = []
@@ -285,6 +308,8 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
                 col_names.push(std.text.join(name_parts, "  "))
                 col_bytes.push((j < df.name_bytes.len() && df.name_bytes[j]) || sub_bytes.contains(true))
+                col_latin1.push(any_latin1)
+                col_raw.push(raw_acc)
             } else {
                 if col.classes.contains("factor") {
                     let counts = summary_factor(col, [], [])?
@@ -319,6 +344,8 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
                 col_names.push(nm)
                 col_bytes.push(j < df.name_bytes.len() && df.name_bytes[j])
+                col_latin1.push(j < df.name_latin1.len() && df.name_latin1[j])
+                col_raw.push(if nm_has_raw { df.name_raw[j].clone() } else { [] })
             }
             if entries.len() > max_rows { max_rows = entries.len() }
             cols.push(entries)
@@ -331,7 +358,15 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
         }
         let rn = Value { kind: .Character, strings: Vec.filled(max_rows, "") }
-        let cn_val = Value { kind: .Character, strings: col_names, bytes: col_bytes }
+        let any_col_raw = false
+        for rv in col_raw { if !rv.is_empty() { any_col_raw = true; break } }
+        let cn_val = Value {
+            kind: .Character,
+            strings: col_names,
+            bytes: col_bytes,
+            latin1: col_latin1,
+            raw_strings: if any_col_raw { col_raw } else { [] },
+        }
         out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn_val] })
         return out
     }

@@ -162,15 +162,23 @@ priv fn complex_qr_result(name: str, args: Vec<Value>, names: Vec<str>) -> Value
     if pivot.len() != p { fail Error { message: "invalid QR pivot" } }
     let out = complex_zeros(p,nrhs)?
     let seen = Vec.filled<bool>(p,false)
+    let col_labels = axis_labels(a, 1)
+    let out_names: Vec<str> = if col_labels.len() == p { Vec.filled(p, "") } else { [] }
     for k in 0..p {
         let id = internal_natural(pivot.at(k))?
         if id == 0 || id > p || seen[id-1] { fail Error { message: "invalid QR pivot" } }
         seen[id-1] = true
+        if col_labels.len() == p { out_names[id - 1] = col_labels[k].clone() }
         for j in 0..nrhs {
             if k < r { cx_set(mut out,id-1+j*p,matrix_complex(y,k+j*n)) }
             else { out.mark_na(id-1+j*p) }
         }
     }
-    if args[1].dim.is_empty() { out.dim.clear() }
+    if args[1].dim.is_empty() {
+        out.dim.clear()
+        if !out_names.is_empty() { out.names = out_names }
+    } else if !out_names.is_empty() || !axis_labels(args[1], 1).is_empty() {
+        label_matrix(mut out, out_names, axis_labels(args[1], 1))
+    }
     out
 }

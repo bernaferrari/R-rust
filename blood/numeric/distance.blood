@@ -63,7 +63,14 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
                 if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
             }
             let r_val = if automatic { Value {} } else { coerce_vector(labels, .Character) }
-            let c_val = Value { kind: .Character, strings: x.names.clone(), na: x.name_na.clone(), bytes: x.name_bytes.clone() }
+            let c_val = Value {
+                kind: .Character,
+                strings: x.names.clone(),
+                na: x.name_na.clone(),
+                bytes: x.name_bytes.clone(),
+                latin1: x.name_latin1.clone(),
+                raw_strings: x.name_raw.clone(),
+            }
             result.attrs.insert("dimnames", Value { kind: .List, items: [r_val, c_val] })
         }
         return result
