@@ -25,6 +25,13 @@ priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         }
         return fit
     }
+    if name == "wilcox.test" {
+        let fit = rank_test(name, args, names)?
+        if (try model_field(fit, "p.value")) is .Ok(pv) && pv.len() > 0 && pv.numeric_at(0).is_nan() {
+            signal(mut s, "warning", "cannot compute exact p-value with zeroes")?
+        }
+        return fit
+    }
     if name == "fisher.test" {
         if math_arg(args,names,"simulate.p.value",10,0.0)? != 0.0 {
             import_random(mut s)?

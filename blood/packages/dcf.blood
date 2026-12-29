@@ -74,31 +74,45 @@ priv fn read_package_dcf(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
 
 priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width: u64, preserve: bool) fails { Error } {
     if key.is_empty() || key.contains(":") || key.contains("\n") { fail Error { message: "invalid DCF field name" } }
-    text.push("$key: ")
+    let field = "$key: "
     let length = key.len()+2
     let parts = value.split("\n")
     for i in 0..parts.len() {
         let part = parts[i]
         if i > 0 {
-            text.push("\n")
-            if !preserve || !(part.starts_with(" ") || part.starts_with("\t")) { text.push(indent) }
+            field.push("\n")
+            if !preserve || !(part.starts_with(" ") || part.starts_with("\t")) { field.push(indent) }
             length = indent.len()
         }
-        if part.is_empty() && i > 0 { text.push("."); continue }
-        if preserve { text.push(part); continue }
+        if part.is_empty() && i > 0 { field.push("."); continue }
+        if preserve { field.push(part); continue }
         let first = true
         for word in part.split(" ") {
             if word.is_empty() { continue }
             if !first {
-                if length+1+word.len() > width { text.push("\n$indent"); length = indent.len() }
-                else { text.push(" "); length += 1 }
+                if length+1+word.len() > width { field.push("\n$indent"); length = indent.len() }
+                else { field.push(" "); length += 1 }
             }
-            text.push(word)
+            field.push(word)
             length += word.len()
             first = false
         }
     }
-    text.push("\n")
+    field.push("\n")
+    let fbytes = std.bytes.of_str(field)
+    let flen = fbytes.len()
+    let fi: u64 = 0
+    let escaped = ""
+    while fi < flen {
+        if fi + 3 < flen && fbytes[fi] == '\n' && fbytes[fi+1] == ' ' && fbytes[fi+2] == '.' && fbytes[fi+3] != '\n' {
+            escaped.push("\n  .")
+            fi += 3
+        } else {
+            escaped.push(field[fi..(fi+1)])
+            fi += 1
+        }
+    }
+    text.push(escaped)
     if text.len() > MAX_LENGTH { fail Error { message: "DCF output is too large" } }
 }
 
@@ -134,8 +148,13 @@ priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         }
     }
     if argument(names,"file",1) is .Some(i) {
-        if args[i].kind == .Character && io_flag(args,names,"append",2,false) { file_cat(mut s.heap.files,args[i].text(0),text,true)? }
-        else { write_data(mut s.heap.files,args[i],std.bytes.of_str(text))? }
+        if args[i].classes.contains("connection") {
+            stream_write(mut s, args[i], text)?
+        } else if args[i].kind == .Character && io_flag(args,names,"append",2,false) {
+            file_cat(mut s.heap.files,args[i].text(0),text,true)?
+        } else {
+            write_data(mut s.heap.files,args[i],std.bytes.of_str(text))?
+        }
     } else { emit_output(mut s,text)? }
     s.visible = false
     Value {}

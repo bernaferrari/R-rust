@@ -33,7 +33,12 @@ priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Err
     let src = cal_balance(v, false, true)?
     let n = cal_lt_length(src)
     let indices = subscripts(index,n,src.items[5].names)?
-    if single && (indices.len() != 1 || indices[0] >= n) { fail Error { message: "subscript out of bounds" } }
+    if single && (indices.len() != 1 || indices[0] >= n) {
+        if index.kind == .Character && index.len() == 1 && !index.is_na(0) && src.names.contains(index.text(0)) {
+            fail Error { message: "subscript out of bounds; use x[, \"${index.text(0)}\"] to extract component" }
+        }
+        fail Error { message: "subscript out of bounds" }
+    }
     let out = Value { kind: .List, names: src.names.clone(), classes: src.classes.clone(), attrs: src.attrs.clone() }
     for col in src.items {
         let selected: Vec<u64> = []
@@ -74,6 +79,25 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
         set_vector_names(mut yr_copy, val, true)?
         out.items[5] = move yr_copy
         return out
+    }
+    if lt && op == "[" && args.len() >= 3 {
+        let j_idx: Option<u64> = if argument(names, "j", 2) is .Some(ji) && (names.get_cloned(ji) ?? "") != "drop" && args[ji].kind != .Missing {
+            .Some(ji)
+        } else { .None }
+        if j_idx is .Some(ji) {
+            let jv = args[ji]
+            if jv.kind != .Character || jv.len() != 1 || jv.is_na(0) {
+                fail Error { message: "component subscript must be a character string" }
+            }
+            let filled = cal_filled(args[0])?
+            let comp_name = jv.text(0)
+            let ci = name_index(filled.names, comp_name, false)
+            if ci == NA_INDEX || ci >= filled.items.len() { return Value {} }
+            let comp = filled.items[ci].clone()
+            if args[1].kind == .Missing { return comp }
+            let idx = subscripts(args[1], comp.len(), comp.names)?
+            return gather(comp, idx, true)
+        }
     }
     if lt && op is "[" | "[[" && args.len() > 1 { return cal_lt_subset(args[0],args[1],op == "[[")? }
     if lt && op is "[<-" | "[[<-" && args.len() == 3 { return cal_lt_replace(op,args)? }

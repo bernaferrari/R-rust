@@ -162,10 +162,10 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
         return log_boundary(b.is_infinite() == lower)
     }
     if a == b && lx == ly { return -0.6931471805599453 }
-    if b > 1e16 * std.num.max(1.0, a * a) && a > 0.0 && a.is_finite() && b.is_finite() {
+    if lx < -37.0 && b > 1e16 * std.num.max(1.0, a * a) && a > 0.0 && a.is_finite() && b.is_finite() {
         return prob_gamma_log_x(lx + b.ln(), a, lower)
     }
-    if a > 1e16 * std.num.max(1.0, b * b) && b > 0.0 && b.is_finite() && a.is_finite() {
+    if ly < -37.0 && a > 1e16 * std.num.max(1.0, b * b) && b > 0.0 && b.is_finite() && a.is_finite() {
         return prob_gamma_log_x(ly + a.ln(), b, !lower)
     }
     let reflect = lx+(b+1.0).ln() > ly+(a+1.0).ln()

@@ -1446,7 +1446,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 let cond = simple_condition("warning", string("NAs introduced by coercion"), loc.clone())
                 signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
             }
-            if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
+            if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" | "wilcox.test" { return statistical_test(mut s,env,name,args,names)? }
             if (name is "+" | "-" | "*") && args.len() == 2 {
                 let value = checked_operator(name,args,mut overflow)?
                 if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }

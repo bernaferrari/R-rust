@@ -88,9 +88,14 @@ priv fn unique_vector(name: str, x: Value, reverse: bool, incomparable: Value) -
     let seen: Set<str> = Set.new()
     let idx: Vec<u64> = []
     let dup = empty_vector(.Logical, x.len())
+    let is_warnings = x.classes.contains("warnings") && x.kind == .List
     for k in 0..x.len() {
         let i = if reverse { x.len() - 1 - k } else { k }
-        let key = match_key(x, i, x.kind)
+        let key = if is_warnings {
+            "${x.names.get_cloned(i) ?? ""}\x00${deparse_value(x.items[i])}"
+        } else {
+            match_key(x, i, x.kind)
+        }
         if omit.contains(key) || seen.insert(move key) { idx.push(i) }
         else {
             if name == "anyDuplicated" { return integer((i + 1).to_i64()) }
@@ -100,6 +105,14 @@ priv fn unique_vector(name: str, x: Value, reverse: bool, incomparable: Value) -
     if name == "anyDuplicated" { return integer(0) }
     if name == "duplicated" { return dup }
     if reverse { idx.reverse() }
+    if is_warnings {
+        let out = Value { kind: .List, classes: ["warnings"] }
+        for i in idx {
+            out.names.push(x.names.get_cloned(i) ?? "")
+            out.items.push(x.items[i].clone())
+        }
+        return out
+    }
     gather(x, idx, false)
 }
 

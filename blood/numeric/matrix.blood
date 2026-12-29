@@ -14,7 +14,13 @@ priv fn matrix_count(dims: Vec<u64>) -> u64 fails { Error } {
 priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "rbind" || name == "cbind" { return bind_arrays(args, names, name == "rbind")? }
     if name == "matrix" || name == "array" {
-        if argument(names, "data", 0) is .Some(k) && args[k].kind != .Missing {
+        let data_idx: Option<u64> = if name == "matrix" {
+            let slots = match_evaluated(["data", "nrow", "ncol", "byrow", "dimnames"], args, names)?
+            slots[0]
+        } else {
+            argument(names, "data", 0)
+        }
+        if data_idx is .Some(k) && args[k].kind != .Missing {
             return construct_matrix(name, args[k], args, names)?
         }
         return construct_matrix(name, missing(.Logical), args, names)?
@@ -90,15 +96,24 @@ priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>)
     if !(x.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List) { fail Error { message: "'data' must be of a vector type" } }
     let dims: Vec<u64> = []
     let byrow = false
+    let dimnames_idx: Option<u64> = .None
     if name == "matrix" {
-        let rows = checked_count(math_arg(args, names, "nrow", 1, 1.0)?)?
-        let cols = checked_count(math_arg(args, names, "ncol", 2, 1.0)?)?
-        let row_specified = if argument(names, "nrow", 1) is .Some(i) { args[i].kind != .Missing } else { false }
-        let col_specified = if argument(names, "ncol", 2) is .Some(i) { args[i].kind != .Missing } else { false }
+        let slots = match_evaluated(["data", "nrow", "ncol", "byrow", "dimnames"], args, names)?
+        let row_specified = slots[1] is .Some(i) && args[i].kind != .Missing
+        let col_specified = slots[2] is .Some(i) && args[i].kind != .Missing
+        let rows: u64 = if slots[1] is .Some(i) && args[i].kind != .Missing {
+            if !args[i].is_numeric() || args[i].len() == 0 { fail Error { message: "non-numeric matrix extent" } }
+            checked_count(args[i].numeric_at(0))?
+        } else { 1 }
+        let cols: u64 = if slots[2] is .Some(i) && args[i].kind != .Missing {
+            if !args[i].is_numeric() || args[i].len() == 0 { fail Error { message: "non-numeric matrix extent" } }
+            checked_count(args[i].numeric_at(0))?
+        } else { 1 }
         if !row_specified { rows = if cols > 0 { (x.len() + cols - 1) / cols } else { 0 } }
         else if !col_specified { cols = if rows > 0 { (x.len() + rows - 1) / rows } else { 0 } }
         dims = [rows, cols]
-        byrow = math_arg(args, names, "byrow", 3, 0.0)? != 0.0
+        byrow = if slots[3] is .Some(i) && args[i].kind != .Missing { condition_true(args[i])? } else { false }
+        dimnames_idx = slots[4]
     } else if argument(names, "dim", 1) is .Some(k) {
         let d = args[k]
         if !d.is_numeric() || d.len() == 0 { fail Error { message: "'dims' cannot be of length 0" } }
@@ -106,8 +121,10 @@ priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>)
             if d.is_na(i) { fail Error { message: "negative length vectors are not allowed" } }
             dims.push(checked_count(d.nums[i])?)
         }
+        dimnames_idx = argument(names, "dimnames", 2)
     } else {
         dims = [x.len()]
+        dimnames_idx = argument(names, "dimnames", 2)
     }
     let size = matrix_count(dims)?
     let out = Value { kind: x.kind, dim: dims }
@@ -116,7 +133,7 @@ priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>)
         let j = if byrow { (i % out.dim[0]) * out.dim[1] + i / out.dim[0] } else { i }
         append_element(mut out, x, j % x.len())
     }
-    if argument(names, "dimnames", if name == "matrix" { 4 } else { 2 }) is .Some(k) {
+    if dimnames_idx is .Some(k) {
         let labels = args[k]
         if labels.kind != .Null {
             if labels.kind != .List || labels.len() > out.dim.len() { fail Error { message: "invalid 'dimnames' argument" } }

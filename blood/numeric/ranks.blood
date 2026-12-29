@@ -66,6 +66,11 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let m = values.len()
     for x in b { values.push(x) }
     let total = values.len().to_f64()
+    if m == 0 && wilcox && signed {
+        let fit = hypothesis("Wilcoxon signed rank test", named_stat("V", 0.0), Value {}, std.f64.NAN)
+        add_alternative(mut fit, options.side, named_stat("location", mu))
+        return fit
+    }
     if m == 0 || (!wilcox && total < 3.0) { fail Error { message: "not enough observations" } }
     let (ranks,ties) = midranks(values)
     let center = (total+1.0)/2.0

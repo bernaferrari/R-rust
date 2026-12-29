@@ -1,9 +1,185 @@
 namespace rblood
 
 // High-impact stats modeling, contrast, NA-action, and distribution helpers.
+priv fn formula_error_terms(node: Value, mut found: Vec<Value>) -> Option<Value> {
+    if node.kind == .Language && !node.items.is_empty() && node.items[0].kind == .Symbol {
+        let op = node.items[0].text(0)
+        if op == "Error" {
+            found.push(if node.items.len() >= 2 { node.items[1].clone() } else { symbol("1") })
+            return .None
+        }
+        if (op == "+" || op == "-") && node.items.len() == 3 {
+            let left = formula_error_terms(node.items[1], mut found)
+            let right = formula_error_terms(node.items[2], mut found)
+            if left is .Some(l) && right is .Some(r) {
+                let items: Vec<Value> = [symbol(op), l.clone(), r.clone()]
+                if (try as_call(items, [])) is .Ok(c) { return .Some(c.clone()) }
+                return .Some(node.clone())
+            }
+            if left is .Some(l) { return .Some(l.clone()) }
+            if right is .Some(r) {
+                if op == "-" {
+                    let items: Vec<Value> = [symbol("-"), r.clone()]
+                    if (try as_call(items, [])) is .Ok(c) { return .Some(c.clone()) }
+                    return .Some(r.clone())
+                }
+                return .Some(r.clone())
+            }
+            return .None
+        }
+    }
+    .Some(node.clone())
+}
+
+priv fn formula_has_no_intercept(node: Value) -> bool {
+    if node.kind == .Double || node.kind == .Integer {
+        return node.len() > 0 && node.numeric_at(0) == 0.0
+    }
+    if node.kind == .Language && !node.items.is_empty() && node.items[0].kind == .Symbol {
+        let op = node.items[0].text(0)
+        if op == "-" && node.items.len() == 3 {
+            let rhs = node.items[2]
+            if (rhs.kind == .Double || rhs.kind == .Integer) && rhs.len() > 0 && rhs.numeric_at(0) == 1.0 {
+                return true
+            }
+            return formula_has_no_intercept(node.items[1])
+        }
+        if op == "+" && node.items.len() == 3 {
+            return formula_has_no_intercept(node.items[1]) || formula_has_no_intercept(node.items[2])
+        }
+    }
+    false
+}
+
 priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     match name {
         "aov" => {
+            if !args.is_empty() && args[0].kind == .Language && args[0].items.len() >= 3 && args[0].items[0].text(0) == "~" {
+                let err_terms: Vec<Value> = []
+                let cleaned_rhs = formula_error_terms(args[0].items[2], mut err_terms)
+                if err_terms.len() > 1 {
+                    fail Error { message: "there are ${err_terms.len()} Error terms: only 1 is allowed" }
+                }
+                if err_terms.len() == 1 {
+                    let no_int = formula_has_no_intercept(args[0].items[2])
+                    let lhs = args[0].items[1].clone()
+                    let err_rhs = if no_int {
+                        as_call([symbol("-"), err_terms[0].clone(), number(1.0)], [])?
+                    } else {
+                        err_terms[0].clone()
+                    }
+                    let err_formula = as_call([symbol("~"), lhs.clone(), err_rhs], [])?
+                    err_formula.classes = args[0].classes.clone()
+                    err_formula.attrs = args[0].attrs.clone()
+                    let fixed_rhs = cleaned_rhs ?? number(1.0)
+                    let fixed_formula = as_call([symbol("~"), lhs, fixed_rhs], [])?
+                    fixed_formula.classes = args[0].classes.clone()
+                    fixed_formula.attrs = args[0].attrs.clone()
+                    let err_args: Vec<Value> = [err_formula]
+                    let err_names: Vec<str> = ["formula"]
+                    let fixed_args: Vec<Value> = [fixed_formula]
+                    let fixed_names: Vec<str> = ["formula"]
+                    for i in 1..args.len() {
+                        let nm = names.get_cloned(i) ?? ""
+                        if nm is "data" | "subset" | "na.action" {
+                            err_args.push(args[i].clone())
+                            err_names.push(nm.clone())
+                            fixed_args.push(args[i].clone())
+                            fixed_names.push(nm.clone())
+                        } else if nm == "contrasts" {
+                            fixed_args.push(args[i].clone())
+                            fixed_names.push(nm.clone())
+                        }
+                    }
+                    err_args.push(logical(true))
+                    err_names.push("qr")
+                    fixed_args.push(logical(true))
+                    fixed_names.push("x")
+                    fixed_args.push(logical(true))
+                    fixed_names.push("y")
+                    let er_fit = formula_builtin(mut s, env, "lm", err_args, err_names)?
+                    let fixed_fit = formula_builtin(mut s, env, "lm", fixed_args, fixed_names)?
+                    let qr_e = model_field(er_fit, "qr")?
+                    let rank_e = model_field(er_fit, "rank")?.numeric_at(0).to_u64()
+                    let asgn_e_raw = model_field(er_fit, "assign")?
+                    let piv_e = model_field(qr_e, "pivot")?
+                    let nobs = model_field(er_fit, "residuals")?.len()
+                    let er_terms = model_field(er_fit, "terms")?
+                    let nmstrata: Vec<str> = ["(Intercept)"]
+                    if er_terms.attrs.lookup("term.labels") is .Some(tl) {
+                        for k in 0..tl.len() { nmstrata.push(tl.text(k)) }
+                    }
+                    let asgn_e: Vec<u64> = Vec.filled(nobs, 0)
+                    for k in 0..std.num.min(rank_e, piv_e.len()) {
+                        let p = piv_e.numeric_at(k).to_u64() - 1
+                        asgn_e[k] = if p < asgn_e_raw.len() { asgn_e_raw.numeric_at(p).to_u64() } else { 0 }
+                    }
+                    if nobs > rank_e {
+                        let within_code = nmstrata.len()
+                        nmstrata.push("Within")
+                        for k in rank_e..nobs { asgn_e[k] = within_code }
+                    }
+                    let resp = model_field(fixed_fit, "y")?
+                    let qtx_raw = model_field(fixed_fit, "x")?
+                    let fixed_terms = model_field(fixed_fit, "terms")?
+                    let asgn_t = qtx_raw.attrs.lookup("assign") ?? Value {}
+                    let dnx = axis_labels(qtx_raw, 1)
+                    let qty = regression_builtin("qr.qty", [qr_e.clone(), resp], ["qr", "y"])?
+                    let qtx = regression_builtin("qr.qty", [qr_e.clone(), qtx_raw], ["qr", "y"])?
+                    let (qn, qp) = matrix_shape(qtx)?
+                    let result = Value { kind: .List, classes: ["aovlist", "listof"] }
+                    for si in 0..nmstrata.len() {
+                        let sel: Vec<u64> = []
+                        for r in 0..nobs {
+                            if asgn_e[r] == si { sel.push(r) }
+                        }
+                        if sel.is_empty() { continue }
+                        let yi = Value { kind: .Double, nums: sel.map { r => qty.numeric_at(r) } }
+                        let kept: Vec<u64> = []
+                        for c in 0..qp {
+                            let ss: f64 = 0.0
+                            for r in sel {
+                                let v = qtx.numeric_at(r + c * qn)
+                                ss += v * v
+                            }
+                            if ss > 1e-5 { kept.push(c) }
+                        }
+                        let fiti = if !kept.is_empty() {
+                            let xi = Value { kind: .Double, dim: [sel.len(), kept.len()], nums: Vec.with_capacity(sel.len() * kept.len()) }
+                            let cnames: Vec<str> = []
+                            let assign_sub = Value { kind: .Integer }
+                            for c in kept {
+                                for r in sel { xi.nums.push(qtx.numeric_at(r + c * qn)) }
+                                if c < dnx.len() { cnames.push(dnx[c].clone()) }
+                                if c < asgn_t.len() { assign_sub.nums.push(asgn_t.numeric_at(c)) }
+                            }
+                            if !cnames.is_empty() { label_matrix(mut xi, [], cnames) }
+                            if assign_sub.len() > 0 { xi.attrs.insert("assign", assign_sub) }
+                            let f = regression_builtin("lm.fit", [xi, yi], ["x", "y"])?
+                            model_add(mut f, "terms", fixed_terms.clone())
+                            f
+                        } else {
+                            let f = Value {
+                                kind: .List,
+                                names: ["coefficients", "residuals", "fitted.values", "rank", "df.residual"],
+                                items: [
+                                    Value { kind: .Double },
+                                    yi.clone(),
+                                    Value { kind: .Double, nums: Vec.filled(sel.len(), 0.0) },
+                                    integer(0),
+                                    integer(sel.len().to_i64()),
+                                ]
+                            }
+                            f
+                        }
+                        fiti.classes = ["aov", "lm"]
+                        result.names.push(nmstrata[si].clone())
+                        result.items.push(move fiti)
+                    }
+                    result.attrs.insert("error.qr", qr_e)
+                    return result
+                }
+            }
             let fit = formula_builtin(mut s, env, "lm", args, names)?
             fit.classes = ["aov", "lm"]
             return fit

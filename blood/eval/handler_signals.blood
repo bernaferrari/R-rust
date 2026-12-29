@@ -200,6 +200,7 @@ priv fn default_warning(mut s: Runtime, text: str, location: Value, immediate: b
     }
     let limit = s.options.lookup("nwarnings") ?? integer(50)
     let n = limit.nums.get_cloned(0) ?? 50.0
+    if s.top_warnings.is_empty() { s.warning_log.clear() }
     if s.warning_log.len().to_f64() < n && s.warning_log.len() < MAX_LENGTH {
         s.warning_log.push(simple_condition("warning",string(text),location.clone()))
     }
