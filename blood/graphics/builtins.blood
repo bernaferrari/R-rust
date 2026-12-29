@@ -6,7 +6,7 @@ priv fn device_operation(name: str) -> bool {
 }
 
 priv fn is_graphics_builtin(name: str) -> bool {
-    (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
+    (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "ps.options" | "pdf.options") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
         "plot" | "plot.default" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" | "image" | "image.default" |
@@ -18,6 +18,11 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
     if name is "dev.control" | "replayPlot" { return false }
     if name is "recordPlot" | "dev.displaylist" { return true }
     if color_operation(name) { return name != "palette" || args.is_empty() }
+    if name is "ps.options" | "pdf.options" {
+        if args.is_empty() { return true }
+        for tag in names { if !tag.is_empty() { return false } }
+        return true
+    }
     if name is "viewport" | "unit" | "is.unit" | "gpar" | "vpPath" | "grid.layout" | "current.viewport" | "current.rotation" | "current.transform" | "deviceLoc" | "deviceDim" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" { return true }
     if name == "par" {
         if args.len() == 1 && args[0].kind == .List { return false }
@@ -36,6 +41,45 @@ priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Ve
     if color_operation(name) { return color_builtin(mut device,name,args,names)? }
     if device_operation(name) { return device_builtin(mut device,mut files,name,args,names)? }
     if name is "pretty" | "pretty.default" { return graph_pretty(args,names)? }
+    if name is "ps.options" | "pdf.options" {
+        let is_ps = name == "ps.options"
+        let opts = Value { kind: .List }
+        model_add(mut opts, "onefile", logical(true))
+        model_add(mut opts, "family", string("Helvetica"))
+        model_add(mut opts, "title", string("R Graphics Output"))
+        model_add(mut opts, "fonts", Value {})
+        model_add(mut opts, "encoding", string("default"))
+        model_add(mut opts, "bg", string("transparent"))
+        model_add(mut opts, "fg", string("black"))
+        model_add(mut opts, "width", number(0.0))
+        model_add(mut opts, "height", number(0.0))
+        if is_ps { model_add(mut opts, "horizontal", logical(true)) }
+        model_add(mut opts, "pointsize", number(12.0))
+        model_add(mut opts, "paper", string("default"))
+        model_add(mut opts, "pagecentre", logical(true))
+        if is_ps {
+            model_add(mut opts, "print.it", logical(false))
+            model_add(mut opts, "command", string("default"))
+        }
+        model_add(mut opts, "colormodel", string("srgb"))
+        model_add(mut opts, "useKerning", logical(true))
+        model_add(mut opts, "fillOddEven", logical(false))
+        if args.is_empty() { return opts }
+        let query = Value { kind: .List }
+        for i in 0..args.len() {
+            let tag = names.get_cloned(i) ?? ""
+            if tag.is_empty() && args[i].kind == .Character {
+                for key in args[i].strings {
+                    let idx = name_index(opts.names, key, false)
+                    model_add(mut query, key.clone(), if idx < opts.items.len() { opts.items[idx].clone() } else { Value {} })
+                }
+            } else if !tag.is_empty() {
+                let idx = name_index(opts.names, tag, false)
+                model_add(mut query, tag.clone(), if idx < opts.items.len() { opts.items[idx].clone() } else { Value {} })
+            }
+        }
+        return query
+    }
     let chart = name is "hist" | "hist.default" | "boxplot" | "boxplot.default" | "barplot" | "barplot.default"
     let draw = !chart || io_flag(args,names,"plot",std.u64.MAX,true)
     if draw && !device.active { device.active = true }

@@ -168,6 +168,26 @@ priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fail
         out.names.push(v.names.get_cloned(col) ?? "")
         out.items.push(move column)
     }
+    if two_axes {
+        let needs_dedup = false
+        let seen_rows: Set<u64> = Set.new()
+        for r in rows {
+            if r == NA_INDEX || r >= labels.len() || labels.is_na(r) || !seen_rows.insert(r) {
+                needs_dedup = true
+                break
+            }
+        }
+        if needs_dedup {
+            let rn_raw: Vec<str> = Vec.with_capacity(rows.len())
+            for r in rows {
+                if r == NA_INDEX || r >= labels.len() || labels.is_na(r) { rn_raw.push("NA") }
+                else { rn_raw.push(labels.text(r)) }
+            }
+            let deduped = column_names(rn_raw, false, true, true, ".")
+            out.attrs.insert("row.names", Value { kind: .Character, strings: deduped })
+            return out
+        }
+    }
     out.attrs.insert("row.names", gather(labels, rows, false))
     out
 }

@@ -94,7 +94,7 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "splines" => ["splineDesign","spline.des"]
         "grid" => ["grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","is.unit","gpar","viewport","vpPath","grid.layout","pushViewport","popViewport","upViewport","downViewport","seekViewport","current.viewport","current.rotation","current.transform","deviceLoc","deviceDim","convertUnit","convertX","convertY","convertWidth","convertHeight"]
         "graphics" => ["rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
-        "grDevices" => ["chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","palette","palette.colors","colors","colours","rainbow","heat.colors","terrain.colors","topo.colors","cm.colors","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list"]
+        "grDevices" => ["chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","palette","palette.colors","colors","colours","rainbow","heat.colors","terrain.colors","topo.colors","cm.colors","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list","ps.options","pdf.options"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
         "utils" => ["object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
         "tools" => ["package_dependencies"]

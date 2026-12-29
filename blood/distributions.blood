@@ -718,8 +718,20 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
         } else if quantile {
             law.quantile(x, lower, logged)
         } else {
-            let result = if density { law.density(x) } else { law.probability(x, lower) }
-            if logged { result } else { result.exp() }
+            if family == .Normal && density && !logged {
+                let z = (x - a) / b
+                if z.is_finite() && z.abs() > 5.0 {
+                    let az = z.abs()
+                    let x1 = (az * 16.0).trunc() / 16.0
+                    let x2 = az - x1
+                    (0.398942280401432677939946059934 / b) * (-0.5 * x1 * x1).exp() * (-0.5 * x2 * (x1 + az)).exp()
+                } else {
+                    law.density(x).exp()
+                }
+            } else {
+                let result = if density { law.density(x) } else { law.probability(x, lower) }
+                if logged { result } else { result.exp() }
+            }
         }
         out.nums.push(answer)
     }

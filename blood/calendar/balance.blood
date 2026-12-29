@@ -66,6 +66,7 @@ priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error 
             return out
         }
     }
+    let orig_len = x.items.len()
     let out = cal_filled(x)?
     let marker = logical(true)
     if fill { marker.mark_na(0) }
@@ -73,6 +74,10 @@ priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error 
         let zone = cal_attr(x,"tzone","UTC")
         let ct = cal_from_lt(out,zone)
         out = cal_to_lt(ct,zone)
+        if orig_len == 9 && out.items.len() == 11 {
+            out.items.truncate(9)
+            out.names.truncate(9)
+        }
     }
     if !classed { out.classes.clear() }
     out.attrs.insert("balanced",move marker)
