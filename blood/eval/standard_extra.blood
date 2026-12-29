@@ -619,7 +619,11 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "str" => {
             if args.is_empty() { fail Error { message: "missing object" } }
-            let out = format_str_value(args[0], 0)
+            let max_level_f = io_number(args, names, "max.level", std.u64.MAX, std.f64.NAN)
+            let max_level: u64 = if max_level_f.is_nan() { 1000u64 } else if max_level_f <= 0.0 { 0u64 } else { max_level_f.to_u64() }
+            let list_len_f = io_number(args, names, "list.len", std.u64.MAX, 99.0)
+            let list_len: u64 = if list_len_f.is_nan() || list_len_f < 0.0 { 0u64 } else { list_len_f.to_u64() }
+            let out = format_str_value(args[0], 0, max_level, list_len)
             emit_output(mut s, "$out\n")?
             s.visible = false
             return Value {}
@@ -677,7 +681,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
     }
 }
 
-priv fn format_str_value(x: Value, depth: u64) -> str {
+priv fn format_str_value(x: Value, depth: u64, max_level: u64, list_len: u64) -> str {
     if depth > 4 { return " .." }
     let pad = "  ".repeat(depth)
     if x.kind == .Null { return " NULL" }
@@ -690,21 +694,25 @@ priv fn format_str_value(x: Value, depth: u64) -> str {
     if x.classes.contains("data.frame") {
         let nrows = if x.items.is_empty() { 0 } else { x.items[0].len() }
         let out = "'data.frame':\t$nrows obs. of  ${x.items.len()} variables:"
-        let limit = std.num.min(x.items.len(), 20)
+        if depth >= max_level { return out }
+        let limit = std.num.min(x.items.len(), list_len)
         for i in 0..limit {
             let nm = x.names.get_cloned(i) ?? "V${i + 1}"
-            out.push("\n$pad $ $nm:${format_str_value(x.items[i], depth + 1)}")
+            out.push("\n$pad $ $nm:${format_str_value(x.items[i], depth + 1, max_level, list_len)}")
         }
+        if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
         return out
     }
     if x.kind == .List {
         let out = "List of ${x.items.len()}"
-        let limit = std.num.min(x.items.len(), 20)
+        if depth >= max_level { return out }
+        let limit = std.num.min(x.items.len(), list_len)
         for i in 0..limit {
             let nm = x.names.get_cloned(i) ?? ""
             let label = if nm.is_empty() { ".." } else { nm }
-            out.push("\n$pad $ $label:${format_str_value(x.items[i], depth + 1)}")
+            out.push("\n$pad $ $label:${format_str_value(x.items[i], depth + 1, max_level, list_len)}")
         }
+        if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
         return out
     }
     if x.classes.contains("factor") {

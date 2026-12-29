@@ -145,6 +145,9 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
     } else if !matrix_rn.is_empty() && matrix_rn.len() == n {
         Value { kind: .Character, strings: move matrix_rn }
     } else { row_numbers(n) }
+    if frame.items.is_empty() && rn_idx is .Some(i) && args[i].kind != .Null {
+        n = rows.len()
+    }
     if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }
     frame.attrs.insert("row.names", move rows)
     frame

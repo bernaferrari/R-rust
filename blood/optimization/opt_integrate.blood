@@ -199,12 +199,18 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
         if old.right - old.left < 0.99 * tier_width {
             epstab.push(sum)
             let (ev, ee, ok) = quad_wynn_step(mut epstab, mut res3la)
-            if ok && ee < best_err {
+            let old_w = old.right - old.left
+            let rem_err = 0.0
+            for p in panels {
+                if p.right - p.left > old_w { rem_err += p.error }
+            }
+            let ee_adj = (ee + rem_err).max(5.0 * 2.220446049250313e-16 * ev.abs())
+            if ok && ee_adj < best_err {
                 best_val = ev
-                best_err = ee
+                best_err = ee_adj
                 have_extrap = true
             }
-            tier_width = old.right - old.left
+            tier_width = old_w
             if have_extrap && best_err <= abs.max(rel * best_val.abs()) {
                 sum = best_val
                 error = best_err

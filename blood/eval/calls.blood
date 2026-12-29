@@ -416,6 +416,8 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
     }
     let args: Vec<Value> = []
     let names: Vec<str> = []
+    let arg_exprs: Vec<Option<u64>> = []
+    let binding_call = name is "cbind" | "rbind"
     let loading = name is "library" | "require"
     let character_only = if loading && argument(call.names,"character.only",std.u64.MAX) is .Some(k) {
         condition_true(eval(mut s,env,call.args[k+1])?)?
@@ -433,6 +435,7 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
                     args.push(Value { kind: .Missing })
                 } else { args.push(force_promise(mut s,actual.promise,actual.name,env)?) }
                 names.push(actual.name.clone())
+                if binding_call { arg_exprs.push(.None) }
             }
             continue
         }
@@ -464,6 +467,33 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             label = child.text.clone()
         }
         names.push(move label)
+        if binding_call { arg_exprs.push(.Some(expr)) }
+    }
+    if binding_call {
+        let deparse_level: i64 = 1
+        if argument(names, "deparse.level", std.u64.MAX) is .Some(dl_idx) {
+            let dl_val = args[dl_idx]
+            if dl_val.len() > 0 && !dl_val.is_na(0) {
+                deparse_level = dl_val.numeric_at(0).to_i64()
+            }
+        }
+        if deparse_level >= 1 {
+            for k in 0..args.len() {
+                if !names[k].is_empty() { continue }
+                if arg_exprs[k] is .Some(expr_id) {
+                    let a = args[k]
+                    if a.kind == .Null || a.dim.len() >= 2 || a.classes.contains("data.frame") { continue }
+                    let expr_node = s.code[expr_id]
+                    if deparse_level == 1 {
+                        if expr_node.kind is .Symbol && named_constant(expr_node).is_none() {
+                            names[k] = expr_node.text.clone()
+                        }
+                    } else {
+                        names[k] = syntax_text(s, expr_id, 0)
+                    }
+                }
+            }
+        }
     }
     builtin(mut s, env, name, args, names)?
 }
