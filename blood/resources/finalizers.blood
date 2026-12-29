@@ -120,6 +120,7 @@ pub fn Session.finish(mut session: Session) fails { Error } {
 /// Embedders can request a full pass between submissions. Preserve SEXP
 /// handles that will be used by the host again before calling this method.
 pub fn Session.collect_garbage(mut session: Session) {
+    let _ = session.runtime.frames[2].locals.remove(".Last.value")
     session.runtime.resources.pending = true
     reclaim_files(mut session.runtime.heap)
     resource_safepoint(mut session.runtime,Value {})

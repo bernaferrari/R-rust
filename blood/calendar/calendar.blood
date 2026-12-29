@@ -109,7 +109,7 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
     if name is ".Date" | ".POSIXct" | "strptime" || name.starts_with("as.Date") || name.starts_with("as.POSIX") {
         let date = name == ".Date" || name.starts_with("as.Date")
         let lt = name == "strptime" || name.starts_with("as.POSIXlt")
-        let fallback = if date { "UTC" } else { default_zone.clone() }
+        let fallback = if date || x.classes.contains("Date") { "UTC" } else { default_zone.clone() }
         let zone = string_arg(args,names,"tz",if name == "strptime" { 2 } else { 1 },fallback)
         if zone.is_empty() { zone = session.clone() }
         let pos: u64 = if date || name == "strptime" { 1 } else { 2 }

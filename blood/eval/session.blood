@@ -282,6 +282,7 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
             s.runtime.transcript.push(line)
             continue
         }
+        s.runtime.frames[2].locals.insert(".Last.value", stored_binding(mut s.runtime.heap, value.clone())?)
         s.runtime.last_binding = result_binding(s.runtime,root)
         defer finish_tasks(mut s.runtime,root,value)
         if heap_due(s.runtime.heap) { s.runtime.resources.pending = true }

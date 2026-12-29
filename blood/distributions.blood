@@ -448,7 +448,7 @@ pub fn Law.invert_tol(law: Law, target: f64, lower: bool, discrete_tol: f64) -> 
             if hi.is_infinite() { return hi }
         }
     }
-    for _ in 0..1100 {
+    for _ in 0..1200 {
         let center = lo + 0.5 * (hi - lo)
         let mid = if discrete { center.floor() } else { center }
         if mid == lo || mid == hi { break }
@@ -536,7 +536,7 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             while hi < 0.7 && prob_beta_linear_tiny_b(hi, a, b) < x {
                 hi = std.num.min(0.7, hi * 2.0)
             }
-            for _ in 0..1100 {
+            for _ in 0..1200 {
                 let mid = lo + 0.5 * (hi - lo)
                 if mid == lo || mid == hi { break }
                 let pm = prob_beta_linear_tiny_b(mid, a, b)
@@ -749,6 +749,14 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
             } else if family == .Beta && !density && !logged && law.ncp == 0.0 && lower &&
                 x > 0.0 && x <= 0.7 && a > 0.0 && a < 1.0 && b > 0.0 && b < 0.5 {
                 prob_beta_linear_tiny_b(x, a, b)
+            } else if family == .Uniform && !logged {
+                if density {
+                    if x >= a && x <= b { 1.0 / (b - a) } else { 0.0 }
+                } else {
+                    if x < a { if lower { 0.0 } else { 1.0 } }
+                    else if x >= b { if lower { 1.0 } else { 0.0 } }
+                    else { (if lower { x - a } else { b - x }) / (b - a) }
+                }
             } else {
                 let result = if density { law.density(x) } else { law.probability(x, lower) }
                 if logged { result } else { result.exp() }
