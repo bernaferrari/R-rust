@@ -142,6 +142,29 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
     if !new_data && !standard && interval == "none" { return model_field(fit,"fitted.values")? }
     if !(interval is "none" | "confidence" | "prediction") { fail Error { message: "invalid prediction interval" } }
     let coef = model_field(fit,"coefficients")?
+    if coef.is_numeric() && coef.dim.len() == 2 {
+        let p = coef.dim[0]
+        let m = coef.dim[1]
+        let coef_stub = Value { kind: .Double, names: axis_labels(coef, 0), nums: Vec.filled(p, 0.0) }
+        let design = prediction_design(fit, coef_stub, args, names)?
+        let (n, dp) = matrix_shape(design)?
+        if !design.is_numeric() || dp != p { fail Error { message: "non-conformable arguments" } }
+        let fitted = Value { kind: .Double, dim: [n, m], nums: Vec.with_capacity(matrix_count([n, m])?) }
+        for col in 0..m {
+            for row in 0..n {
+                let sum = Accumulator {}
+                let na = false
+                for j in 0..p {
+                    if coef.is_na(j + col * p) { continue }
+                    na = na || design.is_na(row + j * n)
+                    accumulate_number(mut sum, design.nums[row + j * n] * coef.nums[j + col * p])
+                }
+                math_push(mut fitted, accumulated_number(sum), na)
+            }
+        }
+        label_matrix(mut fitted, axis_labels(design, 0), axis_labels(coef, 1))
+        return fitted
+    }
     if !coef.is_numeric() || !coef.dim.is_empty() { fail Error { message: "invalid coefficients or multiple responses" } }
     let design = prediction_design(fit,coef,args,names)?
     let (n,p) = matrix_shape(design)?

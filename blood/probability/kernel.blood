@@ -142,8 +142,15 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if z == 0.0 { return log_tail(scale,lower != reflect) }
     if left > 1e10 && right > 1e10 {
         let mean = 1.0/(1.0+right/left)
-        let sd = (mean*(1.0-mean)/(left+right+1.0)).sqrt()
-        let t = (z-mean)/sd
+        let one_minus_mean = 1.0/(1.0+left/right)
+        let sd = (mean*one_minus_mean/(left+right+1.0)).sqrt()
+        let delta = (if reflect { ly - lx } else { lx - ly }) - (left.ln() - right.ln())
+        let one_minus_z = if reflect { lx.exp() } else { ly.exp() }
+        let t = if delta.abs() < 1.0 {
+            delta.expm1()*mean*one_minus_z/sd
+        } else {
+            (z-mean)/sd
+        }
         if t.abs() < 12.0 {
             let skew = 2.0*(1.0-2.0*mean)/((left+right+2.0)*sd)
             let corrected = t+skew*(1.0-t*t)/6.0

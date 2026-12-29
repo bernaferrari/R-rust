@@ -44,12 +44,23 @@ priv fn selected_rows(x: Value, rows: Vec<u64>, labels: Vec<str>) -> Value fails
 /// Model variables are resolved in the data mask, then subset together.
 /// Missing row numbers are relative to the subset, not the original frame.
 priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, response: Value, data: Value,
-                     args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+                     formula_offset: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let n = design.dim[0]
     let weights = model_option(mut s, scope, args, names, "weights")?
-    let offset = model_option(mut s, scope, args, names, "offset")?
+    let arg_offset = model_option(mut s, scope, args, names, "offset")?
+    if arg_offset.kind != .Null && arg_offset.len() != n {
+        fail Error { message: "variable lengths differ" }
+    }
+    let offset = if formula_offset.kind != .Null && arg_offset.kind != .Null {
+        let sum = Value { kind: .Double, nums: Vec.filled(n, 0.0), na: Vec.filled(n, false) }
+        for i in 0..n {
+            if formula_offset.is_na(i) || arg_offset.is_na(i) { sum.na[i] = true }
+            else { sum.nums[i] = formula_offset.numeric_at(i) + arg_offset.numeric_at(i) }
+        }
+        sum
+    } else if formula_offset.kind != .Null { formula_offset } else { arg_offset }
     let selection = model_option(mut s, scope, args, names, "subset")?
-    if (weights.kind != .Null && weights.len() != n) || (offset.kind != .Null && offset.len() != n) {
+    if weights.kind != .Null && weights.len() != n {
         fail Error { message: "variable lengths differ" }
     }
     let labels = if data.classes.contains("data.frame") { coerce_vector(attribute(data, "row.names"), .Character).strings } else { axis_labels(design, 0) }
@@ -185,7 +196,23 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let design = model_design(terms,frame)?
     if matrix { return design }
     if formula.items.len() != 3 || frame.items.is_empty() { fail Error { message: "missing response in model formula" } }
-    let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,args,names)?
+    let formula_offset = Value {}
+    if !terms.offsets.is_empty() {
+        let n_rows = design.dim[0]
+        let acc: Vec<f64> = Vec.filled(n_rows, 0.0)
+        let na_flags: Vec<bool> = Vec.filled(n_rows, false)
+        for off_expr in terms.offsets {
+            let v = predictor(mut s, scope, off_expr)?
+            if !v.is_numeric() { fail Error { message: "invalid offset" } }
+            if v.len() != n_rows { fail Error { message: "variable lengths differ" } }
+            for i in 0..n_rows {
+                if v.is_na(i) { na_flags[i] = true }
+                else { acc[i] += v.numeric_at(i) }
+            }
+        }
+        formula_offset = Value { kind: .Double, nums: acc, na: na_flags }
+    }
+    let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,formula_offset,args,names)?
     model_add(mut fit,"terms",move metadata)
     let call_obj = if s.current_call is .Some(cid) && cid < s.code.len() && s.code[cid].kind == .Call &&
         !s.code[cid].args.is_empty() && s.code[s.code[cid].args[0]].text == name {

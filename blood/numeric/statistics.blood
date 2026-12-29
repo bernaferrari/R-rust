@@ -64,6 +64,9 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
         let nry: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[0] } else { yv_obj.len() }
         let nc2: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[1] } else { 1 }
         if nr != nry { fail Error { message: "incompatible dimensions" } }
+        if (name == "cor" || name == "cov") && (nc1 == 0 || nc2 == 0 || nr == 0) {
+            fail Error { message: "'x' is empty" }
+        }
         let out = Value { kind: .Double, dim: [nc1, nc2], nums: Vec.filled(nc1 * nc2, 0.0) }
         let rlabels = if x.dim.len() == 2 { axis_labels(x, 1) } else { [] }
         let clabels = if yv_obj.dim.len() == 2 { axis_labels(yv_obj, 1) } else { [] }
@@ -116,6 +119,9 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
     }
     if other is .Some(k) {
         if !args[k].is_numeric() || x.len() != args[k].len() { fail Error { message: "incompatible dimensions" } }
+        if (name == "cor" || name == "cov") && x.len() == 0 {
+            fail Error { message: "both 'x' and 'y' must be non-empty" }
+        }
     } else if name == "cor" || name == "cov" {
         fail Error { message: "supply both 'x' and 'y' or a matrix-like 'x'" }
     }

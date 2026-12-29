@@ -7,6 +7,7 @@ priv struct Terms {
     intercept: bool = true
     labels: Vec<str> = []
     predictors: Vec<Value> = []
+    offsets: Vec<Value> = []
     groups: Vec<Vec<u64>> = []
     dots: Vec<str> = []
 }
@@ -60,6 +61,10 @@ priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec
     }
     if expr.kind is .Language && !expr.items.is_empty() {
         let op = expr.items[0].text(0)
+        if expr.items.len() == 2 && op == "offset" {
+            terms.offsets.push(expr.items[1].clone())
+            return []
+        }
         if expr.items.len() == 2 && op is "(" | "+" | "-" {
             let nested = expand_formula(mut terms,expr.items[1],if op == "-" { !positive } else { positive })?
             if op == "-" { return [] }
