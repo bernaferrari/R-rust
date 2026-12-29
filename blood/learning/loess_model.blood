@@ -1,0 +1,157 @@
+namespace rblood
+
+// Compact stats object layout. Both the registered buffer interface and
+// the public model serialize the same tree and vertex coefficients.
+priv fn loess_pack(model: LoessKernel, tree: LoessTree, values: Vec<f64>) -> Value {
+    let d = model.d
+    let vc = 1u64 << d
+    let size = std.num.max(200u64,model.n)
+    let nc = tree.cells.len()
+    let nv = tree.vertices.len()
+    let params = [d,model.n,vc,nc,nv,49+(vc+3)*size,49+(2*d+2)*size]
+    let bounds = tree.vertices[0].clone()
+    for x in tree.vertices[vc-1] { bounds.push(x) }
+    Value { kind: .List, names: ["parameter","a","xi","vert","vval"], items: [
+        Value { kind: .Integer, names: ["d","n","vc","nc","nv","liv","lv"],
+            nums: Vec.from_fn(7) { i => params[i].to_f64() } },
+        Value { kind: .Integer, nums: Vec.from_fn(nc) { i => tree.cells[i].axis.to_f64() } },
+        Value { kind: .Double, nums: Vec.from_fn(nc) { i => tree.cells[i].cut } },
+        Value { kind: .Double, nums: move bounds },
+        Value { kind: .Double, nums: values.clone() }
+    ] }
+}
+
+priv fn loess_unpack(a: Vec<Value>, expected: u64) -> (LoessTree,Vec<f64>) fails { Error } {
+    if a.len() < 5 { fail Error { message: "missing loess tree data" } }
+    let params = loess_read(a[0],7)?
+    for x in params {
+        if x < 0.0 || x > 2147483647.0 || x.trunc() != x { fail Error { message: "invalid loess parameters" } }
+    }
+    let d = params[0].to_u64()
+    let nc = params[3].to_u64()
+    let nv = params[4].to_u64()
+    if d != expected || d == 0 || d > 4 || params[2].to_u64() != (1u64 << d) || nc == 0 || nv < (1u64 << d) {
+        fail Error { message: "invalid loess tree dimensions" }
+    }
+    let _ = matrix_count([nc,1u64 << d])?
+    let axes = loess_read(a[1],nc)?
+    let cuts = loess_read(a[2],nc)?
+    let tree = loess_box(loess_read(a[3],2*d)?,d)?
+    let values = loess_read(a[4],matrix_count([nv,d+1])?)?
+    for i in 0..nc {
+        let k = axes[i]
+        if i >= tree.cells.len() || k < 0.0 || k > d.to_f64() || k != k.trunc() {
+            fail Error { message: "invalid loess cell" }
+        }
+        if k == 0.0 { continue }
+        loess_divide(mut tree,i,k.to_u64()-1,cuts[i])?
+        if tree.cells.len() > nc || tree.vertices.len() > nv { fail Error { message: "invalid loess tree size" } }
+    }
+    if tree.vertices.len() != nv { fail Error { message: "inconsistent loess vertex count" } }
+    (tree,values)
+}
+
+priv fn loess_evaluate(tree: LoessTree, values: Vec<f64>, query: Vec<f64>, m: u64, d: u64) -> Vec<f64> {
+    let result = Vec.filled<f64>(m,0.0)
+    for i in 0..m {
+        for term in loess_stencil(tree,loess_query(query,m,d,i)) { result[i] += term.weight*values[term.index] }
+    }
+    result
+}
+
+priv fn loess_diagnostics(model: LoessKernel, result: LoessSurface, exact: bool) -> (f64,f64,f64) {
+    let n = model.n
+    let tau = if model.degree == 0 { model.d+1 } else { model.width }
+    if exact {
+        loess_lowesc(result.influence,n)
+    } else {
+        let tr = 0.0
+        if !result.diagonal.is_empty() {
+            for v in result.diagonal { tr += v }
+        } else {
+            let d = model.d.to_f64()
+            let g = (-0.08125*d+0.13)*d+1.05
+            tr = tau.to_f64()*(1.0+((g-model.span)/model.span).max(0.0))
+        }
+        let (one,two) = loess_lowesa(tr,n,model.d,tau)
+        (tr,one,two)
+    }
+}
+
+// The metric uses only local predictors. The design still includes every
+// predictor, in stable local-first order, with square terms permuted too.
+priv struct LoessLayout {
+    order: Vec<u64>
+    local: u64
+    square: Vec<bool>
+    width: u64
+}
+
+priv fn loess_flags(selector: Value, labels: Vec<str>, d: u64) -> Value fails { Error } {
+    let flags = Value { kind: .Logical, nums: Vec.filled(d,0.0) }
+    if selector.kind != .Null {
+        for j in subscripts(selector,d,labels)? {
+            if j < d { flags.nums[j] = 1.0 }
+        }
+    }
+    flags
+}
+
+priv fn loess_layout(param: Value, drop: Value, d: u64, degree: u64) -> LoessLayout fails { Error } {
+    if d < 1 || d > 4 || degree > 2 || param.nums.len() != d || drop.nums.len() != d {
+        fail Error { message: "invalid loess predictors" }
+    }
+    let order: Vec<u64> = []
+    let local = 0u64
+    let square: Vec<bool> = []
+    let width = if degree == 0 { 1u64 } else if degree == 1 { d+1 } else { (d+1)*(d+2)/2 }
+    for group in 0..2 {
+        for j in 0..d {
+            if param.nums[j] != group.to_f64() { continue }
+            if group == 0 { local += 1 }
+            order.push(j)
+            let keep = drop.nums[j] == 0.0
+            square.push(keep)
+            if !keep {
+                if degree != 2 || d == 1 { fail Error { message: "invalid 'drop.square' specification" } }
+                width -= 1
+            }
+        }
+    }
+    if local == 0 { fail Error { message: "specified parametric for all predictors" } }
+    if order.len() != d { fail Error { message: "invalid parametric selector" } }
+    LoessLayout { order,local,square,width }
+}
+
+priv fn loess_design(x: Value, y: Value, divisor: Value, layout: LoessLayout,
+    degree: u64, span: f64) -> LoessKernel fails { Error } {
+    let (n,d) = matrix_shape(x)?
+    if n == 0 || layout.order.len() != d || y.nums.len() != n || !finite_design(x) || !finite_design(y) ||
+        (divisor.len() != 1 && divisor.len() != d) || !finite_design(divisor) || !span.is_finite() || span <= 0.0 {
+        fail Error { message: "invalid loess model" }
+    }
+    let neighbors = std.num.min(n,(n.to_f64()*span.min(1.0)+1e-5).floor().to_u64())
+    if neighbors == 0 { fail Error { message: "span is too small" } }
+    let scaled: Vec<f64> = []
+    for j in layout.order {
+        let scale = divisor.nums[j%divisor.len()]
+        if scale <= 0.0 { fail Error { message: "invalid loess divisor" } }
+        for i in 0..n { scaled.push(x.nums[i+n*j]/scale) }
+    }
+    LoessKernel { n,d,x: move scaled,y: y.nums.clone(),span,degree,neighbors,
+        nonparam: layout.local, square: layout.square.clone(), width: layout.width }
+}
+
+priv fn loess_surface_fit(model: LoessKernel, tree: Option<LoessTree>, weights: Vec<f64>,
+    diagonal: bool, exact: bool) -> LoessSurface fails { Error } {
+    if tree is .Some(kd) { return loess_interpolate(model,kd,weights,model.x,model.n,diagonal,exact)? }
+    loess_direct(model,weights,model.x,model.n,diagonal,exact)?
+}
+
+priv fn loess_model_frame(frame: Value, kept: Vec<u64>, ids: Vec<str>, weights: Value) -> Value fails { Error } {
+    let data = Value { kind: .List, classes: ["data.frame"], names: frame.names.clone() }
+    for col in frame.items { data.items.push(selected_rows(col,kept,ids)?) }
+    if weights.kind != .Null { model_add(mut data,"(weights)",weights.clone()) }
+    data.attrs.insert("row.names",Value { kind: .Character, strings: ids.clone() })
+    data
+}

@@ -190,7 +190,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                   "contour" | "image" | "matplot" | "mosaicplot" | "spineplot" |
                   "cdplot" | "sunflowerplot" | "stars" | "symbols" | "stripchart" |
                   "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
-                  "interaction.plot" | "model.extract" | "loess" | "numericDeriv" |
+                  "interaction.plot" | "model.extract" | "loess" | "predict" | "numericDeriv" |
                   "dmultinom" | "relevel" | "constrOptim" | "aov" | "manova" |
                   "update" | "update.default" | "step" | "drop1" | "drop1.default" | "add1" | "add1.default" |
                   "get_all_vars" | "expand.model.frame" | "model.frame.default" |

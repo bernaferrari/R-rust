@@ -43,55 +43,12 @@ priv fn loess_kernel(a: Vec<Value>, dim: u64, control: u64) -> LoessKernel fails
     LoessKernel { d,n,x,y,span,degree,nonparam,square,neighbors,width }
 }
 
-priv fn loess_save_tree(mut out: Vec<Value>, model: LoessKernel, tree: LoessTree, values: Vec<f64>) fails { Error } {
-    let d = model.d
-    let vc = 1u64 << d
-    let size = std.num.max(200u64,model.n)
-    let nc = tree.cells.len()
-    let nv = tree.vertices.len()
-    let params = [d,model.n,vc,nc,nv,49+(vc+3)*size,49+(2*d+2)*size]
-    routine_write(mut out[14],Vec.from_fn(7) { i => params[i].to_f64() })?
-    routine_write(mut out[15],Vec.from_fn(nc) { i => tree.cells[i].axis.to_f64() })?
-    routine_write(mut out[16],Vec.from_fn(nc) { i => tree.cells[i].cut })?
-    let bounds = tree.vertices[0].clone()
-    for x in tree.vertices[vc-1] { bounds.push(x) }
-    routine_write(mut out[17],bounds)?
-    routine_write(mut out[18],values)?
-}
-
 priv fn loess_restore(a: Vec<Value>) -> Vec<f64> fails { Error } {
-    let params = loess_read(a[0],7)?
-    for x in params {
-        if x < 0.0 || x > 2147483647.0 || x.trunc() != x { fail Error { message: "invalid loess parameters" } }
-    }
-    let d = params[0].to_u64()
-    let nc = params[3].to_u64()
-    let nv = params[4].to_u64()
-    if d == 0 || d > 4 || params[2].to_u64() != (1u64 << d) || nc == 0 || nv < (1u64 << d) {
-        fail Error { message: "invalid loess tree dimensions" }
-    }
-    let _ = matrix_count([nc,1u64 << d])?
-    let axes = loess_read(a[1],nc)?
-    let cuts = loess_read(a[2],nc)?
-    let tree = loess_box(loess_read(a[3],2*d)?,d)?
-    let values = loess_read(a[4],matrix_count([nv,d+1])?)?
+    let d = checked_count(loess_read(a[0],1)?[0])?
+    let (tree,values) = loess_unpack(a,d)?
     let m = internal_natural(a[5])?
     let query = loess_read(a[6],matrix_count([m,d])?)?
-    for i in 0..nc {
-        let k = axes[i]
-        if i >= tree.cells.len() || k < 0.0 || k > d.to_f64() || k != k.trunc() {
-            fail Error { message: "invalid loess cell" }
-        }
-        if k == 0.0 { continue }
-        loess_divide(mut tree,i,k.to_u64()-1,cuts[i])?
-        if tree.cells.len() > nc || tree.vertices.len() > nv { fail Error { message: "invalid loess tree size" } }
-    }
-    if tree.vertices.len() != nv { fail Error { message: "inconsistent loess vertex count" } }
-    let result = Vec.filled<f64>(m,0.0)
-    for i in 0..m {
-        for term in loess_stencil(tree,loess_query(query,m,d,i)) { result[i] += term.weight*values[term.index] }
-    }
-    result
+    loess_evaluate(tree,values,query,m,d)
 }
 
 priv fn loess_raw(a: Vec<Value>, mut out: Vec<Value>) fails { Error } {
@@ -115,27 +72,14 @@ priv fn loess_raw(a: Vec<Value>, mut out: Vec<Value>) fails { Error } {
         if cell < 0.0 { fail Error { message: "invalid loess cell size" } }
         let tree = loess_make_tree(model,cell)?
         let surface = loess_interpolate(model,tree,weights,model.x,n,diagonal,exact)?
-        loess_save_tree(mut out,model,tree,surface.values)?
+        let packed = loess_pack(model,tree,surface.values)
+        for i in 0..5 { routine_write(mut out[14+i],packed.items[i].nums)? }
         surface
     }
     routine_write(mut out[13],result.fitted)?
     if none { routine_write(mut out[20],[0.0])?; return }
     if diagonal { routine_write(mut out[19],result.diagonal)? }
-    let tau = if model.degree == 0 { model.d+1 } else { model.width }
-    let (trace,delta1,delta2) = if exact {
-        loess_1d_lowesc(result.influence,n)
-    } else {
-        let tr = 0.0
-        if diagonal {
-            for v in result.diagonal { tr += v }
-        } else {
-            let d = model.d.to_f64()
-            let g = (-0.08125*d+0.13)*d+1.05
-            tr = tau.to_f64()*(1.0+((g-model.span)/model.span).max(0.0))
-        }
-        let (one,two) = loess_lowesa(tr,n,model.d,tau)
-        (tr,one,two)
-    }
+    let (trace,delta1,delta2) = loess_diagnostics(model,result,exact)
     routine_write(mut out[20],[trace])?
     routine_write(mut out[21],[delta1])?
     routine_write(mut out[22],[delta2])?

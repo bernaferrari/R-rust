@@ -1,0 +1,27 @@
+namespace rblood
+
+test "public weighted LOESS agrees with GNU fits, traces, standard errors and saved trees" {
+    provide { std.sys.Host } {
+        let s = Session.new()
+        s.write_file("gnu.rds",std.sys.Fs.read("../crates/r-runtime/tests/fixtures/gnu-loess-native-outputs.rds")?)?
+        let _ = s.run("library(stats); ref <- readRDS('gnu.rds'); i <- 1:20; x <- seq(-1,1,length.out=20); z <- sin(1.7*i); y <- sin(i*.3)+i/50; w <- .5+i/20; j <- c(5L,10L,16L); nd <- data.frame(x=x[j],z=z[j])")?
+        let _ = s.run("fit <- loess(y~x+z,weights=w,span=.8,degree=1,normalize=FALSE,statistics='exact'); oracle <- ref[[17]]")?
+        assert s.run("max(abs(fit$$fitted-oracle$$fitted),abs(fit$$diagonal-oracle$$diagonal),abs(fit$$trace.hat-oracle$$trL),abs(fit$$one.delta-oracle$$delta1),abs(fit$$two.delta-oracle$$delta2)) < 1e-10")?.nums == [1.0]
+        let _ = s.run("again <- unserialize(serialize(fit,NULL)); pr <- predict(again,nd,se=TRUE); L <- matrix(ref[[20]]$$L,3,20)")?
+        assert s.run("max(abs(pr$$fit-oracle$$fitted[j]),abs(pr$$se.fit-fit$$s*sqrt(rowSums(L^2/rep(w,each=3)))),abs(pr$$df-fit$$one.delta^2/fit$$two.delta)) < 1e-10")?.nums == [1.0]
+        assert s.run("is.na(predict(again,data.frame(x=c(NA,0,2),z=0)))")?.nums == [1.0,0.0,1.0]
+        assert (try s.run("again$$kd$$a[1] <- 9L; predict(again,nd)")).is_err()
+        assert s.run("local({predict.example <- function(object,...) 42; predict(structure(1,class='example'))})")?.nums == [42.0]
+    }
+}
+
+test "loess predictor ordering, parametric distance and square selection survive prediction" {
+    let s = Session.new()
+    let _ = s.run("i <- 1:30; x <- sin(i); z <- cos(.6*i); y <- sin(x)+z*z+x*z; f <- loess(y~x+z,parametric='x',drop.square='x',enp.target=7); g <- loess(y~z+x,parametric=2,drop.square=c(FALSE,TRUE),enp.target=7)")?
+    assert s.run("max(abs(f$$fitted-g$$fitted),abs(f$$fitted-predict(f,data.frame(x=x,z=z))),abs(f$$pars$$span-6/7)) < 1e-10")?.nums == [1.0]
+    assert s.run("f$$pars$$parametric")?.nums == [1.0,0.0]
+    assert (try s.run("loess(y~x+z,parametric=TRUE)")).is_err()
+    assert (try s.run("loess(y~x+z,degree=1,drop.square='x')")).is_err()
+    assert (try s.run("predict(f,matrix(1,2,3))")).is_err()
+    assert s.run("d <- loess(y~x+z,surface='direct',family='symmetric',iterations=2); all(is.finite(predict(d,data.frame(x=c(-2,2),z=c(0,1)),se=TRUE)$$fit))")?.nums == [1.0]
+}
