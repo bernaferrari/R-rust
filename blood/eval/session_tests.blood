@@ -166,3 +166,12 @@ test "help_name, lgamma, and deparse control all handle NA constants and formula
     assert s.run("abs(lgamma(-12 + 1/1024) - (-13.053274367453049)) / 13.053274367453049 < 8e-16")?.nums == [1.0]
     let _ = s.run("?NA_complex_; help(NA_character_)")?
 }
+
+test "deparse non-finite complex values and formals of ls are reparsable" {
+    let s = Session.new()
+    assert s.run("identical(eval(parse(text=deparse(complex(real=Inf, i=Inf)))[[1]]), complex(real=Inf, i=Inf))")?.nums == [1.0]
+    assert s.run("identical(eval(parse(text=deparse(complex(real=3, i=NaN)))[[1]]), complex(real=3, i=NaN))")?.nums == [1.0]
+    assert s.run("identical(eval(parse(text=deparse(complex(real=NA, i=1)))[[1]]), complex(real=NA, i=1))")?.nums == [1.0]
+    assert s.run("pl <- pairlist(a=1, b=2); length(pl) <- 1; identical(pl, pairlist(a=1))")?.nums == [1.0]
+    assert s.run("al <- formals(ls); length(al) <- 2; identical(al, as.pairlist(alist(name=, pos=-1L)))")?.nums == [1.0]
+}

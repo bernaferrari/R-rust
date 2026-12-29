@@ -82,6 +82,30 @@ priv fn call_text(head: str, fields: Vec<str>) -> str {
     "$head(${std.text.join(fields, ", ")})"
 }
 
+priv fn deparse_complex_element(v: Value, i: u64, has_non_na: bool, digits17: bool) -> str {
+    let re = v.nums.get_cloned(i) ?? 0.0
+    let im = imaginary_part(v, i)
+    let re_na = is_na_real(re)
+    let im_na = is_na_real(im)
+    let prec: u64 = if digits17 { 17 } else { 15 }
+    if v.is_na(i) {
+        if (re_na && !im_na) || (!re_na && im_na) {
+            let r_s = if re_na { "NA" } else { decimal(re, prec) }
+            let i_s = if im_na { "NA" } else { decimal(im, prec) }
+            return "complex(real=$r_s, imaginary=$i_s)"
+        }
+        return if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
+    }
+    if !re.is_finite() || !im.is_finite() {
+        return "complex(real=${decimal(re, prec)}, imaginary=${decimal(im, prec)})"
+    }
+    if digits17 {
+        let r_s = decimal(re, 17)
+        if im < 0.0 || (im == 0.0 && (1.0 / im) < 0.0) { "$r_s${decimal(im, 17)}i" }
+        else { "$r_s+${decimal(im, 17)}i" }
+    } else { v.text(i) }
+}
+
 priv fn deparse_value(v: Value) -> str {
     if v.s4 { return deparse_instance(v) }
     if v.sequence.is_some() { return compact_deparse(v) }
@@ -136,12 +160,13 @@ priv fn deparse_value(v: Value) -> str {
     }
     let fields: Vec<str> = []
     for i in 0..v.len() {
-        let text = if v.is_na(i) {
+        let text = if v.kind == .Complex {
+            deparse_complex_element(v, i, has_non_na, false)
+        } else if v.is_na(i) {
             match v.kind {
                 .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
                 .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
                 .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
-                .Complex => if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
                 _ => "NA"
             }
         } else {
@@ -168,9 +193,11 @@ priv fn deparse_value(v: Value) -> str {
         let bare: Vec<str> = []
         let nms: Vec<str> = []
         for i in 0..v.len() {
-            let text = if v.is_na(i) {
+            let text = if v.kind == .Complex {
+                deparse_complex_element(v, i, has_non_na, false)
+            } else if v.is_na(i) {
                 if has_non_na && v.len() > 1 { "NA" }
-                else { match v.kind { .Integer => "NA_integer_", .Character => "NA_character_", .Double => "NA_real_", .Complex => "NA_complex_", _ => "NA" } }
+                else { match v.kind { .Integer => "NA_integer_", .Character => "NA_character_", .Double => "NA_real_", _ => "NA" } }
             } else {
                 match v.kind { .Character => quote_string(v.text(i)), .Integer => "${v.text(i)}L", .Raw => "0x${v.text(i)}", _ => v.text(i) }
             }
@@ -324,6 +351,9 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             } else { t }
         }
         if target.kind != .Closure {
+            if name == "formals" && target.kind == .Builtin && ((target.strings.get_cloned(0) ?? "") is "ls" | "objects") {
+                return eval_text(mut s, 2, "as.pairlist(alist(name = , pos = -1L, envir = as.environment(pos), all.names = FALSE, pattern = , sorted = TRUE))")?
+            }
             if target.kind != .Builtin {
                 signal(mut s, "warning", "argument is not a function")?
             }
@@ -559,12 +589,12 @@ priv fn db_newline(mut db: DeparseBuf) {
 }
 
 priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) -> str {
+    if v.kind == .Complex { return deparse_complex_element(v, i, has_non_na, digits17) }
     if v.is_na(i) {
         return match v.kind {
             .Integer => if has_non_na && v.len() > 1 { "NA" } else { "NA_integer_" }
             .Character => if has_non_na && v.len() > 1 { "NA" } else { "NA_character_" }
             .Double => if has_non_na && v.len() > 1 { "NA" } else { "NA_real_" }
-            .Complex => if has_non_na && v.len() > 1 { "NA" } else { "NA_complex_" }
             _ => "NA"
         }
     }
@@ -573,15 +603,6 @@ priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) ->
         .Integer => "${v.text(i)}L"
         .Raw => "0x${v.text(i)}"
         .Double => decimal(v.nums[i], if digits17 { 17 } else { 15 })
-        .Complex => {
-            if digits17 {
-                let re = decimal(v.nums[i], 17)
-                let im_v = imaginary_part(v, i)
-                if im_v.is_nan() { "${re}+NaNi" }
-                else if im_v < 0.0 || (im_v == 0.0 && (1.0 / im_v) < 0.0) { "${re}${decimal(im_v, 17)}i" }
-                else { "${re}+${decimal(im_v, 17)}i" }
-            } else { v.text(i) }
-        }
         .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
         _ => v.text(i)
     }

@@ -82,6 +82,17 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             }
             continue
         }
+        if args[i].kind == .List && !args[i].classes.contains("AsIs") {
+            for j in 0..args[i].items.len() {
+                let inner = args[i].names.get_cloned(j) ?? ""
+                let col_name = if inner.is_empty() { "X${j + 1}" } else { inner }
+                frame.names.push(if name.is_empty() { col_name } else { "$name.$col_name" })
+                let item = args[i].items[j].clone()
+                n = std.num.max(n, item.len())
+                frame.items.push(move item)
+            }
+            continue
+        }
         if args[i].dim.len() == 2 {
             let nrows = args[i].dim[0]
             let ncols = args[i].dim[1]

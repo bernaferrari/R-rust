@@ -154,6 +154,33 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
         }
         return out
     }
+    if boolean && (op is "&" | "|") &&
+        (x.classes.contains("octmode") || y.classes.contains("octmode") || x.classes.contains("hexmode") || y.classes.contains("hexmode")) {
+        let cls = if x.classes.contains("octmode") { "octmode" }
+            else if x.classes.contains("hexmode") { "hexmode" }
+            else if y.classes.contains("octmode") { "octmode" }
+            else { "hexmode" }
+        let lx = radix_vector("as.$cls", [x.clone()], [""])?
+        let ly = radix_vector("as.$cls", [y.clone()], [""])?
+        if lx.len() == 0 || ly.len() == 0 {
+            return Value { kind: .Integer, classes: [cls] }
+        }
+        let n = std.num.max(lx.len(), ly.len())
+        let take_x = lx.len() > ly.len() || (lx.len() == ly.len() && (ly.dim.is_empty() || !lx.dim.is_empty()))
+        let src = if take_x { lx } else { ly }
+        let out = Value { kind: .Integer, classes: [cls], names: src.names.clone(), dim: src.dim.clone() }
+        if src.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames", dn) }
+        for i in 0..n {
+            let ix = i % lx.len()
+            let iy = i % ly.len()
+            if lx.is_na(ix) || ly.is_na(iy) { append_na(mut out); continue }
+            let a = lx.nums[ix].to_i64().to_u64() & 0xffffffff
+            let b = ly.nums[iy].to_i64().to_u64() & 0xffffffff
+            let r = if op == "&" { a & b } else { a | b }
+            out.nums.push(r.to_u32().to_i32().to_f64())
+        }
+        return out
+    }
     for a in args {
         if !a.is_numeric() && !(a.kind is .Complex | .Null) && !(compare && a.kind is .Character | .Raw) {
             fail Error { message: "non-numeric argument to binary operator" }
@@ -350,6 +377,16 @@ priv fn complex_operation(op: str, a: f64, ia: f64, b: f64, ib: f64) -> (f64, f6
 }
 
 priv fn math_unary(op: str, x: Value) -> Value fails { Error } {
+    if op == "!" && (x.classes.contains("octmode") || x.classes.contains("hexmode")) {
+        let out = Value { kind: .Integer, classes: x.classes.clone(), names: x.names.clone(), dim: x.dim.clone() }
+        if x.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames", dn) }
+        for i in 0..x.len() {
+            if x.is_na(i) { append_na(mut out); continue }
+            let r = (x.nums[i].to_i64().to_u64() & 0xffffffff) ^ 0xffffffff
+            out.nums.push(r.to_u32().to_i32().to_f64())
+        }
+        return out
+    }
     if op == "!" && x.kind == .Raw {
         let out = Value { kind: .Raw, names: x.names.clone(), dim: x.dim.clone(), nums: Vec.with_capacity(x.nums.len()) }
         if x.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames", dn) }

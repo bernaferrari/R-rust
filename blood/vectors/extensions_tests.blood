@@ -127,6 +127,16 @@ test "factor labels preserve NA levels and support length-one single-level label
     assert one.levels == ["only"]
 }
 
+test "data.frame expands plain lists respecting check.names and length<- preserves pairlist" {
+    let lst = named_list([number(3.0)], ["a*"])?
+    let df = data_frame([lst, logical(false)], ["", "check.names"])?
+    assert df.names == ["a*"]
+    let pl = named_list([number(1.0), number(2.0)], ["a", "b"])?
+    pl.pairlist = true
+    let short_pl = vector_metadata("length<-", [pl, integer(1)], ["", ""])?
+    assert short_pl.pairlist && short_pl.len() == 1 && short_pl.names == ["a"]
+}
+
 test "date and timestamp subsetting keeps semantic attributes and drops unrelated attributes" {
     let x = Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums: [100.0, 200.0] }
     x.attrs.insert("tzone", string("UTC"))

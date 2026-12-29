@@ -162,3 +162,15 @@ test "bad matrix shapes and malformed calls produce R errors" {
     let bad_solve = try math_matrix("solve",[malformed],[""])
     assert bad_product.is_err() && bad_solve.is_err()
 }
+
+test "octmode and hexmode support bitwise operators including empty vectors" {
+    let o0 = Value { kind: .Integer, classes: ["octmode"] }
+    let r0 = math_operator("&", [o0.clone(), string("400")])?
+    assert r0.kind == .Integer && r0.classes == ["octmode"] && r0.len() == 0
+    let o1 = radix_vector("as.octmode", [string("755")], [""])?
+    let r1 = math_operator("&", [o1, string("700")])?
+    assert r1.classes == ["octmode"] && radix_vector("as.character", [r1], [""])?.text(0) == "700"
+    let h1 = radix_vector("as.hexmode", [string("0f")], [""])?
+    let h2 = math_operator("|", [h1, string("f0")])?
+    assert h2.classes == ["hexmode"] && radix_vector("as.character", [h2], [""])?.text(0) == "ff"
+}
