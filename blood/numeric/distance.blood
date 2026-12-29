@@ -101,6 +101,8 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
                         "$outer.$inner_nm"
                     } else if !inner_nm.is_empty() {
                         inner_nm
+                    } else if !outer.is_empty() {
+                        "$outer.${k + 1}"
                     } else {
                         "${k + 1}"
                     }
@@ -120,6 +122,8 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
                         "$outer.$inner_nm"
                     } else if !inner_nm.is_empty() {
                         inner_nm
+                    } else if !outer.is_empty() {
+                        "$outer.${k + 1}"
                     } else {
                         "${k + 1}"
                     }

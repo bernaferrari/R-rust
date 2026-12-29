@@ -83,14 +83,23 @@ priv fn read_parameter(d: PlotSurface, key: str) -> Value {
         "pty" => string("m")
         "xaxp" => {
             let n: u64 = if d.parameters.lookup("lab") is .Some(lb) && lb.is_numeric() && lb.len() >= 1 && lb.numeric_at(0) >= 1.0 { lb.numeric_at(0).to_u64() } else { 5 }
-            axis_axp(v.xmin, v.xmax, n)
+            if v.xlog { axis_log_axp(v.xmin, v.xmax, n) } else { axis_axp(v.xmin, v.xmax, n) }
         }
         "yaxp" => {
             let n: u64 = if d.parameters.lookup("lab") is .Some(lb) && lb.is_numeric() && lb.len() >= 2 && lb.numeric_at(1) >= 1.0 { lb.numeric_at(1).to_u64() } else { 5 }
-            axis_axp(v.ymin, v.ymax, n)
+            if v.ylog { axis_log_axp(v.ymin, v.ymax, n) } else { axis_axp(v.ymin, v.ymax, n) }
         }
         _ => Value {}
     }
+}
+
+priv fn axis_log_axp(lo: f64, hi: f64, n: u64) -> Value {
+    if lo < -307.0 || hi < -307.0 {
+        let p_lo = 10.0f64.pow(lo)
+        let p_hi = 10.0f64.pow(hi)
+        return par_numbers([p_lo, p_hi, 1.0])
+    }
+    axis_axp(lo, hi, n)
 }
 
 priv fn axis_axp(lo: f64, hi: f64, n: u64) -> Value {

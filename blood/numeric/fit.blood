@@ -230,6 +230,28 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
             let drop_zero = io_flag(args, names, "drop", 1, true)
             if x.kind == .List && x.names.contains("weights") {
                 let w = model_weights(x, false)?
+                if r.dim.len() == 2 && w.is_numeric() && w.len() == r.dim[0] {
+                    let nr = r.dim[0]
+                    let nc = r.dim[1]
+                    let kept: Vec<u64> = []
+                    for i in 0..nr {
+                        if !drop_zero || w.is_na(i) || w.nums[i] != 0.0 { kept.push(i) }
+                    }
+                    let m = kept.len()
+                    let out = Value { kind: .Double, dim: [m, nc], nums: Vec.with_capacity(m * nc) }
+                    for j in 0..nc {
+                        for i in kept {
+                            let idx = i + j * nr
+                            if r.is_na(idx) || w.is_na(i) { append_na(mut out) }
+                            else { out.nums.push(r.nums[idx] * w.nums[i].sqrt()) }
+                        }
+                    }
+                    let rn = axis_labels(r, 0)
+                    let kept_rn: Vec<str> = []
+                    if !rn.is_empty() { for i in kept { if i < rn.len() { kept_rn.push(rn[i].clone()) } } }
+                    label_matrix(mut out, kept_rn, axis_labels(r, 1))
+                    return out
+                }
                 if w.is_numeric() && w.len() == r.len() {
                     let out = Value { kind: .Double }
                     for i in 0..r.len() {

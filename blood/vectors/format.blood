@@ -160,14 +160,55 @@ priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     if x.kind is .Language | .Symbol | .Expression { return string(deparse_value(x)) }
     if name == "format.data.frame" && x.len() == 0 { return x.clone() }
     if name == "format.data.frame" || (name == "format" && x.classes.contains("data.frame")) {
-        let frame = x.clone()
+        let has_mat = false
+        for i in 0..x.items.len() {
+            if x.items[i].dim.len() == 2 { has_mat = true; break }
+        }
+        if !has_mat {
+            let frame = x.clone()
+            let fields = args.clone()
+            for i in 0..x.items.len() {
+                fields[0] = x.items[i].clone()
+                frame.items[i] = format_vector("format",fields,names)?
+            }
+            frame.attrs.insert("row.names",coerce_vector(attribute(x,"row.names"),.Character))
+            frame.classes = ["data.frame"]
+            return frame
+        }
+        let frame = Value { kind: .List, classes: ["data.frame"] }
         let fields = args.clone()
         for i in 0..x.items.len() {
-            fields[0] = x.items[i].clone()
-            frame.items[i] = format_vector("format",fields,names)?
+            let outer = x.names.get_cloned(i) ?? ""
+            let col = x.items[i]
+            if col.dim.len() == 2 {
+                let nr = col.dim[0]
+                let nc = col.dim[1]
+                let inner_cn = axis_labels(col, 1)
+                for k in 0..nc {
+                    let slice = gather(col, Vec.from_fn(nr) { r => r + k * nr }, false)
+                    fields[0] = slice
+                    frame.items.push(format_vector("format", fields, names)?)
+                    let inner_nm = inner_cn.get_cloned(k) ?? ""
+                    let cname = if nc == 1 {
+                        if !outer.is_empty() { outer.clone() } else { inner_nm }
+                    } else if !outer.is_empty() && !inner_nm.is_empty() {
+                        "$outer.$inner_nm"
+                    } else if !inner_nm.is_empty() {
+                        inner_nm
+                    } else if !outer.is_empty() {
+                        "${outer}.${k + 1}"
+                    } else {
+                        "${k + 1}"
+                    }
+                    frame.names.push(move cname)
+                }
+            } else {
+                fields[0] = col.clone()
+                frame.items.push(format_vector("format", fields, names)?)
+                frame.names.push(move outer)
+            }
         }
-        frame.attrs.insert("row.names",coerce_vector(attribute(x,"row.names"),.Character))
-        frame.classes = ["data.frame"]
+        frame.attrs.insert("row.names", coerce_vector(attribute(x, "row.names"), .Character))
         return frame
     }
     let opts = vector_format_options(args, names)?

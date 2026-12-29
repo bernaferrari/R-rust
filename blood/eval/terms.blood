@@ -241,7 +241,48 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
     items.push(move rhs)
     let updated = as_call(move items,[])?
     if formula.attrs.lookup(".Environment") is .Some(e) { updated.attrs.insert(".Environment",e.clone()) }
-    term_object(updated,parse_terms(updated,[])?)?
+    let res = term_object(updated,parse_terms(updated,[])?)?
+    if name == "drop.terms" && (formula.attrs.get_view("dataClasses").is_some() || formula.attrs.get_view("predvars").is_some()) {
+        if res.attrs.get_view("factors") is .Some(fac) {
+            let keep_vars = axis_labels(fac, 0)
+            if formula.attrs.get_view("dataClasses") is .Some(dc) && dc.kind == .Character {
+                let new_dc = Value { kind: .Character }
+                for kv in keep_vars {
+                    let di = name_index(dc.names, kv, false)
+                    if di != NA_INDEX && di < dc.len() {
+                        new_dc.names.push(kv.clone())
+                        new_dc.strings.push(dc.text(di))
+                    }
+                }
+                if !new_dc.names.is_empty() { res.attrs.insert("dataClasses", move new_dc) }
+            }
+            if formula.attrs.get_view("predvars") is .Some(pv) && pv.kind == .Language {
+                let new_pv = Value { kind: .Language, items: [symbol("list")] }
+                for kv in keep_vars {
+                    for vi in 1..pv.items.len() {
+                        if deparse_value(pv.items[vi]) == kv {
+                            new_pv.items.push(pv.items[vi].clone())
+                            break
+                        }
+                    }
+                }
+                res.attrs.insert("predvars", move new_pv)
+            } else if formula.attrs.get_view("variables") is .Some(vars) && vars.kind == .Language {
+                let new_pv = Value { kind: .Language, items: [symbol("list")] }
+                for kv in keep_vars {
+                    for vi in 1..vars.items.len() {
+                        if deparse_value(vars.items[vi]) == kv {
+                            new_pv.items.push(vars.items[vi].clone())
+                            break
+                        }
+                    }
+                }
+                res.attrs.insert("variables", new_pv.clone())
+                res.attrs.insert("predvars", move new_pv)
+            }
+        }
+    }
+    res
 }
 
 priv fn frame_row_names(df: Value) -> Vec<str> {

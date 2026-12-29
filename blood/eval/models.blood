@@ -137,7 +137,10 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     }
     if name == "factor.scope" { return factor_scope(args)? }
     if formula.kind == .List {
-        if name == "terms" { return model_field(formula,"terms")? }
+        if name == "terms" {
+            if formula.attrs.get_view("terms") is .Some(t) { return t.to_owned() }
+            return model_field(formula,"terms")?
+        }
         if name == "model.frame" { return model_field(formula,"model")? }
         if name == "expand.model.frame" { return expand_frame(mut s,env,args,names)? }
         if name is "formula" | "as.formula" {

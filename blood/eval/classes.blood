@@ -212,7 +212,13 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         }
         "show" => {
             let output = ""
-            if !x.s4 { print_value(mut output,x,"",PrintOptions {}) }
+            if x.attrs.get_view("generic") is .Some(gv) && gv.kind == .Character && gv.len() == 1 {
+                let gname = gv.text(0)
+                let shown = quote_name(gname)
+                output.push("standardGeneric for \"$gname\" defined from package \".GlobalEnv\"\n\n")
+                output.push("Methods may be defined for arguments: ${std.text.join(attribute(x, "signature").strings, ", ")}\n")
+                output.push("Use  showMethods($shown)  for currently available ones.\n")
+            } else if !x.s4 { print_value(mut output,x,"",PrintOptions {}) }
             else {
                 let cls = x.classes.get_cloned(0) ?? ""
                 output.push("An object of class \"$cls\"\n")

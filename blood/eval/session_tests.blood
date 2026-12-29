@@ -294,3 +294,11 @@ test "lm named data first, invalid hclust merge, nested df as.matrix, sealClass/
     assert s.run("setClass('SC10P', slots = c(n = 'character'), sealed = TRUE); ok1 <- isSealedClass('SC10P'); ok2 <- removeClass('SC10P'); setClass('SC10P'); sealClass('SC10P'); ok3 <- isSealedClass('SC10P'); ok4 <- removeClass('SC10P'); ok1 && ok2 && ok3 && ok4")?.nums == [1.0]
     assert s.run("x <- seq(as.Date('2022-01-20'), as.Date('2023-03-21'), by = 'days'); plot(data.frame(x, y = 1), xaxt = 'n'); axis.Date(1); axis.Date(3, at = '2022-04-01'); TRUE")?.nums == [1.0]
 }
+
+test "weighted.residuals mlm, terms(model.frame)+drop.terms, format matrix col, show generic backticks, and subnormal log yaxp" {
+    let s = Session.new()
+    assert s.run("d4 <- data.frame(y1 = 1:4, y2 = 2^(0:3), wt = log(1:4), fac = LETTERS[c(1,1,2,2)]); fit <- lm(data = d4, cbind(y1, y2) ~ fac, weights = wt); identical(dim(weighted.residuals(fit)), 3:2)")?.nums == [1.0]
+    assert s.run("df <- data.frame(Employed = 1:10, Year = 1947:1956, GNP = seq(200, 380, length.out = 10), Population = 101:110); test <- model.frame(Employed ~ Year + poly(GNP, 3) + Population, data = df); mterm <- terms(test); mterm2 <- drop.terms(mterm, 3); pv <- attr(mterm2, 'predvars'); dc <- attr(mterm2, 'dataClasses'); is.language(pv) && length(pv) == length(dc) + 1 && all(names(dc) == rownames(attr(mterm2, 'factors')))")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d3.2 <- d3; d3.2$$HH <- diag(2); identical(colnames(as.matrix(d3.2)), colnames(format(d3.2)))")?.nums == [1.0]
+    assert s.run("y74 <- 2^(-1074 + 0:7); plot(y74, log = 'y'); ry <- range(y74); xp <- par('yaxp'); xp[1] <= ry[1] && ry[2] <= xp[2] && xp[3] == 1")?.nums == [1.0]
+}
