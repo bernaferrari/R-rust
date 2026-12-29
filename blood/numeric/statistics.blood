@@ -240,11 +240,23 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
         if n == 0 { return missing(.Double) }
         return number(sample_quantile(sorted, 0.75, qtype) - sample_quantile(sorted, 0.25, qtype))
     }
+    let is_factor = x.classes.contains("factor")
+    let is_ordered = x.classes.contains("ordered")
+    if is_factor && !is_ordered {
+        fail Error { message: "(unordered) factors are not allowed" }
+    }
+    if is_ordered && qtype != 1 && qtype != 3 {
+        fail Error { message: "'type' must be 1 or 3 for ordered factors" }
+    }
     let probs = if argument(names, "probs", 1) is .Some(k) { args[k].clone() }
         else { Value { kind: .Double, nums: [0.0, 0.25, 0.5, 0.75, 1.0] } }
     if !probs.is_numeric() { fail Error { message: "invalid 'probs' argument" } }
     let named = math_flag(args, names, "names", true)?
-    let out = Value { kind: .Double }
+    let out = if is_ordered {
+        Value { kind: .Integer, classes: ["ordered", "factor"], levels: x.levels.clone() }
+    } else {
+        Value { kind: .Double }
+    }
     for i in 0..probs.len() {
         let p = probs.nums[i]
         if p < 0.0 || p > 1.0 { fail Error { message: "'probs' outside [0,1]" } }

@@ -99,7 +99,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "boxplot.stats","cm","dev.new","dev.next","dev.prev","dev.set",
             "graphics.off","nclass.FD","nclass.Sturges","nclass.scott",
             "xy.coords","xyz.coords","dev.hold","dev.flush","devAskNewPage",
-            "png","bmp","contourLines",
+            "png","bmp","contourLines","colorRamp","colorRampPalette",
         ]
         "graphics" => [
             "arrows","axTicks","axis","barplot.default","box","boxplot",

@@ -125,6 +125,61 @@ priv fn opt_periodic_slopes(x: Vec<f64>, y: Vec<f64>) -> Vec<f64> {
     slopes
 }
 
+priv fn opt_monohfc_slopes(x: Vec<f64>, y: Vec<f64>) -> Vec<f64> {
+    let n = x.len()
+    if n < 2 { return Vec.filled(n, 0.0) }
+    let sx: Vec<f64> = Vec.with_capacity(n - 1)
+    for k in 0..(n - 1) {
+        sx.push((y[k + 1] - y[k]) / (x[k + 1] - x[k]))
+    }
+    let m: Vec<f64> = Vec.with_capacity(n)
+    m.push(sx[0])
+    for k in 1..(n - 1) {
+        m.push(0.5 * (sx[k - 1] + sx[k]))
+    }
+    m.push(sx[n - 2])
+    for k in 0..(n - 1) {
+        let sk = sx[k]
+        if sk == 0.0 {
+            m[k] = 0.0
+            m[k + 1] = 0.0
+        } else {
+            let alpha = m[k] / sk
+            let beta = m[k + 1] / sk
+            let a2b3 = 2.0 * alpha + beta - 3.0
+            let ab23 = alpha + 2.0 * beta - 3.0
+            if a2b3 > 0.0 && ab23 > 0.0 && alpha * (a2b3 + ab23) < a2b3 * a2b3 {
+                let taus = 3.0 * sk / (alpha * alpha + beta * beta).sqrt()
+                m[k] = taus * alpha
+                m[k + 1] = taus * beta
+            }
+        }
+    }
+    m
+}
+
+priv fn opt_hyman_slopes(x: Vec<f64>, y: Vec<f64>) -> Vec<f64> fails { Error } {
+    let n = x.len()
+    if n < 2 { return Vec.filled(n, 0.0) }
+    let inc = true
+    let dec = true
+    for k in 0..(n - 1) {
+        if y[k + 1] < y[k] { inc = false }
+        if y[k + 1] > y[k] { dec = false }
+    }
+    if !inc && !dec { fail Error { message: "'y' must be increasing or decreasing" } }
+    let sgn = if inc { 1.0 } else { -1.0 }
+    let m = opt_slopes(x, y, false)
+    for k in 0..n {
+        let s_prev = if k > 0 { (y[k] - y[k - 1]) / (x[k] - x[k - 1]) } else { (y[1] - y[0]) / (x[1] - x[0]) }
+        let s_next = if k + 1 < n { (y[k + 1] - y[k]) / (x[k + 1] - x[k]) } else { (y[n - 1] - y[n - 2]) / (x[n - 1] - x[n - 2]) }
+        let bound = 3.0 * (sgn * s_prev).min(sgn * s_next)
+        let sm = (sgn * m[k]).max(0.0).min(bound)
+        m[k] = sgn * sm
+    }
+    m
+}
+
 priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails { Error } {
     if data.items.len() != 7 || deriv > 3 || !query.is_numeric() { fail Error { message: "invalid interpolant" } }
     let x = data.items[0].nums
@@ -145,7 +200,7 @@ priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails 
                 t = x[0] + (off - (off / period).floor() * period)
             }
         }
-        if method == "natural" && (t <= x[0] || t > x[n-1]) {
+        if (method is "natural" | "monoH.FC") && (t <= x[0] || t > x[n-1]) {
             let j = if t <= x[0] { 0 } else { n-1 }
             out.nums.push(if deriv == 0 { y[j]+m[j]*(t-x[j]) } else if deriv == 1 { m[j] } else { 0.0 })
             continue
@@ -289,7 +344,7 @@ priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if n < 2 { fail Error { message: "need at least two non-NA values to interpolate" } }
     let raw_method = if hermite { "hermite" } else { opt_string(call,"method",if approx { "linear" } else { "fmm" }) }
     let method = if hermite { "hermite" }
-        else { opt_match_method(raw_method, if approx { ["linear", "constant"] } else { ["fmm", "periodic", "natural"] })? }
+        else { opt_match_method(raw_method, if approx { ["linear", "constant"] } else { ["fmm", "periodic", "natural", "monoH.FC", "hyman"] })? }
     let m = if hermite {
         let slopes = opt_require(call,"m")?
         if !opt_finite(slopes) || slopes.len() != n || n != a.len() { fail Error { message: "invalid Hermite slopes" } }
@@ -299,6 +354,8 @@ priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         y.nums[n - 1] = y.nums[0]
         Value { kind: .Double, nums: opt_periodic_slopes(x.nums, y.nums) }
     }
+    else if method == "monoH.FC" { Value { kind: .Double, nums: opt_monohfc_slopes(x.nums, y.nums) } }
+    else if method == "hyman" { Value { kind: .Double, nums: opt_hyman_slopes(x.nums, y.nums)? } }
     else if !approx && method is "fmm" | "natural" { Value { kind: .Double, nums: opt_slopes(x.nums,y.nums,method=="natural") } }
     else { fail Error { message: "invalid interpolation method" } }
     let rule = call.params.lookup("rule") ?? number(1.0)

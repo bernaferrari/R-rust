@@ -133,10 +133,12 @@ priv fn input_compressed(fs: Files, cursor: ReadCursor) -> bool {
 }
 
 priv fn read_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
+    let .Some(index) = partial_arg(names,"con",0) else { fail Error { message: "invalid connection" } }
     if !lines {
-        let .Some(j) = argument(names,"nchars",1) else { fail Error { message: "missing 'nchars' argument" } }
-        let by_bytes = io_flag(args,names,"useBytes",2,false)
+        let .Some(j) = partial_arg(names,"nchars",1) else { fail Error { message: "missing 'nchars' argument" } }
+        let by_bytes = if partial_arg(names,"useBytes",2) is .Some(bi) && args[bi].len() > 0 && !args[bi].is_na(0) {
+            args[bi].numeric_at(0) != 0.0
+        } else { false }
         if args[index].kind == .Raw {
             let data = args[index].nums.map { b => b.to_u8() }
             let pos: u64 = 0

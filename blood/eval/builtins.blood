@@ -1002,7 +1002,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                         for j in 0..cols.len() {
                             let ci = name_index(a.names, col_names[j], false)
                             let src = if ci != NA_INDEX { a.items[ci] } else { a.items[j] }
-                            cols[j] = concatenate([cols[j].clone(), src.clone()], [])?
+                            cols[j] = rbind_column(cols[j].clone(), src.clone())?
                         }
                         total_rows += r
                     }
@@ -1024,7 +1024,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                         for j in 0..nc {
                             let col = Value { kind: a.kind }
                             for ri in 0..nr { append_element(mut col, a, ri + j * nr) }
-                            cols[j] = concatenate([cols[j].clone(), col], [])?
+                            cols[j] = rbind_column(cols[j].clone(), col)?
                         }
                         total_rows += nr
                     }
@@ -1039,7 +1039,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     } else {
                         for j in 0..cols.len() {
                             let item = a.at(j % a.len())
-                            cols[j] = concatenate([cols[j].clone(), item], [])?
+                            cols[j] = rbind_column(cols[j].clone(), item)?
                         }
                         total_rows += 1
                     }
@@ -2068,4 +2068,61 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
     bind_value(mut s,target,key,args[1].clone())?
     s.visible = false
     args[1].clone()
+}
+
+priv fn rbind_column(a: Value, b: Value) -> Value fails { Error } {
+    if a.classes.contains("factor") {
+        let ordered = a.classes.contains("ordered") && b.classes.contains("ordered")
+        let levels = a.levels.clone()
+        let out = Value {
+            kind: .Integer,
+            classes: if ordered { ["ordered", "factor"] } else { ["factor"] },
+            nums: a.nums.clone(),
+            na: a.na.clone(),
+        }
+        if b.classes.contains("factor") {
+            for lbl in b.levels {
+                if !levels.contains(lbl) { levels.push(lbl.clone()) }
+            }
+            for k in 0..b.len() {
+                if b.is_na(k) { append_na(mut out) }
+                else {
+                    let lbl = b.levels[b.nums[k].to_u64() - 1]
+                    let idx = name_index(levels, lbl, false)
+                    out.nums.push((idx + 1).to_f64())
+                }
+            }
+        } else {
+            for k in 0..b.len() {
+                if b.is_na(k) { append_na(mut out) }
+                else {
+                    let lbl = b.text(k)
+                    let idx = name_index(levels, lbl, false)
+                    if idx == NA_INDEX {
+                        levels.push(lbl)
+                        idx = levels.len() - 1
+                    }
+                    out.nums.push((idx + 1).to_f64())
+                }
+            }
+        }
+        out.levels = move levels
+        return out
+    }
+    if a.kind == .Character && b.classes.contains("factor") {
+        let b_char = Value { kind: .Character }
+        for k in 0..b.len() {
+            if b.is_na(k) { append_na(mut b_char) }
+            else { b_char.strings.push(b.levels[b.nums[k].to_u64() - 1].clone()) }
+        }
+        let res = concatenate([a.clone(), b_char], [])?
+        if a.classes.contains("AsIs") { res.classes = a.classes.clone() }
+        return res
+    }
+    if a.classes.contains("AsIs") {
+        let res = concatenate([a.clone(), b.clone()], [])?
+        res.classes = a.classes.clone()
+        return res
+    }
+    concatenate([a.clone(), b.clone()], [])?
 }
