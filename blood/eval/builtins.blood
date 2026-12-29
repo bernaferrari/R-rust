@@ -1150,6 +1150,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         else if is_learning_dispatch(name,args) { PrimitiveGroup.Learning }
         else if is_series_dispatch(name,args) { PrimitiveGroup.Series }
         else if is_calendar_dispatch(name,args) { PrimitiveGroup.Calendar } else { op }
+    if name == "cut" && !args.is_empty() && args[0].classes.contains("dendrogram") {
+        return stats_extended_builtin(mut s, env, "cut.dendrogram", args, names)?
+    }
     if name == "as.list" && !args.is_empty() && args[0].kind == .Environment {
         return lookup_values(mut s,env,"as.list.environment",args,names)?
     }

@@ -53,7 +53,7 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "show" | "summary" => ["object"]
         "predict" | "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
         "vcov" | "logLik" | "update" | "anova" | "BIC" | "nobs" | "formula" | "terms" | "weights" |
-        "df.residual" => ["object"]
+        "df.residual" | "na.omit" => ["object"]
         "AIC" => ["object","k"]
         "confint" => ["object","parm","level"]
         "profile" => ["fitted"]
@@ -215,6 +215,12 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         }
     } else {
         for field in g.formals { if field!="..." { g.signature.push(field.clone()) } }
+    }
+    if g.signature.is_empty() && g.formals == ["..."] {
+        let pf = primitive_signature(key)
+        g.signature = pf.clone()
+        g.formals = pf
+        g.formals.push("...")
     }
     if g.signature.is_empty() { fail Error { message:"a generic must have at least one formal dispatch argument" } }
     let already = has_dispatch_call(s,found.id,"standardGeneric")

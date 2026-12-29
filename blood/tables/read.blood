@@ -265,6 +265,140 @@ priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, commen
     raw_rows
 }
 
+priv fn scan_delimited_rows(source: str, sep_byte: u8, skipped: u64, blank_skip: bool, comment_char: str, quote_chars: str, allow_escapes: bool) -> Vec<(u64, Vec<str>)> {
+    let raw_rows: Vec<(u64, Vec<str>)> = []
+    let comment_byte: u8 = if !comment_char.is_empty() { comment_char.byte(0) } else { 0 }
+    let line_num: u64 = 0
+    let pos: u64 = 0
+    let len = source.len()
+    while pos < len {
+        line_num += 1
+        let fields: Vec<str> = []
+        let had_comment = false
+        let saw_field = false
+        loop {
+            if pos >= len {
+                if saw_field { fields.push("") }
+                break
+            }
+            let b = source.byte(pos)
+            if b == '\n' {
+                pos += 1
+                if saw_field { fields.push("") }
+                break
+            }
+            if b == '\r' {
+                pos += 1
+                if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                if saw_field { fields.push("") }
+                break
+            }
+            if comment_byte != 0 && b == comment_byte {
+                while pos < len && source.byte(pos) != '\n' { pos += 1 }
+                if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                if saw_field { fields.push("") }
+                had_comment = true
+                break
+            }
+            let is_quote = !quote_chars.is_empty() && quote_chars.contains(std.text.from_scalar(b.to_u32()))
+            if is_quote {
+                let q = b
+                pos += 1
+                let field = ""
+                while pos < len {
+                    let cb = source.byte(pos)
+                    if cb == '\n' { line_num += 1 }
+                    if cb == '\\' && pos + 1 < len && (allow_escapes || source.byte(pos + 1) == q || source.byte(pos + 1) == '\\') {
+                        pos += 1
+                        let esc = source.byte(pos)
+                        pos += 1
+                        match esc {
+                            'n' => field.push("\n")
+                            'r' => field.push("\r")
+                            't' => field.push("\t")
+                            'b' => field.push(std.text.from_scalar(8))
+                            '\\' => field.push("\\")
+                            '"' => field.push("\"")
+                            '\'' => field.push("'")
+                            _ => field.push(std.text.from_scalar(esc.to_u32()))
+                        }
+                        continue
+                    }
+                    if cb == q {
+                        if pos + 1 < len && source.byte(pos + 1) == q {
+                            field.push(std.text.from_scalar(q.to_u32()))
+                            pos += 2
+                            continue
+                        }
+                        pos += 1
+                        break
+                    }
+                    let dec = std.text.decode_char(source, pos)
+                    field.push(source[pos..pos + dec.len])
+                    pos += dec.len
+                }
+                fields.push(move field)
+                if pos < len && source.byte(pos) == sep_byte { pos += 1; saw_field = true }
+                else {
+                    if pos < len && source.byte(pos) == '\r' { pos += 1 }
+                    if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                    break
+                }
+            } else {
+                let field = ""
+                while pos < len {
+                    let cb = source.byte(pos)
+                    if cb == sep_byte || cb == '\n' || cb == '\r' { break }
+                    if comment_byte != 0 && cb == comment_byte {
+                        while pos < len && source.byte(pos) != '\n' { pos += 1 }
+                        had_comment = true
+                        break
+                    }
+                    if allow_escapes && cb == '\\' && pos + 1 < len {
+                        pos += 1
+                        let esc = source.byte(pos)
+                        pos += 1
+                        match esc {
+                            'n' => field.push("\n")
+                            'r' => field.push("\r")
+                            't' => field.push("\t")
+                            'b' => field.push(std.text.from_scalar(8))
+                            '\\' => field.push("\\")
+                            '"' => field.push("\"")
+                            '\'' => field.push("'")
+                            _ => field.push(std.text.from_scalar(esc.to_u32()))
+                        }
+                        continue
+                    }
+                    let dec = std.text.decode_char(source, pos)
+                    field.push(source[pos..pos + dec.len])
+                    pos += dec.len
+                }
+                fields.push(move field)
+                if had_comment {
+                    if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                    break
+                }
+                if pos < len && source.byte(pos) == sep_byte { pos += 1; saw_field = true }
+                else {
+                    if pos < len && source.byte(pos) == '\r' { pos += 1 }
+                    if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                    break
+                }
+            }
+        }
+        if line_num <= skipped { continue }
+        let is_blank = fields.is_empty() || (fields.len() == 1 && fields[0].trim().is_empty())
+        if is_blank {
+            if blank_skip { continue }
+            raw_rows.push((line_num, []))
+        } else {
+            raw_rows.push((line_num, move fields))
+        }
+    }
+    raw_rows
+}
+
 priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let sep = io_string(args, names, "sep", 2, match name {
         "read.csv" => ","
@@ -289,6 +423,8 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
     let raw_rows: Vec<(u64, Vec<str>)> = []
     if sep.is_empty() {
         raw_rows = scan_whitespace_rows(source, skipped, blank_skip, comment_char, quote_chars, allow_escapes)
+    } else if quote_chars.contains("'") || quote_chars.is_empty() || allow_escapes {
+        raw_rows = scan_delimited_rows(source, sep.byte(0), skipped, blank_skip, comment_char, quote_chars, allow_escapes)
     } else {
         let data = std.bytes.of_str(source)
         let opts = csv.Options { delimiter: sep.byte(0), strict_quotes: true }

@@ -811,11 +811,13 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
                 }
             } else if family == .Poisson && density && !logged && x >= 8.0 && x <= 1e100 && a > 0.0 && a <= 1e100 {
                 let (e_hi, e_lo) = prob_deviance_dd(x, a)
-                (-prob_stirling(x) - e_hi).exp() * (-e_lo).exp() / (2.0 * std.f64.PI * x).sqrt()
+                let (s_hi, s_lo) = dd_add((-e_hi, -e_lo), (-prob_stirling(x), 0.0))
+                s_hi.exp() * s_lo.exp() / (2.0 * std.f64.PI * x).sqrt()
             } else if family == .Gamma && density && !logged && a >= 8.0 && a <= 1e100 && x > 0.0 && b > 0.0 && x / b <= 1e100 && x / b >= 1e-100 {
                 let s = x / b
                 let (e_hi, e_lo) = prob_deviance_dd(a, s)
-                (-prob_stirling(a) - e_hi).exp() * (-e_lo).exp() * (a / (2.0 * std.f64.PI)).sqrt() / x
+                let (s_hi, s_lo) = dd_add((-e_hi, -e_lo), (-prob_stirling(a), 0.0))
+                s_hi.exp() * s_lo.exp() * (a / (2.0 * std.f64.PI)).sqrt() / x
             } else if family == .Geometric && density && !logged && x > 0.0 && x <= 1e100 && a > 0.0 && a < 1.0 && x == x.floor() {
                 let q = 1.0 - a
                 let prod = dd_mul((x, 0.0), dd_ln(q))

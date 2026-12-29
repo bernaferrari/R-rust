@@ -112,6 +112,9 @@ priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         if specified < 2 {
             fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
         }
+        if !has_count && !(has_from && has_to) {
+            fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
+        }
     }
     if has_from {
         let fi = from_idx ?? 0

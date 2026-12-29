@@ -8,7 +8,7 @@ priv fn stats_extended_name(name: str) -> bool {
         "promax" | "loadings" | "oneway.test" | "drop1" | "drop1.default" | "add1" | "add1.default" | "step" | "factanal" |
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
-        "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" |
+        "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" | "cut.dendrogram" |
         "dendrapply" | "read.ftable" | "estVar" | "SSD" | "ppr" |
         "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
         "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
@@ -98,6 +98,46 @@ priv fn build_dendrogram(merge: Value, height: Value, step: u64) -> Value {
     let node = Value { kind: .List, classes: ["dendrogram"], items: [left, right] }
     node.attrs.insert("height", number(height.numeric_at(step)))
     node
+}
+
+priv fn dend_height(node: Value) -> f64 {
+    if node.attrs.lookup("height") is .Some(hv) && hv.is_numeric() && hv.len() > 0 {
+        hv.numeric_at(0)
+    } else { 0.0 }
+}
+
+priv fn dend_members(node: Value) -> u64 {
+    if node.attrs.lookup("members") is .Some(mv) && mv.is_numeric() && mv.len() > 0 {
+        mv.numeric_at(0).to_u64()
+    } else if node.kind == .List {
+        let total: u64 = 0
+        for child in node.items { total += dend_members(child) }
+        total
+    } else { 1 }
+}
+
+priv fn cut_dend_rec(node: Value, h: f64, mut lower: Vec<Value>, mut branch_id: u64) -> Value {
+    if dend_height(node) <= h || node.kind != .List {
+        lower.push(node.clone())
+        branch_id += 1
+        let leaf = Value { kind: .Integer, nums: [branch_id.to_f64()], classes: ["dendrogram"] }
+        leaf.attrs.insert("members", integer(dend_members(node).to_i64()))
+        leaf.attrs.insert("height", number(h))
+        leaf.attrs.insert("leaf", logical(true))
+        leaf.attrs.insert("label", string("Branch $branch_id"))
+        return leaf
+    }
+    let out = node.clone()
+    let items: Vec<Value> = []
+    let members: u64 = 0
+    for child in node.items {
+        let cut_child = cut_dend_rec(child, h, mut lower, mut branch_id)
+        members += dend_members(cut_child)
+        items.push(cut_child)
+    }
+    out.items = items
+    out.attrs.insert("members", integer(members.to_i64()))
+    out
 }
 
 priv fn invert_square(m: Vec<f64>, p: u64) -> Vec<f64> fails { Error } {
@@ -1150,6 +1190,14 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let merge = model_field(h, "merge")?
             let height = model_field(h, "height")?
             return build_dendrogram(merge, height, height.len() - 1)
+        }
+        "cut.dendrogram" => {
+            let x = args[0]
+            let h = math_arg(args, names, "h", 1, 0.0)?
+            let lower: Vec<Value> = []
+            let branch_id: u64 = 0
+            let upper = cut_dend_rec(x, h, mut lower, mut branch_id)
+            return Value { kind: .List, names: ["upper", "lower"], items: [upper, Value { kind: .List, items: lower }] }
         }
         "order.dendrogram" => {
             let out: Vec<f64> = []

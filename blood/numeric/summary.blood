@@ -195,7 +195,6 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
             let each = args[slots[si]]
             let elen = each.len()
             if elen == 0 { continue }
-            let hit: u64 = 0
             for c in 0..ncols {
                 let col = out_df.items[c].clone()
                 if col.kind != .Double && each.is_numeric() { col = coerce_vector(col, .Double) }
@@ -207,12 +206,12 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
                         let av = col.numeric_at(r)
                         let bv = each.numeric_at(j)
                         if (bv > av) == maximum {
-                            if hit < elen && !each.is_na(hit) {
-                                col.nums[r] = each.numeric_at(hit)
+                            let cell_idx = r + c * nrows
+                            if cell_idx < elen && !each.is_na(cell_idx) {
+                                col.nums[r] = each.numeric_at(cell_idx)
                             } else {
                                 col.mark_na(r)
                             }
-                            hit += 1
                         }
                     } else if a_na && !b_na && remove {
                         col.nums[r] = each.numeric_at(j)
