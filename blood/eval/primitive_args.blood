@@ -1,0 +1,226 @@
+namespace rblood
+
+// Primitive argument metadata from base/R/zzz.R. The two environments
+// hold editable wrapper closures. Invoking a primitive still uses its
+// evaluator entry point and never runs a wrapper to discover arguments.
+priv fn primitive_generics() -> Vec<str> {
+    [
+        "anyNA","as.character","as.complex","as.double","as.environment","as.integer","as.logical","as.call",
+        "as.numeric","as.raw","c","dim","dim<-","dimnames","dimnames<-","is.array",
+        "is.finite","is.infinite","is.matrix","is.na","is.nan","is.numeric","length","length<-",
+        "levels<-","log2","log10","names","names<-","rep","seq.int","xtfrm",
+        "abs","sign","sqrt","floor","ceiling","exp","expm1","log1p",
+        "cos","sin","tan","acos","asin","atan","cosh","sinh",
+        "tanh","acosh","asinh","atanh","cospi","sinpi","tanpi","gamma",
+        "lgamma","digamma","trigamma","cumsum","cumprod","cummax","cummin","cumvar",
+        "!","+","-","*","/","^","%%","%/%",
+        "&","|","==","!=","<","<=",">=",">",
+        "%*%","crossprod","tcrossprod","all","any","sum","prod","max",
+        "min","range","Arg","Conj","Im","Mod","Re","trunc",
+        "log","round","signif"
+    ]
+}
+
+priv fn plain_primitives() -> Vec<str> {
+    [
+        "::",":::","...length","...names","...elt",".C",".Fortran",".Call",
+        ".Call.graphics",".External",".External2",".External.graphics",".Internal",".Primitive",".class2",".isMethodsDispatchOn",
+        ".primTrace",".primUntrace",".subset",".subset2","UseMethod","attr","attr<-","attributes",
+        "attributes<-","baseenv","browser","call","class","class<-",".cache_class","declare",
+        "emptyenv","enc2native","enc2utf8","environment<-","expression","forceAndCall","gc.time","globalenv",
+        "interactive","invisible","is.atomic","is.call","is.character","is.complex","is.double","is.environment",
+        "is.expression","is.function","is.integer","is.language","is.list","is.logical","is.name","is.null",
+        "is.object","is.pairlist","is.raw","is.recursive","is.single","is.symbol","isS4","list",
+        "lazyLoadDBfetch","missing","nargs","nzchar","oldClass","oldClass<-","on.exit","pos.to.env",
+        "proc.time","quote","retracemem","seq_along","seq_len","standardGeneric","storage.mode<-","substitute",
+        "switch","tracemem","unCfillPOSIXlt","unclass","untracemem","Exec","Tailcall"
+    ]
+}
+
+priv fn language_primitives() -> Vec<str> {
+    [
+        "(","{",":","~","<-","<<-","=","[",
+        "[[","[[<-","[<-","@","@<-","$$","$$<-","&&",
+        "||","break","for","function","if","next","repeat","return",
+        "while"
+    ]
+}
+
+priv fn s3_primitive_generics() -> Vec<str> {
+    [
+        "anyNA","as.character","as.complex","as.double","as.environment","as.integer","as.logical","as.call",
+        "as.numeric","as.raw","c","dim","dim<-","dimnames","dimnames<-","is.array",
+        "is.finite","is.infinite","is.matrix","is.na","is.nan","is.numeric","length","length<-",
+        "levels<-","log2","log10","names","names<-","rep","seq.int","xtfrm"
+    ]
+}
+
+priv fn primitive_formals(name: str) -> Option<Value> {
+    match name {
+        "anyNA" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","recursive"],items: [Value { kind: .Missing },logical(false)] })
+        "as.character" | "as.complex" | "as.double" | "as.integer" | "as.logical" | "as.numeric" |
+        "rep" | "trunc" | ".subset" | ".subset2" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","..."],items: Vec.filled(2,Value { kind: .Missing }) })
+        "as.environment" | "as.call" | "as.raw" | "dim" | "dimnames" | "is.array" |
+        "is.finite" | "is.infinite" | "is.matrix" | "is.na" | "is.nan" | "is.numeric" |
+        "length" | "log2" | "log10" | "names" | "xtfrm" | "abs" |
+        "sign" | "sqrt" | "floor" | "ceiling" | "exp" | "expm1" |
+        "log1p" | "cos" | "sin" | "tan" | "acos" | "asin" |
+        "atan" | "cosh" | "sinh" | "tanh" | "acosh" | "asinh" |
+        "atanh" | "cospi" | "sinpi" | "tanpi" | "gamma" | "lgamma" |
+        "digamma" | "trigamma" | "cumsum" | "cumprod" | "cummax" | "cummin" |
+        "cumvar" | "!" | ".class2" | "attributes" | "class" | "enc2native" |
+        "enc2utf8" | "is.atomic" | "is.call" | "is.character" | "is.complex" | "is.double" |
+        "is.environment" | "is.expression" | "is.function" | "is.integer" | "is.language" | "is.list" |
+        "is.logical" | "is.name" | "is.null" | "is.object" | "is.pairlist" | "is.raw" |
+        "is.recursive" | "is.single" | "is.symbol" | "missing" | "oldClass" | "pos.to.env" |
+        "tracemem" | "unCfillPOSIXlt" | "unclass" | "untracemem" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "c" | "declare" | "expression" | "list" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["..."],items: Vec.filled(1,Value { kind: .Missing }) })
+        "dim<-" | "dimnames<-" | "length<-" | "levels<-" | "names<-" | "attributes<-" |
+        "class<-" | "oldClass<-" | "storage.mode<-" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","value"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "seq.int" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["from","to","by","length.out","along.with","..."],items: Vec.filled(6,Value { kind: .Missing }) })
+        "+" | "-" | "*" | "/" | "^" | "%%" |
+        "%/%" | "&" | "|" | "==" | "!=" | "<" |
+        "<=" | ">=" | ">" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["e1","e2"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "%*%" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","y"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "crossprod" | "tcrossprod" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","y","..."],items: [Value { kind: .Missing },Value {},Value { kind: .Missing }] })
+        "all" | "any" | "sum" | "prod" | "max" | "min" |
+        "range" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["...","na.rm"],items: [Value { kind: .Missing },logical(false)] })
+        "Arg" | "Conj" | "Im" | "Mod" | "Re" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["z"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "log" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","base"],items: [Value { kind: .Missing },Value { kind: .Language, items: [symbol("exp"),number(1.0)], strings: ["exp(1)"] }] })
+        "round" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","digits","..."],items: [Value { kind: .Missing },number(0.0),Value { kind: .Missing }] })
+        "signif" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","digits"],items: [Value { kind: .Missing },number(6.0)] })
+        "::" | ":::" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["pkg","name"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "...length" | "...names" | "baseenv" | "emptyenv" | "globalenv" | "interactive" |
+        "nargs" | "proc.time" =>
+            .Some(Value {})
+        "...elt" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["n"],items: Vec.filled(1,Value { kind: .Missing }) })
+        ".C" | ".Fortran" =>
+            .Some(Value { kind: .List,pairlist: true,names: [".NAME","...","NAOK","DUP","PACKAGE","ENCODING"],items: [Value { kind: .Missing },Value { kind: .Missing },logical(false),logical(true),Value { kind: .Missing },Value { kind: .Missing }] })
+        ".Call" | ".Call.graphics" | ".External" | ".External2" | ".External.graphics" =>
+            .Some(Value { kind: .List,pairlist: true,names: [".NAME","...","PACKAGE"],items: Vec.filled(3,Value { kind: .Missing }) })
+        ".Internal" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["call"],items: Vec.filled(1,Value { kind: .Missing }) })
+        ".Primitive" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["name"],items: Vec.filled(1,Value { kind: .Missing }) })
+        ".isMethodsDispatchOn" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["onOff"],items: Vec.filled(1,Value {}) })
+        ".primTrace" | ".primUntrace" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["obj"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "UseMethod" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["generic","object"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "attr" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","which","exact"],items: [Value { kind: .Missing },Value { kind: .Missing },logical(false)] })
+        "attr<-" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","which","value"],items: Vec.filled(3,Value { kind: .Missing }) })
+        "browser" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["text","condition","expr","skipCalls"],items: [string(""),Value {},logical(true),integer(0)] })
+        "call" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["name","..."],items: Vec.filled(2,Value { kind: .Missing }) })
+        ".cache_class" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["class","extends"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "environment<-" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["fun","value"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "forceAndCall" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["n","FUN","..."],items: Vec.filled(3,Value { kind: .Missing }) })
+        "gc.time" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["on"],items: Vec.filled(1,logical(true)) })
+        "invisible" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x"],items: Vec.filled(1,Value {}) })
+        "isS4" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["object"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "lazyLoadDBfetch" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["key","file","compressed","hook"],items: Vec.filled(4,Value { kind: .Missing }) })
+        "nzchar" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","keepNA"],items: [Value { kind: .Missing },logical(false)] })
+        "on.exit" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["expr","add","after"],items: [Value {},logical(false),logical(true)] })
+        "quote" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["expr"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "retracemem" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["x","previous"],items: [Value { kind: .Missing },Value {}] })
+        "seq_along" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["along.with"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "seq_len" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["length.out"],items: Vec.filled(1,Value { kind: .Missing }) })
+        "standardGeneric" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["f","fdef"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "substitute" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["expr","env"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "switch" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["EXPR","..."],items: Vec.filled(2,Value { kind: .Missing }) })
+        "Exec" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["expr","envir"],items: Vec.filled(2,Value { kind: .Missing }) })
+        "Tailcall" =>
+            .Some(Value { kind: .List,pairlist: true,names: ["FUN","..."],items: Vec.filled(2,Value { kind: .Missing }) })
+        _ => .None
+    }
+}
+
+priv fn primitive_environment(mut s: Runtime, label: str) -> Value fails { Error, Jump } {
+    let generic = label == ".GenericArgsEnv"
+    let keys = if generic { primitive_generics() } else { plain_primitives() }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1),label: label.clone() })
+    s.captures += 1
+    for key in keys {
+        if !is_builtin(key) && !is_special(key) { continue }
+        let .Some(params) = primitive_formals(key) else { continue }
+        let body = if generic {
+            let target = if key == "as.numeric" { "as.double" } else { key.clone() }
+            as_call([symbol("UseMethod"),string(target)],[])?
+        } else { Value {} }
+        let fun = build_function(mut s,2,params,body)?
+        store_local(mut s,scope,key,move fun)?
+    }
+    let result = Value { kind: .Environment,id: scope }
+    store_local(mut s,2,label,result.clone())?
+    result
+}
+
+priv fn primitive_name(name: str) -> bool {
+    primitive_formals(name).is_some() || language_primitives().contains(name)
+}
+
+// Check names in direct calls and calls assembled by do.call without
+// evaluating arguments. Operators ignore tags. Dots can name data.
+priv fn check_primitive_tags(name: str, labels: Vec<str>) fails { Error } {
+    let tagged = false
+    for tag in labels { if !tag.is_empty() { tagged = true; break } }
+    // Some primitives own the ordering of arity, forcing and dispatch.
+    if !tagged || name is "anyNA" | "gc.time" | "substitute" | "quote" | "missing" |
+        ".C" | ".Fortran" | ".Call" | ".Call.graphics" | ".External" |
+        ".External2" | ".External.graphics" | ".subset" | ".subset2" | "call" | "switch" |
+        "rep" | "seq.int" | "forceAndCall" | "Tailcall" | "::" | ":::" | "!" { return }
+    let group = s3_group_name(name)
+    if group is "Ops" | "matrixOps" { return }
+    let .Some(params) = primitive_formals(name) else { return }
+    let formals = params.names
+    if formals.get_cloned(0) == .Some("...") { return }
+    let actuals: Vec<Actual> = []
+    for i in 0..labels.len() { actuals.push(Actual { name: labels[i].clone(),promise: i }) }
+    let m = match_arguments(formals,actuals,Vec.filled(labels.len(),false))?
+    let dots = formals.contains("...")
+    for i in 0..labels.len() {
+        if labels[i].is_empty() || m.consumed[i] { continue }
+        if dots && m.slots[0].is_some() { continue }
+        if formals.is_empty() { fail Error { message: "unused argument (${labels[i]})" } }
+        let expected = formals.get_cloned(i) ?? formals[0].clone()
+        fail Error { message: "supplied argument name '${labels[i]}' does not match '$expected'" }
+    }
+}

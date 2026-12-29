@@ -132,7 +132,7 @@ priv fn vector_predicate(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
                 (mode == "any" || mode == storage_name(x.kind) || (mode == "numeric" && x.kind is .Double | .Integer))
         }
         "is.function" => x.kind is .Closure | .Builtin
-        "is.primitive" => x.kind is .Builtin
+        "is.primitive" => x.kind == .Builtin && primitive_name(x.strings.get_cloned(0) ?? "")
         "is.environment" => x.kind is .Environment
         "is.null" => x.kind is .Null
         "is.object" => !x.classes.is_empty()

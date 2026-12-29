@@ -283,8 +283,13 @@ priv fn environment_keys(s: Runtime, id: u64, all: bool) -> Vec<str> {
         // Base primitives are virtual bindings. Include registered exports,
         // constants and interned primitives alongside ordinary binding cells.
         let candidates = package_standard_keys("base")
-        for key in [".handleSimpleError","callCC","letters","LETTERS","T","F",".GlobalEnv",".Machine",".Platform",".Library",".Device",".Devices",".BaseNamespaceEnv",".AutoloadEnv",".Options",".GenericArgsEnv","p.adjust.methods"] {
+        for key in [".handleSimpleError","callCC","letters","LETTERS","T","F",".GlobalEnv",".Machine",".Platform",".Library",".Device",".Devices",".BaseNamespaceEnv",".AutoloadEnv",".Options",".GenericArgsEnv",".ArgsEnv",".S3PrimitiveGenerics","p.adjust.methods"] {
             candidates.push(key.clone())
+        }
+        for family in [plain_primitives(),primitive_generics(),language_primitives()] {
+            for key in family {
+                if is_builtin(key) || is_special(key) { candidates.push(key.clone()) }
+            }
         }
         for key in s.heap.symbols.keys_view() {
             if base_symbol(key) { candidates.push(key.clone()) }

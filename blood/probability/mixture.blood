@@ -202,8 +202,12 @@ priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
         return chi.probability(b/x,!lower)
     }
     let odds = a.ln()+x.ln()-b.ln()
-    let lx = -prob_softplus(-odds)
-    let ly = -prob_softplus(odds)
+    // Compute the smaller ratio directly whenever representable. Very
+    // different scales can make a log/exp round trip lose several ulps.
+    let r = if odds > 0.0 { (b/a)/x } else { (a/b)*x }
+    let direct = r >= 1e-300 && r <= 1.0 && (if odds > 0.0 { b/a } else { a/b }) >= 1e-300
+    let lx = if direct && odds > 0.0 { -r.log1p() } else { -prob_softplus(-odds) }
+    let ly = if direct && odds <= 0.0 { -r.log1p() } else { -prob_softplus(odds) }
     if law.ncp == 0.0 {
         if density {
             let half_a = a / 2.0

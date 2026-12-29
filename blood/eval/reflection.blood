@@ -3,21 +3,13 @@ namespace rblood
 priv fn builtin_formals(name: str) -> Option<Value> {
     let missing = Value { kind: .Missing }
     match name {
-        "invisible" => .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [Value {}] })
-        "c" => .Some(Value { kind: .List, pairlist: true, names: ["..."], items: [missing] })
-        "sum" => .Some(Value { kind: .List, pairlist: true, names: ["...", "na.rm"], items: [missing, logical(false)] })
-        "length" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "sqrt" | "exp" | "missing" =>
-            .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [missing] })
-        "seq_len" => .Some(Value { kind: .List, pairlist: true, names: ["length.out"], items: [missing] })
-        "seq_along" => .Some(Value { kind: .List, pairlist: true, names: ["along.with"], items: [missing] })
         "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
         "identical" => .Some(Value {
             kind: .List, pairlist: true,
             names: ["x", "y", "num.eq", "single.NA", "attrib.as.set", "ignore.bytecode", "ignore.environment", "ignore.srcref", "extptr.as.ref"],
             items: [missing.clone(), missing, logical(true), logical(true), logical(true), logical(true), logical(false), logical(true), logical(false)]
         })
-        "nargs" => .Some(Value { kind: .List, pairlist: true })
-        _ => .None
+        _ => primitive_formals(name)
     }
 }
 

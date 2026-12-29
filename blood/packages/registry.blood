@@ -418,6 +418,8 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
         }
         if ns.name == "tools" {
+            store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?
+            ns.symbols.push("langElts")
             let _ = eval_text(mut s, ns.scope, ".print.via.format <- function(x, ...) { writeLines(format(x, ...)); invisible(x) }")?
             let _ = eval_text(mut s, ns.scope, ".deparseTrim <- function(expr, cutoff = 30L) { res <- deparse(expr); if (length(res) > 1L) { if (res[[1L]] == '{') { exprs <- sub('^[ \t]*', '', res[c(-1L, -length(res))]); res <- paste0('{', paste(exprs, collapse = '; '), '}') } else res <- paste(res[[1L]], ' ...') }; if (nchar(res) > cutoff) paste(substr(res, 1L, cutoff), ' ...') else res }")?
             let _ = eval_text(mut s, ns.scope, "assertCondition <- function(expr, ..., .exprString = .deparseTrim(substitute(expr), cutoff = 30L), verbose = FALSE) { getConds <- function(expr) { conds <- list(); withCallingHandlers(tryCatch(expr, error = function(e) conds <<- c(conds, list(e))), warning = function(w) { conds <<- c(conds, list(w)); tryInvokeRestart('muffleWarning') }, condition = function(cond) conds <<- c(conds, list(cond))); conds }; conds <- c(...); .Wanted <- if (length(conds)) paste(conds, collapse = ' or ') else 'any condition'; res <- getConds(expr); if (length(res)) { if (is.null(conds)) invisible(res) else { ii <- vapply(res, function(cond) any(class(cond) %in% conds), NA); if (any(ii)) invisible(res) else { .got <- unique(unlist(lapply(res, function(obj) class(obj)[[1L]]))); stop(gettextf('Got %s in evaluating %s; wanted %s', paste(.got, collapse = ', '), .exprString, .Wanted), domain = NA) } } } else stop(gettextf('Failed to get %s in evaluating %s', .Wanted, .exprString), domain = NA) }")?
@@ -483,6 +485,9 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
 }
 
 priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal: bool) -> Value fails { Error, Jump } {
+    if ns.standard && internal && ns.name == "methods" && key == ".BasicFunsList" {
+        return basic_functions(mut s)?
+    }
     if ns.standard && internal && key.starts_with("C_") {
         if find_routine(s,ns.name,key,.None)? is .Some(i) { return routine_descriptor(s.routines[i]) }
     }

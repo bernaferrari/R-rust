@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn s3_group_name(name: str) -> str {
-    if name == "%*%" { return "matrixOps" }
+    if name is "%*%" | "crossprod" | "tcrossprod" { return "matrixOps" }
     let group = formal_group(name)
     if group is "Compare" | "Arith" | "Logic" { return "Ops" }
     if group == "Math2" { return "Math" }
@@ -11,7 +11,7 @@ priv fn s3_group_name(name: str) -> str {
 priv fn s3_primitive(name: str) -> bool {
     name is "conditionMessage" | "conditionCall" | "format" | "print" | "summary" | "as.character" | "as.numeric" | "as.double" |
         "as.integer" | "as.logical" | "as.complex" | "as.raw" | "as.list" | "as.vector" |
-        "as.matrix" | "as.data.frame" | "as.factor" | "as.environment" | "is.na" |
+        "as.call" | "is.matrix" | "is.array" | "as.matrix" | "as.data.frame" | "as.factor" | "as.environment" | "is.na" |
         "is.na<-" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" | "is.numeric" |
         "mean" | "median" | "quantile" | "plot" | "predict" | "months" | "weekdays" |
         "quarters" | "as.Date" | "as.POSIXct" | "as.POSIXlt" | "seq" | "rep" | "sort" |
@@ -81,10 +81,11 @@ priv fn primitive_actuals(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec
 priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error, Jump } {
     if name == s.methods.s3_bypass { s.methods.s3_bypass = ""; return .None }
     if args.is_empty() { return .None }
-    let group = s3_group_name(name)
+    let generic = if name == "seq.int" { "seq" } else { name.clone() }
+    let group = s3_group_name(generic)
     let ops = group is "Ops" | "matrixOps"
     let multiple = name is "c" | "cbind" | "rbind"
-    if group.is_empty() && !s3_primitive(name) { return .None }
+    if group.is_empty() && !s3_primitive(generic) { return .None }
     let first: u64 = 0
     if group == "Summary" {
         while first < args.len() && names.get_cloned(first) == .Some("na.rm") { first += 1 }
@@ -99,7 +100,7 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     }
     let operands: Vec<Vec<str>> = []
     let candidate: Option<S3Method> = .None
-    if !classes.is_empty() { candidate = s3_select(mut s,env,name,group,classes,0,group.is_empty())? }
+    if !classes.is_empty() { candidate = s3_select(mut s,env,generic,group,classes,0,group.is_empty())? }
     if ops {
         operands.push(classes.clone())
         if args.len() == 2 {
@@ -163,7 +164,7 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         s.code.push(rblood.syntax.Node { kind: .Call, offset: 0, args: call_args, names: non_na_names })
         inv = .Some(cid)
     }
-    let state = Dispatch { generic: name.clone(),group,classes,actuals,operands,call_env: env,
+    let state = Dispatch { generic,group,classes,actuals,operands,call_env: env,
         invocation: inv,primitive: true }
     .Some(s3_invoke(mut s,move state,hit)?)
 }

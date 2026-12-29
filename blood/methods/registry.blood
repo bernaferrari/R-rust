@@ -3,6 +3,7 @@ namespace rblood
 priv struct MethodRegistry {
     enabled: bool = true
     extensions: Map<str,Vec<str>> = Map.new()
+    basic: Map<str,Value> = Map.new()
     generics: Map<str,FormalGeneric> = Map.new()
     coercions: Map<str,Map<str,Value>> = Map.new()
     replacements: Map<str,Map<str,Value>> = Map.new()
@@ -50,6 +51,9 @@ priv fn primitive_signature(name: str) -> Vec<str> {
     match name {
         "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "%*%" | "==" | "!=" | "<" | ">" | "<=" | ">=" |
         "&" | "|" | "Ops" | "Compare" | "Arith" | "Logic" => ["e1","e2"]
+        "Re" | "Im" | "Mod" | "Arg" | "Conj" => ["z"]
+        "seq.int" => ["from"]
+        "crossprod" | "tcrossprod" => ["x","y"]
         "show" | "summary" => ["object"]
         "predict" | "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
         "vcov" | "logLik" | "update" | "anova" | "BIC" | "nobs" | "formula" | "terms" | "weights" |

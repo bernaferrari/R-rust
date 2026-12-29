@@ -138,9 +138,41 @@ priv fn poly_lg1p(u: f64) -> f64 {
     acc
 }
 
+// log Gamma(1+a+b) - log Gamma(1+a) - log Gamma(1+b) for
+// a+b <= 1/2. Remove the first four factors of the Euler product.
+// The remaining coefficients are (-1)^k zeta(k,5)/k for k=2..19.
+// Mixed powers avoid subtracting nearly equal values for unequal shapes.
+priv fn beta_small_normalizer(a: f64, b: f64) -> f64 {
+    let weights: [f64;18] = [
+        0.11066147786855766,-0.008131622040852417,0.0008928261746981281,
+        -0.00011719326118427333,1.7029874494381083e-05,-2.642122120744157e-06,
+        4.289523257458498e-07,-7.198504347761753e-08,1.2386569324880043e-08,
+        -2.173297353293997e-09,3.8727000949893895e-10,-6.988022376862925e-11,
+        1.2740019828455195e-11,-2.3426713081166198e-12,4.3389892494301903e-13,
+        -8.085962995380276e-14,1.5148216571801548e-14,-2.850810215871053e-15
+    ]
+    let total = a+b
+    let ab = a*b
+    let sum = 0.0
+    for i in 1..=4 {
+        let n = i.to_f64()
+        sum += (ab/(n*(n+total))).log1p()
+    }
+    let mixed = 0.0
+    let u = ab
+    let v = ab
+    for i in 0..18 {
+        mixed = total*mixed+u+v
+        sum += mixed*weights[i]
+        u *= a
+        v *= b
+    }
+    sum
+}
+
 priv fn prob_beta_linear_tiny_b(x: f64, a: f64, b: f64) -> f64 {
     let u = 1.0 + a
-    let lg_diff = if b < 1e-4 {
+    let lg_diff = if a+b <= 0.5 { beta_small_normalizer(a,b) } else if b < 1e-4 {
         b * (psi_value(u, 0.0) + b * (0.5 * psi_value(u, 1.0) + (b / 6.0) * psi_value(u, 2.0))) - poly_lg1p(b)
     } else {
         log_gamma(u + b) - log_gamma(u) - log_gamma(1.0 + b)
@@ -255,6 +287,26 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if ly < -30.0 && a > 1e16 * std.num.max(1.0, b * b) && b > 0.0 && b.is_finite() && a.is_finite() {
         return prob_gamma_log_x(ly + a.ln(), b, !lower)
     }
+    if a+b <= 0.5 && (lx < -1.2 || ly < -1.2) {
+        let flip = ly < lx
+        let small = if flip { b } else { a }
+        let other = if flip { a } else { b }
+        let log_x = if flip { ly } else { lx }
+        let z = log_x.exp()
+        let coef = 1.0
+        let sum = 0.0
+        for i in 1..=48 {
+            let k = i.to_f64()
+            coef *= ((k-other)/k)*z
+            let term = coef/(small+k)
+            sum += term
+            if term <= 1e-16*sum { break }
+        }
+        let ratio = if small <= other { -(small/other).log1p() }
+            else { other.ln()-small.ln()-(other/small).log1p() }
+        let lp = ratio+beta_small_normalizer(small,other)+small*log_x+(small*sum).log1p()
+        return log_tail(lp,lower != flip)
+    }
     let reflect = lx+(b+1.0).ln() > ly+(a+1.0).ln()
     let left = if reflect { b } else { a }
     let right = if reflect { a } else { b }
@@ -316,12 +368,30 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
         }
     }
     let c: f64 = 1.0
-    let d = 1.0/nonzero_fraction(1.0-(left*z+right*z)/(left+1.0))
+    // For skewed tails near one, 1 + odd loses most of its significant
+    // digits. Combine each even/odd pair before division and form the
+    // small complement from the original log probability.
+    let paired = z > 0.75 && right < 8.0
+    let q = if reflect { -ly.expm1() } else { -lx.expm1() }
+    let initial = if paired { q+z*((1.0-right)/(left+1.0)) }
+        else { 1.0-(left*z+right*z)/(left+1.0) }
+    let d = 1.0/nonzero_fraction(initial)
     let fraction = d
     for i in 1..=40000 {
         let k = i.to_f64()
         let n = left+2.0*k
         let even = (k/(n-1.0))*((right-k)*z/n)
+        if paired {
+            let gap = q+z*(k/n+((left+k)/n)*((k+1.0-right)/(n+1.0)))
+            let u = even/c
+            let v = even*d
+            let correction = (gap+u)/nonzero_fraction(gap+v)
+            c = nonzero_fraction((gap+u)/(1.0+u))
+            d = (1.0+v)/nonzero_fraction(gap+v)
+            fraction *= correction
+            if (correction-1.0).abs() < 1e-15 { return log_tail(scale+fraction.ln(),lower != reflect) }
+            continue
+        }
         let odd = -((left+k)/n)*((left*z+right*z+k*z)/(n+1.0))
         c = nonzero_fraction(1.0+even/c)
         d = 1.0/nonzero_fraction(1.0+even*d)

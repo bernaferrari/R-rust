@@ -102,17 +102,22 @@ priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec
 }
 
 priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { Error, Jump } {
-    let .Some(g) = s.methods.generics.lookup(key) else { fail Error { message:"call to standardGeneric(\"$key\") apparently not from the body of that generic function" } }
+    let registered = s.methods.generics.lookup(key)
+    if registered.is_none() && env < s.frames.len() && s.methods.basic.get_view(key) is .Some(wrapper) &&
+        s.frames[env].function_id == .Some(wrapper.id) { registered = .Some(effective_primitive(s,key)) }
+    let .Some(g) = registered else { fail Error { message:"call to standardGeneric(\"$key\") apparently not from the body of that generic function" } }
     if env==0 || env>=s.frames.len() || s.frames[env].function_id.is_none() {
         fail Error { message:"'standardGeneric' called from outside a generic function" }
     }
     let actuals = s.frames[env].actuals.clone()
     let target: Vec<str> = []
     for field in g.signature {
-        let binding = s.frames[env].locals.lookup(field)
+        let formal = if g.primitive && key == "%*%" { if field == "e1" { "x" } else { "y" } }
+            else if g.primitive && key == "!" && field == "e1" { "x" } else { field.clone() }
+        let binding = s.frames[env].locals.lookup(formal)
         if binding.is_none() { target.push("missing"); continue }
         if binding is .Some(.Lazy(id)) && s.promises[id].absent { target.push("missing"); continue }
-        let x = lookup_symbol(mut s,env,field,false)?
+        let x = lookup_symbol(mut s,env,formal,false)?
         target.push(class_names(x).get_cloned(0) ?? "ANY")
     }
     let methods = inherited_methods(s,g,target,true)

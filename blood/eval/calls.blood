@@ -276,6 +276,7 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
     if mapping_name(name) { return mapping_call(mut s,env,call,name)? }
     if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }
     if is_special(name) { return special(mut s,env,call,name)? }
+    check_primitive_tags(name,call.names)?
     if stored_primitive(s,env,name,call)? is .Some(value) {
         s.visible = true
         return value.clone()
@@ -321,6 +322,10 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             if nargs == 1 && x_pos.is_none() {
                 let lbl = call.names[0]
                 fail Error { message: "supplied argument name '$lbl' does not match 'x'" }
+            }
+            if x_pos.is_none() && unused_pos is .Some(ui) {
+                let rhs = syntax_text(s,call.args[ui+1],0)
+                fail Error { message: "unused argument ($unused_name = $rhs)" }
             }
             if x_pos is .Some(xi) && s.code[call.args[xi + 1]].kind is .Missing {
                 fail Error { message: "argument 1 is empty" }

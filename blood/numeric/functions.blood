@@ -26,6 +26,7 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         _ => ""
     }
     let first = match name {
+        "Arg" | "Conj" | "Im" | "Mod" | "Re" => "z"
         "atan2" => "y"
         "choose" | "lchoose" => "n"
         "beta" | "lbeta" => "a"

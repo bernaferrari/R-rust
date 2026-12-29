@@ -1,0 +1,66 @@
+namespace rblood
+
+// S4 dispatch needs a named first operand even when the primitive accepts
+// dots. Extraction and replacement also have explicit indexing formals.
+priv fn basic_parameters(key: str) -> Option<Value> {
+    let fields: Vec<str> = match key {
+        "$$" => ["x","name"]
+        "$$<-" => ["x","name","value"]
+        "[" => ["x","i","j","...","drop"]
+        "[[" => ["x","i","j","..."]
+        "[<-" | "[[<-" => ["x","i","j","...","value"]
+        "c" => ["x","..."]
+        "sum" | "prod" | "min" | "max" | "range" | "all" | "any" => ["x","...","na.rm"]
+        "as.vector" => ["x","mode"]
+        "unlist" => ["x","recursive","use.names"]
+        "lengths" => ["x","use.names"]
+        _ => {
+            if !primitive_generics().contains(key) { return .None }
+            return primitive_formals(key)
+        }
+    }
+    let items = Vec.filled(fields.len(),Value { kind: .Missing })
+    for i in 0..fields.len() {
+        match fields[i] {
+            "na.rm" => items[i] = logical(false)
+            "recursive" | "use.names" | "drop" => items[i] = logical(true)
+            "mode" => items[i] = string("any")
+            _ => {}
+        }
+    }
+    .Some(Value { kind: .List,pairlist: true,names: fields,items })
+}
+
+priv fn basic_generic(mut s: Runtime, key: str) -> Option<Value> fails { Error, Jump } {
+    if s.methods.basic.lookup(key) is .Some(fun) { return .Some(fun) }
+    if !is_builtin(key) && !is_special(key) { return .None }
+    let .Some(params) = basic_parameters(key) else { return .None }
+    let body = as_call([symbol("standardGeneric"),string(key)],[])?
+    let fun = build_function(mut s,2,params,body)?
+    let signature = primitive_signature(key)
+    fun.s4 = true
+    fun.classes = ["standardGeneric"]
+    fun.attrs.insert("signature",Value { kind: .Character,strings: signature })
+    fun.attrs.insert("generic",string(key))
+    fun.attrs.insert("package",string("base"))
+    fun.attrs.insert("default",Value { kind: .Builtin,strings: [key.clone()] })
+    let group = formal_group(key)
+    if !group.is_empty() { fun.attrs.insert("group",string(group)) }
+    s.methods.basic.insert(key.clone(),fun.clone())
+    .Some(move fun)
+}
+
+priv fn basic_functions(mut s: Runtime) -> Value fails { Error, Jump } {
+    let keys = primitive_generics()
+    keys.append_cloned(plain_primitives())
+    keys.append_cloned(language_primitives())
+    keys.append_cloned(["unlist","as.vector","lengths"])
+    let result = Value { kind: .List }
+    for key in keys {
+        if key == "as.double" || (!is_builtin(key) && !is_special(key)) { continue }
+        result.names.push(key.clone())
+        let fun = basic_generic(mut s,key)?
+        result.items.push(fun ?? logical(false))
+    }
+    result
+}

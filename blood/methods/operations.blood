@@ -147,6 +147,9 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     }
     let optional = io_flag(args,names,"optional",std.u64.MAX,false)
     let registered = s.methods.generics.lookup(key)
+    if name == "getGeneric" && (registered.is_none() || (registered is .Some(entry) && entry.primitive)) {
+        if basic_generic(mut s,key)? is .Some(fun) { return fun }
+    }
     if registered.is_none() && !formal_group(key).is_empty() && name is "selectMethod" | "hasMethod" {
         registered = .Some(effective_primitive(s,key))
     }

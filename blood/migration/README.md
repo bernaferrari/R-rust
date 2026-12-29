@@ -2,7 +2,7 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 511 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 517 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
 updated local variable after stepping. Lint reported 120 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
@@ -19,7 +19,7 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 106 of 110 runtime fixture scripts and 41 of 69
+The standalone CLI completed 106 of 110 runtime fixture scripts and 42 of 69
 upstream scripts with exit status zero. Four of the latter exited early on
 the offline DNS check. These counts measure script exits with no preloaded
 harness and a 28-second per-script timeout. They do not compare output.
@@ -28,8 +28,18 @@ matrix extraction and replacement. `utf8.R` exceeds the default five million
 steps and completes with `--max-steps 25000000`. The `reg-IO2.R` script
 also completes with `--import ../r-source/tests/WinUnicode.dat /WinUnicode.dat`.
 
-`reg-large.R` expects the GNU
-LOESS workspace limit to reject a single standard error prediction on
+The upstream `primitives.R` script completes. It checks S3 dispatch, base
+primitive enumeration, S4 registration and argument names. The strict beta
+script passes the skewed quantile and F-distribution checks. It stops on
+one of two rounded log probabilities outside the script’s tolerance.
+For integer shapes, the beta CDF equals the binomial upper tail starting
+at `a` in `a + b - 1` trials. Summing the integer numerators for each
+of the 50 cases with denominator 512 and then taking the logarithm gave
+a maximum relative difference below 8e-16 from Blood. For example,
+`pbeta(370/512, 3700, 28, log.p=TRUE)` gives -1079.069498119318.
+The script compares it with -1079.069 at relative tolerance 2e-7.
+
+`reg-large.R` expects the GNU LOESS workspace limit to reject a single standard error prediction on
 42,000 observations.
 Blood accumulates the influence of each vertex separately and completes
 that prediction without the large workspace.
