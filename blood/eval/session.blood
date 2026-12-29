@@ -445,7 +445,8 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
     if name is "persp" | "pairs" | "pairs.default" | "contour" | "contour.default" | "filled.contour" |
         "stripchart" | "dotchart" | "stars" | "sunflowerplot" | "smoothScatter" | "mosaicplot" |
-        "spineplot" | "cdplot" | "assocplot" | "fourfoldplot" | "coplot" | "polypath" | "xspline" {
+        "spineplot" | "cdplot" | "assocplot" | "fourfoldplot" | "coplot" | "polypath" | "xspline" |
+        "axis.Date" | "axis.POSIXct" {
         package_library_setup(mut s)?
         let paths = s.lib_paths.clone()
         let gfx_ns = package_load(mut s, "graphics", paths)?

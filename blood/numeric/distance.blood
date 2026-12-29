@@ -47,31 +47,104 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
         return x.clone()
     }
     if x.classes.contains("data.frame") {
-        if x.items.len() != x.names.len() { fail Error { message: "invalid data frame" } }
+        if !x.names.is_empty() && x.items.len() != x.names.len() { fail Error { message: "invalid data frame" } }
+        let nr = frame_rows(x)
         if x.items.is_empty() {
-            return Value { kind: .Logical, dim: [frame_rows(x), 0] }
+            return Value { kind: .Logical, dim: [nr, 0] }
+        }
+        let has_nested = false
+        for column in x.items {
+            if column.classes.contains("data.frame") || column.dim.len() == 2 { has_nested = true; break }
+        }
+        if !has_nested && x.names.len() == x.items.len() {
+            let columns: Vec<Value> = []
+            for column in x.items {
+                if column.classes.contains("factor") { columns.push(coerce_vector(column,.Character)) }
+                else { columns.push(column.clone()) }
+            }
+            let result = bind_arrays(columns,x.names,false)?
+            if x.attrs.get_view("row.names") is .Some(labels) && result.dim.len() == 2 {
+                let automatic = labels.kind == .Integer
+                for i in 0..labels.len() {
+                    if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
+                }
+                let r_val = if automatic { Value {} } else { coerce_vector(labels, .Character) }
+                let c_val = Value {
+                    kind: .Character,
+                    strings: x.names.clone(),
+                    na: x.name_na.clone(),
+                    bytes: x.name_bytes.clone(),
+                    latin1: x.name_latin1.clone(),
+                    raw_strings: x.name_raw.clone(),
+                }
+                result.attrs.insert("dimnames", Value { kind: .List, items: [r_val, c_val] })
+            }
+            return result
         }
         let columns: Vec<Value> = []
-        for column in x.items {
-            if column.classes.contains("factor") { columns.push(coerce_vector(column,.Character)) }
-            else { columns.push(column.clone()) }
+        let cnames: Vec<str> = []
+        for j in 0..x.items.len() {
+            let outer = x.names.get_cloned(j) ?? ""
+            let col = x.items[j]
+            if col.classes.contains("data.frame") {
+                let sub = as_data_matrix(col)?
+                if sub.dim.len() == 2 && sub.dim[1] == 0 { continue }
+                let sc = if sub.dim.len() == 2 { sub.dim[1] } else { 1 }
+                let snr = if sub.dim.len() == 2 { sub.dim[0] } else { sub.len() }
+                let sub_cn = axis_labels(sub, 1)
+                for k in 0..sc {
+                    columns.push(gather(sub, Vec.from_fn(snr) { i => i + k * snr }, false))
+                    let inner_nm = sub_cn.get_cloned(k) ?? ""
+                    let cname = if sc == 1 {
+                        if !outer.is_empty() { outer.clone() } else { inner_nm }
+                    } else if !outer.is_empty() && !inner_nm.is_empty() {
+                        "$outer.$inner_nm"
+                    } else if !inner_nm.is_empty() {
+                        inner_nm
+                    } else {
+                        "${k + 1}"
+                    }
+                    cnames.push(move cname)
+                }
+            } else if col.dim.len() == 2 {
+                let snr = col.dim[0]
+                let sc = col.dim[1]
+                if sc == 0 { continue }
+                let sub_cn = axis_labels(col, 1)
+                for k in 0..sc {
+                    columns.push(gather(col, Vec.from_fn(snr) { i => i + k * snr }, false))
+                    let inner_nm = sub_cn.get_cloned(k) ?? ""
+                    let cname = if sc == 1 {
+                        if !outer.is_empty() { outer.clone() } else { inner_nm }
+                    } else if !outer.is_empty() && !inner_nm.is_empty() {
+                        "$outer.$inner_nm"
+                    } else if !inner_nm.is_empty() {
+                        inner_nm
+                    } else {
+                        "${k + 1}"
+                    }
+                    cnames.push(move cname)
+                }
+            } else {
+                if col.classes.contains("factor") { columns.push(coerce_vector(col, .Character)) }
+                else { columns.push(col.clone()) }
+                cnames.push(move outer)
+            }
         }
-        let result = bind_arrays(columns,x.names,false)?
-        if x.attrs.get_view("row.names") is .Some(labels) && result.dim.len() == 2 {
-            let automatic = labels.kind == .Integer
-            for i in 0..labels.len() {
-                if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
+        if columns.is_empty() {
+            return Value { kind: .Logical, dim: [nr, 0] }
+        }
+        let result = bind_arrays(columns, cnames.clone(), false)?
+        if result.dim.len() == 2 {
+            let r_val = Value {}
+            if x.attrs.get_view("row.names") is .Some(labels) {
+                let automatic = labels.kind == .Integer
+                for i in 0..labels.len() {
+                    if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
+                }
+                if !automatic { r_val = coerce_vector(labels, .Character) }
             }
-            let r_val = if automatic { Value {} } else { coerce_vector(labels, .Character) }
-            let c_val = Value {
-                kind: .Character,
-                strings: x.names.clone(),
-                na: x.name_na.clone(),
-                bytes: x.name_bytes.clone(),
-                latin1: x.name_latin1.clone(),
-                raw_strings: x.name_raw.clone(),
-            }
-            result.attrs.insert("dimnames", Value { kind: .List, items: [r_val, c_val] })
+            result.attrs.insert("dimnames", Value { kind: .List, items: [r_val, Value { kind: .Character, strings: cnames }] })
         }
         return result
     }

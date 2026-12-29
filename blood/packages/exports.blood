@@ -86,7 +86,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
             "getValidity","hasMethod","hasMethods","initialize","isClass","isClassDef","isClassUnion",
             "isGeneric","isGroup","isSealedClass","isVirtualClass","kronecker","matrixOps","packageSlot","packageSlot<-",
-            "prototype","removeClass","removeGeneric","removeMethod","representation","selectMethod",
+            "prototype","removeClass","removeGeneric","removeMethod","representation","sealClass","selectMethod",
             "selectSuperClasses","setAs","setClassUnion","setDataPart","setGeneric","setGroupGeneric",
             "setIs","setMethod","setOldClass","setReplaceMethod","setValidity","show",
             "showClass","showMethods","signature","slot<-",

@@ -16,7 +16,11 @@ priv fn model_add(mut fit: Value, key: str, move field: Value) {
 priv fn weighted_lm_fit(x: Value, y: Value, weights: Value, offset: Value) -> Value fails { Error } {
     if weights.kind == .Null && offset.kind == .Null { return lm_fit(x,y)? }
     let (n,p) = matrix_shape(x)?
-    if !finite_design(x) || !finite_design(y) || y.len() != n { fail Error { message: "invalid design or response" } }
+    let multi = y.dim.len() == 2
+    let k: u64 = if multi { y.dim[1] } else { 1 }
+    if !finite_design(x) || !finite_design(y) || (if multi { y.dim[0] } else { y.len() }) != n {
+        fail Error { message: "invalid design or response" }
+    }
     let w = model_vector(weights,n,1.0)?
     let offsets = model_vector(offset,n,0.0)?
     let positive: Vec<u64> = []
@@ -27,27 +31,59 @@ priv fn weighted_lm_fit(x: Value, y: Value, weights: Value, offset: Value) -> Va
     let m = positive.len()
     if m == 0 { fail Error { message: "no nonzero weights" } }
     let design = Value { kind: .Double, nums: Vec.with_capacity(m*p), dim: [m,p] }
-    let response = Value { kind: .Double, nums: Vec.with_capacity(m) }
+    let response = if multi {
+        Value { kind: .Double, nums: Vec.with_capacity(m*k), dim: [m,k] }
+    } else {
+        Value { kind: .Double, nums: Vec.with_capacity(m) }
+    }
     let row_names: Vec<str> = []
-    for i in positive {
-        response.nums.push((y.nums[i]-offsets.nums[i])*w.nums[i].sqrt())
-        if i < y.names.len() { row_names.push(y.names[i].clone()) }
+    for c in 0..k {
+        for i in positive {
+            response.nums.push((y.nums[i+c*n]-offsets.nums[i])*w.nums[i].sqrt())
+            if c == 0 && i < y.names.len() { row_names.push(y.names[i].clone()) }
+        }
     }
     for j in 0..p {
         for i in positive { design.nums.push(x.nums[i+n*j]*w.nums[i].sqrt()) }
     }
     label_matrix(mut design, move row_names, axis_labels(x,1))
+    if multi {
+        let y_rnames = axis_labels(y, 0)
+        let sub_rnames: Vec<str> = []
+        if !y_rnames.is_empty() {
+            for i in positive { if i < y_rnames.len() { sub_rnames.push(y_rnames[i].clone()) } }
+        }
+        label_matrix(mut response, sub_rnames, axis_labels(y, 1))
+    }
     let fit = lm_fit(design,response)?
     let coefficients = model_field(fit,"coefficients")?
-    let fitted = Value { kind: .Double, nums: offsets.nums.clone(), names: y.names.clone() }
-    let residuals = Value { kind: .Double, nums: Vec.with_capacity(n), names: y.names.clone() }
-    for j in 0..p {
-        if coefficients.is_na(j) { continue }
-        for i in 0..n { fitted.nums[i] += coefficients.nums[j]*x.nums[i+j*n] }
+    if multi {
+        let fitted = Value { kind: .Double, dim: [n,k], nums: Vec.filled(n*k, 0.0) }
+        let residuals = Value { kind: .Double, dim: [n,k], nums: Vec.with_capacity(n*k) }
+        for c in 0..k {
+            for i in 0..n { fitted.nums[i+c*n] = offsets.nums[i] }
+            for j in 0..p {
+                if coefficients.is_na(j+c*p) { continue }
+                for i in 0..n { fitted.nums[i+c*n] += coefficients.nums[j+c*p]*x.nums[i+j*n] }
+            }
+            for i in 0..n { residuals.nums.push(y.nums[i+c*n]-fitted.nums[i+c*n]) }
+        }
+        label_matrix(mut fitted, axis_labels(y, 0), axis_labels(y, 1))
+        label_matrix(mut residuals, axis_labels(y, 0), axis_labels(y, 1))
+        fit.items[1] = residuals
+        fit.items[4] = fitted
+        fit.classes = ["mlm", "lm"]
+    } else {
+        let fitted = Value { kind: .Double, nums: offsets.nums.clone(), names: y.names.clone() }
+        let residuals = Value { kind: .Double, nums: Vec.with_capacity(n), names: y.names.clone() }
+        for j in 0..p {
+            if coefficients.is_na(j) { continue }
+            for i in 0..n { fitted.nums[i] += coefficients.nums[j]*x.nums[i+j*n] }
+        }
+        for i in 0..n { residuals.nums.push(y.nums[i]-fitted.nums[i]) }
+        fit.items[1] = residuals
+        fit.items[4] = fitted
     }
-    for i in 0..n { residuals.nums.push(y.nums[i]-fitted.nums[i]) }
-    fit.items[1] = residuals
-    fit.items[4] = fitted
     fit.items[5] = x.attrs.lookup("assign") ?? Value {}
     if weights.kind != .Null { model_add(mut fit,"weights",move w) }
     if offset.kind != .Null { model_add(mut fit,"offset",move offsets) }

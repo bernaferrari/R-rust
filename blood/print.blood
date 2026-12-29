@@ -315,10 +315,53 @@ priv fn print_frame(mut out: str, v: Value, options: PrintOptions) {
     rows.truncate(count)
     let columns: Vec<Fields> = []
     for j in 0..v.items.len() {
-        let col = print_fields(v.items[j], 0, std.num.min(count,v.items[j].len()), true, options)
-        col.title = v.names.get_cloned(j) ?? ""
-        col.width = std.num.max(col.width, std.text.str_width(col.title))
-        columns.push(move col)
+        let outer = v.names.get_cloned(j) ?? ""
+        let item = v.items[j]
+        if item.classes.contains("data.frame") {
+            let inner_cols = item.items.len()
+            for k in 0..inner_cols {
+                let inner_nm = item.names.get_cloned(k) ?? ""
+                let title = if inner_cols == 1 {
+                    if !outer.is_empty() { outer.clone() } else { inner_nm.clone() }
+                } else if !outer.is_empty() && !inner_nm.is_empty() {
+                    "$outer.$inner_nm"
+                } else if !inner_nm.is_empty() {
+                    inner_nm.clone()
+                } else {
+                    outer.clone()
+                }
+                let col = print_fields(item.items[k], 0, std.num.min(count, item.items[k].len()), true, options)
+                col.title = move title
+                col.width = std.num.max(col.width, std.text.str_width(col.title))
+                columns.push(move col)
+            }
+        } else if item.dim.len() == 2 {
+            let nr = item.dim[0]
+            let nc = item.dim[1]
+            let inner_dn = axis_labels(item, 1)
+            for k in 0..nc {
+                let inner_nm = inner_dn.get_cloned(k) ?? ""
+                let title = if nc == 1 {
+                    if !outer.is_empty() { outer.clone() } else { inner_nm.clone() }
+                } else if !outer.is_empty() && !inner_nm.is_empty() {
+                    "$outer.$inner_nm"
+                } else if !inner_nm.is_empty() {
+                    inner_nm.clone()
+                } else {
+                    "$outer.${k + 1}"
+                }
+                let slice = gather(item, Vec.from_fn(std.num.min(count, nr)) { i => i + k * nr }, false)
+                let col = print_fields(slice, 0, slice.len(), true, options)
+                col.title = move title
+                col.width = std.num.max(col.width, std.text.str_width(col.title))
+                columns.push(move col)
+            }
+        } else {
+            let col = print_fields(item, 0, std.num.min(count, item.len()), true, options)
+            col.title = move outer
+            col.width = std.num.max(col.width, std.text.str_width(col.title))
+            columns.push(move col)
+        }
     }
     print_columns(mut out, rows, columns, label_width(rows), true, options)
     if count < total { out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${total-count} rows ]\n") }

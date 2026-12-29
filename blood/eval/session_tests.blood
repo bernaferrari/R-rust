@@ -285,3 +285,12 @@ test "naresid all-omitted, dendrogram leaf labels, 0-col df assign, S4 sig error
     assert s.run("setGeneric('BG10O', function(x, y, ...) standardGeneric('BG10O')); setMethod('BG10O', signature(x = 'numeric', y = 'numeric'), function(x, y, ...) x + y); err <- tryCatch(BG10O(X = 1, Y = 2), error = identity); grepl('x = \"missing\", y = \"missing\"', conditionMessage(err))")?.nums == [1.0]
     assert s.run("library(graphics); toD <- as.Date('2016-08-19'); plot(c(toD - 10, toD), 1:2); axis.Date(1, x = c(toD - 10, toD)); TRUE")?.nums == [1.0]
 }
+
+test "lm named data first, invalid hclust merge, nested df as.matrix, sealClass/removeClass, and axis.Date()" {
+    let s = Session.new()
+    assert s.run("d4 <- data.frame(y1 = 1:4, y2 = 2^(0:3), wt = log(1:4), fac = LETTERS[c(1,1,2,2)]); fit <- lm(data = d4, cbind(y1, y2) ~ fac, weights = wt); inherits(fit, 'mlm')")?.nums == [1.0]
+    assert s.run("library(stats); x <- rbind(c(-6,-9), c(0,13), c(-15,6), c(-14,0), c(12,-10)); hx <- hclust(dist(x, 'manhattan')); hx$$merge <- matrix(c(-3,1,-2,3,-4,-5,2,3), 4, 2); inherits(try(as.dendrogram(hx), silent = TRUE), 'try-error')")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d3.0 <- d3; d3.0$$HH <- matrix(, 2, 0); identical(as.matrix(d3.0), array(1:2, dim = 2:1, dimnames = list(NULL, 'A')))")?.nums == [1.0]
+    assert s.run("setClass('SC10P', slots = c(n = 'character'), sealed = TRUE); ok1 <- isSealedClass('SC10P'); ok2 <- removeClass('SC10P'); setClass('SC10P'); sealClass('SC10P'); ok3 <- isSealedClass('SC10P'); ok4 <- removeClass('SC10P'); ok1 && ok2 && ok3 && ok4")?.nums == [1.0]
+    assert s.run("x <- seq(as.Date('2022-01-20'), as.Date('2023-03-21'), by = 'days'); plot(data.frame(x, y = 1), xaxt = 'n'); axis.Date(1); axis.Date(3, at = '2022-04-01'); TRUE")?.nums == [1.0]
+}

@@ -30,7 +30,6 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         return string(key)
     }
     if name=="removeClass" {
-        if s.classes.get_view(key) is .Some(def) && def.sealed { fail Error { message:"class '$key' is sealed" } }
         let binding = ".__C__$key"
         if s.frames[env].locals.contains(binding) {
             check_binding(s,env,binding)?
@@ -88,6 +87,13 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         }
         "isVirtualClass" => logical(def.abstract_class)
         "isSealedClass" => logical(def.sealed)
+        "sealClass" => {
+            let sealed_def = def.clone()
+            sealed_def.sealed = true
+            s.classes.insert(key.clone(), move sealed_def)
+            s.visible = false
+            Value {}
+        }
         "showClass" => {
             let output = ""
             let prefix = if def.abstract_class { "Virtual Class" } else { "Class" }

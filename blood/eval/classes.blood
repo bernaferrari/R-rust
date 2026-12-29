@@ -3,7 +3,7 @@ namespace rblood
 priv fn is_class_builtin(name: str) -> bool {
     is_formal_operation(name) || name is ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
-        "isVirtualClass" | "isSealedClass" | "extends" | "showClass" | "representation" | "prototype" |
+        "isVirtualClass" | "isSealedClass" | "sealClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
         "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "canCoerce" | "show" | "packageSlot" | "packageSlot<-"
 }
@@ -248,7 +248,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             return logical(false)
         }
         "setClassUnion" | "setOldClass" | "setIs" | "setValidity" | "removeClass" | "isClass" |
-        "getClass" | "getClassDef" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" | "isVirtualClass" | "isSealedClass" |
+        "getClass" | "getClassDef" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" | "isVirtualClass" | "isSealedClass" | "sealClass" |
         "extends" | "showClass" => return class_query(mut s,env,name,args,names)?
         _ => {}
     }

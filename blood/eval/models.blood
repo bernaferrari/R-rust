@@ -105,14 +105,22 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         omitted.classes = [if action == "na.exclude" { "exclude" } else { "omit" }]
         model_add(mut fit, "na.action", move omitted)
     }
-    fit.classes = if name == "glm" { ["glm", "lm"] } else { ["lm"] }
+    fit.classes = if name == "glm" { ["glm", "lm"] } else if y.dim.len() == 2 { ["mlm", "lm"] } else { ["lm"] }
     model_add(mut fit, "x", move x)
     fit
 }
 
 priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.is_empty() { fail Error { message: "argument \"formula\" is missing, with no default" } }
-    let formula = args[0].clone()
+    let fi: u64 = 0
+    if argument(names, "formula", std.u64.MAX) is .Some(explicit_fi) {
+        fi = explicit_fi
+    } else {
+        for i in 0..args.len() {
+            if (names.get_cloned(i) ?? "").is_empty() { fi = i; break }
+        }
+    }
+    let formula = args[fi].clone()
     if name == "getCall" { return model_field(formula,"call") ?? Value {} }
     if name is "model.response" | "model.extract" | "model.weights" | "model.offset" {
         let key = match name {
@@ -159,7 +167,7 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
-    let data_index: u64 = if name == "glm" && !names.contains("family") { 2 } else { 1 }
+    let data_index: u64 = if name == "glm" && !names.contains("family") { 2 } else if fi == 0 { 1 } else { 0 }
     let data = if argument(names,"data",data_index) is .Some(i) { args[i].clone() } else { Value {} }
     let terms = parse_terms(formula,data.names)?
     if name is "terms" | "terms.formula" { return term_object(formula,terms)? }
