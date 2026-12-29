@@ -188,6 +188,7 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     frame.attrs.insert("terms",metadata.clone())
     s.visible = true
     if name is "model.frame" | "model.frame.default" {
+        let drop_unused = io_flag(args, names, "drop.unused.levels", std.u64.MAX, false)
         for key in ["weights","offset"] {
             if argument(names,key,std.u64.MAX).is_some() {
                 let option = model_option(mut s,scope,args,names,key)?
@@ -199,8 +200,22 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         if argument(names,"subset",std.u64.MAX).is_some() {
             let selected = model_option(mut s,scope,args,names,"subset")?
             let subset = frame_subset([frame,selected,Value { kind: .Missing }],true,false)?
+            if drop_unused {
+                for j in 0..subset.items.len() {
+                    if subset.items[j].classes.contains("factor") {
+                        subset.items[j] = grouped_factor(subset.items[j], true)?
+                    }
+                }
+            }
             subset.attrs.insert("terms",move metadata)
             return subset
+        }
+        if drop_unused {
+            for j in 0..frame.items.len() {
+                if frame.items[j].classes.contains("factor") {
+                    frame.items[j] = grouped_factor(frame.items[j], true)?
+                }
+            }
         }
         return frame
     }

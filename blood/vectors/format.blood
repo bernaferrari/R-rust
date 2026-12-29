@@ -23,8 +23,16 @@ priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormat
         sci = .Some(args[i].nums[0] != 0.0)
     }
     let zero: Option<str> = .None
-    if argument(names, "zero.print", std.u64.MAX) is .Some(k) && args[k].kind == .Character {
-        zero = .Some(args[k].text(0))
+    if argument(names, "zero.print", std.u64.MAX) is .Some(k) {
+        if args[k].kind == .Character && args[k].len() > 0 {
+            if args[k].len() > 1 { fail Error { message: "'zero.print' has length > 1" } }
+            zero = .Some(args[k].text(0))
+        } else if args[k].kind == .Logical && args[k].len() > 0 {
+            if args[k].len() > 1 { fail Error { message: "'zero.print' has length > 1" } }
+            zero = .Some(if args[k].nums[0] != 0.0 { "0" } else { " " })
+        } else if args[k].kind != .Null {
+            fail Error { message: "'zero.print' must be character, logical or NULL" }
+        }
     }
     let digits: u64 = 7
     if argument(names, "digits", 2) is .Some(di) && args[di].kind != .Null {
@@ -118,7 +126,7 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
         }
         let text = if x.is_na(i) { "NA" }
             else if real { marked_number(if imaginary { x.imag[i].abs() } else { x.nums[i] }, spec, cell_opts) }
-            else if x.kind == .Integer && !opts.big.is_empty() { marked_number(x.nums[i], spec, cell_opts) }
+            else if x.kind == .Integer && (!opts.big.is_empty() || opts.zero.is_some()) { marked_number(x.nums[i], spec, cell_opts) }
             else { factor_label(x, i) }
         width = std.num.max(width, std.text.str_width(text))
         out.strings.push(move text)

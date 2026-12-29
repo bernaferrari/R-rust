@@ -5,7 +5,7 @@ priv fn is_class_builtin(name: str) -> bool {
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
-        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "show"
+        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "show" | "packageSlot" | "packageSlot<-"
 }
 
 priv fn instance_data(x: Value, def: ClassDef) -> Value {
@@ -186,6 +186,14 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     }
     if args.is_empty() { fail Error { message:"missing class or object" } }
     let x = args[0]
+    if name == "packageSlot" { return attribute(x, "package") }
+    if name == "packageSlot<-" {
+        let obj = x.clone()
+        let index = argument(names, "value", 1) ?? (args.len() - 1)
+        if args[index].kind == .Null { let _ = obj.attrs.remove("package") }
+        else { obj.attrs.insert("package", args[index].clone()) }
+        return obj
+    }
     match name {
         "setClass" => return register_class(mut s,env,args,names)?
         "isS4" => return logical(x.s4)

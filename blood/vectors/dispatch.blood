@@ -67,7 +67,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "as.numeric" | "as.double" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
         "as.vector" | "as.expression" | "as.pairlist" | "as.list" | "as.null" | "as.null.default" | "unlist" => .Some(.Convert)
         "ifelse" => .Some(.Choose)
-        "match" | "pmatch" | "charmatch" | "%in%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
+        "match" | "pmatch" | "charmatch" | "%in%" | "%notin%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
         "anyDuplicated" | "rev" => .Some(.Sets)
         "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
         "rep" | "rep.int" | "rep_len" => .Some(.Repeat)

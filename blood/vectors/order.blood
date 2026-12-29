@@ -279,7 +279,7 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     }
     if args.len() < 2 { fail Error { message: "argument 'y' is missing, with no default" } }
     let y = args[1]
-    if name == "match" || name == "%in%" {
+    if name == "match" || name == "%in%" || name == "%notin%" {
         let mkind = if x.classes.contains("factor") || y.classes.contains("factor") ||
             x.kind is .List | .Expression || y.kind is .List | .Expression {
             Type.Character
@@ -300,6 +300,7 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         for i in 0..xv.len() {
             let found = mtable.lookup(match_key(xv, i, mkind))
             if name == "%in%" { out.nums.push(if found.is_some() { 1.0 } else { 0.0 }) }
+            else if name == "%notin%" { out.nums.push(if found.is_some() { 0.0 } else { 1.0 }) }
             else if found is .Some(k) { out.nums.push((k + 1).to_f64()) }
             else if nomatch.abs() < 2147483648.0 { out.nums.push(nomatch.trunc()) }
             else { append_na(mut out) }

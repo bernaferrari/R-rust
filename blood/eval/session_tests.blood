@@ -222,3 +222,12 @@ test "model.tables aovlist, backSpline decreasing knots, type.convert numerals, 
     assert s.run("w <- FALSE; tryCatch(withCallingHandlers(type.convert('1234567890123456789', numerals = 'warn.loss', as.is = FALSE), warning = function(e) w <<- TRUE)); w")?.nums == [1.0]
     assert s.run("graphics.off(); op <- options(device = function(...) {}); ok <- inherits(try(plot.new(), silent = TRUE), 'try-error'); options(op); ok")?.nums == [1.0]
 }
+
+test "cmdscale add/x.ret, model.frame drop.unused.levels, prettyNum zero.print, textConnection wb, and getGenerics" {
+    let s = Session.new()
+    assert s.run("d <- dist(rbind(c(0, 0), c(1, 0), c(0, 1), c(2, 2))); cm <- cmdscale(d, k = 1, add = TRUE, x.ret = TRUE); is.list(cm) && is.matrix(cm$$x) && is.numeric(cm$$ac) && length(cm$$GOF) == 2")?.nums == [1.0]
+    assert s.run("f <- factor(c(NA, 1, 2), levels = 1:3, labels = 1:3); mf <- model.frame(~ f, na.action = na.pass, drop.unused.levels = TRUE); identical(mf$$f, f[, drop = TRUE])")?.nums == [1.0]
+    assert s.run("pp <- sapply(list(TRUE, FALSE, '.', ' '), function(.) prettyNum(c(0:1, NA), zero.print = .)); identical(pp[1, ], c('0', ' ', '.', ' ')) && all(pp[2:3, ] == c('1', 'NA'))")?.nums == [1.0]
+    assert s.run("abc <- c('a', 'b', 'c'); tmpC <- ''; zz <- textConnection('tmpC', 'wb'); saveRDS(abc, zz, ascii = TRUE); sObj <- paste(textConnectionValue(zz), collapse = '\\n'); close(zz); identical(abc, readRDS(textConnection(tmpC))) && identical(abc, readRDS(textConnection(sObj)))")?.nums == [1.0]
+    assert s.run("gg <- getGenerics(); is(gg, 'ObjectsWithPackage') && is.character(packageSlot(gg)) && ('.GlobalEnv' %notin% packageSlot(gg)[gg == packageSlot(gg)])")?.nums == [1.0]
+}

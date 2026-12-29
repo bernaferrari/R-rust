@@ -7,9 +7,30 @@ priv fn generic_names(s: Runtime) -> Vec<str> {
     keys
 }
 
+priv fn generic_package_name(s: Runtime, owner: u64) -> str {
+    if owner == 0 { return ".GlobalEnv" }
+    if owner == 2 { return "base" }
+    if owner < s.frames.len() {
+        if package_caller(s, owner) is .Some(pkg) { return pkg }
+        let lbl = s.frames[owner].label.clone()
+        if lbl.starts_with("package:") { return lbl[8..].clone() }
+        if !lbl.is_empty() { return lbl }
+    }
+    ".GlobalEnv"
+}
+
 priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let keys = generic_names(s)
-    if name=="getGenerics" { return Value { kind:.Character,strings:move keys } }
+    if name=="getGenerics" {
+        let pkgs: Vec<str> = []
+        for key in keys {
+            if s.methods.generics.lookup(key) is .Some(g) { pkgs.push(generic_package_name(s, g.owner)) }
+            else { pkgs.push(".GlobalEnv") }
+        }
+        let out = Value { kind:.Character,strings:move keys,classes:["ObjectsWithPackage"],s4:true,formal:true }
+        out.attrs.insert("package", Value { kind:.Character,strings:move pkgs })
+        return out
+    }
     let list = Value { kind:.List }
     if argument(names,"f",0) is .Some(k) && args[k].kind!=.Null {
         if args[k].kind==.Character { keys=args[k].strings.clone() }

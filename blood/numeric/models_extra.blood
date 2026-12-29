@@ -252,19 +252,125 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return fit
         }
         "cmdscale" => {
-            let d = expand_distance(args[0])?
-            let (n, _) = matrix_shape(d)?
-            let k = if args.len() >= 2 { std.num.min(n, internal_natural(args[1])?) } else { std.num.min(n, 2) }
-            let m = Value { kind: .Double, dim: [n, n], nums: d.nums.map { v => -0.5 * v * v } }
-            let centered = double_center(m)?
-            let eig = spectral("eigen", [centered, logical(true)], ["x", "symmetric"])?
-            let vals = model_field(eig, "values") ?? Value {}
-            let vecs = model_field(eig, "vectors") ?? Value {}
-            let pts = Value { kind: .Double, dim: [n, k], nums: Vec.filled(n * k, 0.0) }
-            for j in 0..k {
-                let scale = if j < vals.len() && vals.numeric_at(j) > 0.0 { vals.numeric_at(j).sqrt() } else { 0.0 }
+            let d_in = args[0]
+            for i in 0..d_in.len() {
+                if d_in.is_na(i) { fail Error { message: "NA values not allowed in 'd'" } }
+            }
+            let k_arg_present = argument(names, "k", 1)
+            let eig = io_flag(args, names, "eig", 2, false)
+            let add = io_flag(args, names, "add", 3, false)
+            let x_ret = io_flag(args, names, "x.ret", 4, false)
+            let list_out = io_flag(args, names, "list.", 5, eig || add || x_ret)
+            if !list_out {
+                if eig { signal(mut s, "warning", "eig=TRUE is disregarded when list.=FALSE")? }
+                if x_ret { signal(mut s, "warning", "x.ret=TRUE is disregarded when list.=FALSE")? }
+            }
+            let rn = Value {}
+            let d_mat = Value {}
+            if d_in.attrs.contains("Size") {
+                d_mat = expand_distance(d_in)?
+                if d_in.attrs.get_view("Labels") is .Some(lbl) { rn = lbl.to_owned() }
+            } else {
+                let raw = as_data_matrix(d_in)?
+                if raw.dim.len() != 2 || raw.dim[0] != raw.dim[1] {
+                    fail Error { message: "distances must be result of 'dist' or a square matrix" }
+                }
+                let nn = raw.dim[0]
+                d_mat = Value { kind: .Double, dim: [nn, nn], nums: Vec.from_fn(nn * nn) { i => raw.numeric_at(i) } }
+                rn = attribute(raw, "rownames")
+            }
+            let (n, _) = matrix_shape(d_mat)?
+            if n > 46340 { fail Error { message: "invalid value of 'n'" } }
+            let k_raw: f64 = if k_arg_present is .Some(ki) && args[ki].len() > 0 && !args[ki].is_na(0) {
+                args[ki].numeric_at(0).trunc()
+            } else if k_arg_present is .Some(_) {
+                std.f64.NAN
+            } else {
+                2.0
+            }
+            if !k_raw.is_finite() || k_raw < 1.0 || k_raw > (n.to_i64() - 1).to_f64() {
+                fail Error { message: "'k' must be in {1, 2, ..  n - 1}" }
+            }
+            let k = k_raw.to_u64()
+            let sq = Value { kind: .Double, dim: [n, n], nums: d_mat.nums.map { v => v * v } }
+            let x = double_center(sq)?
+            let add_c: f64 = 0.0
+            if add {
+                let two_n = 2 * n
+                let z = Value { kind: .Double, dim: [two_n, two_n], nums: Vec.filled(two_n * two_n, 0.0) }
+                let two_d = Value { kind: .Double, dim: [n, n], nums: d_mat.nums.map { v => 2.0 * v } }
+                let c_two_d = double_center(two_d)?
                 for i in 0..n {
-                    pts.nums[i + j * n] = vecs.numeric_at(i + j * n) * scale
+                    z.nums[(n + i) + i * two_n] = -1.0
+                    for j in 0..n {
+                        z.nums[i + (n + j) * two_n] = -x.nums[i + j * n]
+                        z.nums[(n + i) + (n + j) * two_n] = c_two_d.nums[i + j * n]
+                    }
+                }
+                let ze = spectral("eigen", [z, logical(false), logical(true)], ["x", "symmetric", "only.values"])?
+                let zvals = model_field(ze, "values") ?? Value {}
+                if zvals.len() > 0 {
+                    add_c = zvals.numeric_at(0)
+                    for i in 1..zvals.len() {
+                        if zvals.numeric_at(i) > add_c { add_c = zvals.numeric_at(i) }
+                    }
+                }
+                let x_new = Value { kind: .Double, dim: [n, n], nums: Vec.filled(n * n, 0.0) }
+                for j in 0..n {
+                    for i in 0..n {
+                        if i != j {
+                            let dv = d_mat.nums[i + j * n] + add_c
+                            x_new.nums[i + j * n] = dv * dv
+                        }
+                    }
+                }
+                x = double_center(x_new)?
+            }
+            let half_neg_x = Value { kind: .Double, dim: [n, n], nums: x.nums.map { v => -0.5 * v } }
+            let eig_res = spectral("eigen", [half_neg_x, logical(true)], ["x", "symmetric"])?
+            let evalus = model_field(eig_res, "values") ?? Value {}
+            let evecs = model_field(eig_res, "vectors") ?? Value {}
+            let pos_idx: Vec<u64> = []
+            for j in 0..k {
+                if j < evalus.len() && evalus.numeric_at(j) > 0.0 { pos_idx.push(j) }
+            }
+            let k1 = pos_idx.len()
+            if k1 < k {
+                signal(mut s, "warning", "only $k1 of the first $k eigenvalues are > 0")?
+            }
+            let pts = Value { kind: .Double, dim: [n, k1], nums: Vec.filled(n * k1, 0.0) }
+            let sum_ev: f64 = 0.0
+            for out_j in 0..k1 {
+                let src_j = pos_idx[out_j]
+                let ev_j = evalus.numeric_at(src_j)
+                sum_ev += ev_j
+                let scale = ev_j.sqrt()
+                for i in 0..n {
+                    pts.nums[i + out_j * n] = evecs.numeric_at(i + src_j * n) * scale
+                }
+            }
+            if rn.kind != .Null {
+                pts.attrs.insert("dimnames", Value { kind: .List, items: [rn.clone(), Value {}] })
+            }
+            if list_out {
+                let sum_abs: f64 = 0.0
+                let sum_pos: f64 = 0.0
+                for j in 0..evalus.len() {
+                    let v = evalus.numeric_at(j)
+                    sum_abs += v.abs()
+                    if v > 0.0 { sum_pos += v }
+                }
+                let gof = Value { kind: .Double, nums: [sum_ev / sum_abs, sum_ev / sum_pos] }
+                return Value {
+                    kind: .List,
+                    names: ["points", "eig", "x", "ac", "GOF"],
+                    items: [
+                        pts,
+                        if eig { evalus } else { Value {} },
+                        if x_ret { x } else { Value {} },
+                        Value { kind: .Double, nums: [if add { add_c } else { 0.0 }] },
+                        gof,
+                    ]
                 }
             }
             return pts

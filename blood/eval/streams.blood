@@ -43,9 +43,10 @@ priv fn publish_text(mut s: Runtime, con: Value, closing: bool) fails { Error } 
 
 priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let mode = io_string(args,names,"open",1,"r")
-    if !(mode is "" | "r" | "w" | "a") { fail Error { message: "invalid 'open' argument" } }
+    if !(mode is "" | "r" | "rt" | "rb" | "w" | "wt" | "wb" | "a" | "at" | "ab") { fail Error { message: "invalid 'open' argument" } }
     let object = if argument(names,"object",0) is .Some(i) { args[i].clone() } else { Value {} }
-    let reading = mode is "r" | ""
+    let reading = mode is "" | "r" | "rt" | "rb"
+    let appending = mode is "a" | "at" | "ab"
     let id = s.heap.files.connections.len()
     let target: u64 = if io_flag(args,names,"local",2,false) { env } else { 0 }
     let key = if object.kind == .Character && object.len() == 1 { object.text(0) } else { "" }
@@ -56,7 +57,7 @@ priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: 
     } else if object.kind != .Null {
         if key.is_empty() { fail Error { message: "invalid 'object' argument" } }
         check_binding(s,target,key)?
-        if mode == "a" && s.frames[target].locals.contains(key) {
+        if appending && s.frames[target].locals.contains(key) {
             initial = lookup_symbol(mut s,target,key,false)?
             if initial.kind != .Character { fail Error { message: "invalid text connection variable" } }
         }
@@ -67,7 +68,7 @@ priv fn make_text_connection(mut s: Runtime, env: u64, args: Vec<Value>, names: 
     let position = if reading { 0 } else { bytes.len() }
     s.heap.files.entries.push(FileEntry { bytes: std.bytes.Bytes.into_vec(move bytes) })
     let description = if reading || key.is_empty() { "<textConnection>" } else { key.clone() }
-    let actual_mode = if reading { "r" } else { mode.clone() }
+    let actual_mode = if reading { "r" } else if appending { "a" } else { "w" }
     s.heap.files.connections.push(Connection { path: description, mode: actual_mode, entry: .Some(entry), position, text: true })
     if !reading && !key.is_empty() {
         bind_value(mut s,target,key,move initial)?
