@@ -1319,6 +1319,67 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 s.visible = graphics_visible(name,resolved,names)
                 return result
             }
+            if (name is "plot" | "plot.default" | "lines" | "points" | "text") &&
+                !args.is_empty() && args[0].classes.contains("formula") {
+                let mf_args: Vec<Value> = [args[0].clone()]
+                let mf_names: Vec<str> = ["formula"]
+                let has_na_action = false
+                for i in 1..args.len() {
+                    let nm = names.get_cloned(i) ?? ""
+                    if nm is "data" | "subset" | "na.action" {
+                        mf_args.push(args[i].clone())
+                        mf_names.push(nm.clone())
+                        if nm == "na.action" { has_na_action = true }
+                    }
+                }
+                if !has_na_action {
+                    mf_args.push(string("na.pass"))
+                    mf_names.push("na.action")
+                }
+                let mf = formula_builtin(mut s, env, "model.frame", mf_args, mf_names)?
+                if mf.items.len() >= 2 {
+                    let resolved_args: Vec<Value> = [mf.items[1].clone(), mf.items[0].clone()]
+                    let resolved_names: Vec<str> = ["x", "y"]
+                    for i in 1..args.len() {
+                        let nm = names.get_cloned(i) ?? ""
+                        if !(nm is "data" | "subset" | "na.action") {
+                            resolved_args.push(args[i].clone())
+                            resolved_names.push(nm)
+                        }
+                    }
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, name, resolved_args, resolved_names)?
+                    s.visible = graphics_visible(name, resolved_args, resolved_names)
+                    return result
+                }
+            }
+            if (name is "boxplot" | "boxplot.default") &&
+                !args.is_empty() && args[0].classes.contains("formula") {
+                let mf_args: Vec<Value> = [args[0].clone()]
+                let mf_names: Vec<str> = ["formula"]
+                for i in 1..args.len() {
+                    let nm = names.get_cloned(i) ?? ""
+                    if nm is "data" | "subset" | "na.action" {
+                        mf_args.push(args[i].clone())
+                        mf_names.push(nm.clone())
+                    }
+                }
+                let mf = formula_builtin(mut s, env, "model.frame", mf_args, mf_names)?
+                if mf.items.len() >= 2 {
+                    let grouped = vectors("split", [mf.items[0].clone(), mf.items[1].clone()], ["x", "f"])? ?? Value {}
+                    let resolved_args: Vec<Value> = [grouped]
+                    let resolved_names: Vec<str> = ["x"]
+                    for i in 1..args.len() {
+                        let nm = names.get_cloned(i) ?? ""
+                        if !(nm is "data" | "subset" | "na.action") {
+                            resolved_args.push(args[i].clone())
+                            resolved_names.push(nm)
+                        }
+                    }
+                    let result = graphics_builtin(mut s.device, mut s.heap.files, name, resolved_args, resolved_names)?
+                    s.visible = graphics_visible(name, resolved_args, resolved_names)
+                    return result
+                }
+            }
             let result = graphics_builtin(mut s.device, mut s.heap.files, name, args, names)?
             s.visible = graphics_visible(name,args,names)
             return result

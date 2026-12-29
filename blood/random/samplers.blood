@@ -129,6 +129,7 @@ priv fn draw_chisq(mut rng: Random, df: f64, ncp: f64) -> f64 {
 priv fn draw_negative_binomial_mu(mut rng: Random, size: f64, mu: f64) -> f64 {
     if size.is_nan() || size <= 0.0 || !mu.is_finite() || mu < 0.0 { return std.f64.NAN }
     if mu == 0.0 { return 0.0 }
+    if !size.is_finite() || size > 1e100 * std.num.max(1.0, mu) { return draw_poisson(mut rng, mu) }
     let shape = if size.is_finite() { size } else { std.f64.MAX/2.0 }
     let lambda = draw_gamma(mut rng,shape,mu/shape)
     draw_poisson(mut rng,lambda)

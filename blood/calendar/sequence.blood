@@ -82,9 +82,19 @@ priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     }
     for i in 0..n {
         let t = cal_advance(start,step,i.to_i64(),zone)
-        if to.is_some() && count.is_none() && ((direction > 0.0 && t > end) || (direction < 0.0 && t < end)) { return out }
+        if to.is_some() && count.is_none() && ((direction > 0.0 && t > end) || (direction < 0.0 && t < end)) { break }
         if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
         out.nums.push(t/scale)
+    }
+    if date && v.kind == .Integer {
+        let all_int = true
+        for val in out.nums {
+            if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
+                all_int = false
+                break
+            }
+        }
+        if all_int { out.kind = .Integer }
     }
     out
 }

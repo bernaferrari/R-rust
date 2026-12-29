@@ -278,6 +278,18 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
                 if x == 0.0 {
                     return a * (if a < mu { (a / (a + mu)).ln() } else { (-mu / (a + mu)).log1p() })
                 }
+                if a >= 8.0 && x >= 8.0 {
+                    let m = a.max(x)
+                    let s = a / m
+                    let t = x / m
+                    let u = s + t
+                    let p_val = if a >= mu { 1.0 / (1.0 + mu / a) } else { a / (a + mu) }
+                    let q_val = if a >= mu { (mu / a) / (1.0 + mu / a) } else { mu / (a + mu) }
+                    let mu_val = m * u
+                    let s_mu = if mu_val.is_finite() { prob_stirling(mu_val) } else { 0.0 }
+                    let dev = prob_deviance(s, u * p_val) + prob_deviance(t, u * q_val)
+                    return -0.9189385332046727 - 0.5 * x.ln() + 0.5 * (s / u).ln() + s_mu - prob_stirling(a) - prob_stirling(x) - m * dev
+                }
                 if x < 1e-10 * a {
                     let p = if a < mu { (a / (1.0 + a / mu)).ln() } else { (mu / (1.0 + mu / a)).ln() }
                     let xx2s = if x < 1.34e154 { 0.5 * x * (x - 1.0) / a } else { x * (0.5 * x / a) }
@@ -286,7 +298,20 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
                 let p = if x < a { (-x / (a + x)).log1p() } else { (a / (a + x)).ln() }
                 return p + prob_log_binomial(a, x + a, a / (a + mu))
             }
-            if a == 0.0 { return log_boundary(x == 0.0) }
+            if a == 0.0 || b == 1.0 { return log_boundary(x == 0.0) }
+            if a.is_infinite() { return -std.f64.INFINITY }
+            if x == 0.0 { return a * b.ln() }
+            if a >= 8.0 && x >= 8.0 {
+                let m = a.max(x)
+                let s = a / m
+                let t = x / m
+                let u = s + t
+                let mu_val = m * u
+                let s_mu = if mu_val.is_finite() { prob_stirling(mu_val) } else { 0.0 }
+                let dev = prob_deviance(s, u * b) + prob_deviance(t, u * (1.0 - b))
+                return -0.9189385332046727 - 0.5 * x.ln() + 0.5 * (s / u).ln() + s_mu - prob_stirling(a) - prob_stirling(x) - m * dev
+            }
+            if a >= 1e100 { return -std.f64.INFINITY }
             if x < 1e-10 * a {
                 let xx2s = if x < 1.34e154 { 0.5 * x * (x - 1.0) / a } else { x * (0.5 * x / a) }
                 return a * b.ln() + x * (a.ln() + (-b).log1p()) - log_gamma(x + 1.0) + xx2s.log1p()
@@ -409,7 +434,14 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
             if x >= a { return log_boundary(lower) }
             beta_probability(b, x + 1.0, a - x, !lower)
         },
-        .NegativeBinomial => if a == 0.0 { log_boundary(lower) } else { beta_probability(b, a, x + 1.0, lower) },
+        .NegativeBinomial => {
+            if a == 0.0 { return log_boundary(lower) }
+            if a.is_infinite() {
+                if law.c >= 0.0 { return gamma_probability(law.c, x + 1.0, !lower) }
+                return if b == 1.0 { log_boundary(lower) } else { log_boundary(!lower) }
+            }
+            beta_probability(b, a, x + 1.0, lower)
+        },
         .Geometric => log_tail((x + 1.0) * (-a).log1p(), !lower),
         .SignedRank | .Wilcoxon => rank_probability(law,x,false,lower),
         .Tukey => log_tail(tukey_probability(x, a, b, law.c).ln(), lower),
@@ -555,6 +587,10 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             law.invert(above, false)
         },
         .Binomial if a.is_infinite() => if b == 0.0 || below.is_infinite() { 0.0 } else { std.f64.INFINITY },
+        .NegativeBinomial if a.is_infinite() => {
+            if law.c >= 0.0 { (Law { family: .Poisson, a: law.c }).quantile(x, lower, logged) }
+            else if b == 1.0 || below.is_infinite() { 0.0 } else { std.f64.INFINITY }
+        },
         .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
         .Geometric if a == 1.0 => 0.0,
         _ => {
