@@ -52,6 +52,14 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
                 file_cat(mut s.heap.files,std.path.join(data_dir,"morley.tab"),text,false)?
             }
         }
+        if pkg == "utils" {
+            let sweave_dir = std.path.join(root,"Sweave")
+            if entry_id(s.heap.files,sweave_dir).is_none() {
+                let _ = add_entry(mut s.heap.files,sweave_dir,FileEntry { directory: true, mode: 493 })
+            }
+            let rnw = "% -*- mode: noweb; noweb-default-code-mode: R-mode; -*-\n\\documentclass{article}\n\\title{A Test File}\n\\author{Friedrich Leisch}\n\\SweaveOpts{echo=FALSE}\n\\usepackage[a4paper,margin=1in]{geometry}\n\\begin{document}\n\\maketitle\n\nA simple example: the integers from 1 to 10 are\n<<print=TRUE>>=\n1:10\n<<results=hide>>=\nprint(1:20)\n@ % the above is just to ensure that 2 code chunks can follow each other\n\nWe can also emulate a simple calculator:\n<<echo=TRUE,print=TRUE>>=\n1 + 1\n1 + pi\nsin(pi/2)\n@\n\nNow we look at Gaussian data:\n\n<<>>=\nlibrary(stats)\nx <- rnorm(20)\nprint(x)\nprint(t1 <- t.test(x))\n@\nNote that we can easily integrate some numbers into standard text: The\nthird element of vector \\texttt{x} is \\Sexpr{x[3]}, the\n$$p$$-value of the test is \\Sexpr{format.pval(t1$$p.value)}. % $$\n\nNow we look at a summary of the famous \\texttt{iris} data set, and we\nwant to see the commands in the code chunks:\n\n\\SweaveOpts{echo=true}\n\n<<>>=\ndata(iris)\nsummary(iris)\n@ %def\n\n\\begin{figure}[htbp]\n  \\begin{center}\n<<fig=TRUE>>=\nlibrary(graphics)\npairs(iris)\n@\n     \\caption{Pairs plot of the iris data.}\n  \\end{center}\n\\end{figure}\n\n\\begin{figure}[htbp]\n  \\begin{center}\n<<fig=true>>=\nboxplot(Sepal.Length~Species, data=iris)\n@\n    \\caption{Boxplot of sepal length grouped by species.}\n  \\end{center}\n\\end{figure}\n@\n\n\\end{document}\n"
+            file_cat(mut s.heap.files,std.path.join(sweave_dir,"Sweave-test-1.Rnw"),rnw,false)?
+        }
     }
     if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY.clone()) }
     s.packages.initialized = true

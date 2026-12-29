@@ -696,6 +696,21 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
                 target.names.push(cname)
             }
         }
+    } else if args[2].is_numeric() {
+        let max_c = target.items.len()
+        for k in 0..args[2].len() {
+            if args[2].is_na(k) || args[2].is_nan(k) { continue }
+            let raw_c = args[2].numeric_at(k)
+            if raw_c > 0.0 && raw_c.is_finite() {
+                let cv = raw_c.trunc().to_u64()
+                if cv > max_c { max_c = cv }
+            }
+        }
+        while target.items.len() < max_c {
+            let empty_col = gather(Value { kind: .Logical }, Vec.filled(n, NA_INDEX), false)
+            target.items.push(move empty_col)
+            target.names.push("V${target.items.len()}")
+        }
     }
     let cols = subscripts(args[2], target.len(), target.names)?
     if rhs.len() == 0 && !rows.is_empty() && !cols.is_empty() { fail Error { message: "replacement has length zero" } }
@@ -710,7 +725,12 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         if col >= target.items.len() { fail Error { message: "undefined columns selected" } }
         if rows.is_empty() { continue }
         if args[1].kind is .Missing {
-            let val = if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), n)? }
+            let val = if cols.len() == 1 && rhs.classes.contains("data.frame") {
+                if frame_rows(rhs) != n && rhs.len() != 0 {
+                    fail Error { message: "replacement has ${frame_rows(rhs)} rows, data has $n" }
+                }
+                rhs.clone()
+            } else if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), n)? }
                 else if cols.len() == 1 && rhs.dim.len() == 2 { recycle_column(rhs.clone(), n)? }
                 else if rhs.dim.len() == 2 && rhs.dim[0] == n && rhs.dim[1] == cols.len() {
                     gather(rhs, Vec.from_fn(n) { j => j + k * n }, false)

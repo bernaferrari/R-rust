@@ -276,7 +276,74 @@ priv fn image_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, name
 }
 
 priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.is_empty() || args[0].len() == 0 { return Value { kind:.Double } }
+    if args.is_empty() { return Value { kind:.Double } }
+    if args[0].classes.contains("Date") {
+        let limits = AxisRange {}
+        for i in 0..args[0].len() { wider(mut limits, plot_number(args[0], i)) }
+        if !limits.low.is_finite() || !limits.high.is_finite() { return Value { kind: .Double, classes: ["Date"] } }
+        let n = std.num.max(1u64, checked_count(io_number(args, names, "n", 1, 5.0))?)
+        let lo = limits.low.floor()
+        let hi = limits.high.ceil()
+        let span = hi - lo
+        let nums: Vec<f64> = []
+        if span <= 0.0 {
+            nums.push(lo)
+            nums.push(lo + 1.0)
+        } else if span <= (2 * n).to_f64() {
+            let v = lo
+            while v <= hi + 0.5 { nums.push(v); v += 1.0 }
+        } else if span <= (7 * n).to_f64() {
+            let best_step = 2.0
+            let best_diff = 1.0e18
+            for st in [2.0f64, 3.0, 5.0, 7.0] {
+                let cnt = ((hi - lo) / st).ceil()
+                let diff = (cnt - n.to_f64()).abs()
+                if diff < best_diff { best_diff = diff; best_step = st }
+            }
+            let start = (lo / best_step).floor() * best_step
+            let v = start
+            while v < hi { nums.push(v); v += best_step }
+            nums.push(v)
+        } else {
+            let bias = Value { kind: .Double, nums: [1.5, 2.75, 0.00000095367431640625] }
+            let scale = pretty_scale(lo, hi, n, std.num.max(1u64, n / 3), 0.75, bias, 0)?
+            let step = scale.step.round().max(1.0)
+            let start = (scale.lower * scale.step).floor()
+            let stop = (scale.upper * scale.step).ceil()
+            let v = start
+            while v < stop { nums.push(v); v += step }
+            nums.push(v)
+        }
+        return Value { kind: .Double, classes: ["Date"], nums }
+    }
+    if args[0].classes.contains("POSIXct") || args[0].classes.contains("POSIXlt") {
+        let ct = if args[0].classes.contains("POSIXlt") {
+            cal_from_lt(args[0], cal_attr(args[0], "tzone", "UTC"))
+        } else { args[0].clone() }
+        let limits = AxisRange {}
+        for i in 0..ct.len() { wider(mut limits, plot_number(ct, i)) }
+        let out = Value { kind: .Double, classes: ["POSIXct", "POSIXt"] }
+        if args[0].attrs.lookup("tzone") is .Some(tz) { out.attrs.insert("tzone", tz) }
+        if !limits.low.is_finite() || !limits.high.is_finite() { return out }
+        let n = std.num.max(1u64, checked_count(io_number(args, names, "n", 1, 5.0))?)
+        let lo = limits.low
+        let hi = limits.high
+        let steps: Vec<f64> = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 432000.0, 604800.0, 2592000.0, 7776000.0, 31536000.0]
+        let best_step = 86400.0
+        let best_diff = 1.0e18
+        for st in steps {
+            let cnt = (hi / st).ceil() - (lo / st).floor()
+            if cnt < 1.0 { continue }
+            let diff = (cnt - n.to_f64()).abs()
+            if diff < best_diff { best_diff = diff; best_step = st }
+        }
+        let start = (lo / best_step).floor() * best_step
+        let v = start
+        while v < hi { out.nums.push(v); v += best_step }
+        out.nums.push(v)
+        return out
+    }
+    if args[0].len() == 0 { return Value { kind:.Double } }
     let limits = AxisRange {}
     for i in 0..args[0].len() { wider(mut limits,plot_number(args[0],i)) }
     if !limits.low.is_finite() { return Value { kind:.Double } }

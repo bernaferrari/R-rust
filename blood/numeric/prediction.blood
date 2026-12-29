@@ -133,14 +133,20 @@ priv fn predict_terms(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
 }
 
 priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if argument(names,"type",std.u64.MAX) is .Some(ti) && args[ti].text(0) == "terms" {
-        return restore_excluded(fit, predict_terms(fit, args, names)?)?
+    if argument(names,"type",std.u64.MAX) is .Some(ti) {
+        let rt = args[ti].text(0)
+        if !rt.is_empty() && "terms".starts_with(rt) {
+            return restore_excluded(fit, predict_terms(fit, args, names)?)?
+        }
     }
-    let interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
+    let raw_interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
+    let interval = if !raw_interval.is_empty() && "none".starts_with(raw_interval) { "none" }
+        else if !raw_interval.is_empty() && "confidence".starts_with(raw_interval) { "confidence" }
+        else if !raw_interval.is_empty() && "prediction".starts_with(raw_interval) { "prediction" }
+        else { fail Error { message: "invalid prediction interval" } }
     let standard = math_flag(args,names,"se.fit",false)? || math_flag(args,names,"se",false)?
     let new_data = argument(names,"newdata",1).is_some()
     if !new_data && !standard && interval == "none" { return model_field(fit,"fitted.values")? }
-    if !(interval is "none" | "confidence" | "prediction") { fail Error { message: "invalid prediction interval" } }
     let coef = model_field(fit,"coefficients")?
     if coef.is_numeric() && coef.dim.len() == 2 {
         let p = coef.dim[0]

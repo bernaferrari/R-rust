@@ -221,8 +221,11 @@ priv fn glm_dispersion(fit: Value, args: Vec<Value>, names: Vec<str>) -> f64 fai
 }
 
 priv fn glm_predict(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let scale = string_arg(args,names,"type",2,"link")
-    if !(scale is "link" | "response" | "terms") { fail Error { message: "unsupported prediction type" } }
+    let raw_scale = string_arg(args,names,"type",2,"link")
+    let scale = if !raw_scale.is_empty() && "link".starts_with(raw_scale) { "link" }
+        else if !raw_scale.is_empty() && "response".starts_with(raw_scale) { "response" }
+        else if !raw_scale.is_empty() && "terms".starts_with(raw_scale) { "terms" }
+        else { fail Error { message: "unsupported prediction type" } }
     if scale == "terms" {
         let fresh = argument(names,"newdata",1).is_some()
         let out = predict_terms(fit, args, names)?
