@@ -218,6 +218,21 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
                 output.push("standardGeneric for \"$gname\" defined from package \".GlobalEnv\"\n\n")
                 output.push("Methods may be defined for arguments: ${std.text.join(attribute(x, "signature").strings, ", ")}\n")
                 output.push("Use  showMethods($shown)  for currently available ones.\n")
+            } else if x.kind == .Builtin && s.methods.generics.contains(x.strings.get_cloned(0) ?? "") {
+                let gname = x.strings.get_cloned(0) ?? ""
+                let shown = quote_name(gname)
+                output.push("standardGeneric for \"$gname\" defined from package \"base\"\n\n")
+                output.push("Use  showMethods($shown)  for currently available ones.\n")
+            } else if x.kind == .Closure && x.id < s.closures.len() && s.code[s.closures[x.id].node].names == ["..."] &&
+                s.code[s.code[s.closures[x.id].node].args[1]].kind == .Call &&
+                !s.code[s.code[s.closures[x.id].node].args[1]].args.is_empty() &&
+                s.code[s.code[s.code[s.closures[x.id].node].args[1]].args[0]].kind == .Quoted {
+                let gname = s.code[s.code[s.code[s.closures[x.id].node].args[1]].args[0]].text.clone()
+                if s.methods.generics.contains(gname) {
+                    let shown = quote_name(gname)
+                    output.push("standardGeneric for \"$gname\" defined from package \"base\"\n\n")
+                    output.push("Use  showMethods($shown)  for currently available ones.\n")
+                } else { print_value(mut output,x,"",PrintOptions {}) }
             } else if !x.s4 { print_value(mut output,x,"",PrintOptions {}) }
             else {
                 let cls = x.classes.get_cloned(0) ?? ""
@@ -322,6 +337,14 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     }
     if name == "new" && key == "ANY" {
         fail Error { message: "trying to generate an object from a virtual class (\"ANY\")" }
+    }
+    if name == "new" && key == "envRefClass" {
+        let id = s.frames.len()
+        s.frames.push(Frame { parent: .Some(1), label: "envRefClass" })
+        s.frames[id].env_classes = ["envRefClass"]
+        s.frames[id].env_s4 = true
+        s.captures += 1
+        return Value { kind: .Environment, id, classes: ["envRefClass"], s4: true }
     }
     let .Some(def) = s.classes.lookup(key) else { fail Error { message:"\"$key\" is not a defined class" } }
     if name=="slotNames" {

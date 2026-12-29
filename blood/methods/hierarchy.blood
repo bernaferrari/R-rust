@@ -23,7 +23,7 @@ priv fn builtin_class(key: str) -> bool {
         "list" | "matrix" | "array" | "vector" | "function" | "environment" | "expression" | "language" |
         "formula" | "name" | "call" | "missing" | "factor" | "ordered" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
         "POSIXlt" | "pairlist" | "externalptr" | "weakref" | "S4" | "classGeneratorFunction" |
-        "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition" | "ObjectsWithPackage"
+        "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition" | "ObjectsWithPackage" | "envRefClass"
 }
 
 priv fn basic_parents(key: str) -> Vec<str> {
@@ -39,6 +39,7 @@ priv fn basic_parents(key: str) -> Vec<str> {
         "groupGenericFunction" => ["standardGeneric"]
         "standardGeneric" | "MethodDefinition" | "classGeneratorFunction" => ["function"]
         "ObjectsWithPackage" => ["character"]
+        "envRefClass" => ["environment"]
         _ => []
     }
 }

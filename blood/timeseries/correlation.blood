@@ -75,13 +75,76 @@ priv fn lagged_products(a: Vec<f64>, b: Vec<f64>, lag: u64) -> f64 {
 priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name is "ARMAacf" | "ARMAtoMA" { return theoretical_acf(name,args,names)? }
     let x = args[0]
-    if !finite_design(x) || x.len() < 2 { fail Error { message: "finite numeric series required" } }
+    if !x.is_numeric() || x.len() < 2 { fail Error { message: "finite numeric series required" } }
+    let na_pass = argument(names, "na.action", std.u64.MAX) is .Some(_)
+    if !na_pass && !finite_design(x) { fail Error { message: "finite numeric series required" } }
     if name == "acf2AR" { return series_levinson(x.nums,true)? }
     let axis = series_axis(x)?
-    if axis.rows != x.len() { fail Error { message: "only a univariate series is supported" } }
     let pair = name == "ccf"
+    if !pair && axis.rows != x.len() {
+        let nr = axis.rows
+        let nc = x.len() / nr
+        let default_lag = (10.0 * (nr.to_f64().log10() - (nc.to_f64()).log10())).floor().max(1.0)
+        let requested = checked_count(math_arg(args, names, "lag.max", 1, default_lag)?)?
+        let lagmax = std.num.min(nr - 1, requested)
+        let kind = string_arg(args, names, "type", 2, "correlation")
+        if !(kind is "correlation" | "partial" | "covariance") { fail Error { message: "unknown autocorrelation type" } }
+        let means: Vec<f64> = Vec.filled(nc, 0.0)
+        let demean = math_flag(args, names, "demean", true)?
+        if demean {
+            for c in 0..nc {
+                let s: f64 = 0.0
+                let cnt: u64 = 0
+                for i in 0..nr {
+                    let idx = i + c * nr
+                    if !x.is_na(idx) && x.nums[idx].is_finite() { s += x.nums[idx]; cnt += 1 }
+                }
+                means[c] = if cnt > 0 { s / cnt.to_f64() } else { 0.0 }
+            }
+        }
+        let vars: Vec<f64> = Vec.filled(nc, 0.0)
+        for c in 0..nc {
+            let s: f64 = 0.0
+            for i in 0..nr {
+                let idx = i + c * nr
+                if !x.is_na(idx) && x.nums[idx].is_finite() { let d = x.nums[idx] - means[c]; s += d * d }
+            }
+            vars[c] = s / nr.to_f64()
+        }
+        let nl = lagmax + 1
+        let data = Value { kind: .Double, dim: [nl, nc, nc], nums: Vec.filled(nl * nc * nc, 0.0) }
+        let lags = Value { kind: .Double, dim: [nl, nc, nc], nums: Vec.filled(nl * nc * nc, 0.0) }
+        for k in 0..nc {
+            for j in 0..nc {
+                for l in 0..nl {
+                    let s: f64 = 0.0
+                    for i in l..nr {
+                        let ia = i + j * nr
+                        let ib = (i - l) + k * nr
+                        if !x.is_na(ia) && !x.is_na(ib) && x.nums[ia].is_finite() && x.nums[ib].is_finite() {
+                            s += (x.nums[ia] - means[j]) * (x.nums[ib] - means[k])
+                        }
+                    }
+                    let cov = s / nr.to_f64()
+                    let val = if kind == "covariance" { cov }
+                        else {
+                            let denom = (vars[j] * vars[k]).sqrt()
+                            if denom > 0.0 { cov / denom } else { std.f64.NAN }
+                        }
+                    let pos = l + j * nl + k * nl * nc
+                    data.nums[pos] = val
+                    let signed_lag = if j > k { -(l.to_f64()) } else { l.to_f64() }
+                    lags.nums[pos] = signed_lag / axis.rate
+                }
+            }
+        }
+        return Value { kind: .List, classes: ["acf"], names: ["acf", "type", "n.used", "lag", "snames"],
+            items: [move data, string(kind), integer(nr.to_i64()), move lags, Value {}] }
+    }
+    if axis.rows != x.len() { fail Error { message: "only a univariate series is supported" } }
     let y = if pair { series_arg(args,names,"y",1) } else { x.clone() }
-    if !finite_design(y) || x.len() != y.len() { fail Error { message: "incompatible time series" } }
+    if !y.is_numeric() || x.len() != y.len() { fail Error { message: "incompatible time series" } }
+    if !na_pass && !finite_design(y) { fail Error { message: "incompatible time series" } }
     if pair {
         let other = series_axis(y)?
         if (axis.first-other.first).abs() > 1e-5 || (axis.rate-other.rate).abs() > 1e-5 {
@@ -99,7 +162,20 @@ priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
     if math_flag(args,names,"plot",false)? { fail Error { message: "time series plots are unavailable" } }
     let a = x.nums.clone()
     let b = y.nums.clone()
-    if math_flag(args,names,"demean",true)? {
+    if na_pass {
+        let sum_a: f64 = 0.0; let cnt_a: u64 = 0
+        let sum_b: f64 = 0.0; let cnt_b: u64 = 0
+        for i in 0..n {
+            if !x.is_na(i) && a[i].is_finite() { sum_a += a[i]; cnt_a += 1 }
+            if !y.is_na(i) && b[i].is_finite() { sum_b += b[i]; cnt_b += 1 }
+        }
+        let ma = if math_flag(args,names,"demean",true)? && cnt_a > 0 { sum_a / cnt_a.to_f64() } else { 0.0 }
+        let mb = if math_flag(args,names,"demean",true)? && cnt_b > 0 { sum_b / cnt_b.to_f64() } else { 0.0 }
+        for i in 0..n {
+            a[i] = if !x.is_na(i) && a[i].is_finite() { a[i] - ma } else { 0.0 }
+            b[i] = if !y.is_na(i) && b[i].is_finite() { b[i] - mb } else { 0.0 }
+        }
+    } else if math_flag(args,names,"demean",true)? {
         let ma = sample_moments(a).mean
         let mb = sample_moments(b).mean
         for i in 0..n { a[i] -= ma; b[i] -= mb }

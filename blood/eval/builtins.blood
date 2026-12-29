@@ -1756,6 +1756,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     if !input_nan { signal(mut s, "warning", "NaNs produced")? }
                 }
             }
+            if res is .Some(v) && v.attrs.get_view(".power_warn") is .Some(w) {
+                let msg = w.text(0)
+                let cleaned = v.clone()
+                let _ = cleaned.attrs.remove(".power_warn")
+                res = .Some(cleaned)
+                signal(mut s, "warning", msg)?
+            }
             res
         }
         .Vector => {

@@ -302,3 +302,12 @@ test "weighted.residuals mlm, terms(model.frame)+drop.terms, format matrix col, 
     assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d3.2 <- d3; d3.2$$HH <- diag(2); identical(colnames(as.matrix(d3.2)), colnames(format(d3.2)))")?.nums == [1.0]
     assert s.run("y74 <- 2^(-1074 + 0:7); plot(y74, log = 'y'); ry <- range(y74); xp <- par('yaxp'); xp[1] <= ry[1] && ry[2] <= xp[2] && xp[3] == 1")?.nums == [1.0]
 }
+
+test "acf/ccf na.pass, tools::parse_Rd macros, power.prop.test warning, show body<-, and envRefClass" {
+    let s = Session.new()
+    assert s.run("z <- ts(matrix(seq_len(20) * 1.0, 10, 2)); z[3, ] <- NA; inherits(acf(z, na.action = na.pass, plot = FALSE), 'acf') && inherits(ccf(z[,1], z[,2], na.action = na.pass, plot = FALSE), 'acf')")?.nums == [1.0]
+    assert s.run("f <- tempfile(); writeLines('\\\\newcommand{\\\\mac2}{MAC2:#2#1}\\\\mac2{YY}{}', f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), 'MAC2:YY\\n') || identical(as.character(rd), 'MAC2:YY')")?.nums == [1.0]
+    assert s.run("w <- FALSE; withCallingHandlers(power.prop.test(n = 30, p1 = 0.90, p2 = NULL, power = 0.8), warning = function(e) { w <<- TRUE; tryInvokeRestart('muffleWarning') }); w")?.nums == [1.0]
+    assert s.run("library(methods); any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
+    assert s.run("library(methods); isS4(new('envRefClass'))")?.nums == [1.0]
+}
