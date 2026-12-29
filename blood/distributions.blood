@@ -503,6 +503,11 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             if a == b && below == above { return 0.5 }
             if a == 0.0 && (b != 0.0 || below < above) { 0.0 } else { 1.0 }
         },
+        .Beta if above < below && law.ncp == 0.0 => {
+            let log_1mx = (above + prob_log_beta(a, b) + b.ln()) / b
+            if log_1mx < -54.0 { return 1.0 }
+            law.invert(above, false)
+        },
         .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
         .Geometric if a == 1.0 => 0.0,
         _ => {

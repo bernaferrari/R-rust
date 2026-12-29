@@ -183,6 +183,9 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
     model_add(mut fit,"deviance",number(deviance))
     model_add(mut fit,"iter",integer(iterations.to_i64()))
     model_add(mut fit,"converged",logical(converged))
+    fit.classes = ["glm","lm"]
+    let aic_val = model_likelihood("AIC",[fit.clone()],[""])?
+    model_add(mut fit,"aic",move aic_val)
     fit
 }
 

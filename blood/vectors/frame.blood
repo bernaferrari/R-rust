@@ -75,6 +75,32 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
 
 priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fails { Error } {
     let v = args[0]
+    if !two_axes && args[1].kind == .Logical && args[1].dim.len() == 2 {
+        let idx = args[1]
+        let nr = frame_rows(v)
+        let nc = v.items.len()
+        if idx.dim[0] != nr || idx.dim[1] != nc {
+            fail Error { message: "incorrect number of dimensions" }
+        }
+        let common: Type = .Logical
+        for col in 0..nc {
+            let ck = v.items[col].kind
+            if ck == .Character { common = .Character }
+            else if ck == .Complex && common != .Character { common = .Complex }
+            else if ck == .Double && !(common is .Character | .Complex) { common = .Double }
+            else if ck == .Integer && !(common is .Character | .Complex | .Double) { common = .Integer }
+        }
+        let result = Value { kind: common }
+        for col in 0..nc {
+            let coerced = if v.items[col].kind == common { v.items[col].clone() } else { coerce_vector(v.items[col], common) }
+            for row in 0..nr {
+                let pos = row + col * nr
+                if idx.is_na(pos) { append_na(mut result) }
+                else if idx.numeric_at(pos) != 0.0 { append_element(mut result, coerced, row) }
+            }
+        }
+        return result
+    }
     let cols = subscripts(args[if two_axes { 2 } else { 1 }], v.len(), v.names)?
     let out = Value { kind: .List, classes: ["data.frame"] }
     let labels = v.attrs.lookup("row.names") ?? row_numbers(frame_rows(v))
@@ -305,6 +331,56 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
     let target = x.clone()
     target.classes.clear()
     if args.len() == 3 {
+        if args[1].kind == .Logical && args[1].dim.len() == 2 {
+            let idx = args[1]
+            let nc = x.items.len()
+            if idx.dim[0] != n || idx.dim[1] != nc {
+                fail Error { message: "incorrect number of dimensions" }
+            }
+            let rlen = rhs.len()
+            let count: u64 = 0
+            for col in 0..nc {
+                for row in 0..n {
+                    let pos = row + col * n
+                    if !idx.is_na(pos) && idx.numeric_at(pos) != 0.0 { count += 1 }
+                }
+            }
+            if count > 0 && rlen == 0 { fail Error { message: "replacement has length zero" } }
+            let out_frame = x.clone()
+            let k: u64 = 0
+            for col in 0..nc {
+                let col_touched = false
+                for row in 0..n {
+                    let pos = row + col * n
+                    if !idx.is_na(pos) && idx.numeric_at(pos) != 0.0 { col_touched = true; break }
+                }
+                if !col_touched { continue }
+                let ck = out_frame.items[col].kind
+                let new_kind: Type = if rhs.kind == .Character || ck == .Character { .Character }
+                    else if rhs.kind == .Complex || ck == .Complex { .Complex }
+                    else if rhs.kind == .Double || ck == .Double { .Double }
+                    else if rhs.kind == .Integer || ck == .Integer { .Integer }
+                    else { .Logical }
+                let cval = if out_frame.items[col].kind == new_kind { out_frame.items[col].clone() } else { coerce_vector(out_frame.items[col], new_kind) }
+                let rval = if rhs.kind == new_kind { rhs.clone() } else { coerce_vector(rhs, new_kind) }
+                for row in 0..n {
+                    let pos = row + col * n
+                    if !idx.is_na(pos) && idx.numeric_at(pos) != 0.0 {
+                        let ridx = k % rlen
+                        if rval.is_na(ridx) { cval.mark_na(row) }
+                        else {
+                            if row < cval.na.len() { cval.na[row] = false }
+                            if new_kind == .Character { cval.strings[row] = rval.strings[ridx].clone() }
+                            else if new_kind == .Complex { cval.nums[row] = rval.nums[ridx]; cval.imag[row] = rval.imag[ridx] }
+                            else { cval.nums[row] = rval.nums[ridx] }
+                        }
+                        k += 1
+                    }
+                }
+                out_frame.items[col] = move cval
+            }
+            return out_frame
+        }
         let value = if rhs.kind == .Null { Value {} } else if name != "[<-" {
             recycle_column(rhs, n)?
         } else if rhs.kind == .List {

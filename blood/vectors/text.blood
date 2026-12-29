@@ -337,8 +337,9 @@ priv fn repeat_text(name: str, args: Vec<Value>) -> Value fails { Error } {
     let counts = coerce_vector(args[1], .Integer)
     let x = args[0]
     let out = Value { kind: .Character }
+    if x.len() == 0 { return out }
     if trim && (counts.len() == 0 || (counts.len() < x.len() && x.len() % counts.len() != 0)) { fail Error { message: "invalid 'width' argument" } }
-    if x.len() == 0 || counts.len() == 0 { return out }
+    if counts.len() == 0 { return out }
     let n = if trim { x.len() } else { std.num.max(x.len(), counts.len()) }
     if x.len() == n { out.names = x.names.clone() }
     let remaining = MAX_LENGTH

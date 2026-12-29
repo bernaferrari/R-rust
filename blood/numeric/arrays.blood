@@ -85,7 +85,21 @@ priv fn drop_axes(x: Value) -> Value {
     }
     if dims.len() <= 1 {
         out.dim.clear()
-        if labels.items.len() == 1 { out.names = labels.items[0].strings.clone() }
+        if labels.items.len() == 1 {
+            out.names = labels.items[0].strings.clone()
+        } else if dims.is_empty() && old.kind == .List {
+            let char_axis: Option<u64> = .None
+            let count: u64 = 0
+            for j in 0..old.items.len() {
+                if old.items[j].kind == .Character {
+                    char_axis = .Some(j)
+                    count += 1
+                }
+            }
+            if count == 1 && char_axis is .Some(ax) {
+                out.names = old.items[ax].strings.clone()
+            }
+        }
     } else {
         out.dim = dims
         if !labels.items.is_empty() { out.attrs.insert("dimnames", labels) }
