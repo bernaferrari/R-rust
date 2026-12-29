@@ -93,8 +93,11 @@ priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
             let raw = value_raw_bytes(x, 0)
             return Value { kind: .Raw, nums: raw.map { b => b.to_f64() } }
         }
-        let s = x.text(0)
         if x.is_na(0) { return missing(.Integer) }
+        let s = if has_raw_bytes(x,0) {
+            let .Ok(text) = try std.text.from_utf8(x.raw_strings[0]) else { return missing(.Integer) }
+            text.clone()
+        } else { x.text(0) }
         let out = Value { kind: .Integer }
         for c in s.chars() { out.nums.push(c.to_f64()) }
         return out
@@ -134,16 +137,31 @@ priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         if text.len() != bytes.len() || text.char_count() != text.len() { set_raw_slot(mut res,0,bytes) }
         return res
     }
+    let slots = match_evaluated(["x","multiple","allow_surrogate_pairs"],args,names)?
+    let .Some(input) = slots[0] else { fail Error { message: "missing 'x' argument" } }
+    let codes = coerce_vector(args[input],.Integer)
+    multiple = lookup_flag(lookup_option(args,slots[1],logical(false)),"multiple",false)?
+    let pairs = lookup_flag(lookup_option(args,slots[2],logical(false)),"allow_surrogate_pairs",false)?
     let out = Value { kind: .Character }
     let combined = ""
-    for i in 0..x.nums.len() {
-        let c = x.nums[i]
-        if x.is_na(i) || !(c >= 0.0 && c <= 1114111.0) || (c >= 55296.0 && c < 57344.0) {
+    let i = 0u64
+    while i < codes.len() {
+        let cp = codes.numeric_at(i)
+        let invalid = codes.is_na(i) || !(cp >= 0.0 && cp <= 1114111.0)
+        i += 1
+        if !invalid && cp >= 55296.0 && cp < 57344.0 {
+            if !multiple && pairs && cp < 56320.0 && i < codes.len() && !codes.is_na(i) &&
+                codes.numeric_at(i) >= 56320.0 && codes.numeric_at(i) < 57344.0 {
+                cp = 65536.0+(cp-55296.0)*1024.0+(codes.numeric_at(i)-56320.0)
+                i += 1
+            } else { invalid = true }
+        }
+        if invalid {
             if !multiple { return missing(.Character) }
             append_na(mut out)
         } else {
-            let s = if c == 0.0 { "" } else { std.text.from_scalar(c.to_u32()) }
-            if multiple { out.strings.push(move s) } else { combined.push(s) }
+            let text = if cp == 0.0 { "" } else { std.text.from_scalar(cp.to_u32()) }
+            if multiple { out.strings.push(move text) } else { combined.push(text) }
         }
     }
     if !multiple { out.strings.push(move combined) }
@@ -495,7 +513,7 @@ priv fn text_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         "format" | "format.default" | "format.info" | "format.data.frame" => format_vector(name, args, names)?
         "Encoding<-" => set_encoding(args)?
         "sprintf" => sprintf(args)?
-        "regexpr" | "gregexpr" | "regexec" => match_positions(name, args, names)?
+        "regexpr" | "gregexpr" | "gregexec" | "regexec" => match_positions(name, args, names)?
         "regmatches" => extract_matches(args, names)?
         "regmatches<-" => replace_matches(args, names)?
         "strwrap" => wrap_words(args, names)?

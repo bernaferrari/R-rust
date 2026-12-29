@@ -279,6 +279,7 @@ priv fn scan_stream(bytes: Vec<u8>, mut input: LineInput, mut state: ScanState, 
     }
     while count == 0 || state.line < count {
         let .Some(first) = input_line(bytes,mut input)? else { break }
+        if input.console.is_some() && syntax.skip_blank && first.is_empty() { break }
         state.line += 1
         scan_record(bytes,mut input,mut state,syntax,move first)?
         if state.column != 0 && (syntax.fill || !syntax.multi) {
@@ -309,7 +310,6 @@ priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     let count = scan_count(args,names,"nlines",8)
     let skip_nul = io_flag(args,names,"skipNul",21,false)
     let encoding = std.text.lower(io_string(args,names,"fileEncoding",18,""))
-    let latin = encoding is "latin1" | "iso-8859-1" | "latin-1"
     let nul = false
     if argument(names,"text",20) is .Some(t) && args[t].kind != .Null {
         if argument(names,"file",0).is_some() { fail Error { message: "either specify 'file' or 'text', not both" } }
@@ -319,16 +319,24 @@ priv fn scan_input(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
         let input = LineInput { skip_nul }
         scan_stream(std.bytes.Bytes.into_vec(move data),mut input,mut state,syntax,skip,count)?
         nul = input.saw_nul
-    } else if argument(names,"file",0) is .Some(f) {
+    } else if argument(names,"file",0) is .Some(f) && args[f].kind != .Missing &&
+        !args[f].classes.contains("terminal") && !(args[f].kind == .Character && args[f].len() == 1 && args[f].text(0).is_empty()) {
         let cursor = read_cursor(mut s.heap.files,args[f])?
-        let input = start_input(s.heap.files,cursor,skip_nul,latin)
+        let input = start_input(s.heap.files,cursor,skip_nul,encoding)?
         if input_compressed(s.heap.files,cursor) {
             let plain = decompress_input(s.heap.files.entries[cursor.entry].bytes)?
             scan_stream(plain,mut input,mut state,syntax,skip,count)?
         } else { scan_stream(s.heap.files.entries[cursor.entry].bytes,mut input,mut state,syntax,skip,count)? }
         nul = input.saw_nul
         commit_input(mut s.heap.files,cursor,move input)
-    } else { fail Error { message: "interactive scan requires 'file' or 'text'" } }
+    } else {
+        if argument(names,"file",0) is .Some(f) && args[f].classes.contains("terminal") && args[f].numeric_at(0) != 0.0 {
+            fail Error { message: "cannot read from this connection" }
+        }
+        let input = LineInput { position: s.input.next,console: .Some(s.input.lines.clone()),skip_nul }
+        defer { s.input.next = input.position }
+        scan_stream([],mut input,mut state,syntax,skip,count)?
+    }
     if nul { signal(mut s,"warning","embedded nul(s) found in input")? }
     if !io_flag(args,names,"quiet",13,false) {
         let noun = if syntax.records { "record" } else { "item" }

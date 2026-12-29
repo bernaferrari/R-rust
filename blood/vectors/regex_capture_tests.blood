@@ -1,0 +1,26 @@
+namespace rblood
+
+test "gregexec preserves named rows, match widths and unmatched groups in each column" {
+    let s = Session.new()
+    let a = s.run("x <- c('éA2-B', 'none', NA); m <- gregexec(text=x, pattern='(?<letter>[AB])([0-9])?', perl=TRUE); m[[1]]")?
+    assert a.dim == [3,2] && a.nums == [2.0,2.0,3.0,5.0,5.0,0.0]
+    let b = s.run("attr(m[[1]],'match.length')")?
+    assert b.dim == [3,2] && b.nums == [2.0,1.0,1.0,1.0,1.0,0.0]
+    let c = s.run("regmatches(x,m)")?
+    assert c.items[0].dim == [3,2] && c.items[0].strings == ["A2","A","2","B","B",""]
+    assert c.items[1].len() == 0 && c.items[2].len() == 0
+    assert s.run("regmatches(x,m)[[1]]['letter',]")?.strings == ["A","B"]
+    assert (try s.run("regmatches(x,m,invert=TRUE)")).is_err()
+    assert s.run("regmatches(x[3],m[3],invert=TRUE)[[1]]")?.is_na(0)
+}
+
+test "byte regex extraction and replacement preserve partial UTF-8 sequences" {
+    let s = Session.new()
+    let a = s.run("x <- 'éA'; m <- gregexpr('.',x,useBytes=TRUE); z <- regmatches(x,m)[[1]]; unlist(lapply(z,charToRaw))")?
+    assert a.nums == [195.0,169.0,65.0]
+    assert s.run("identical(z[1],z[2])")?.nums == [0.0]
+    assert s.run("regmatches(x,m) <- list(z); charToRaw(x)")?.nums == [195.0,169.0,65.0]
+    assert s.run("strsplit('é/Å','/',useBytes=TRUE)[[1]]")?.strings == ["é","Å"]
+    assert s.run("identical(regexec('(.)','é',FALSE,TRUE),regexec('(.)','é',perl=TRUE))")?.nums == [1.0]
+    assert s.run("gregexec('A',factor(c('A','B','A')))[[3]]")?.dim == [1,1]
+}

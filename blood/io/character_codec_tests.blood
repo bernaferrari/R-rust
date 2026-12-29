@@ -1,0 +1,83 @@
+namespace rblood
+
+test "wide text shares the connection byte cursor across pushback, CRLF and surrogate pairs" {
+    let s = Session.new()
+    let _ = s.run("x <- c('a','AΩ','āĊč','😀','水')")?
+    for enc in ["UTF-16","UTF-16LE","UTF-16BE","UTF-32","UTF-32LE","UTF-32BE"] {
+        let _ = s.run("f <- file('wide','w',encoding='$enc'); writeLines(x[1:3],f,sep='\\r\\n'); cat(x[4],'\\n',x[5],'\\n',sep='',file=f); close(f); f <- file('wide','r',encoding='$enc')")?
+        assert s.run("readLines(f,2)")?.strings == ["a","AΩ"]
+        assert s.run("pushBack('first',f); readLines(f)")?.strings == ["first","āĊč","😀","水"]
+        let _ = s.run("close(f)")?
+        assert s.run("identical(iconv(iconv(x,'UTF-8','$enc',toRaw=TRUE),'$enc','UTF-8'),x)")?.nums == [1.0]
+    }
+    assert s.run("iconv('😀','UTF-8','UTF-16BE',toRaw=TRUE)[[1]]")?.nums == [216.0,61.0,222.0,0.0]
+    assert s.run("iconv('水','UTF-8','UTF-32LE',toRaw=TRUE)[[1]]")?.nums == [52.0,108.0,0.0,0.0]
+}
+
+test "invalid wide encodings preserve the next scalar and never consume an incomplete record" {
+    let s = Session.new()
+    assert s.run("bad <- list(as.raw(c(0,216,65,0)),as.raw(c(1)),as.raw(c(0,220))); is.na(iconv(bad,'UTF-16LE',''))")?.nums == [1.0,1.0,1.0]
+    assert s.run("iconv(bad,'UTF-16LE','',sub='?')")?.strings == ["?A","?","?"]
+    assert s.run("is.na(iconv(list(as.raw(c(0,17,0,0))),'UTF-32BE',''))")?.nums == [1.0]
+    assert s.run("is.null(iconv('😀',to='UCS-2LE',toRaw=TRUE)[[1]])")?.nums == [1.0]
+    s.write_file("partial",[65,0,42])?
+    let _ = s.run("f <- file('partial','r',encoding='UTF-16LE')")?
+    assert (try s.run("readLines(f)")).is_err()
+    assert (try s.run("readLines(f)")).is_err()
+    assert (try s.run("file('partial','w',encoding='unknown')")).is_err()
+    assert s.read_file("partial")? == [65,0,42]
+}
+
+test "scan and tables consume declared file encodings including compressed streams" {
+    let s = Session.new()
+    s.write_file("data",[255,254,49,0,32,0,50,0,13,0,10,0,51,0,10,0])?
+    assert s.run("f <- file('data',encoding='UCS-2LE'); scan(f,0,quiet=TRUE)")?.nums == [1.0,2.0,3.0]
+    assert s.run("scan('data',0,quiet=TRUE,fileEncoding='UTF-16')")?.nums == [1.0,2.0,3.0]
+    assert s.run("write.csv(data.frame(a=c('ö','水')),file='csv',fileEncoding='UTF-16LE',row.names=FALSE); read.csv('csv',fileEncoding='UTF-16LE')$$a")?.strings == ["ö","水"]
+    assert s.run("z <- gzfile('z','w',encoding='UTF-16BE'); writeLines(c('a','😀'),z); close(z); readLines(gzfile('z',encoding='UTF-16BE'))")?.strings == ["a","😀"]
+    s.write_file("win",[128,10,233,10])?
+    assert s.run("readLines(file('win',encoding='windows-1252'))")?.strings == ["€","é"]
+}
+
+test "console parser shares unread lines with guest input and preserves raw character data" {
+    let s = Session.new()
+    let data = std.bytes.of_str("f <- function() {\n readLines(n=1)\n}\nx <- f()\n")
+    data.push(233)
+    data.append_cloned(std.bytes.of_str("\niconv(x,'latin1','UTF-8')\n"))
+    console_input(mut s.runtime.input,data)
+    assert run_submission(mut s,"",true)?.strings == ["é"]
+    console_input(mut s.runtime.input,[255,10])
+    assert (try run_submission(mut s,"",true)).is_err()
+}
+
+test "scan stops at the blank console record and leaves the next expression available" {
+    let s = Session.new()
+    console_input(mut s.runtime.input,std.bytes.of_str("x <- scan(quiet=TRUE)\n1 2\n3 4\n\nsum(x)\n"))
+    assert run_submission(mut s,"",true)?.nums == [10.0]
+    s.set_stdin("a b\nc d\nend\n")
+    assert s.run("scan(stdin(),what='',nlines=2,quiet=TRUE)")?.strings == ["a","b","c","d"]
+    assert s.run("readLines(n=1)")?.strings == ["end"]
+}
+
+test "UTF-8 scalar conversion validates raw strings and joins only complete surrogate pairs" {
+    let s = Session.new()
+    assert s.run("utf8ToInt(intToUtf8(c(65,0,0xD801,0xDC37,0xDBFF,0xDFFF),allow_surrogate_pairs=TRUE))")?.nums == [65.0,66615.0,1114111.0]
+    assert s.run("is.na(intToUtf8(c(0xD801,65), allow_surrogate_pairs=TRUE))")?.nums == [1.0]
+    assert s.run("is.na(utf8ToInt(rawToChar(as.raw(c(244,145,132,145)))))")?.nums == [1.0]
+    assert s.run("grep('éè','b éè a',useBytes=TRUE)")?.nums == [1.0]
+    assert s.run("grep('éè','b éè a',useBytes=TRUE,perl=TRUE)")?.nums == [1.0]
+    assert (try s.run("intToUtf8(65,allow_surrogate_pairs=NA)")).is_err()
+}
+
+test "source reads code through the declared file or connection codec" {
+    let s = Session.new()
+    let _ = s.run("f <- file('code','w',encoding='UTF-16BE'); writeLines(\"foo <- 'い'\",f); close(f); source('code',encoding='UTF-16BE')")?
+    assert s.run("foo")?.strings == ["い"]
+    assert s.run("rm(foo); source(file('code',encoding='UTF-16BE')); foo")?.strings == ["い"]
+}
+
+test "regex partial useBytes flags agree with the exact argument" {
+    let s = Session.new()
+    let x = s.run("identical(gregexpr('é','aé',useByte=TRUE),gregexpr('é','aé',useBytes=TRUE))")?
+    assert x.numeric_at(0) == 1.0
+}

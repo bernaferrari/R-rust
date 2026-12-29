@@ -3,7 +3,7 @@ namespace rblood
 // Input is a session resource. Hosts can feed text without giving R code
 // permission to read process descriptors or the debugger command stream.
 priv struct HostInput {
-    lines: Vec<str> = []
+    lines: Value = Value { kind: .Character }
     next: u64 = 0
     choices: Vec<str> = []
     choice: u64 = 0
@@ -12,7 +12,7 @@ priv struct HostInput {
 }
 
 pub fn Session.set_stdin(mut s: Session, move text: str) {
-    s.runtime.input.lines = text.lines()
+    s.runtime.input.lines = Value { kind: .Character, strings: text.lines() }
     s.runtime.input.next = 0
 }
 
@@ -34,10 +34,10 @@ priv fn stdin_lines(mut source: HostInput, n: f64, ok: bool) -> Value fails { Er
     let wanted = if n < 0.0 { available } else { n.to_u64() }
     let count = std.num.min(available,wanted)
     if count > MAX_LENGTH { fail Error { message: "too many input lines" } }
-    let data = source.lines.slice(source.next,source.next+count)
+    let data = gather(source.lines,Vec.from_fn<u64>(count) { i => source.next+i },false)
     source.next += count
     if !ok && wanted > count { fail Error { message: "too few lines read in readLines" } }
-    Value { kind: .Character,strings: data }
+    data
 }
 
 priv fn terminal_connection(index: u64) -> Value {

@@ -43,6 +43,7 @@ priv struct Runtime {
     captures: u64 = 0
     depth: u64 = 0
     steps: u64 = 0
+    max_steps: u64 = 5_000_000
     unix_time: f64 = 0.0
     tasks: Vec<TaskCallback> = []
     next_task: u64 = 0
@@ -204,6 +205,10 @@ pub fn Session.set_time(mut s: Session, seconds: f64) {
 /// Evaluate script-style, collecting visible expressions and explicit output.
 /// The last value is returned even when its automatic printing was suppressed.
 pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
+    run_submission(mut s,source,false)?
+}
+
+priv fn run_submission(mut s: Session, source: str, console: bool) -> Value fails { Error } {
     s.runtime.last_binding = .None
     s.runtime.output = ""
     s.runtime.diagnostics = ""
@@ -233,11 +238,21 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
             s.runtime.literals.truncate(literals)
         }
     }
-    let roots = install_source(mut s.runtime, source)?
+    let roots: Vec<u64> = if console { [] } else { install_source(mut s.runtime, source)? }
     s.runtime.program_roots = roots.clone()
     defer { s.runtime.program_roots.clear() }
     let value = Value {}
-    for root in roots {
+    let index = 0u64
+    loop {
+        if index >= roots.len() {
+            if !console || s.runtime.input.next >= s.runtime.input.lines.len() { break }
+            roots = console_statement(mut s.runtime)?
+            s.runtime.program_roots = roots.clone()
+            index = 0
+            if roots.is_empty() { continue }
+        }
+        let root = roots[index]
+        index += 1
         defer unwind_internal(mut s.runtime,0)
         s.runtime.pending_trace.clear()
         s.runtime.interrupts_suspended = false
@@ -573,7 +588,7 @@ priv fn eval(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
 }
 
 priv fn evaluation_step(mut s: Runtime) fails { Error } {
-    if s.steps >= 5_000_000 { fail Error { message: "evaluation step limit exceeded" } }
+    if s.steps >= s.max_steps { fail Error { message: "evaluation step limit exceeded" } }
     if s.memory.interval > 0 {
         if s.memory.until <= 1 {
             reclaim_files(mut s.heap)

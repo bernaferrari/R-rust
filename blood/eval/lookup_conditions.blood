@@ -27,7 +27,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
     }
     let call = if site is .Some(id) && id < s.code.len() { syntax_text(s,id,0) } else { "" }
     let error = Error { message: message.clone(),call }
-    if (s.handlers.is_empty() && s.global_handlers.is_empty()) || s.depth >= 160 || s.steps >= 5_000_000 {
+    if (s.handlers.is_empty() && s.global_handlers.is_empty()) || s.depth >= 160 || s.steps >= s.max_steps {
         fail error
     }
     let location = condition_origin(mut s,env,site)?

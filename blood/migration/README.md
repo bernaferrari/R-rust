@@ -2,7 +2,7 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 489 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 511 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
 updated local variable after stepping. Lint reported 120 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
@@ -19,11 +19,16 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 106 of 110 runtime fixture scripts and 39 of 69
+The standalone CLI completed 106 of 110 runtime fixture scripts and 41 of 69
 upstream scripts with exit status zero. Four of the latter exited early on
 the offline DNS check. These counts measure script exits with no preloaded
 harness and a 28-second per-script timeout. They do not compare output.
-`utf8.R` reached the evaluator step limit. `reg-large.R` expects the GNU
+The upstream `utf8-regex.R` script completes, including named captures,
+matrix extraction and replacement. `utf8.R` exceeds the default five million
+steps and completes with `--max-steps 25000000`. The `reg-IO2.R` script
+also completes with `--import ../r-source/tests/WinUnicode.dat /WinUnicode.dat`.
+
+`reg-large.R` expects the GNU
 LOESS workspace limit to reject a single standard error prediction on
 42,000 observations.
 Blood accumulates the influence of each vertex separately and completes

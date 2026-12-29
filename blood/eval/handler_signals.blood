@@ -42,7 +42,7 @@ priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails 
     if s.handlers.is_empty() && s.global_handlers.is_empty() { fail e.clone() }
     // Evaluating a callback must never recurse indefinitely while handling
     // the evaluator's own resource limit.
-    if s.depth >= 160 || s.steps >= 5_000_000 { fail e.clone() }
+    if s.depth >= 160 || s.steps >= s.max_steps { fail e.clone() }
     let location = Value {}
     if !e.call.is_empty() {
         let roots = install_source(mut s,e.call) ?? []

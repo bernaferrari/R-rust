@@ -113,6 +113,16 @@ priv fn encoding_name(label: str) -> str fails { Error } {
     match std.text.upper(label) {
         "" | "UTF8" | "UTF-8" => "UTF-8"
         "ASCII" | "US-ASCII" => "ASCII"
+        "UTF16" | "UTF-16" => "UTF-16"
+        "UTF16LE" | "UTF-16LE" => "UTF-16LE"
+        "UTF16BE" | "UTF-16BE" => "UTF-16BE"
+        "UCS2" | "UCS-2" => "UCS-2"
+        "UCS2LE" | "UCS-2LE" => "UCS-2LE"
+        "UCS2BE" | "UCS-2BE" => "UCS-2BE"
+        "UTF32" | "UTF-32" => "UTF-32"
+        "UTF32LE" | "UTF-32LE" | "UCS-4LE" => "UTF-32LE"
+        "UTF32BE" | "UTF-32BE" | "UCS-4BE" => "UTF-32BE"
+        "MACROMAN" | "MACINTOSH" => "MACROMAN"
         "LATIN1" | "LATIN-1" | "ISO-8859-1" | "ISO_8859-1" | "ISO8859-1" => "LATIN1"
         "CP1252" | "WINDOWS-1252" => "CP1252"
         "ISO-8859-2" | "ISO_8859-2" | "LATIN2" | "LATIN-2" => "ISO-8859-2"
@@ -125,6 +135,16 @@ priv fn encoding_name(label: str) -> str fails { Error } {
 
 priv fn sbcs_decode_table(enc: str) -> Vec<u32> {
     match enc {
+        "MACROMAN" => [
+            0x00C4,0x00C5,0x00C7,0x00C9,0x00D1,0x00D6,0x00DC,0x00E1,0x00E0,0x00E2,0x00E4,0x00E3,0x00E5,0x00E7,0x00E9,0x00E8,
+            0x00EA,0x00EB,0x00ED,0x00EC,0x00EE,0x00EF,0x00F1,0x00F3,0x00F2,0x00F4,0x00F6,0x00F5,0x00FA,0x00F9,0x00FB,0x00FC,
+            0x2020,0x00B0,0x00A2,0x00A3,0x00A7,0x2022,0x00B6,0x00DF,0x00AE,0x00A9,0x2122,0x00B4,0x00A8,0x2260,0x00C6,0x00D8,
+            0x221E,0x00B1,0x2264,0x2265,0x00A5,0x00B5,0x2202,0x2211,0x220F,0x03C0,0x222B,0x00AA,0x00BA,0x03A9,0x00E6,0x00F8,
+            0x00BF,0x00A1,0x00AC,0x221A,0x0192,0x2248,0x2206,0x00AB,0x00BB,0x2026,0x00A0,0x00C0,0x00C3,0x00D5,0x0152,0x0153,
+            0x2013,0x2014,0x201C,0x201D,0x2018,0x2019,0x00F7,0x25CA,0x00FF,0x0178,0x2044,0x20AC,0x2039,0x203A,0xFB01,0xFB02,
+            0x2021,0x00B7,0x201A,0x201E,0x2030,0x00C2,0x00CA,0x00C1,0x00CB,0x00C8,0x00CD,0x00CE,0x00CF,0x00CC,0x00D3,0x00D4,
+            0xF8FF,0x00D2,0x00DA,0x00DB,0x00D9,0x0131,0x02C6,0x02DC,0x00AF,0x02D8,0x02D9,0x02DA,0x00B8,0x02DD,0x02DB,0x02C7,
+        ]
         "CP1252" => [
             0x20AC,0x0081,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x008D,0x017D,0x008F,
             0x0090,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x009D,0x017E,0x0178,
@@ -317,7 +337,7 @@ priv fn ascii_translit(cp: u32) -> str {
 
 priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "iconvlist" {
-        return Value { kind: .Character, strings: ["ASCII", "CP1251", "CP1252", "ISO-8859-1", "ISO-8859-15", "ISO-8859-2", "KOI8-R", "US-ASCII", "UTF-8", "UTF8", "WINDOWS-1251", "WINDOWS-1252", "latin1"] }
+        return Value { kind: .Character, strings: ["ASCII", "CP1251", "CP1252", "ISO-8859-1", "ISO-8859-15", "ISO-8859-2", "KOI8-R", "MACROMAN", "UCS-2", "UCS-2BE", "UCS-2LE", "US-ASCII", "UTF-16", "UTF-16BE", "UTF-16LE", "UTF-32", "UTF-32BE", "UTF-32LE", "UTF-8", "UTF8", "WINDOWS-1251", "WINDOWS-1252", "latin1"] }
     }
     if args.is_empty() { fail Error { message: "missing character vector" } }
     let x = args[0]
@@ -325,6 +345,8 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let to_spec = parse_encoding_spec(string_arg(args, names, "to", 2, ""))?
     let from = from_spec.name
     let to = to_spec.name
+    let source_codec = wide_codec(from)
+    let dest_codec = wide_codec(to)
     let substitution = argument(names, "sub", 3)
     let raw = io_flag(args, names, "toRaw", 5, false)
     let sub_str: Option<str> = if substitution is .Some(k) && !args[k].is_na(0) { .Some(args[k].text(0)) } else { .None }
@@ -344,7 +366,20 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         // Step 1: decode source bytes to Unicode scalars (handling sub="byte")
         let scalars: Vec<u32> = []
         let invalid = false
-        if from == "UTF-8" {
+        if source_codec.width != 0 {
+            let codec = source_codec
+            let pos = 0u64
+            wide_start(src_bytes,mut codec,mut pos,false)
+            while pos < src_bytes.len() {
+                let start = pos
+                if wide_next(src_bytes,codec,mut pos) is .Some(cp) { scalars.push(cp); continue }
+                if from_spec.ignore || to_spec.ignore { continue }
+                let .Some(repl) = sub_str else { invalid = true; break }
+                if repl == "byte" {
+                    for j in start..pos { for ch in hex_byte_tag(src_bytes[j]).chars() { scalars.push(ch.to_u64().to_u32()) } }
+                } else { for ch in repl.chars() { scalars.push(ch.to_u64().to_u32()) } }
+            }
+        } else if from == "UTF-8" {
             let decoded_r = try std.text.from_utf8(src_bytes)
             if decoded_r is .Ok(t) {
                 for c in t.chars() { scalars.push(c.to_u64().to_u32()) }
@@ -370,7 +405,17 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         // Step 2: encode Unicode scalars to target encoding
         let raw_bytes: Vec<u8> = []
         let out_str = ""
-        if to == "UTF-8" {
+        if dest_codec.width != 0 {
+            if dest_codec.signature { put_word(mut raw_bytes,0xfeff,dest_codec.width,dest_codec.big) }
+            for cp in scalars {
+                if wide_put(mut raw_bytes,dest_codec,cp)? || to_spec.ignore { continue }
+                let .Some(repl) = sub_str else { invalid = true; break }
+                for ch in repl.chars() {
+                    if !wide_put(mut raw_bytes,dest_codec,ch.to_u64().to_u32())? { invalid = true; break }
+                }
+                if invalid { break }
+            }
+        } else if to == "UTF-8" {
             for cp in scalars {
                 let s = std.text.from_scalar(cp)
                 out_str.push(s)

@@ -1,6 +1,6 @@
 namespace rblood
 
-priv const USAGE: str = "Usage: rblood [--datasets FILE] [--debug | --debug-bytecode] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -] [--args ...]"
+priv const USAGE: str = "Usage: rblood [--datasets FILE] [--max-steps N] [--debug | --debug-bytecode] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -] [--args ...]"
 
 // Copy a directory into the virtual filesystem before guest code runs.
 // A package's symlinks and special files do not grant extra host access.
@@ -48,7 +48,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
     }
-    while i < args.len() && args[i] is "--import" | "--import-dir" | "--export" | "--debug" | "--debug-bytecode" {
+    while i < args.len() && args[i] is "--max-steps" | "--import" | "--import-dir" | "--export" | "--debug" | "--debug-bytecode" {
+        if args[i] == "--max-steps" {
+            if i+1 >= args.len() { std.sys.Stdio.eprintln(USAGE); return 2 }
+            let limit = std.num.parse_u64_radix(args[i+1],10) ?? 0
+            if limit == 0 { std.sys.Stdio.eprintln("rblood: --max-steps requires a positive integer"); return 2 }
+            session.runtime.max_steps = limit
+            i += 2
+            continue
+        }
         if args[i] is "--debug" | "--debug-bytecode" {
             session.set_bytecode_debugging(args[i] == "--debug-bytecode")
             session.runtime.debugger.terminal = true
@@ -75,21 +83,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     guest_args.append_cloned(args.slice(i,args.len()))
     session.set_command_args(move guest_args)
     let remaining = end - i
+    let console = false
     let source = if remaining == 0 || (remaining == 1 && args[i] == "-") {
         if session.runtime.debugger.terminal {
             std.sys.Stdio.eprintln("rblood: --debug reserves stdin for browser commands. Use -e or a script file.")
             return 2
         }
-        std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() catch {
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("rblood: expected UTF-8 on stdin"); return 1 }
-            _ => ?
-        }
+        console = true
+        let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        console_input(mut session.runtime.input,std.bytes.Bytes.into_vec(move bytes))
+        ""
     } else if remaining == 2 && args[i] == "-e" {
         args[i+1].clone()
     } else if remaining == 1 && args[i] != "-e" {
-        std.sys.Fs.read_text(args[i]) catch {
+        let bytes = std.sys.Fs.read(args[i]) catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("rblood: cannot read '${args[i]}'"); return 1 }
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("rblood: expected UTF-8 in '${args[i]}'"); return 1 }
+        }
+        if (try std.text.from_utf8(bytes)) is .Ok(text) { text.clone() }
+        else {
+            if session.runtime.debugger.terminal { std.sys.Stdio.eprintln("rblood: expected UTF-8 in '${args[i]}'"); return 1 }
+            console = true
+            console_input(mut session.runtime.input,bytes)
+            ""
         }
     } else {
         std.sys.Stdio.eprintln(USAGE)
@@ -98,7 +113,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     session.set_time(std.time.wall_ns().to_f64() / 1e9)
     let _ = try session.run("library(stats)")
     let result = if session.runtime.debugger.terminal { terminal_run(mut session,source)? }
-        else { try session.run(source) }
+        else { try run_submission(mut session,source,console) }
     let finished = try session.finish()
     std.sys.Stdio.write_out(session.output())?
     let diagnostics = session.diagnostics()

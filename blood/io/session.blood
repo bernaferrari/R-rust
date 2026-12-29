@@ -18,6 +18,7 @@ priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     if name == "readLines" && argument(names,"con",0).is_none() {
         return stdin_lines(mut s.input,io_number(args,names,"n",1,-1.0),io_flag(args,names,"ok",2,true))?
     }
+    if name == "scan" { return scan_input(mut s,args,names)? }
     let con_pos: u64 = if name == "writeLines" { 1 } else { 0 }
     let target = argument(names,"con",con_pos)
     if name == "writeLines" && target is .Some(j) && args[j].classes.contains("terminal") {
@@ -38,7 +39,6 @@ priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         }
         fail Error { message: "invalid operation on a standard connection" }
     }
-    if name == "scan" { return scan_input(mut s,args,names)? }
     if name == "readLines" {
         let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
         let con = args[index]

@@ -2,10 +2,14 @@ namespace rblood
 
 // Search results use one-based scalar positions except when useBytes is
 // explicit. Captures are optional per subject, including unmatched groups.
-priv fn match_coordinates(s: str, capture: Option<MatchSpan>, bytes: bool) -> (f64, f64) fails { Error } {
+priv fn match_coordinates(s: str, capture: Option<MatchSpan>, origin: u64, position: u64) -> (f64, f64) fails { Error } {
     let .Some(span) = capture else { return (0.0, 0.0) }
     if !s.is_char_boundary(span.lo) || !s.is_char_boundary(span.hi) { fail Error { message: "invalid match boundary" } }
-    ((s[0..span.lo].char_count()+1).to_f64(), s[span.lo..span.hi].char_count().to_f64())
+    // Reuse the cumulative position. Only a lookbehind may capture
+    // text before the beginning of the current match.
+    let at = if span.lo >= origin { position+s[origin..span.lo].char_count() }
+        else { s[0..span.lo].char_count() }
+    ((at+1).to_f64(), s[span.lo..span.hi].char_count().to_f64())
 }
 
 priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -14,18 +18,26 @@ priv fn match_positions(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
 }
 
 priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid 'pattern' argument" } }
-    let all = name == "gregexpr"
-    let exec = name == "regexec"
-    let bytes = strict_bool_flag(args, names, "useBytes", if exec { 4 } else { 5 }, false)?
-    let fixed = strict_bool_flag(args, names, "fixed", if exec { 3 } else { 4 }, false)?
-    let perl = strict_bool_flag(args, names, "perl", if exec { 5 } else { 3 }, false)?
-    let fold = strict_bool_flag(args, names, "ignore.case", 2, false)?
-    let raw_pattern = args[0].text(0)
-    let pattern = if bytes { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { raw_pattern.clone() }
+    let slots = match_evaluated(["pattern","text","ignore.case","perl","fixed","useBytes"],args,names)?
+    let .Some(pi) = slots[0] else { fail Error { message: "invalid 'pattern' argument" } }
+    let .Some(ti) = slots[1] else { fail Error { message: "missing text argument" } }
+    let p = args[pi]
+    if p.kind == .Missing || p.len() == 0 || p.is_na(0) { fail Error { message: "invalid 'pattern' argument" } }
+    let global_exec = name == "gregexec"
+    let all = global_exec || name == "gregexpr"
+    let exec = global_exec || name == "regexec"
+    let fold = regex_flag(args,slots[2],false)?
+    let perl = regex_flag(args,slots[3],false)?
+    let fixed = regex_flag(args,slots[4],false)?
+    let bytes = regex_flag(args,slots[5],false)?
+    if fixed && fold { warnings.push("argument 'ignore.case = TRUE' will be ignored") }
+    if fixed && perl { warnings.push("argument 'perl = TRUE' will be ignored") }
+    let x = if args[ti].kind == .Character { args[ti].clone() } else { coerce_vector(args[ti],.Character) }
+    if byte_mark(p,0) || x.bytes.contains(true) { bytes = true }
+    let raw_pattern = decode_latin1_or_text(p,0)
+    let pattern = if bytes { bytes_to_scalar_str(value_raw_bytes(p,0)) } else { raw_pattern.clone() }
     let pat = compile_pattern_w(pattern, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
-    let ascii = raw_pattern.len() == raw_pattern.char_count() && value_is_ascii(args[0], 0)
-    let x = args[1]
+    let ascii = raw_pattern.len() == raw_pattern.char_count() && value_is_ascii(p, 0)
     for i in 0..x.len() {
         if !value_is_ascii(x, i) { ascii = false; break }
     }
@@ -38,7 +50,17 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
     let items = Value { kind: .List }
     let found = Value { kind: .Integer }
     let widths = Value { kind: .Integer }
-    let g_capture = all && perl && groups > 0
+    let g_capture = !exec && all && perl && !fixed && groups > 0
+    let row_names: Vec<str> = []
+    if exec {
+        for label in pat.groups {
+            if label.is_empty() { continue }
+            if !perl { fail Error { message: "invalid regular expression '$raw_pattern'" } }
+            row_names = [""]
+            row_names.append_cloned(pat.groups)
+            break
+        }
+    }
     for i in 0..x.len() {
         let g_starts: Vec<Vec<f64>> = Vec.filled(groups, [])
         let g_lengths: Vec<Vec<f64>> = Vec.filled(groups, [])
@@ -51,7 +73,7 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
             }
             if g_capture { g_na.push(true) }
         } else {
-            let text = if bytes { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { x.text(i) }
+            let text = if bytes { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { decode_latin1_or_text(x,i) }
             let offset: u64 = 0
             let position: u64 = 0
             let first = found.len()
@@ -77,19 +99,16 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
                 }
                 position += text[offset..span.lo].char_count()
                 let length = text[span.lo..span.hi].char_count()
+                if groups >= MAX_LENGTH || (exec && found.len() > MAX_LENGTH-groups-1) ||
+                    (g_capture && found.len() >= MAX_LENGTH/groups) { fail Error { message: "capture matrix too large" } }
                 found.nums.push((position + 1).to_f64())
                 widths.nums.push(length.to_f64())
                 if exec || capture_matrix || g_capture {
                     for j in 0..groups {
-                        let (at, size) = match_coordinates(text, match_get(cap, j+1), bytes)?
+                        let (at, size) = match_coordinates(text, match_get(cap, j+1), span.lo, position)?
                         if exec { found.nums.push(at); widths.nums.push(size) }
                         else if g_capture { g_starts[j].push(at); g_lengths[j].push(size) }
                         else { starts.nums[i+j*x.len()] = at; lengths.nums[i+j*x.len()] = size }
-                    }
-                    if exec {
-                        for label in pat.groups {
-                            if !label.is_empty() { found.names = [""]; found.names.append_cloned(pat.groups); break }
-                        }
                     }
                 }
                 if !all { break }
@@ -109,7 +128,20 @@ priv fn match_positions_w(name: str, args: Vec<Value>, names: Vec<str>, mut warn
             }
         }
         if all || exec {
-            if exec && perl && (bytes || ascii) { found.attrs.insert("match.length", widths.clone()); found.attrs.insert("useBytes", logical(true)) }
+            // Each match is one column, with the full span above its
+            // captures. Missing subjects and misses keep scalar sentinels.
+            if exec && !found.is_na(0) && found.nums[0] >= 0.0 {
+                if global_exec {
+                    found.dim = [groups+1,found.len()/(groups+1)]
+                    widths.dim = found.dim.clone()
+                    if !row_names.is_empty() {
+                        let dn = Value { kind: .List,items: [Value { kind: .Character,strings: row_names.clone() },Value {}] }
+                        found.attrs.insert("dimnames",dn.clone())
+                        widths.attrs.insert("dimnames",move dn)
+                    }
+                } else { found.names = row_names.clone() }
+            }
+            if !global_exec && exec && perl && (bytes || ascii) { found.attrs.insert("match.length", widths.clone()); found.attrs.insert("useBytes", logical(true)) }
             match_attributes(mut found, widths, bytes, (bytes || ascii) && !x.is_na(i))
             if g_capture && !x.is_na(i) {
                 let nm = found.len()
@@ -158,31 +190,50 @@ priv fn match_attributes(mut matches: Value, lengths: Value, bytes: bool, fast: 
     }
 }
 
-priv fn match_pieces(s: str, m: Value, begin: u64, end: u64, invert: f64) -> Value fails { Error } {
+priv fn push_span(mut pieces: Value, text: str, raw: Vec<u8>, start: u64, end: u64) {
+    if raw.is_empty() { pieces.strings.push(text[start..end].clone()) }
+    else { push_byte_piece(mut pieces,raw.slice(start,end)) }
+}
+
+priv fn match_pieces(x: Value, index: u64, m: Value, begin: u64, end: u64, invert: f64) -> Value fails { Error } {
     let .Some(widths) = m.attrs.get_view("match.length") else { fail Error { message: "invalid match data" } }
     let bytes = m.attrs.get_view("index.type") is .Some(t) && t.text(0) == "bytes"
+    let s = if bytes { "" } else { decode_latin1_or_text(x,index) }
+    let raw = if bytes { value_raw_bytes(x,index) } else { [] }
+    let extent = if bytes { raw.len() } else { s.len() }
     let pieces = Value { kind: .Character }
     if end > m.nums.len() || end > widths.nums.len() { fail Error { message: "invalid match data" } }
     let last: u64 = 0
+    let last_char = 0u64
     for j in begin..end {
-        if m.is_na(j) || m.nums[j] < 1.0 { continue }
-        if !m.nums[j].is_finite() || m.nums[j] > s.len().to_f64() + 1.0 || !widths.nums[j].is_finite() ||
-            widths.nums[j] < 0.0 || widths.nums[j] > s.len().to_f64() {
+        if m.is_na(j) {
+            if invert != 0.0 { append_na(mut pieces) }
+            return pieces
+        }
+        if m.nums[j] == 0.0 && invert == 0.0 { pieces.strings.push(""); continue }
+        if m.nums[j] < 1.0 { continue }
+        if !m.nums[j].is_finite() || m.nums[j] > extent.to_f64()+1.0 || !widths.nums[j].is_finite() ||
+            widths.nums[j] < 0.0 || widths.nums[j] > extent.to_f64() {
             fail Error { message: "invalid match data" }
         }
-        let from = m.nums[j].to_u64() - 1
-        let to = from + widths.nums[j].to_u64()
-        let a = if bytes { from } else { scalar_offset(s, from) }
-        let b = if bytes { to } else { scalar_offset(s, to) }
-        if (a < last && invert != 0.0) || b > s.len() || !s.is_char_boundary(a) || !s.is_char_boundary(b) {
-            fail Error { message: "invalid match boundary" }
-        }
-        if invert != 0.0 { pieces.strings.push(s[last..a].clone()) }
-        if invert == 0.0 || invert.is_nan() { pieces.strings.push(s[a..b].clone()) }
+        let from = m.nums[j].to_u64()-1
+        let size = widths.nums[j].to_u64()
+        let a = if bytes { from } else if from >= last_char {
+            last+scalar_offset(s[last..s.len()],from-last_char)
+        } else { scalar_offset(s,from) }
+        let b = if bytes { from+size } else { a+scalar_offset(s[a..s.len()],size) }
+        if (a < last && invert != 0.0) || b > extent { fail Error { message: "invalid match boundary" } }
+        if invert != 0.0 { push_span(mut pieces,s,raw,last,a) }
+        if invert == 0.0 || invert.is_nan() { push_span(mut pieces,s,raw,a,b) }
         last = b
+        last_char = from+size
     }
-    if invert != 0.0 { pieces.strings.push(s[last..s.len()].clone()) }
-    if m.names.len() == pieces.len() { pieces.names = m.names.clone() }
+    if invert != 0.0 { push_span(mut pieces,s,raw,last,extent) }
+    if invert == 0.0 && pieces.len() == m.len() {
+        pieces.names = m.names.clone()
+        pieces.dim = m.dim.clone()
+        if m.attrs.lookup("dimnames") is .Some(dn) { pieces.attrs.insert("dimnames",move dn) }
+    }
     if bytes {
         let n = pieces.len()
         for i in 0..n { mark_bytes(mut pieces, i) }
@@ -196,15 +247,33 @@ priv fn extract_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     let all = args[1].kind == .List
     let out = Value { kind: if all || invert != 0.0 { .List } else { .Character } }
     for i in 0..args[0].len() {
-        let s = args[0].text(i)
         let parts = if all {
-            match_pieces(s, args[1].items[i], 0, args[1].items[i].len(), invert)?
+            match_pieces(args[0],i,args[1].items[i], 0, args[1].items[i].len(), invert)?
         } else {
-            match_pieces(s, args[1], i, i + 1, invert)?
+            match_pieces(args[0],i,args[1], i, i + 1, invert)?
         }
         if out.kind == .List { out.items.push(move parts) } else { for j in 0..parts.len() { append_element(mut out, parts, j) } }
     }
     out
+}
+
+// Interleave retained fragments with recycled replacements. A byte
+// boundary may cut through UTF-8, so join the original octets first.
+priv fn join_replacement(mut out: Value, kept: Value, repl: Value, start: u64, invert: bool) fails { Error } {
+    let n = if invert { kept.len()+1 } else if kept.len() > 0 { kept.len()-1 } else { 0 }
+    if n > 0 && repl.len() == 0 { fail Error { message: "must have replacement values for matches" } }
+    let bytes: Vec<u8> = []
+    for i in 0..(n+kept.len()) {
+        let k = i/2
+        if (i%2 == 0) == invert { bytes.append_cloned(value_raw_bytes(repl,(start+k)%repl.len())) }
+        else {
+            if kept.is_na(k) { append_na(mut out); return }
+            bytes.append_cloned(value_raw_bytes(kept,k))
+        }
+        if bytes.len() > MAX_LENGTH { fail Error { message: "replacement too long" } }
+    }
+    if (try std.text.from_utf8_slice(bytes[0..bytes.len()])) is .Ok(text) { out.strings.push(text.clone()) }
+    else { push_byte_piece(mut out,bytes) }
 }
 
 priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -225,7 +294,7 @@ priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         let ys: Vec<Value> = []
         let np: u64 = 0
         for i in 0..x.len() {
-            let parts = match_pieces(x.text(i), m, i, i + 1, 1.0)?
+            let parts = match_pieces(x,i,m, i, i + 1, 1.0)?
             if parts.len() == 2 { np += 1 }
             ys.push(move parts)
         }
@@ -234,7 +303,7 @@ priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         let k: u64 = 0
         for i in 0..x.len() {
             if ys[i].len() == 2 {
-                out.strings.push("${ys[i].strings[0]}${repl.strings[k % repl.len()]}${ys[i].strings[1]}")
+                join_replacement(mut out,ys[i],repl,k,false)?
                 k += 1
             } else {
                 append_element(mut out, x, i)
@@ -255,7 +324,7 @@ priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         let repl = coerce_vector(val, .Character)
         for i in 0..repl.len() {
             if repl.is_na(i) { fail Error { message: "missing replacement values are not allowed" } }
-            val_list.push(string(repl.strings[i]))
+            val_list.push(repl.at(i))
         }
     }
     if val_list.is_empty() { fail Error { message: "value does not provide any replacement values" } }
@@ -264,26 +333,12 @@ priv fn replace_matches(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         let u = if !ili && invert && (m.is_na(i) || m.nums[i] < 0.0) {
             Value { kind: .Character }
         } else if ili {
-            match_pieces(x.text(i), m.items[i], 0, m.items[i].len(), if invert { 0.0 } else { 1.0 })?
+            match_pieces(x,i,m.items[i], 0, m.items[i].len(), if invert { 0.0 } else { 1.0 })?
         } else {
-            match_pieces(x.text(i), m, i, i + 1, if invert { 0.0 } else { 1.0 })?
+            match_pieces(x,i,m, i, i + 1, if invert { 0.0 } else { 1.0 })?
         }
         let v = val_list[i % val_list.len()]
-        let built = ""
-        if invert {
-            if v.len() == 0 { fail Error { message: "must have replacements for non-matches" } }
-            for k in 0..(u.len() + 1) {
-                built.push(v.strings[k % v.len()])
-                if k < u.len() { built.push(u.strings[k]) }
-            }
-        } else {
-            if u.len() > 1 && v.len() == 0 { fail Error { message: "must have replacements for matches" } }
-            for k in 0..u.len() {
-                built.push(u.strings[k])
-                if k + 1 < u.len() { built.push(v.strings[k % v.len()]) }
-            }
-        }
-        out.strings.push(move built)
+        join_replacement(mut out,u,v,0,invert)?
     }
     out
 }

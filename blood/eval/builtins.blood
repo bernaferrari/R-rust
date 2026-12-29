@@ -1779,7 +1779,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 call_args[0].classes = s.frames[fid].env_classes.clone()
                 call_args[0].s4 = s.frames[fid].env_s4
             }
-            if name == "charToRaw" && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
+            if name == "intToUtf8" && io_flag(call_args,names,"multiple",1,false) &&
+                io_flag(call_args,names,"allow_surrogate_pairs",2,false) {
+                signal(mut s,"warning","allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored")?
+            }
+            if (name is "charToRaw" | "utf8ToInt") && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
                 signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
             }
             if name == "file.path" {
@@ -1793,22 +1797,22 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
-            if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "regexec" | "strsplit" {
+            if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "gregexec" | "regexec" | "strsplit" {
                 let is_sub = name == "sub" || name == "gsub"
                 let is_split = name == "strsplit"
-                let is_exec = name == "regexec"
+                let positions = name is "regexpr" | "gregexpr" | "regexec" | "gregexec"
                 let fold_pos: u64 = if is_sub { 3 } else { 2 }
-                let perl_pos: u64 = if is_sub { 4 } else if is_exec { 5 } else if is_split { 3 } else { 3 }
-                let fixed_pos: u64 = if is_sub { 5 } else if name == "grepl" { 4 } else if is_exec { 3 } else if is_split { 2 } else if name is "regexpr" | "gregexpr" { 4 } else { 5 }
-                let bytes_pos: u64 = if is_sub { 6 } else if name == "grepl" { 5 } else if is_exec { 4 } else if is_split { 4 } else if name is "regexpr" | "gregexpr" { 5 } else { 6 }
+                let perl_pos: u64 = if is_sub { 4 } else { 3 }
+                let fixed_pos: u64 = if is_sub { 5 } else if name == "grepl" { 4 } else if is_split { 2 } else { 5 }
+                let bytes_pos: u64 = if is_sub { 6 } else if name == "grepl" { 5 } else if is_split { 4 } else { 6 }
                 let w_fixed = if argument(names, "fixed", fixed_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
                 let w_fold = if !is_split && argument(names, "ignore.case", fold_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
                 let w_perl = if argument(names, "perl", perl_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
                 let w_bytes = if argument(names, "useBytes", bytes_pos) is .Some(fi) && call_args[fi].len() > 0 && !call_args[fi].is_na(0) { call_args[fi].numeric_at(0) != 0.0 } else { false }
-                if w_fixed && w_fold {
+                if !positions && w_fixed && w_fold {
                     signal(mut s, "warning", "argument 'ignore.case = TRUE' will be ignored")?
                 }
-                if w_fixed && w_perl {
+                if !positions && w_fixed && w_perl {
                     signal(mut s, "warning", "argument 'perl = TRUE' will be ignored")?
                 }
                 if (name is "grep" | "grepl") && !w_bytes && call_args.len() >= 2 {
@@ -1825,7 +1829,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 let pcre_warnings: Vec<str> = []
                 let pcre_res = if name == "strsplit" {
                     try split_text_w(call_args, names, mut pcre_warnings)
-                } else if name is "regexpr" | "gregexpr" | "regexec" {
+                } else if positions {
                     try match_positions_w(name, call_args, names, mut pcre_warnings)
                 } else {
                     try find_text_w(name, call_args, names, mut pcre_warnings)
@@ -1853,7 +1857,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     if message == "subscript out of bounds" && name is "[<-" | "[" | "[[" | "[[<-" &&
                         !args.is_empty() && args[0].dim.len() >= 2 &&
                         (!s.handlers.is_empty() || !s.global_handlers.is_empty()) &&
-                        s.depth < 160 && s.steps < 5_000_000 {
+                        s.depth < 160 && s.steps < s.max_steps {
                         let off_sub = Value {}
                         let off_idx = Value {}
                         let found = false

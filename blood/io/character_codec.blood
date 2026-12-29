@@ -1,0 +1,91 @@
+namespace rblood
+
+// Wide streams keep byte offsets. A newline or a NUL is a complete code
+// unit, never an individual byte inside some other character.
+@derive(Copy)
+priv struct WideCodec {
+    width: u64
+    big: bool
+    pairs: bool
+    signature: bool
+}
+
+priv fn wide_codec(name: str) -> WideCodec {
+    let utf16 = name is "UTF-16" | "UTF-16BE" | "UTF-16LE"
+    let width: u64 = if utf16 || name is "UCS-2" | "UCS-2BE" | "UCS-2LE" { 2 }
+        else if name is "UTF-32" | "UTF-32BE" | "UTF-32LE" { 4 } else { 0 }
+    WideCodec { width,big: name.ends_with("BE"),pairs: utf16,signature: name is "UTF-16" | "UTF-32" }
+}
+
+priv fn wide_start(bytes: Vec<u8>, mut codec: WideCodec, mut pos: u64, file: bool) {
+    if bytes.len() < codec.width || codec.width == 0 || (!file && !codec.signature) { return }
+    if codec.signature { codec.big = get_word(bytes,0,codec.width,true) == 0xfeff }
+    if pos == 0 && get_word(bytes,0,codec.width,codec.big) == 0xfeff { pos = codec.width }
+}
+
+// On malformed input consume only the invalid unit. A following valid
+// character can still be converted when iconv requested substitution.
+priv fn wide_next(bytes: Vec<u8>, codec: WideCodec, mut pos: u64) -> Option<u32> {
+    let width = codec.width
+    if width == 0 || pos+width > bytes.len() { pos = bytes.len(); return .None }
+    let first = get_word(bytes,pos,width,codec.big)
+    pos += width
+    if first > 0x10ffff { return .None }
+    if first < 0xd800 || first > 0xdfff { return .Some(first.to_u32()) }
+    if !codec.pairs || first >= 0xdc00 || pos+2 > bytes.len() { return .None }
+    let second = get_word(bytes,pos,2,codec.big)
+    if second < 0xdc00 || second > 0xdfff { return .None }
+    pos += 2
+    .Some((0x10000+(first-0xd800)*1024+second-0xdc00).to_u32())
+}
+
+priv fn wide_put(mut bytes: Vec<u8>, codec: WideCodec, cp: u32) -> bool fails { Error } {
+    if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { return false }
+    let pair = cp > 0xffff && codec.width == 2
+    if pair && !codec.pairs { return false }
+    let count = if pair { 4u64 } else { codec.width }
+    if bytes.len() > MAX_LENGTH-count { fail Error { message: "encoded text too large" } }
+    if pair {
+        let offset = cp.to_u64()-0x10000
+        put_word(mut bytes,0xd800+offset/1024,2,codec.big)
+        put_word(mut bytes,0xdc00+offset%1024,2,codec.big)
+    } else { put_word(mut bytes,cp.to_u64(),codec.width,codec.big) }
+    true
+}
+
+priv fn file_encoding(label: str) -> str fails { Error } {
+    match std.text.upper(label) {
+        "NATIVE.ENC" | "BYTES" | "C" | "POSIX" | "UNKNOWN" | "UTF-8-BOM" => "UTF-8"
+        _ => encoding_name(label)?
+    }
+}
+
+priv fn encoded_text(text: str, enc: str, first: bool) -> Vec<u8> fails { Error } {
+    if enc == "UTF-8" { return std.bytes.of_str(text) }
+    let codec = wide_codec(enc)
+    let out: Vec<u8> = []
+    if first && codec.signature { put_word(mut out,0xfeff,codec.width,codec.big) }
+    for ch in text.chars() {
+        let cp = ch.to_u64().to_u32()
+        if codec.width != 0 {
+            if wide_put(mut out,codec,cp)? { continue }
+        } else if sbcs_encode_cp(enc,cp) is .Some(b) {
+            out.push(b)
+            continue
+        }
+        fail Error { message: "character is not representable in $enc" }
+    }
+    out
+}
+
+priv fn write_encoded(mut fs: Files, con: Value, text: str) fails { Error } {
+    if con.kind == .Character { return write_data(mut fs,con,std.bytes.of_str(text))? }
+    let id = handle(fs,con)?
+    let c = fs.connections[id]
+    let enc = if c.mode.contains("b") { "UTF-8" } else { c.encoding.clone() }
+    let first = if c.mode.starts_with("a") && c.entry is .Some(entry) {
+        fs.entries[entry].bytes.is_empty()
+    } else { c.position == 0 }
+    let bytes = encoded_text(text,enc,first)?
+    write_data(mut fs,con,bytes)?
+}

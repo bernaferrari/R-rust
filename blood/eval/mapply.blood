@@ -298,7 +298,7 @@ priv fn mapping_labels(plan: Mapping, n: u64) -> Value {
     let x = plan.inputs[0]
     let labels = vector_names(x)
     if labels.kind == .Null && plan.use_names && plan.character_names && x.kind == .Character {
-        labels = Value { kind: .Character,strings: x.strings.clone(),na: x.na.clone(),bytes: x.bytes.clone() }
+        labels = Value { kind: .Character,strings: x.strings.clone(),na: x.na.clone(),bytes: x.bytes.clone(),latin1: x.latin1.clone(),raw_strings: x.raw_strings.clone() }
     }
     if labels.kind != .Null && labels.len() != n { return gather(labels,positions(n),false) }
     labels
@@ -316,6 +316,8 @@ priv fn mapping_shape(mut out: Value, n: u64, width: u64, dim: Vec<u64>,
             out.names = columns.strings.clone()
             out.name_na = columns.na.clone()
             out.name_bytes = columns.bytes.clone()
+            out.name_latin1 = columns.latin1.clone()
+            out.name_raw = columns.raw_strings.clone()
         }
         return
     }
@@ -403,6 +405,16 @@ priv fn end_mapping(mut s: Runtime, saved: MappingScope) {
     }
 }
 
+// A plain scalar needs no per-element attribute storage during simplification.
+priv fn packable_scalar(item: Value, kind: Type) -> bool {
+    (kind == .Null || kind == item.kind) &&
+        (item.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character) &&
+        item.len() == 1 && item.names.is_empty() && !item.empty_names && item.dim.is_empty() &&
+        item.classes.is_empty() && item.levels.is_empty() && item.attrs.is_empty() &&
+        !item.s4 && !item.formal && item.custom.is_none() && item.mapping.is_none() &&
+        item.wrapper.is_none() && item.deferred.is_none() && item.sequence.is_none()
+}
+
 priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails { Error, Jump } {
     let saved = begin_mapping(mut s)
     defer end_mapping(mut s,saved)
@@ -420,7 +432,10 @@ priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails
     if n > 0 && plan.fun.kind == .Closure { plan.invocation = .Some(mapping_invocation(mut s,plan)?) }
     let names = mapping_labels(plan,n)
     if plan.prototype is .Some(template) { return mapping_typed(mut s,env,plan,lengths,n,template,names)? }
-    let result = Value { kind: .List,names: names.strings.clone(),name_na: names.na.clone(),name_bytes: names.bytes.clone() }
+    let result = Value { kind: .List }
+    mapping_shape(mut result,n,1,[],Value {},names)?
+    let packing = plan.simplify && n > 0
+    let packed = Value {}
     let budget = MAX_LENGTH
     for i in 0..n {
         evaluation_step(mut s)?
@@ -429,10 +444,25 @@ priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails
         let cells = value_cells(item)
         if cells > budget { fail Error { message: "result too large to materialize" } }
         budget -= cells
+        if packing {
+            if packable_scalar(item,packed.kind) {
+                packed.kind = item.kind
+                append_element(mut packed,item,0)
+                continue
+            }
+            // Reconstruct only the prefix. Never replay a callback.
+            for j in 0..packed.len() { result.items.push(packed.at(j)) }
+            packed = Value {}
+            packing = false
+        }
         result.items.push(move item)
     }
     for length in lengths {
         if length > 0 && n%length != 0 { signal(mut s,"warning","longer argument not a multiple of length of shorter")? }
+    }
+    if packing {
+        mapping_shape(mut packed,n,1,[],Value {},names)?
+        return packed
     }
     if plan.simplify { return simplify_list(result,plan.higher)? }
     result

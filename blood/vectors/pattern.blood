@@ -70,7 +70,11 @@ priv fn strip_captures(pat: str) -> str {
 }
 
 priv fn strict_bool_flag(args: Vec<Value>, names: Vec<str>, key: str, position: u64, fallback: bool) -> bool fails { Error } {
-    if argument(names, key, position) is .Some(i) {
+    regex_flag(args,partial_arg(names,key,position),fallback)?
+}
+
+priv fn regex_flag(args: Vec<Value>, slot: Option<u64>, fallback: bool) -> bool fails { Error } {
+    if slot is .Some(i) && args[i].kind != .Missing {
         if args[i].len() == 0 || args[i].is_na(0) {
             fail Error { message: "NA in coercion to boolean" }
         }
@@ -135,13 +139,13 @@ priv fn decode_latin1_or_text(x: Value, i: u64) -> str {
 }
 
 priv fn push_byte_piece(mut pieces: Value, chunk: Vec<u8>) {
-    let ascii = true
-    for b in chunk { if b >= 128 { ascii = false; break } }
-    if ascii {
-        if (try std.text.from_utf8(chunk)) is .Ok(t) { pieces.strings.push(t); return }
-    }
+    // Byte splits are unmarked. Keep valid pieces usable as text and
+    // retain the original octets even for incomplete UTF-8 sequences.
     let idx = pieces.strings.len()
-    pieces.strings.push("")
+    if (try std.text.from_utf8_slice(chunk[0..chunk.len()])) is .Ok(t) {
+        pieces.strings.push(t.clone())
+        if t.len() == t.char_count() { return }
+    } else { pieces.strings.push("") }
     set_raw_slot(mut pieces, idx, chunk)
 }
 
@@ -370,7 +374,7 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     if sub && fixed && !args[0].is_na(0) && args[0].text(0).is_empty() {
         fail Error { message: "zero-length pattern" }
     }
-    let pat_text = if bytes && (fixed || sub) { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
+    let pat_text = if bytes { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
     let repl_text = if sub && bytes { bytes_to_scalar_str(value_raw_bytes(args[1], 0)) } else if sub { args[1].text(0) } else { "" }
     let pat = compile_pattern_w(pat_text, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }

@@ -25,13 +25,25 @@ blood build -o ./rblood
 printf 'mean(1:10)\n' | ./rblood -
 ```
 
-The executable accepts one UTF-8 script, one expression string after `-e`,
+The executable accepts one script, one expression string after `-e`,
 or stdin. Each invocation starts a new session. Visible expressions and
 explicit output go to stdout. Diagnostics go to stderr. The process exits
 with status 1 for a script error and 2 for incorrect usage. Use `--args`
 after the script or expression to pass trailing arguments. For example,
 `./rblood -e 'commandArgs(TRUE)' --args one two` makes both words available
 to the guest.
+
+With stdin, R expressions and data share a cursor. A call to `readLines()`
+or `scan()` consumes the following input before evaluation resumes. A blank
+line terminates a console scan. Script files with non-UTF-8 bytes also use
+this mode so inline data can be decoded with `iconv()`. Source lines must
+still be UTF-8. The default evaluation budget is five million steps per
+submission. Use `--max-steps` with a positive integer for larger workloads.
+
+```sh
+printf 'x <- scan(quiet=TRUE)\n1 2 3\n\nsum(x)\n' | ./rblood -
+./rblood --max-steps 25000000 ../r-source/tests/utf8.R
+```
 
 Embedded sessions accept input through `set_stdin(text)` and command-line
 arguments through `set_command_args(args)`. Include the `--args` separator

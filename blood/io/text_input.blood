@@ -5,15 +5,20 @@ namespace rblood
 priv struct LineInput {
     position: u64 = 0
     pending: Vec<str> = []
+    console: Option<Value> = .None
     skip_nul: bool = false
-    latin: bool = false
+    encoding: str = "UTF-8"
     saw_nul: bool = false
     partial: bool = false
 }
 
-priv fn start_input(fs: Files, cursor: ReadCursor, skip_nul: bool, latin: bool) -> LineInput {
-    let input = LineInput { position: cursor.offset, skip_nul, latin }
-    if cursor.handle_id is .Some(id) { input.pending = fs.connections[id].pending.clone() }
+priv fn start_input(fs: Files, cursor: ReadCursor, skip_nul: bool, label: str) -> LineInput fails { Error } {
+    let input = LineInput { position: cursor.offset, skip_nul, encoding: file_encoding(label)? }
+    if cursor.handle_id is .Some(id) {
+        let c = fs.connections[id]
+        input.pending = c.pending.clone()
+        if c.encoding != "UTF-8" && !c.mode.contains("b") { input.encoding = c.encoding.clone() }
+    }
     input
 }
 
@@ -35,13 +40,46 @@ priv fn input_line(bytes: Vec<u8>, mut input: LineInput) -> Option<str> fails { 
         }
         line.push(next)
     }
+    if input.console is .Some(lines) {
+        if input.position >= lines.len() { return .None }
+        let i = input.position
+        input.position += 1
+        if has_raw_bytes(lines,i) { fail Error { message: "invalid UTF-8 in scan input" } }
+        line.push(lines.strings[i])
+        return .Some(move line)
+    }
     let pos = input.position
     if pos >= bytes.len() {
         if line.is_empty() { return .None }
         input.partial = true
         return .Some(move line)
     }
-    if pos == 0 && !input.latin && bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
+    let codec = wide_codec(input.encoding)
+    if codec.width != 0 {
+        wide_start(bytes,mut codec,mut pos,true)
+        if pos == bytes.len() && line.is_empty() { input.position = pos; return .None }
+        let truncated = false
+        input.partial = true
+        while pos < bytes.len() {
+            let start = pos
+            let .Some(cp) = wide_next(bytes,codec,mut pos) else {
+                fail Error { message: "invalid ${input.encoding} input at byte ${start+1}" }
+            }
+            if cp == 10 || cp == 13 {
+                if cp == 13 && pos+codec.width <= bytes.len() && get_word(bytes,pos,codec.width,codec.big) == 10 {
+                    pos += codec.width
+                }
+                input.partial = false
+                break
+            }
+            if cp == 0 {
+                if !input.skip_nul { input.saw_nul = true; truncated = true }
+            } else if !truncated { line.push(std.text.from_scalar(cp)) }
+        }
+        input.position = pos
+        return .Some(move line)
+    }
+    if pos == 0 && input.encoding == "UTF-8" && bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
         pos = 3
         if pos == bytes.len() && line.is_empty() { input.position = pos; return .None }
     }
@@ -52,10 +90,13 @@ priv fn input_line(bytes: Vec<u8>, mut input: LineInput) -> Option<str> fails { 
         pos += 1
     }
     if nul && !input.skip_nul { input.saw_nul = true }
-    if input.latin {
+    if input.encoding != "UTF-8" {
         for j in start..pos {
             if bytes[j] == 0 { if input.skip_nul { continue } else { break } }
-            line.push(std.text.from_scalar(bytes[j].to_u32()))
+            let .Some(cp) = sbcs_decode_byte(input.encoding,bytes[j]) else {
+                fail Error { message: "invalid ${input.encoding} input at byte ${j+1}" }
+            }
+            line.push(std.text.from_scalar(cp))
         }
     } else if nul {
         let data: Vec<u8> = []
@@ -165,8 +206,7 @@ priv fn read_line_report(mut fs: Files, args: Vec<Value>, names: Vec<str>, index
     if !n.is_finite() { fail Error { message: "invalid 'n' argument" } }
     let limit = if n < 0.0 { std.u64.MAX } else { n.to_u64() }
     let cursor = read_cursor(mut fs,args[index])?
-    let latin = std.text.lower(io_string(args,names,"encoding",4,"")) is "latin1" | "iso-8859-1"
-    let input = start_input(fs,cursor,io_flag(args,names,"skipNul",5,false),latin)
+    let input = start_input(fs,cursor,io_flag(args,names,"skipNul",5,false),io_string(args,names,"encoding",4,""))?
     let lines_read = if input_compressed(fs,cursor) {
         let bytes = decompress_input(fs.entries[cursor.entry].bytes)?
         text_read_lines(bytes,mut input,limit)?

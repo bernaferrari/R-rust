@@ -1,0 +1,43 @@
+namespace rblood
+
+// Console input alternates between source and data. Preserve undecodable
+// lines as raw strings until the parser or a readLines call consumes them.
+priv fn console_input(mut input: HostInput, bytes: Vec<u8>) {
+    let lines = Value { kind: .Character }
+    let pos = 0u64
+    if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { pos = 3 }
+    while pos < bytes.len() {
+        let start = pos
+        while pos < bytes.len() && bytes[pos] != '\n' && bytes[pos] != '\r' { pos += 1 }
+        if (try std.text.from_utf8_slice(bytes[start..pos])) is .Ok(line) { lines.strings.push(line.clone()) }
+        else {
+            let i = lines.len()
+            lines.strings.push("")
+            set_raw_slot(mut lines,i,bytes.slice(start,pos))
+        }
+        if pos < bytes.len() && bytes[pos] == '\r' { pos += 1 }
+        if pos < bytes.len() && bytes[pos] == '\n' { pos += 1 }
+    }
+    input.lines = move lines
+    input.next = 0
+}
+
+priv fn console_statement(mut s: Runtime) -> Vec<u64> fails { Error } {
+    let source = ""
+    while s.input.next < s.input.lines.len() {
+        let i = s.input.next
+        s.input.next += 1
+        if has_raw_bytes(s.input.lines,i) { fail Error { message: "invalid UTF-8 in source line ${i+1}" } }
+        source.push(s.input.lines.strings[i])
+        source.push("\n")
+        match try rblood.syntax.parse(source) {
+            .Ok(program) => return install_program(mut s,program.clone())
+            .Err(e) => {
+                if s.input.next < s.input.lines.len() &&
+                    (e.offset >= source.len() || e.message.starts_with("unterminated ") || e.message == "unexpected end of input") { continue }
+                fail parse_diagnostic(source,e.offset,e.message)
+            }
+        }
+    }
+    []
+}

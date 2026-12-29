@@ -84,7 +84,7 @@ priv fn stream_write(mut s: Runtime, con: Value, text: str) fails { Error } {
         if con.text(0) == "2" { emit_diagnostic(mut s,text)?; return }
         fail Error { message: "cannot write to this connection" }
     }
-    write_data(mut s.heap.files,con,std.bytes.of_str(text))?
+    write_encoded(mut s.heap.files,con,text)?
     publish_text(mut s,con,false)?
 }
 

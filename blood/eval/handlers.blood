@@ -209,16 +209,17 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
 // A nonlocal transfer only reaches the matching activation after nested
 // calls and on.exit actions have unwound. Later handlers in the same call
 // still surround the selected handler, exactly as nested tryCatch calls do.
-priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, n: u64) -> Value fails { Error, Jump } {
+priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, n: u64, mut invoked: bool) -> Value fails { Error, Jump } {
     if n == 0 { return eval(mut s,env,expr)? }
     if n > 160 { fail Error { message: "too many condition handlers" } }
     let handler = entries[n-1]
     let base = s.handlers.len()
     defer { s.handlers.truncate(base) }
     s.handlers.push(handler.clone())
-    catch_layer(mut s,env,expr,entries,n-1) catch {
+    catch_layer(mut s,env,expr,entries,n-1,mut invoked) catch {
         Jump.Resume { id,args,names } if id == handler.id => {
             s.handlers.truncate(base)
+            invoked = true
             invoke_handler(mut s,env,handler.fun,args,names)?
         }
         _ => ?
@@ -228,6 +229,8 @@ priv fn catch_layer(mut s: Runtime, env: u64, expr: u64, entries: Vec<Handler>, 
 priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
     defer run_finally(mut s,env,call)?
     let select = handler_expr(call)?
+    let captures = s.captures
+    let start = s.closures.len()
     let specs = handler_arguments(mut s,env,call,select,true)?
     let entries = handler_specs(mut s,env,specs,.Exiting)?
     let stack_base = s.stack.len()
@@ -242,7 +245,21 @@ priv fn try_catch(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
         }
     }
     defer { s.stack.truncate(stack_base) }
-    catch_layer(mut s,env,call.args[select],entries,entries.len())?
+    let invoked = false
+    let result = catch_layer(mut s,env,call.args[select],entries,entries.len(),mut invoked)?
+    // Only uninvoked, direct function literals are private to this call.
+    // Saving the handler stack counts as a capture. Forwarded and computed
+    // handlers may have been published even before registration.
+    if !invoked && s.captures == captures+entries.len() && s.closures.len() == start+entries.len() {
+        for i in 1..call.args.len() {
+            if i != select && call.names[i-1] != "finally" && s.code[call.args[i]].kind != .Function {
+                return result
+            }
+        }
+        s.closures.truncate(start)
+        s.captures = captures
+    }
+    result
 }
 
 priv fn run_finally(mut s: Runtime, env: u64, call: rblood.syntax.Node) fails { Error, Jump } {

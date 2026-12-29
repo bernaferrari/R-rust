@@ -147,19 +147,17 @@ priv fn write_table(mut files: Files, name: str, args: Vec<Value>, names: Vec<st
     let output = serialize_table(args[target], table_style(name, args, names))?
     let .Some(k) = argument(names, "file", 1) else { return string(output) }
     if args[k].kind == .Character && args[k].text(0).is_empty() { return string(output) }
-    let encoding = io_string(args, names, "fileEncoding", 11, "")
-    if encoding == "latin1" {
-        let bytes: Vec<u8> = []
-        for c in output.chars() {
-            if c > 255 { fail Error { message: "character is not representable in latin1" } }
-            bytes.push(c.to_u8())
-        }
-        write_data(mut files, args[k], bytes)?
-    } else if args[k].kind == .Character {
+    if args[k].kind == .Character {
         if args[k].len() != 1 || args[k].is_na(0) { fail Error { message: "invalid file argument" } }
-        file_cat(mut files, args[k].text(0), output, io_flag(args, names, "append", 2, false))?
-    } else {
-        write_data(mut files, args[k], std.bytes.of_str(output))?
-    }
+        let path = args[k].text(0)
+        let enc = file_encoding(io_string(args,names,"fileEncoding",11,""))?
+        let append = io_flag(args,names,"append",2,false)
+        initialize_files(mut files)
+        let used = if append && entry_id(files,path) is .Some(entry) { files.entries[entry].bytes.len() } else { 0u64 }
+        let bytes = encoded_text(output,enc,used == 0)?
+        if used > MAX_LENGTH || bytes.len() > MAX_LENGTH-used { fail Error { message: "table output too large" } }
+        let id = write_target(mut files,path,append)?
+        files.entries[id].bytes.append_cloned(bytes)
+    } else { write_encoded(mut files,args[k],output)? }
     Value {}
 }
