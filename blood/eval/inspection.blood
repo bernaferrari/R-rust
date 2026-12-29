@@ -6,7 +6,8 @@ priv fn inspection_name(name: str) -> bool {
         "dotDelayedEnvironment" | "dotForcedExpression" | "dotsLength" | "dotsNames" | "dotsElt" |
         "debug" | "debugonce" | "undebug" | "isdebugged" | ".primTrace" | ".primUntrace" |
         "browserSetDebug" | "tracingState" | "debuggingState" | "traceOnOff" | "debugOnOff" |
-        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename"
+        "traceback" | "browser" | "browserText" | "browserCondition" | "getSrcref" | "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" |
+        "srcfile" | "srcfilecopy" | "srcfilealias" | "srcref" | "as.character.srcref"
 }
 
 // Inspection must never invoke an active binding or force a promise.
@@ -105,6 +106,11 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if name is "debugOnOff" | "traceOnOff" | "debuggingState" | "tracingState" { return debugger_state(mut s,name,args)? }
     if name is "browserText" | "browserCondition" | "browserSetDebug" { return browser_query(mut s,name,args)? }
     if name == "browser" { return browser_call(mut s,env,args,names)? }
+    if name == "srcfile" { return make_srcfile(mut s,args,names)? }
+    if name == "srcfilecopy" { return make_srcfilecopy(mut s,args,names)? }
+    if name == "srcfilealias" { return make_srcfilealias_builtin(mut s,args,names)? }
+    if name == "srcref" { return make_srcref(args,names)? }
+    if name == "as.character.srcref" { return srcref_as_character(s,args,names)? }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
     if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
     if name == "getSrcLines" { return source_lines(s,args,names)? }

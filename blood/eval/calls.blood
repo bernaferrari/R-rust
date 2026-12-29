@@ -245,7 +245,10 @@ priv fn invoke_values(mut s: Runtime, env: u64, fun: Value, args: Vec<Value>, na
         for i in 0..args.len() { actuals.push(value_actual(mut s, names[i], args[i].clone())?) }
         return invoke_closure(mut s, env, fun.id, actuals)?
     }
-    if fun.kind is .Builtin { return builtin(mut s, env, fun.strings[0], args, names)? }
+    if fun.kind is .Builtin {
+        if fun.strings[0] == "switch" { return select_switch_values(mut s, args, names)? }
+        return builtin(mut s, env, fun.strings[0], args, names)?
+    }
     fail Error { message: "attempt to apply non-function" }
 }
 

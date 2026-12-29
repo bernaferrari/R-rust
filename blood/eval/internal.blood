@@ -7,7 +7,9 @@ priv fn internal_value_name(name: str) -> bool {
     if adapter_arity(name).is_some() || internal_law(name).is_some() || (name is "RNGkind" | "set.seed") { return true }
     if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" { return true }
     if inspection_name(name) && !(name is "getTaskCallbackNames" | "addTaskCallback" | "removeTaskCallback" | "getSrcref" |
-        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" | "browser" | "debuggingState" | "tracingState" | ".primTrace" | ".primUntrace") { return true }
+        "getSrcLines" | "getParseData" | "getParseText" | "getSrcFilename" |
+        "srcfile" | "srcfilecopy" | "srcfilealias" | "srcref" | "as.character.srcref" |
+        "browser" | "debuggingState" | "tracingState" | ".primTrace" | ".primUntrace") { return true }
     if name is "lapply" | "vapply" | "mapply" { return true }
     if compiler_internal_name(name) || internal_condition_name(name) || lookup_internal_name(name) ||
         is_resource_builtin(name) || sexp_builtin_name(name) || is_lazy_builtin(name) { return true }

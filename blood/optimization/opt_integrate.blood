@@ -6,6 +6,7 @@ priv struct QuadPanel {
     right: f64
     value: f64
     error: f64
+    at_floor: bool = false
 }
 
 @derive(Copy)
@@ -71,9 +72,11 @@ priv fn quad_panel(mut s: Runtime, f: Objective, transform: QuadTransform, a: f6
     variation *= half.abs()
     let error = ((high-low)*half).abs()
     if error > 0.0 && variation > 0.0 { error = variation*(200.0*error/variation).pow(1.5).min(1.0) }
-    error = error.max(1.1102230246251565e-14*magnitude*half.abs())
+    let floor = 1.1102230246251565e-14*magnitude*half.abs()
+    let at_floor = variation > 0.0 && (error >= variation || error <= floor)
+    error = error.max(floor)
     if !error.is_finite() || !(high*half).is_finite() { fail Error { message: "non-finite integral estimate" } }
-    QuadPanel { left: a, right: b, value: high*half, error }
+    QuadPanel { left: a, right: b, value: high*half, error, at_floor }
 }
 
 priv fn quad_splittable(p: QuadPanel) -> bool {
@@ -171,12 +174,23 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     let best_val = sum
     let best_err = error
     let have_extrap = false
+    let small = (b - a).abs() * 0.375
+    let erlarg = error
+    let ertest = abs.max(rel * sum.abs())
+    let extrap = false
+    let next_panel: Option<u64> = .None
     while error > abs.max(rel*sum.abs()) {
         if panels.len() == limit { message = "maximum number of subdivisions reached"; break }
         let worst = panels.len()
-        for i in 0..panels.len() {
-            if !quad_splittable(panels[i]) { continue }
-            if worst == panels.len() || panels[i].error > panels[worst].error { worst = i }
+        if next_panel is .Some(np) && np < panels.len() && quad_splittable(panels[np]) {
+            worst = np
+            next_panel = .None
+        } else {
+            next_panel = .None
+            for i in 0..panels.len() {
+                if !quad_splittable(panels[i]) { continue }
+                if worst == panels.len() || panels[i].error > panels[worst].error { worst = i }
+            }
         }
         if worst == panels.len() || stalled >= 12 {
             if have_extrap && best_err <= abs.max(rel * best_val.abs()) {
@@ -191,33 +205,64 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
         let left = quad_panel(mut s,f,transform,old.left,mid)?
         let right = quad_panel(mut s,f,transform,mid,old.right)?
         let delta = left.value+right.value-old.value
-        if delta.abs() <= 1e-5*old.value.abs() && left.error+right.error >= 0.99*old.error { stalled += 1 }
+        if !(left.at_floor || right.at_floor) &&
+            delta.abs() <= 1e-5*old.value.abs() && left.error+right.error >= 0.99*old.error { stalled += 1 }
         sum += delta
         error = (error-old.error+left.error+right.error).max(0.0)
         panels[worst] = left
         panels.push(right)
-        if old.right - old.left < 0.99 * tier_width {
+        if panels.len() == 2 {
+            small = (b - a).abs() * 0.375
+            erlarg = error
+            ertest = abs.max(rel * sum.abs())
             epstab.push(sum)
-            let (ev, ee, ok) = quad_wynn_step(mut epstab, mut res3la)
-            let old_w = old.right - old.left
-            let rem_err = 0.0
-            for p in panels {
-                if p.right - p.left > old_w { rem_err += p.error }
+            continue
+        }
+        erlarg = (erlarg - old.error).max(0.0)
+        if (mid - old.left).abs() > small { erlarg += left.error + right.error }
+        let max_idx = panels.len()
+        for i in 0..panels.len() {
+            if !quad_splittable(panels[i]) { continue }
+            if max_idx == panels.len() || panels[i].error > panels[max_idx].error { max_idx = i }
+        }
+        if !extrap {
+            if max_idx < panels.len() && (panels[max_idx].right - panels[max_idx].left) > small { continue }
+            extrap = true
+        }
+        if erlarg > ertest {
+            let large_idx = panels.len()
+            for i in 0..panels.len() {
+                if !quad_splittable(panels[i]) { continue }
+                if (panels[i].right - panels[i].left) <= small { continue }
+                if large_idx == panels.len() || panels[i].error > panels[large_idx].error { large_idx = i }
             }
-            let ee_adj = (ee + rem_err).max(5.0 * 2.220446049250313e-16 * ev.abs())
-            if ok && ee_adj < best_err {
-                best_val = ev
-                best_err = ee_adj
-                have_extrap = true
-            }
-            tier_width = old_w
-            if have_extrap && best_err <= abs.max(rel * best_val.abs()) {
-                sum = best_val
-                error = best_err
-                message = "OK"
-                break
+            if large_idx < panels.len() {
+                next_panel = .Some(large_idx)
+                continue
             }
         }
+        epstab.push(sum)
+        let (ev, ee, ok) = quad_wynn_step(mut epstab, mut res3la)
+        let rem_err = 0.0
+        for p in panels {
+            if p.right - p.left > small { rem_err += p.error }
+        }
+        let ee_adj = (ee + rem_err).max(5.0 * 2.220446049250313e-16 * ev.abs())
+        if ok && ee_adj < best_err {
+            best_val = ev
+            best_err = ee_adj
+            have_extrap = true
+            ertest = abs.max(rel * best_val.abs())
+        }
+        if have_extrap && best_err <= ertest {
+            sum = best_val
+            error = best_err
+            message = "OK"
+            break
+        }
+        extrap = false
+        small *= 0.5
+        erlarg = error
     }
     if message != "OK" && have_extrap && best_err < error {
         sum = best_val

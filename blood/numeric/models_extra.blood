@@ -687,9 +687,17 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         "type.convert" => {
             let x = args[0]
             if x.kind != .Character { return x.clone() }
+            let na_list: Vec<str> = if argument(names, "na.strings", 1) is .Some(ni) {
+                args[ni].strings.clone()
+            } else { ["NA"] }
             let factors = io_flag(args, names, "as.is", 2, false) == false
             let dec = io_string(args, names, "dec", 3, ".")
-            return decode_column(x, "NA", dec, factors)?
+            let cleaned = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+            for i in 0..x.len() {
+                if x.is_na(i) || na_list.contains(x.strings[i]) { append_na(mut cleaned) }
+                else { cleaned.strings.push(x.strings[i].clone()) }
+            }
+            return decode_column(cleaned, "NA", dec, factors)?
         }
         "attr.all.equal" => {
             let _ = args

@@ -47,6 +47,52 @@ priv fn with_context(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: s
     }
 }
 
+priv fn first_line_abbrev(text: str) -> str {
+    let nl = text.find("\n") catch { std.NotFound { .. } => text.len() }
+    if nl < text.len() { return "${text[0..nl]} ...." }
+    text.clone()
+}
+
+priv fn assert_call_logical(s: Runtime, x: Value, label: str, id: Option<u64>, source: str) fails { Error } {
+    let ok = x.kind == .Logical
+    if ok {
+        for i in 0..x.len() {
+            if x.is_na(i) || x.nums[i] == 0.0 { ok = false; break }
+        }
+    }
+    if ok { return }
+    if label.is_empty() && x.kind == .Character && id is .Some(cid) && cid < s.code.len() {
+        let node = s.code[cid]
+        if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].kind == .Symbol &&
+            s.code[node.args[0]].text.starts_with("all.equal") {
+            let u_args: Vec<u64> = []
+            if node.args.len() == 3 {
+                u_args.push(node.args[1])
+                u_args.push(node.args[2])
+            } else {
+                for k in 1..node.args.len() {
+                    if (node.names.get_cloned(k - 1) ?? "").is_empty() {
+                        u_args.push(node.args[k])
+                    }
+                }
+            }
+            if u_args.len() == 2 {
+                let d1 = first_line_abbrev(syntax_text(s, u_args[0], 0))
+                let d2 = first_line_abbrev(syntax_text(s, u_args[1], 0))
+                let parts: Vec<str> = []
+                let lim = std.num.min(x.len(), 3)
+                for k in 0..lim {
+                    parts.push(if x.is_na(k) { "NA" } else { x.text(k) })
+                }
+                if x.len() > 3 { parts.push("....") }
+                let abbrev = std.text.join(parts, "\n  ")
+                fail Error { message: "$d1 and $d2 are not equal:\n  $abbrev" }
+            }
+        }
+    }
+    assert_logical(x, label, source)?
+}
+
 priv fn assert_logical(x: Value, label: str, source: str) fails { Error } {
     let ok = x.kind == .Logical
     if ok {
@@ -86,11 +132,11 @@ priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value
             if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].text == "{" {
                 for j in 1..node.args.len() {
                     let x = eval(mut s,scope,node.args[j])?
-                    assert_logical(x,"",syntax_text(s,node.args[j],0))?
+                    assert_call_logical(s,x,"",.Some(node.args[j]),syntax_text(s,node.args[j],0))?
                 }
             } else {
                 let x = eval(mut s,scope,id)?
-                assert_logical(x,"",syntax_text(s,id,0))?
+                assert_call_logical(s,x,"",.Some(id),syntax_text(s,id,0))?
             }
         } else if object is .Some(i) {
             let x = eval(mut s,env,call.args[i+1])?
@@ -110,13 +156,14 @@ priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value
                 let dots = s.frames[scope].dots.clone()
                 for item in dots {
                     let p = s.promises[item.promise]
-                    let source = if p.result.is_none() && p.node < s.code.len() { syntax_text(s,p.node,0) } else { "..." }
+                    let pid: Option<u64> = if p.result.is_none() && p.node < s.code.len() { .Some(p.node) } else { .None }
+                    let source = if pid is .Some(pn) { syntax_text(s,pn,0) } else { "..." }
                     let x = force_promise(mut s,item.promise,item.name,env)?
-                    assert_logical(x,item.name,source)?
+                    assert_call_logical(s,x,item.name,pid,source)?
                 }
             } else {
                 let x = eval(mut s,env,id)?
-                assert_logical(x,label,syntax_text(s,id,0))?
+                assert_call_logical(s,x,label,.Some(id),syntax_text(s,id,0))?
             }
         }
     }

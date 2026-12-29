@@ -273,6 +273,17 @@ priv fn mapping_arguments(mut s: Runtime, env: u64, plan: Mapping, move args: Ve
         defer { s.current_call = previous }
         return invoke_closure(mut s,env,plan.fun.id,actuals)?
     }
+    if plan.fun.kind == .Builtin && (plan.fun.strings.get_cloned(0) ?? "") == "switch" {
+        if args.is_empty() { fail Error { message: "'EXPR' is missing" } }
+        let key = args[0].clone()
+        check_switch_key(mut s, key)?
+        let cases: Vec<Actual> = []
+        for j in 1..args.len() {
+            cases.push(value_actual(mut s, plan.tags[j], args[j].clone())?)
+        }
+        for extra in plan.extras { cases.push(extra.clone()) }
+        return select_switch_actuals(mut s, env, key, cases)?
+    }
     let tags = plan.tags.clone()
     for extra in plan.extras {
         args.push(force_promise(mut s,extra.promise,extra.name,env)?)

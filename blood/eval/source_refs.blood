@@ -413,3 +413,116 @@ priv fn parse_information(s: Runtime, name: str, args: Vec<Value>, names: Vec<st
     }
     result
 }
+
+priv fn make_srcfile(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fname = string_arg(args, names, "filename", 0, "")
+    let enc = string_arg(args, names, "encoding", 1, "native.enc")
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfile"] })
+    store_local(mut s, scope, "filename", string(fname))?
+    store_local(mut s, scope, "wd", string(s.heap.files.cwd.clone()))?
+    store_local(mut s, scope, "encoding", string(enc))?
+    store_local(mut s, scope, "Enc", string("unknown"))?
+    s.captures += 1
+    Value { kind: .Environment, id: scope, classes: ["srcfile"] }
+}
+
+priv fn make_srcfilecopy(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fname = string_arg(args, names, "filename", 0, "")
+    let lines_in = if argument(names, "lines", 1) is .Some(li) {
+        coerce_vector(args[li], .Character)
+    } else { Value { kind: .Character } }
+    let lines = Value { kind: .Character }
+    for k in 0..lines_in.len() {
+        if lines_in.is_na(k) { append_na(mut lines); continue }
+        let sline = lines_in.text(k)
+        if sline.contains("\n") {
+            let trimmed = if sline.ends_with("\n") { sline[0..sline.len() - 1].clone() } else { sline.clone() }
+            for piece in trimmed.split("\n") { lines.strings.push(piece.clone()) }
+        } else {
+            lines.strings.push(sline.clone())
+        }
+    }
+    let is_file = if argument(names, "isFile", 3) is .Some(fi) && args[fi].len() > 0 && !args[fi].is_na(0) {
+        args[fi].numeric_at(0) != 0.0
+    } else { false }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent: .Some(1), env_classes: ["srcfilecopy", "srcfile"] })
+    store_local(mut s, scope, "filename", string(fname))?
+    store_local(mut s, scope, "lines", lines)?
+    store_local(mut s, scope, "fixedNewlines", logical(true))?
+    store_local(mut s, scope, "isFile", logical(is_file))?
+    store_local(mut s, scope, "Enc", string("unknown"))?
+    s.captures += 1
+    Value { kind: .Environment, id: scope, classes: ["srcfilecopy", "srcfile"] }
+}
+
+priv fn make_srcfilealias_builtin(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fi = argument(names, "filename", 0) ?? 0
+    let si = argument(names, "srcfile", 1) ?? 1
+    if fi >= args.len() || si >= args.len() { fail Error { message: "argument is missing, with no default" } }
+    let fname = args[fi].text(0)
+    make_srcfile_alias(mut s, args[si].clone(), fname)?
+}
+
+priv fn make_srcref(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let si = argument(names, "srcfile", 0) ?? 0
+    let li = argument(names, "lloc", 1) ?? 1
+    if si >= args.len() || li >= args.len() { fail Error { message: "argument is missing, with no default" } }
+    let file = args[si]
+    if !file.classes.contains("srcfile") { fail Error { message: "inherits(srcfile, \"srcfile\") is not TRUE" } }
+    let lloc = coerce_vector(args[li], .Integer)
+    let n = lloc.len()
+    if !(n == 4 || n == 6 || n == 8) { fail Error { message: "length(lloc) %in% c(4L, 6L, 8L) is not TRUE" } }
+    let out_nums: Vec<f64> = []
+    for k in 0..n { out_nums.push(lloc.numeric_at(k)) }
+    if n == 4 {
+        out_nums.push(lloc.numeric_at(1))
+        out_nums.push(lloc.numeric_at(3))
+        out_nums.push(lloc.numeric_at(0))
+        out_nums.push(lloc.numeric_at(2))
+    } else if n == 6 {
+        out_nums.push(lloc.numeric_at(0))
+        out_nums.push(lloc.numeric_at(2))
+    }
+    let out = Value { kind: .Integer, classes: ["srcref"], nums: out_nums }
+    out.attrs.insert("srcfile", file.clone())
+    out
+}
+
+priv fn srcref_as_character(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let x = args[0]
+    if x.len() < 8 { fail Error { message: "invalid 'srcref' object" } }
+    let file = x.attrs.lookup("srcfile") ?? Value {}
+    let use_source = if argument(names, "useSource", 1) is .Some(ui) && args[ui].len() > 0 && !args[ui].is_na(0) {
+        args[ui].numeric_at(0) != 0.0
+    } else { true }
+    let l1 = x.numeric_at(0).to_i64()
+    let l2 = x.numeric_at(2).to_i64()
+    let c1 = x.numeric_at(4).to_i64()
+    let c2 = x.numeric_at(5).to_i64()
+    let is_copy = file.classes.contains("srcfilecopy") || file.classes.contains("srcfilealias")
+    let first_line = if is_copy { x.numeric_at(6).to_i64() } else { l1 }
+    let last_line = if is_copy { x.numeric_at(7).to_i64() } else { l2 }
+    if use_source && file.kind != .Null {
+        let lines = srcfile_value(s, file, "lines")?
+        if lines.kind == .Character && first_line >= 1 && last_line >= first_line && first_line.to_u64() <= lines.len() {
+            let max_last = std.num.min(last_line.to_u64(), lines.len())
+            let out = Value { kind: .Character }
+            for row in first_line.to_u64()..(max_last + 1) {
+                let line = lines.text(row - 1)
+                let start: u64 = if row == first_line.to_u64() && c1 >= 1 { source_column(line, c1.to_u64()) } else { 0u64 }
+                let end: u64 = if row == last_line.to_u64() && c2 >= 0 { source_column(line, (c2 + 1).to_u64()) } else { line.len() }
+                if start >= line.len() || start >= end { out.strings.push("") }
+                else { out.strings.push(line[start..std.num.min(end, line.len())].clone()) }
+            }
+            return out
+        }
+    }
+    let fname = if file.kind != .Null {
+        let fv = srcfile_value(s, file, "filename")?
+        if fv.kind == .Character && fv.len() > 0 { fv.text(0) } else { "" }
+    } else { "" }
+    string("<srcref: file \"$fname\" chars $l1:$c1 to $l2:$c2>")
+}
