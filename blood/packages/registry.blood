@@ -197,7 +197,11 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                   "get_all_vars" | "expand.model.frame" | "model.frame.default" |
                   "model.matrix.default" | "model.matrix.lm" | "formula" | "as.formula" |
                   "asOneSidedFormula" | "terms" | "terms.formula" | "update.formula" |
-                  "reformulate" | "DF2formula" | "ppr" | "supsmu") {
+                  "reformulate" | "DF2formula" | "ppr" | "supsmu" |
+                  "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" |
+                  "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" |
+                  "setClass" | "removeClass" | "sealClass" | "setOldClass" | "setIs" |
+                  "setAs" | "setValidity" | "setClassUnion" | "setGroupGeneric" | "setReplaceMethod") {
                 let params = Value { kind: .List, pairlist: true, names: ["..."], items: [Value { kind: .Missing }] }
                 let body = as_call([x, symbol("...")], [])?
                 let wrapped = build_function(mut s, ns.scope, params, body)?
@@ -440,7 +444,15 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 let bg = install_generic(mut s, ns.scope, "body<-", [], [])?
                 s.methods.generics.insert("body<-", move bg)
             }
-            for extra_sym in [".S4methods", "hasMethods"] {
+            if !s.frames[ns.scope].locals.contains("coerce") {
+                let coerce_fn = eval_text(mut s, ns.scope, "function(from, to, strict = TRUE) standardGeneric(\"coerce\")")?
+                store_local(mut s, ns.scope, "coerce", move coerce_fn)?
+            }
+            if !s.methods.generics.contains("coerce") {
+                let cg = install_generic(mut s, ns.scope, "coerce", [string("coerce"), Value { kind: .Character, strings: ["from", "to"] }], ["", "signature"])?
+                s.methods.generics.insert("coerce", move cg)
+            }
+            for extra_sym in [".S4methods", "hasMethods", "coerce"] {
                 if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
             }
         }
@@ -459,7 +471,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let _ = eval_text(mut s, ns.scope, "showNonASCII <- function(x) { x <- as.character(x); hits <- integer(); for (i in seq_along(x)) { if (is.na(x[i])) next; r <- charToRaw(x[i]); if (any(as.integer(r) > 127L)) { hits <- c(hits, i); cat(i, ': ', x[i], '\\n', sep = '') } }; invisible(hits) }")?
             let _ = eval_text(mut s, ns.scope, "delimMatch <- function(x, delim = c('{', '}')) .Call(C_delim_match, as.character(x), as.character(delim))")?
             let _ = eval_text(mut s, ns.scope, "parse_Rd <- function(file, srcfile = NULL, encoding = 'unknown', verbose = FALSE, fragment = FALSE, warningCalls = TRUE, macros = NULL, permissive = FALSE) { lines <- readLines(file, warn = FALSE); txt <- if (length(lines)) paste0(paste(lines, collapse = '\\n'), '\\n') else ''; strip_comments <- function(s) { out <- ''; n <- nchar(s); i <- 1L; while (i <= n) { ch <- substr(s, i, i); if (ch == '\\\\' && i < n && substr(s, i + 1L, i + 1L) == '%') { out <- paste0(out, '\\\\%'); i <- i + 2L; next }; if (ch == '%') { while (i <= n && substr(s, i, i) != '\\n') i <- i + 1L; next }; out <- paste0(out, ch); i <- i + 1L }; out }; txt <- strip_comments(txt); read_brace <- function(s, pos) { n <- nchar(s); if (pos > n || substr(s, pos, pos) != '{') return(NULL); depth <- 1L; j <- pos + 1L; while (j <= n && depth > 0L) { ch <- substr(s, j, j); if (ch == '\\\\' && j < n) { j <- j + 2L; next }; if (ch == '{') depth <- depth + 1L else if (ch == '}') depth <- depth - 1L; j <- j + 1L }; if (depth != 0L) return(NULL); list(content = substr(s, pos + 1L, j - 2L), next_pos = j) }; macros_tbl <- list(); repeat { m <- regexpr('\\\\newcommand{', txt, fixed = TRUE); if (m[1L] < 1L) break; p0 <- m[1L]; b1 <- read_brace(txt, p0 + 11L); if (is.null(b1)) break; b2 <- read_brace(txt, b1$$next_pos); if (is.null(b2)) break; mname <- b1$$content; mbody <- b2$$content; nargs <- 0L; for (k in 9L:1L) { if (grepl(paste0('#', k), mbody, fixed = TRUE)) { nargs <- k; break } }; macros_tbl[[mname]] <- list(body = mbody, nargs = nargs); txt <- paste0(substr(txt, 1L, p0 - 1L), substr(txt, b2$$next_pos, nchar(txt))) }; for (mn in names(macros_tbl)) { info <- macros_tbl[[mn]]; repeat { p <- regexpr(mn, txt, fixed = TRUE)[1L]; if (p < 1L) break; end_p <- p + nchar(mn); next_ch <- if (end_p <= nchar(txt)) substr(txt, end_p, end_p) else ''; if (info$$nargs == 0L && grepl('[A-Za-z0-9_]', next_ch)) break; margs <- character(info$$nargs); ok <- TRUE; cur <- end_p; if (info$$nargs > 0L) { for (k in seq_len(info$$nargs)) { bk <- read_brace(txt, cur); if (is.null(bk)) { ok <- FALSE; break }; margs[k] <- bk$$content; cur <- bk$$next_pos } }; if (!ok) break; repl <- info$$body; if (info$$nargs > 0L) { for (k in seq_len(info$$nargs)) repl <- gsub(paste0('#', k), margs[k], repl, fixed = TRUE) }; txt <- paste0(substr(txt, 1L, p - 1L), repl, substr(txt, cur, nchar(txt))) } }; structure(list(txt), class = 'Rd', macros = macros_tbl) }")?
-            let acrd = eval_text(mut s, ns.scope, "function(x, ...) paste0(unlist(x), collapse = '')")?
+            let acrd = eval_text(mut s, ns.scope, "function(x, ...) { s <- paste0(unlist(x), collapse = ''); if (!nzchar(s)) return(character()); parts <- strsplit(s, '\\n', fixed = TRUE)[[1L]]; if (substr(s, nchar(s), nchar(s)) == '\\n') paste0(parts, '\\n') else { if (length(parts) > 1L) c(paste0(parts[-length(parts)], '\\n'), parts[length(parts)]) else parts } }")?
             ns.methods.insert("as.character.Rd", acrd.clone())
             store_local(mut s, ns.scope, "as.character.Rd", move acrd)?
             for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","parse_Rd"] {

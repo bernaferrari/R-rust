@@ -319,3 +319,12 @@ test "plot.formula matrix data, parse_Rd trailing newline, show body<-, and base
     assert s.run("any(grepl('showMethods(`body<-`)', capture.output(show(`body<-`)), fixed = TRUE))")?.nums == [1.0]
     assert s.run("f <- function(x, y) c(x, y); xy <- 0; trace(f, quote(x <- c(1, x)), exit = quote(xy <<- x), print = FALSE); r <- f(2, 3); untrace(f); identical(r, c(1, 2, 3)) && identical(xy, c(1, 2))")?.nums == [1.0]
 }
+
+test "data.frame check.rows, parse_Rd multiline, power large n, methods::coerce trace, and reg-S4 setGeneric" {
+    let s = Session.new()
+    assert s.run("dfA <- data.frame(A = 1:2, B = 3:4, row.names = letters[1:2]); inherits(try(data.frame(dfA, dfA[2:1, ], check.rows = TRUE), silent = TRUE), 'try-error')")?.nums == [1.0]
+    assert s.run("f <- tempfile(); cat('\\\\newcommand{\\\\mac1}{MAC1:#1}\\\\mac1{XXX\\nYYY}', file = f); rd <- tools::parse_Rd(f); unlink(f); identical(as.character(rd), c('MAC1:XXX\\n', 'YYY\\n'))")?.nums == [1.0]
+    assert s.run("ptt <- power.t.test(delta = 1e-4, sd = 0.35, power = 0.8); abs(ptt$$n - 192297000) / 192297000 < 1e-4")?.nums == [1.0]
+    assert s.run("require(methods); sig <- c('ANY', 'logical'); m0 <- selectMethod(coerce, signature = sig); trace(coerce, tracer = quote(list(.Generic)), signature = sig); m1 <- selectMethod(coerce, signature = sig); untrace(coerce, signature = sig); is(m0, 'MethodDefinition') && is(m1, 'MethodDefinitionWithTrace')")?.nums == [1.0]
+    assert s.run("require(methods); f <- function(x, y) c(x, y); trace(f, quote(x <- c(1, x)), print = FALSE); untrace(f); setGeneric('f') == 'f'")?.nums == [1.0]
+}

@@ -81,7 +81,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         "methods" => [
             ".S4methods",".hasSlot","Arith","Compare","Complex","Logic","Math",
             "Math2","Ops","S3Class","Summary","as","as<-",
-            "body<-","callGeneric","callNextMethod","canCoerce","className","extends","findMethods",
+            "body<-","callGeneric","callNextMethod","canCoerce","className","coerce","extends","findMethods",
             "formalArgs","getClass","getClassDef","getClasses","getDataPart","getGeneric",
             "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
             "getValidity","hasMethod","hasMethods","initialize","isClass","isClassDef","isClassUnion",

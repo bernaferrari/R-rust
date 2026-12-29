@@ -77,6 +77,13 @@ priv fn power_calculation(name: str, args: Vec<Value>, names: Vec<str>) -> Value
         let at_lo = power_value(spec,vals)-vals[4]
         vals[unknown] = hi
         let at_hi = power_value(spec,vals)-vals[4]
+        if unknown == 0 {
+            while at_hi * at_lo > 0.0 && at_hi.is_finite() && hi < 1e15 {
+                hi *= 2.0
+                vals[0] = hi
+                at_hi = power_value(spec,vals)-vals[4]
+            }
+        }
         if at_hi*at_lo > 0.0 || !at_lo.is_finite() || !at_hi.is_finite() {
             if proportions && unknown == 2 {
                 vals[2] = 1.0

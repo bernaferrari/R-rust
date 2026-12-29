@@ -253,7 +253,9 @@ priv fn method_value(g: FormalGeneric, classes: Vec<str>, fun: Value) -> Value {
     let out = fun.clone()
     if out.kind==.Closure {
         out.s4=true
-        out.classes=["MethodDefinition"]
+        if !out.classes.contains("MethodDefinitionWithTrace") {
+            out.classes=["MethodDefinition"]
+        }
         out.attrs.insert("generic",string(g.key))
         out.attrs.insert("defined",Value { kind:.Character,names:g.signature.clone(),strings:classes.clone() })
         out.attrs.insert("target",Value { kind:.Character,names:g.signature.clone(),strings:classes.clone() })

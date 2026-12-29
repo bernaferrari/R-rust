@@ -58,6 +58,8 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
     let n: u64 = 0
     let matrix_rn: Vec<str> = []
     let rn_idx: Option<u64> = if accept_controls { argument(names, "row.names", std.u64.MAX) } else { .None }
+    let check_rows = accept_controls && io_flag(args, names, "check.rows", std.u64.MAX, false)
+    let expected_rn: Option<Vec<str>> = .None
     for i in 0..args.len() {
         let name = names.get_cloned(i) ?? ""
         if (accept_controls && (name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
@@ -80,6 +82,14 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             continue
         }
         if args[i].classes.contains("data.frame") {
+            if check_rows {
+                if args[i].attrs.get_view("row.names") is .Some(rn_v) {
+                    let cur_rn = coerce_vector(rn_v, .Character).strings
+                    if expected_rn is .Some(prev) {
+                        if prev != cur_rn { fail Error { message: "arguments imply differing row names" } }
+                    } else { expected_rn = .Some(cur_rn) }
+                }
+            }
             n = std.num.max(n, frame_rows(args[i]))
             for j in 0..args[i].items.len() {
                 let inner = args[i].names.get_cloned(j) ?? "X${j+1}"

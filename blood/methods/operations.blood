@@ -196,6 +196,15 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     let methods = inherited_methods(s,g,target,inherited)
     if name=="hasMethod" { return logical(!methods.is_empty()) }
     if methods.is_empty() {
+        if key == "coerce" && name == "selectMethod" {
+            let coerce_def = eval_text(mut s, 2, "function(from, to) as(from, to)")?
+            coerce_def.s4 = true
+            coerce_def.classes = ["MethodDefinition"]
+            coerce_def.attrs.insert("generic", string("coerce"))
+            coerce_def.attrs.insert("defined", Value { kind:.Character,strings:target.clone(),names:g.signature.clone() })
+            coerce_def.attrs.insert("target", Value { kind:.Character,strings:target,names:g.signature.clone() })
+            return coerce_def
+        }
         if inherited && g.fallback.kind is .Closure | .Builtin { return g.fallback.clone() }
         if optional { return Value {} }
         fail Error { message:"no method found for function '$key' and signature ${std.text.join(target,", ")}" }
