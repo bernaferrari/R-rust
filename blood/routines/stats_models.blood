@@ -93,106 +93,22 @@ priv fn stats_models_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: 
             return loglin_fit(a)?
         }
         "rcont2" => {
-            let out = a.clone()
             let nr = internal_natural(a[0])?
             let nc = internal_natural(a[1])?
-            let nrowt = numeric_slice(a[2])
-            let ncolt = numeric_slice(a[3])
-            let rows = Vec.from_fn(nr) { i => if i < nrowt.len() { nrowt[i].to_u64() } else { 0 } }
-            let cols = Vec.from_fn(nc) { j => if j < ncolt.len() { ncolt[j].to_u64() } else { 0 } }
-            let mat = rcont2_sample(mut s.random, rows, cols)
-            for i in 0..std.num.min(mat.len(), out[6].nums.len()) { out[6].nums[i] = mat[i].to_f64() }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
-        "hclust" => {
-            let out = a.clone()
-            let n = internal_natural(a[0])?
-            let d = a[4].clone()
-            d.classes = ["dist"]
-            d.attrs.insert("Size", integer(n.to_i64()))
-            let method = internal_natural(a[2])?
-            let mnames: Vec<str> = ["ward.D", "single", "complete", "average", "mcquitty", "median", "centroid", "ward.D2"]
-            let m = if method >= 1 && method <= 8 { mnames[method - 1].clone() } else { "complete" }
-            let tree = cluster_hierarchy([d, string(m)], ["d", "method"])?
-            let merge = model_field(tree, "merge") ?? Value {}
-            let height = model_field(tree, "height") ?? Value {}
-            let order = model_field(tree, "order") ?? Value {}
-            for i in 0..std.num.min(merge.nums.len(), out[5].nums.len()) { out[5].nums[i] = merge.nums[i] }
-            for i in 0..std.num.min(height.nums.len(), out[6].nums.len()) { out[6].nums[i] = height.nums[i] }
-            for i in 0..std.num.min(order.nums.len(), out[7].nums.len()) { out[7].nums[i] = order.nums[i] }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
-        "hcass2" => {
-            // Fortran hcass2(n, ia, ib, order, iia, iib)
-            let out = a.clone()
-            let n = internal_natural(a[0])?
-            if n >= 2 && a[1].len() >= n && a[2].len() >= n {
-                let ia = Vec.filled(n + 1, 0i64)
-                let ib = Vec.filled(n + 1, 0i64)
-                let iia = Vec.filled(n + 1, 0i64)
-                let iib = Vec.filled(n + 1, 0i64)
-                for i in 1..=n {
-                    ia[i] = a[1].numeric_at(i - 1).round().to_i64()
-                    ib[i] = a[2].numeric_at(i - 1).round().to_i64()
-                    iia[i] = ia[i]
-                    iib[i] = ib[i]
-                }
-                if n > 2 {
-                    for i in 1..(n - 1) {
-                        let k = std.num.min(ia[i], ib[i])
-                        for j in (i + 1)..n {
-                            if ia[j] == k { iia[j] = -(i.to_i64()) }
-                            if ib[j] == k { iib[j] = -(i.to_i64()) }
-                        }
-                    }
-                }
-                for i in 1..n {
-                    iia[i] = -iia[i]
-                    iib[i] = -iib[i]
-                    if iia[i] > 0 && iib[i] < 0 {
-                        let tmp = iia[i]; iia[i] = iib[i]; iib[i] = tmp
-                    }
-                    if iia[i] > 0 && iib[i] > 0 {
-                        let k1 = std.num.min(iia[i], iib[i])
-                        let k2 = std.num.max(iia[i], iib[i])
-                        iia[i] = k1; iib[i] = k2
-                    }
-                }
-                let order = Vec.filled(n + 1, 0i64)
-                order[1] = iia[n - 1]
-                order[2] = iib[n - 1]
-                let loc: u64 = 2
-                let step = if n > 2 { n - 2 } else { 0 }
-                while step >= 1 {
-                    let scan_end = loc
-                    for j in 1..=scan_end {
-                        if order[j] == step.to_i64() {
-                            order[j] = iia[step]
-                            loc += 1
-                            if j == scan_end {
-                                order[loc] = iib[step]
-                            } else {
-                                let k = loc
-                                while k >= j + 2 {
-                                    order[k] = order[k - 1]
-                                    k -= 1
-                                }
-                                order[j + 1] = iib[step]
-                            }
-                            break
-                        }
-                    }
-                    step -= 1
-                }
-                for i in 1..=n {
-                    let leaf = if order[i] < 0 { -order[i] } else { order[i] }
-                    if i - 1 < out[3].nums.len() { out[3].nums[i - 1] = leaf.to_f64() }
-                    if i - 1 < out[4].nums.len() { out[4].nums[i - 1] = iia[i].to_f64() }
-                    if i - 1 < out[5].nums.len() { out[5].nums[i - 1] = iib[i].to_f64() }
-                }
+            if nr != a[2].len() || nc != a[3].len() { fail Error { message: "invalid margin lengths" } }
+            let table = fixed_margins(random_table_margin(a[2])?,random_table_margin(a[3])?)?
+            if internal_natural(a[4])? != table.total || a[5].nums.len() <= table.total ||
+                a[6].nums.len() < nc-1 || a[7].nums.len() < table.cells.len() {
+                fail Error { message: "invalid contingency table buffers" }
             }
+            table.factorials = a[5].nums.clone()
+            draw_fixed_table(mut s.random,mut table)
+            let out = a.clone()
+            routine_write(mut out[6],Vec.from_fn(nc-1) { j => table.work[j].to_f64() })?
+            routine_write(mut out[7],Vec.from_fn(table.cells.len()) { j => table.cells[j].to_f64() })?
             return Value { kind: .List, items: out, names: names.clone() }
         }
+        "hclust" | "hcass2" => return hierarchy_buffers(key,a,names)?
         _ => fail Error { message: "unknown stats model routine '$key'" }
     }
 }

@@ -1,0 +1,212 @@
+namespace rblood
+
+// Cells are stored breadth first, as in the serialized stats kd tree.
+// Bits in a corner number select the high endpoint of each coordinate.
+// Only the external split axis and the permutation use one-based indices.
+priv struct LoessCell {
+    corners: Vec<u64>
+    axis: u64 = 0
+    cut: f64 = 0.0
+    left: u64 = 0
+}
+
+priv struct LoessTree {
+    vertices: Vec<Vec<f64>>
+    cells: Vec<LoessCell>
+}
+
+priv fn loess_box(bounds: Vec<f64>, d: u64) -> LoessTree fails { Error } {
+    let vc = 1u64 << d
+    for j in 0..d {
+        if !(bounds[j] < bounds[d+j]) { fail Error { message: "invalid loess bounds" } }
+    }
+    let vertices: Vec<Vec<f64>> = []
+    for i in 0..vc {
+        vertices.push(Vec.from_fn(d) { j => bounds[j+((i >> j) & 1)*d] })
+    }
+    LoessTree { vertices, cells: [LoessCell { corners: Vec.from_fn(vc) { i => i } }] }
+}
+
+priv fn loess_divide(mut tree: LoessTree, node: u64, axis: u64, cut: f64) fails { Error } {
+    let low = tree.cells[node].corners.clone()
+    let high = low.clone()
+    let vc = low.len()
+    if !(tree.vertices[low[0]][axis] < cut && cut < tree.vertices[low[vc-1]][axis]) {
+        fail Error { message: "invalid loess split" }
+    }
+    let stride = 1u64 << axis
+    for i in 0..stride {
+        for j in 0..(vc/(2*stride)) {
+            let first = i+2*stride*j
+            let point = tree.vertices[low[first]].clone()
+            point[axis] = cut
+            let id = tree.vertices.len()
+            for v in 0..id {
+                if tree.vertices[v] == point { id = v; break }
+            }
+            if id == tree.vertices.len() { tree.vertices.push(point) }
+            low[first+stride] = id
+            high[first] = id
+        }
+    }
+    tree.cells[node].axis = axis+1
+    tree.cells[node].cut = cut
+    tree.cells[node].left = tree.cells.len()
+    tree.cells.push(LoessCell { corners: low })
+    tree.cells.push(LoessCell { corners: high })
+}
+
+// The split must not separate identical coordinates. Select neighboring
+// order statistics alternately on either side of the median until a gap.
+priv fn loess_partition(x: Vec<f64>, mut order: Vec<u64>, start: u64, end: u64) -> u64 {
+    let mid = (start+end)/2
+    loess_ehg106(start,end,mid,x,mut order)
+    for offset in 0..(end-start+1) {
+        let pos = if offset%2 == 0 { mid-offset/2 } else { mid+(offset+1)/2 }
+        if pos >= end { break }
+        if pos < mid { loess_ehg106(start,pos,pos,x,mut order) }
+        else { loess_ehg106(pos+1,end,pos+1,x,mut order) }
+        if x[order[pos]-1] != x[order[pos+1]-1] { return pos }
+    }
+    end
+}
+
+priv fn loess_make_tree(model: LoessKernel, cell: f64) -> LoessTree fails { Error } {
+    let n = model.n
+    let d = model.d
+    let bounds = Vec.filled<f64>(2*d,0.0)
+    for j in 0..d {
+        let low = model.x[j*n]
+        let high = low
+        for i in 0..n {
+            low = low.min(model.x[i+j*n])
+            high = high.max(model.x[i+j*n])
+        }
+        let margin = 0.005*(high-low).max(1e-10*low.abs().max(high.abs())+1e-30)
+        bounds[j] = low-margin
+        bounds[j+d] = high+margin
+    }
+    let tree = loess_box(bounds,d)?
+    let limit = std.num.max(200u64,n)
+    let order: Vec<u64> = Vec.from_fn(n) { i => i+1 }
+    let ranges: Vec<(u64,u64)> = [(0u64,n-1)]
+    let node = 0u64
+    while node < ranges.len() {
+        let here = node
+        node += 1
+        let (start,end) = ranges[here]
+        let vc = 1u64 << d
+        if end == start || (end-start+1).to_f64() <= n.to_f64()*cell ||
+            tree.cells.len()+2 > limit || tree.vertices.len()+vc/2 > limit { continue }
+        let axis = 0u64
+        let spread = 0.0
+        for j in 0..model.nonparam {
+            let low = model.x[order[start]-1+n*j]
+            let high = low
+            for i in start..(end+1) {
+                let v = model.x[order[i]-1+n*j]
+                low = low.min(v)
+                high = high.max(v)
+            }
+            if high-low > spread { spread = high-low; axis = j }
+        }
+        if spread == 0.0 { continue }
+        let column = model.x.slice(n*axis,n*(axis+1))
+        let mid = loess_partition(column,mut order,start,end)
+        if mid == end { continue }
+        let cut = column[order[mid]-1]
+        let corners = tree.cells[here].corners
+        if cut == tree.vertices[corners[0]][axis] || cut == tree.vertices[corners[vc-1]][axis] { continue }
+        loess_divide(mut tree,here,axis,cut)?
+        ranges.push((start,mid))
+        ranges.push((mid+1,end))
+    }
+    tree
+}
+
+// A linear combination of the stored values and partial derivatives applies
+// equally to predictions and to every column of the smoother matrix.
+priv struct LoessTerm {
+    index: u64
+    weight: f64
+}
+
+priv fn loess_basis(x: f64, low: f64, high: f64) -> Vec<f64> {
+    let width = high-low
+    let h = (x-low)/width
+    let r = 1.0-h
+    [r*r*(1.0+2.0*h),h*h*(3.0-2.0*h),width*h*r*r,-width*h*h*r]
+}
+
+priv fn loess_child(cell: LoessCell, point: Vec<f64>) -> u64 {
+    if point[cell.axis-1] <= cell.cut { cell.left } else { cell.left+1 }
+}
+
+// Neighboring rectangles can have different edge subdivisions. Blend over
+// the common segment by replacing the edge's original Hermite contribution.
+priv fn loess_blend(tree: LoessTree, path: Vec<u64>, cell: LoessCell, point: Vec<f64>,
+    normal: u64, side: u64, basis: Vec<f64>, mut terms: Vec<LoessTerm>) {
+    let along = 1-normal
+    let start = side << normal
+    let ends = [cell.corners[start],cell.corners[start+(1u64 << along)]]
+    let boundary = tree.vertices[ends[0]][normal]
+    let at = path.len()
+    while at > 0 {
+        at -= 1
+        let ancestor = tree.cells[path[at]]
+        if ancestor.axis != normal+1 || ancestor.cut != boundary { continue }
+        let id = ancestor.left+side
+        while tree.cells[id].axis != 0 { id = loess_child(tree.cells[id],point) }
+        let offset = (1-side) << normal
+        let other = tree.cells[id].corners
+        let lo = other[offset]
+        let hi = other[offset+(1u64 << along)]
+        let clipped = ends.clone()
+        if tree.vertices[lo][along] > tree.vertices[ends[0]][along] { clipped[0] = lo }
+        if tree.vertices[hi][along] < tree.vertices[ends[1]][along] { clipped[1] = hi }
+        if ends == clipped { return }
+        for pass in 0..2 {
+            let sign = if pass == 0 { -1.0 } else { 1.0 }
+            let edge = if pass == 0 { ends } else { clipped }
+            let h = loess_basis(point[along],tree.vertices[edge[0]][along],tree.vertices[edge[1]][along])
+            for j in 0..2 {
+                let base = edge[j]*3
+                terms.push(LoessTerm { index: base, weight: sign*basis[side]*h[j] })
+                terms.push(LoessTerm { index: base+1+along, weight: sign*basis[side]*h[j+2] })
+                terms.push(LoessTerm { index: base+1+normal, weight: sign*basis[side+2]*h[j] })
+            }
+        }
+        return
+    }
+}
+
+priv fn loess_stencil(tree: LoessTree, point: Vec<f64>) -> Vec<LoessTerm> {
+    let path: Vec<u64> = []
+    let node = 0u64
+    while tree.cells[node].axis != 0 {
+        path.push(node)
+        node = loess_child(tree.cells[node],point)
+    }
+    let cell = tree.cells[node]
+    let d = point.len()
+    let low = tree.vertices[cell.corners[0]]
+    let high = tree.vertices[cell.corners[cell.corners.len()-1]]
+    let basis: Vec<Vec<f64>> = Vec.from_fn(d) { j => loess_basis(point[j],low[j],high[j]) }
+    let terms: Vec<LoessTerm> = []
+    for i in 0..cell.corners.len() {
+        for field in 0..(d+1) {
+            let weight = 1.0
+            for j in 0..d {
+                let side = (i >> j) & 1
+                weight *= basis[j][if field == j+1 { side+2 } else { side }]
+            }
+            terms.push(LoessTerm { index: cell.corners[i]*(d+1)+field, weight })
+        }
+    }
+    if d == 2 {
+        for axis in 0..2 {
+            for side in 0..2 { loess_blend(tree,path,cell,point,axis,side,basis[axis],mut terms) }
+        }
+    }
+    terms
+}

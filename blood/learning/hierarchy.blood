@@ -59,20 +59,24 @@ priv fn hierarchy_order(merge: Value, n: u64) -> Value fails { Error } {
     out
 }
 
+priv struct Hierarchy {
+    left: Vec<f64>
+    right: Vec<f64>
+    mass: Vec<f64>
+    dist: Vec<f64>
+    neighbor: Vec<u64>
+    minimum: Vec<f64>
+    merge: Value
+    heights: Value
+}
+
 // Lance-Williams recurrence and right-neighbor cache from r-stats/src/hclust.rs.
 // The lower surviving slot holds each merged cluster. A negative node
 // identifies an observation and a positive node references a merge row.
-priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = learn_arg(args,names,"d",0)
-    let size = attribute(x,"Size")
-    if !finite_design(x) || !finite_design(size) || size.len() != 1 { fail Error { message: "invalid dissimilarities" } }
-    let n = checked_count(size.nums[0])?
-    if n < 2 || n > 65536 || x.len() != n*(n-1)/2 { fail Error { message: "dissimilarities of improper length" } }
-    let method = linkage_method(string_arg(args,names,"method",1,"complete"))?
-    let supplied = learn_arg(args,names,"members",2)
-    let mass = model_vector(supplied,n,1.0)?
-    for w in mass.nums { if w <= 0.0 { fail Error { message: "non-positive cluster size" } } }
-    let dist = x.nums.clone()
+priv fn hierarchy_run(move dist: Vec<f64>, move mass: Vec<f64>, method: str) -> Hierarchy fails { Error } {
+    let n = mass.len()
+    let left: Vec<f64> = []
+    let right: Vec<f64> = []
     if method == "ward.D2" { for v in mut dist { v *= v } }
     let alive = Vec.filled<bool>(n,true)
     let node = Vec.from_fn<f64>(n) { i => -(i+1).to_f64() }
@@ -93,6 +97,8 @@ priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         }
         if a == n || neighbor[a] >= n { fail Error { message: "non-finite cluster distance" } }
         let b = neighbor[a]
+        left.push((a+1).to_f64())
+        right.push((b+1).to_f64())
         let swap = node[a] > 0.0 && node[a] > node[b]
         merge.nums[row] = if swap { node[b] } else { node[a] }
         merge.nums[row+n-1] = if swap { node[a] } else { node[b] }
@@ -103,14 +109,14 @@ priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             if i == a || !alive[i] { continue }
             let index = hierarchy_index(n,i,a)
             let other = hierarchy_index(n,i,b)
-            let updated = linkage(method,dist[index],dist[other],distance,mass.nums[a],mass.nums[b],mass.nums[i])
+            let updated = linkage(method,dist[index],dist[other],distance,mass[a],mass[b],mass[i])
             if !updated.is_finite() { fail Error { message: "non-finite cluster distance" } }
             dist[index] = updated
             // A centroid or median merge can become nearer even when
             // neither child was the cached neighbor.
             if i < a && updated < minimum[i] { minimum[i] = updated; neighbor[i] = a }
         }
-        mass.nums[a] += mass.nums[b]
+        mass[a] += mass[b]
         for i in 0..n {
             if alive[i] && (i == a || neighbor[i] == a || neighbor[i] == b) {
                 let (j,d) = nearest_right(dist,alive,i)
@@ -119,6 +125,22 @@ priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             }
         }
     }
+    Hierarchy { left,right,mass,dist,neighbor,minimum,merge,heights }
+}
+
+priv fn cluster_hierarchy(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let x = learn_arg(args,names,"d",0)
+    let size = attribute(x,"Size")
+    if !finite_design(x) || !finite_design(size) || size.len() != 1 { fail Error { message: "invalid dissimilarities" } }
+    let n = checked_count(size.nums[0])?
+    if n < 2 || n > 65536 || x.len() != n*(n-1)/2 { fail Error { message: "dissimilarities of improper length" } }
+    let method = linkage_method(string_arg(args,names,"method",1,"complete"))?
+    let supplied = learn_arg(args,names,"members",2)
+    let mass = model_vector(supplied,n,1.0)?
+    for w in mass.nums { if w <= 0.0 { fail Error { message: "non-positive cluster size" } } }
+    let tree = hierarchy_run(x.nums.clone(),mass.nums.clone(),method)?
+    let merge = tree.merge
+    let heights = tree.heights
     let order = hierarchy_order(merge,n)?
     Value { kind: .List, classes: ["hclust"], names: ["merge","height","order","labels","method","dist.method"],
         items: [move merge,move heights,move order,attribute(x,"Labels"),string(method),attribute(x,"method")] }

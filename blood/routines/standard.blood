@@ -1,5 +1,17 @@
 namespace rblood
 
+// .C returns all its arguments. Only replace the prefixes actually written
+// by stats, preserving unused outputs, workspace tails, names and dimensions.
+priv fn routine_write(mut dest: Value, data: Vec<f64>) fails { Error } {
+    if !(dest.kind is .Double | .Integer) || dest.nums.len() < data.len() {
+        fail Error { message: "invalid output buffer" }
+    }
+    for i in 0..data.len() {
+        dest.nums[i] = data[i]
+        if i < dest.na.len() { dest.na[i] = false }
+    }
+}
+
 priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = spec.symbol
     if spec.package == "parallel" { return rng_stream(args[0],key=="nextSubStream")? }
@@ -73,10 +85,9 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
         return graphics_builtin(mut s.device,mut s.heap.files,op,args,names)?
     }
     if internal_law(key) is .Some(target) { return internal_math(mut s,key,target,args)? }
-    if spec.package == "stats" && (key == "lowesw" || key == "lowesp" || key == "setsmu" || key == "supsmu") {
-        return stats_smooth_routine(spec,args,names)?
+    if spec.package == "stats" && (key is "kmeans_Lloyd" | "kmeans_MacQueen" | "kmns") {
+        return routine_clusters(key,args,names)?
     }
-    if spec.interface is .C | .Fortran { return routine_clusters(key,args,names)? }
     if key is "signrank_free" | "wilcox_free" { return Value {} }
     if key is "r2dtable" | "rmultinom" { return random_builtin(mut s,key,args,names)? }
     if key is "cor" | "cov" { return routine_covariance(key,args)? }

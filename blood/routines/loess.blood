@@ -1,0 +1,174 @@
+namespace rblood
+
+priv fn loess_read(value: Value, count: u64) -> Vec<f64> fails { Error } {
+    if !value.is_numeric() || value.len() < count { fail Error { message: "invalid loess input buffer" } }
+    let data: Vec<f64> = []
+    for i in 0..count {
+        let x = value.numeric_at(i)
+        if value.is_na(i) || !x.is_finite() { fail Error { message: "non-finite loess input" } }
+        data.push(x)
+    }
+    data
+}
+
+priv fn loess_weights(value: Value, n: u64) -> Vec<f64> fails { Error } {
+    let w = loess_read(value,n)?
+    for x in w { if x < 0.0 { fail Error { message: "negative loess weight" } } }
+    w
+}
+
+priv fn loess_kernel(a: Vec<Value>, dim: u64, control: u64) -> LoessKernel fails { Error } {
+    let d = internal_natural(a[dim])?
+    let n = internal_natural(a[dim+1])?
+    let span = loess_read(a[control],1)?[0]
+    let degree = internal_natural(a[control+1])?
+    let nonparam = internal_natural(a[control+2])?
+    if n == 0 || d == 0 || d > 4 || degree > 2 || nonparam == 0 || nonparam > d || span <= 0.0 {
+        fail Error { message: "invalid loess dimensions or control" }
+    }
+    let x = loess_read(a[1],matrix_count([n,d])?)?
+    let y = loess_read(a[0],n)?
+    let neighbors = std.num.min(n,(n.to_f64()*span.min(1.0)+1e-5).floor().to_u64())
+    if neighbors == 0 { fail Error { message: "span is too small" } }
+    let drop = loess_read(a[control+3],d)?
+    let square: Vec<bool> = []
+    let omitted = 0u64
+    for code in drop {
+        if code != 1.0 && code != 2.0 { fail Error { message: "invalid loess square term" } }
+        square.push(code == 2.0)
+        if code == 1.0 { omitted += 1 }
+    }
+    if omitted != internal_natural(a[control+4])? { fail Error { message: "inconsistent loess square terms" } }
+    let width = if degree == 0 { 1u64 } else if degree == 1 { d+1 } else { (d+2)*(d+1)/2-omitted }
+    LoessKernel { d,n,x,y,span,degree,nonparam,square,neighbors,width }
+}
+
+priv fn loess_save_tree(mut out: Vec<Value>, model: LoessKernel, tree: LoessTree, values: Vec<f64>) fails { Error } {
+    let d = model.d
+    let vc = 1u64 << d
+    let size = std.num.max(200u64,model.n)
+    let nc = tree.cells.len()
+    let nv = tree.vertices.len()
+    let params = [d,model.n,vc,nc,nv,49+(vc+3)*size,49+(2*d+2)*size]
+    routine_write(mut out[14],Vec.from_fn(7) { i => params[i].to_f64() })?
+    routine_write(mut out[15],Vec.from_fn(nc) { i => tree.cells[i].axis.to_f64() })?
+    routine_write(mut out[16],Vec.from_fn(nc) { i => tree.cells[i].cut })?
+    let bounds = tree.vertices[0].clone()
+    for x in tree.vertices[vc-1] { bounds.push(x) }
+    routine_write(mut out[17],bounds)?
+    routine_write(mut out[18],values)?
+}
+
+priv fn loess_restore(a: Vec<Value>) -> Vec<f64> fails { Error } {
+    let params = loess_read(a[0],7)?
+    for x in params {
+        if x < 0.0 || x > 2147483647.0 || x.trunc() != x { fail Error { message: "invalid loess parameters" } }
+    }
+    let d = params[0].to_u64()
+    let nc = params[3].to_u64()
+    let nv = params[4].to_u64()
+    if d == 0 || d > 4 || params[2].to_u64() != (1u64 << d) || nc == 0 || nv < (1u64 << d) {
+        fail Error { message: "invalid loess tree dimensions" }
+    }
+    let _ = matrix_count([nc,1u64 << d])?
+    let axes = loess_read(a[1],nc)?
+    let cuts = loess_read(a[2],nc)?
+    let tree = loess_box(loess_read(a[3],2*d)?,d)?
+    let values = loess_read(a[4],matrix_count([nv,d+1])?)?
+    let m = internal_natural(a[5])?
+    let query = loess_read(a[6],matrix_count([m,d])?)?
+    for i in 0..nc {
+        let k = axes[i]
+        if i >= tree.cells.len() || k < 0.0 || k > d.to_f64() || k != k.trunc() {
+            fail Error { message: "invalid loess cell" }
+        }
+        if k == 0.0 { continue }
+        loess_divide(mut tree,i,k.to_u64()-1,cuts[i])?
+        if tree.cells.len() > nc || tree.vertices.len() > nv { fail Error { message: "invalid loess tree size" } }
+    }
+    if tree.vertices.len() != nv { fail Error { message: "inconsistent loess vertex count" } }
+    let result = Vec.filled<f64>(m,0.0)
+    for i in 0..m {
+        for term in loess_stencil(tree,loess_query(query,m,d,i)) { result[i] += term.weight*values[term.index] }
+    }
+    result
+}
+
+priv fn loess_raw(a: Vec<Value>, mut out: Vec<Value>) fails { Error } {
+    let model = loess_kernel(a,4,6)?
+    let n = model.n
+    if a[12].kind != .Character || a[12].len() != 1 { fail Error { message: "invalid loess mode" } }
+    let mode = a[12].text(0)
+    let direct = match mode {
+        "direct/none" | "direct/approximate" | "direct/exact" => true
+        "interpolate/none" | "interpolate/1.approx" | "interpolate/2.approx" | "interpolate/exact" => false
+        _ => fail Error { message: "invalid loess mode" }
+    }
+    let none = mode is "direct/none" | "interpolate/none"
+    let exact = mode is "direct/exact" | "interpolate/exact"
+    let diagonal = !none && mode != "interpolate/2.approx"
+    let weights = loess_weights(a[if none { 3 } else { 2 }],n)?
+    let result = if direct {
+        loess_direct(model,weights,model.x,n,diagonal,exact)?
+    } else {
+        let cell = loess_read(a[11],1)?[0]
+        if cell < 0.0 { fail Error { message: "invalid loess cell size" } }
+        let tree = loess_make_tree(model,cell)?
+        let surface = loess_interpolate(model,tree,weights,model.x,n,diagonal,exact)?
+        loess_save_tree(mut out,model,tree,surface.values)?
+        surface
+    }
+    routine_write(mut out[13],result.fitted)?
+    if none { routine_write(mut out[20],[0.0])?; return }
+    if diagonal { routine_write(mut out[19],result.diagonal)? }
+    let tau = if model.degree == 0 { model.d+1 } else { model.width }
+    let (trace,delta1,delta2) = if exact {
+        loess_1d_lowesc(result.influence,n)
+    } else {
+        let tr = 0.0
+        if diagonal {
+            for v in result.diagonal { tr += v }
+        } else {
+            let d = model.d.to_f64()
+            let g = (-0.08125*d+0.13)*d+1.05
+            tr = tau.to_f64()*(1.0+((g-model.span)/model.span).max(0.0))
+        }
+        let (one,two) = loess_lowesa(tr,n,model.d,tau)
+        (tr,one,two)
+    }
+    routine_write(mut out[20],[trace])?
+    routine_write(mut out[21],[delta1])?
+    routine_write(mut out[22],[delta2])?
+}
+
+priv fn loess_native(key: str, a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let out = a.clone()
+    if key == "loess_raw" { loess_raw(a,mut out)? }
+    else if key == "loess_ifit" { routine_write(mut out[7],loess_restore(a)?)? }
+    else {
+        let se = key == "loess_dfitse"
+        let interp = key == "loess_ise"
+        let dim = if interp { 10u64 } else if se { 11u64 } else { 9u64 }
+        let model = loess_kernel(a,dim,if se { 6 } else { 4 })?
+        let m = internal_natural(a[dim+2])?
+        let query = loess_read(a[2],matrix_count([m,model.d])?)?
+        let weights = loess_weights(a[3],model.n)?
+        if interp {
+            let cell = loess_read(a[9],1)?[0]
+            if cell < 0.0 { fail Error { message: "invalid loess cell size" } }
+            let tree = loess_make_tree(model,cell)?
+            let surface = loess_interpolate(model,tree,weights,query,m,false,true)?
+            // lowesl only writes L. The fit buffer is owned by the caller.
+            routine_write(mut out[14],surface.influence)?
+        } else {
+            let surface = loess_direct(model,weights,query,m,false,se)?
+            if se { routine_write(mut out[15],surface.influence)? }
+            if se && internal_natural(a[5])? == 0 {
+                let robust = loess_weights(a[4],model.n)?
+                let second = loess_direct(model,robust,query,m,false,false)?
+                routine_write(mut out[14],second.fitted)?
+            } else { routine_write(mut out[dim+3],surface.fitted)? }
+        }
+    }
+    Value { kind: .List, items: out, names: names.clone() }
+}

@@ -1,0 +1,148 @@
+namespace rblood
+
+priv struct LoessKernel {
+    n: u64
+    d: u64
+    x: Vec<f64>
+    y: Vec<f64>
+    nonparam: u64
+    degree: u64
+    square: Vec<bool>
+    span: f64
+    neighbors: u64
+    width: u64
+}
+
+priv struct LoessSurface {
+    fitted: Vec<f64>
+    diagonal: Vec<f64> = []
+    influence: Vec<f64> = []
+    values: Vec<f64> = []
+}
+
+priv fn loess_query(x: Vec<f64>, m: u64, d: u64, i: u64) -> Vec<f64> {
+    Vec.from_fn(d) { j => x[i+j*m] }
+}
+
+// Fit the centered, weighted polynomial at one point. Return rows of the
+// linear map from observations to intercept and (for interpolation) slopes.
+// Column scaling precedes the SVD so coincident and collinear predictors use
+// the same generalized inverse regardless of their measurement units.
+priv fn loess_local_rows(model: LoessKernel, weights: Vec<f64>, point: Vec<f64>,
+    mut order: Vec<u64>, fields: u64) -> Vec<f64> fails { Error } {
+    let n = model.n
+    let d = model.d
+    let nf = model.neighbors
+    let p = model.width
+    let distance = Vec.filled<f64>(n,0.0)
+    for j in 0..model.nonparam {
+        for i in 0..n {
+            let delta = model.x[i+n*j]-point[j]
+            distance[i] += delta*delta
+        }
+    }
+    loess_ehg106(0,n-1,nf-1,distance,mut order)
+    let radius = distance[order[nf-1]-1]*model.span.max(1.0)
+    if !radius.is_finite() { fail Error { message: "invalid loess neighborhood" } }
+    let design = Value { kind: .Double, dim: [nf,p], nums: Vec.filled<f64>(matrix_count([nf,p])?,0.0) }
+    let sw = Vec.filled<f64>(nf,0.0)
+    for a in 0..nf {
+        let i = order[a]-1
+        let r = if radius == 0.0 { 0.0 } else { (distance[i]/radius).sqrt() }
+        let u = (1.0-r*r*r).max(0.0)
+        let w = (u*u*u*weights[i]).sqrt()
+        sw[a] = w
+        design.nums[a] = w
+        if model.degree == 0 { continue }
+        for j in 0..d { design.nums[a+nf*(j+1)] = w*(model.x[i+n*j]-point[j]) }
+        if model.degree < 2 { continue }
+        let col = d+1
+        for j in 0..d {
+            let delta = model.x[i+n*j]-point[j]
+            for k in j..d {
+                if k == j && !model.square[j] { continue }
+                design.nums[a+nf*col] = delta*design.nums[a+nf*(k+1)]
+                col += 1
+            }
+        }
+    }
+    let scale = Vec.filled<f64>(p,1.0)
+    for j in 0..p {
+        let norm = qr_norm(design.nums,j*nf,(j+1)*nf)
+        if norm == 0.0 { continue }
+        scale[j] = norm
+        for a in 0..nf { design.nums[a+nf*j] /= norm }
+    }
+    let system = singular_system(design)?
+    let cutoff = system.d[0]*100.0*std.f64.EPSILON
+    let rows = Vec.filled<f64>(matrix_count([n,fields])?,0.0)
+    for field in 0..std.num.min(fields,p) {
+        for j in 0..system.d.len() {
+            if system.d[j] <= cutoff { continue }
+            let factor = system.v.nums[field+p*j]/(system.d[j]*scale[field])
+            for a in 0..nf {
+                rows[field*n+order[a]-1] += factor*system.u.nums[a+nf*j]*sw[a]
+            }
+        }
+    }
+    rows
+}
+
+priv fn loess_surface(n: u64, m: u64, diagonal: bool, full: bool) -> LoessSurface fails { Error } {
+    let result = LoessSurface { fitted: Vec.filled<f64>(m,0.0) }
+    if diagonal { result.diagonal = Vec.filled<f64>(n,0.0) }
+    if full { result.influence = Vec.filled<f64>(matrix_count([n,m])?,0.0) }
+    result
+}
+
+priv fn loess_direct(model: LoessKernel, weights: Vec<f64>, query: Vec<f64>, m: u64,
+    diagonal: bool, full: bool) -> LoessSurface fails { Error } {
+    let result = loess_surface(model.n,m,diagonal,full)?
+    let order: Vec<u64> = Vec.from_fn(model.n) { i => i+1 }
+    for i in 0..m {
+        let point = loess_query(query,m,model.d,i)
+        let row = loess_local_rows(model,weights,point,mut order,1)?
+        for k in 0..model.n {
+            result.fitted[i] += row[k]*model.y[k]
+            if full { result.influence[i+m*k] = row[k] }
+        }
+        if diagonal { result.diagonal[i] = row[i] }
+    }
+    result
+}
+
+// Group interpolation terms by vertex before fitting. This avoids storing
+// a vertex-by-observation matrix for trace-only and prediction-only calls.
+priv fn loess_interpolate(model: LoessKernel, tree: LoessTree, weights: Vec<f64>,
+    query: Vec<f64>, m: u64, diagonal: bool, full: bool) -> LoessSurface fails { Error } {
+    let result = loess_surface(model.n,m,diagonal,full)?
+    let fields = model.d+1
+    let count = matrix_count([tree.vertices.len(),fields])?
+    let uses: Vec<Vec<LoessTerm>> = Vec.from_fn(count) { _ => [] }
+    let total = 0u64
+    for i in 0..m {
+        let terms = loess_stencil(tree,loess_query(query,m,model.d,i))
+        total += terms.len()
+        if total > MAX_LENGTH { fail Error { message: "loess interpolation too large" } }
+        for term in terms { uses[term.index].push(LoessTerm { index: i, weight: term.weight }) }
+    }
+    let order: Vec<u64> = Vec.from_fn(model.n) { i => i+1 }
+    for point in tree.vertices {
+        let rows = loess_local_rows(model,weights,point,mut order,fields)?
+        for field in 0..fields {
+            let start = field*model.n
+            let value = 0.0
+            for k in 0..model.n { value += rows[start+k]*model.y[k] }
+            for term in uses[result.values.len()] {
+                let i = term.index
+                result.fitted[i] += term.weight*value
+                if diagonal { result.diagonal[i] += term.weight*rows[start+i] }
+                if full {
+                    for k in 0..model.n { result.influence[i+m*k] += term.weight*rows[start+k] }
+                }
+            }
+            result.values.push(value)
+        }
+    }
+    result
+}

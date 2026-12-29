@@ -1,0 +1,48 @@
+namespace rblood
+
+test "registered loess outputs match GNU R including unused buffers and tails" {
+    provide { std.sys.Host } {
+        let dir = "../crates/r-runtime/tests/fixtures"
+        let s = Session.new()
+        s.write_file("expected.rds",std.sys.Fs.read("$dir/gnu-loess-native-outputs.rds")?)?
+        let _ = s.run(std.sys.Fs.read_text("$dir/loess-native-outputs-input.R")?)?
+        let expected = s.run("readRDS('expected.rds')")?
+        let actual = s.run("loess_native_outputs()")?
+        assert actual.items.len() == 40 && expected.names == actual.names
+        for i in 0..expected.items.len() {
+            let group = expected.items[i]
+            let result = actual.items[i]
+            assert group.names == result.names && group.items.len() == result.items.len()
+            for j in 0..group.items.len() {
+                let x = group.items[j]
+                let y = result.items[j]
+                assert x.kind == y.kind && x.dim == y.dim && x.nums.len() == y.nums.len()
+                for k in 0..x.nums.len() {
+                    let tolerance = if x.kind == .Integer { 0.0 } else { 1e-9*(1.0+x.nums[k].abs()) }
+                    assert (x.nums[k]-y.nums[k]).abs() <= tolerance
+                }
+            }
+        }
+    }
+}
+
+test "loess tree reconstruction predicts from saved values and checks split bounds" {
+    let s = Session.new()
+    let _ = s.run("x <- seq(-1,1,length.out=20); y <- sin(3*x); w <- rep(1,20); p <- .C(stats:::C_loess_raw,y,x,w,w,1L,20L,.8,2L,1L,2L,0L,.16,'interpolate/none',double(20),integer(7),integer(200),double(200),double(2),double(400),double(20),0,0,0,0L)")?
+    let _ = s.run("restore <- function(a, xi, v) .C(stats:::C_loess_ifit,p[[15]],a,xi,p[[18]],v,20L,x,double(20))[[8]]")?
+    assert s.run("max(abs(restore(p[[16]],p[[17]],p[[19]])-p[[14]])) < 1e-10")?.nums == [1.0]
+    assert (try s.run("a <- p[[16]]; a[1] <- 2L; restore(a,p[[17]],p[[19]])")).is_err()
+    assert (try s.run("xi <- p[[17]]; xi[1] <- 10; restore(p[[16]],xi,p[[19]])")).is_err()
+    assert (try s.run("restore(p[[16]],p[[17]],double(1))")).is_err()
+}
+
+test "loess direct quadratic regression reproduces polynomials and preserves buffer tails" {
+    let s = Session.new()
+    let _ = s.run("x <- seq(-1,1,length.out=20); y <- 1+2*x+3*x*x; w <- rep(1,20); q <- c(-.5,0,.5)")?
+    let result = s.run(".C(stats:::C_loess_dfit,y,x,q,w,.8,2L,1L,2L,0L,1L,20L,3L,fit=rep(-9,4))$$fit")?
+    assert (result.nums[0]-0.75).abs() < 1e-10
+    assert (result.nums[1]-1.0).abs() < 1e-10
+    assert (result.nums[2]-2.75).abs() < 1e-10
+    assert result.nums[3] == -9.0
+    assert (try s.run(".C(stats:::C_loess_dfit,y,x,q,w,.8,2L,1L,2L,0L,1L,20L,3L,double(2))")).is_err()
+}

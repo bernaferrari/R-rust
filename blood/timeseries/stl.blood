@@ -222,6 +222,40 @@ priv fn stl_fit(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let inner = if argument(names, "inner", 11) is .Some(i) { internal_natural(args[i])? } else if robust { 1u64 } else { 2u64 }
     let outer = if argument(names, "outer", 12) is .Some(i) { internal_natural(args[i])? } else if robust { 15u64 } else { 0u64 }
 
+    let (rw,season,trend) = stl_components(y,np,s_win,t_win,l_win,s_deg,t_deg,l_deg,s_jump,t_jump,l_jump,inner,outer)?
+    if periodic {
+        let sums: Vec<f64> = Vec.filled(np, 0.0)
+        let cnts: Vec<f64> = Vec.filled(np, 0.0)
+        for i in 0..n { let c = i % np; sums[c] += season[i]; cnts[c] += 1.0 }
+        for i in 0..n { let c = i % np; season[i] = sums[c] / cnts[c] }
+    }
+    let mat = Value { kind: .Double, dim: [n, 3], nums: Vec.with_capacity(n * 3) }
+    for v in season { mat.nums.push(v) }
+    for v in trend { mat.nums.push(v) }
+    for i in 0..n { mat.nums.push(y[i] - season[i] - trend[i]) }
+    label_matrix(mut mat, [], ["seasonal", "trend", "remainder"])
+    series_stamp(mut mat, axis, true)
+    Value {
+        kind: .List, classes: ["stl"],
+        names: ["time.series", "weights", "call", "win", "deg", "jump", "inner", "outer"],
+        items: [
+            mat, Value { kind: .Double, nums: rw }, Value {},
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_win.to_f64(), t_win.to_f64(), l_win.to_f64()] },
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_deg.to_f64(), t_deg.to_f64(), l_deg.to_f64()] },
+            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_jump.to_f64(), t_jump.to_f64(), l_jump.to_f64()] },
+            integer(inner.to_i64()), integer(outer.to_i64()),
+        ],
+    }
+}
+
+priv fn stl_components(y: Vec<f64>, np: u64, s_win: u64, t_win: u64, l_win: u64,
+    s_deg: i64, t_deg: i64, l_deg: i64, s_jump: u64, t_jump: u64, l_jump: u64,
+    inner: u64, outer: u64) -> (Vec<f64>,Vec<f64>,Vec<f64>) fails { Error } {
+    let n = y.len()
+    if np < 2 || np > n/2 || n+2*np > MAX_LENGTH || inner == 0 || inner > MAX_LENGTH || outer > MAX_LENGTH ||
+        s_jump == 0 || t_jump == 0 || l_jump == 0 {
+        fail Error { message: "invalid STL controls" }
+    }
     let season: Vec<f64> = Vec.filled(n, 0.0)
     let trend: Vec<f64> = Vec.filled(n, 0.0)
     let rw: Vec<f64> = Vec.filled(n, 1.0)
@@ -253,27 +287,5 @@ priv fn stl_fit(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         let fit: Vec<f64> = Vec.from_fn(n) { i => trend[i] + season[i] }
         stl_rwt(y, fit, mut rw)
     }
-    if periodic {
-        let sums: Vec<f64> = Vec.filled(np, 0.0)
-        let cnts: Vec<f64> = Vec.filled(np, 0.0)
-        for i in 0..n { let c = i % np; sums[c] += season[i]; cnts[c] += 1.0 }
-        for i in 0..n { let c = i % np; season[i] = sums[c] / cnts[c] }
-    }
-    let mat = Value { kind: .Double, dim: [n, 3], nums: Vec.with_capacity(n * 3) }
-    for v in season { mat.nums.push(v) }
-    for v in trend { mat.nums.push(v) }
-    for i in 0..n { mat.nums.push(y[i] - season[i] - trend[i]) }
-    label_matrix(mut mat, [], ["seasonal", "trend", "remainder"])
-    series_stamp(mut mat, axis, true)
-    Value {
-        kind: .List, classes: ["stl"],
-        names: ["time.series", "weights", "call", "win", "deg", "jump", "inner", "outer"],
-        items: [
-            mat, Value { kind: .Double, nums: rw }, Value {},
-            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_win.to_f64(), t_win.to_f64(), l_win.to_f64()] },
-            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_deg.to_f64(), t_deg.to_f64(), l_deg.to_f64()] },
-            Value { kind: .Integer, names: ["s", "t", "l"], nums: [s_jump.to_f64(), t_jump.to_f64(), l_jump.to_f64()] },
-            integer(inner.to_i64()), integer(outer.to_i64()),
-        ],
-    }
+    (rw,season,trend)
 }

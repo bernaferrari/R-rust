@@ -194,24 +194,8 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let iters = median_sequence(mut data, kind, true, ends)
             return Value { kind: .List, names: ["y", "iter"], items: [Value { kind: .Double, nums: data }, integer(iters.to_i64())] }
         }
-        "loess_raw" => {
-            let out = a.clone()
-            let y = numeric_slice(a[0])
-            let x = numeric_slice(a[1])
-            let n = internal_natural(a[3])?
-            let span = a[5].numeric_at(0)
-            let surf = Vec.filled(n, 0.0)
-            if n > 0 && x.len() >= n && y.len() >= n {
-                surf = lowess_curve(x.slice(0, n), y.slice(0, n), span, 2, 0.0)
-            }
-            if out.len() > 14 {
-                for i in 0..std.num.min(surf.len(), out[14].nums.len()) { out[14].nums[i] = surf[i] }
-            }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
-        "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" => {
-            let out = a.clone()
-            return Value { kind: .List, items: out, names: names.clone() }
+        "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" => {
+            return loess_native(key,a,names)?
         }
         "lowesw" => {
             let out = a.clone()
@@ -262,11 +246,13 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let coef = numeric_slice(a[2])
             let x = numeric_slice(a[4])
             let order = internal_natural(a[6])?
-            let res: Vec<f64> = Vec.filled(n, 0.0)
-            for i in 0..std.num.min(n, x.len()) {
-                res[i] = sms_evaluate(knot, coef, x[i], order)
+            let nk = internal_natural(a[3])?
+            if n > x.len() || nk < 4 || nk > coef.len() || nk+4 > knot.len() {
+                fail Error { message: "invalid spline buffers" }
             }
-            out[5].nums = res
+            let knots = knot.slice(0,nk+4)
+            let res: Vec<f64> = Vec.from_fn(n) { i => sms_evaluate(knots,coef,x[i],order) }
+            routine_write(mut out[5],res)?
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "rbart" => {
@@ -294,46 +280,21 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "stl" => {
-            // Fortran stl(y, n, np, ns, nt, nl, isdeg, itdeg, ildeg, nsjump, ntjump, nljump, ni, no, rw, season, trend)
-            let out = a.clone()
-            let y = numeric_slice(a[0])
             let n = internal_natural(a[1])?
-            let np = std.num.max(1, internal_natural(a[2])?)
-            let ns = std.num.max(3, internal_natural(a[3])?)
-            let nt = std.num.max(3, internal_natural(a[4])?)
-            let ni = std.num.max(1, internal_natural(a[12])?)
-            let season: Vec<f64> = Vec.filled(n, 0.0)
-            let trend: Vec<f64> = Vec.filled(n, 0.0)
-            let rw: Vec<f64> = Vec.filled(n, 1.0)
-            for _ in 0..ni {
-                let detrend = Vec.from_fn(n) { i => y[i] - trend[i] }
-                for j in 0..np {
-                    let sub_x: Vec<f64> = []
-                    let sub_y: Vec<f64> = []
-                    let idx = j
-                    while idx < n {
-                        sub_x.push(idx.to_f64())
-                        sub_y.push(detrend[idx])
-                        idx += np
-                    }
-                    if !sub_x.is_empty() {
-                        let sp = std.num.min(1.0, ns.to_f64() / sub_x.len().to_f64())
-                        let sm = lowess_curve(sub_x, sub_y, sp, 0, 0.0)
-                        for k in 0..sm.len() { season[j + k * np] = sm[k] }
-                    }
-                }
-                let mean_s = 0.0
-                for v in season { mean_s += v }
-                if n > 0 { mean_s /= n.to_f64() }
-                for i in 0..n { season[i] -= mean_s }
-                let deseason = Vec.from_fn(n) { i => y[i] - season[i] }
-                let xs = Vec.from_fn(n) { i => i.to_f64() }
-                let tsp = if n > 0 { std.num.min(1.0, nt.to_f64() / n.to_f64()) } else { 0.5 }
-                trend = lowess_curve(xs, deseason, tsp, 0, 0.0)
+            if n != a[0].nums.len() { fail Error { message: "invalid STL series" } }
+            let settings: Vec<u64> = []
+            for i in 2..14 {
+                let v = internal_natural(a[i])?
+                if v > 2147483647 { fail Error { message: "invalid STL parameter" } }
+                settings.push(v)
             }
-            for i in 0..std.num.min(n, out[14].nums.len()) { out[14].nums[i] = rw[i] }
-            for i in 0..std.num.min(n, out[15].nums.len()) { out[15].nums[i] = season[i] }
-            for i in 0..std.num.min(n, out[16].nums.len()) { out[16].nums[i] = trend[i] }
+            let (rw,season,trend) = stl_components(a[0].nums,settings[0],
+                stl_win_check(settings[1].to_f64()),stl_win_check(settings[2].to_f64()),stl_win_check(settings[3].to_f64()),
+                settings[4].to_i64(),settings[5].to_i64(),settings[6].to_i64(),settings[7],settings[8],settings[9],settings[10],settings[11])?
+            let out = a.clone()
+            routine_write(mut out[14],rw)?
+            routine_write(mut out[15],season)?
+            routine_write(mut out[16],trend)?
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "setppr" | "smart" | "pppred" => {

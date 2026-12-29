@@ -2,12 +2,12 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 465 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 473 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
-updated local variable after stepping. Lint reported 121 warnings and no
+updated local variable after stepping. Lint reported 122 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
-callers, 11 concern cloning in loops, seven concern error handling and one
-concerns an unused local.
+callers, 11 concern cloning in loops, seven concern error handling, one concerns a
+redundant copy and one concerns an unused local.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -32,8 +32,18 @@ sharing unchanged SEXP children on scalar-index list updates brought the
 count to 106. The S4 class-name stress script now finishes in under a second.
 Two more scripts pass in embedded tests with their required inputs, the
 GNU bytecode string fixture and a guest directory for compiled closures.
-The remaining two expect a LOESS source file and a compiled callback library,
-respectively.
+The LOESS generator also runs with its R source imported into the guest
+filesystem. Its 13 output vectors match the checked-in kernel JSON within
+4e-16. The BFGS oracle still requires a GNU R shared library.
+
+Registered stats routines now dispatch by symbol. Previously the k-means
+handler intercepted unrelated C and Fortran calls. The LOESS tests compare
+40 groups of outputs against the GNU R RDS fixture, including influence
+matrices, diagnostics and unused buffer tails in one to four dimensions.
+Additional tests cover tree reconstruction, clustering histories, the
+Levinson recursion, Holt-Winters, STL and contingency tables. The native
+interface names indicate the R calling convention. These kernels run in
+Blood. Registration alone does not guarantee a complete implementation.
 
 The printing changes added six successful scripts covering callbacks on
 attributes and list elements, print methods, matrix labels, tables, digits

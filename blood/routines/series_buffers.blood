@@ -1,0 +1,85 @@
+namespace rblood
+
+// Levinson recursion for the complete sequence of leading Toeplitz
+// systems. f is column major, with one solution per row. Its strict upper
+// triangle, and any trailing workspace, belong to the caller.
+priv fn toeplitz_buffers(a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(a[0])?
+    let count = matrix_count([n,n])?
+    let r = a[1].nums
+    let g = a[2].nums
+    if n == 0 || r.len() <= n || g.len() <= n || a[3].nums.len() < count ||
+        a[4].nums.len() < n || a[5].nums.len() < n { fail Error { message: "invalid eureka buffers" } }
+    let out = a.clone()
+    let f = a[3].nums.clone()
+    let coef = Vec.filled<f64>(n,0.0)
+    let variance = Vec.filled<f64>(n,0.0)
+    let v = r[0]
+    let d = r[1]
+    coef[0] = 1.0
+    f[0] = g[1]/v
+    let q = f[0]*r[1]
+    variance[0] = (1.0-f[0]*f[0])*v
+    for l in 1..n {
+        coef[l] = -d/v
+        for j in 1..((l+1)/2) {
+            let old = coef[j]
+            coef[j] += coef[l]*coef[l-j]
+            coef[l-j] += coef[l]*old
+        }
+        if l%2 == 0 { coef[l/2] *= 1.0+coef[l] }
+        v += coef[l]*d
+        let last = (g[l+1]-q)/v
+        f[l+n*l] = last
+        for j in 0..l { f[l+n*j] = f[l-1+n*j]+last*coef[l-j] }
+        variance[l] = variance[l-1]*(1.0-last*last)
+        d = 0.0
+        q = 0.0
+        for i in 0..(l+1) {
+            d += coef[i]*r[l+1-i]
+            q += f[l+n*i]*r[l+1-i]
+        }
+    }
+    out[3].nums = move f
+    routine_write(mut out[4],variance)?
+    routine_write(mut out[5],coef)?
+    Value { kind: .List, items: out, names: names.clone() }
+}
+
+// The high-level recurrence records pre-update states and keeps the last
+// season in a ring. Append the final states in chronological order for .C.
+priv fn hw_buffers(a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(a[1])?
+    let first = internal_natural(a[5])?
+    let period = internal_natural(a[7])?
+    let trend = internal_natural(a[8])? == 1
+    let seasonal = internal_natural(a[9])? == 1
+    if first == 0 || first > n || n != a[0].nums.len() || (seasonal && (period == 0 || period > a[12].nums.len())) {
+        fail Error { message: "invalid HoltWinters dimensions" }
+    }
+    for j in [2u64,3,4,10,11,13] {
+        if a[j].nums.is_empty() { fail Error { message: "invalid HoltWinters input" } }
+    }
+    let initial = HwStart { period: std.num.max(period,1u64), skip: first-1, additive: internal_natural(a[6])? == 1,
+        trend, seasonal, level: a[10].nums[0], slope: if trend { a[11].nums[0] } else { 0.0 }, profile: a[12].nums.clone() }
+    let rows = n-initial.skip
+    let cols = 2u64+(if trend { 1u64 } else { 0u64 })+(if seasonal { 1u64 } else { 0u64 })
+    let _ = matrix_count([rows,cols])?
+    let path = hw_path(a[0],initial,[a[2].nums[0],a[3].nums[0],a[4].nums[0]],true)
+    let out = a.clone()
+    let level = path.fitted.nums.slice(rows,2*rows)
+    level.push(path.level)
+    routine_write(mut out[13],[a[13].nums[0]+path.sse])?
+    routine_write(mut out[14],level)?
+    if trend {
+        let slopes = path.fitted.nums.slice(2*rows,3*rows)
+        slopes.push(path.slope)
+        routine_write(mut out[15],slopes)?
+    }
+    if seasonal {
+        let profile = path.fitted.nums.slice((cols-1)*rows,cols*rows)
+        for i in 0..period { profile.push(path.profile[(rows+i)%period]) }
+        routine_write(mut out[16],profile)?
+    }
+    Value { kind: .List, items: out, names: names.clone() }
+}

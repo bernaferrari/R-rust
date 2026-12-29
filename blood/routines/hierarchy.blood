@@ -1,0 +1,53 @@
+namespace rblood
+
+// hclust reports active slots. hcass2 converts them into negative leaf
+// numbers and positive merge rows, then computes a traversal of that tree.
+priv fn hierarchy_buffers(key: str, a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(a[0])?
+    if n < 2 || n > 65536 { fail Error { message: "invalid cluster count" } }
+    let out = a.clone()
+    if key == "hclust" {
+        let method = internal_natural(a[2])?
+        let methods = ["ward.D","single","complete","average","mcquitty","median","centroid","ward.D2"]
+        let size = internal_natural(a[1])?
+        if method == 0 || method > methods.len() || size != n*(n-1)/2 || a[9].len() != size ||
+            !finite_design(a[9]) || !finite_design(a[6]) || a[6].len() != n {
+            fail Error { message: "invalid hclust buffers" }
+        }
+        for v in a[6].nums { if v <= 0.0 { fail Error { message: "non-positive cluster size" } } }
+        let tree = hierarchy_run(a[9].nums.clone(),a[6].nums.clone(),methods[method-1])?
+        routine_write(mut out[3],tree.left)?
+        routine_write(mut out[4],tree.right)?
+        routine_write(mut out[5],tree.heights.nums)?
+        routine_write(mut out[6],tree.mass)?
+        routine_write(mut out[7],Vec.from_fn(n-1) { i => if tree.neighbor[i] == n { 0.0 } else { (tree.neighbor[i]+1).to_f64() } })?
+        routine_write(mut out[8],Vec.from_fn(n-1) { i => tree.minimum[i].min(1e300) })?
+        routine_write(mut out[9],tree.dist)?
+    } else {
+        if a[1].nums.len() < n || a[2].nums.len() < n { fail Error { message: "short cluster history" } }
+        let node = Vec.from_fn<f64>(n) { i => -(i+1).to_f64() }
+        let left = a[1].nums.slice(0,n)
+        let right = a[2].nums.slice(0,n)
+        let merge = Value { kind: .Integer, dim: [n-1,2], nums: Vec.filled(2*(n-1),0.0) }
+        for i in 0..(n-1) {
+            let first = checked_count(left[i])?
+            let second = checked_count(right[i])?
+            if first == 0 || first >= second || second > n || node[first-1] == 0.0 || node[second-1] == 0.0 {
+                fail Error { message: "invalid cluster history" }
+            }
+            let x = node[first-1]
+            let y = node[second-1]
+            let swap = x > 0.0 && x > y
+            left[i] = if swap { y } else { x }
+            right[i] = if swap { x } else { y }
+            merge.nums[i] = left[i]
+            merge.nums[n-1+i] = right[i]
+            node[first-1] = (i+1).to_f64()
+            node[second-1] = 0.0
+        }
+        routine_write(mut out[3],hierarchy_order(merge,n)?.nums)?
+        routine_write(mut out[4],left)?
+        routine_write(mut out[5],right)?
+    }
+    Value { kind: .List, items: out, names: names.clone() }
+}

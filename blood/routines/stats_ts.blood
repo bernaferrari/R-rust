@@ -300,49 +300,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             }
             return Value { kind: .Double, dim: [n, n], nums: jac }
         }
-        "eureka" => {
-            // Fortran eureka(lr, r, g, f, var, a)
-            let out = a.clone()
-            let lr = internal_natural(a[0])?
-            let r = numeric_slice(a[1])
-            let g = numeric_slice(a[2])
-            let f: Vec<f64> = Vec.filled(lr, 0.0)
-            let var: Vec<f64> = Vec.filled(lr, 0.0)
-            let wk: Vec<f64> = Vec.filled(lr, 0.0)
-            if lr > 0 && r.len() >= lr && r[0] != 0.0 && g.len() >= lr {
-                let v = r[0]
-                let d = if r.len() > 1 { r[1] } else { 0.0 }
-                wk[0] = 1.0
-                f[0] = g[0] / v
-                var[0] = v
-                let q = f[0] * d
-                for l in 1..lr {
-                    let hold = 0.0
-                    for i in 0..l { hold += wk[i] * r[l - i] }
-                    let beta = -hold / v
-                    let nw: Vec<f64> = Vec.filled(lr, 0.0)
-                    for i in 0..=l {
-                        let t1 = if i < l { wk[i] } else { 0.0 }
-                        let t2 = if i > 0 { wk[l - i] } else { 0.0 }
-                        nw[i] = t1 + beta * t2
-                    }
-                    wk = move nw
-                    v = v * (1.0 - beta * beta)
-                    if v <= 0.0 { break }
-                    var[l] = v
-                    let f_new = (g[l] - q) / v
-                    f[l] = f_new
-                    q = 0.0
-                    for i in 0..=l {
-                        if i + 1 < r.len() { q += f[i] * r[l + 1 - i] }
-                    }
-                }
-            }
-            out[3].nums = f
-            out[4].nums = var
-            out[5].nums = wk
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "eureka" => return toeplitz_buffers(a,names)?
         "multi_burg" => {
             // .C(C_multi_burg, n, x, nser, order, aic, order_max, resid, var, ar, pacf, pmax)
             let out = a.clone()
@@ -350,7 +308,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             let n = internal_natural(a[0])?
             let pmax = internal_natural(a[5])?
             let x = numeric_slice(a[1])
-            if nser == 1 && n > 0 && pmax > 0 {
+            if nser == 1 && n > 0 && pmax > 0 && pmax < n && n == x.len() {
                 let (cands, _) = ar_lattice(x, 0.0, pmax, true, true)?
                 if !cands.is_empty() {
                     let best = cands[cands.len() - 1]
@@ -376,59 +334,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             }
             return Value { kind: .List, items: out, names: names.clone() }
         }
-        "HoltWinters" => {
-            // .C(C_HoltWinters, x, xl, alpha, beta, gamma, start_time, seasonal, period, dotrend, doseasonal, l0, b0, s0, SSE, level, trend, season)
-            let out = a.clone()
-            let x = a[0]
-            let xl = internal_natural(a[1])?
-            let alpha = a[2].numeric_at(0)
-            let beta = a[3].numeric_at(0)
-            let gamma = a[4].numeric_at(0)
-            let seasonal_mult = internal_natural(a[6])? == 1
-            let period = std.num.max(1, internal_natural(a[7])?)
-            let dotrend = internal_natural(a[8])? != 0
-            let doseason = internal_natural(a[9])? != 0
-            let level = a[10].numeric_at(0)
-            let trend = a[11].numeric_at(0)
-            let s0 = numeric_slice(a[12])
-            let sse = 0.0
-            let n = std.num.min(xl, x.len())
-            let lv = Vec.filled(n, level)
-            let tr = Vec.filled(n, trend)
-            let se: Vec<f64> = Vec.filled(n + period, 0.0)
-            for j in 0..std.num.min(period, s0.len()) { se[j] = s0[j] }
-            let start_i = if doseason { period } else { 1 }
-            for i in start_i..n {
-                let yi = x.numeric_at(i)
-                let si = if doseason { se[i - period] } else { if seasonal_mult { 1.0 } else { 0.0 } }
-                let prev_l = if i > 0 { lv[i - 1] } else { level }
-                let prev_t = if dotrend && i > 0 { tr[i - 1] } else { 0.0 }
-                let pred = if seasonal_mult { (prev_l + prev_t) * si } else { prev_l + prev_t + si }
-                let err = yi - pred
-                sse += err * err
-                let new_l = if doseason && seasonal_mult && si != 0.0 {
-                    alpha * (yi / si) + (1.0 - alpha) * (prev_l + prev_t)
-                } else if doseason {
-                    alpha * (yi - si) + (1.0 - alpha) * (prev_l + prev_t)
-                } else {
-                    alpha * yi + (1.0 - alpha) * (prev_l + prev_t)
-                }
-                lv[i] = new_l
-                if dotrend { tr[i] = beta * (new_l - prev_l) + (1.0 - beta) * prev_t }
-                if doseason {
-                    se[i] = if seasonal_mult && new_l != 0.0 {
-                        gamma * (yi / new_l) + (1.0 - gamma) * si
-                    } else {
-                        gamma * (yi - new_l) + (1.0 - gamma) * si
-                    }
-                }
-            }
-            out[13].nums = [sse]
-            for i in 0..std.num.min(lv.len(), out[14].nums.len()) { out[14].nums[i] = lv[i] }
-            for i in 0..std.num.min(tr.len(), out[15].nums.len()) { out[15].nums[i] = tr[i] }
-            for i in 0..std.num.min(se.len(), out[16].nums.len()) { out[16].nums[i] = se[i] }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "HoltWinters" => return hw_buffers(a,names)?
         _ => fail Error { message: "unknown stats time-series routine '$key'" }
     }
 }
