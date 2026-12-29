@@ -296,7 +296,101 @@ priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails 
     if x.dim.len() != 3 || x.dim[0] != 2 || x.dim[1] != 2 || x.dim[2] == 0 || matrix_count(x.dim)? != x.len() {
         fail Error { message: "a 2 by 2 by K table is required" }
     }
-    if math_flag(args,names,"exact",false)? { fail Error { message: "exact conditional inference is unavailable" } }
+    let options = test_options(args, names, 2, 5)?
+    let exact = math_flag(args, names, "exact", false)?
+    if exact {
+        let dist: Vec<f64> = [1.0]
+        let min_s: u64 = 0
+        let s_obs: u64 = 0
+        for k in 0..x.dim[2] {
+            let a = x.nums[4 * k]
+            let b = x.nums[4 * k + 1]
+            let c = x.nums[4 * k + 2]
+            let d = x.nums[4 * k + 3]
+            let n = a + b + c + d
+            if n <= 1.0 { fail Error { message: "each stratum needs at least two observations" } }
+            let m1 = (a + c).round().to_u64()
+            let n1 = (a + b).round().to_u64()
+            let nt = n.round().to_u64()
+            let lo_k = if m1 + n1 > nt { m1 + n1 - nt } else { 0u64 }
+            let hi_k = std.num.min(m1, n1)
+            let span = hi_k - lo_k + 1
+            let lw: Vec<f64> = Vec.with_capacity(span)
+            let max_lw = std.f64.NEG_INFINITY
+            for j in 0..span {
+                let s_val = lo_k + j
+                let w = choose_value(m1.to_f64(), s_val.to_f64(), true) +
+                    choose_value((nt - m1).to_f64(), (n1 - s_val).to_f64(), true)
+                if w > max_lw { max_lw = w }
+                lw.push(w)
+            }
+            let p_k: Vec<f64> = Vec.with_capacity(span)
+            let psum = 0.0
+            for j in 0..span {
+                let p = (lw[j] - max_lw).exp()
+                p_k.push(p)
+                psum += p
+            }
+            for j in 0..span { p_k[j] /= psum }
+            let next_dist: Vec<f64> = Vec.filled(dist.len() + span - 1, 0.0)
+            for i in 0..dist.len() {
+                for j in 0..span {
+                    next_dist[i + j] += dist[i] * p_k[j]
+                }
+            }
+            dist = move next_dist
+            min_s += lo_k
+            s_obs += a.round().to_u64()
+        }
+        let total_p = 0.0
+        for p in dist { total_p += p }
+        for i in 0..dist.len() { dist[i] /= total_p }
+        let obs_idx = if s_obs >= min_s { std.num.min(s_obs - min_s, dist.len() - 1) } else { 0u64 }
+        let p_obs = dist[obs_idx]
+        let p_val = 0.0
+        if options.side == .Less {
+            for i in 0..(obs_idx + 1) { p_val += dist[i] }
+        } else if options.side == .Greater {
+            for i in obs_idx..dist.len() { p_val += dist[i] }
+        } else {
+            let tol = p_obs * (1.0 + 1.0e-7)
+            for p in dist { if p <= tol { p_val += p } }
+        }
+        p_val = p_val.min(1.0).max(0.0)
+        let cmle: f64 = 1.0
+        if obs_idx == 0 {
+            cmle = 0.0
+        } else if obs_idx + 1 >= dist.len() {
+            cmle = std.f64.INFINITY
+        } else {
+            let lo_eta = -30.0
+            let hi_eta = 30.0
+            let target = obs_idx.to_f64()
+            for _ in 0..80 {
+                let mid = 0.5 * (lo_eta + hi_eta)
+                let max_l = std.f64.NEG_INFINITY
+                for i in 0..dist.len() {
+                    if dist[i] <= 0.0 { continue }
+                    let lv = dist[i].ln() + mid * i.to_f64()
+                    if lv > max_l { max_l = lv }
+                }
+                let wsum = 0.0
+                let esum = 0.0
+                for i in 0..dist.len() {
+                    if dist[i] <= 0.0 { continue }
+                    let wt = (dist[i].ln() + mid * i.to_f64() - max_l).exp()
+                    wsum += wt
+                    esum += wt * i.to_f64()
+                }
+                if esum / wsum < target { lo_eta = mid } else { hi_eta = mid }
+            }
+            cmle = (0.5 * (lo_eta + hi_eta)).exp()
+        }
+        let fit = hypothesis("Exact conditional test of independence in 2 x 2 x k tables", named_stat("S", s_obs.to_f64()), Value {}, p_val)
+        model_add(mut fit, "estimate", named_stat("common odds ratio", cmle))
+        add_alternative(mut fit, options.side, named_stat("common odds ratio", 1.0))
+        return fit
+    }
     let observed: f64 = 0.0
     let variance: f64 = 0.0
     let numerator: f64 = 0.0
@@ -316,8 +410,15 @@ priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails 
     let correction = if math_flag(args,names,"correct",true)? && observed.abs() >= 0.5 { 0.5 } else { 0.0 }
     let suffix = if correction > 0.0 { "with" } else { "without" }
     let method = "Mantel-Haenszel chi-squared test $suffix continuity correction"
-    let fit = chi_test(method,"Mantel-Haenszel X-squared",(observed.abs()-correction).pow(2.0)/variance,1.0)
+    let fit = if options.side == .Both {
+        chi_test(method,"Mantel-Haenszel X-squared",(observed.abs()-correction).pow(2.0)/variance,1.0)
+    } else {
+        let z = (observed + (if options.side == .Less { correction } else { -correction })) / variance.sqrt()
+        let p = tail_area(Law { family: .Normal, a: 0.0, b: 1.0 }, z, options.side == .Less)
+        hypothesis(method, named_stat("Mantel-Haenszel X-squared", (observed.abs()-correction).pow(2.0)/variance), named_stat("df", 1.0), p)
+    }
     model_add(mut fit,"estimate",named_stat("common odds ratio",numerator/denominator))
+    if options.side != .Both { add_alternative(mut fit, options.side, named_stat("common odds ratio", 1.0)) }
     fit
 }
 

@@ -113,13 +113,14 @@ priv fn bessel_vector(name: str, args: Vec<Value>, names: Vec<str>, internal: bo
         if !z.is_finite() { out.nums.push(if name == "besselI" && !scaled { std.f64.INFINITY } else { 0.0 }); continue }
         let answer = bessel_positive(name,z,v,scaled)
         if order < 0.0 && name != "besselK" {
-            let angle = v*std.f64.PI
+            let s_pi = trig_pi("sinpi", v)
+            let c_pi = trig_pi("cospi", v)
             if v == v.trunc() {
-                if name != "besselI" { answer *= angle.cos() }
+                if name != "besselI" { answer *= c_pi }
             } else if name == "besselI" {
-                answer += 2.0/std.f64.PI*angle.sin()*bessel_positive("besselK",z,v,false)*(if scaled { (-z).exp() } else { 1.0 })
-            } else if name == "besselJ" { answer = angle.cos()*answer-angle.sin()*bessel_positive("besselY",z,v,false) }
-            else { answer = angle.cos()*answer+angle.sin()*bessel_positive("besselJ",z,v,false) }
+                answer += 2.0/std.f64.PI*s_pi*bessel_positive("besselK",z,v,false)*(if scaled { (-z).exp() } else { 1.0 })
+            } else if name == "besselJ" { answer = c_pi*answer-s_pi*bessel_positive("besselY",z,v,false) }
+            else { answer = c_pi*answer+s_pi*bessel_positive("besselJ",z,v,false) }
         }
         out.nums.push(answer)
     }

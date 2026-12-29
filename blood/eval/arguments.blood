@@ -81,7 +81,8 @@ priv fn eval_variable(mut s: Runtime, env: u64, key: str, miss_ok: bool, dots_on
         if dots_scope(s,env) is .Some(scope) {
             if k == 0 { fail Error { message: "indexing '...' with non-positive index 0" } }
             if k > s.frames[scope].dots.len() {
-                fail Error { message: "the ... list contains fewer than $k elements" }
+                let noun = if k == 1 { "element" } else { "elements" }
+                fail Error { message: "the ... list contains fewer than $k $noun" }
             }
             let id = s.frames[scope].dots[k-1].promise
             if miss_ok && promise_missing(s,id,false)? { return Value { kind: .Missing } }

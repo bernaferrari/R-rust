@@ -74,10 +74,24 @@ priv fn edit_matrix(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
 
 priv fn approximate(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "adist" { return edit_matrix(args, names)? }
-    if args.len() < 2 || args[0].len() == 0 || args[0].is_na(0) { fail Error { message: "invalid pattern" } }
+    if args.len() < 2 || args[0].len() == 0 { fail Error { message: "invalid pattern" } }
     let x = args[1]
     let exec = name == "aregexec"
     let values = name == "agrep" && io_flag(args, names, "value", 3, false)
+    if args[0].is_na(0) {
+        if exec {
+            let out = Value { kind: .List }
+            for _ in 0..x.len() {
+                let pos = integer(-1)
+                pos.attrs.insert("match.length", integer(-1))
+                out.items.push(move pos)
+            }
+            return out
+        }
+        let out = Value { kind: if values { .Character } else if name == "agrepl" { .Logical } else { .Integer } }
+        for _ in 0..x.len() { append_na(mut out) }
+        return out
+    }
     let fold = io_flag(args, names, "ignore.case", 2, false)
     let bytes = io_flag(args, names, "useBytes", std.u64.MAX, false)
     let pattern = edit_scalars(args[0].text(0), bytes, fold)

@@ -6,7 +6,7 @@ priv fn log_gamma(x: f64) -> f64 {
     if x == 1.0 || x == 2.0 { return 0.0 }
     if x <= 0.0 && x == x.floor() { return std.f64.INFINITY }
     if x < 0.5 {
-        return std.f64.PI.ln() - (std.f64.PI * x).sin().abs().ln() - log_gamma(1.0 - x)
+        return std.f64.PI.ln() - trig_pi("sinpi", x).abs().ln() - log_gamma(1.0 - x)
     }
     if x.is_infinite() { return x }
     if x >= 8.0 {

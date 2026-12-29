@@ -362,6 +362,11 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     let fixed = strict_bool_flag(args, names, "fixed", fixed_pos, false)?
     let bytes = strict_bool_flag(args, names, "useBytes", bytes_pos, false)?
     let invert = if name == "grep" { strict_bool_flag(args, names, "invert", 7, false)? } else { false }
+    if !sub && args[0].is_na(0) {
+        let out = Value { kind: if name == "grep" && values { .Character } else if name == "grepl" { .Logical } else { .Integer } }
+        for _ in 0..x.len() { append_na(mut out) }
+        return out
+    }
     if sub && fixed && !args[0].is_na(0) && args[0].text(0).is_empty() {
         fail Error { message: "zero-length pattern" }
     }

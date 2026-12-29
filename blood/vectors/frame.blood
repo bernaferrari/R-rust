@@ -667,6 +667,29 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         let value = if rhs.kind == .Null { Value {} } else if name != "[<-" {
             recycle_column(rhs, n)?
         } else if rhs.kind == .List {
+            let has_null = false
+            for column in rhs.items { if column.kind == .Null { has_null = true; break } }
+            if name == "[<-" && has_null && !rhs.items.is_empty() {
+                let cols = subscripts(args[1], target.len(), target.names)?
+                let drop = Vec.filled(target.items.len(), false)
+                for k in 0..cols.len() {
+                    let cidx = cols[k]
+                    let r_item = rhs.items[k % rhs.items.len()]
+                    if r_item.kind == .Null {
+                        if cidx < drop.len() { drop[cidx] = true }
+                    } else if cidx < target.items.len() {
+                        target.items[cidx] = recycle_column(r_item, n)?
+                    }
+                }
+                let kept = Value { kind: .List, classes: x.classes.clone(), attrs: x.attrs.clone() }
+                for j in 0..target.items.len() {
+                    if !drop[j] {
+                        kept.items.push(target.items[j].clone())
+                        kept.names.push(target.names.get_cloned(j) ?? "")
+                    }
+                }
+                return kept
+            }
             let replacement = Value { kind: .List }
             for column in rhs.items { replacement.items.push(recycle_column(column, n)?) }
             replacement
