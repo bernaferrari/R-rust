@@ -161,7 +161,7 @@ priv fn add_superclass(s: Runtime, mut def: ClassDef, key: str, parent: str) fai
     if extends_class(s,parent,key) { fail Error { message:"circular class inheritance involving '$key'" } }
     if s.classes.get_view(parent) is .Some(base) { inherited_slots(s,mut def,base)? }
     else if builtin_class(parent) {
-        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" {
+        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" | "matrix" | "array" {
             if !def.data_class.is_empty() && def.data_class != parent { fail Error { message:"conflicting data parts" } }
             def.data_class = parent.clone()
         }

@@ -194,3 +194,13 @@ test "determinant partial arg, prompt, all.equal modes, hist FD clamp, and depar
     assert s.run("identical(y ~ f(x), eval(parse(text = deparse(y ~ f(x)))), ignore.environment = TRUE)")?.nums == [1.0]
     assert s.run("XXL <- c(1:9, c(-1, 1) * 1e300); sum(suppressWarnings(hist(XXL, 'FD', plot = FALSE))$$counts) == length(XXL)")?.nums == [1.0]
 }
+
+test "add1 non-syntactic names, summary matrix col, aggregate ~1, myMatrix, and eval-etc EPD" {
+    let s = Session.new()
+    assert s.run("dat <- data.frame(Y = 1:10); aggregate(Y ~ 1, FUN = mean, data = dat)$$Y == 5.5")?.nums == [1.0]
+    assert s.run("DF <- data.frame(a = 1:3, b = 4:6); m <- as.matrix(DF); DF2 <- data.frame(a = 1:3, m = I(m)); identical(gsub(' ', '', colnames(summary(DF2))), c('a', 'm.am.b'))")?.nums == [1.0]
+    assert s.run("myM <- setClass('myMatrix', contains = 'matrix'); identical(dim(myM(4:1, 2)), c(2L, 2L))")?.nums == [1.0]
+    assert s.run("mForm <- setClass('mForm', contains = 'formula'); identical(mForm, eval(parse(text = deparse(mForm))), ignore.environment = TRUE)")?.nums == [1.0]
+    assert s.run("identical(alist(.=)$$., alist(a=)[[1]])")?.nums == [1.0]
+    assert s.run("f <- function(a, b = !x) a; identical(formals(f), eval(parse(text = deparse(formals(f), control = 'all'))))")?.nums == [1.0]
+}

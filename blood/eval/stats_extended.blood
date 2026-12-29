@@ -1,5 +1,29 @@
 namespace rblood
 
+priv fn add1_scope_terms(term: Value, base_vars: Vec<str>, mut out: Vec<str>) {
+    if term.kind == .Language && term.items.len() == 3 && term.items[0].text(0) == "+" {
+        add1_scope_terms(term.items[1], base_vars, mut out)
+        add1_scope_terms(term.items[2], base_vars, mut out)
+    } else if term.kind == .Language && term.items.len() == 3 && term.items[0].text(0) == "^" &&
+        term.items[1].kind == .Symbol && term.items[1].text(0) == "." {
+        for i in 0..base_vars.len() {
+            for j in (i + 1)..base_vars.len() {
+                let pair = "${quote_name(base_vars[i])}:${quote_name(base_vars[j])}"
+                if !out.contains(pair) { out.push(move pair) }
+            }
+        }
+    } else if term.kind == .Symbol {
+        let nm = term.text(0)
+        if nm != "." && !base_vars.contains(nm) {
+            let q = quote_name(nm)
+            if !out.contains(q) { out.push(move q) }
+        }
+    } else if term.kind == .Language {
+        let expr = deparse_value(term)
+        if !out.contains(expr) { out.push(move expr) }
+    }
+}
+
 // Pure Blood implementations of multivariate, spectral, ANOVA, dendrogram,
 // and plotting-wrapper stats functions routed from standard_extra_builtin.
 priv fn stats_extended_name(name: str) -> bool {
@@ -747,15 +771,31 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let rnames: Vec<str> = ["<none>"]
             let model = model_field(fit, "model")?
             let y_name = model.names.get_cloned(0) ?? "y"
+            let qy = if y_name.starts_with("`") && y_name.ends_with("`") { y_name.clone() } else { quote_name(y_name) }
             let base_vars: Vec<str> = []
-            for i in 1..model.names.len() { base_vars.push(model.names[i].clone()) }
+            let quoted_base: Vec<str> = []
+            for i in 1..model.names.len() {
+                let mn = model.names[i]
+                let raw_mn = if mn.len() >= 2 && mn.starts_with("`") && mn.ends_with("`") { mn[1..mn.len() - 1].clone() } else { mn.clone() }
+                base_vars.push(move raw_mn)
+                quoted_base.push(if mn.starts_with("`") && mn.ends_with("`") { mn.clone() } else { quote_name(mn) })
+            }
             if args.len() >= 2 && args[1].kind == .Language && args[1].items.len() >= 2 {
                 let scope_vars: Vec<str> = []
-                formula_labels(args[1].items[args[1].items.len() - 1], mut scope_vars)?
+                add1_scope_terms(args[1].items[args[1].items.len() - 1], base_vars, mut scope_vars)
+                let data_clause = ""
+                if (try model_field(fit, "call")) is .Ok(fit_call) && fit_call.kind == .Language {
+                    for ci in 1..fit_call.items.len() {
+                        if (fit_call.names.get_cloned(ci) ?? "") == "data" {
+                            data_clause = ", data = ${deparse_value(fit_call.items[ci])}"
+                            break
+                        }
+                    }
+                }
                 for v in scope_vars {
                     if v == "." || base_vars.contains(v) { continue }
-                    let rhs = std.text.join(base_vars, " + ")
-                    let src = "lm($y_name ~ $rhs + $v)"
+                    let rhs = std.text.join(quoted_base, " + ")
+                    let src = "lm($qy ~ $rhs + $v$data_clause)"
                     let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
                     let roots = install_program(mut s, move parsed)
                     let refit = eval(mut s, env, roots[0])?

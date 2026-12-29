@@ -46,6 +46,9 @@ priv fn same_vector_names(a: Value, b: Value) -> bool {
 }
 
 priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_function: (Value,Value) -> bool) -> bool {
+    let a_miss = a.kind == .Missing || (a.kind == .Symbol && a.strings.len() == 1 && a.strings[0].is_empty())
+    let b_miss = b.kind == .Missing || (b.kind == .Symbol && b.strings.len() == 1 && b.strings[0].is_empty())
+    if a_miss && b_miss { return true }
     if a.kind == .Environment && b.kind == .Environment { return options.ignore_environment || a.id == b.id }
     if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || a.levels != b.levels ||

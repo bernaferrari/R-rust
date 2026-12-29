@@ -93,7 +93,7 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             }
             continue
         }
-        if args[i].dim.len() == 2 {
+        if args[i].dim.len() == 2 && !args[i].classes.contains("AsIs") {
             let nrows = args[i].dim[0]
             let ncols = args[i].dim[1]
             n = std.num.max(n, nrows)

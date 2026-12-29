@@ -220,40 +220,105 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         let df = args[0]
         let ncols = df.items.len()
         let cols: Vec<Vec<str>> = []
+        let col_names: Vec<str> = []
+        let col_bytes: Vec<bool> = []
         let max_rows: u64 = 0
         for j in 0..ncols {
             let col = df.items[j]
+            let nm = df.names.get_cloned(j) ?? ""
             let entries: Vec<str> = []
-            if col.classes.contains("factor") {
-                let counts = summary_factor(col, [], [])?
-                for k in 0..counts.len() {
-                    let lbl = counts.names.get_cloned(k) ?? ""
-                    entries.push("$lbl:${counts.numeric_at(k).to_i64()}")
+            if col.dim.len() == 2 {
+                let nr = col.dim[0]
+                let nc = col.dim[1]
+                let sub_names = axis_labels(col, 1)
+                let sub_bytes: Vec<bool> = if col.attrs.get_view("dimnames") is .Some(d) && d.items.len() > 1 {
+                    d.items[1].bytes.clone()
+                } else { [] }
+                let sub_cols: Vec<Vec<str>> = []
+                let sub_max: u64 = 0
+                let name_parts: Vec<str> = []
+                for c in 0..nc {
+                    let sub_v = gather(col, Vec.from_fn(nr) { r => r + c * nr }, false)
+                    let sub_e: Vec<str> = []
+                    if sub_v.classes.contains("factor") {
+                        let counts = summary_factor(sub_v, [], [])?
+                        for k in 0..counts.len() {
+                            let lbl = counts.names.get_cloned(k) ?? ""
+                            sub_e.push("$lbl:${counts.numeric_at(k).to_i64()}")
+                        }
+                    } else if sub_v.kind == .Logical {
+                        let n_false: i64 = 0
+                        let n_true: i64 = 0
+                        let n_na: i64 = 0
+                        for k in 0..sub_v.len() {
+                            if sub_v.is_na(k) { n_na += 1 }
+                            else if sub_v.nums[k] != 0.0 { n_true += 1 }
+                            else { n_false += 1 }
+                        }
+                        sub_e.push("Mode   :logical")
+                        sub_e.push("FALSE  :$n_false")
+                        sub_e.push("TRUE   :$n_true")
+                        if n_na > 0 { sub_e.push("NA's   :$n_na") }
+                    } else if sub_v.is_numeric() {
+                        let desc = numeric_description(sub_v)?
+                        for k in 0..desc.len() {
+                            let lbl = desc.names.get_cloned(k) ?? ""
+                            let val = if desc.is_na(k) { "NA" } else { decimal(desc.numeric_at(k), 5) }
+                            sub_e.push("$lbl:$val")
+                        }
+                    } else {
+                        sub_e.push("Length:${sub_v.len()}")
+                        sub_e.push("Class :${if sub_v.classes.is_empty() { storage_name(sub_v.kind) } else { sub_v.classes[0].clone() }}")
+                        sub_e.push("Mode  :${storage_name(sub_v.kind)}")
+                    }
+                    if sub_e.len() > sub_max { sub_max = sub_e.len() }
+                    sub_cols.push(sub_e)
+                    let sn = sub_names.get_cloned(c) ?? "V${c + 1}"
+                    name_parts.push("$nm.$sn")
                 }
-            } else if col.kind == .Logical {
-                let n_false: i64 = 0
-                let n_true: i64 = 0
-                let n_na: i64 = 0
-                for k in 0..col.len() {
-                    if col.is_na(k) { n_na += 1 }
-                    else if col.nums[k] != 0.0 { n_true += 1 }
-                    else { n_false += 1 }
+                for r in 0..sub_max {
+                    let row_parts: Vec<str> = []
+                    for c in 0..nc {
+                        row_parts.push(if r < sub_cols[c].len() { sub_cols[c][r].clone() } else { "" })
+                    }
+                    entries.push(std.text.join(row_parts, "  "))
                 }
-                entries.push("Mode   :logical")
-                entries.push("FALSE  :$n_false")
-                entries.push("TRUE   :$n_true")
-                if n_na > 0 { entries.push("NA's   :$n_na") }
-            } else if col.is_numeric() {
-                let desc = numeric_description(col)?
-                for k in 0..desc.len() {
-                    let lbl = desc.names.get_cloned(k) ?? ""
-                    let val = if desc.is_na(k) { "NA" } else { decimal(desc.numeric_at(k), 5) }
-                    entries.push("$lbl:$val")
-                }
+                col_names.push(std.text.join(name_parts, "  "))
+                col_bytes.push((j < df.name_bytes.len() && df.name_bytes[j]) || sub_bytes.contains(true))
             } else {
-                entries.push("Length:${col.len()}")
-                entries.push("Class :${if col.classes.is_empty() { storage_name(col.kind) } else { col.classes[0].clone() }}")
-                entries.push("Mode  :${storage_name(col.kind)}")
+                if col.classes.contains("factor") {
+                    let counts = summary_factor(col, [], [])?
+                    for k in 0..counts.len() {
+                        let lbl = counts.names.get_cloned(k) ?? ""
+                        entries.push("$lbl:${counts.numeric_at(k).to_i64()}")
+                    }
+                } else if col.kind == .Logical {
+                    let n_false: i64 = 0
+                    let n_true: i64 = 0
+                    let n_na: i64 = 0
+                    for k in 0..col.len() {
+                        if col.is_na(k) { n_na += 1 }
+                        else if col.nums[k] != 0.0 { n_true += 1 }
+                        else { n_false += 1 }
+                    }
+                    entries.push("Mode   :logical")
+                    entries.push("FALSE  :$n_false")
+                    entries.push("TRUE   :$n_true")
+                    if n_na > 0 { entries.push("NA's   :$n_na") }
+                } else if col.is_numeric() {
+                    let desc = numeric_description(col)?
+                    for k in 0..desc.len() {
+                        let lbl = desc.names.get_cloned(k) ?? ""
+                        let val = if desc.is_na(k) { "NA" } else { decimal(desc.numeric_at(k), 5) }
+                        entries.push("$lbl:$val")
+                    }
+                } else {
+                    entries.push("Length:${col.len()}")
+                    entries.push("Class :${if col.classes.is_empty() { storage_name(col.kind) } else { col.classes[0].clone() }}")
+                    entries.push("Mode  :${storage_name(col.kind)}")
+                }
+                col_names.push(nm)
+                col_bytes.push(j < df.name_bytes.len() && df.name_bytes[j])
             }
             if entries.len() > max_rows { max_rows = entries.len() }
             cols.push(entries)
@@ -265,8 +330,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 else { append_na(mut out) }
             }
         }
-        let rn = Vec.filled(max_rows, "")
-        label_matrix(mut out, rn, df.names.clone())
+        let rn = Value { kind: .Character, strings: Vec.filled(max_rows, "") }
+        let cn_val = Value { kind: .Character, strings: col_names, bytes: col_bytes }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [rn, cn_val] })
         return out
     }
     if name == "summary" && !args.is_empty() {

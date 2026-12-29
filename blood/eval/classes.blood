@@ -22,12 +22,24 @@ priv fn data_part_type(mode: str) -> Type fails { Error } {
         "expression" => .Expression
         "formula" | "call" | "language" => .Language
         "name" | "symbol" => .Symbol
+        "matrix" | "array" => .Double
         _ => vector_type(mode)?
     }
 }
 
 priv fn assign_data(mut obj: Value, value: Value, def: ClassDef) fails { Error } {
     if def.data_class.is_empty() { fail Error { message:"class has no data part" } }
+    if def.data_class is "matrix" | "array" {
+        let copy = value.clone()
+        copy.classes = obj.classes.clone()
+        copy.s4 = true
+        copy.formal = false
+        for field in def.slots {
+            if obj.attrs.lookup(field) is .Some(v) { copy.attrs.insert(field.clone(), move v) }
+        }
+        obj = move copy
+        return
+    }
     let expected = data_part_type(def.data_class)?
     if value.kind != expected && !(expected == .Double && value.kind==.Integer) {
         fail Error { message:"invalid object for the data part of class '${def.data_class}'" }
@@ -103,6 +115,24 @@ priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut rem
 
 priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: ClassDef, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = obj.classes.get_cloned(0) ?? ""
+    if def.data_class == "matrix" && (args.len() > 2 || (args.len() == 2 && args[1].dim.len() != 2 && !args[1].s4)) {
+        let mat_args: Vec<Value> = []
+        let mat_names: Vec<str> = []
+        for i in 1..args.len() {
+            let label = names.get_cloned(i) ?? ""
+            if !label.is_empty() && def.slots.contains(label) {
+                obj.attrs.insert(label, args[i].clone())
+            } else {
+                mat_args.push(args[i].clone())
+                mat_names.push(label)
+            }
+        }
+        let mat = math_matrix("matrix", mat_args, mat_names)?
+        assign_data(mut obj, mat, def)?
+        validate_class(mut s, env, obj, def)?
+        s.visible = true
+        return obj
+    }
     let assigned: Set<str> = Set.new()
     for i in 1..args.len() {
         let label = names.get_cloned(i) ?? ""

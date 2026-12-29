@@ -62,8 +62,9 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
             for i in 0..labels.len() {
                 if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
             }
-            let rows: Vec<str> = if automatic { [] } else { coerce_vector(labels,.Character).strings.clone() }
-            label_matrix(mut result,move rows,x.names.clone())
+            let r_val = if automatic { Value {} } else { coerce_vector(labels, .Character) }
+            let c_val = Value { kind: .Character, strings: x.names.clone(), na: x.name_na.clone(), bytes: x.name_bytes.clone() }
+            result.attrs.insert("dimnames", Value { kind: .List, items: [r_val, c_val] })
         }
         return result
     }

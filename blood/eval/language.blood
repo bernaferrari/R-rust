@@ -829,9 +829,13 @@ priv fn dput_needs_lifted_names(names: Vec<str>) -> bool {
 }
 
 priv fn deparse_s4_closure(x: Value) -> str {
+    let plain = x.clone()
+    plain.s4 = false
+    plain.classes.clear()
+    plain.attrs.clear()
     let attrs = attributes(x)
-    if attrs.len() == 0 { return "asS4(${deparse_value(x)})" }
-    let parts: Vec<str> = [deparse_value(x)]
+    if attrs.len() == 0 { return "asS4(${deparse_value(plain)})" }
+    let parts: Vec<str> = [deparse_value(plain)]
     for i in 0..attrs.len() {
         parts.push(argument_text(attrs.names[i], deparse_value(attrs.items[i])))
     }
@@ -893,6 +897,8 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         }
         let head = if has_missing_arg { "as.pairlist(alist(" } else if x.pairlist { "pairlist(" } else { "list(" }
         db_push(mut db, head)
+        let saved_q = db.quote_expressions
+        if has_missing_arg { db.quote_expressions = false }
         let lbreak = false
         for i in 0..x.items.len() {
             if i == 0 && !top && db.col > db.cutoff {
@@ -932,6 +938,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         if lbreak {
             db.indent -= 1
         }
+        if has_missing_arg { db.quote_expressions = saved_q }
         db_push(mut db, if has_missing_arg { "))" } else { ")" })
     } else if x.kind == .Expression {
         let saved_q = db.quote_expressions

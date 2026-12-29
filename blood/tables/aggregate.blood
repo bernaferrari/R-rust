@@ -80,7 +80,9 @@ priv fn aggregate_ts(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
 
 priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
-    let raw_fun = args[2].strings.get_cloned(0) ?? ""
+    let data_idx = argument(names, "data", 1) ?? 1
+    let fun_idx = argument(names, "FUN", 2) ?? 2
+    let raw_fun = args[fun_idx].strings.get_cloned(0) ?? ""
     let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
     let formula = args[0].kind == .Language
     let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
@@ -93,15 +95,18 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             fail Error { message: "expected a response and grouping column in the formula" }
         }
         let response = terms[1].text(0)
-        formula_labels(terms[2], mut groups.names)?
-        for group in groups.names {
-            groups.items.push(args[1].items[frame_column(args[1], group)?].clone())
+        let is_const_one = terms[2].is_numeric() && terms[2].len() == 1 && !terms[2].is_na(0) && terms[2].numeric_at(0) == 1.0
+        if !is_const_one {
+            formula_labels(terms[2], mut groups.names)?
+            for group in groups.names {
+                groups.items.push(args[data_idx].items[frame_column(args[data_idx], group)?].clone())
+            }
         }
-        columns.items.push(args[1].items[frame_column(args[1], response)?].clone())
+        columns.items.push(args[data_idx].items[frame_column(args[data_idx], response)?].clone())
         columns.names.push(move response)
     } else {
-        if args[1].kind != .List || args[1].items.is_empty() { fail Error { message: "'by' must be a list" } }
-        groups = args[1].clone()
+        if args[data_idx].kind != .List || args[data_idx].items.is_empty() { fail Error { message: "'by' must be a list" } }
+        groups = args[data_idx].clone()
         if args[0].kind == .List { columns = args[0].clone() }
         else if args[0].dim.len() == 2 {
             let nr = args[0].dim[0]
@@ -118,7 +123,29 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             columns.names.push("x")
         }
     }
-    if groups.items.is_empty() { fail Error { message: "no grouping variables" } }
+    if groups.items.is_empty() {
+        if !formula { fail Error { message: "no grouping variables" } }
+        if columns.items.is_empty() { fail Error { message: "no response variable" } }
+        let n = columns.items[0].len()
+        let bucket: Vec<u64> = []
+        for i in 0..n {
+            if !(columns.items[0].is_na(i) || columns.items[0].is_nan(i)) { bucket.push(i) }
+        }
+        let result = Value { kind: .List, classes: ["data.frame"] }
+        result.attrs.insert("row.names", row_numbers(1))
+        for j in 0..columns.items.len() {
+            let sample = gather(columns.items[j], bucket.clone(), false)
+            let ans = grouped_summary(fun, sample, remove_na)?
+            if !simplify { result.items.push(Value { kind: .List, items: [ans] }) }
+            else {
+                ans.names.clear()
+                ans.name_na.clear()
+                result.items.push(move ans)
+            }
+            result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")
+        }
+        return result
+    }
     let n = groups.items[0].len()
     let factors: Vec<Value> = []
     for g in groups.items {
