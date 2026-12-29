@@ -11,8 +11,30 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         args[1].clone()
     } else {
         let r = model_field(fit,"residuals")?
-        if fit.kind == .List && fit.names.contains("weights") {
-            let w = model_weights(fit, false)?
+        let has_w = fit.kind == .List && fit.names.contains("weights")
+        let w_key = if fit.classes.contains("glm") { "prior.weights" } else { "weights" }
+        let w_opt = if has_w { model_field(fit, w_key) ?? Value {} } else { Value {} }
+        if fit.kind == .List && fit.names.contains("na.action") {
+            let na_act = model_field(fit, "na.action")?
+            let base_len = if has_w && w_opt.is_numeric() { w_opt.len() } else { q.n }
+            if na_act.classes.contains("exclude") && na_act.len() > 0 && r.len() == base_len + na_act.len() {
+                let drop_set: Set<u64> = Set.new()
+                for k in 0..na_act.len() {
+                    if !na_act.is_na(k) && na_act.nums[k] >= 1.0 {
+                        let _ = drop_set.insert(na_act.nums[k].to_u64() - 1)
+                    }
+                }
+                let kept_r = Value { kind: .Double }
+                for i in 0..r.len() {
+                    if drop_set.contains(i) { continue }
+                    if r.is_na(i) { append_na(mut kept_r) } else { kept_r.nums.push(r.numeric_at(i)) }
+                    if !r.names.is_empty() { kept_r.names.push(r.names.get_cloned(i) ?? "") }
+                }
+                r = move kept_r
+            }
+        }
+        if has_w {
+            let w = w_opt
             if w.is_numeric() && w.len() == r.len() {
                 let wt = Value { kind: .Double }
                 for i in 0..r.len() {
@@ -28,7 +50,7 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
     if residuals.len() != q.n || !finite_design(residuals) {
         fail Error { message: "invalid residuals or multiple responses" }
     }
-    let thin = q_matrix(q,q.rank)?
+    let thin = if q.rank == 0 { Value { kind: .Double, dim: [q.n, 0] } } else { q_matrix(q, q.rank)? }
     let df = (q.n-q.rank).to_f64()
     let rss = rss_of(residuals)
     let variance = rss / df
@@ -44,8 +66,11 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         if h > 1.0-1e-7 { h = 1.0 }
         hat.nums.push(h)
         let e = residuals.nums[i]
-        let deletion_rss = if h == 1.0 { rss } else { (rss - e*e/(1.0-h)).max(0.0) }
-        sigma.nums.push((deletion_rss/(df-1.0)).sqrt())
+        if df <= 1.0 { append_na(mut sigma) }
+        else {
+            let deletion_rss = if h == 1.0 { rss } else { (rss - e*e/(1.0-h)).max(0.0) }
+            sigma.nums.push((deletion_rss/(df-1.0)).sqrt())
+        }
     }
     if name == "hatvalues" { return hat }
     if raw {
@@ -56,6 +81,12 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         let include = math_flag(args,names,"do.coef",true)?
         if !include && (name == "influence" || name == "lm.influence") {
             return Value { kind: .List, names: ["hat","sigma","wt.res"], items: [hat,sigma,residuals] }
+        }
+        if q.rank == 0 {
+            let empty_ch = Value { kind: .Double, dim: [q.n, 0] }
+            label_matrix(mut empty_ch, move labels, [])
+            if name == "dfbeta" || name == "dfbetas" { return empty_ch }
+            return Value { kind: .List, names: ["hat","coefficients","sigma","wt.res"], items: [hat,empty_ch,sigma,residuals] }
         }
         let inv = inverse_triangle(q)?
         let changes = matrix_product("tcrossprod",thin,inv)?

@@ -109,7 +109,12 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     }
     if a.kind == .Complex || b.kind == .Complex {
         if !(a.kind == .Complex || a.is_numeric()) || !(b.kind == .Complex || b.is_numeric()) { return string("Values differ") }
-        let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
+        let tol_default = std.f64.EPSILON.sqrt()
+    let tolerance = if argument(names, "tolerance", 2) is .Some(_) {
+        math_arg(args, names, "tolerance", 2, tol_default)?
+    } else if argument(names, "tol", std.u64.MAX) is .Some(_) {
+        math_arg(args, names, "tol", std.u64.MAX, tol_default)?
+    } else { tol_default }
         let distance: f64 = 0.0
         let scale: f64 = 0.0
         let n: u64 = 0
@@ -137,7 +142,12 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         return if deparse_value(a) == deparse_value(b) { logical(true) } else { string("Functions differ") }
     }
     if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
-    let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
+    let tol_default = std.f64.EPSILON.sqrt()
+    let tolerance = if argument(names, "tolerance", 2) is .Some(_) {
+        math_arg(args, names, "tolerance", 2, tol_default)?
+    } else if argument(names, "tol", std.u64.MAX) is .Some(_) {
+        math_arg(args, names, "tol", std.u64.MAX, tol_default)?
+    } else { tol_default }
     let distance: f64 = 0.0
     let scale: f64 = 0.0
     let n: u64 = 0
@@ -150,8 +160,13 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         n += 1
     }
     if n == 0 { return logical(true) }
-    let relative = scale > tolerance * n.to_f64()
-    let difference = distance / (if relative { scale } else { n.to_f64() })
+    let use_scale: Option<f64> = if argument(names, "scale", std.u64.MAX) is .Some(si) && args[si].is_numeric() && args[si].len() > 0 {
+        let sc = args[si].numeric_at(0)
+        if sc > 0.0 { .Some(sc) } else { .None }
+    } else { .None }
+    let relative = use_scale.is_some() || scale > tolerance * n.to_f64()
+    let difference = if use_scale is .Some(sc) { (distance / n.to_f64()) / sc }
+        else { distance / (if relative { scale } else { n.to_f64() }) }
     if difference <= tolerance { return logical(true) }
     let measure = if relative { "relative" } else { "absolute" }
     string("Mean $measure difference: ${decimal(difference, 7)}")

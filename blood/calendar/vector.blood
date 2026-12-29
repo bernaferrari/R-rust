@@ -135,7 +135,13 @@ priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
         }
         converted
     } else { cal_to_lt(rhs,zone) }
-    let out = cal_lt_subset(args[0],Value { kind: .Missing },false)?
+    let out = cal_balance(args[0], false, true)?
+    if out.items.len() == 9 && source.items.len() == 11 {
+        source.items.truncate(9)
+        source.names.truncate(9)
+    } else if out.items.len() == 11 && source.items.len() == 9 {
+        source = cal_to_lt(cal_from_lt(source, zone), zone)
+    }
     if out.items.len() != source.items.len() { fail Error { message: "invalid POSIXlt structure" } }
     for k in 0..out.items.len() {
         let col = replace_subset(op,[out.items[k].clone(),args[1].clone(),source.items[k].clone()])?

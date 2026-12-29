@@ -361,18 +361,27 @@ priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: 
         wider(mut xr,cursor)
     }
     if !io_flag(args,names,"plot",std.u64.MAX,true) { return centers }
+    let log_str = io_string(args, names, "log", std.u64.MAX, "")
+    let log_val_axis = if horizontal { log_str.contains("x") } else { log_str.contains("y") }
     let bases: Vec<f64> = []
     let tops: Vec<f64> = []
     let top: f64 = 0.0
     for i in 0..h.len() {
         let bar = if beside { i } else { i/rows }
         if beside || i%rows == 0 { top = plot_number(offset,bar) }
-        wider(mut yr,top)
+        if !log_val_axis || top > 0.0 { wider(mut yr,top) }
         bases.push(top)
         top += plot_number(h,i)
         tops.push(top)
-        wider(mut yr,top)
+        if !log_val_axis || top > 0.0 { wider(mut yr,top) }
     }
+    let log_base: f64 = if log_val_axis {
+        let lb = if yr.low.is_finite() && yr.low > 0.0 { 0.5 * yr.low } else { 0.1 }
+        wider(mut yr, lb)
+        for i in 0..bases.len() { if !bases[i].is_finite() || bases[i] <= 0.0 { bases[i] = lb } }
+        lb
+    } else { 0.0 }
+    let _ = log_base
     if !io_flag(args,names,"add",std.u64.MAX,false) {
         if horizontal { start_plot(mut d,mut files,yr,xr,args,names,"","",true)? }
         else { start_plot(mut d,mut files,xr,yr,args,names,"","",false)? }
@@ -380,6 +389,7 @@ priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: 
     let v = d.viewport
     d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
     for i in 0..h.len() {
+        if !tops[i].is_finite() || !bases[i].is_finite() { continue }
         let bar = if beside { i } else { i/rows }
         let x = centers.nums[bar]
         let width = values[bar]/2.0

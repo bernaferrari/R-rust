@@ -134,7 +134,7 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
         }
         "qr" | "qr.default" => {
             if x.classes.contains("lm") { return model_field(x,"qr")? }
-            let design = x.clone()
+            let design = if x.classes.contains("data.frame") { as_data_matrix(x)? } else { x.clone() }
             if design.dim.is_empty() { design.dim = [x.len(),1] }
             if design.kind == .Complex { return complex_qr(design)? }
             if design.kind == .Null { fail Error { message: "unimplemented vector type 'NULL'" } }

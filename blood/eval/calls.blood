@@ -459,6 +459,10 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             dispatch_subset(mut s,env,node,name,args[0],.None)? is .Some(answer) { return answer.clone() }
         if name == "data.frame" && label.is_empty() && child.kind is .Symbol &&
             !args[args.len()-1].classes.contains("data.frame") { label = child.text.clone() }
+        if name == "table" && label.is_empty() && child.kind is .Symbol &&
+            !args[args.len()-1].classes.contains("data.frame") && args[args.len()-1].kind != .List {
+            label = child.text.clone()
+        }
         names.push(move label)
     }
     builtin(mut s, env, name, args, names)?
