@@ -290,7 +290,7 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         let f = if col.classes.contains("factor") { col.clone() } else { grouped_factor(col, false)? }
         if exclude_idx is .Some(ei) {
             let ex = args[ei]
-            if ex.kind == .Null {
+            if ex.kind == .Null || ex.len() == 0 {
                 let has_na = false
                 for i in 0..f.len() { if f.is_na(i) { has_na = true; break } }
                 if has_na || use_na == "always" {

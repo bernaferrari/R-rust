@@ -186,20 +186,21 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
                 args[oi].text(0)
             } else { "." }
             let is_lt = x.classes.contains("POSIXlt")
+            let src = if is_lt { cal_balance(x, false, true)? } else { x.clone() }
             let tz = if default_zone.is_empty() { session.clone() } else { default_zone.clone() }
-            let n = if is_lt { x.items[0].len() } else { x.nums.len() }
+            let n = if is_lt { src.items[0].len() } else { src.nums.len() }
             let has_time = false
             for i in 0..n {
                 if is_lt {
-                    if x.items[0].is_na(i) || x.items[1].is_na(i) || x.items[2].is_na(i) { continue }
-                    let s_v = x.items[0].numeric_at(i)
-                    let m_v = x.items[1].numeric_at(i)
-                    let h_v = x.items[2].numeric_at(i)
+                    if src.items[0].is_na(i) || src.items[1].is_na(i) || src.items[2].is_na(i) { continue }
+                    let s_v = src.items[0].numeric_at(i)
+                    let m_v = src.items[1].numeric_at(i)
+                    let h_v = src.items[2].numeric_at(i)
                     if !s_v.is_finite() { continue }
                     if s_v != 0.0 || m_v != 0.0 || h_v != 0.0 { has_time = true; break }
                 } else {
-                    if x.is_na(i) || !cal_finite(x.nums[i]) { continue }
-                    let t = x.nums[i]
+                    if src.is_na(i) || !cal_finite(src.nums[i]) { continue }
+                    let t = src.nums[i]
                     if cal_mod(t.floor().to_i64() + cal_zone(tz, t).offset, 86400) != 0 || t != t.floor() {
                         has_time = true; break
                     }
@@ -214,19 +215,19 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
                 let minute: i64 = 0
                 let sec: f64 = 0.0
                 if is_lt {
-                    if x.items[0].is_na(i) && !x.items[0].is_nan(i) { append_na(mut out); continue }
-                    sec = x.items[0].numeric_at(i)
+                    if src.items[0].is_na(i) && !src.items[0].is_nan(i) { append_na(mut out); continue }
+                    sec = src.items[0].numeric_at(i)
                     if sec.is_nan() { out.strings.push("NaN"); continue }
                     if !cal_finite(sec) { out.strings.push(decimal(sec, 7)); continue }
-                    if x.items[5].is_na(i) { append_na(mut out); continue }
-                    minute = x.items[1].numeric_at(i).trunc().to_i64()
-                    hour = x.items[2].numeric_at(i).trunc().to_i64()
-                    day = x.items[3].numeric_at(i).trunc().to_i64()
-                    month = x.items[4].numeric_at(i).trunc().to_i64() + 1
-                    year = x.items[5].numeric_at(i).trunc().to_i64() + 1900
+                    if src.items[5].is_na(i) { append_na(mut out); continue }
+                    minute = src.items[1].numeric_at(i).trunc().to_i64()
+                    hour = src.items[2].numeric_at(i).trunc().to_i64()
+                    day = src.items[3].numeric_at(i).trunc().to_i64()
+                    month = src.items[4].numeric_at(i).trunc().to_i64() + 1
+                    year = src.items[5].numeric_at(i).trunc().to_i64() + 1900
                 } else {
-                    if x.is_na(i) && !x.is_nan(i) { append_na(mut out); continue }
-                    let t = x.nums[i]
+                    if src.is_na(i) && !src.is_nan(i) { append_na(mut out); continue }
+                    let t = src.nums[i]
                     if t.is_nan() { out.strings.push("NaN"); continue }
                     if !cal_finite(t) { out.strings.push(decimal(t, 7)); continue }
                     let zone = cal_zone(tz, t)

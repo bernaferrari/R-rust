@@ -118,7 +118,59 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
         out.attrs.insert("row.names",Value { kind: .Character,strings: labels })
         return out
     }
-    if fit.classes.contains("glm") { fail Error { message: "analysis of deviance requires refitting each term" } }
+    if fit.classes.contains("glm") {
+        let terms_g = model_field(fit, "terms")?
+        let titles_g = terms_g.attrs.lookup("term.labels") ?? Value {}
+        let dev_g = model_field(fit, "deviance")?.numeric_at(0)
+        let res_df_g = (q.n - q.rank).to_f64()
+        let ids_g = model_field(fit, "assign")?
+        let effects_g = model_field(fit, "effects")?
+        let g_labels: Vec<str> = []
+        let g_df = Value { kind: .Integer }
+        let g_dev = Value { kind: .Double }
+        let g_rdf = Value { kind: .Integer }
+        let g_rdev = Value { kind: .Double }
+        let term_dfs: Vec<f64> = []
+        let term_devs: Vec<f64> = []
+        let sum_df: f64 = 0.0
+        let sum_dev: f64 = 0.0
+        for k in 0..titles_g.len() {
+            let count: f64 = 0.0
+            let sq: f64 = 0.0
+            for i in 0..q.rank {
+                if i < effects_g.len() && q.pivot[i] < ids_g.len() && ids_g.numeric_at(q.pivot[i]) == (k + 1).to_f64() {
+                    count += 1.0
+                    sq += effects_g.nums[i] * effects_g.nums[i]
+                }
+            }
+            term_dfs.push(count)
+            term_devs.push(sq)
+            sum_df += count
+            sum_dev += sq
+        }
+        let cur_df = res_df_g + sum_df
+        let cur_dev = dev_g + sum_dev
+        g_labels.push("NULL")
+        append_na(mut g_df)
+        append_na(mut g_dev)
+        g_rdf.nums.push(cur_df)
+        g_rdev.nums.push(cur_dev)
+        for k in 0..titles_g.len() {
+            if term_dfs[k] == 0.0 { continue }
+            cur_df -= term_dfs[k]
+            cur_dev -= term_devs[k]
+            g_labels.push(titles_g.text(k))
+            g_df.nums.push(term_dfs[k])
+            g_dev.nums.push(term_devs[k])
+            g_rdf.nums.push(cur_df)
+            g_rdev.nums.push(cur_dev)
+        }
+        let out_g = Value { kind: .List, classes: ["anova", "data.frame"],
+            names: ["Df", "Deviance", "Resid. Df", "Resid. Dev"],
+            items: [g_df, g_dev, g_rdf, g_rdev] }
+        out_g.attrs.insert("row.names", Value { kind: .Character, strings: g_labels })
+        return out_g
+    }
     let ids = model_field(fit,"assign")?
     let terms = model_field(fit,"terms")?
     let titles = terms.attrs.lookup("term.labels") ?? Value {}

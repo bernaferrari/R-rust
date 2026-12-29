@@ -124,6 +124,15 @@ priv fn prob_gamma_log_x(lx: f64, a: f64, lower: bool) -> f64 {
     gamma_probability(lx.exp(),a,lower)
 }
 
+priv fn poly_lg1p(u: f64) -> f64 {
+    let c: [f64; 9] = [-0.5772156649015329, 0.8224670334241132, -0.40068563438653143,
+        0.27058080842778455, -0.20738555102867398, 0.1695571769974082,
+        -0.1440498967688461, 0.12550966952474304, -0.11133426586956469]
+    let acc: f64 = 0.0
+    for i in 0..9 { acc = (acc + c[8 - i]) * u }
+    acc
+}
+
 priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if lx == -std.f64.INFINITY { return log_boundary(!lower) }
     if ly == -std.f64.INFINITY { return log_boundary(lower) }
@@ -138,14 +147,12 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     let left = if reflect { b } else { a }
     let right = if reflect { a } else { b }
     let z = if reflect { ly.exp() } else { lx.exp() }
-    if left < 1e-4 && right >= 0.5 && right.is_finite() && z <= 0.5 && right < 1e4 {
-        let c: [f64; 9] = [-0.5772156649015329, 0.8224670334241132, -0.40068563438653143,
-            0.27058080842778455, -0.20738555102867398, 0.1695571769974082,
-            -0.1440498967688461, 0.12550966952474304, -0.11133426586956469]
-        let lg1p_left: f64 = 0.0
-        for i in 0..9 { lg1p_left = (lg1p_left + c[8 - i]) * left }
+    if left < 1e-4 && right > 0.0 && right.is_finite() && z <= 0.5 && right < 1e4 {
+        let lg1p_left = poly_lg1p(left)
         let l_z = if reflect { ly } else { lx }
-        let ratio_diff = if left < 1e-4 * right {
+        let ratio_diff = if right < 0.5 {
+            -(left / right).log1p() + poly_lg1p(left + right) - poly_lg1p(right)
+        } else if left < 1e-4 * right {
             left * psi_value(right, 0.0)
         } else {
             log_gamma(left + right) - log_gamma(right)

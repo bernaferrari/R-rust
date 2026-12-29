@@ -82,7 +82,9 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let y = predictor(mut s,scope,formula.items[1])?
     if !opt_finite(y) || y.len() < par.len() { fail Error { message: "invalid response" } }
     let rhs = install_language(mut s,formula.items[2],0)?
-    let weights = opt_recycle(call.params.lookup("weights") ?? Value {},y.len(),1.0)?
+    let raw_w = call.params.lookup("weights") ?? Value {}
+    let eval_w = if raw_w.kind is .Symbol | .Language { predictor(mut s, scope, raw_w)? } else { raw_w }
+    let weights = opt_recycle(eval_w, y.len(), 1.0)?
     for i in 0..weights.len() {
         let w = weights[i]
         if !w.is_finite() || w < 0.0 { fail Error { message: "invalid weights" } }

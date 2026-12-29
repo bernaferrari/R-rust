@@ -512,7 +512,35 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 return out
             }
             let q = decode_qr(args[0])?
-            return q_matrix(q, q.p)?
+            let complete = io_flag(args, names, "complete", 1, false)
+            let k = if complete { q.n } else { std.num.min(q.n, q.p) }
+            let qm = q_matrix(q, k)?
+            let rm = Value { kind: .Double, dim: [k, q.p], nums: Vec.filled(matrix_count([k, q.p])?, 0.0) }
+            for j in 0..q.p {
+                let rows_j = std.num.min(k, j + 1)
+                for i in 0..rows_j {
+                    rm.nums[i + j * k] = q.packed.nums[i + j * q.n]
+                }
+            }
+            let prod = matrix_product("%*%", qm, rm)?
+            let out = Value { kind: .Double, dim: [q.n, q.p], nums: Vec.filled(matrix_count([q.n, q.p])?, 0.0) }
+            for j in 0..q.p {
+                let dst = q.pivot[j]
+                for i in 0..q.n {
+                    out.nums[i + dst * q.n] = prod.nums[i + j * q.n]
+                }
+            }
+            let rnames = axis_labels(q.packed, 0)
+            let pnames = axis_labels(q.packed, 1)
+            if !rnames.is_empty() || !pnames.is_empty() {
+                let cnames: Vec<str> = if pnames.len() == q.p {
+                    let unpiv: Vec<str> = Vec.filled(q.p, "")
+                    for j in 0..q.p { unpiv[q.pivot[j]] = pnames[j].clone() }
+                    unpiv
+                } else { [] }
+                label_matrix(mut out, rnames, cnames)
+            }
+            return out
         }
         "qr.lm" => return model_field(args[0], "qr")?
         "deviance.lm" => {
