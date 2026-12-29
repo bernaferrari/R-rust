@@ -513,27 +513,45 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
             let q = decode_qr(args[0])?
             let complete = io_flag(args, names, "complete", 1, false)
-            let k = if complete { q.n } else { std.num.min(q.n, q.p) }
-            let qm = q_matrix(q, k)?
-            let rm = Value { kind: .Double, dim: [k, q.p], nums: Vec.filled(matrix_count([k, q.p])?, 0.0) }
+            let default_ncol = if complete { q.n } else { std.num.min(q.n, q.p) }
+            let ncol: u64 = if argument(names, "ncol", 2) is .Some(ni) && args[ni].kind != .Null && args[ni].kind != .Missing {
+                args[ni].numeric_at(0).to_u64()
+            } else { default_ncol }
+            let pivoted = false
             for j in 0..q.p {
+                if q.pivot[j] != j { pivoted = true; break }
+            }
+            if pivoted && ncol < q.p {
+                fail Error { message: "need larger value of 'ncol' as pivoting occurred" }
+            }
+            let k = if ncol > q.p { q.n } else { std.num.min(q.n, q.p) }
+            let qm = q_matrix(q, k)?
+            let rm = Value { kind: .Double, dim: [k, ncol], nums: Vec.filled(matrix_count([k, ncol])?, 0.0) }
+            for j in 0..std.num.min(q.p, ncol) {
                 let rows_j = std.num.min(k, j + 1)
                 for i in 0..rows_j {
                     rm.nums[i + j * k] = q.packed.nums[i + j * q.n]
                 }
             }
+            if ncol > q.p {
+                for j in q.p..std.num.min(k, ncol) {
+                    rm.nums[j + j * k] = 1.0
+                }
+            }
             let prod = matrix_product("%*%", qm, rm)?
-            let out = Value { kind: .Double, dim: [q.n, q.p], nums: Vec.filled(matrix_count([q.n, q.p])?, 0.0) }
-            for j in 0..q.p {
-                let dst = q.pivot[j]
-                for i in 0..q.n {
-                    out.nums[i + dst * q.n] = prod.nums[i + j * q.n]
+            let out = prod.clone()
+            if ncol >= q.p {
+                for j in 0..q.p {
+                    let dst = q.pivot[j]
+                    for i in 0..q.n {
+                        out.nums[i + dst * q.n] = prod.nums[i + j * q.n]
+                    }
                 }
             }
             let rnames = axis_labels(q.packed, 0)
             let pnames = axis_labels(q.packed, 1)
-            if !rnames.is_empty() || !pnames.is_empty() {
-                let cnames: Vec<str> = if pnames.len() == q.p {
+            if !rnames.is_empty() || (ncol == q.p && !pnames.is_empty()) {
+                let cnames: Vec<str> = if ncol == q.p && pnames.len() == q.p {
                     let unpiv: Vec<str> = Vec.filled(q.p, "")
                     for j in 0..q.p { unpiv[q.pivot[j]] = pnames[j].clone() }
                     unpiv

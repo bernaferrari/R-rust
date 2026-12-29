@@ -465,26 +465,59 @@ priv fn render_print(args: Vec<Value>, names: Vec<str>) -> str fails { Error } {
     out
 }
 
+priv fn print_target_index(names: Vec<str>, count: u64) -> Option<u64> {
+    for i in 0..names.len() {
+        if names[i] == "x" { return .Some(i) }
+    }
+    for i in 0..count {
+        if (names.get_cloned(i) ?? "").is_empty() { return .Some(i) }
+    }
+    .None
+}
+
 priv fn print_config(args: Vec<Value>, names: Vec<str>, defaults: PrintOptions) -> PrintOptions fails { Error } {
     let options = defaults.clone()
-    let keys: Vec<str> = ["x", "digits", "quote", "na.print", "print.gap", "right", "max"]
-    let target = argument(names, "x", 0) ?? 0
+    let unnamed: Vec<u64> = []
+    for i in 0..args.len() {
+        if (names.get_cloned(i) ?? "").is_empty() { unnamed.push(i) }
+    }
+    let pos: u64 = 0
+    let target_opt: Option<u64> = .None
+    for i in 0..names.len() {
+        if names[i] == "x" { target_opt = .Some(i); break }
+    }
+    if target_opt.is_none() && pos < unnamed.len() {
+        target_opt = .Some(unnamed[pos])
+        pos += 1
+    }
+    let .Some(target) = target_opt else { fail Error { message: "argument \"x\" is missing, with no default" } }
     if target >= args.len() { fail Error { message: "argument \"x\" is missing, with no default" } }
-    for i in 1..keys.len() {
+    let keys: Vec<str> = ["digits", "quote", "na.print", "print.gap", "right", "max", "width"]
+    let quote_supplied = false
+    for i in 0..keys.len() {
         let key = keys[i]
-        let .Some(j) = argument(names, key, i) else { continue }
+        let found: Option<u64> = .None
+        for k in 0..names.len() {
+            if names[k] == key { found = .Some(k); break }
+        }
+        if found.is_none() && pos < unnamed.len() {
+            found = .Some(unnamed[pos])
+            pos += 1
+        }
+        let .Some(j) = found else { continue }
         let arg = args[j]
         if arg.kind is .Null | .Missing { continue }
+        if key == "quote" { quote_supplied = true }
         if key == "na.print" {
             if arg.kind != .Character || arg.len() == 0 { fail Error { message: "invalid 'na.print' specification" } }
             options.na = .Some(arg.strings[0].clone())
             continue
         }
         let x = if arg.mapping.is_some() || arg.sequence.is_some() { arg.numeric_at(0) }
-            else if (key is "digits" | "print.gap") && arg.kind == .Character && arg.len() == 1 && !arg.is_na(0) {
+            else if (key is "digits" | "print.gap" | "width") && arg.kind == .Character && arg.len() == 1 && !arg.is_na(0) {
                 (std.num.parse_f64(arg.text(0).trim()) ?? std.f64.NAN)
             }
-            else if (key is "digits" | "print.gap") && arg.len() != 1 { std.f64.NAN }
+            else if (key is "digits" | "print.gap" | "width") && arg.len() != 1 { std.f64.NAN }
             else { arg.nums.get_cloned(0) ?? std.f64.NAN }
         if !x.is_finite() || arg.is_na(0) { fail Error { message: "invalid '$key' argument" } }
         match key {
@@ -502,11 +535,15 @@ priv fn print_config(args: Vec<Value>, names: Vec<str>, defaults: PrintOptions) 
                 if x < 0.0 || x > 2147483647.0 { fail Error { message: "invalid 'max' argument" } }
                 options.limit = x.to_u64()
             },
+            "width" => {
+                if x < 10.0 || x > 10000.0 { fail Error { message: "invalid 'width' argument" } }
+                options.width = x.to_u64()
+            },
             _ => {},
         }
     }
     if args[target].classes.contains("data.frame") {
-        options.frame_quote = argument(names,"quote",2).is_some() && options.quote
+        options.frame_quote = quote_supplied && options.quote
         if argument(names,"row.names",std.u64.MAX) is .Some(k) {
             if args[k].kind == .Logical {
                 if !condition_true(args[k])? { options.row_labels = .Some([]) }

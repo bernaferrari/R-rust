@@ -220,9 +220,10 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         }
         "print" | "print.default" | "print.function" => {
             if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
-            if name == "print" && args[0].classes.contains("condition") { write_condition(mut s,env,args[0])? }
-            else if name == "print" && args[0].classes.contains("by") {
-                let obj = args[0]
+            let .Some(x_idx) = print_target_index(names, args.len()) else { fail Error { message: "argument \"x\" is missing, with no default" } }
+            if name == "print" && args[x_idx].classes.contains("condition") { write_condition(mut s,env,args[x_idx])? }
+            else if name == "print" && args[x_idx].classes.contains("by") {
+                let obj = args[x_idx]
                 let dn = obj.attrs.lookup("dimnames") ?? Value {}
                 let gname = if dn.kind == .List && !dn.names.is_empty() && !dn.names[0].is_empty() { dn.names[0].clone() } else { "INDICES" }
                 let glabels = if dn.kind == .List && !dn.items.is_empty() { dn.items[0].strings.clone() } else { [] }
@@ -239,8 +240,8 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 }
                 emit_output(mut s, out)?
             }
-            else if name == "print" && args[0].classes.contains("summary.aov") {
-                let obj = args[0]
+            else if name == "print" && args[x_idx].classes.contains("summary.aov") {
+                let obj = args[x_idx]
                 let out = ""
                 if !obj.items.is_empty() {
                     let tbl = obj.items[0]
@@ -281,8 +282,8 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 }
                 emit_output(mut s, out)?
             }
-            else if name == "print" && args[0].classes.contains("htest") {
-                let obj = args[0]
+            else if name == "print" && args[x_idx].classes.contains("htest") {
+                let obj = args[x_idx]
                 let mi = name_index(obj.names, "method", false)
                 let method = if mi != NA_INDEX { obj.items[mi].text(0) } else { "" }
                 let di = name_index(obj.names, "data.name", false)
@@ -349,8 +350,8 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 out.push("\n")
                 emit_output(mut s, out)?
             }
-            else if name == "print" && args[0].classes.contains("stepfun") {
-                let obj = args[0]
+            else if name == "print" && args[x_idx].classes.contains("stepfun") {
+                let obj = args[x_idx]
                 let call_val = obj.attrs.lookup("call") ?? Value {}
                 let call_txt = if call_val.kind != .Null { deparse_value(call_val) } else { "" }
                 let out = "Step function\n"
@@ -382,14 +383,13 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 }
                 emit_output(mut s, out)?
             }
-            else if name == "print" && args[0].classes.contains("warnings") { emit_output(mut s,format_warnings(args[0]))? }
-            else if name == "print" && args[0].classes.contains("summary.warnings") {
+            else if name == "print" && args[x_idx].classes.contains("warnings") { emit_output(mut s,format_warnings(args[x_idx]))? }
+            else if name == "print" && args[x_idx].classes.contains("summary.warnings") {
                 let _ = condition_builtin(mut s, env, "print.summary.warnings", args, names)?
             }
-            else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
+            else if name == "print" && args[x_idx].classes.contains("restart") { emit_output(mut s,restart_text(args[x_idx]))? }
             else {
                 let options = print_config(args,names,session_print_options(s))?
-                let x_idx = argument(names,"x",0) ?? 0
                 let extra_args: Vec<Value> = []
                 let extra_names: Vec<str> = []
                 for k in 0..args.len() {
@@ -399,7 +399,7 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 }
                 display_value_args(mut s,env,args[x_idx],"",options,0,extra_args,extra_names)?
             }
-            return args[0].clone()
+            return args[x_idx].clone()
         }
         "invisible" => if !args.is_empty() { return args[0].clone() }
         "stop" | "message" | "warning" => return signal_output(mut s,env,name,args,names)?

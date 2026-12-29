@@ -51,6 +51,7 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
     let frame = Value { kind: .List, classes: ["data.frame"] }
     let n: u64 = 0
     let matrix_rn: Vec<str> = []
+    let rn_idx: Option<u64> = if accept_controls { argument(names, "row.names", std.u64.MAX) } else { .None }
     for i in 0..args.len() {
         let name = names.get_cloned(i) ?? ""
         if (accept_controls && (name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
@@ -104,6 +105,24 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
         let repaired = column_names(frame.names, true, true, true, ".")
         frame.names = move repaired
     }
+    if rn_idx.is_none() && matrix_rn.is_empty() && n > 0 {
+        for col in frame.items {
+            if col.kind != .List && col.names.len() == n {
+                let valid_rn = true
+                let seen_rn: Set<str> = Set.new()
+                for nm in col.names {
+                    if nm.is_empty() || !seen_rn.insert(nm.clone()) {
+                        valid_rn = false
+                        break
+                    }
+                }
+                if valid_rn {
+                    matrix_rn = col.names.clone()
+                    break
+                }
+            }
+        }
+    }
     let factors = accept_controls && io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     for col in mut frame.items {
         if factors && col.kind == .Character {
@@ -118,10 +137,13 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             let repeated = gather(col, idx, false)
             col = move repeated
         }
+        if col.kind != .List && !col.names.is_empty() { col.names.clear() }
     }
-    let rows = if accept_controls && argument(names, "row.names", std.u64.MAX) is .Some(i) && args[i].kind != .Null { args[i].clone() }
-        else if !matrix_rn.is_empty() && matrix_rn.len() == n { Value { kind: .Character, strings: move matrix_rn } }
-        else { row_numbers(n) }
+    let rows = if rn_idx is .Some(i) {
+        if args[i].kind != .Null { args[i].clone() } else { row_numbers(n) }
+    } else if !matrix_rn.is_empty() && matrix_rn.len() == n {
+        Value { kind: .Character, strings: move matrix_rn }
+    } else { row_numbers(n) }
     if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }
     frame.attrs.insert("row.names", move rows)
     frame
@@ -288,9 +310,13 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     let prepared: Vec<Value> = []
     for col in cols {
         let f = if col.classes.contains("factor") { col.clone() } else { grouped_factor(col, false)? }
+        let orig_na: Vec<bool> = Vec.from_fn(f.len()) { i => f.is_na(i) || is_missing_level(f, i) }
+        let ex_na = false
+        let handled_empty_ex = false
         if exclude_idx is .Some(ei) {
             let ex = args[ei]
             if ex.kind == .Null || ex.len() == 0 {
+                handled_empty_ex = true
                 let has_na = false
                 for i in 0..f.len() { if f.is_na(i) { has_na = true; break } }
                 if has_na || use_na == "always" {
@@ -308,7 +334,6 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
                 }
             } else {
                 let ex_set: Set<str> = Set.new()
-                let ex_na = false
                 for j in 0..ex.len() {
                     if ex.is_na(j) || ex.is_nan(j) { ex_na = true }
                     else { let _ = ex_set.insert(factor_label(ex, j)) }
@@ -338,19 +363,26 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
                 f.levels = move new_levels
                 f.missing_level = new_ml
             }
-        } else if use_na == "always" || use_na == "ifany" {
-            let has_na = false
-            for i in 0..f.len() { if f.is_na(i) { has_na = true; break } }
-            if has_na || use_na == "always" {
+        }
+        if !handled_empty_ex && (use_na == "always" || (use_na == "ifany" && !ex_na)) {
+            let has_orig_na = false
+            if !ex_na {
+                for i in 0..orig_na.len() {
+                    if orig_na[i] { has_orig_na = true; break }
+                }
+            }
+            if has_orig_na || use_na == "always" {
                 if f.missing_level.is_none() {
                     f.missing_level = .Some(f.levels.len())
                     f.levels.push("<NA>")
                 }
                 let code = (f.missing_level ?? 0) + 1
-                for i in 0..f.len() {
-                    if f.is_na(i) {
-                        if i < f.na.len() { f.na[i] = false }
-                        f.nums[i] = code.to_f64()
+                if !ex_na {
+                    for i in 0..f.len() {
+                        if orig_na[i] {
+                            if i < f.na.len() { f.na[i] = false }
+                            f.nums[i] = code.to_f64()
+                        }
                     }
                 }
             }

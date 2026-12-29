@@ -151,7 +151,36 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
             let q = decode_qr(x)?
             let complete = math_arg(args, names, "complete", 1, 0.0)? != 0.0
             if name == "qr.R" { r_matrix(q,complete) }
-            else { q_matrix(q, if complete { q.n } else { std.num.min(q.n,q.p) })? }
+            else {
+                let ncols = if complete { q.n } else { std.num.min(q.n, q.p) }
+                let qm = q_matrix(q, ncols)?
+                let dvec_idx: Option<u64> = argument(names, "Dvec", 2)
+                if dvec_idx.is_none() {
+                    for i in 0..names.len() {
+                        if names[i] is "D" | "Dv" | "Dve" { dvec_idx = .Some(i); break }
+                    }
+                }
+                if dvec_idx is .Some(di) && args[di].kind != .Null && args[di].kind != .Missing {
+                    if !args[di].is_numeric() { fail Error { message: "invalid 'Dvec' argument" } }
+                    let d = args[di]
+                    for j in 0..ncols {
+                        let use_na = false
+                        let scale: f64 = 1.0
+                        if d.len() == 1 {
+                            if d.is_na(0) { use_na = true } else { scale = d.numeric_at(0) }
+                        } else if j < d.len() {
+                            if d.is_na(j) { use_na = true } else { scale = d.numeric_at(j) }
+                        } else {
+                            use_na = true
+                        }
+                        for i in 0..q.n {
+                            if use_na { qm.mark_na(i + j * q.n) }
+                            else { qm.nums[i + j * q.n] *= scale }
+                        }
+                    }
+                }
+                qm
+            }
         }
         "qr.coef" | "qr.fitted" | "qr.resid" => {
             if args.len() < 2 { fail Error { message: "missing 'y' argument" } }

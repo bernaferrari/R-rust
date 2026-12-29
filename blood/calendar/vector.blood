@@ -29,12 +29,13 @@ priv fn cal_combine(x: Value, args: Vec<Value>, names: Vec<str>, lt: bool, today
 }
 
 priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Error } {
-    let n = cal_lt_length(v)
     if v.items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
-    let indices = subscripts(index,n,v.items[5].names)?
+    let src = cal_balance(v, false, true)?
+    let n = cal_lt_length(src)
+    let indices = subscripts(index,n,src.items[5].names)?
     if single && (indices.len() != 1 || indices[0] >= n) { fail Error { message: "subscript out of bounds" } }
-    let out = Value { kind: .List, names: v.names.clone(), classes: v.classes.clone(), attrs: v.attrs.clone() }
-    for col in v.items {
+    let out = Value { kind: .List, names: src.names.clone(), classes: src.classes.clone(), attrs: src.attrs.clone() }
+    for col in src.items {
         let selected: Vec<u64> = []
         for i in indices {
             selected.push(if i >= n || col.len() == 0 { NA_INDEX } else { i % col.len() })
@@ -119,7 +120,7 @@ priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
     let zone = cal_attr(args[0],"tzone","UTC")
     let rhs = args[2]
     let source = if rhs.classes.contains("POSIXlt") {
-        let parts = cal_lt_subset(rhs,Value { kind: .Missing },false)?
+        let parts = cal_filled(rhs)?
         let fractions: Vec<f64> = []
         for i in 0..parts.items[0].nums.len() {
             let f = parts.items[0].nums[i]
