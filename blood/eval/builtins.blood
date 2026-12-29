@@ -1498,6 +1498,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Random => return random_with_conditions(mut s, name, args, names)?
         .Numeric => {
             if name == "seq_along" && args.len() == 1 && !args[0].classes.is_empty() {
+                if args[0].classes.contains("POSIXlt") {
+                    return math_sequence("seq_len", [integer(cal_lt_length(args[0]).to_i64())], [""])?
+                }
                 if builtin_dispatch(mut s, env, "length", args, names)? is .Some(len_val) {
                     return math_sequence("seq_len", [len_val], [""])?
                 }

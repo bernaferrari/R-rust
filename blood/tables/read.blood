@@ -12,10 +12,11 @@ priv fn table_text(mut files: Files, args: Vec<Value>, names: Vec<str>) -> str f
     let size = bytes.len()
     if cursor.handle_id is .Some(id) { files.connections[id].position = size }
     let offset = cursor.offset
-    if offset + 1 < size && bytes[offset] == 31 && bytes[offset+1] == 139 {
-        let decoded = std.compress.gzip.decompress(bytes[offset..size], 67108864) catch {
-            e => fail Error { message: "could not decompress table: $e" }
-        }
+    let slice: Vec<u8> = if offset == 0 && size == bytes.len() { bytes.clone() } else { Vec.from_fn(size - offset) { i => bytes[offset + i] } }
+    let compressed = is_bzip2(slice) || (slice.len() >= 2 && slice[0] == 31 && slice[1] == 139) ||
+        (slice.len() >= 6 && get_word(slice, 0, 6, false) == 0x005a587a37fd)
+    if compressed {
+        let decoded = decompress_input(slice)?
         return std.text.from_utf8(decoded) catch { std.Malformed { .. } => fail Error { message: "invalid UTF-8 in table" } }
     }
     if args[k].kind == .Character { return file_text(files, args[k].text(0))? }

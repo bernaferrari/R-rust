@@ -92,6 +92,22 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
         out.items[5] = move yr_copy
         return out
     }
+    if lt && op == "$<-" && args.len() == 3 {
+        let old_len = cal_lt_length(args[0])
+        let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+            bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+        let r = replace_subset("$<-", args)?
+        r.classes = args[0].classes.clone()
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            r.attrs.insert("tzone", tz.to_owned())
+        }
+        if was_balanced && args[2].len() == old_len {
+            r.attrs.insert("balanced", missing(.Logical))
+        } else {
+            let _ = r.attrs.shift_remove("balanced")
+        }
+        return r
+    }
     if lt && op == "[" && args.len() >= 3 {
         let j_idx: Option<u64> = if argument(names, "j", 2) is .Some(ji) && (names.get_cloned(ji) ?? "") != "drop" && args[ji].kind != .Missing {
             .Some(ji)

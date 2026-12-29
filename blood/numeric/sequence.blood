@@ -29,6 +29,59 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         let to = math_arg(args, names, "to", 0, 1.0)?
         return unit_sequence(1.0, to)?
     }
+    if name != ":" {
+        let by_chk = argument(names, "by", 2)
+        let along_chk = argument(names, "along.with", 4)
+        let count_chk = argument(names, "length.out", 3)
+        if count_chk.is_none() {
+            for i in 0..names.len() {
+                if !names[i].is_empty() && "length.out".starts_with(names[i]) { count_chk = .Some(i); break }
+            }
+        }
+        if along_chk.is_none() {
+            for i in 0..names.len() {
+                if !names[i].is_empty() && "along.with".starts_with(names[i]) { along_chk = .Some(i); break }
+            }
+        }
+        if by_chk is .Some(bi) && args[bi].len() != 1 {
+            fail Error { message: "'by' must be of length 1" }
+        }
+        let f_opt = argument(names, "from", 0)
+        let t_opt = argument(names, "to", 1)
+        let is_cplx = (f_opt is .Some(fi) && args[fi].kind == .Complex) || (t_opt is .Some(ti) && args[ti].kind == .Complex)
+        if is_cplx {
+            let fr = if f_opt is .Some(fi) && args[fi].len() > 0 { args[fi].nums[0] } else { 1.0 }
+            let fi_im = if f_opt is .Some(fi) && args[fi].kind == .Complex && args[fi].imag.len() > 0 { args[fi].imag[0] } else { 0.0 }
+            let tr = if t_opt is .Some(ti) && args[ti].len() > 0 { args[ti].nums[0] } else { 1.0 }
+            let ti_im = if t_opt is .Some(ti) && args[ti].kind == .Complex && args[ti].imag.len() > 0 { args[ti].imag[0] } else { 0.0 }
+            if !fr.is_finite() || !fi_im.is_finite() || !tr.is_finite() || !ti_im.is_finite() {
+                fail Error { message: "'from'/'to' must be finite complex numbers" }
+            }
+            if along_chk.is_some() || count_chk.is_some() {
+                let n = if along_chk is .Some(i) { args[i].len() }
+                    else {
+                        let ci = count_chk ?? 3
+                        compact_count(args[ci].numeric_at(0).ceil())?
+                    }
+                if n == 0 { return Value { kind: .Complex } }
+                if n == 1 { return Value { kind: .Complex, nums: [fr], imag: [fi_im] } }
+                let out = Value { kind: .Complex, nums: Vec.with_capacity(n), imag: Vec.with_capacity(n) }
+                let denom = (n - 1).to_f64()
+                for k in 0..n {
+                    if k + 1 == n {
+                        out.nums.push(tr)
+                        out.imag.push(ti_im)
+                    } else {
+                        let frac = k.to_f64() / denom
+                        out.nums.push(fr + (tr - fr) * frac)
+                        out.imag.push(fi_im + (ti_im - fi_im) * frac)
+                    }
+                }
+                return out
+            }
+            fail Error { message: "complex 'seq' requires 'length.out' or 'along.with'" }
+        }
+    }
     if name != ":" && argument(names, "from", 0) is .Some(fi) {
         if args[fi].is_numeric() && args[fi].len() > 0 && (args[fi].is_na(0) || args[fi].is_nan(0) || !args[fi].numeric_at(0).is_finite()) {
             fail Error { message: "'from' must be a finite number" }

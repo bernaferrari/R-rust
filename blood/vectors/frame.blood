@@ -649,7 +649,13 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
             if !target.names.contains(cname) {
                 let raw_kind = if rhs.kind == .List && rhs.len() > 0 { rhs.items[k % rhs.len()].kind } else { rhs.kind }
                 let col_kind: Type = if raw_kind == .Null { .Logical } else { raw_kind }
-                let empty_col = gather(Value { kind: col_kind }, Vec.filled(n, NA_INDEX), false)
+                let empty_col = if args[2].len() == 1 && rhs.dim.len() == 2 && rhs.dim[1] > 0 {
+                    let mc = gather(Value { kind: col_kind }, Vec.filled(n * rhs.dim[1], NA_INDEX), false)
+                    mc.dim = [n, rhs.dim[1]]
+                    move mc
+                } else {
+                    gather(Value { kind: col_kind }, Vec.filled(n, NA_INDEX), false)
+                }
                 target.items.push(move empty_col)
                 target.names.push(cname)
             }
@@ -667,6 +673,34 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         let col = cols[k]
         if col >= target.items.len() { fail Error { message: "undefined columns selected" } }
         if rows.is_empty() { continue }
+        if args[1].kind is .Missing {
+            let val = if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), n)? }
+                else if cols.len() == 1 && rhs.dim.len() == 2 { recycle_column(rhs.clone(), n)? }
+                else if rhs.dim.len() == 2 && rhs.dim[0] == n && rhs.dim[1] == cols.len() {
+                    gather(rhs, Vec.from_fn(n) { j => j + k * n }, false)
+                } else { recycle_column(rhs.clone(), n)? }
+            target.items[col] = move val
+            continue
+        }
+        if target.items[col].dim.len() == 2 && cols.len() == 1 {
+            let m = target.items[col].dim[1]
+            let mat_rhs = if rhs.dim.len() == 2 {
+                if rhs.dim[1] != m || rhs.dim[0] == 0 || rows.len() % rhs.dim[0] != 0 {
+                    fail Error { message: "replacement has ${rhs.dim[0]} rows, need ${rows.len()}" }
+                }
+                rhs.clone()
+            } else {
+                let need = rows.len() * m
+                if rhs.len() == 0 || need % rhs.len() != 0 {
+                    fail Error { message: "replacement has ${rhs.len()} items, need $need" }
+                }
+                let rec = gather(rhs, Vec.from_fn(need) { j => j % rhs.len() }, false)
+                rec.dim = [rows.len(), m]
+                move rec
+            }
+            target.items[col] = replace_subset("[<-", [target.items[col].clone(), indices.clone(), Value { kind: .Missing }, mat_rhs])?
+            continue
+        }
         let value = if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), rows.len())? }
             else if args[1].kind is .Missing { recycle_column(rhs.clone(), rows.len())? }
             else {
