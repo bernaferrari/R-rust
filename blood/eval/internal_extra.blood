@@ -279,10 +279,31 @@ priv fn check_sorted_pass(x: Value, decr: bool, nalast: i64) -> bool {
 priv fn internal_prmatrix(mut s: Runtime, a: Vec<Value>) -> Value fails { Error } {
     if a.is_empty() { fail Error { message: "missing matrix argument" } }
     let x = a[0].clone()
-    let text = render(x)
-    emit_output(mut s, text)?
+    if x.dim.len() != 2 { fail Error { message: "invalid matrix argument" } }
+    let options = session_print_options(s)
+    if a.len() == 6 {
+        let labels = Value { kind: .List }
+        for axis in 0..2 {
+            let names = a[axis+1]
+            if names.len() == 0 { labels.items.push(Value {}); continue }
+            if names.kind != .Character || names.len() < x.dim[axis] {
+                fail Error { message: if axis == 0 { "invalid row labels" } else { "invalid column labels" } }
+            }
+            labels.items.push(names.clone())
+        }
+        x.attrs.insert("dimnames",move labels)
+        options.quote = condition_true(a[3])?
+        options.right = condition_true(a[4])?
+        if a[5].kind != .Null {
+            if a[5].kind != .Character || a[5].len() == 0 { fail Error { message: "invalid 'na.print' specification" } }
+            options.na = .Some(a[5].text(0))
+        }
+    }
+    let text = ""
+    print_matrix(mut text,x,0,options)
+    emit_output(mut s,text)?
     s.visible = false
-    x
+    a[0].clone()
 }
 
 priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value fails { Error, Jump } {

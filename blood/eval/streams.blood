@@ -224,7 +224,7 @@ priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -
         defer { s.streams.messages = previous.clone(); s.diagnostics = saved.clone(); s.transcript = saved_transcript.clone() }
         for node in body {
             let x = eval(mut s,env,node)?
-            if s.visible { emit_output(mut s,render(x))? }
+            if s.visible { let options = session_print_options(s); display_value(mut s,env,x,"",options,0)? }
         }
         return std.mem.take(mut s.diagnostics)
     }
@@ -236,7 +236,7 @@ priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -
     defer { s.streams.output = previous.clone(); s.output = saved.clone(); s.transcript = saved_transcript.clone() }
     for node in body {
         let x = eval(mut s,env,node)?
-        if s.visible { emit_output(mut s,render(x))? }
+        if s.visible { let options = session_print_options(s); display_value(mut s,env,x,"",options,0)? }
     }
     std.mem.take(mut s.output)
 }

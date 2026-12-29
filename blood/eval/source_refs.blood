@@ -45,8 +45,6 @@ priv fn span_srcref(s: Runtime, source: str, start: u64, stop_in: u64, directive
     let first_col: u64 = 1
     let p_first: u64 = 1
     let p_last: u64 = 1
-    let l_first: u64 = 1
-    let l_last: u64 = 1
     for bound in [start, stop] {
         while pos < bound {
             let b = source.byte(pos)
@@ -58,8 +56,8 @@ priv fn span_srcref(s: Runtime, source: str, start: u64, stop_in: u64, directive
         let lrow = logical_line_at(row, directives)
         fields.nums.push(lrow.to_f64())
         fields.nums.push((pos - line).to_f64() + math_truth(bound == start))
-        if bound == start { first_col = col; p_first = row; l_first = lrow }
-        else { p_last = row; l_last = lrow }
+        if bound == start { first_col = col; p_first = row }
+        else { p_last = row }
     }
     fields.nums.push(first_col.to_f64())
     fields.nums.push((col - 1).to_f64())

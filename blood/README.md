@@ -102,9 +102,10 @@ help pages by their Rd aliases. Arguments in a call supplied to `?` stay
 unevaluated. The result identifies the matching package and help page.
 The interpreter does not render Rd or open an external help viewer.
 
-The standard indexes come from the pinned GNU R manuals. To regenerate
-them from `blood/`, run the following commands. The generator uses a
-temporary file so a failed build leaves the current index intact.
+The checked-in index was generated from the [GNU R source mirror](https://github.com/wch/r-source/tree/d4cc5d9e196a144bbb087a798bb945b37121383b/src/library)
+at `d4cc5d9e196a144bbb087a798bb945b37121383b`. Regeneration requires
+that checkout in `r-source/` at the repository root. Normal builds use
+the checked-in index. Run these commands from `blood/` to regenerate it.
 
 ```sh
 blood run rblood.help_index.main > packages/help_aliases.tmp &&

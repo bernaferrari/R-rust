@@ -65,7 +65,7 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             col = move repeated
         }
     }
-    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) { args[i].clone() }
+    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) && args[i].kind != .Null { args[i].clone() }
         else if !matrix_rn.is_empty() && matrix_rn.len() == n { Value { kind: .Character, strings: move matrix_rn } }
         else { row_numbers(n) }
     if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }

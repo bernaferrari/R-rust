@@ -223,7 +223,6 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             if name == "print" && args[0].classes.contains("condition") { write_condition(mut s,env,args[0])? }
             else if name == "print" && args[0].classes.contains("by") {
                 let obj = args[0]
-                let dim = obj.dim
                 let dn = obj.attrs.lookup("dimnames") ?? Value {}
                 let gname = if dn.kind == .List && !dn.names.is_empty() && !dn.names[0].is_empty() { dn.names[0].clone() } else { "INDICES" }
                 let glabels = if dn.kind == .List && !dn.items.is_empty() { dn.items[0].strings.clone() } else { [] }
@@ -246,7 +245,6 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
                 if !obj.items.is_empty() {
                     let tbl = obj.items[0]
                     let rn = tbl.attrs.lookup("row.names") ?? Value {}
-                    let col_names = tbl.names
                     out.push("            Df Sum Sq Mean Sq F value Pr(>F)\n")
                     for r in 0..frame_rows(tbl) {
                         let rname = rn.text(r)
@@ -390,21 +388,8 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             }
             else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
             else {
-                let p_args = args.clone()
-                let p_names = names.clone()
-                if argument(p_names, "digits", 1).is_none() {
-                    if s.options.lookup("digits") is .Some(d) {
-                        p_args.push(d.clone())
-                        p_names.push("digits")
-                    }
-                }
-                if argument(p_names, "deparse.cutoff", std.u64.MAX).is_none() {
-                    if s.options.lookup("deparse.cutoff") is .Some(dc) {
-                        p_args.push(dc.clone())
-                        p_names.push("deparse.cutoff")
-                    }
-                }
-                emit_output(mut s,render_print(p_args,p_names)?)?
+                let options = print_config(args,names,session_print_options(s))?
+                display_value(mut s,env,args[argument(names,"x",0) ?? 0],"",options,0)?
             }
             return args[0].clone()
         }

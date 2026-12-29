@@ -269,7 +269,8 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
                 let _ = size_builtin(mut s.runtime,"print.object_size",[value.clone()],[""])?
                 s.runtime.visible = true
             } else {
-                emit_output(mut s.runtime,render(value))?
+                let text = session_render(s.runtime,value)
+                emit_output(mut s.runtime,text)?
             }
         }
         flush_top_warnings(mut s.runtime)?
@@ -358,6 +359,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         return lookup_failure(mut s,env,name,.Variable)?
     }
     if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
+    if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" { return install_print_method(mut s,name)? }
     if name is "alist" | "sQuote" | "dQuote" | "dput" | "try" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "difftime" { return install_difftime(mut s)? }

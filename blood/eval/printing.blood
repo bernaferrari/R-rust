@@ -1,0 +1,78 @@
+namespace rblood
+
+// Print controls belong to the invocation. Methods called while displaying
+// a child see the session defaults, even when the outer print has overrides.
+priv fn session_print_options(s: Runtime) -> PrintOptions {
+    let options = PrintOptions {}
+    if s.options.get_view("digits") is .Some(v) { options.digits = v.numeric_at(0).to_u64() }
+    if s.options.get_view("width") is .Some(v) { options.width = v.numeric_at(0).to_u64() }
+    if s.options.get_view("max.print") is .Some(v) { options.limit = v.numeric_at(0).to_u64() }
+    if s.options.get_view("deparse.cutoff") is .Some(v) && v.is_numeric() && v.len() == 1 &&
+        v.numeric_at(0) >= 20.0 && v.numeric_at(0) <= 500.0 { options.deparse_cutoff = v.numeric_at(0).to_u64() }
+    options
+}
+
+priv fn session_render(s: Runtime, x: Value) -> str {
+    let out = ""
+    print_value(mut out,x,"",session_print_options(s))
+    out
+}
+
+// Flush labels before dispatch. A callback can write to a sink, signal an
+// error, collect garbage, or mutate the environment whose attributes we visit.
+priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64) fails { Error, Jump } {
+    if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
+    let visible = s.visible
+    defer { s.visible = visible }
+    if depth != 0 {
+        if x.s4 && show_formal_result(mut s,x)? { return }
+        if x.classes.contains("condition") { write_condition(mut s,env,x)?; return }
+        if !x.classes.is_empty() && builtin_dispatch(mut s,env,"print",[x.clone()],[""])? is .Some(_) { return }
+    }
+    let out = ""
+    if self_formatted(x) {
+        print_value(mut out,x,path,options)
+        emit_output(mut s,out)?
+        return
+    }
+    if x.kind == .List && x.dim.is_empty() {
+        if x.len() == 0 { out.push("list()\n") }
+        let n = print_count(options,x.len())
+        for i in 0..n {
+            let tag = "$path${list_tag(x.names.get_cloned(i) ?? "",i)}"
+            emit_output(mut s,"$tag\n")?
+            display_value(mut s,env,x.at(i),tag,options,depth+1)?
+            emit_output(mut s,"\n")?
+        }
+        if n < x.len() {
+            out.push(" [ reached 'max' / getOption(\"max.print\") -- omitted ${x.len()-n} entries ]\n")
+        }
+    } else { print_body(mut out,x,path,options) }
+    print_class_attributes(mut out,x,options)
+    if !out.is_empty() { emit_output(mut s,out)? }
+    let frame = x.kind == .Environment && x.id < s.frames.len()
+    let keys: Vec<str> = []
+    if frame { for key in s.frames[x.id].env_attrs.keys_view() { keys.push(key.clone()) } }
+    else { for key in x.attrs.keys_view() { keys.push(key.clone()) } }
+    for key in keys {
+        if (key == "dimnames" && !x.dim.is_empty()) || key == "names" { continue }
+        let item = if frame { s.frames[x.id].env_attrs.lookup(key) } else { x.attrs.lookup(key) }
+        if item is .Some(child) {
+            emit_output(mut s,"attr(,${escaped_text(key,true)})\n")?
+            display_value(mut s,env,child,"",options,depth+1)?
+        }
+    }
+}
+
+priv fn install_print_method(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+    let source = match name {
+        "print.function" => "function(x,useSource=TRUE,...) print.default(x,useSource=useSource,...)"
+        "print.data.frame" => "function(x,...,digits=NULL,quote=FALSE,right=TRUE,row.names=TRUE,max=NULL) print.default(x,digits=digits,quote=quote,right=right,row.names=row.names,max=max,...)"
+        "print.table" => "function(x,digits=getOption('digits'),quote=FALSE,na.print='',zero.print='0',right=is.numeric(x)||is.complex(x),justify='none',...) print.default(x,digits=digits,quote=quote,na.print=na.print,zero.print=zero.print,right=right,...)"
+        "prmatrix" => "function(x,rowlab=dn[[1L]],collab=dn[[2L]],quote=TRUE,right=FALSE,na.print=NULL,...) { x <- as.matrix(x); dn <- dimnames(x); .Internal(prmatrix(x,rowlab,collab,quote,right,na.print)) }"
+        _ => fail Error { message: "unknown print method" }
+    }
+    let fun = eval_text(mut s,2,source)?
+    store_local(mut s,2,name,fun.clone())?
+    fun
+}

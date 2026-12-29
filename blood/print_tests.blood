@@ -44,3 +44,21 @@ test "malformed factor attributes never index invalid storage" {
     let codes = Value { kind: .Double, nums: [-1.0, 0.0, 1.5, 2.0, std.f64.NAN], classes: ["factor"], levels: ["a"] }
     assert render(codes) == "[1] <NA> <NA> <NA> <NA> <NA>\nLevels: a\n"
 }
+
+test "nested print methods run before their siblings and restore print controls" {
+    let s = Session.new()
+    let _ = s.run("seen <- 0L; print.probe <- function(x,...) { gc(); seen <<- seen+1L; stop('nested') }; obj <- structure(1L,class='probe')")?
+    assert s.run("tryCatch(print(list(pi,obj,obj),digits=2L),error=conditionMessage)")?.strings == ["nested"]
+    assert s.run("c(seen,getOption('digits'))")?.nums == [1.0,7.0]
+    assert s.run("tryCatch(print(structure(1L,sub=obj)),error=conditionMessage)")?.strings == ["nested"]
+    assert s.run("seen")?.nums == [2.0]
+}
+
+test "matrix labels, print limits and character row names stay local" {
+    let s = Session.new()
+    assert s.run("m <- matrix(NA_integer_,1,1); any(grepl('gone',capture.output(prmatrix(m,'row','col',na.print='gone'))))")?.nums == [1.0]
+    assert s.run("is.null(dimnames(m))")?.nums == [1.0]
+    assert s.run("options(max.print=3L); identical(capture.output(1:20),capture.output(print(1:20,max=3L)))")?.nums == [1.0]
+    assert s.run("f <- data.frame(a=1:2,row.names=NULL); is.null(rownames(as.matrix(f)))")?.nums == [1.0]
+    assert s.run("rownames(as.matrix(format(f)))")?.strings == ["1","2"]
+}

@@ -347,9 +347,9 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         let p_layout = model_field(parent.spec, "layout") ?? Value {}
         if p_layout.classes.contains("grid.layout") && row_v.is_numeric() && col_v.is_numeric() && row_v.len() > 0 && col_v.len() > 0 {
             let nrow = (model_field(p_layout, "nrow") ?? integer(1)).numeric_at(0)
-            let ncol = (model_field(p_layout, "ncol") ?? integer(1)).numeric_at(0)
             let r = row_v.numeric_at(0)
             let c = col_v.numeric_at(0)
+            let ncol = (model_field(p_layout, "ncol") ?? integer(1)).numeric_at(0)
             width_in = pw / ncol
             height_in = ph / nrow
             x_in = (c - 0.5) * width_in
@@ -361,7 +361,6 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         let vj = if just.len() >= 2 { grid_just_val(just, 1) } else { 0.5 }
         if p_layout.classes.contains("grid.layout") && row_v.is_numeric() && col_v.is_numeric() && row_v.len() > 0 && col_v.len() > 0 {
             let nrow = (model_field(p_layout, "nrow") ?? integer(1)).numeric_at(0)
-            let ncol = (model_field(p_layout, "ncol") ?? integer(1)).numeric_at(0)
             let r = row_v.numeric_at(0)
             let c = col_v.numeric_at(0)
             x_in = (c - 1.0) * width_in

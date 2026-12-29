@@ -58,7 +58,12 @@ priv fn as_data_matrix(x: Value) -> Value fails { Error } {
         }
         let result = bind_arrays(columns,x.names,false)?
         if x.attrs.get_view("row.names") is .Some(labels) && result.dim.len() == 2 {
-            label_matrix(mut result,coerce_vector(labels,.Character).strings.clone(),x.names.clone())
+            let automatic = labels.kind == .Integer
+            for i in 0..labels.len() {
+                if !automatic || labels.is_na(i) || labels.numeric_at(i) != (i+1).to_f64() { automatic = false; break }
+            }
+            let rows: Vec<str> = if automatic { [] } else { coerce_vector(labels,.Character).strings.clone() }
+            label_matrix(mut result,move rows,x.names.clone())
         }
         return result
     }
