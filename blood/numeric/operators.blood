@@ -18,50 +18,55 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
     let y = args[1]
     let compare = match op { "==" | "!=" | "<" | ">" | "<=" | ">=" => true, _ => false }
     let boolean = op == "&" || op == "|" || op == "xor"
+    let df_matrix_op = (compare || (boolean && op != "xor")) &&
+        (x.classes.contains("data.frame") || y.classes.contains("data.frame"))
     let complex = x.kind == .Complex || y.kind == .Complex
     let text = x.kind == .Character || y.kind == .Character || !x.levels.is_empty() || !y.levels.is_empty()
-    if compare && (x.kind is .List | .Expression || y.kind is .List | .Expression) {
+    if df_matrix_op {
         if x.pairlist || y.pairlist {
             fail Error { message: "comparison ($op) is possible only for atomic and list types" }
         }
-        if x.classes.contains("data.frame") || y.classes.contains("data.frame") {
-            let df = if x.classes.contains("data.frame") { x } else { y }
-            let nr = frame_rows(df)
-            let nc = df.items.len()
-            if x.classes.contains("data.frame") && y.classes.contains("data.frame") &&
-                (frame_rows(x) != frame_rows(y) || x.items.len() != y.items.len()) {
-                fail Error { message: "non-conformable data frames" }
-            }
-            let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
-            if nc > 0 {
-                let rn = df.attrs.lookup("row.names") ?? Value {}
-                let rl = if rn.kind == .Character { rn } else { coerce_vector(rn, .Character) }
-                let cl = Value { kind: .Character, strings: df.names.clone() }
-                out.attrs.insert("dimnames", Value { kind: .List, items: [rl, cl] })
-            }
-            for j in 0..nc {
-                let col_a = if x.classes.contains("data.frame") { x.items[j].clone() }
-                    else if x.kind == .List {
-                        if x.len() == 1 { x.items[0].clone() }
-                        else if x.len() == nc { x.items[j].clone() }
-                        else { fail Error { message: "comparison of these types is not implemented" } }
-                    }
-                    else if nr == 1 && x.len() == nc { x.at(j) } else { x.clone() }
-                let col_b = if y.classes.contains("data.frame") { y.items[j].clone() }
-                    else if y.kind == .List {
-                        if y.len() == 1 { y.items[0].clone() }
-                        else if y.len() == nc { y.items[j].clone() }
-                        else { fail Error { message: "comparison of these types is not implemented" } }
-                    }
-                    else if nr == 1 && y.len() == nc { y.at(j) } else { y.clone() }
-                let cmp = math_operator(op, [col_a, col_b])?
-                for i in 0..nr {
-                    let k = i % std.num.max(1, cmp.len())
-                    if cmp.is_na(k) { out.mark_na(i + j * nr) }
-                    else { out.nums[i + j * nr] = cmp.nums[k] }
+        let df = if x.classes.contains("data.frame") { x } else { y }
+        let nr = frame_rows(df)
+        let nc = df.items.len()
+        if x.classes.contains("data.frame") && y.classes.contains("data.frame") &&
+            (frame_rows(x) != frame_rows(y) || x.items.len() != y.items.len()) {
+            fail Error { message: "non-conformable data frames" }
+        }
+        let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
+        if nc > 0 {
+            let rn = df.attrs.lookup("row.names") ?? Value {}
+            let rl = if rn.kind == .Character { rn } else { coerce_vector(rn, .Character) }
+            let cl = Value { kind: .Character, strings: df.names.clone() }
+            out.attrs.insert("dimnames", Value { kind: .List, items: [rl, cl] })
+        }
+        for j in 0..nc {
+            let col_a = if x.classes.contains("data.frame") { x.items[j].clone() }
+                else if x.kind == .List {
+                    if x.len() == 1 { x.items[0].clone() }
+                    else if x.len() == nc { x.items[j].clone() }
+                    else { fail Error { message: "comparison of these types is not implemented" } }
                 }
+                else if nr == 1 && x.len() == nc { x.at(j) } else { x.clone() }
+            let col_b = if y.classes.contains("data.frame") { y.items[j].clone() }
+                else if y.kind == .List {
+                    if y.len() == 1 { y.items[0].clone() }
+                    else if y.len() == nc { y.items[j].clone() }
+                    else { fail Error { message: "comparison of these types is not implemented" } }
+                }
+                else if nr == 1 && y.len() == nc { y.at(j) } else { y.clone() }
+            let cmp = math_operator(op, [col_a, col_b])?
+            for i in 0..nr {
+                let k = i % std.num.max(1, cmp.len())
+                if cmp.is_na(k) { out.mark_na(i + j * nr) }
+                else { out.nums[i + j * nr] = cmp.nums[k] }
             }
-            return out
+        }
+        return out
+    }
+    if compare && (x.kind is .List | .Expression || y.kind is .List | .Expression) {
+        if x.pairlist || y.pairlist {
+            fail Error { message: "comparison ($op) is possible only for atomic and list types" }
         }
         if x.kind is .List | .Expression && y.kind is .List | .Expression {
             fail Error { message: "comparison of these types is not implemented" }

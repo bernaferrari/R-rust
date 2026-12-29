@@ -231,3 +231,12 @@ test "cmdscale add/x.ret, model.frame drop.unused.levels, prettyNum zero.print, 
     assert s.run("abc <- c('a', 'b', 'c'); tmpC <- ''; zz <- textConnection('tmpC', 'wb'); saveRDS(abc, zz, ascii = TRUE); sObj <- paste(textConnectionValue(zz), collapse = '\\n'); close(zz); identical(abc, readRDS(textConnection(tmpC))) && identical(abc, readRDS(textConnection(sObj)))")?.nums == [1.0]
     assert s.run("gg <- getGenerics(); is(gg, 'ObjectsWithPackage') && is.character(packageSlot(gg)) && ('.GlobalEnv' %notin% packageSlot(gg)[gg == packageSlot(gg)])")?.nums == [1.0]
 }
+
+test "predict terms interval, all.equal S4 attrs, 0-col data.frame logic, S4 as.vector subassign, and par axp" {
+    let s = Session.new()
+    assert s.run("dat <- data.frame(y = log(1:10), x = 1:10, fac = rep(LETTERS[11:13], c(3, 3, 4))); fit <- lm(y ~ fac * x, data = dat); pfit <- predict(fit, type = 'terms', interval = 'confidence', newdata = dat[7:5, ]); pfit2 <- predict(fit, type = 'terms', terms = c('x', 'fac'), interval = 'confidence', newdata = dat[7:5, ]); pfit2Exp <- lapply(pfit, function(x) if (is.matrix(x)) structure(x[, c('x', 'fac')], constant = attr(x, 'constant')) else x); identical(pfit2, pfit2Exp)")?.nums == [1.0]
+    assert s.run("library(methods); cA <- getClass('ANY'); isTRUE(all.equal(cA, cA)) && is.character(all.equal(cA, getClass('S4')))")?.nums == [1.0]
+    assert s.run("d0 <- data.frame(a = 1:3)[, FALSE]; m0 <- 0 < d0; identical(d0 & d0, m0)")?.nums == [1.0]
+    assert s.run("setClass('AVecTest', representation(stuff = 'numeric')); as.vector.AVecTest <- function(x, mode = 'any') x@stuff; v <- c(3.5, 0.1); a <- new('AVecTest', stuff = v); x <- y <- numeric(10); x[3:4] <- a; y[3:4] <- v; identical(x, y)")?.nums == [1.0]
+    assert s.run("plot(0); isTRUE(all.equal(par(c('usr', 'xaxp', 'yaxp')), list(usr = c(0.568, 1.432, -1.08, 1.08), xaxp = c(0.6, 1.4, 4), yaxp = c(-1, 1, 4))))")?.nums == [1.0]
+}

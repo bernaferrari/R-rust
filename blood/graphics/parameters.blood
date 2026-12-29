@@ -81,10 +81,47 @@ priv fn read_parameter(d: PlotSurface, key: str) -> Value {
         "bg" => string(d.background)
         "ps" => number(ps)
         "pty" => string("m")
-        "xaxp" => par_numbers([v.xmin,v.xmax,5.0])
-        "yaxp" => par_numbers([v.ymin,v.ymax,5.0])
+        "xaxp" => {
+            let n: u64 = if d.parameters.lookup("lab") is .Some(lb) && lb.is_numeric() && lb.len() >= 1 && lb.numeric_at(0) >= 1.0 { lb.numeric_at(0).to_u64() } else { 5 }
+            axis_axp(v.xmin, v.xmax, n)
+        }
+        "yaxp" => {
+            let n: u64 = if d.parameters.lookup("lab") is .Some(lb) && lb.is_numeric() && lb.len() >= 2 && lb.numeric_at(1) >= 1.0 { lb.numeric_at(1).to_u64() } else { 5 }
+            axis_axp(v.ymin, v.ymax, n)
+        }
         _ => Value {}
     }
+}
+
+priv fn axis_axp(lo: f64, hi: f64, n: u64) -> Value {
+    if !lo.is_finite() || !hi.is_finite() || hi <= lo || n == 0 {
+        return par_numbers([lo, hi, n.to_f64()])
+    }
+    let spread = hi - lo
+    let cell = spread / n.to_f64()
+    if !cell.is_finite() || cell <= 0.0 {
+        return par_numbers([lo, hi, n.to_f64()])
+    }
+    let base = 10.0f64.pow(cell.log10().floor())
+    if !base.is_finite() || base <= 0.0 {
+        return par_numbers([lo, hi, n.to_f64()])
+    }
+    let h: f64 = 1.5
+    let h5: f64 = 2.75
+    let step = base
+    if 2.0 * base - cell < h * (cell - step) {
+        step = 2.0 * base
+        if 5.0 * base - cell < h5 * (cell - step) {
+            step = 5.0 * base
+            if 10.0 * base - cell < h * (cell - step) { step = 10.0 * base }
+        }
+    }
+    let first = (lo / step - 1.0e-10).ceil()
+    let last = (hi / step + 1.0e-10).floor()
+    if !first.is_finite() || !last.is_finite() || last <= first {
+        return par_numbers([lo, hi, n.to_f64()])
+    }
+    par_numbers([first * step, last * step, (last - first).max(1.0)])
 }
 
 priv fn write_parameter(mut d: PlotSurface, key: str, value: Value) fails { Error } {

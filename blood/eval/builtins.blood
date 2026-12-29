@@ -1852,6 +1852,14 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
+            if name == "[<-" && call_args.len() >= 3 && !call_args[0].classes.contains("data.frame") && !recursive_value(call_args[0]) {
+                let rhs_idx = call_args.len() - 1
+                if call_args[rhs_idx].s4 {
+                    if builtin_dispatch(mut s, env, "as.vector", [call_args[rhs_idx].clone()], [""])? is .Some(coerced) {
+                        call_args[rhs_idx] = coerced
+                    }
+                }
+            }
             let out = vectors(name, call_args, names) catch {
                 Error { message, call } => {
                     if message == "subscript out of bounds" && name is "[<-" | "[" | "[[" | "[[<-" &&

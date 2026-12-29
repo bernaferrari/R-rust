@@ -111,6 +111,13 @@ priv fn predict_terms(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
             col_groups[slot].push(j)
         }
     }
+    let raw_interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
+    let interval = if !raw_interval.is_empty() && "none".starts_with(raw_interval) { "none" }
+        else if !raw_interval.is_empty() && "confidence".starts_with(raw_interval) { "confidence" }
+        else if !raw_interval.is_empty() && "prediction".starts_with(raw_interval) { "prediction" }
+        else { fail Error { message: "invalid prediction interval" } }
+    let se_fit = math_flag(args,names,"se.fit",false)? || math_flag(args,names,"se",false)?
+    let need_ip = se_fit || interval != "none"
     let nterms = col_groups.len()
     let out = Value { kind: .Double, dim: [n, nterms], nums: Vec.with_capacity(matrix_count([n, nterms])?) }
     for g in 0..nterms {
@@ -127,16 +134,137 @@ priv fn predict_terms(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
             math_push(mut out, sum, na)
         }
     }
-    label_matrix(mut out, axis_labels(design, 0), group_names)
+    let ip = Value {}
+    let df: f64 = 0.0
+    let res_var: f64 = 0.0
+    if need_ip {
+        let q = decode_qr(model_field(fit,"qr")?)?
+        let inv = inverse_triangle(q)?
+        df = (q.n - q.rank).to_f64()
+        res_var = if fit.classes.contains("glm") { glm_dispersion(fit,args,names)? }
+            else { let (rss,_,_) = model_rss(fit)?; rss / df }
+        let unpiv: Vec<u64> = Vec.filled(p, NA_INDEX)
+        for k in 0..q.rank {
+            if q.pivot[k] < p { unpiv[q.pivot[k]] = k }
+        }
+        ip = Value { kind: .Double, dim: [n, nterms], nums: Vec.with_capacity(matrix_count([n, nterms])?) }
+        for g in 0..nterms {
+            let cols = col_groups[g]
+            let any_active = false
+            for j in cols {
+                if unpiv[j] != NA_INDEX { any_active = true; break }
+            }
+            for i in 0..n {
+                if !any_active || q.rank == 0 {
+                    math_push(mut ip, 0.0, false)
+                    continue
+                }
+                let h: f64 = 0.0
+                let na = false
+                for j in cols {
+                    if unpiv[j] != NA_INDEX && design.is_na(i + j * n) { na = true; break }
+                }
+                if !na {
+                    for r in 0..q.rank {
+                        let z: f64 = 0.0
+                        for j in cols {
+                            let row_k = unpiv[j]
+                            if row_k != NA_INDEX {
+                                z += (design.nums[i + j * n] - avx[j]) * inv.nums[row_k + r * q.rank]
+                            }
+                        }
+                        h += z * z
+                    }
+                }
+                math_push(mut ip, res_var * h, na)
+            }
+        }
+    }
+    let row_labels = axis_labels(design, 0)
+    if argument(names, "terms", std.u64.MAX) is .Some(tki) && args[tki].kind != .Null {
+        let sel_cols: Vec<u64> = []
+        let sel_names: Vec<str> = []
+        if args[tki].kind == .Character {
+            for tname in args[tki].strings {
+                let found: Option<u64> = .None
+                for g in 0..group_names.len() {
+                    if group_names[g] == tname { found = .Some(g); break }
+                }
+                let .Some(idx) = found else { fail Error { message: "undefined columns selected" } }
+                sel_cols.push(idx)
+                sel_names.push(group_names[idx].clone())
+            }
+        } else if args[tki].is_numeric() {
+            for k in 0..args[tki].len() {
+                let raw_idx = args[tki].numeric_at(k).to_i64()
+                if raw_idx < 1 || raw_idx.to_u64() > nterms { fail Error { message: "subscript out of bounds" } }
+                let idx = (raw_idx - 1).to_u64()
+                sel_cols.push(idx)
+                sel_names.push(group_names[idx].clone())
+            }
+        }
+        let sc = sel_cols.len()
+        let sub_out = Value { kind: .Double, dim: [n, sc], nums: Vec.with_capacity(matrix_count([n, sc])?) }
+        let sub_ip = if need_ip { Value { kind: .Double, dim: [n, sc], nums: Vec.with_capacity(matrix_count([n, sc])?) } } else { Value {} }
+        for g in sel_cols {
+            for i in 0..n {
+                math_push(mut sub_out, out.nums[i + g * n], out.is_na(i + g * n))
+                if need_ip { math_push(mut sub_ip, ip.nums[i + g * n], ip.is_na(i + g * n)) }
+            }
+        }
+        out = move sub_out
+        if need_ip { ip = move sub_ip }
+        group_names = move sel_names
+    }
+    label_matrix(mut out, row_labels.clone(), group_names.clone())
     out.attrs.insert("constant", number(if has_intercept { terms_const } else { 0.0 }))
-    out
+    let no_new = argument(names, "newdata", 1).is_none()
+    if no_new { out = restore_excluded(fit, move out)? }
+    if !need_ip { return out }
+    let se = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+    for k in 0..ip.len() { math_push(mut se, ip.nums[k].sqrt(), ip.is_na(k)) }
+    label_matrix(mut se, row_labels.clone(), group_names.clone())
+    if no_new { se = restore_excluded(fit, move se)? }
+    if interval != "none" {
+        let level = math_arg(args,names,"level",std.u64.MAX,0.95)?
+        if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
+        let .Some(t_val) = distribution("qt",[number((1.0 - level) / 2.0), number(df)],["",""])? else {
+            fail Error { message: "student quantile unavailable" }
+        }
+        let tfrac = t_val.nums[0]
+        let extra = if interval == "prediction" { res_var } else { 0.0 }
+        let lwr = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+        let upr = Value { kind: .Double, dim: ip.dim.clone(), nums: Vec.with_capacity(ip.len()) }
+        for k in 0..ip.len() {
+            let hwid = tfrac * (ip.nums[k] + extra).sqrt()
+            let na = out.is_na(k) || ip.is_na(k)
+            math_push(mut lwr, out.nums[k] + hwid, na)
+            math_push(mut upr, out.nums[k] - hwid, na)
+        }
+        label_matrix(mut lwr, row_labels.clone(), group_names.clone())
+        label_matrix(mut upr, row_labels, group_names)
+        if no_new {
+            lwr = restore_excluded(fit, move lwr)?
+            upr = restore_excluded(fit, move upr)?
+        }
+        return Value {
+            kind: .List,
+            names: ["fit", "se.fit", "lwr", "upr", "df", "residual.scale"],
+            items: [out, se, lwr, upr, number(df), number(res_var.sqrt())],
+        }
+    }
+    Value {
+        kind: .List,
+        names: ["fit", "se.fit", "df", "residual.scale"],
+        items: [out, se, number(df), number(res_var.sqrt())],
+    }
 }
 
 priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if argument(names,"type",std.u64.MAX) is .Some(ti) {
         let rt = args[ti].text(0)
         if !rt.is_empty() && "terms".starts_with(rt) {
-            return restore_excluded(fit, predict_terms(fit, args, names)?)?
+            return predict_terms(fit, args, names)?
         }
     }
     let raw_interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }

@@ -107,6 +107,10 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     let a = args[ia]
     let b = args[ib]
     if same_value(a, b) { return logical(true) }
+    if a.kind == .ExternalPtr || b.kind == .ExternalPtr {
+        if a.kind == .ExternalPtr && b.kind == .ExternalPtr && a.id == b.id { return logical(true) }
+        return string("External pointer mismatch")
+    }
     if a.classes.contains("POSIXt") && b.classes.contains("POSIXt") {
         let ca = cal_atomic(a)
         let cb = cal_atomic(b)
@@ -138,6 +142,26 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    if check && (a.s4 || b.s4) {
+        let keys_a: Vec<str> = []
+        for k in a.attrs.keys_view() { keys_a.push(k.clone()) }
+        keys_a.sort()
+        let keys_b: Vec<str> = []
+        for k in b.attrs.keys_view() { keys_b.push(k.clone()) }
+        keys_b.sort()
+        if keys_a != keys_b { return string("Attributes: < Names: lengths or names differ >") }
+        let attr_msgs: Vec<str> = []
+        for k in keys_a {
+            let sub_args = args.clone()
+            sub_args[ia] = a.attrs.lookup(k) ?? Value {}
+            sub_args[ib] = b.attrs.lookup(k) ?? Value {}
+            let res = equal_values(sub_args, names)?
+            if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
+                for m in 0..res.len() { attr_msgs.push("Attributes: < Component \"$k\": ${res.text(m)} >") }
+            }
+        }
+        if !attr_msgs.is_empty() { return Value { kind: .Character, strings: attr_msgs } }
+    }
     if a.kind == .List && b.kind == .List {
         let msgs: Vec<str> = []
         for i in 0..a.items.len() {
