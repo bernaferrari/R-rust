@@ -475,6 +475,10 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "napredict" | "naresid" => {
             if args.len() < 2 { fail Error { message: "missing arguments" } }
+            if args[0].classes.contains("exclude") && args[0].len() > 0 {
+                let stub = Value { kind: .List, names: ["na.action"], items: [args[0].clone()] }
+                return restore_excluded(stub, args[1].clone())?
+            }
             return args[1].clone()
         }
         "naprint" => {

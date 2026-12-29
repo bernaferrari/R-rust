@@ -99,7 +99,7 @@ priv fn collect_dend_labels(node: Value, mut out: Vec<f64>) {
     }
 }
 
-priv fn build_dendrogram(merge: Value, height: Value, step: u64) -> Value {
+priv fn build_dendrogram(merge: Value, height: Value, labels: Value, step: u64) -> Value {
     let m = height.len()
     let a = merge.numeric_at(step).to_i64()
     let b = merge.numeric_at(step + m).to_i64()
@@ -109,9 +109,13 @@ priv fn build_dendrogram(merge: Value, height: Value, step: u64) -> Value {
         leaf.attrs.insert("members", integer(1))
         leaf.attrs.insert("leaf", logical(true))
         leaf.attrs.insert("height", number(0.0))
+        let li = (-a - 1).to_u64()
+        if labels.kind == .Character && li < labels.len() {
+            leaf.attrs.insert("label", string(labels.text(li)))
+        }
         leaf
     } else {
-        build_dendrogram(merge, height, (a - 1).to_u64())
+        build_dendrogram(merge, height, labels, (a - 1).to_u64())
     }
     let right = if b < 0 {
         let leaf = integer(-b)
@@ -119,9 +123,13 @@ priv fn build_dendrogram(merge: Value, height: Value, step: u64) -> Value {
         leaf.attrs.insert("members", integer(1))
         leaf.attrs.insert("leaf", logical(true))
         leaf.attrs.insert("height", number(0.0))
+        let ri = (-b - 1).to_u64()
+        if labels.kind == .Character && ri < labels.len() {
+            leaf.attrs.insert("label", string(labels.text(ri)))
+        }
         leaf
     } else {
-        build_dendrogram(merge, height, (b - 1).to_u64())
+        build_dendrogram(merge, height, labels, (b - 1).to_u64())
     }
     let total_m = dend_members(left) + dend_members(right)
     let node = Value { kind: .List, classes: ["dendrogram"], items: [left, right] }
@@ -1250,7 +1258,8 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             if h.classes.contains("dendrogram") { return h.clone() }
             let merge = model_field(h, "merge")?
             let height = model_field(h, "height")?
-            return build_dendrogram(merge, height, height.len() - 1)
+            let labels = model_field(h, "labels") ?? Value {}
+            return build_dendrogram(merge, height, labels, height.len() - 1)
         }
         "reorder.dendrogram" => {
             let wts = if args.len() > 1 { args[1].clone() } else { Value {} }

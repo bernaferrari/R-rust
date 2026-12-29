@@ -78,7 +78,13 @@ priv fn force_method_values(mut s: Runtime, env: u64, actuals: Vec<Actual>) -> (
 
 priv fn invoke_formal_method(mut s: Runtime, env: u64, generic: str, target: Vec<str>, actuals: Vec<Actual>, move methods: Vec<FormalMethod>) -> Value fails { Error, Jump } {
     if methods.is_empty() {
-        fail Error { message:"unable to find an inherited method for function '$generic' for signature ‘${std.text.join(target,", ")}’" }
+        let sig_parts: Vec<str> = []
+        if s.methods.generics.get_view(generic) is .Some(g) && g.signature.len() == target.len() {
+            for i in 0..target.len() { sig_parts.push("${g.signature[i]} = \"${target[i]}\"") }
+        } else {
+            for t in target { sig_parts.push("\"$t\"") }
+        }
+        fail Error { message:"unable to find an inherited method for function '$generic' for signature ${std.text.join(sig_parts,", ")}" }
     }
     let first = methods.remove(0) ?? FormalMethod { classes:[],definition:Value {} }
     let fun = first.definition

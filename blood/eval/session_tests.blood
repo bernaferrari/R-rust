@@ -276,3 +276,12 @@ test "mostattributes<-, merge/as.hclust dendrogram, compact row.names, canCoerce
     assert s.run("library(methods); setClass('CC_A', slots = c(foo = 'integer')); setOldClass('cc_foo'); setAs('cc_foo', 'CC_A', function(from) new('CC_A', foo = from)); o3 <- structure(1:3, class = c('cc_foo', 'cc_bar')); canCoerce(o3, 'CC_A')")?.nums == [1.0]
     assert s.run("library(graphics); library(stats); hc <- hclust(dist(c(1:2, 5)), method = 'ave'); plot(hc, cex = 2, axes = FALSE, ann = FALSE); TRUE")?.nums == [1.0]
 }
+
+test "naresid all-omitted, dendrogram leaf labels, 0-col df assign, S4 sig error, and axis.Date" {
+    let s = Session.new()
+    assert s.run("library(stats); x <- NA_real_; na.act <- na.action(na.exclude(x)); z <- naresid(na.act, rep(0, 0)); identical(z, x)")?.nums == [1.0]
+    assert s.run("library(stats); m <- matrix(c(0,1,2,1,0,3,2,3,0), 3, 3); colnames(m) <- rownames(m) <- c('A1','A2','A3'); d <- as.dendrogram(hclust(as.dist(m))); identical(as.hclust(d)$$labels, c('A1','A2','A3'))")?.nums == [1.0]
+    assert s.run("d3 <- structure(list(A = 1:2, HH = cbind(c(0.5, 1))), class = 'data.frame', row.names = c(NA, -2L)); d0 <- as.data.frame(matrix(, 2, 0)); d3$$HH <- d0; nrow(d3) == 2L")?.nums == [1.0]
+    assert s.run("setGeneric('BG10O', function(x, y, ...) standardGeneric('BG10O')); setMethod('BG10O', signature(x = 'numeric', y = 'numeric'), function(x, y, ...) x + y); err <- tryCatch(BG10O(X = 1, Y = 2), error = identity); grepl('x = \"missing\", y = \"missing\"', conditionMessage(err))")?.nums == [1.0]
+    assert s.run("library(graphics); toD <- as.Date('2016-08-19'); plot(c(toD - 10, toD), 1:2); axis.Date(1, x = c(toD - 10, toD)); TRUE")?.nums == [1.0]
+}

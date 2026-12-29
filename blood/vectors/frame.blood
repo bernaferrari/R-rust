@@ -588,6 +588,11 @@ priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {
         let ct = cal_from_lt(column, cal_attr(column, "tzone", "UTC"))
         return recycle_column(ct, rows)?
     }
+    if column.classes.contains("data.frame") {
+        let cr = frame_rows(column)
+        if cr == rows { return column.clone() }
+        fail Error { message: "replacement has $cr rows, data has $rows" }
+    }
     if !column.dim.is_empty() {
         if column.dim[0] == rows { return column.clone() }
         fail Error { message: "replacement has ${column.dim[0]} rows, data has $rows" }
@@ -730,7 +735,9 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         let result = replace_subset(name, [target, args[1].clone(), value])?
         result.classes = x.classes.clone()
         for column in result.items {
-            let col_rows = if !column.dim.is_empty() { column.dim[0] } else { column.len() }
+            let col_rows = if column.classes.contains("data.frame") { frame_rows(column) }
+                else if !column.dim.is_empty() { column.dim[0] }
+                else { column.len() }
             if col_rows != n { fail Error { message: "new columns would leave holes after existing columns" } }
         }
         return result
