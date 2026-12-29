@@ -123,3 +123,16 @@ test "inspecting and tracing a compact vector leaves its alias unchanged" {
     assert s.integer_elt(x,0)? == 1
     s.unprotect(1)?
 }
+
+test "loop subscripts copy the list spine while preserving untouched SEXP children" {
+    let s = Session.new()
+    let _ = s.run("x <- list(raw(2048),list(2L),3L); old <- x; i <- 2L; x[[i]][[1]] <- 9L")?
+    let .Some(x) = binding_handle(s.runtime,0,"x") else { assert false; return }
+    let .Some(old) = binding_handle(s.runtime,0,"old") else { assert false; return }
+    assert x != old
+    assert s.vector_elt(x,0)? == s.vector_elt(old,0)?
+    assert s.vector_elt(x,1)? != s.vector_elt(old,1)?
+    s.collect_garbage()
+    assert s.run("c(x[[i]][[1]],old[[i]][[1]])")?.nums == [9.0,2.0]
+    assert s.run("n <- 0L; makeActiveBinding('index',function() { n <<- n+1L; 3L },.GlobalEnv); x[[index]] <- 7L; c(n,x[[index]],n)")?.nums == [1.0,7.0,2.0]
+}

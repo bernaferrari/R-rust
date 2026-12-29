@@ -1,0 +1,34 @@
+namespace rblood
+
+// These scripts normally receive files or bindings from an embedding host.
+// Keep the fixture sources unchanged and give each test a fresh guest disk.
+test "GNU bytecode strings survive mutation of related values and closure bodies" {
+    provide { std.sys.Host } {
+        let dir = "../crates/r-runtime/tests/fixtures"
+        let s = Session.new()
+        s.write_file("literals.rds",std.sys.Fs.read("$dir/gnu-bytecode-string-literals.rds")?)?
+        let _ = s.run("functions <- readRDS('literals.rds')")?
+        assert s.run(std.sys.Fs.read_text("$dir/bytecode-string-cow-public-contract.R")?)?.nums == [1.0]
+    }
+}
+
+test "compiled closures and captured environments round trip on the guest disk" {
+    provide { std.sys.Host } {
+        let dir = "crates/r-runtime/tests/fixtures"
+        let s = Session.new()
+        let _ = s.run("invisible(dir.create('$dir',recursive=TRUE))")?
+        let _ = s.run(std.sys.Fs.read_text("../$dir/generate-compiled-closures.R")?)?
+        assert s.run("a <- readRDS('$dir/gnu-compiled-closure.rds'); b <- readRDS('$dir/gnu-compiled-captured.rds'); gc(); c(a(3),a(-5),b(),b(4))")?.nums == [10.0,3.0,9.0,22.0]
+    }
+}
+
+test "stats exports and imports follow the package namespace across reattachment" {
+    provide { std.sys.Host } {
+        let s = Session.new()
+        let script = std.sys.Fs.read_text("../crates/r-runtime/tests/fixtures/stats-namespace-public-contract.R")?
+        let _ = s.run("library(stats)")?
+        assert s.run(script)?.nums == [1.0]
+        assert s.run("is.function(stats:::t.test.default)")?.nums == [1.0]
+        assert (try s.run("stats::t.test.default")).is_err()
+    }
+}

@@ -325,10 +325,6 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("reshape", "function(data, varying = NULL, v.names = NULL, timevar = \"time\", idvar = \"id\", ids = 1L:NROW(data), times = seq_along(varying[[1L]]), drop = NULL, direction, new.row.names = NULL, sep = \".\", split = if (sep == \"\") list(regexp = \"[A-Za-z][0-9]\", include = TRUE) else list(regexp = sep, include = FALSE, fixed = TRUE)) { if (!is.data.frame(data)) data <- as.data.frame(data); if (missing(direction)) stop(\"'direction' must be specified\"); if (direction == \"long\") { if (is.null(varying)) stop(\"no 'varying' specified\"); if (!is.list(varying)) varying <- list(varying); if (is.null(v.names)) v.names <- paste0(\"v\", seq_along(varying)); nt <- length(varying[[1L]]); nr <- nrow(data); out <- data[rep(seq_len(nr), nt), setdiff(names(data), unlist(varying)), drop = FALSE]; out[[timevar]] <- rep(times, each = nr); for (k in seq_along(varying)) out[[v.names[k]]] <- unlist(data[varying[[k]]], use.names = FALSE); if (!(idvar %in% names(out))) out[[idvar]] <- rep(ids, nt); rownames(out) <- if (is.null(new.row.names)) seq_len(nrow(out)) else new.row.names; out } else if (direction == \"wide\") { u_ids <- unique(data[[idvar]]); u_times <- unique(data[[timevar]]); vcols <- if (is.null(v.names)) setdiff(names(data), c(idvar, timevar)) else v.names; out <- data.frame(id = u_ids, stringsAsFactors = FALSE); names(out) <- idvar; for (t in u_times) { sub <- data[data[[timevar]] == t, , drop = FALSE]; idx <- match(u_ids, sub[[idvar]]); for (vc in vcols) out[[paste(vc, t, sep = sep)]] <- sub[[vc]][idx] }; out } else stop(\"invalid 'direction'\") }"),
                 ("free1way", "function(y, ...) kruskal.test(y, ...)"),
                 ("power.free1way.test", "function(n = NULL, prob = NULL, alloc_ratio = 1, blocks = 1, strata_ratio = 1, delta = 0, mu = 0, sig.level = 0.05, power = NULL, ...) { list(n = n, power = power, sig.level = sig.level) }"),
-                ("wilcox.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, exact = NULL, correct = TRUE, conf.int = FALSE, conf.level = 0.95, tol.root = 1e-4, digits.rank = Inf, ...) wilcox.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, exact = exact, correct = correct, conf.int = conf.int, conf.level = conf.level, tol.root = tol.root, digits.rank = digits.rank, ...)"),
-                ("t.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95, ...) t.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, var.equal = var.equal, conf.level = conf.level, ...)"),
-                ("cor.test.default", "function(x, y, alternative = c(\"two.sided\", \"less\", \"greater\"), method = c(\"pearson\", \"kendall\", \"spearman\"), exact = NULL, conf.level = 0.95, continuity = FALSE, ...) cor.test(x = x, y = y, alternative = alternative, method = method, exact = exact, conf.level = conf.level, continuity = continuity, ...)"),
-                ("ks.test.default", "function(x, y, ..., alternative = c(\"two.sided\", \"less\", \"greater\"), exact = NULL, simulate.p.value = FALSE, B = 2000) ks.test(x = x, y = y, ..., alternative = alternative, exact = exact, simulate.p.value = simulate.p.value, B = B)"),
             ]
             for (sym, src) in stats_defs {
                 if !s.frames[ns.scope].locals.contains(sym) {
@@ -336,6 +332,17 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                     store_local(mut s, ns.scope, sym, move fval)?
                 }
                 if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+            // These S3 implementations live in the namespace, not its export table.
+            let private_methods = [
+                ("wilcox.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, exact = NULL, correct = TRUE, conf.int = FALSE, conf.level = 0.95, tol.root = 1e-4, digits.rank = Inf, ...) wilcox.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, exact = exact, correct = correct, conf.int = conf.int, conf.level = conf.level, tol.root = tol.root, digits.rank = digits.rank, ...)"),
+                ("t.test.default", "function(x, y = NULL, alternative = c(\"two.sided\", \"less\", \"greater\"), mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95, ...) t.test(x = x, y = y, alternative = alternative, mu = mu, paired = paired, var.equal = var.equal, conf.level = conf.level, ...)"),
+                ("cor.test.default", "function(x, y, alternative = c(\"two.sided\", \"less\", \"greater\"), method = c(\"pearson\", \"kendall\", \"spearman\"), exact = NULL, conf.level = 0.95, continuity = FALSE, ...) cor.test(x = x, y = y, alternative = alternative, method = method, exact = exact, conf.level = conf.level, continuity = continuity, ...)"),
+                ("ks.test.default", "function(x, y, ..., alternative = c(\"two.sided\", \"less\", \"greater\"), exact = NULL, simulate.p.value = FALSE, B = 2000) ks.test(x = x, y = y, ..., alternative = alternative, exact = exact, simulate.p.value = simulate.p.value, B = B)"),
+            ]
+            for (sym, src) in private_methods {
+                let method = eval_text(mut s,ns.scope,src)?
+                store_local(mut s,ns.scope,sym,move method)?
             }
             let ops_ts_src = "function(e1, e2) { if (missing(e2)) NextMethod(.Generic) else if (any(!nzchar(.Method))) NextMethod(.Generic) else { nc1 <- NCOL(e1); nc2 <- NCOL(e2); e12 <- ts.intersect(e1, e2); if (is.null(e12)) { e1 <- if (is.matrix(e1)) e1[0L, , drop = FALSE] else e1[0L]; e2 <- if (is.matrix(e2)) e2[0L, , drop = FALSE] else e2[0L] } else { e1 <- if (is.matrix(e1)) e12[, 1L:nc1, drop = FALSE] else e12[, 1L]; e2 <- if (is.matrix(e2)) e12[, nc1 + (1L:nc2), drop = FALSE] else e12[, nc1 + 1L] }; NextMethod(.Generic) } }"
             let ops_ts = eval_text(mut s, ns.scope, ops_ts_src)?
@@ -369,7 +376,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             ]
             package_import(mut s, mut ns, PackageImport { provider: "graphics", only: gfx_only }, ipaths)?
             let grd_only: Vec<str> = [
-                "as.graphicsAnnot","colorRamp","colorRampPalette","dev.cur","dev.flush","dev.hold","dev.interactive","dev.new","dev.set",
+                "as.graphicsAnnot","dev.cur","dev.flush","dev.hold","dev.interactive","dev.new","dev.set",
                 "devAskNewPage","extendrange","n2mfrow","palette","xy.coords",
             ]
             package_import(mut s, mut ns, PackageImport { provider: "grDevices", only: grd_only }, ipaths)?
@@ -490,7 +497,7 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
         (s.frames[ns.scope].locals.contains(key) || s.frames[ns.imports].locals.contains(key)) {
         return lookup_symbol(mut s,ns.scope,key,false)?
     }
-    if ns.standard && ns.name != "datasets" && base_symbol(key) {
+    if ns.standard && ns.name != "datasets" && !s.frames[ns.scope].locals.contains(key) && base_symbol(key) {
         return lookup_symbol(mut s,2,key,false)?
     }
     if internal { fail Error { message: "object '$key' not found" } }

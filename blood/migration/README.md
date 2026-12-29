@@ -2,11 +2,12 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 461 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 465 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
-updated local variable after stepping. Lint reported 114 warnings and no
+updated local variable after stepping. Lint reported 121 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
-callers, seven concern cloning in loops and five concern catch-all handlers.
+callers, 11 concern cloning in loops, seven concern error handling and one
+concerns an unused local.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -19,11 +20,20 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 88 of 110 runtime fixture scripts and 33 of 69
+The standalone CLI completed 106 of 110 runtime fixture scripts and 39 of 69
 upstream scripts with exit status zero. Four of the latter exited early on
 the offline DNS check. These counts measure script exits with no preloaded
 harness and a 28-second per-script timeout. They do not compare output.
-`s4-class-name-quota.R`, `reg-large.R` and `utf8.R` timed out.
+`reg-large.R` and `utf8.R` timed out.
+
+After the recent data frame, modeling, package and I/O changes, 104 runtime
+scripts passed. Keeping private stats methods out of the export table and
+sharing unchanged SEXP children on scalar-index list updates brought the
+count to 106. The S4 class-name stress script now finishes in under a second.
+Two more scripts pass in embedded tests with their required inputs, the
+GNU bytecode string fixture and a guest directory for compiled closures.
+The remaining two expect a LOESS source file and a compiled callback library,
+respectively.
 
 The printing changes added six successful scripts covering callbacks on
 attributes and list elements, print methods, matrix labels, tables, digits

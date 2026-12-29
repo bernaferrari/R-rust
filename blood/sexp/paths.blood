@@ -1,6 +1,26 @@
 namespace rblood
 
-// A literal subscript has no effects and cannot invoke a user callback.
+// A direct scalar binding, like a literal, can be read without running R.
+// Only dense numerics qualify. Active bindings, unforced promises and
+// ALTREP callbacks must stay on the evaluator's normal argument path.
+priv fn direct_index(s: Runtime, env: u64, node: u64) -> Option<u64> {
+    let sub = s.code[node]
+    let k = if sub.kind is .Number | .Integer {
+        let .Ok(n) = try std.num.parse_f64(sub.text) else { return .None }
+        n
+    } else {
+        let .Some(h) = stored_symbol(s,env,node) else { return .None }
+        if h.is_nil() || !heap_valid(s.heap,h) || s.heap.metadata.contains(h.slot) { return .None }
+        match s.heap.slots[h.slot-1].payload {
+            .Integer(values) if values.len() == 1 => values[0].to_f64()
+            .Real(values) if values.len() == 1 => values[0]
+            _ => return .None
+        }
+    }
+    if !k.is_finite() || k != k.trunc() || k < 1.0 || k > MAX_LENGTH.to_f64() { return .None }
+    .Some(k.to_u64()-1)
+}
+
 // Reject partial matching, classed objects, deletion, extensions and custom
 // accessors here, before allocating anything or evaluating any index twice.
 priv fn list_path_index(s: Runtime, env: u64, x: Sexp, node: rblood.syntax.Node, writing: bool) -> Option<u64> {
@@ -21,10 +41,8 @@ priv fn list_path_index(s: Runtime, env: u64, x: Sexp, node: rblood.syntax.Node,
             return .Some(i)
         }
     }
-    if keyed || !(sub.kind is .Number | .Integer) { return .None }
-    let .Ok(k) = try std.num.parse_f64(sub.text) else { return .None }
-    if !k.is_finite() || k != k.trunc() || k < 1.0 || k > MAX_LENGTH.to_f64() { return .None }
-    .Some(k.to_u64()-1)
+    if keyed { return .None }
+    direct_index(s,env,node.args[2])
 }
 
 priv fn replace_list_path(mut s: Runtime, env: u64, target: u64, key: str, object: Sexp,
