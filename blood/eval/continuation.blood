@@ -48,6 +48,15 @@ priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, 
         build_function(mut s, 2, params, body)?
     } else if name == "close.txtProgressBar" {
         eval_text(mut s,2,"function(con, ...) { con$$kill(); invisible(NULL) }")?
+    } else if name == "quantile" {
+        let _ = install_base_wrapper(mut s, "quantile.default")?
+        eval_text(mut s,2,"function(x, ...) UseMethod(\"quantile\")")?
+    } else if name == "quantile.default" {
+        let params = Value { kind: .List, pairlist: true, names: ["x", "probs", "na.rm", "names", "type", "digits", "..."], items: [Value { kind: .Missing }, as_call([symbol("seq"), number(0.0), number(1.0), number(0.25)], [])?, logical(false), logical(true), integer(7), integer(7), Value { kind: .Missing }] }
+        let call_named = as_call([Value { kind: .Builtin, strings: ["quantile"] }, symbol("x"), symbol("probs"), symbol("na.rm"), symbol("names"), symbol("type"), symbol("digits")], ["", "", "probs", "na.rm", "names", "type", "digits"])?
+        let call_unnamed = as_call([Value { kind: .Builtin, strings: ["quantile"] }, symbol("x"), symbol("probs"), symbol("na.rm"), logical(false), symbol("type")], ["", "", "probs", "na.rm", "names", "type"])?
+        let body = as_call([symbol("if"), symbol("names"), move call_named, move call_unnamed], [])?
+        build_function(mut s, 2, params, body)?
     } else {
         let params = Value { kind: .List,pairlist: true,names: ["x"],items: [Value { kind: .Missing }] }
         if name == "try" {

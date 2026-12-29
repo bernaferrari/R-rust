@@ -391,7 +391,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
     if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
     if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" { return install_print_method(mut s,name)? }
-    if name is "alist" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" { return install_base_wrapper(mut s,name)? }
+    if name is "alist" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "difftime" { return install_difftime(mut s)? }
     if name == "mean" { return install_mean(mut s)? }
@@ -401,7 +401,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let utils_ns = package_load(mut s, "utils", paths)?
         return lookup_symbol(mut s, utils_ns.scope, "data", false)?
     }
-    if name is "citation" | "bibentry" | "person" | "strcapture" {
+    if name is "citation" | "bibentry" | "person" | "strcapture" | "ls.str" | "lsf.str" {
         package_library_setup(mut s)?
         let paths = s.lib_paths.clone()
         let utils_ns = package_load(mut s, "utils", paths)?

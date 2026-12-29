@@ -30,7 +30,9 @@ priv fn cal_combine(x: Value, args: Vec<Value>, names: Vec<str>, lt: bool, today
 
 priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Error } {
     if v.items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
-    let src = cal_balance(v, false, true)?
+    let was_balanced = v.attrs.get_view("balanced") is .Some(bv) &&
+        bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+    let src = cal_balance(v, true, false)?
     let n = cal_lt_length(src)
     let indices = subscripts(index,n,src.items[5].names)?
     if single && (indices.len() != 1 || indices[0] >= n) {
@@ -39,7 +41,17 @@ priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Err
         }
         fail Error { message: "subscript out of bounds" }
     }
-    let out = Value { kind: .List, names: src.names.clone(), classes: src.classes.clone(), attrs: src.attrs.clone() }
+    let any_na = false
+    if !single {
+        for i in indices {
+            if i == NA_INDEX || i >= n { any_na = true; break }
+        }
+    }
+    let out = Value { kind: .List, names: src.names.clone(), classes: v.classes.clone() }
+    if v.attrs.get_view("tzone") is .Some(tz) {
+        out.attrs.insert("tzone", tz.to_owned())
+    }
+    out.attrs.insert("balanced", if was_balanced && !any_na { logical(true) } else { missing(.Logical) })
     for col in src.items {
         let selected: Vec<u64> = []
         for i in indices {
@@ -101,6 +113,40 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
     }
     if lt && op is "[" | "[[" && args.len() > 1 { return cal_lt_subset(args[0],args[1],op == "[[")? }
     if lt && op is "[<-" | "[[<-" && args.len() == 3 { return cal_lt_replace(op,args)? }
+    if op == "length<-" {
+        if args.len() < 2 { fail Error { message: "missing replacement value" } }
+        let val = args[1]
+        if !val.is_numeric() || val.len() != 1 || val.is_na(0) || val.numeric_at(0) < 0.0 || !val.numeric_at(0).is_finite() {
+            fail Error { message: "invalid value" }
+        }
+        let target_n = val.numeric_at(0).trunc().to_u64()
+        let len_val = integer(target_n.to_i64())
+        if lt {
+            let old_len = cal_lt_length(args[0])
+            let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+                bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+            let filled = cal_balance(args[0], true, false)?
+            for k in 0..filled.items.len() {
+                let comp = vector_metadata("length<-", [filled.items[k].clone(), len_val.clone()], [])?
+                filled.items[k] = move comp
+            }
+            filled.classes = args[0].classes.clone()
+            filled.names = args[0].names.clone()
+            filled.attrs.clear()
+            if args[0].attrs.get_view("tzone") is .Some(tz) {
+                filled.attrs.insert("tzone", tz.to_owned())
+            }
+            filled.attrs.insert("balanced", if was_balanced && target_n <= old_len { logical(true) } else { missing(.Logical) })
+            return filled
+        }
+        let resized = vector_metadata("length<-", [args[0].clone(), len_val], [])?
+        resized.classes = args[0].classes.clone()
+        resized.attrs.clear()
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            resized.attrs.insert("tzone", tz.to_owned())
+        }
+        return resized
+    }
     let x = cal_atomic(args[0])
     let duration = x.classes.contains("difftime")
     match op {
@@ -168,26 +214,33 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
 // Keeping the fraction separate avoids rounding late dates to the next day.
 // Past 2^53 a double cannot even distinguish consecutive integral seconds.
 priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
-    let zone = cal_attr(args[0],"tzone","UTC")
+    let lhs_tz = cal_attr(args[0],"tzone","")
+    let zone = if lhs_tz.is_empty() { "UTC" } else { lhs_tz.clone() }
     let rhs = args[2]
+    let rhs_tz = cal_attr(rhs,"tzone","")
     let source = if rhs.classes.contains("POSIXlt") {
-        let parts = cal_filled(rhs)?
-        let fractions: Vec<f64> = []
-        for i in 0..parts.items[0].nums.len() {
-            let f = parts.items[0].nums[i]
-            fractions.push(f-f.floor())
-            parts.items[0].nums[i] = f.floor()
-        }
-        let seconds = cal_atomic(parts)
-        let converted = cal_to_lt(seconds,zone)
-        for i in 0..std.num.min(fractions.len(),seconds.len()) {
-            if seconds.nums[i].abs() < 9007199254740992.0 {
-                converted.items[0].nums[i] += fractions[i]
+        if rhs_tz == lhs_tz {
+            cal_balance(rhs, true, false)?
+        } else {
+            let parts = cal_filled(rhs)?
+            let fractions: Vec<f64> = []
+            for i in 0..parts.items[0].nums.len() {
+                let f = parts.items[0].nums[i]
+                fractions.push(f-f.floor())
+                parts.items[0].nums[i] = f.floor()
             }
+            let seconds = cal_atomic(parts)
+            let converted = cal_to_lt(seconds,zone)
+            for i in 0..std.num.min(fractions.len(),seconds.len()) {
+                if seconds.nums[i].abs() < 9007199254740992.0 {
+                    converted.items[0].nums[i] += fractions[i]
+                }
+            }
+            converted
         }
-        converted
     } else { cal_to_lt(rhs,zone) }
-    let out = cal_balance(args[0], false, true)?
+    let out = cal_balance(args[0], true, false)?
+    out.classes = args[0].classes.clone()
     if out.items.len() == 9 && source.items.len() == 11 {
         source.items.truncate(9)
         source.names.truncate(9)

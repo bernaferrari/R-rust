@@ -7,13 +7,9 @@ priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -
     let p = args[j]
     if p.len() == 0 || !p.is_numeric() { fail Error { message: "invalid probabilities" } }
     let total: f64 = 0.0
-    let comp: f64 = 0.0
     for k in 0..p.len() {
         if p.is_na(k) || !p.nums[k].is_finite() || p.nums[k] < 0.0 { fail Error { message: "invalid probabilities" } }
-        let y = p.nums[k] - comp
-        let t = total + y
-        comp = (t - total) - y
-        total = t
+        if p.nums[k] > 0.0 { total += p.nums[k] }
     }
     if total <= 0.0 || !total.is_finite() { fail Error { message: "too few positive probabilities" } }
     let probs: Vec<f64> = Vec.from_fn(p.len()) { k => p.nums[k] / total }

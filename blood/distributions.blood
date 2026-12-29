@@ -813,6 +813,8 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
                 let (e_hi, e_lo) = prob_deviance_dd(x, a)
                 let (s_hi, s_lo) = dd_add((-e_hi, -e_lo), (-prob_stirling(x), 0.0))
                 s_hi.exp() * s_lo.exp() / (2.0 * std.f64.PI * x).sqrt()
+            } else if family == .Poisson && density && !logged && x == a && x >= 1e100 && x.is_finite() {
+                (0.398942280401432677939946059934 / x.sqrt()) * (-prob_stirling(x)).exp()
             } else if family == .Gamma && density && !logged && a >= 8.0 && a <= 1e100 && x > 0.0 && b > 0.0 && x / b <= 1e100 && x / b >= 1e-100 {
                 let s = x / b
                 let (e_hi, e_lo) = prob_deviance_dd(a, s)

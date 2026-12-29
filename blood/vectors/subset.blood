@@ -508,27 +508,32 @@ priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
     if n > MAX_LENGTH / x.dim.len() || sub.len() != n*x.dim.len() {
         fail Error { message: "invalid subscript matrix" }
     }
-    let positions: Vec<u64> = Vec.filled(n, 0)
-    let omit = Vec.filled(n, false)
-    for axis in 0..x.dim.len() {
-        let labels = if sub.kind == .Character { axis_labels(x,axis) } else { [] }
-        for i in 0..n {
+    let labels_per_axis: Vec<Vec<str>> = []
+    if sub.kind == .Character {
+        for axis in 0..x.dim.len() {
+            labels_per_axis.push(axis_labels(x,axis))
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..n {
+        let pos: u64 = 0
+        let omit = false
+        for axis in 0..x.dim.len() {
             let k = axis*n+i
             if k >= sub.len() { fail Error { message: "invalid subscript matrix" } }
-            if sub.is_na(k) || sub.is_nan(k) { positions[i] = NA_INDEX; continue }
-            let offset = if sub.kind == .Character { name_index(labels, sub.strings[k], false) }
+            if sub.is_na(k) || sub.is_nan(k) { pos = NA_INDEX; break }
+            let offset = if sub.kind == .Character { name_index(labels_per_axis[axis], sub.strings[k], false) }
                 else {
                     let v = sub.numeric_at(k).trunc()
-                    if v == 0.0 { omit[i] = true; continue }
                     if v < 0.0 { fail Error { message: "negative values are not allowed in a matrix subscript" } }
+                    if v == 0.0 { omit = true; break }
                     if v > x.dim[axis].to_f64() { fail Error { message: "subscript out of bounds" } }
                     v.to_u64()-1
                 }
             if offset >= x.dim[axis] { fail Error { message: "subscript out of bounds" } }
-            if positions[i] != NA_INDEX { positions[i] += offset*strides[axis] }
+            pos += offset*strides[axis]
         }
+        if !omit { out.push(pos) }
     }
-    let out: Vec<u64> = []
-    for i in 0..n { if !omit[i] { out.push(positions[i]) } }
     out
 }

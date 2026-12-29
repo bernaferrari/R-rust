@@ -33,6 +33,25 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
         let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 })
         let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
         file_cat(mut s.heap.files,std.path.join(root,"DESCRIPTION"),description,false)?
+        if pkg == "datasets" {
+            let data_dir = std.path.join(root,"data")
+            if entry_id(s.heap.files,data_dir).is_none() {
+                let _ = add_entry(mut s.heap.files,data_dir,FileEntry { directory: true, mode: 493 })
+            }
+            if dataset(mut s,"morley")? is .Some(m) && m.kind == .List && m.items.len() >= 3 {
+                let text = "    Expt  Run  Speed\n"
+                let rn_opt = m.attrs.get_view("row.names")
+                let nrows = m.items[0].len()
+                for i in 0..nrows {
+                    let rn = if rn_opt is .Some(rv) && i < rv.len() { rv.text(i) } else { "${i + 1}" }
+                    let expt = m.items[0].numeric_at(i).to_i64()
+                    let run = m.items[1].numeric_at(i).to_i64()
+                    let speed = m.items[2].numeric_at(i).to_i64()
+                    text.push("$rn    $expt    $run    $speed\n")
+                }
+                file_cat(mut s.heap.files,std.path.join(data_dir,"morley.tab"),text,false)?
+            }
+        }
     }
     if !s.lib_paths.contains(PACKAGE_LIBRARY) { s.lib_paths.push(PACKAGE_LIBRARY.clone()) }
     s.packages.initialized = true

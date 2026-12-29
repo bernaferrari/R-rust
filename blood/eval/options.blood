@@ -101,7 +101,12 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         sub_args[ib] = move cb
         return equal_values(sub_args, names)?
     }
-    if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
+    if a.len() != b.len() {
+        if a.is_numeric() && b.is_numeric() {
+            return string("Numeric: lengths (${a.len()}, ${b.len()}) differ")
+        }
+        return string("Lengths (${a.len()}, ${b.len()}) differ")
+    }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
     if a.kind == .List && b.kind == .List {

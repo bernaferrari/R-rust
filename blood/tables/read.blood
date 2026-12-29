@@ -497,6 +497,7 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         }
     }
     let has_row_names = false
+    let row_name_col: Vec<str> = []
     for r in start_row..raw_rows.len() {
         let rline = raw_rows[r].0
         let fields = raw_rows[r].1
@@ -507,6 +508,7 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         if header && fields.len() == columns.len() + 1 {
             row_offset = 1
             has_row_names = true
+            row_name_col.push(fields[0].clone())
         }
         if row_offset == 0 && (fields.len() > columns.len() || (!fill && fields.len() != columns.len())) {
             fail Error { message: "line $rline did not have ${columns.len()} elements" }
@@ -535,7 +537,11 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
         labels = move repaired
     }
     let out = Value { kind: .List, classes: ["data.frame"] }
-    out.attrs.insert("row.names", row_numbers(n))
+    if has_row_names && row_name_col.len() == n {
+        out.attrs.insert("row.names", Value { kind: .Character, strings: row_name_col })
+    } else {
+        out.attrs.insert("row.names", row_numbers(n))
+    }
     for j in 0..columns.len() {
         let requested = "NA"
         if classes is .Some(i) && args[i].len() > 0 {
