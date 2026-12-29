@@ -147,7 +147,9 @@ priv fn cal_coerce(x: Value, date: bool, lt: bool, tz: str, format: str, origin:
         let stamp = CalStamp { seconds: 0.0 }
         if !na && (x.kind is .Character || x.classes.contains("factor")) {
             let text = if x.classes.contains("factor") { factor_label(x,i) } else { x.text(i) }
-            let parsed = cal_read_time(text,mut selected,parse_zone,today,date,format.is_empty())
+            let elem_fmt = if format.is_empty() { "" } else { selected.clone() }
+            let parsed = cal_read_time(text,mut elem_fmt,parse_zone,today,date,format.is_empty())
+            if !format.is_empty() { selected = move elem_fmt }
             if parsed is .Some(value) { stamp = value }
             else {
                 if first && format.is_empty() && !text.is_empty() {

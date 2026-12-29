@@ -273,7 +273,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("xyinch", "function(xy = 1, warn.log = TRUE) { xy <- rep_len(xy, 2L); c(xinch(xy[1L], warn.log), yinch(xy[2L], warn.log)) }"),
                 ("co.intervals", "function(x, number = 6, overlap = 0.5) { x <- sort(x[!is.na(x)]); n <- length(x); r <- n / (number * (1 - overlap) + overlap); ii <- 0:(number - 1); x1 <- x[round(1 + ii * r * (1 - overlap))]; xr <- x[round(r + ii * r * (1 - overlap))]; keep <- c(TRUE, diff(x1) > 0 | diff(xr) > 0); j.gt.0 <- xr[keep] > x1[keep]; cbind(x1[keep] - 0.5 * (!j.gt.0), xr[keep] + 0.5 * (!j.gt.0)) }"),
                 ("panel.smooth", "function(x, y, col = par(\"col\"), bg = NA, pch = par(\"pch\"), cex = 1, col.smooth = 2, span = 2/3, iter = 3, ...) { points(x, y, pch = pch, col = col, bg = bg, cex = cex); ok <- is.finite(x) & is.finite(y); if (any(ok)) lines(stats::lowess(x[ok], y[ok], f = span, iter = iter), col = col.smooth, ...) }"),
-                ("plot.function", "function(x, y = 0, to = 1, from = y, xlim = NULL, ylab = NULL, ...) curve(expr = x, from = from, to = to, xlim = xlim, ylab = ylab, ...)"),
+                ("plot.function", "function(x, y = 0, to = 1, from = y, xlim = NULL, ylab = NULL, ...) { if (missing(y) && missing(from) && !is.null(xlim)) { from <- xlim[1L]; to <- xlim[2L] }; curve(expr = x, from = from, to = to, xlim = xlim, ylab = ylab, ...) }"),
                 ("strwidth", "function(s, units = \"user\", cex = NULL, ...) nchar(as.character(s), type = \"width\") * 0.01"),
                 ("strheight", "function(s, units = \"user\", cex = NULL, ...) rep_len(0.02, length(s))"),
                 ("image", "function(x, ...) UseMethod(\"image\")"),
@@ -310,7 +310,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             for (sym, src) in gfx_defs {
                 if !s.frames[ns.scope].locals.contains(sym) {
                     let fval = eval_text(mut s, ns.scope, src)?
-                    if sym is "contour.default" | "pairs.default" | "plot.design" {
+                    if sym is "contour.default" | "pairs.default" | "plot.design" | "plot.function" {
                         ns.methods.insert(sym.clone(), fval.clone())
                     }
                     store_local(mut s, ns.scope, sym, move fval)?

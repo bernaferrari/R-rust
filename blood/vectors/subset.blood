@@ -322,6 +322,13 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
+    if v.kind == .Null && name == "[<-" {
+        let rhs = args[args.len() - 1]
+        if rhs.len() == 0 { return Value {} }
+        let promoted = args.clone()
+        promoted[0] = Value { kind: rhs.kind }
+        return replace_subset(name, promoted)?
+    }
     if v.kind == .Null && (name == "[[<-" || name == "$<-") {
         let promoted = args.clone()
         promoted[0] = Value { kind: .List }

@@ -258,3 +258,12 @@ test "aggregate POSIXct, pbinom C_pbinom getAnywhere, symbol [[/[[<-, setGeneric
     assert s.run("f <- function(...) length(list(...)); setGeneric('f'); f <- function(x) x; setGeneric('f'); setMethod('f', signature('NULL'), function(x) NULL); err <- tryCatch(f(stop('this is mentioned')), error = identity); identical(err$$message, \"error in evaluating the argument 'x' in selecting a method for function 'f': this is mentioned\")")?.nums == [1.0]
     assert s.run("plot(1:4); lo <- legend(2, 2, substitute(hat(theta) == that, list(that = pi))); length(lo$$text$$x) == 1L")?.nums == [1.0]
 }
+
+test "POSIXlt mixed formats, options(NULL), NULL [<-, S4 oldClass new/as, and plot.function" {
+    let s = Session.new()
+    assert s.run("x <- c('2001-02-03', '2001-02-03 04:05'); identical(as.POSIXlt(x), rev(as.POSIXlt(rev(x))))")?.nums == [1.0]
+    assert s.run("identical(options(list()), options(NULL))")?.nums == [1.0]
+    assert s.run("NUL <- NULL; NUL[3] <- integer(0); NUL[, 2] <- character(); NUL[3, 4, 5] <- list(); is.null(NUL)")?.nums == [1.0]
+    assert s.run("NUL <- NULL; NUL[character()] <- 'A'; identical(NUL, character())")?.nums == [1.0]
+    assert s.run("library(graphics); plot(cos, xlim = c(-5, 5), n = 11, axes = FALSE); TRUE")?.nums == [1.0]
+}

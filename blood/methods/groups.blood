@@ -92,6 +92,9 @@ priv fn builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         if first == args.len() { return .None }
     }
     let classes = dispatch_classes(s,args[first])
+    if classes.is_empty() && name == "plot" && args[first].kind is .Closure | .Builtin {
+        classes = ["function"]
+    }
     if classes.is_empty() && args[first].kind == .List &&
         (name is "vcov" | "rstandard" | "rstudent" | "cooks.distance" | "dffits" |
             "confint" | "sigma" | "deviance" | "df.residual" | "nobs" | "AIC" | "BIC" |

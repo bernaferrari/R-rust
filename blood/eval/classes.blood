@@ -139,7 +139,7 @@ priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: Clas
         if !label.is_empty() && !assigned.insert(label.clone()) {
             fail Error { message:"slot '$label' was supplied more than once" }
         }
-        if label.is_empty() && args[i].s4 {
+        if label.is_empty() && (args[i].s4 || (!args[i].classes.is_empty() && extends_class(s, key, args[i].classes[0]))) {
             let base = args[i].classes.get_cloned(0) ?? ""
             if !extends_class(s,key,base) { fail Error { message:"unnamed object of class '$base' is not a superclass of '$key'" } }
             for field in def.slots {
