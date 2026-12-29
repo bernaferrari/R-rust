@@ -21,14 +21,41 @@ priv fn cal_step_unit(unit: str, n: f64) -> CalStep fails { Error } {
     CalStep { seconds: n * cal_unit_seconds(unit)?, local: unit is "DSTday" | "DSTdays" }
 }
 
+priv fn cal_match_unit(raw: str, date: bool) -> str fails { Error } {
+    if raw.is_empty() { fail Error { message: "invalid string for 'by'" } }
+    let singulars: Vec<str> = if date {
+        ["day", "week", "month", "quarter", "year"]
+    } else {
+        ["sec", "min", "hour", "day", "week", "month", "year", "DSTday", "quarter"]
+    }
+    let plurals: Vec<str> = if date {
+        ["days", "weeks", "months", "quarters", "years"]
+    } else {
+        ["secs", "mins", "hours", "days", "weeks", "months", "years", "DSTdays", "quarters"]
+    }
+    for i in 0..plurals.len() {
+        if raw == plurals[i] || raw == singulars[i] { return plurals[i].clone() }
+    }
+    let matched = ""
+    let count: u64 = 0
+    for p in plurals {
+        if p.starts_with(raw) {
+            matched = p.clone()
+            count += 1
+        }
+    }
+    if count == 1 { return matched }
+    fail Error { message: "invalid string for 'by'" }
+}
+
 priv fn cal_step(by: Value, date: bool) -> CalStep fails { Error } {
     if by.kind == .Character {
         let text = by.text(0).trim()
         let fields = text.split(" ")
-        if date && !(fields[fields.len()-1] is "day" | "days" | "week" | "weeks" | "month" | "months" |
-                "quarter" | "quarters" | "year" | "years") { fail Error { message: "invalid string for 'by'" } }
-        if fields.len() == 1 { return cal_step_unit(fields[0],1.0)? }
-        return cal_step_unit(fields[fields.len()-1],std.num.parse_f64(fields[0]) ?? std.f64.NAN)?
+        if fields.is_empty() || fields.len() > 2 { fail Error { message: "invalid 'by' string" } }
+        let unit = cal_match_unit(fields[fields.len()-1], date)?
+        if fields.len() == 1 { return cal_step_unit(unit, 1.0)? }
+        return cal_step_unit(unit, std.num.parse_f64(fields[0]) ?? std.f64.NAN)?
     }
     if by.classes.contains("difftime") {
         return CalStep { seconds: cal_duration_value(by,"secs")?.nums.get_cloned(0) ?? 0.0 }
@@ -48,50 +75,99 @@ priv fn cal_advance(start: f64, step: CalStep, mult: i64, zone: str) -> f64 {
 }
 
 priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = cal_atomic(v)
+    let slots = match_evaluated(["from", "to", "by", "length.out", "along.with"], args, names)?
+    let from_idx = slots[0]
+    let to_idx = slots[1]
+    let by_idx = slots[2]
+    let count_idx = slots[3]
+    if count_idx.is_none() {
+        for i in 0..names.len() {
+            if names[i] == "length" && i < args.len() { count_idx = .Some(i); break }
+        }
+    }
+    let along_idx = slots[4]
+    if count_idx.is_none() && along_idx.is_some() { count_idx = along_idx }
+    let has_from = from_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_to = to_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_by = by_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let has_count = count_idx is .Some(i) && !(args[i].kind is .Null | .Missing)
+    let src_val = if from_idx is .Some(i) && has_from { args[i] }
+        else if to_idx is .Some(i) && has_to { args[i] }
+        else { v }
+    let x = cal_atomic(src_val)
     let date = x.classes.contains("Date")
-    let zone = cal_attr(x,"tzone","UTC")
+    let zone = cal_attr(x, "tzone", "UTC")
     let scale = if date { 86400.0 } else { 1.0 }
     let out = cal_template(x)
-    let start = cal_component(x,0) * scale
-    if x.len() != 1 || !cal_finite(start) { fail Error { message: "'from' must be of length 1 and finite" } }
-    let to = argument(names,"to",1)
-    let by = argument(names,"by",2)
-    let count = argument(names,"length.out",3)
-    if count.is_none() { count = argument(names,"length",std.u64.MAX) }
-    let along = argument(names,"along.with",4)
-    if count.is_none() && along.is_some() { count = along }
-    if by.is_some() && to.is_some() && count.is_some() {
-        fail Error { message: "given 'by', exactly two of 'to', 'from' and 'length.out' / 'along.with' must be specified" }
+    let specified: u64 = (if has_from { 1 } else { 0 }) + (if has_to { 1 } else { 0 }) +
+        (if has_by { 1 } else { 0 }) + (if has_count { 1 } else { 0 })
+    if !date {
+        if specified != 3 {
+            fail Error { message: "exactly three of 'to', 'from', 'by' and 'length.out' / 'along.with' must be specified" }
+        }
+    } else {
+        if specified == 4 {
+            fail Error { message: "given 'by', exactly two of 'to', 'from' and 'length.out' / 'along.with' must be specified" }
+        }
+        if specified < 2 {
+            fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
+        }
     }
-    let n = if along is .Some(j) { args[j].len() }
-        else if count is .Some(j) { checked_length(cal_component(args[j],0).ceil())? }
-        else { MAX_LENGTH }
+    if has_from && !is_calendar(args[from_idx ?? 0]) { fail Error { message: "'from' must be a date-time object" } }
+    if has_to && !is_calendar(args[to_idx ?? 0]) { fail Error { message: "'to' must be a date-time object" } }
+    let n: u64 = if along_idx is .Some(j) && !(args[j].kind is .Null | .Missing) { args[j].len() }
+        else if count_idx is .Some(j) && !(args[j].kind is .Null | .Missing) {
+            checked_length(cal_component(args[j], 0).ceil())?
+        } else { MAX_LENGTH }
     if n == 0 { return out }
-    if to.is_none() && count.is_none() { fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" } }
-    let end = if to is .Some(j) { cal_component(cal_atomic(args[j]),0)*scale } else { start }
+    if !has_from {
+        let end = cal_component(cal_atomic(args[to_idx ?? 0]), 0) * scale
+        if !cal_finite(end) { fail Error { message: "'to' must be a finite number" } }
+        let step = if by_idx is .Some(j) && has_by { cal_step(args[j], date)? }
+            else { CalStep { seconds: scale } }
+        let direction = if step.months == 0 { step.seconds } else { step.months.to_f64() }
+        if !direction.is_finite() || direction == 0.0 { fail Error { message: "invalid 'by' argument" } }
+        for i in 0..n {
+            let mult = -((n - 1 - i).to_i64())
+            let t = cal_advance(end, step, mult, zone)
+            if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
+            out.nums.push(t / scale)
+        }
+        if (!step.local || date) && (has_count || src_val.kind == .Integer) {
+            let all_int = true
+            for val in out.nums {
+                if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
+                    all_int = false; break
+                }
+            }
+            if all_int { out.kind = .Integer }
+        }
+        return out
+    }
+    let start = cal_component(x, 0) * scale
+    if x.len() != 1 || !cal_finite(start) { fail Error { message: "'from' must be of length 1 and finite" } }
+    let end = if to_idx is .Some(j) && has_to { cal_component(cal_atomic(args[j]), 0) * scale } else { start }
     if !cal_finite(end) { fail Error { message: "'to' must be a finite number" } }
-    let step = if by is .Some(j) { cal_step(args[j],date)? }
-        else if to.is_some() && count.is_some() && n > 1 { CalStep { seconds: (end-start)/(n-1).to_f64() } }
+    let step = if by_idx is .Some(j) && has_by { cal_step(args[j], date)? }
+        else if has_to && has_count && n > 1 { CalStep { seconds: (end - start) / (n - 1).to_f64() } }
         else { CalStep { seconds: if end < start { -scale } else { scale } } }
     let direction = if step.months == 0 { step.seconds } else { step.months.to_f64() }
-    if !direction.is_finite() || (direction == 0.0 && count.is_none()) { fail Error { message: "invalid '(to - from)/by'" } }
-    if (end - start) * direction < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
-    if count.is_none() && !step.local && (end - start)/direction >= MAX_LENGTH.to_f64() {
+    if !direction.is_finite() || (direction == 0.0 && !has_count) { fail Error { message: "invalid '(to - from)/by'" } }
+    if has_to && (end - start) * direction < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
+    if !has_count && !step.local && (end - start) / direction >= MAX_LENGTH.to_f64() {
         fail Error { message: "vector too large" }
     }
     for i in 0..n {
-        let t = cal_advance(start,step,i.to_i64(),zone)
-        if to.is_some() && count.is_none() && ((direction > 0.0 && t > end) || (direction < 0.0 && t < end)) { break }
+        let t = cal_advance(start, step, i.to_i64(), zone)
+        if has_to && !has_count && ((direction > 0.0 && t > end) || (direction < 0.0 && t < end)) { break }
         if !cal_finite(t) { fail Error { message: "calendar sequence out of range" } }
-        out.nums.push(t/scale)
+        out.nums.push(t / scale)
     }
-    if date && v.kind == .Integer {
+    if !step.local && ((has_count && !date) || src_val.kind == .Integer || (!date && has_to && has_count && !has_by)) {
         let all_int = true
         for val in out.nums {
             if !val.is_finite() || val != val.trunc() || val < -2147483647.0 || val > 2147483647.0 {
-                all_int = false
-                break
+                all_int = false; break
             }
         }
         if all_int { out.kind = .Integer }

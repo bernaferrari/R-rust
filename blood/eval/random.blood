@@ -138,6 +138,57 @@ priv fn sample_values(mut rng: Random, name: str, args: Vec<Value>, names: Vec<s
             fail Error { message: "too few positive probabilities", call: "sample.int(length(x), size, replace, prob)" }
         }
     }
+    if !weights.is_empty() && replace {
+        let total: f64 = 0.0
+        for w in weights { total += w }
+        let p: Vec<f64> = Vec.from_fn(n) { i => weights[i] / total }
+        let nc: u64 = 0
+        for i in 0..n {
+            if n.to_f64() * p[i] > 0.1 { nc += 1 }
+        }
+        if nc > 200 {
+            let hl: Vec<u64> = Vec.filled(n, 0)
+            let q: Vec<f64> = Vec.filled(n, 0.0)
+            let a: Vec<u64> = Vec.filled(n, 0)
+            let h_ptr: u64 = 0
+            let l_ptr: u64 = n
+            for i in 0..n {
+                q[i] = p[i] * n.to_f64()
+                if q[i] < 1.0 { hl[h_ptr] = i; h_ptr += 1 }
+                else { l_ptr -= 1; hl[l_ptr] = i }
+            }
+            if h_ptr > 0 && l_ptr < n {
+                for k in 0..(n - 1) {
+                    let i = hl[k]
+                    let j = hl[l_ptr]
+                    a[i] = j
+                    q[j] += q[i] - 1.0
+                    if q[j] < 1.0 { l_ptr += 1 }
+                    if l_ptr >= n { break }
+                }
+            }
+            for i in 0..n { q[i] += i.to_f64() }
+            let indices = Value { kind: .Integer, nums: Vec.with_capacity(size) }
+            for _ in 0..size {
+                let k: u64 = 0
+                let r_u: f64 = 0.0
+                if rng.rounding {
+                    r_u = uniform(mut rng) * n.to_f64()
+                    k = std.num.min(r_u.to_u64(), n - 1)
+                } else {
+                    k = draw_index(mut rng, n)
+                    r_u = k.to_f64() + uniform(mut rng)
+                }
+                let idx = if r_u < q[k] { k } else { a[k] }
+                indices.nums.push((idx + 1).to_f64())
+            }
+            if range { return indices }
+            let .Some(answer) = vectors("[", [x.clone(), indices], ["", ""])? else {
+                fail Error { message: "invalid sample" }
+            }
+            return answer
+        }
+    }
     let pool: Vec<u64> = []
     if !replace || !weights.is_empty() { pool = Vec.from_fn(n) { i => i } }
     if !weights.is_empty() {

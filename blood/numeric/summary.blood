@@ -165,7 +165,9 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
                 let ix = if parallel { i % x.len() } else { j }
                 if x.is_na(ix) { na = true; continue }
                 if kind == .Character {
-                    let s = x.text(ix)
+                    let s = if x.kind == .Logical {
+                        if x.nums[ix] != 0.0 { "1" } else { "0" }
+                    } else { x.text(ix) }
                     if !seen || (s > label) == maximum { label = s }
                 } else {
                     let v = x.nums[ix]

@@ -215,9 +215,10 @@ priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fail
 }
 
 priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value fails { Error } {
-    let out = Value { kind: .Integer, classes: ["factor"] }
-    if ordered || numeric_arg(args, names, "ordered", 4, 0.0) != 0.0 { out.classes = ["ordered", "factor"] }
     let data = args.get_cloned(0) ?? Value {}
+    let out = Value { kind: .Integer, classes: ["factor"] }
+    let ord_default = if data.classes.contains("ordered") { 1.0 } else { 0.0 }
+    if ordered || numeric_arg(args, names, "ordered", 4, ord_default) != 0.0 { out.classes = ["ordered", "factor"] }
     out.names = data.names.clone()
     let skip = if argument(names, "exclude", 3) is .Some(i) { coerce_vector(args[i], .Character) } else { missing(.Character) }
     let excluded: Set<str> = Set.new()

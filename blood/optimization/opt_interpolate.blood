@@ -46,6 +46,85 @@ priv fn opt_slopes(x: Vec<f64>, y: Vec<f64>, natural: bool) -> Vec<f64> {
     slopes
 }
 
+priv fn opt_match_method(raw: str, choices: Vec<str>) -> str fails { Error } {
+    for c in choices {
+        if raw == c { return c.clone() }
+    }
+    let found = ""
+    let count: u64 = 0
+    for c in choices {
+        if !raw.is_empty() && c.starts_with(raw) {
+            found = c.clone()
+            count += 1
+        }
+    }
+    if count == 1 { return found }
+    fail Error { message: "invalid interpolation method" }
+}
+
+// GNU R periodic_spline() from src/library/stats/src/splines.c (0-indexed).
+priv fn opt_periodic_slopes(x: Vec<f64>, y: Vec<f64>) -> Vec<f64> {
+    let n = x.len()
+    if n < 2 { return Vec.filled(n, 0.0) }
+    if n == 2 { return [0.0, 0.0] }
+    if n == 3 {
+        let b0 = -(y[0] - y[1]) * (x[0] - 2.0 * x[1] + x[2]) / (x[2] - x[1]) / (x[1] - x[0])
+        return [b0, b0, b0]
+    }
+    let nm1 = n - 1
+    let a: Vec<f64> = Vec.filled(n, 0.0)
+    let off: Vec<f64> = Vec.filled(n, 0.0)
+    let c: Vec<f64> = Vec.filled(n, 0.0)
+    let e: Vec<f64> = Vec.filled(n, 0.0)
+    off[0] = x[1] - x[0]
+    off[nm1 - 1] = x[n - 1] - x[nm1 - 1]
+    a[0] = 2.0 * (off[0] + off[nm1 - 1])
+    c[0] = (y[1] - y[0]) / off[0] - (y[n - 1] - y[nm1 - 1]) / off[nm1 - 1]
+    for i in 1..nm1 {
+        off[i] = x[i + 1] - x[i]
+        a[i] = 2.0 * (off[i] + off[i - 1])
+        c[i] = (y[i + 1] - y[i]) / off[i] - (y[i] - y[i - 1]) / off[i - 1]
+    }
+    // Cholesky decomposition
+    let l: Vec<f64> = Vec.filled(n, 0.0)
+    let m: Vec<f64> = Vec.filled(n, 0.0)
+    l[0] = a[0].sqrt()
+    e[0] = (x[n - 1] - x[nm1 - 1]) / l[0]
+    let s: f64 = 0.0
+    for i in 0..(nm1 - 2) {
+        m[i] = off[i] / l[i]
+        if i != 0 { e[i] = -e[i - 1] * m[i - 1] / l[i] }
+        l[i + 1] = (a[i + 1] - m[i] * m[i]).sqrt()
+        s += e[i] * e[i]
+    }
+    m[nm1 - 2] = (off[nm1 - 2] - e[nm1 - 3] * m[nm1 - 3]) / l[nm1 - 2]
+    l[nm1 - 1] = (a[nm1 - 1] - m[nm1 - 2] * m[nm1 - 2] - s).sqrt()
+    // Forward elimination
+    c[0] /= l[0]
+    s = 0.0
+    for i in 1..(nm1 - 1) {
+        c[i] = (c[i] - m[i - 1] * c[i - 1]) / l[i]
+        s += e[i - 1] * c[i - 1]
+    }
+    c[nm1 - 1] = (c[nm1 - 1] - m[nm1 - 2] * c[nm1 - 2] - s) / l[nm1 - 1]
+    // Back substitution
+    c[nm1 - 1] /= l[nm1 - 1]
+    c[nm1 - 2] = (c[nm1 - 2] - m[nm1 - 2] * c[nm1 - 1]) / l[nm1 - 2]
+    let k = nm1 - 2
+    while k > 0 {
+        k -= 1
+        c[k] = (c[k] - m[k] * c[k + 1] - e[k] * c[nm1 - 1]) / l[k]
+    }
+    c[n - 1] = c[0]
+    let slopes: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..nm1 {
+        let h = x[i + 1] - x[i]
+        slopes[i] = (y[i + 1] - y[i]) / h - h * (c[i + 1] + 2.0 * c[i])
+    }
+    slopes[n - 1] = slopes[0]
+    slopes
+}
+
 priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails { Error } {
     if data.items.len() != 7 || deriv > 3 || !query.is_numeric() { fail Error { message: "invalid interpolant" } }
     let x = data.items[0].nums
@@ -59,6 +138,13 @@ priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails 
     for k in 0..query.len() {
         if query.is_na(k) { append_na(mut out); continue }
         let t = query.nums[k]
+        if method == "periodic" {
+            let period = x[n - 1] - x[0]
+            if period > 0.0 {
+                let off = t - x[0]
+                t = x[0] + (off - (off / period).floor() * period)
+            }
+        }
         if method == "natural" && (t <= x[0] || t > x[n-1]) {
             let j = if t <= x[0] { 0 } else { n-1 }
             out.nums.push(if deriv == 0 { y[j]+m[j]*(t-x[j]) } else if deriv == 1 { m[j] } else { 0.0 })
@@ -201,12 +287,18 @@ priv fn opt_interpolate(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let (x,y,order) = opt_knots_ties(mut s, env, a, b, ordered, ties_fn)?
     let n = x.len()
     if n < 2 { fail Error { message: "need at least two non-NA values to interpolate" } }
-    let method = if hermite { "hermite" } else { opt_string(call,"method",if approx { "linear" } else { "fmm" }) }
+    let raw_method = if hermite { "hermite" } else { opt_string(call,"method",if approx { "linear" } else { "fmm" }) }
+    let method = if hermite { "hermite" }
+        else { opt_match_method(raw_method, if approx { ["linear", "constant"] } else { ["fmm", "periodic", "natural"] })? }
     let m = if hermite {
         let slopes = opt_require(call,"m")?
         if !opt_finite(slopes) || slopes.len() != n || n != a.len() { fail Error { message: "invalid Hermite slopes" } }
         gather(slopes,order,false)
     } else if approx && method is "linear" | "constant" { Value { kind: .Double, nums: Vec.filled(n,0.0) } }
+    else if method == "periodic" {
+        y.nums[n - 1] = y.nums[0]
+        Value { kind: .Double, nums: opt_periodic_slopes(x.nums, y.nums) }
+    }
     else if !approx && method is "fmm" | "natural" { Value { kind: .Double, nums: opt_slopes(x.nums,y.nums,method=="natural") } }
     else { fail Error { message: "invalid interpolation method" } }
     let rule = call.params.lookup("rule") ?? number(1.0)

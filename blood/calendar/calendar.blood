@@ -30,6 +30,12 @@ priv fn cal_op(name: str) -> bool {
 priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
     if args.is_empty() { return false }
     if cal_op(name) { return is_calendar(args[0]) || (args.len() > 1 && is_calendar(args[1])) }
+    if name == "seq" {
+        for a in args {
+            if is_calendar(a) { return true }
+        }
+        return false
+    }
     if !is_calendar(args[0]) { return false }
     match name {
         "[" | "[[" | "[<-" | "[[<-" | "c" | "rep" | "sort" | "rev" | "split" | "unique" | "head" | "tail" |
@@ -86,6 +92,12 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
     if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
     let x_idx: u64 = if name == "as.character.POSIXt" {
         if argument(names, "x", 0) is .Some(xi) { xi } else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    } else if name == "seq" || name == "seq.Date" || name == "seq.POSIXt" {
+        let found: u64 = 0
+        for ai in 0..args.len() {
+            if is_calendar(args[ai]) { found = ai; break }
+        }
+        found
     } else { 0 }
     if name != "as.character.POSIXt" {
         for a in args {

@@ -162,6 +162,73 @@ priv fn pie_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
 // Matplot recycles columns, never rows. All series use a common range
 // and are then rendered by the same primitive as lines() and points().
 priv fn matrix_chart(mut d: PlotSurface, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "ts.plot" {
+        let series_list: Vec<Value> = []
+        let p_args: Vec<Value> = []
+        let p_names: Vec<str> = []
+        let gpars_idx = argument(names, "gpars", std.u64.MAX)
+        for i in 0..args.len() {
+            let nm = names.get_cloned(i) ?? ""
+            if nm.is_empty() {
+                if args[i].len() > 0 && args[i].is_numeric() { series_list.push(args[i].clone()) }
+            } else if nm != "gpars" {
+                p_args.push(args[i].clone())
+                p_names.push(nm)
+            }
+        }
+        if gpars_idx is .Some(gi) && args[gi].kind == .List {
+            let g = args[gi]
+            for k in 0..g.items.len() {
+                let gnm = g.names.get_cloned(k) ?? ""
+                if !gnm.is_empty() && !p_names.contains(gnm) {
+                    p_args.push(g.items[k].clone())
+                    p_names.push(gnm)
+                }
+            }
+        }
+        if series_list.is_empty() { fail Error { message: "'ts' object must have one or more observations" } }
+        let xr = AxisRange {}
+        let yr = AxisRange {}
+        let x_list: Vec<Value> = []
+        for sv in series_list {
+            let n = row_count(sv)
+            if n == 0 { fail Error { message: "invalid matrix data" } }
+            let xv = row_numbers(n)
+            if sv.attrs.get_view("tsp") is .Some(tsp) && tsp.nums.len() == 3 && tsp.nums[2] > 0.0 {
+                xv.kind = .Double
+                for i in 0..n { xv.nums[i] = tsp.nums[0] + i.to_f64() / tsp.nums[2] }
+            }
+            for i in 0..xv.len() { wider(mut xr, plot_number(xv, i)) }
+            for i in 0..sv.len() { wider(mut yr, plot_number(sv, i)) }
+            x_list.push(xv)
+        }
+        start_plot(mut d, mut files, xr, yr, p_args, p_names, "Time", "", true)?
+        let kind = io_string(p_args, p_names, "type", std.u64.MAX, "l")
+        let curve_idx: u64 = 0
+        for si in 0..series_list.len() {
+            let sv = series_list[si]
+            let xv = x_list[si]
+            let n = row_count(sv)
+            let ncols = sv.len() / n
+            for c in 0..ncols {
+                let b = gather(sv, Vec.from_fn(n) { i => i + n * c }, false)
+                let columns: Vec<Value> = [xv.clone(), b, string(kind)]
+                let tags: Vec<str> = ["", "", "type"]
+                for key in ["col", "pch", "cex", "lwd", "lty"] {
+                    if argument(p_names, key, std.u64.MAX) is .Some(pi) && p_args[pi].len() > 0 {
+                        columns.push(p_args[pi].at(curve_idx % p_args[pi].len()))
+                        tags.push(key.clone())
+                    } else if key == "col" {
+                        columns.push(integer((curve_idx % 8 + 1).to_i64()))
+                        tags.push("col")
+                    }
+                }
+                plot_series(mut d, mut files, "lines", columns, tags)?
+                curve_idx += 1
+            }
+        }
+        return Value {}
+    }
     let series = name is "ts.plot" | "plot.ts"
     if args.is_empty() || args[0].len()==0 { fail Error { message:"'ts' object must have one or more observations" } }
     let ix = argument(names,"x",0) ?? 0
