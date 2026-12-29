@@ -2,7 +2,7 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 475 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 478 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
 updated local variable after stepping. Lint reported 120 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
@@ -48,7 +48,15 @@ The registered smoothing spline routine uses the public fitter’s banded
 system and search. Packed projection pursuit prediction handles unsorted
 curves and tied projections. Three predictions in the two-response GNU
 example differ by one unit in the last place. Training projection pursuit
-models through `smart` remains incomplete.
+models through `smart` and connecting public multidimensional `loess()` to
+the registered kernel remain open in `rport-baesn.20`.
+
+The registered Burg and Yule–Walker routines handle multiple series and
+return the selected coefficients plus covariance, partial correlation
+and AIC values for each order.
+The two-series Burg regression checks the pinned coefficients within
+2e-14 and the scores within 2e-13. Tests also cover order selection,
+residuals, a coupled Yule–Walker system and undersized buffers.
 
 The printing changes added six successful scripts covering callbacks on
 attributes and list elements, print methods, matrix labels, tables, digits

@@ -301,39 +301,7 @@ priv fn stats_ts_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, na
             return Value { kind: .Double, dim: [n, n], nums: jac }
         }
         "eureka" => return toeplitz_buffers(a,names)?
-        "multi_burg" => {
-            // .C(C_multi_burg, n, x, nser, order, aic, order_max, resid, var, ar, pacf, pmax)
-            let out = a.clone()
-            let nser = internal_natural(a[2])?
-            let n = internal_natural(a[0])?
-            let pmax = internal_natural(a[5])?
-            let x = numeric_slice(a[1])
-            if nser == 1 && n > 0 && pmax > 0 && pmax < n && n == x.len() {
-                let (cands, _) = ar_lattice(x, 0.0, pmax, true, true)?
-                if !cands.is_empty() {
-                    let best = cands[cands.len() - 1]
-                    for j in 0..std.num.min(best.ar.len(), out[8].nums.len()) {
-                        out[8].nums[j] = best.ar[j]
-                    }
-                    if !out[7].nums.is_empty() { out[7].nums[0] = best.variance }
-                }
-            }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
-        "multi_yw" => {
-            // .C(C_multi_yw, aic, order, nser, ar, pacf, var, acf, lagmax, aic_min, order_min)
-            let out = a.clone()
-            let nser = internal_natural(a[2])?
-            let lagmax = internal_natural(a[7])?
-            let acf_buf = numeric_slice(a[6])
-            if nser == 1 && lagmax > 0 && acf_buf.len() > lagmax {
-                let p_coef = levinson_pacf(acf_buf, lagmax)
-                for j in 0..std.num.min(p_coef.len(), out[4].nums.len()) {
-                    out[4].nums[j] = p_coef[j]
-                }
-            }
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "multi_burg" | "multi_yw" => return mar_buffers(key == "multi_burg",a,names)?
         "HoltWinters" => return hw_buffers(a,names)?
         _ => fail Error { message: "unknown stats time-series routine '$key'" }
     }

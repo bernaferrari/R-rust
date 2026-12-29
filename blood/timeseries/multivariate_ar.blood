@@ -1,0 +1,252 @@
+namespace rblood
+
+// The stats buffer represents each lag in row-major order. The numerical
+// library uses ordinary R matrices. Convert at the two edges of the fit.
+priv fn mar_block(data: Vec<f64>, offset: u64, rows: u64, cols: u64) -> Value {
+    Value { kind: .Double, dim: [rows,cols],
+        nums: Vec.from_fn<f64>(rows*cols) { i => data[offset+(i%rows)*cols+i/rows] } }
+}
+
+priv fn mar_store(mut data: Vec<f64>, offset: u64, block: Value) {
+    let rows = block.dim[0]
+    let cols = block.dim[1]
+    for i in 0..rows {
+        for j in 0..cols { data[offset+i*cols+j] = block.nums[i+rows*j] }
+    }
+}
+
+priv fn mar_zero(p: u64) -> Value {
+    Value { kind: .Double, dim: [p,p], nums: Vec.filled(p*p,0.0) }
+}
+
+priv fn mar_accumulate(mut target: Value, delta: Value, factor: f64) {
+    for i in 0..target.nums.len() { target.nums[i] += factor*delta.nums[i] }
+}
+
+priv fn mar_downdate(mut s: Value, k: Value, cross: Value, variance: Value) fails { Error } {
+    let shift = matrix_product("%*%",k,cross)?
+    mar_accumulate(mut s,shift,-1.0)
+    mar_accumulate(mut s,transpose_matrix(shift)?,-1.0)
+    mar_accumulate(mut s,matrix_product("%*%",k,matrix_product("tcrossprod",variance,k)?)?,1.0)
+}
+
+// Solve the coupled forward/backward Burg reflection equations. The normal
+// system has p^2 unknowns, indexed by the row and column of theta.
+priv fn mar_reflect(ff: Value, bb: Value, fb: Value, e: Value) -> (Value,Value) fails { Error } {
+    let p = e.dim[0]
+    let size = p*p
+    let bf = transpose_matrix(fb)?
+    let ef = pivoted_solve(e,bf.clone(),p,false)?
+    let f = pivoted_solve(e,fb.clone(),p,false)?
+    let g = pivoted_solve(e,transpose_matrix(pivoted_solve(e,bb.clone(),p,false)?)?,p,false)?
+    let h = pivoted_solve(e,transpose_matrix(pivoted_solve(e,ff.clone(),p,false)?)?,p,false)?
+    let theta = mar_zero(p)
+    let old = Vec.filled<f64>(size,0.0)
+    for _ in 0..20 {
+        let ka = transpose_matrix(pivoted_solve(e,transpose_matrix(theta)?,p,false)?)?
+        let kb = transpose_matrix(pivoted_solve(e,theta.clone(),p,false)?)?
+        let s = ff.clone()
+        mar_downdate(mut s,ka,bf,bb)?
+        mar_accumulate(mut s,bb,1.0)
+        mar_downdate(mut s,kb,fb,ff)?
+        let d1 = matrix_product("%*%",s,f)?
+        mar_accumulate(mut d1,matrix_product("crossprod",ef,s)?,1.0)
+        let sg = matrix_product("%*%",s,g)?
+        let sh = matrix_product("%*%",s,h)?
+        let d2 = mar_zero(size)
+        for i in 0..p {
+            for j in 0..p {
+                let row = p*i+j
+                for k in 0..p {
+                    d2.nums[row+size*(p*i+k)] += sg.nums[j+p*k]
+                    d2.nums[row+size*(p*k+j)] += sh.nums[i+p*k]
+                }
+            }
+        }
+        let rhs = transpose_matrix(d1)?
+        rhs.dim = [size,1]
+        let solution = pivoted_solve(d2,move rhs,size,false)?
+        let diff = Vec.from_fn<f64>(size) { i => old[i]-solution.nums[i] }
+        let objective = 0.0
+        for i in 0..size {
+            let delta = 0.0
+            for j in 0..size { delta += d2.nums[i+size*j]*diff[j] }
+            objective += diff[i]*delta
+        }
+        if objective < 1e-8 { return (ka,kb) }
+        old = solution.nums
+        theta = mar_block(old,0,p,p)
+    }
+    fail Error { message: "Burg reflection iteration did not converge" }
+}
+
+priv fn mar_whittle(acf: Vec<Value>, a: Vec<Value>, b: Vec<Value>, forward: bool) -> (Value,Value) fails { Error } {
+    let p = acf[0].dim[0]
+    let beta = mar_zero(p)
+    let variance = mar_zero(p)
+    for i in 0..a.len() {
+        if forward {
+            mar_accumulate(mut beta,transpose_matrix(matrix_product("%*%",a[i],acf[a.len()-i])?)?,1.0)
+            mar_accumulate(mut variance,transpose_matrix(matrix_product("%*%",b[i],acf[i])?)?,1.0)
+        } else {
+            mar_accumulate(mut beta,matrix_product("tcrossprod",acf[a.len()-i],a[i])?,1.0)
+            mar_accumulate(mut variance,matrix_product("tcrossprod",acf[i],b[i])?,1.0)
+        }
+    }
+    let reflection = transpose_matrix(pivoted_solve(variance,move beta,p,false)?)?
+    (reflection,variance)
+}
+
+priv fn mar_step(a: Vec<Value>, b: Vec<Value>, k: Value) -> Vec<Value> fails { Error } {
+    let next = a.clone()
+    next.push(mar_zero(k.dim[0]))
+    for i in 1..next.len() {
+        mar_accumulate(mut next[i],matrix_product("%*%",k,b[a.len()-i])?,-1.0)
+    }
+    next
+}
+
+priv struct MarPath {
+    variance: Vec<f64>
+    scores: Vec<f64> = []
+    selected: u64 = 0
+    best: Vec<Value> = []
+}
+
+priv fn mar_record(mut path: MarPath, fit: Vec<Value>, e: Value, n: u64, use_aic: bool) fails { Error } {
+    let lag = fit.len()-1
+    let logdet = real_determinant(e,true)?.items[0].nums[0]
+    if !logdet.is_finite() { fail Error { message: "singular prediction covariance" } }
+    let score = n.to_f64()*logdet+2.0*(lag*e.nums.len()).to_f64()
+    mar_store(mut path.variance,lag*e.nums.len(),e)
+    if lag == 0 || !use_aic || score < path.scores[path.selected] {
+        path.selected = lag
+        path.best = fit.clone()
+    }
+    path.scores.push(score)
+}
+
+priv fn mar_scale(mut x: Value, denominator: u64) {
+    for v in mut x.nums { v /= denominator.to_f64() }
+}
+
+priv fn mar_burg(source: Value, order: u64, use_aic: bool, method: u64, identity: Value,
+    mut path: MarPath, mut partial: Vec<f64>) -> Value fails { Error } {
+    let p = source.dim[0]
+    let n = source.dim[1]
+    let forward = source.clone()
+    let backward = source.clone()
+    let a: Vec<Value> = [identity.clone()]
+    let b = a.clone()
+    let e = matrix_product("tcrossprod",forward,forward)?
+    mar_scale(mut e,n)
+    mar_record(mut path,a,e,n,use_aic)?
+    for lag in 1..(order+1) {
+        for i in 0..p {
+            let j = n
+            while j > lag {
+                j -= 1
+                let previous = backward.nums[i+p*(j-1)]
+                backward.nums[i+p*j] = previous
+            }
+            forward.nums[i+p*(lag-1)] = 0.0
+            backward.nums[i+p*(lag-1)] = 0.0
+        }
+        let ff = matrix_product("tcrossprod",forward,forward)?
+        let bb = matrix_product("tcrossprod",backward,backward)?
+        let fb = matrix_product("tcrossprod",forward,backward)?
+        let (ka,kb) = mar_reflect(ff,bb,fb,e)?
+        let next = mar_step(a,b,ka)?
+        b = mar_step(b,a,kb)?
+        a = move next
+        let correction = matrix_product("%*%",kb,forward)?
+        mar_accumulate(mut forward,matrix_product("%*%",ka,backward)?,-1.0)
+        mar_accumulate(mut backward,correction,-1.0)
+        if method == 1 {
+            let update = identity.clone()
+            mar_accumulate(mut update,matrix_product("%*%",ka,kb)?,-1.0)
+            e = matrix_product("%*%",update,e)?
+        } else {
+            e = matrix_product("tcrossprod",forward,forward)?
+            mar_accumulate(mut e,matrix_product("tcrossprod",backward,backward)?,1.0)
+            mar_scale(mut e,2*(n-lag))
+        }
+        mar_store(mut partial,lag*p*p,ka)
+        mar_record(mut path,a,e,n,use_aic)?
+    }
+    if !use_aic { return forward }
+    // AIC can select an earlier order. Reconstruct the corresponding
+    // forward errors directly without storing every residual matrix.
+    let residual = Value { kind: .Double, dim: [p,n], nums: Vec.filled(p*n,0.0) }
+    for lag in 0..path.best.len() {
+        let block = path.best[lag]
+        for t in path.selected..n {
+            for i in 0..p {
+                let sum = 0.0
+                for j in 0..p { sum += block.nums[i+j*p]*source.nums[j+p*(t-lag)] }
+                residual.nums[i+p*t] += sum
+            }
+        }
+    }
+    residual
+}
+
+priv fn mar_yule_walker(acf: Vec<Value>, n: u64, use_aic: bool, identity: Value,
+    mut path: MarPath, mut partial: Vec<f64>) fails { Error } {
+    let a: Vec<Value> = [identity.clone()]
+    let b = a.clone()
+    mar_store(mut partial,0,identity)
+    if acf.len() == 1 { mar_record(mut path,a,acf[0],n,use_aic)?; return }
+    for lag in 1..acf.len() {
+        let (ka,_) = mar_whittle(acf,a,b,true)?
+        let (kb,e) = mar_whittle(acf,b,a,false)?
+        mar_record(mut path,a,e,n,use_aic)?
+        let next = mar_step(a,b,ka)?
+        b = mar_step(b,a,kb)?
+        a = move next
+        mar_store(mut partial,lag*identity.len(),ka)
+        if lag+1 == acf.len() {
+            let update = identity.clone()
+            mar_accumulate(mut update,transpose_matrix(matrix_product("%*%",ka,kb)?)?,-1.0)
+            mar_record(mut path,a,matrix_product("%*%",e,update)?,n,use_aic)?
+        }
+    }
+}
+
+priv fn mar_buffers(burg: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(args[if burg { 0 } else { 1 }])?
+    let order = internal_natural(args[2])?
+    let p = internal_natural(args[3])?
+    let use_aic = internal_natural(args[9])? != 0
+    let method = if burg && order > 0 { internal_natural(args[10])? } else { 1u64 }
+    if n == 0 || p == 0 || order >= n { fail Error { message: "invalid autoregression dimensions" } }
+    if method != 1 && method != 2 { fail Error { message: "Invalid vmethod" } }
+    let cube = matrix_count([p,p,order+1])?
+    let extent = if burg { matrix_count([n,p])? } else { cube }
+    if burg && order != 0 { let _ = matrix_count([p,p,p,p])? }
+    let input = args[if burg { 1 } else { 0 }]
+    if input.nums.len() < extent || args[4].nums.len() < cube || args[5].nums.len() < cube ||
+        args[6].nums.len() < cube || args[7].nums.len() <= order || args[8].nums.is_empty() {
+        fail Error { message: "short autoregression buffer" }
+    }
+    let identity = mar_zero(p)
+    for j in 0..p { identity.nums[j*(p+1)] = 1.0 }
+    let path = MarPath { variance: Vec.filled(cube,0.0) }
+    let partial = args[5].nums.slice(0,cube)
+    let out = args.clone()
+    if burg {
+        let residual = mar_burg(mar_block(input.nums,0,p,n),order,use_aic,method,identity,mut path,mut partial)?
+        mar_store(mut out[1].nums,0,residual)
+    } else {
+        let acf = Vec.from_fn<Value>(order+1) { i => mar_block(input.nums,i*p*p,p,p) }
+        mar_yule_walker(acf,n,use_aic,identity,mut path,mut partial)?
+    }
+    let coefficients = Vec.filled<f64>(cube,0.0)
+    for i in 0..path.best.len() { mar_store(mut coefficients,i*p*p,path.best[i]) }
+    routine_write(mut out[4],coefficients)?
+    routine_write(mut out[5],partial)?
+    routine_write(mut out[6],path.variance)?
+    routine_write(mut out[7],path.scores)?
+    routine_write(mut out[8],[path.selected.to_f64()])?
+    Value { kind: .List, items: out, names: names.clone() }
+}

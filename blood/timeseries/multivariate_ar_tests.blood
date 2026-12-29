@@ -1,0 +1,40 @@
+namespace rblood
+
+test "multivariate Burg coefficients and AIC agree with the GNU stats example" {
+    let s = Session.new()
+    let _ = s.run("x <- c(1,-.5,2,.3,-1,1.5,0,.7,-.2,.9,.2,1,-.3,1.2,.5,-.8,1.7,.1,-.4,.6)")?
+    let fit = s.run(".C(stats:::C_multi_burg,10L,x,2L,2L,double(12),double(12),double(12),double(3),integer(1),1L,1L)")?
+    assert fit.items[8].nums == [2.0]
+    let coefs: Vec<f64> = [0.4194719519278076,-0.6005906072977849,-0.8079965300194567,0.3745500568284361,
+        0.2528040142083884,-0.5589894740709417,-0.2443391587925382,0.4206357756342279]
+    for j in 0..8 { assert (fit.items[4].nums[4+j]-coefs[j]).abs() < 2e-14 }
+    let scores: Vec<f64> = [-4.167904989231057,-9.886374145523503,-9.977840225743108]
+    for j in 0..3 { assert (fit.items[7].nums[j]-scores[j]).abs() < 2e-13 }
+    assert (try s.run(".C(stats:::C_multi_burg,10L,x,2L,2L,double(11),double(12),double(12),double(3),integer(1),1L,1L)")).is_err()
+}
+
+test "order selection preserves unfilled partial correlations and output tails" {
+    let s = Session.new()
+    let _ = s.run("x <- c(1,-2,3,.5,-1,4,2,-3,1.5,0,2.5,-.5); fit <- function(aic,method) .C(stats:::C_multi_burg,12L,c(x,901),2L,1L,rep(55,4),rep(66,4),rep(77,4),rep(88,4),c(99L,98L),aic,method)")?
+    let best = s.run("fit(1L,1L)")?
+    assert best.items[8].nums == [0.0,98.0]
+    assert best.items[4].nums == [1.0,0.0,0.0,55.0]
+    assert best.items[5].nums[0] == 66.0 && best.items[5].nums[3] == 66.0
+    assert best.items[1].nums[12] == 901.0
+    let full = s.run("fit(0L,2L)")?
+    assert full.items[8].nums == [2.0,98.0]
+    assert full.items[1].nums[0] == 0.0 && full.items[1].nums[1] == 0.0
+    assert (try s.run("fit(1L,5L)")).is_err()
+}
+
+test "Whittle recursion solves independent and coupled Yule Walker series" {
+    let s = Session.new()
+    let _ = s.run("fit <- function(r) .C(stats:::C_multi_yw,r,20L,1L,2L,double(8),double(8),double(8),double(2),integer(1),0L)")?
+    let z = s.run("fit(c(1,0,0,2,.5,0,0,-.5))")?
+    assert z.items[4].nums == [1.0,0.0,0.0,1.0,-0.5,0.0,0.0,0.25]
+    assert z.items[6].nums == [1.0,0.0,0.0,2.0,0.75,0.0,0.0,1.875]
+    assert z.items[8].nums == [1.0]
+    let cross = s.run("fit(c(1,0,0,1,.5,.25,0,.5))")?
+    assert cross.items[5].nums == [1.0,0.0,0.0,1.0,0.5,0.25,0.0,0.5]
+    assert cross.items[6].nums == [1.0,0.0,0.0,1.0,0.6875,-0.125,-0.125,0.75]
+}
