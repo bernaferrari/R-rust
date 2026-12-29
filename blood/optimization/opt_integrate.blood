@@ -76,6 +76,65 @@ priv fn quad_panel(mut s: Runtime, f: Objective, transform: QuadTransform, a: f6
     QuadPanel { left: a, right: b, value: high*half, error }
 }
 
+priv fn quad_splittable(p: QuadPanel) -> bool {
+    let mid = p.left * 0.5 + p.right * 0.5
+    if mid == p.left || mid == p.right { return false }
+    let edge = 0.5 * (p.right - p.left) * (1.0 - 0.9956571630258081)
+    let scale = 2.220446049250313e-16 * p.left.abs().max(p.right.abs()).max(1.0)
+    edge > scale
+}
+
+priv fn quad_wynn_step(mut epstab: Vec<f64>, mut res3la: Vec<f64>) -> (f64, f64, bool) {
+    let limexp = 50u64
+    if epstab.len() > limexp {
+        let _ = epstab.remove(0) ?? 0.0
+    }
+    let sz = epstab.len()
+    if sz < 3 { return (0.0, std.f64.INFINITY, false) }
+    let prev: Vec<f64> = []
+    let cur = epstab.clone()
+    let res = std.f64.NAN
+    let err = std.f64.INFINITY
+    let have = false
+    for m in 1..sz {
+        let len = sz - m
+        let next: Vec<f64> = Vec.with_capacity(len)
+        let ok = true
+        for i in 0..len {
+            let base = if m == 1 { 0.0 } else { prev[i + 1] }
+            let diff = cur[i + 1] - cur[i]
+            let tol = 5e-15 * cur[i + 1].abs().max(cur[i].abs()).max(1e-300)
+            if diff.abs() <= tol { ok = false; break }
+            let v = base + 1.0 / diff
+            if !v.is_finite() { ok = false; break }
+            next.push(v)
+        }
+        if !ok || next.is_empty() { break }
+        if m % 2 == 0 {
+            let cand = next[next.len() - 1]
+            if cand.is_finite() {
+                res = cand
+                have = true
+            }
+        }
+        prev = cur
+        cur = next
+    }
+    if have && res.is_finite() {
+        res3la.push(res)
+        if res3la.len() > 3 { let _ = res3la.remove(0) ?? 0.0 }
+        if res3la.len() >= 3 {
+            let d1 = (res3la[2] - res3la[1]).abs()
+            let d2 = (res3la[2] - res3la[0]).abs()
+            let d3 = (res3la[1] - res3la[0]).abs()
+            err = d1 + d2 + d3
+        } else {
+            err = std.f64.INFINITY
+        }
+    }
+    (res, err, have && res.is_finite() && err.is_finite())
+}
+
 priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let call = opt_args(["f","lower","upper","...","subdivisions","rel.tol","abs.tol","stop.on.error","keep.xy","aux"],args,names)?
     let f = objective(mut s,env,call,"f")?
@@ -106,16 +165,29 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     let error = initial.error
     let message = "OK"
     let stalled: u64 = 0
+    let epstab: Vec<f64> = [sum]
+    let res3la: Vec<f64> = []
+    let tier_width = (b - a) * 0.5
+    let best_val = sum
+    let best_err = error
+    let have_extrap = false
     while error > abs.max(rel*sum.abs()) {
         if panels.len() == limit { message = "maximum number of subdivisions reached"; break }
-        let worst: u64 = 0
-        for i in 1..panels.len() { if panels[i].error > panels[worst].error { worst = i } }
-        let old = panels[worst]
-        let mid = old.left*0.5+old.right*0.5
-        if mid == old.left || mid == old.right || stalled >= 12 {
-            message = "roundoff error was detected"
+        let worst = panels.len()
+        for i in 0..panels.len() {
+            if !quad_splittable(panels[i]) { continue }
+            if worst == panels.len() || panels[i].error > panels[worst].error { worst = i }
+        }
+        if worst == panels.len() || stalled >= 12 {
+            if have_extrap && best_err <= abs.max(rel * best_val.abs()) {
+                sum = best_val; error = best_err; message = "OK"
+            } else {
+                message = "roundoff error was detected"
+            }
             break
         }
+        let old = panels[worst]
+        let mid = old.left*0.5+old.right*0.5
         let left = quad_panel(mut s,f,transform,old.left,mid)?
         let right = quad_panel(mut s,f,transform,mid,old.right)?
         let delta = left.value+right.value-old.value
@@ -124,6 +196,27 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
         error = (error-old.error+left.error+right.error).max(0.0)
         panels[worst] = left
         panels.push(right)
+        if old.right - old.left < 0.99 * tier_width {
+            epstab.push(sum)
+            let (ev, ee, ok) = quad_wynn_step(mut epstab, mut res3la)
+            if ok && ee < best_err {
+                best_val = ev
+                best_err = ee
+                have_extrap = true
+            }
+            tier_width = old.right - old.left
+            if have_extrap && best_err <= abs.max(rel * best_val.abs()) {
+                sum = best_val
+                error = best_err
+                message = "OK"
+                break
+            }
+        }
+    }
+    if message != "OK" && have_extrap && best_err < error {
+        sum = best_val
+        error = best_err
+        if error <= abs.max(rel * sum.abs()) { message = "OK" }
     }
     if message != "OK" && opt_number(call,"stop.on.error",1.0) != 0.0 { fail Error { message } }
     let invocation = if s.current_call is .Some(node) { quoted(mut s,env,node,"quote",0)? } else { Value {} }

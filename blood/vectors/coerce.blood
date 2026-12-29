@@ -266,6 +266,11 @@ pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         length += if args[i].kind==.Language { 1 } else { args[i].len() }
         if length > MAX_LENGTH { fail Error { message: "vector too large" } }
         if !tag.is_empty() || (args[i].kind!=.Language && !args[i].names.is_empty()) { named = true }
+        if !named && args[i].kind != .Language && args[i].dim.len() == 1 &&
+            args[i].attrs.get_view("dimnames") is .Some(dn) && dn.kind == .List &&
+            !dn.items.is_empty() && dn.items[0].kind == .Character && dn.items[0].len() == args[i].len() {
+            named = true
+        }
     }
     let out = Value { kind }
     for i in 0..args.len() {
@@ -280,6 +285,17 @@ pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             append_element(mut out, args[i], j)
             if keep_names && named {
                 if tag.is_empty() && j<args[i].names.len() { copy_selected_name(mut out,args[i],j) }
+                else if tag.is_empty() && args[i].names.is_empty() && args[i].dim.len() == 1 &&
+                    args[i].attrs.get_view("dimnames") is .Some(dn) && dn.kind == .List &&
+                    !dn.items.is_empty() && dn.items[0].kind == .Character && j < dn.items[0].len() {
+                    out.names.push(dn.items[0].strings[j].clone())
+                    if dn.items[0].is_na(j) {
+                        while out.name_na.len() < out.names.len() - 1 { out.name_na.push(false) }
+                        out.name_na.push(true)
+                    } else if !out.name_na.is_empty() {
+                        out.name_na.push(false)
+                    }
+                }
                 else { out.names.push(element_name(tag,args[i].names.get_cloned(j) ?? "",args[i].len(),j)) }
             }
         }

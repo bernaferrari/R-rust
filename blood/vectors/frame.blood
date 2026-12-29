@@ -24,6 +24,13 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
         let name = names.get_cloned(i) ?? ""
         if (accept_controls && (name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
            name == "check.rows" || name == "fix.empty.names")) || args[i].kind == .Null { continue }
+        if args[i].classes.contains("POSIXlt") {
+            let col = cal_from_lt(args[i], cal_attr(args[i], "tzone", "UTC"))
+            n = std.num.max(n, col.len())
+            frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
+            frame.items.push(move col)
+            continue
+        }
         if args[i].classes.contains("data.frame") {
             n = std.num.max(n, frame_rows(args[i]))
             for j in 0..args[i].items.len() {
@@ -214,7 +221,82 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         if args[k].len() != cols.len() { fail Error { message: "invalid dimension names" } }
         labels = coerce_vector(args[k], .Character).strings
     }
-    cross_counts(cols, labels, Value {}, false)?
+    let use_na_raw = string_arg(args, names, "useNA", std.u64.MAX, "no")
+    let use_na = if use_na_raw.starts_with("a") { "always" } else if use_na_raw.starts_with("i") { "ifany" } else { "no" }
+    let exclude_idx = argument(names, "exclude", std.u64.MAX)
+    let prepared: Vec<Value> = []
+    for col in cols {
+        let f = if col.classes.contains("factor") { col.clone() } else { grouped_factor(col, false)? }
+        if exclude_idx is .Some(ei) {
+            let ex = args[ei]
+            if ex.kind == .Null {
+                let has_na = false
+                for i in 0..f.len() { if f.is_na(i) { has_na = true; break } }
+                if has_na || use_na == "always" {
+                    if f.missing_level.is_none() {
+                        f.missing_level = .Some(f.levels.len())
+                        f.levels.push("<NA>")
+                    }
+                    let code = (f.missing_level ?? 0) + 1
+                    for i in 0..f.len() {
+                        if f.is_na(i) {
+                            if i < f.na.len() { f.na[i] = false }
+                            f.nums[i] = code.to_f64()
+                        }
+                    }
+                }
+            } else {
+                let ex_set: Set<str> = Set.new()
+                let ex_na = false
+                for j in 0..ex.len() {
+                    if ex.is_na(j) || ex.is_nan(j) { ex_na = true }
+                    else { let _ = ex_set.insert(factor_label(ex, j)) }
+                }
+                let new_levels: Vec<str> = []
+                let new_ml: Option<u64> = .None
+                let remap: Vec<u64> = []
+                for li in 0..f.levels.len() {
+                    let is_ml = f.missing_level == .Some(li)
+                    if (is_ml && ex_na) || (!is_ml && ex_set.contains(f.levels[li])) {
+                        remap.push(NA_INDEX)
+                    } else {
+                        let ni = new_levels.len()
+                        if is_ml { new_ml = .Some(ni) }
+                        new_levels.push(f.levels[li].clone())
+                        remap.push(ni + 1)
+                    }
+                }
+                for i in 0..f.nums.len() {
+                    if f.is_na(i) { continue }
+                    let old_code = f.nums[i].to_u64()
+                    if old_code >= 1 && old_code <= remap.len() {
+                        let nc = remap[old_code - 1]
+                        if nc == NA_INDEX { f.mark_na(i) } else { f.nums[i] = nc.to_f64() }
+                    }
+                }
+                f.levels = move new_levels
+                f.missing_level = new_ml
+            }
+        } else if use_na == "always" || use_na == "ifany" {
+            let has_na = false
+            for i in 0..f.len() { if f.is_na(i) { has_na = true; break } }
+            if has_na || use_na == "always" {
+                if f.missing_level.is_none() {
+                    f.missing_level = .Some(f.levels.len())
+                    f.levels.push("<NA>")
+                }
+                let code = (f.missing_level ?? 0) + 1
+                for i in 0..f.len() {
+                    if f.is_na(i) {
+                        if i < f.na.len() { f.na[i] = false }
+                        f.nums[i] = code.to_f64()
+                    }
+                }
+            }
+        }
+        prepared.push(move f)
+    }
+    cross_counts(prepared, labels, Value {}, false)?
 }
 
 // A linear cell index is shared by table, xtabs and tapply. This keeps
@@ -250,7 +332,9 @@ priv fn group_index(cols: Vec<Value>, labels: Vec<str>) -> GroupIndex fails { Er
         }
         size *= width
         dim.push(width)
-        dimnames.items.push(Value { kind: .Character, strings: f.levels.clone() })
+        let dn_col = Value { kind: .Character, strings: f.levels.clone() }
+        if f.missing_level is .Some(ml) && ml < dn_col.len() { dn_col.mark_na(ml) }
+        dimnames.items.push(move dn_col)
     }
     GroupIndex { offsets, dim, dimnames, size }
 }

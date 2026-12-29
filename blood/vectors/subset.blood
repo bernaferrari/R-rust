@@ -309,6 +309,11 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     if args.len() < 3 { fail Error { message: "invalid subscript" } }
     let v = args[0]
+    if v.kind == .Null && (name == "[[<-" || name == "$<-") {
+        let promoted = args.clone()
+        promoted[0] = Value { kind: .List }
+        return replace_subset(name, promoted)?
+    }
     if v.len() > MAX_LENGTH { fail Error { message: "vector too large" } }
     if v.custom.is_some() || v.mapping.is_some() || v.wrapper.is_some() || v.deferred.is_some() || v.sequence.is_some() {
         let detached = args.clone()

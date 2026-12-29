@@ -1,6 +1,18 @@
 namespace rblood
 
 priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !args.is_empty() && args[0].classes.contains("data.frame") {
+        let out = args[0].clone()
+        for j in 0..out.items.len() {
+            if !out.items[j].is_numeric() && out.items[j].kind != .Complex {
+                fail Error { message: "non-numeric-alike variable(s) in data frame" }
+            }
+            let col_args = args.clone()
+            col_args[0] = out.items[j].clone()
+            out.items[j] = math_function(name, col_args, names)?
+        }
+        return out
+    }
     if name is "digamma" | "trigamma" | "psigamma" {
         let (out,_,_) = psi_vector(name,args,names)?
         return out
