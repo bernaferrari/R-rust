@@ -311,8 +311,17 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     match name {
         "is.recursive" => logical(x.kind is .List | .Language | .Expression | .Environment | .Closure | .Builtin)
         "body" | "formals" => {
-            if x.kind != .Closure { return Value {} }
-            let fun = s.code[s.closures[x.id].node].clone()
+            let target = x.clone()
+            if target.kind == .Character && target.len() == 1 && !target.is_na(0) {
+                target = lookup_symbol(mut s, env, target.text(0), true)?
+            }
+            if target.kind != .Closure {
+                if target.kind != .Builtin {
+                    signal(mut s, "warning", "argument is not a function")?
+                }
+                return Value {}
+            }
+            let fun = s.code[s.closures[target.id].node].clone()
             if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
             if fun.names.is_empty() { return Value {} }
             let params = Value { kind: .List, pairlist: true, names: fun.names.clone() }

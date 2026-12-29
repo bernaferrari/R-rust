@@ -96,6 +96,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         return 2
     }
     session.set_time(std.time.wall_ns().to_f64() / 1e9)
+    let _ = try session.run("library(stats)")
     let result = if session.runtime.debugger.terminal { terminal_run(mut session,source)? }
         else { try session.run(source) }
     let finished = try session.finish()

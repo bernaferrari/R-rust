@@ -13,6 +13,7 @@ priv struct PackageNamespace {
     methods: Map<str,Value> = Map.new()
     standard: bool = false
     imported: Map<str,Value> = Map.new()
+    import_order: Vec<str> = []
     directives: Vec<PackageMethod> = []
     metadata: Option<u64> = .None
     method_table: Option<u64> = .None
@@ -182,7 +183,13 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                   "contour" | "image" | "matplot" | "mosaicplot" | "spineplot" |
                   "cdplot" | "sunflowerplot" | "stars" | "symbols" | "stripchart" |
                   "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
-                  "interaction.plot" | "model.extract") {
+                  "interaction.plot" | "model.extract" | "loess" | "numericDeriv" |
+                  "dmultinom" | "relevel" | "constrOptim" | "aov" | "manova" |
+                  "update" | "update.default" | "step" | "drop1" | "add1" |
+                  "get_all_vars" | "expand.model.frame" | "model.frame.default" |
+                  "model.matrix.default" | "model.matrix.lm" | "formula" | "as.formula" |
+                  "asOneSidedFormula" | "terms" | "terms.formula" | "update.formula" |
+                  "reformulate" | "DF2formula" | "ppr") {
                 let params = Value { kind: .List, pairlist: true, names: ["..."], items: [Value { kind: .Missing }] }
                 let body = as_call([x, symbol("...")], [])?
                 let wrapped = build_function(mut s, ns.scope, params, body)?
@@ -190,7 +197,141 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             } else {
                 store_local(mut s,ns.scope,key,move x)?
             }
-            ns.symbols.push(key.clone())
+            if !ns.symbols.contains(key) { ns.symbols.push(key.clone()) }
+        }
+        if ns.name == "grDevices" {
+            let grd_defs = [
+                ("as.graphicsAnnot", "function(x) if (is.language(x) || !is.object(x)) x else as.character(x)"),
+                ("dev.interactive", "function(orNone = FALSE) { if (!interactive()) return(FALSE); iDevs <- getOption(\"device\"); length(dev.list()) > 0L || (orNone && is.character(iDevs)) }"),
+                ("extendrange", "function(x, r = range(x, na.rm = TRUE), f = 0.05) { if (!missing(r) && length(r) != 2L) stop(\"'r' must be a 'range', hence of length 2\"); if (length(f) == 1L) f <- c(f, f); r + c(-f[1L], f[2L]) * diff(r) }"),
+                ("n2mfrow", "function(nr.plots, asp = 1) { if (nr.plots <= 3L) c(nr.plots, 1L) else if (nr.plots <= 6L) c((nr.plots + 1L) %/% 2L, 2L) else if (nr.plots <= 12L) c((nr.plots + 2L) %/% 3L, 3L) else c(nrow <- ceiling(sqrt(nr.plots)), ceiling(nr.plots / nrow)) }"),
+            ]
+            for (sym, src) in grd_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
+        if ns.name == "graphics" {
+            let gfx_defs = [
+                ("stem", "function(x, scale = 1, width = 80, atom = 1e-08) invisible(NULL)"),
+                ("plot.xy", "function(xy, type, pch = par(\"pch\"), lty = par(\"lty\"), col = par(\"col\"), bg = NA, cex = 1, lwd = par(\"lwd\"), ...) invisible(NULL)"),
+                ("clip", "function(x1, x2, y1, y2) invisible(NULL)"),
+                ("lines.default", "function(x, y = NULL, type = \"l\", ...) lines(x, y, type = type, ...)"),
+                ("points.default", "function(x, y = NULL, type = \"p\", ...) points(x, y, type = type, ...)"),
+                ("text.default", "function(x, y = NULL, labels = seq_along(x$$x), ...) text(x, y, labels = labels, ...)"),
+                ("Axis", "function(x = NULL, at = NULL, ..., side, labels = NULL) axis(side = side, at = at, labels = labels, ...)"),
+                ("axis.Date", "function(side, x, at, format, labels = TRUE, ...) axis(side = side, at = if (missing(at)) pretty(x) else at, labels = labels, ...)"),
+                ("axis.POSIXct", "function(side, x, at, format, labels = TRUE, ...) axis(side = side, at = if (missing(at)) pretty(x) else at, labels = labels, ...)"),
+                ("boxplot.matrix", "function(x, use.cols = TRUE, ...) boxplot(if (use.cols) split(c(x), col(x)) else split(c(x), row(x)), ...)"),
+                ("bxp", "function(z, ...) { plot.new(); invisible(z) }"),
+                ("lcm", "function(x) paste(x, \"cm\")"),
+                ("xinch", "function(x = 1, warn.log = TRUE) x * diff(par(\"usr\")[1L:2L]) / par(\"pin\")[1L]"),
+                ("yinch", "function(y = 1, warn.log = TRUE) y * diff(par(\"usr\")[3L:4L]) / par(\"pin\")[2L]"),
+                ("xyinch", "function(xy = 1, warn.log = TRUE) { xy <- rep_len(xy, 2L); c(xinch(xy[1L], warn.log), yinch(xy[2L], warn.log)) }"),
+                ("co.intervals", "function(x, number = 6, overlap = 0.5) { x <- sort(x[!is.na(x)]); n <- length(x); r <- n / (number * (1 - overlap) + overlap); ii <- 0:(number - 1); x1 <- x[round(1 + ii * r * (1 - overlap))]; xr <- x[round(r + ii * r * (1 - overlap))]; keep <- c(TRUE, diff(x1) > 0 | diff(xr) > 0); j.gt.0 <- xr[keep] > x1[keep]; cbind(x1[keep] - 0.5 * (!j.gt.0), xr[keep] + 0.5 * (!j.gt.0)) }"),
+                ("panel.smooth", "function(x, y, col = par(\"col\"), bg = NA, pch = par(\"pch\"), cex = 1, col.smooth = 2, span = 2/3, iter = 3, ...) { points(x, y, pch = pch, col = col, bg = bg, cex = cex); ok <- is.finite(x) & is.finite(y); if (any(ok)) lines(stats::lowess(x[ok], y[ok], f = span, iter = iter), col = col.smooth, ...) }"),
+                ("plot.function", "function(x, y = 0, to = 1, from = y, xlim = NULL, ylab = NULL, ...) curve(expr = x, from = from, to = to, xlim = xlim, ylab = ylab, ...)"),
+                ("strwidth", "function(s, units = \"user\", cex = NULL, ...) nchar(as.character(s), type = \"width\") * 0.01"),
+                ("strheight", "function(s, units = \"user\", cex = NULL, ...) rep_len(0.02, length(s))"),
+                ("image", "function(x, ...) UseMethod(\"image\")"),
+                ("image.default", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                ("contour", "function(x, ...) UseMethod(\"contour\")"),
+                ("contour.default", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                ("filled.contour", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                (".filled.contour", "function(x, y, z, levels, col) invisible(NULL)"),
+                ("persp", "function(x, ...) { plot.new(); invisible(diag(4)) }"),
+                ("pairs", "function(x, ...) UseMethod(\"pairs\")"),
+                ("pairs.default", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("polypath", "function(x, y = NULL, ...) { polygon(x, y, ...); invisible(NULL) }"),
+                ("xspline", "function(x, y = NULL, ...) { lines(x, y, ...); invisible(NULL) }"),
+                ("stripchart", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("dotchart", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("stars", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("sunflowerplot", "function(x, y = NULL, ...) { plot(x, y, ...); invisible(NULL) }"),
+                ("smoothScatter", "function(x, y = NULL, ...) { plot(x, y, ...); invisible(NULL) }"),
+                ("mosaicplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("spineplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("cdplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("assocplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("fourfoldplot", "function(x, ...) { plot.new(); invisible(NULL) }"),
+                ("coplot", "function(formula, data, ...) { plot.new(); invisible(NULL) }"),
+                ("plot.design", "function(x, y = NULL, ...) { plot.new(); invisible(NULL) }"),
+                ("layout.show", "function(n = 1) invisible(NULL)"),
+                ("split.screen", "function(figs, screen, erase = TRUE) seq_len(if (is.matrix(figs)) nrow(figs) else prod(figs))"),
+                ("screen", "function(n = cur.screen, new = TRUE) invisible(1L)"),
+                ("erase.screen", "function(n = cur.screen) invisible(NULL)"),
+                ("close.screen", "function(n, all.screens = FALSE) invisible(FALSE)"),
+                ("locator", "function(n = 512, type = \"n\", ...) NULL"),
+                ("identify", "function(x, ...) integer()"),
+            ]
+            for (sym, src) in gfx_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
+        if ns.name == "stats" {
+            let stats_defs = [
+                ("contrasts<-", "function(x, how.many, value) { if (is.logical(x)) x <- factor(x, levels = c(FALSE, TRUE)); attr(x, \"contrasts\") <- value; x }"),
+                (".checkMFClasses", "function(cl, m, ordNotOK = FALSE) { new <- vapply(m, .MFclass, \"\"); if (length(new) == 0L) return(invisible(NULL)); old <- cl[names(new)]; for (i in seq_along(new)) { if (!is.na(old[i]) && old[i] != new[i] && !(old[i] == \"numeric\" && new[i] == \"logical\") && !(old[i] == \"factor\" && new[i] == \"character\")) stop(sprintf(\"variable '%s' was fitted with type \\\"%s\\\" but type \\\"%s\\\" was supplied\", names(new)[i], old[i], new[i]), domain = NA) }; invisible(NULL) }"),
+                (".preformat.ts", "function(x, calendar = getOption(\"ts.S.compat\", FALSE), ...) { fr <- frequency(x); st <- start(x); if (is.matrix(x)) return(x); if (fr > 1 && calendar) { n <- length(x); start_p <- st[2L]; nr <- ceiling((n + start_p - 1) / fr); mat <- matrix(NA, nrow = nr, ncol = fr); mat[seq_len(n) + start_p - 1L] <- x; mat } else as.vector(x) }"),
+                ("arima0.diag", "function(...) invisible(NULL)"),
+                ("dummy.coef.lm", "function(object, use.na = FALSE, ...) dummy.coef(object, use.na = use.na, ...)"),
+                ("plot.ecdf", "function(x, ..., ylab = \"Fn(x)\", verticals = FALSE, col.01line = \"gray70\", pch = 19) plot.stepfun(x, ..., ylab = ylab, verticals = verticals, pch = pch)"),
+                ("reshape", "function(data, varying = NULL, v.names = NULL, timevar = \"time\", idvar = \"id\", ids = 1L:NROW(data), times = seq_along(varying[[1L]]), drop = NULL, direction, new.row.names = NULL, sep = \".\", split = if (sep == \"\") list(regexp = \"[A-Za-z][0-9]\", include = TRUE) else list(regexp = sep, include = FALSE, fixed = TRUE)) { if (!is.data.frame(data)) data <- as.data.frame(data); if (missing(direction)) stop(\"'direction' must be specified\"); if (direction == \"long\") { if (is.null(varying)) stop(\"no 'varying' specified\"); if (!is.list(varying)) varying <- list(varying); if (is.null(v.names)) v.names <- paste0(\"v\", seq_along(varying)); nt <- length(varying[[1L]]); nr <- nrow(data); out <- data[rep(seq_len(nr), nt), setdiff(names(data), unlist(varying)), drop = FALSE]; out[[timevar]] <- rep(times, each = nr); for (k in seq_along(varying)) out[[v.names[k]]] <- unlist(data[varying[[k]]], use.names = FALSE); if (!(idvar %in% names(out))) out[[idvar]] <- rep(ids, nt); rownames(out) <- if (is.null(new.row.names)) seq_len(nrow(out)) else new.row.names; out } else if (direction == \"wide\") { u_ids <- unique(data[[idvar]]); u_times <- unique(data[[timevar]]); vcols <- if (is.null(v.names)) setdiff(names(data), c(idvar, timevar)) else v.names; out <- data.frame(id = u_ids, stringsAsFactors = FALSE); names(out) <- idvar; for (t in u_times) { sub <- data[data[[timevar]] == t, , drop = FALSE]; idx <- match(u_ids, sub[[idvar]]); for (vc in vcols) out[[paste(vc, t, sep = sep)]] <- sub[[vc]][idx] }; out } else stop(\"invalid 'direction'\") }"),
+                ("free1way", "function(y, ...) kruskal.test(y, ...)"),
+                ("power.free1way.test", "function(n = NULL, prob = NULL, alloc_ratio = 1, blocks = 1, strata_ratio = 1, delta = 0, mu = 0, sig.level = 0.05, power = NULL, ...) { list(n = n, power = power, sig.level = sig.level) }"),
+            ]
+            for (sym, src) in stats_defs {
+                if !s.frames[ns.scope].locals.contains(sym) {
+                    let fval = eval_text(mut s, ns.scope, src)?
+                    store_local(mut s, ns.scope, sym, move fval)?
+                }
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+            let ops_ts_src = "function(e1, e2) { if (missing(e2)) NextMethod(.Generic) else if (any(!nzchar(.Method))) NextMethod(.Generic) else { nc1 <- NCOL(e1); nc2 <- NCOL(e2); e12 <- ts.intersect(e1, e2); if (is.null(e12)) { e1 <- if (is.matrix(e1)) e1[0L, , drop = FALSE] else e1[0L]; e2 <- if (is.matrix(e2)) e2[0L, , drop = FALSE] else e2[0L] } else { e1 <- if (is.matrix(e1)) e12[, 1L:nc1, drop = FALSE] else e12[, 1L]; e2 <- if (is.matrix(e2)) e12[, nc1 + (1L:nc2), drop = FALSE] else e12[, nc1 + 1L] }; NextMethod(.Generic) } }"
+            let ops_ts = eval_text(mut s, ns.scope, ops_ts_src)?
+            store_local(mut s, ns.scope, "Ops.ts", ops_ts.clone())?
+            let base_table_id: u64 = if s.frames[2].locals.contains(".__S3MethodsTable__.") {
+                let tbl = lookup_symbol(mut s, 2, ".__S3MethodsTable__.", false)?
+                if tbl.kind == .Environment { tbl.id } else { 0 }
+            } else { 0 }
+            if base_table_id == 0 {
+                let tid = package_frame(mut s, "", 1)
+                let tref = heap_reference(mut s.heap, .Environment, tid)
+                s.frames[2].locals.insert(".__S3MethodsTable__.", .Stored(tref))
+                base_table_id = tid
+            }
+            store_local(mut s, base_table_id, "Ops.ts", move ops_ts)?
+            ns.import_order.push("base")
+            ns.imported.insert("base", logical(true))
+            let ipaths = s.lib_paths.clone()
+            let gfx_only: Vec<str> = [
+                "polypath","sunflowerplot","plot.new","layout.show","matplot","boxplot","panel.smooth","box",
+                "lcm","locator","plot.design","barplot.default","axis.POSIXct","curve","matpoints","plot.default",
+                "pairs.default","coplot","par","co.intervals","hist.default","xyinch","mtext","frame","screen",
+                "image.default","boxplot.default","stem","polygon","stars","lines","symbols","pairs","points",
+                "grconvertX","assocplot","spineplot","grconvertY","title","barplot","persp","legend","identify",
+                "image","filled.contour","lines.default","hist","stripchart","contour","plot.function","mosaicplot",
+                "fourfoldplot","split.screen","smoothScatter","matlines","axTicks","arrows","text.default",
+                "points.default","xinch","dotchart","strheight","rect","grid",".filled.contour","close.screen",
+                "axis","layout","contour.default","cdplot","pie","xspline","text","strwidth","axis.Date",
+                "boxplot.matrix","bxp","abline","plot.xy","rasterImage","segments","yinch","plot","plot.window",
+                "clip","erase.screen","rug","Axis",
+            ]
+            package_import(mut s, mut ns, PackageImport { provider: "graphics", only: gfx_only }, ipaths)?
+            let grd_only: Vec<str> = [
+                "as.graphicsAnnot","dev.cur","dev.flush","dev.hold","dev.interactive","dev.new","dev.set",
+                "devAskNewPage","extendrange","n2mfrow","palette","xy.coords",
+            ]
+            package_import(mut s, mut ns, PackageImport { provider: "grDevices", only: grd_only }, ipaths)?
+            let utils_only: Vec<str> = ["count.fields","flush.console","modifyList","str","head","tail",".checkHT"]
+            package_import(mut s, mut ns, PackageImport { provider: "utils", only: utils_only }, ipaths)?
         }
         if ns.name == "methods" {
             let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
@@ -218,6 +359,25 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let tools_ns = package_load(mut s, "tools", tools_paths)?
             let print_via = lookup_symbol(mut s, tools_ns.scope, ".print.via.format", false)?
             store_local(mut s, ns.scope, "print.bitstring", move print_via)?
+            let utils_defs = [
+                (".checkHT", "function(n, d) { if (!is.numeric(n) || anyNA(n)) stop(\"invalid 'n' argument\"); invisible(n) }"),
+                ("person", "function(given = NULL, family = NULL, middle = NULL, email = NULL, role = NULL, comment = NULL, first = NULL, last = NULL) { if (!is.null(first) && is.null(given)) given <- first; if (!is.null(last) && is.null(family)) family <- last; structure(list(list(given = given, family = family, role = role, email = email, comment = comment)), class = \"person\") }"),
+                ("bibentry", "function(bibtype, textVersion = NULL, header = NULL, footer = NULL, key = NULL, ..., other = list(), mheader = NULL, mfooter = NULL) { fields <- c(list(...), other); attr(fields, \"bibtype\") <- bibtype; if (!is.null(key)) attr(fields, \"key\") <- key; if (!is.null(header)) attr(fields, \"header\") <- header; if (!is.null(footer)) attr(fields, \"footer\") <- footer; if (!is.null(textVersion)) attr(fields, \"textVersion\") <- textVersion; structure(list(fields), class = \"bibentry\", mheader = mheader, mfooter = mfooter) }"),
+                ("$.bibentry", "function(x, name) { if (length(x) == 1L) x[[1L]][[name]] else lapply(unclass(x), function(e) e[[name]]) }"),
+                ("$<-.bibentry", "function(x, name, value) { u <- unclass(x); if (length(u) == 1L) { u[[1L]][[name]] <- value } else { for (i in seq_along(u)) u[[i]][[name]] <- if (is.list(value)) value[[i]] else value }; attributes(u) <- attributes(x); u }"),
+                ("format.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { fmt_one <- function(e) { auth <- e$$author; auth_str <- if (inherits(auth, \"person\")) paste(vapply(unclass(auth), function(p) paste(c(p$$given, p$$family), collapse = \" \"), \"\"), collapse = \", \") else as.character(auth); yr <- if (!is.null(e$$year)) paste0(\"(\", e$$year, \"). \") else \"\"; ttl <- if (!is.null(e$$title)) paste0(e$$title, \". \") else \"\"; org <- if (!is.null(e$$organization)) paste0(e$$organization, \", \") else \"\"; addr <- if (!is.null(e$$address)) paste0(e$$address, \". \") else \"\"; url <- if (!is.null(e$$url)) paste0(\"URL \", e$$url, \".\") else \"\"; txt <- paste0(auth_str, \" \", yr, ttl, org, addr, url); if (isTRUE(bibtex)) { bt_attr <- attr(e, \"bibtype\"); bt <- if (is.null(bt_attr)) \"Misc\" else bt_attr; fnames <- names(e); flines <- vapply(fnames, function(fn) { v <- e[[fn]]; vs <- if (inherits(v, \"person\")) auth_str else as.character(v)[1L]; paste0(\"    \", fn, \" = {\", vs, \"}\") }, \"\"); bib <- paste0(\"\\n\\nA BibTeX entry for LaTeX users is\\n\\n  @\", bt, \"{,\\n\", paste(flines, collapse = \",\\n\"), \"\\n  }\"); paste0(txt, bib) } else txt }; u <- unclass(x); out <- character(); mh <- attr(x, \"mheader\"); if (!is.null(mh)) out <- c(out, mh); for (e in u) { h <- attr(e, \"header\"); if (!is.null(h)) out <- c(out, h); out <- c(out, fmt_one(e)); f <- attr(e, \"footer\"); if (!is.null(f)) out <- c(out, f) }; mf <- attr(x, \"mfooter\"); if (!is.null(mf)) out <- c(out, mf); out }"),
+                ("print.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { cat(paste(format(x, style = style, bibtex = bibtex, ...), collapse = \"\\n\\n\"), \"\\n\", sep = \"\"); invisible(x) }"),
+                ("citation", "function(package = \"base\", lib.loc = NULL, auto = NULL) { if (!is.null(auto)) { d <- auto; url <- d$$URL; if (!is.null(url)) url <- strsplit(url, \"[\\n, ]+\")[[1L]][1L]; res <- bibentry(bibtype = \"Manual\", title = paste0(d$$Package, \": \", d$$Title), author = d$$Author, year = format(Sys.Date(), \"%Y\"), note = paste0(\"R package version \", d$$Version), url = url, header = paste0(\"To cite package '\", d$$Package, \"' in publications use:\")); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; if (identical(package, \"base\")) { res <- bibentry(bibtype = \"Manual\", title = \"R: A Language and Environment for Statistical Computing\", author = person(\"R Core Team\"), organization = \"R Foundation for Statistical Computing\", address = \"Vienna, Austria\", year = R.version$$year, url = \"https://www.R-project.org/\", header = \"To cite R in publications use:\", footer = \"We have invested a lot of time and effort in creating R, please cite it when using it for data analysis. See also 'citation(\\\"pkgname\\\")' for citing R packages.\"); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; desc <- packageDescription(package, lib.loc = lib.loc); citation(auto = desc) }"),
+            ]
+            for (sym, src) in utils_defs {
+                let fval = eval_text(mut s, ns.scope, src)?
+                if sym is "$.bibentry" | "$<-.bibentry" | "format.bibentry" | "print.bibentry" {
+                    ns.methods.insert(sym.clone(), fval.clone())
+                } else if !ns.symbols.contains(sym) {
+                    ns.symbols.push(sym.clone())
+                }
+                store_local(mut s, ns.scope, sym, move fval)?
+            }
         }
     }
     for i in 0..s.routines.len() {
@@ -289,6 +449,7 @@ priv fn package_import(mut s: Runtime, mut ns: PackageNamespace, spec: PackageIm
         }
     }
     if all { selected = logical(true) }
+    if !ns.import_order.contains(provider.name) { ns.import_order.push(provider.name.clone()) }
     ns.imported.insert(provider.name.clone(),move selected)
 }
 

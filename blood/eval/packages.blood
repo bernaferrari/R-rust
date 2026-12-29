@@ -163,5 +163,6 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if name == "getFromNamespace" {
         return package_member(mut s,ns,io_string(args,names,"x",0,""),true)?
     }
+    if pkg == "base" && name == "getNamespaceImports" { return Value {} }
     package_info(s,ns,name,args,names)?
 }

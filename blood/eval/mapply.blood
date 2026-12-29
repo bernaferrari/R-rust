@@ -431,7 +431,11 @@ priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails
 // missing argument is left out of mapply entirely so FUN evaluates its
 // own default on each invocation. There is no wrapper registry to persist.
 priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Value>) -> Value fails { Error, Jump } {
-    let params = if plan.fun.kind == .Closure { closure_parts(mut s,plan.fun)?.items[1].clone() } else { Value {} }
+    let params = if plan.fun.kind == .Closure {
+        closure_parts(mut s,plan.fun)?.items[1].clone()
+    } else if plan.fun.kind == .Builtin {
+        builtin_formals(plan.fun.strings.get_cloned(0) ?? "") ?? Value {}
+    } else { Value {} }
     let fields: Vec<str> = []
     for name in params.names { if name != "..." { fields.push(name.clone()) } }
     let selected = fields.clone()

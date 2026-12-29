@@ -11,6 +11,11 @@ priv fn builtin_formals(name: str) -> Option<Value> {
         "seq_len" => .Some(Value { kind: .List, pairlist: true, names: ["length.out"], items: [missing] })
         "seq_along" => .Some(Value { kind: .List, pairlist: true, names: ["along.with"], items: [missing] })
         "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
+        "identical" => .Some(Value {
+            kind: .List, pairlist: true,
+            names: ["x", "y", "num.eq", "single.NA", "attrib.as.set", "ignore.bytecode", "ignore.environment", "ignore.srcref", "extptr.as.ref"],
+            items: [missing.clone(), missing, logical(true), logical(true), logical(true), logical(true), logical(false), logical(true), logical(false)]
+        })
         "nargs" => .Some(Value { kind: .List, pairlist: true })
         _ => .None
     }
@@ -80,7 +85,7 @@ priv fn build_function(mut s: Runtime, scope: u64, params: Value, body: Value) -
     eval_language(mut s,scope,code)?
 }
 
-priv fn change_function(mut s: Runtime, name: str, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "replacement value is missing" } }
     let old = args[0]
     let replacement = args[args.len()-1]
@@ -88,6 +93,25 @@ priv fn change_function(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
         let changed = old.clone()
         set_attribute(mut changed,".Environment",replacement)?
         return changed
+    }
+    if (name is "body<-" | "formals<-") && old.kind != .Closure {
+        if old.kind != .Builtin {
+            signal(mut s, "warning", "'fun' is not a function")?
+        }
+        let target_env: u64 = if argument(names, "envir", std.u64.MAX) is .Some(ei) && args[ei].kind == .Environment {
+            args[ei].id
+        } else if args.len() >= 3 && args[1].kind == .Environment {
+            args[1].id
+        } else { env }
+        if name == "body<-" {
+            let body = replacement.clone()
+            if body.kind == .Expression && body.len() > 0 {
+                if body.len() > 1 { signal(mut s, "warning", "using the first element of 'value' of type \"expression\"")? }
+                body = body.items[0].clone()
+            }
+            return build_function(mut s, target_env, Value { kind: .List, pairlist: true }, body)?
+        }
+        return build_function(mut s, target_env, replacement.clone(), Value {})?
     }
     let definition = closure_parts(mut s,old)?
     let scope = s.closures[old.id].env
@@ -285,7 +309,7 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
             if name == "formalArgs" { return Value { kind: .Character, strings: definition.items[1].names.clone() } }
             build_function(mut s,0,definition.items[1],Value {})?
         }
-        "body<-" | "environment<-" | "formals<-" => change_function(mut s,name,args)?
+        "body<-" | "environment<-" | "formals<-" => change_function(mut s,env,name,args,names)?
         "asOneSidedFormula" => {
             let formula = if x.kind == .Character && x.len() == 1 {
                 let text = if x.text(0).trim().starts_with("~") { x.text(0) } else { "~${x.text(0)}" }
