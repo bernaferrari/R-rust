@@ -60,6 +60,11 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
                     (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
                 value = integer(n)
             }
+            if key == "catch.script.errors" {
+                if value.kind != .Logical || value.len() != 1 || value.is_na(0) {
+                    fail Error { message: "invalid 'catch.script.errors' parameter" }
+                }
+            }
             s.options.insert(move key, move value)
         }
     }

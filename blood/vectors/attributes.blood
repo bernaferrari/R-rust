@@ -152,6 +152,11 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
                     v.attrs.insert("row.names", move stored)
                 }
             } else {
+                if key == "row.names" {
+                    if data.kind == .Null { let _ = v.attrs.remove("row.names") }
+                    else { v.attrs.insert("row.names", data.clone()) }
+                    return
+                }
                 let axis: u64 = if key == "colnames" { 1 } else { 0 }
                 if v.dim.len() <= axis { fail Error { message: "attempt to set dimnames on an object with less than two dimensions" } }
                 let labels = v.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(v.dim.len(), Value {}) }

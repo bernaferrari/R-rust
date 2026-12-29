@@ -87,7 +87,7 @@ priv fn lag_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
 priv fn integrate_differences(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     let lag = checked_count(math_arg(args,names,"lag",1,1.0)?)?
-    let order = checked_count(math_arg(args,names,"differences",2,1.0)?)?
+    let order = checked_count(diff_order_arg(args,names)?)?
     if lag == 0 || order == 0 || !x.is_numeric() || x.dim.len() > 2 { fail Error { message: "invalid lag or differences" } }
     let n = row_count(x)
     let p = x.dim.get_cloned(1) ?? 1

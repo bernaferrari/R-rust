@@ -322,7 +322,20 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         return result
     }
     let rows = subscripts(args[1], n, attribute(x, "row.names").strings)?
-    let cols = subscripts(args[2], x.len(), x.names)?
+    if args[2].kind == .Character {
+        for k in 0..args[2].len() {
+            if args[2].is_na(k) { continue }
+            let cname = args[2].text(k)
+            if !target.names.contains(cname) {
+                let raw_kind = if rhs.kind == .List && rhs.len() > 0 { rhs.items[k % rhs.len()].kind } else { rhs.kind }
+                let col_kind: Type = if raw_kind == .Null { .Logical } else { raw_kind }
+                let empty_col = gather(Value { kind: col_kind }, Vec.filled(n, NA_INDEX), false)
+                target.items.push(move empty_col)
+                target.names.push(cname)
+            }
+        }
+    }
+    let cols = subscripts(args[2], target.len(), target.names)?
     if rhs.len() == 0 && !rows.is_empty() && !cols.is_empty() { fail Error { message: "replacement has length zero" } }
     if name == "[[<-" && (rows.len() != 1 || cols.len() != 1) { fail Error { message: "invalid replacement" } }
     let indices = Value { kind: .Integer }
@@ -332,7 +345,7 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     for k in 0..cols.len() {
         let col = cols[k]
-        if col >= x.items.len() { fail Error { message: "undefined columns selected" } }
+        if col >= target.items.len() { fail Error { message: "undefined columns selected" } }
         if rows.is_empty() { continue }
         let value = if rhs.kind == .List { recycle_column(rhs.items[k % rhs.len()].clone(), rows.len())? }
             else if args[1].kind is .Missing { recycle_column(rhs.clone(), rows.len())? }
@@ -342,7 +355,7 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
                 }
                 gather(rhs, Vec.from_fn(rows.len()) { j => (j + k * rows.len()) % rhs.len() }, false)
             }
-        target.items[col] = replace_subset("[<-", [x.items[col].clone(), indices.clone(), value])?
+        target.items[col] = replace_subset("[<-", [target.items[col].clone(), indices.clone(), value])?
     }
     target.classes = x.classes.clone()
     target

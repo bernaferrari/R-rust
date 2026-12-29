@@ -435,6 +435,13 @@ pub fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
             lo = mid
         }
     }
+    if !discrete && lo.is_finite() && hi.is_finite() {
+        let pl = law.probability(lo, lower)
+        let ph = law.probability(hi, lower)
+        if !pl.is_nan() && !ph.is_nan() && (pl - target).abs() < (ph - target).abs() {
+            return lo
+        }
+    }
     hi
 }
 

@@ -274,9 +274,26 @@ priv fn cumulative(name: str, x: Value) -> Value {
     out
 }
 
+priv fn diff_order_arg(args: Vec<Value>, names: Vec<str>) -> f64 fails { Error } {
+    if argument(names, "differences", std.u64.MAX) is .Some(i) {
+        let v = args[i]
+        if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "invalid 'differences' argument" } }
+        return v.numeric_at(0)
+    }
+    for i in 0..names.len() {
+        let tag = names[i]
+        if !tag.is_empty() && "differences".starts_with(tag) && i < args.len() {
+            let v = args[i]
+            if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "invalid 'differences' argument" } }
+            return v.numeric_at(0)
+        }
+    }
+    math_arg(args, names, "differences", 2, 1.0)?
+}
+
 priv fn differences(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let lag = checked_count(math_arg(args, names, "lag", 1, 1.0)?)?
-    let order = checked_count(math_arg(args, names, "differences", 2, 1.0)?)?
+    let order = checked_count(diff_order_arg(args, names)?)?
     if lag == 0 || order == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
     let kind: Type = if x.kind == .Double { .Double } else { .Integer }
     if lag * order >= x.len() { return Value { kind } }
