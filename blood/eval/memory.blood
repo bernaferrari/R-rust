@@ -35,6 +35,10 @@ priv fn reclaim_files(mut heap: SexpHeap) {
         if con.entry is .Some(i) { live[i] = true }
         if con.backing is .Some(i) { live[i] = true }
         if con.outgoing is .Some(i) { live[i] = true }
+        // The listener owns pending input even if the client has closed.
+        for client in con.clients {
+            if heap.files.connections[client].outgoing is .Some(i) { live[i] = true }
+        }
     }
     for cell in heap.slots {
         if cell.payload is .Mapped(m) { live[m.entry] = true }

@@ -186,19 +186,19 @@ priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
         let mode = fs.connections[id].mode
         if !connection_can_write(mode) { fail Error { message: "cannot write to this connection" } }
         let .Some(index) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+        if fs.connections[id].peer is .Some(peer) && fs.connections[peer].closed {
+            fail Error { message: "broken pipe" }
+        }
         if fs.connections[id].outgoing is .Some(outgoing) {
-            if fs.connections[id].peer is .Some(peer) && fs.connections[peer].closed {
-                fail Error { message: "broken pipe" }
-            }
             return queued_write(mut fs,outgoing,data)?
         }
-        if fs.entries[index].queue { return queued_write(mut fs,index,data)? }
         offset = if mode.starts_with("a") || fs.connections[id].text {
             fs.entries[index].bytes.len()
         } else { fs.connections[id].position }
         handle_id = .Some(id)
         index
     }
+    if fs.entries[target].queue { return queued_write(mut fs,target,data)? }
     if offset > MAX_LENGTH || data.len() > MAX_LENGTH-offset { fail Error { message: "connection output too large" } }
     let size = fs.entries[target].bytes.len()
     if offset + data.len() > size { fs.entries[target].bytes.reserve(offset + data.len() - size) }
@@ -224,7 +224,7 @@ priv fn read_cursor(mut fs: Files, con: Value) -> ReadCursor fails { Error } {
         let path = connection_path(con.strings[0],false)?
         let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open the connection" } }
         if fs.entries[id].directory { fail Error { message: "cannot open the connection" } }
-        return ReadCursor { entry: id }
+        return ReadCursor { entry: id, offset: fs.entries[id].head }
     }
     let id = handle(fs,con)?
     if fs.connections[id].entry.is_none() { open_connection(mut fs,id,"r")? }

@@ -1,11 +1,44 @@
 namespace rblood
 
+// R trims only an incomplete trailing character in its native error
+// buffer. Invalid bytes in the middle remain observable via charToRaw().
+priv fn error_buffer(value: Value, limit: u64) -> Value {
+    if value.is_na(0) { return string("NA") }
+    error_buffer_bytes(value_raw_bytes(value,0),limit)
+}
+
+priv fn error_buffer_bytes(move bytes: Vec<u8>, limit: u64) -> Value {
+    if bytes.len() > limit { bytes.truncate(limit) }
+    if !bytes.is_empty() {
+        let start = bytes.len()-1
+        while start > 0 && (bytes[start] & 192) == 128 { start -= 1 }
+        let lead = bytes[start]
+        let width: u64 = if lead < 128 { 1 } else if lead < 194 || lead > 244 { 0 }
+            else if lead < 224 { 2 } else if lead < 240 { 3 } else { 4 }
+        let end = start+width
+        if end != bytes.len() { bytes.truncate(if end > bytes.len() { start } else { end }) }
+    }
+    let out = string(invalid_utf8_preview(bytes))
+    for b in bytes { if b >= 128 { set_raw_slot(mut out,0,bytes); break } }
+    out
+}
+
+priv fn diagnostic_limit(s: Runtime) -> u64 {
+    if s.options.get_view("warning.length") is .Some(v) && v.kind == .Integer && v.len() == 1 && v.nums[0] >= 100.0 {
+        return v.nums[0].to_u64()-1
+    }
+    999
+}
+
 // Enter the condition machinery before a failed evaluator frame unwinds.
 // A signalled error that has already visited calling handlers travels as
 // Reported. Ordinary errors may still acquire a call from the enclosing
 // syntax node if no matching handler has seen them yet.
-priv fn raise_eval_error(mut s: Runtime, env: u64, e: Error) -> Value fails { Error, Jump } {
-    s.last_error = e.message.clone()
+priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails { Error, Jump } {
+    let end = std.num.min(diagnostic_limit(s),error.message.len())
+    while end > 0 && !error.message.is_char_boundary(end) { end -= 1 }
+    let e = Error { message: error.message[0..end].clone(),call: error.call.clone() }
+    s.last_error = string(e.message)
     if s.handlers.is_empty() && s.global_handlers.is_empty() { fail e.clone() }
     // Evaluating a callback must never recurse indefinitely while handling
     // the evaluator's own resource limit.
@@ -15,9 +48,30 @@ priv fn raise_eval_error(mut s: Runtime, env: u64, e: Error) -> Value fails { Er
         let roots = install_source(mut s,e.call) ?? []
         if !roots.is_empty() { location = quoted(mut s,env,roots[0],"quote",0)? }
     }
-    let cond = simple_condition("error",string(e.message),move location)
-    if dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)? { fail Jump.Reported(e.clone()) }
-    fail e.clone()
+    let message = string(e.message)
+    if !value_is_ascii(message,0) { set_raw_slot(mut message,0,std.bytes.of_str(e.message)) }
+    report_error(mut s,move message,move location,move e)?
+}
+
+priv fn report_error(mut s: Runtime, move message: Value, move location: Value, move error: Error) -> Value fails { Error, Jump } {
+    let cond = simple_condition("error",move message,move location)
+    if dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)? { fail Jump.Reported(move error) }
+    fail error
+}
+
+// R conditions can contain invalid multibyte input. Preserve the original
+// bytes in the condition, with printable text for the CLI and traceback.
+priv fn invalid_case_input(mut s: Runtime, env: u64, raw: Vec<u8>) -> Value fails { Error, Jump } {
+    let bytes = std.bytes.of_str("invalid input '")
+    bytes.append_copy(raw)
+    bytes.append_copy(std.bytes.of_str("' in 'utf8towcs'"))
+    let message = error_buffer_bytes(move bytes,diagnostic_limit(s))
+    s.last_error = message.clone()
+    let text = message.text(0)
+    let site = s.current_call
+    let location = condition_origin(mut s,env,site)?
+    let call = if location.kind == .Null { "" } else { deparse_value(location) }
+    report_error(mut s,move message,move location,Error { message: text,call })?
 }
 
 // Invoking a primitive directly bypasses eval's syntax wrapper. Route
@@ -72,20 +126,26 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             for j in 0..x.len() { text.push(x.text(j)) }
         }
         if message && io_flag(args,names,"appendLF",std.u64.MAX,true) { text.push("\n") }
-        let site: Option<u64> = if message { s.current_call }
-            else if io_flag(args,names,"call.",std.u64.MAX,true) { s.frames[env].invocation }
-            else { .None }
-        location = condition_origin(mut s,env,site)?
-        if location.kind == .Null && (name is "warning" | "stop") && !s.restarts.is_empty() {
-            location = as_call([symbol("doWithOneRestart"), as_call([symbol("return"), symbol("expr")], [])?, symbol("restart")], [])?
-        } else if location.kind == .Null && (name is "warning" | "stop") && !s.handlers.is_empty() && s.handlers[s.handlers.len() - 1].mode == .Exiting {
-            location = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
+        let with_call = message || io_flag(args,names,"call.",std.u64.MAX,true)
+        let site = if message { s.current_call } else { s.frames[env].invocation }
+        if with_call { location = condition_origin(mut s,env,site)? }
+        if with_call && (name is "warning" | "stop") {
+            if location.kind == .Null && !s.restarts.is_empty() {
+                location = as_call([symbol("doWithOneRestart"), as_call([symbol("return"), symbol("expr")], [])?, symbol("restart")], [])?
+            } else if !s.handlers.is_empty() {
+                let top = s.handlers[s.handlers.len()-1]
+                if top.mode == .Exiting && top.env == env && top.invocation == site {
+                    location = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
+                }
+            }
         }
         let kind = if name == "stop" { "error" } else { name.clone() }
         cond = simple_condition(kind,string(text),location.clone())
     }
     if name == "stop" {
-        s.last_error = text.clone()
+        // A condition supplied by the caller is signalled directly. Only
+        // construction of a string error replaces the current error buffer.
+        if !custom { s.last_error = string(text) }
         let origin = if location.kind == .Null { "" } else { deparse_value(location) }
         let reported = dispatch_condition_at(mut s,cond,location,!custom)?
         if reported || custom { fail Jump.Reported(Error { message: text,call: origin }) }

@@ -11,6 +11,7 @@ priv fn option_defaults() -> Map<str, Value> {
     options.insert("warnPartialMatchDollar", logical(false))
     options.insert("warnPartialMatchAttr", logical(false))
     options.insert("warn", integer(0))
+    options.insert("warning.length",integer(1000))
     options.insert("OutDec", string("."))
     options.insert("prompt", string("> "))
     options.insert("continue", string("+ "))
@@ -50,13 +51,13 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         if write {
             if args[i].kind is .Null { let _ = s.options.remove(key); continue }
             let value = args[i].clone()
-            if key is "width" | "digits" | "max.print" | "scipen" | "warn" {
+            if key is "width" | "digits" | "max.print" | "scipen" | "warn" | "warning.length" {
                 if !value.is_numeric() || value.len() != 1 || value.is_na(0) || !fits_integer(value.nums[0].trunc()) {
                     fail Error { message: "invalid '$key' parameter" }
                 }
                 let n = value.nums[0].to_i64()
                 if (key == "digits" && (n < 1 || n > 22)) || (key == "width" && (n < 10 || n > 10000)) ||
-                    (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
+                    (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
                 value = integer(n)
             }
             s.options.insert(move key, move value)

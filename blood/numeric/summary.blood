@@ -119,6 +119,13 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
 }
 
 priv fn extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let empty_result = false
+    checked_extremes(name,args,names,remove,mut empty_result)?
+}
+
+// Report an empty reduction separately from its value. Inf, -Inf and NA
+// can all be legitimate nonempty results.
+priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool, mut empty_result: bool) -> Value fails { Error } {
     let parallel = name == "pmin" || name == "pmax"
     let finite = name == "range" && math_flag(args, names, "finite", false)?
     let kind: Type = .Integer
@@ -170,6 +177,7 @@ priv fn extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> 
             }
         }
         let propagate = !(remove || finite) || (parallel && !seen)
+        if !parallel && !seen && !(propagate && (na || nan)) { empty_result = true }
         if (na && propagate) || (kind == .Character && !seen) {
             append_na(mut out)
         } else if kind == .Character {

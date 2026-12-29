@@ -123,6 +123,7 @@ priv struct CharAtom {
     raw: Vec<u8> = []
     bytes: bool
     latin1: bool = false
+    utf8: bool = false
     missing: bool
 }
 
@@ -183,6 +184,7 @@ priv struct SexpHeap {
     metadata: Map<u64,HeapMetadata> = Map.new()
     symbols: Map<str,Sexp> = Map.new()
     text: Map<str,Sexp> = Map.new()
+    utf8_text: Map<str,Sexp> = Map.new()
     bytes: Map<str,Sexp> = Map.new()
     missing_char: Sexp = Sexp {}
     missing_arg: Sexp = Sexp {}
@@ -244,14 +246,16 @@ priv fn heap_usage(heap: SexpHeap) -> (u64,u64) {
 
 priv fn heap_due(heap: SexpHeap) -> bool { heap.allocations >= heap.threshold }
 
-priv fn heap_char_ext(mut heap: SexpHeap, text: str, raw: Vec<u8>, bytes: bool, latin1: bool, missing: bool) -> Sexp {
+priv fn heap_char_ext(mut heap: SexpHeap, text: str, raw: Vec<u8>, bytes: bool, latin1: bool, utf8: bool, missing: bool) -> Sexp {
     if !missing && raw.is_empty() && !latin1 {
-        return heap_char(mut heap, text, bytes, false)
+        if !utf8 { return heap_char(mut heap,text,bytes,false) }
+        if heap.utf8_text.lookup(text) is .Some(id) { return id }
     }
     if missing && !heap.missing_char.is_nil() { return heap.missing_char }
-    let data = CharAtom { text: text.clone(), raw: raw.clone(), bytes, latin1, missing }
+    let data = CharAtom { text: text.clone(), raw: raw.clone(), bytes, latin1, utf8, missing }
     let id = heap_alloc(mut heap, .Char, .Char(move data), (std.num.max(text.len(), raw.len()) + 8) / 8)
     if missing { heap.missing_char = id }
+    else if utf8 && raw.is_empty() && !latin1 { heap.utf8_text.insert(text.clone(),id) }
     id
 }
 

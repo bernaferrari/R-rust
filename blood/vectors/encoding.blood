@@ -199,6 +199,19 @@ priv fn sbcs_encode_cp(enc: str, cp: u32) -> Option<u8> {
     .None
 }
 
+// R interprets a declared latin1 mark through Windows-1252 on UTF-8
+// platforms. Explicit iconv(from="ISO-8859-1") still uses the ISO mapping.
+// Keep the translation failure separate so file.path can reject substitutions.
+priv fn declared_latin1(bytes: Vec<u8>) -> (str,bool) {
+    let text = ""
+    let substituted = false
+    for b in bytes {
+        if sbcs_decode_byte("CP1252",b) is .Some(cp) { text.push(std.text.from_scalar(cp)) }
+        else { text.push(hex_byte_tag(b)); substituted = true }
+    }
+    (text,substituted)
+}
+
 priv fn hex_byte_tag(b: u8) -> str {
     let hx = "0123456789abcdef"
     let hi = (b >> 4).to_u64()
@@ -396,6 +409,20 @@ priv fn transcode(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
             }
         }
         if invalid { append_na(mut result); continue }
+        if !raw && raw_bytes.contains(0) {
+            let preview = ""
+            if to is "CP1252" | "LATIN1" {
+                let end: u64 = 0
+                while end < raw_bytes.len() && raw_bytes[end] != 0 { end += 1 }
+                preview = declared_latin1(raw_bytes.slice(0,end)).0
+            } else {
+                for b in raw_bytes {
+                    if b == 0 { preview.push("\\0") }
+                    else { preview.push(std.text.from_scalar(b.to_u32())) }
+                }
+            }
+            fail Error { message: "embedded nul in string: '$preview'" }
+        }
         if raw {
             result.items.push(Value { kind: .Raw, nums: raw_bytes.map { b => b.to_f64() } })
         } else if to == "UTF-8" {

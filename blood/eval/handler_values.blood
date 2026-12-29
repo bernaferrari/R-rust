@@ -30,14 +30,16 @@ priv fn simple_condition(kind: str, move message: Value, move location: Value) -
     Value { kind: .List,names: ["message","call"],items: [move message,move location],classes }
 }
 
-priv fn make_condition(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn make_condition(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let simple = name.starts_with("simple")
     let slots = if simple { match_evaluated(["message","call"],args,names)? }
         else { match_evaluated(["message","...","class","call"],args,names)? }
     let .Some(k) = slots[0] else { fail Error { message: "argument \"message\" is missing, with no default" } }
     let call = slots[slots.len()-1]
     let location = if call is .Some(i) { args[i].clone() } else { Value {} }
-    let text = if name == "simpleMessage" { args[k].clone() } else { coerce_vector(args[k],.Character) }
+    let text = if name == "simpleMessage" { args[k].clone() }
+        else if simple && !args[k].classes.is_empty() && builtin_dispatch(mut s,env,"as.character",[args[k].clone()],[""])? is .Some(value) { value.clone() }
+        else { coerce_vector(args[k],.Character) }
     if simple { return simple_condition(name,move text,move location) }
     let label = slots[2]
     let classes: Vec<str> = []
@@ -102,7 +104,7 @@ priv fn condition_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>,
     if name == "returnValue" { return exit_result(s,args) }
     if name == "sys.on.exit" { return current_exits(mut s,env)? }
     if name.starts_with("simple") || (name is "errorCondition" | "messageCondition" | "warningCondition") {
-        return make_condition(name,args,names)?
+        return make_condition(mut s,env,name,args,names)?
     }
     if args.is_empty() { fail Error { message: "missing condition argument" } }
     let x = args[0]
@@ -125,7 +127,7 @@ priv fn condition_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>,
             let _ = condition_access(mut s,env,cond,"conditionMessage")?
             let location = condition_access(mut s,env,cond,"conditionCall")?
             let _ = dispatch_condition_at(mut s,cond,location,false)?
-            s.visible = false
+            s.visible = true
             Value {}
         }
         "print.condition" => {
@@ -247,7 +249,7 @@ priv fn internal_condition(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     let text = args[0].text(0)
     if name == ".dfltStop" {
         let origin = if args[1].kind == .Null { "" } else { deparse_value(args[1]) }
-        s.last_error = text.clone()
+        s.last_error = string(text)
         // The condition has already been signalled by .signalCondition.
         fail Jump.Reported(Error { message: text,call: origin })
     }

@@ -452,8 +452,13 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                 stream_write(mut s,con,text)?
                 if transient {
                     let id = handle(s.heap.files,con)?
-                    s.heap.files.connections[id].entry = .None
+                    // Finalize the encoder or pipe, then leave the handle reusable.
+                    let _ = connection_op(mut s.heap.files,"close",[con.clone()],["con"])?
+                    s.heap.files.connections[id].closed = false
+                    s.heap.files.connections[id].backing = .None
                     s.heap.files.connections[id].position = 0
+                    s.heap.files.connections[id].mode = ""
+                    flush_pipe_streams(mut s)?
                 }
             } else if path.is_empty() { emit_output(mut s,text)? }
             else { file_cat(mut s.heap.files, path, text, false)? }

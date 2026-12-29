@@ -106,3 +106,11 @@ test "a compiled assignment respects a setter masked after compilation" {
     let result = s.run("f <- compiler::cmpfun(function(x) { x[1L] <- 9L; x }); `[<-` <- function(x,i,value) 42L; f(1L)")?
     assert same_value(result,integer(42))
 }
+
+test "compiled integer overflow invokes the handler before the next callback" {
+    let s = Session.new()
+    let result = s.run("offset <- 1L; count <- 0L; f <- compiler::cmpfun(function(x) x*x+offset); withCallingHandlers(lapply(c(NA_integer_,50000L,3L),f),warning=function(w){count <<- count+1L; offset <<- 10L; invokeRestart('muffleWarning')})")?
+    assert result.items[0].is_na(0) && result.items[1].is_na(0)
+    assert result.items[2].nums == [19.0]
+    assert s.run("count")?.nums == [1.0]
+}

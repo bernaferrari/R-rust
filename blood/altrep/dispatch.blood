@@ -89,6 +89,11 @@ priv fn range_order(name: str, x: Value, args: Vec<Value>, names: Vec<str>, seq:
 // The caller then either preserves the compact argument or prepares a
 // bounded, private dense copy before invoking an older numerical kernel.
 priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    let overflow = false
+    checked_altrep_builtin(name,args,names,mut overflow)?
+}
+
+priv fn checked_altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>, mut overflow: bool) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
     // Plain metadata can live on the descriptor without expanding the
     // payload. Coercion, class changes and structural edits use the
@@ -112,7 +117,7 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
         }
     }
     if args[0].custom.is_some() || (args.len() == 2 && args[1].custom.is_some()) {
-        if transform_runs(name,args)? is .Some(result) { return .Some(result.clone()) }
+        if transform_runs(name,args,mut overflow)? is .Some(result) { return .Some(result.clone()) }
     }
     if args[0].custom.is_some() { return custom_operation(name,args,names)? }
     if args.len() > 1 && args[1].sequence is .Some(table) && (name is "%in%" | "match") &&

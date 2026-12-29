@@ -139,7 +139,7 @@ pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
         .Complete => complete_rows(name, args)?
         .Ends => end_rows(name, args, names)?
         .Table => frequency_table(args, names)?
-        .Paste => paste_values(name, args, names)
+        .Paste => paste_values(name, args, names)?
         .Text => text_vector(name, args, names)?
     }
     .Some(move result)

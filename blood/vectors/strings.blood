@@ -70,7 +70,10 @@ priv fn encode_strings(args: Vec<Value>, names: Vec<str>) -> Value fails { Error
 priv fn character_utility(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name is "make.names" | "make.unique" { return repair_names(name, args, names)? }
     if name == "encodeString" { return encode_strings(args, names)? }
-    if name == "casefold" { return text_transform(if io_flag(args, names, "upper", 1, false) { "toupper" } else { "tolower" }, args)? }
+    if name == "casefold" {
+        let upper = if argument(names,"upper",1) is .Some(i) { condition_true(args[i])? } else { false }
+        return text_transform(if upper { "toupper" } else { "tolower" },args)?
+    }
     if name == "ngettext" {
         if args.len() < 3 || args[0].nums.len() != 1 || args[0].is_na(0) { fail Error { message: "invalid plural count" } }
         let k: u64 = if args[0].nums[0] == 1.0 { 1 } else { 2 }

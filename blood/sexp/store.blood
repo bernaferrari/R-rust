@@ -99,7 +99,7 @@ priv fn heap_payload(mut heap: SexpHeap, mut x: Value, kind: Sexptype, depth: u6
             for i in 0..n {
                 let raw = x.raw_strings.get_cloned(i) ?? []
                 let lat = x.latin1.get_cloned(i) ?? false
-                atoms.push(heap_char_ext(mut heap,x.strings[i],raw,x.bytes.get_cloned(i) ?? false,lat,x.is_na(i)))
+                atoms.push(heap_char_ext(mut heap,x.strings[i],raw,x.bytes.get_cloned(i) ?? false,lat,utf8_mark(x,i),x.is_na(i)))
             }
             heap_alloc(mut heap,.String,.Children(move atoms),n)
         }
@@ -146,6 +146,7 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
     x.items = []
     x.bytes = []
     x.latin1 = []
+    x.utf8 = []
     x.raw_strings = []
     x.na = []
     if kind is .String | .Special | .Builtin { x.strings = [] }

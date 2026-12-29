@@ -85,7 +85,7 @@ priv fn write_target(mut fs: Files, path: str, append: bool) -> u64 fails { Erro
     }
     if fs.names.lookup(key) is .Some(id) {
         if fs.entries[id].directory { fail Error { message: "cannot open file '$path': Is a directory" } }
-        if !append { fs.entries[id].bytes.clear() }
+        if !append && !fs.entries[id].queue { fs.entries[id].bytes.clear() }
         return id
     }
     let mode = 438 & (511 ^ fs.mask)

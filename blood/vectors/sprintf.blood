@@ -31,10 +31,8 @@ priv fn format_conversion_bytes(spec: Conversion, x: Value, i: u64) -> (Vec<u8>,
         let is_utf8 = x.kind == .Character && !x.is_na(i) && !is_bytes && !is_lat1 && !value_is_ascii(x, i)
         let raw: Vec<u8> = if x.is_na(i) { [78u8, 65u8] }
             else if x.kind == .Character && is_lat1 {
-                let lb = value_raw_bytes(x, i)
-                let tmp = ""
-                for b in lb { tmp.push(std.text.from_scalar(b.to_u32())) }
-                std.bytes.of_str(tmp)
+                let decoded = declared_latin1(value_raw_bytes(x,i))
+                std.bytes.of_str(decoded.0)
             }
             else if x.kind == .Character { value_raw_bytes(x, i) }
             else {

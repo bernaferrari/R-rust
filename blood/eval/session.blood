@@ -53,7 +53,7 @@ priv struct Runtime {
     domains: Map<str, str> = Map.new()
     pending_trace: Vec<str> = []
     traceback: Vec<str> = []
-    last_error: str = ""
+    last_error: Value = Value { kind: .Character,strings: [""] }
     classes: Map<str, ClassDef> = Map.new()
     methods: MethodRegistry = MethodRegistry {}
     streams: Streams = Streams {}
@@ -357,7 +357,8 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         if callable { return lookup_failure(mut s,env,name,.Function)? }
         return lookup_failure(mut s,env,name,.Variable)?
     }
-    if name is "alist" | "sQuote" | "dQuote" | "dput" { return install_base_wrapper(mut s,name)? }
+    if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
+    if name is "alist" | "sQuote" | "dQuote" | "dput" | "try" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "difftime" { return install_difftime(mut s)? }
     if name == "mean" { return install_mean(mut s)? }

@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
+priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let paths = name == "file.path"
     let separator = if paths { "fsep" } else { "sep" }
     let sep = if name == "paste0" { "" } else { string_arg(args, names, separator, std.u64.MAX, if paths { "/" } else { " " }) }
@@ -21,7 +21,13 @@ priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
         for j in 0..parts.len() {
             let part = parts[j]
             if j > 0 { row.push(sep) }
-            if args[part].len() != 0 { row.push(factor_label(args[part], i % args[part].len())) }
+            if args[part].len() == 0 { continue }
+            let index = i % args[part].len()
+            if args[part].kind == .Character && latin1_mark(args[part],index) {
+                let decoded = declared_latin1(value_raw_bytes(args[part],index))
+                if paths && decoded.1 { fail Error { message: "unable to translate '${decoded.0}' to UTF-8" } }
+                row.push(decoded.0)
+            } else { row.push(factor_label(args[part],index)) }
         }
         out.strings.push(move row)
     }
@@ -32,8 +38,16 @@ priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value {
 }
 
 priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = args[0]
+    if args.is_empty() { fail Error { message: "missing argument" } }
+    let index = if name == "rawToChar" { argument(names,"x",0) ?? 0 } else { 0 }
+    let x = args[index]
     let multiple = numeric_arg(args, names, "multiple", 1, 0.0) != 0.0
+    if name == "rawToChar" {
+        let slots = match_evaluated(["x","multiple"],args,names)?
+        multiple = lookup_flag(lookup_option(args,slots[1],logical(false)),"multiple",false) catch {
+            Error { .. } => fail Error { message: "argument 'multiple' must be TRUE or FALSE" }
+        }
+    }
     if name == "charToRaw" || name == "utf8ToInt" {
         if x.kind != .Character || x.len() == 0 { fail Error { message: "argument must be a character vector of length 1" } }
         if name == "charToRaw" {
@@ -75,9 +89,10 @@ priv fn raw_convert(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
             }
         }
         if multiple { return out }
-        if (try std.text.from_utf8(bytes)) is .Ok(text) { return string(text) }
-        let res = Value { kind: .Character, strings: [""] }
-        set_raw_slot(mut res, 0, bytes)
+        // Valid UTF-8 bytes alone do not imply a declared UTF-8 mark.
+        let text = std.text.from_utf8(bytes) ?? ""
+        let res = string(text)
+        if text.len() != bytes.len() || text.char_count() != text.len() { set_raw_slot(mut res,0,bytes) }
         return res
     }
     let out = Value { kind: .Character }
@@ -222,7 +237,7 @@ priv fn measure_string(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
                 else if latin1_mark(x, i) { "latin1" }
                 else if value_is_ascii(x, i) { "unknown" }
                 else if utf8_mark(x, i) { "UTF-8" }
-                else if raw_invalid { "unknown" }
+                else if has_raw_bytes(x,i) { "unknown" }
                 else { "UTF-8" }
             out.strings.push(enc)
         }
@@ -322,6 +337,10 @@ priv fn text_transform(name: str, args: Vec<Value>) -> Value fails { Error } {
     if args.len() <= idx { fail Error { message: "missing character argument" } }
     let x = args[idx]
     let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone(), attrs: x.attrs.clone() }
+    if name is "toupper" | "tolower" {
+        out.classes = x.classes.clone()
+        out.s4 = x.s4
+    }
     let map: Map<str, str> = Map.new()
     if name == "chartr" {
         if args[0].kind != .Character || args[0].len() == 0 || args[0].is_na(0) {
@@ -341,11 +360,9 @@ priv fn text_transform(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     for i in 0..x.len() {
         if x.is_na(i) { append_na(mut out); continue }
-        let s = if latin1_mark(x, i) && has_raw_bytes(x, i) {
-            let tmp = ""
-            for b in x.raw_strings[i] { tmp.push(std.text.from_scalar(b.to_u32())) }
-            tmp
-        } else { factor_label(x, i) }
+        let s = if latin1_mark(x,i) {
+            declared_latin1(value_raw_bytes(x,i)).0
+        } else { factor_label(x,i) }
         let text = match name {
             "toupper" => std.text.upper(s)
             "tolower" => std.text.lower(s)

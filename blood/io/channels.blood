@@ -10,7 +10,7 @@ priv fn commit_cursor(mut fs: Files, cursor: ReadCursor, position: u64) {
 priv fn queued_write(mut fs: Files, index: u64, data: Vec<u8>) fails { Error } {
     let start = fs.entries[index].head
     let size = fs.entries[index].bytes.len()
-    if size-start > MAX_LENGTH-data.len() { fail Error { message: "connection output too large" } }
+    if start > size || data.len() > MAX_LENGTH || size-start > MAX_LENGTH-data.len() { fail Error { message: "connection output too large" } }
     if start == size { fs.entries[index].bytes.clear(); fs.entries[index].head = 0 }
     else if start >= size/2 || size > MAX_LENGTH-data.len() {
         fs.entries[index].bytes = fs.entries[index].bytes.slice(start,size)

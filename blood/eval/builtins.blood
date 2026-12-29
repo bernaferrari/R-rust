@@ -193,14 +193,6 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         if bad { signal(mut s, "warning", "NAs introduced by coercion")? }
     }
-    if name is "min" | "max" | "range" && !args.is_empty() && args[0].kind == .Character && args[0].len() == 0 {
-        if name == "range" {
-            signal(mut s, "warning", "no non-missing arguments, returning NA")?
-            signal(mut s, "warning", "no non-missing arguments, returning NA")?
-        } else {
-            signal(mut s, "warning", "no non-missing arguments, returning NA")?
-        }
-    }
     if name == "make.names" && !args.is_empty() && !args[0].classes.is_empty() {
         if builtin_dispatch(mut s, env, "as.character", [args[0].clone()], [""])? is .Some(ch) {
             let fixed = args.clone()
@@ -469,7 +461,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     }
     if name == "inverse.rle" && args.len() == 1 && inverse_runs(s,args[0])? is .Some(runs) { return runs.clone() }
     if mapped_assignment(mut s,name,args)? is .Some(result) { return result.clone() }
-    if altrep_builtin(name,args,names)? is .Some(x) { return x.clone() }
+    let overflow = false
+    if checked_altrep_builtin(name,args,names,mut overflow)? is .Some(x) {
+        if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }
+        return x.clone()
+    }
     if altrep_needs_dense(name,args) { return builtin(mut s,env,name,dense_arguments(args)?,names)? }
     if !args.is_empty() && args[0].kind is .Environment && name is "$" | "[[" | "$<-" | "[[<-" {
         let scope = args[0].id
@@ -1318,7 +1314,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         .Memory => return memory_builtin(mut s,name,args,names)?
         .Primitive => {
-            if name == "geterrmessage" { return string(s.last_error) }
+            if name == "geterrmessage" { return s.last_error.clone() }
             let key = io_string(args,names,"name",0,"")
             if (key is "eval" | "options" | "cbind" | "do.call") || (!is_builtin(key) && !is_special(key)) {
                 fail Error { message: "no such primitive function" }
@@ -1382,6 +1378,23 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" { return statistical_test(mut s,env,name,args,names)? }
+            if (name is "+" | "-" | "*") && args.len() == 2 {
+                let value = checked_operator(name,args,mut overflow)?
+                if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }
+                return value
+            }
+            if name is "min" | "max" | "range" {
+                let remove = math_arg(args,names,"na.rm",std.u64.MAX,0.0)? != 0.0
+                let empty_result = false
+                let value = checked_extremes(name,args,names,remove,mut empty_result)?
+                if empty_result {
+                    for i in 0..value.len() {
+                        let result = if value.kind == .Character { "NA" } else if name == "max" || i == 1 { "-Inf" } else { "Inf" }
+                        signal(mut s,"warning","no non-missing arguments, returning $result")?
+                    }
+                }
+                return value
+            }
             let res = numeric(name, args, names)?
             if name == "chol" && res is .Some(m) && m.attrs.get_view("rank") is .Some(rk) && m.dim.len() == 2 && rk.numeric_at(0) < m.dim[0].to_f64() {
                 signal(mut s, "warning", "the matrix is either rank-deficient or not positive definite")?
@@ -1435,6 +1448,18 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         .Vector => {
             let call_args = args.clone()
+            if (name is "toupper" | "tolower" | "casefold") && !args.is_empty() {
+                if args[0].kind != .Character {
+                    call_args[0] = builtin(mut s,env,"as.character",[args[0].clone()],[""])?
+                }
+                let input = call_args[0]
+                for i in 0..input.len() {
+                    if byte_mark(input,i) { fail reject_bytes() }
+                    if !latin1_mark(input,i) && has_raw_bytes(input,i) && !valid_utf8_bytes(input.raw_strings[i]) {
+                        return invalid_case_input(mut s,env,input.raw_strings[i])?
+                    }
+                }
+            }
             let sync_env = !call_args.is_empty() && call_args[0].kind == .Environment && call_args[0].id < s.frames.len()
             let fid = if sync_env { call_args[0].id } else { 0u64 }
             if sync_env {
@@ -1553,7 +1578,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                             let cond = Value { kind: .List, classes: ["subscriptOutOfBoundsError", "error", "condition"],
                                 names: ["message", "call", "object", "subscript", "index"],
                                 items: [string("subscript out of bounds"), location.clone(), args[0].clone(), off_sub, off_idx] }
-                            s.last_error = "subscript out of bounds"
+                            s.last_error = string("subscript out of bounds")
                             let _ = dispatch_condition_at(mut s, cond, location, false)?
                             fail Jump.Reported(Error { message: "subscript out of bounds", call: "" })
                         }

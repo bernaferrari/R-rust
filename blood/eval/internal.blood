@@ -87,6 +87,9 @@ priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         if arity >= 0 { internal_arity(name,args.len(),arity.to_u64())? }
         return internal_adapter(mut s,env,name,args,names)?
     }
+    if (name is "toupper" | "tolower") && args.len() == 1 && args[0].kind != .Character {
+        fail Error { message: "non-character argument" }
+    }
     if name is "RNGkind" | "set.seed" { return internal_rng(mut s,name,args)? }
     if internal_law(name) is .Some(target) { return internal_math(mut s,name,target,args)? }
     if name is "wrap_meta" | "tryWrap" | "altrep_class" | "mmap_file" | "munmap_file" {
@@ -115,7 +118,7 @@ priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             labels.push("collapse")
             labels.push("recycle0")
             for i in 1..expected { fields.push(args[i].clone()) }
-            paste_values(name,fields,labels)
+            paste_values(name,fields,labels)?
         }
         "is.builtin.internal" => {
             if args.len() != 1 || args[0].kind != .Symbol { fail Error { message: "invalid symbol" } }
@@ -162,11 +165,11 @@ priv fn internal_values(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             if args.len() != 1 || args[0].kind != .Character || args[0].len() != 1 {
                 fail Error { message: "error message must be a character string" }
             }
-            s.last_error = args[0].text(0)
+            s.last_error = error_buffer(args[0],8191)
             s.visible = false
             Value {}
         }
-        "geterrmessage" => string(s.last_error)
+        "geterrmessage" => s.last_error.clone()
         "printDeferredWarnings" => {
             flush_top_warnings(mut s)?
             Value {}

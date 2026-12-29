@@ -88,6 +88,7 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
             out = if data.missing { missing(.Character) } else { string(data.text) }
             if data.bytes { out.bytes = [true] }
             if data.latin1 { out.latin1 = [true] }
+            if data.utf8 { out.utf8 = [true] }
             if !data.raw.is_empty() { out.raw_strings = [data.raw.clone()] }
         }
         .Cons(_) => {
@@ -155,6 +156,10 @@ priv fn heap_read(heap: SexpHeap, x: Sexp, depth: u64) -> Value fails { Error } 
                     if data.bytes {
                         while out.bytes.len() < out.strings.len() { out.bytes.push(false) }
                         out.bytes.push(true)
+                    }
+                    if data.utf8 {
+                        while out.utf8.len() < out.strings.len() { out.utf8.push(false) }
+                        out.utf8.push(true)
                     }
                     if data.latin1 {
                         while out.latin1.len() < out.strings.len() { out.latin1.push(false) }

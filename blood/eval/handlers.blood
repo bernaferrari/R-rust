@@ -16,6 +16,8 @@ priv struct Handler {
     name: str
     fun: Value = Value {}
     env: u64
+    // do.call can install a temporary invocation in the protected frame.
+    invocation: Option<u64> = .None
     mode: HandlerMode = .Calling
     id: u64 = 0
     classes: Vec<str> = []
@@ -68,7 +70,7 @@ priv fn handler_specs(mut s: Runtime, env: u64, specs: Value, mode: HandlerMode)
             fail Error { message: "condition handlers must be functions" }
         }
         let id = if mode == .Exiting { next_target(mut s)? } else { 0u64 }
-        entries.push(Handler { name,fun: specs.items[i].clone(),env,mode,id })
+        entries.push(Handler { name,fun: specs.items[i].clone(),env,invocation: s.frames[env].invocation,mode,id })
     }
     entries
 }
@@ -139,7 +141,7 @@ priv fn suppress_condition(mut s: Runtime, env: u64, call: rblood.syntax.Node, n
     eval(mut s,env,call.args[select])?
 }
 
-priv fn call_handler(mut s: Runtime, h: Handler, cond: Value) fails { Error, Jump } {
+priv fn call_handler(mut s: Runtime, h: Handler, cond: Value, simple_error: bool) fails { Error, Jump } {
     if h.mode == .Suppress {
         for label in h.classes {
             if cond.classes.contains(label) {
@@ -150,7 +152,13 @@ priv fn call_handler(mut s: Runtime, h: Handler, cond: Value) fails { Error, Jum
         }
         return
     }
-    let _ = invoke_handler(mut s,h.env,h.fun,[cond.clone()],[""])?
+    if simple_error && cond.classes.contains("simpleError") && h.fun.kind == .Closure {
+        let helper = lookup_symbol(mut s,2,".handleSimpleError",true)?
+        let fields: Vec<Value> = [h.fun.clone(),condition_field(cond,"message"),condition_field(cond,"call")]
+        let _ = invoke_handler(mut s,h.env,helper,fields,["","",""])?
+    } else {
+        let _ = invoke_handler(mut s,h.env,h.fun,[cond.clone()],[""])?
+    }
 }
 
 // A signal raised inside a calling handler sees only handlers established
@@ -166,6 +174,7 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
         let h = s.handlers[i].clone()
         if !cond.classes.contains(h.name) { continue }
         if h.mode == .Exiting {
+            if simple_error { s.last_error = condition_field(cond,"message") }
             fail Jump.Resume { id: h.id,args: [cond.clone()],names: [""] }
         }
         if h.mode is .Returning | .TryRestart {
@@ -175,7 +184,7 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
         s.handlers.truncate(i)
         defer { for item in suspended.clone() { s.handlers.push(item.clone()) } }
         signaled = true
-        call_handler(mut s,h,cond)?
+        call_handler(mut s,h,cond,simple_error)?
     }
     if s.global_handlers.is_empty() { return signaled }
     let local = s.handlers.clone()
@@ -192,7 +201,7 @@ priv fn dispatch_condition_at(mut s: Runtime, cond: Value, location: Value, simp
         s.global_handlers = previous.slice(0,i)
         defer { s.global_handlers = move previous }
         signaled = true
-        call_handler(mut s,h,cond)?
+        call_handler(mut s,h,cond,simple_error)?
     }
     signaled
 }
@@ -249,37 +258,48 @@ priv fn try_expression(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     let id = next_target(mut s)?
     let base = s.handlers.len()
     defer { s.handlers.truncate(base) }
-    s.handlers.push(Handler { name: "error",env,mode: .Exiting,id })
+    // The base wrapper contains a literal primitive and forwards promises.
+    let wrapped = !(s.code[call.args[0]].kind is .Symbol | .Quoted | .String)
+    let site = if wrapped { s.frames[env].invocation } else { s.current_call }
+    let caller = if wrapped { s.frames[env].caller } else { env }
+    s.handlers.push(Handler { name: "error",env: caller,invocation: s.frames[caller].invocation,mode: .Exiting,id })
     eval(mut s,env,call.args[select]) catch {
         Jump.Resume { id: target,args,.. } if target == id => {
             s.handlers.truncate(base)
             let cond = args[0]
-            let msg = condition_access(mut s,env,cond,"conditionMessage")?.text(0)
+            let message = condition_access(mut s,env,cond,"conditionMessage")?
+            let msg = message.text(0)
             let location = condition_access(mut s,env,cond,"conditionCall")?
-            if location.kind == .Null {
-                let dtc = as_call([symbol("doTryCatch"), as_call([symbol("return"), symbol("expr")], [])?, symbol("name"), symbol("parentenv"), symbol("handler")], [])?
-                let ci = name_index(cond.names, "call", false)
-                if ci != NA_INDEX { cond.items[ci] = dtc }
+            let shown = if location.kind == .Null { "" }
+                else if deparse_value(location).starts_with("doTryCatch(") && site is .Some(cid) && cid < s.code.len() { syntax_text(s,cid,0) }
+                else { deparse_value(location) }
+            let prefix = if shown.is_empty() { "Error : " }
+                else if 14 + std.text.str_width(shown) + std.text.str_width(msg.lines().get_cloned(0) ?? "") > 75 {
+                    "Error in $shown : \n  "
+                } else { "Error in $shown : " }
+            let text = "$prefix$msg\n"
+            let result = string(text)
+            if has_raw_bytes(message,0) {
+                let raw = std.bytes.of_str(prefix)
+                raw.append_copy(value_raw_bytes(message,0))
+                raw.push('\n')
+                set_raw_slot(mut result,0,raw)
             }
-            let try_call_text = if s.current_call is .Some(cid) && cid < s.code.len() { syntax_text(s, cid, 0) } else { "" }
-            let text = if !try_call_text.is_empty() && (location.kind == .Null || deparse_value(location).starts_with("doTryCatch(")) {
-                "Error in $try_call_text : $msg\n"
-            } else if location.kind == .Null { "Error : $msg\n" }
-            else { "Error in ${deparse_value(location)} : $msg\n" }
-            s.last_error = text.clone()
+            s.last_error = error_buffer(result,8191)
             let silent = if argument(call.names,"silent",1) is .Some(i) {
                 condition_true(eval(mut s,env,call.args[i+1])?)?
             } else { false }
             let show = s.options.lookup("show.error.messages") ?? logical(true)
             if !silent && (condition_true(show) ?? false) {
-                if argument(call.names,"outFile",2) is .Some(i) {
-                    let file = eval(mut s,env,call.args[i+1])?
+                let target: Option<Value> = if argument(call.names,"outFile",2) is .Some(i) {
+                    .Some(eval(mut s,env,call.args[i+1])?)
+                } else { s.options.lookup("try.outFile") }
+                if target is .Some(file) {
                     if file.kind == .Character { file_cat(mut s.heap.files,file.text(0),text,false)? }
                     else if file.classes.contains("connection") { stream_write(mut s,file,text)? }
                     else { fail Error { message: "invalid 'outFile' argument" } }
                 } else { emit_diagnostic(mut s,text)? }
             }
-            let result = string(text)
             result.classes = ["try-error"]
             result.attrs.insert("condition",cond.clone())
             s.visible = false

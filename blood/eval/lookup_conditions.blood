@@ -45,7 +45,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
         cond.names.push("mode")
         cond.items.push(string(mode))
     }
-    s.last_error = move message
+    // Typed lookup conditions leave the simple-error buffer unchanged.
     let _ = dispatch_condition_at(mut s,cond,location,false)?
     // A non-matching simpleError handler must not get a second chance.
     fail Jump.Reported(move error)

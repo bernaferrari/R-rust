@@ -42,7 +42,12 @@ priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, 
         eval_text(mut s,2,"function(...) as.list(sys.call())[-1L]")?
     } else {
         let params = Value { kind: .List,pairlist: true,names: ["x"],items: [Value { kind: .Missing }] }
-        if name == "dput" {
+        if name == "try" {
+            params.names[0] = "expr"
+            model_add(mut params,"silent",logical(false))
+            let stderr = as_call([symbol("stderr")],[])?
+            model_add(mut params,"outFile",as_call([symbol("getOption"),string("try.outFile"),stderr],["","","default"])?)
+        } else if name == "dput" {
             model_add(mut params,"file",string(""))
             model_add(mut params,"control",as_call([symbol("c"),string("keepNA"),string("keepInteger"),string("niceNames"),string("showAttributes")],[])?)
         } else {
@@ -64,4 +69,18 @@ test "base wrapper defaults, field names and lazy syntax remain observable" {
     assert s.run("names(formals(dput))")?.strings == ["x","file","control"]
     assert s.run("f <- function(...) match.call(expand.dots=FALSE); f(abc=1)$$...$$abc")?.nums == [1.0]
     assert s.run("dQuote('x',c('<','>','[',']'))")?.text(0) == "[x]"
+}
+
+// These helpers are callable from baseenv(), including through get(). The
+// closure frame is observable when a calling error handler signals again.
+priv fn install_condition_helper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
+    let source = match name {
+        ".handleSimpleError" => "function(h, msg, call) h(simpleError(msg, call))"
+        "suppressWarnings" => "function(expr, classes='warning') withCallingHandlers(expr, warning=function(w) if(inherits(w,classes)) tryInvokeRestart('muffleWarning'))"
+        "suppressMessages" => "function(expr, classes='message') withCallingHandlers(expr, message=function(m) if(inherits(m,classes)) tryInvokeRestart('muffleMessage'))"
+        _ => fail Error { message: "unknown condition helper" }
+    }
+    let fun = eval_text(mut s,2,source)?
+    store_local(mut s,2,name,fun.clone())?
+    fun
 }

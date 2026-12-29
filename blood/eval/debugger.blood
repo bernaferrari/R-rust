@@ -99,7 +99,8 @@ priv fn browser_eval(mut s: Runtime, env: u64, line: str) fails { Error, Jump } 
     let command = s.debugger.command
     let call = s.current_call
     let visible = s.visible
-    let error = std.mem.take(mut s.last_error)
+    let error = s.last_error.clone()
+    s.last_error = string("")
     let trace = std.mem.take(mut s.pending_trace)
     let roots = s.program_roots.len()
     s.debugger.command = true

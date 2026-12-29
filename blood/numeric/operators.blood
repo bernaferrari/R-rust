@@ -1,6 +1,13 @@
 namespace rblood
 
 priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
+    let overflow = false
+    checked_operator(op,args,mut overflow)?
+}
+
+// Keep the numerical kernel independent of R handlers. The evaluator emits
+// one warning for the whole operation, before the caller's next expression.
+priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value fails { Error } {
     if args.len() == 1 && (op == "+" || op == "-" || op == "!") {
         return math_unary(op, args[0])?
     }
@@ -22,7 +29,6 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
         }
         if x.classes.contains("data.frame") || y.classes.contains("data.frame") {
             let df = if x.classes.contains("data.frame") { x } else { y }
-            let other = if x.classes.contains("data.frame") { y } else { x }
             let nr = frame_rows(df)
             let nc = df.items.len()
             let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
@@ -174,7 +180,11 @@ priv fn math_operator(op: str, args: Vec<Value>) -> Value fails { Error } {
                 out.imag.push(pair.1)
             }
         } else {
-            math_push(mut out, real_operation(op, a, b), x_na || y_na)
+            let result = real_operation(op,a,b)
+            if kind == .Integer && !x_na && !y_na && (op is "+" | "-" | "*") && !fits_integer(result) {
+                overflow = true
+            }
+            math_push(mut out,result,x_na || y_na)
         }
     }
     out

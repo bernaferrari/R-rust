@@ -33,7 +33,8 @@ test "pipe command runs once at open for reads and at close for writes" {
 test "FIFO readers consume a shared byte queue" {
     let s = Session.new()
     assert s.run("a <- fifo('q','r'); b <- fifo('q','r'); w <- fifo('q','w'); writeLines(c('a','b'),w); readLines(a,1)")?.strings == ["a"]
-    assert s.run("readLines(b)")?.strings == ["b"]
+    assert s.run("writeLines('c','q'); readLines('q',1)")?.strings == ["b"]
+    assert s.run("readLines(b)")?.strings == ["c"]
     assert s.run("writeLines('more',w); readLines(a)")?.strings == ["more"]
 }
 
@@ -70,4 +71,21 @@ test "registered response redirects share bytes with url connections and file do
     assert s.run("download.file('file:///home/r/copy','copy2'); readLines('copy2')")?.strings == ["AB"]
     assert (try s.run("download.file('https://guest/unknown','copy')")).is_err()
     assert s.read_file("copy")? == [65,66,10]
+}
+
+test "queued socket input outlives a disconnected client until accept" {
+    let s = Session.new()
+    let _ = s.run("l <- serverSocket(9002); a <- socketConnection(port=9002,open='a+b'); writeLines('last',a); close(a)")?
+    s.collect_garbage()
+    assert s.run("b <- socketAccept(l,open='a+b'); readLines(b)")?.strings == ["last"]
+    assert (try s.run("writeLines('reply',b)")).is_err()
+    assert s.run("readLines(b)")?.len() == 0
+}
+
+test "dput finalizes transient compression and pipe connections" {
+    let s = Session.new()
+    assert s.run("z <- gzfile('test.gz'); dput(1L,z); isOpen(z)")?.nums == [0.0]
+    assert s.run("readLines('test.gz')")?.strings == ["1L"]
+    assert s.run("p <- pipe('cat > test'); dput(2L,p); readLines('test')")?.strings == ["2L"]
+    assert s.run("dput(3L,p); readLines('test')")?.strings == ["3L"]
 }

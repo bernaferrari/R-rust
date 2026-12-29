@@ -6,8 +6,8 @@ and graphics devices are written in Blood. The CLI does not invoke Rust R,
 GNU R, an external math library or a subprocess to evaluate R code. The
 package pins Blood 0.0.25 and the Blood project's CSV, regex and XZ packages. The toolchain is pre-alpha.
 
-**Implementation in progress.** The latest changes have not been built or
-tested. The validation commands below are for the later comparison phase.
+See the [current validation results](migration/README.md#current-validation)
+for the build, unit tests, shared conformance cases and standalone R scripts.
 
 ## Run a script
 
@@ -94,6 +94,25 @@ when launched from the repository root or `blood/`. Run
 archive. For a standalone deployment, pass `--datasets FILE` before import
 and export flags. The interpreter decodes this data itself. The file contains
 108 datasets from R 4.7.0 and is optional for scripts that do not use them.
+
+## Help topics
+
+`?stats::lm`, `?lm(y ~ x)` and `help("lm", package = stats)` look up
+help pages by their Rd aliases. Arguments in a call supplied to `?` stay
+unevaluated. The result identifies the matching package and help page.
+The interpreter does not render Rd or open an external help viewer.
+
+The standard indexes come from the pinned GNU R manuals. To regenerate
+them from `blood/`, run the following commands. The generator uses a
+temporary file so a failed build leaves the current index intact.
+
+```sh
+blood run rblood.help_index.main > packages/help_aliases.tmp &&
+  mv -f packages/help_aliases.tmp packages/help_aliases.blood
+```
+
+For packages installed in the session, the interpreter also reads
+tab-separated alias and page pairs from `help/AnIndex`.
 
 ## Interpreter boundaries
 
@@ -351,8 +370,8 @@ The [migration inventory](migration/README.md) maps outstanding evaluator,
 package and numerical work to the GNU and Rust source registries. It includes
 searchable tables of entry points, exported names and registered routines.
 
-Compatibility and numerical accuracy remain unverified. The interpreter
-implements a subset of base R, its standard packages and S4 dispatch.
+The fixtures cover a subset of base R, its standard packages and S4
+dispatch. Numerical accuracy outside the tested inputs remains uncertain.
 Packages that depend on native extensions require corresponding Blood
 implementations. Namespace conditionals and package catalogs are partial.
 The lazy-load writer uses additional metadata for active bindings, locks

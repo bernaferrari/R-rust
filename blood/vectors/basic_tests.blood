@@ -78,7 +78,7 @@ test "text lengths distinguish bytes, scalar values and display cells" {
 test "paste recycles empty arguments and honors collapse" {
     let words = Value { kind: .Character, strings: ["a", "b"] }
     let empty = Value { kind: .Character }
-    let result = paste_values("paste", [words, empty, string(",")], ["", "", "collapse"])
+    let result = paste_values("paste", [words, empty, string(",")], ["", "", "collapse"])?
     assert result.strings == ["a ,b "]
 }
 
@@ -198,4 +198,14 @@ test "frame column replacement recycles and matrix subscripts address individual
     let changed = replace_subset("[<-", [extended.clone(), integer(2), string("y"), integer(7)])?
     assert changed.items[1].nums == [9.0, 7.0, 9.0]
     assert extended.items[1].nums[1] == 9.0
+}
+
+test "raw string bytes remain unmarked and declared latin1 uses the native mapping" {
+    let s = Session.new()
+    assert s.run("x <- rawToChar(as.raw(c(195,169))); Encoding(x)")?.strings == ["unknown"]
+    assert s.run("charToRaw(x)")?.nums == [195.0,169.0]
+    assert s.run("Encoding(x) <- 'UTF-8'; Encoding(x)")?.strings == ["UTF-8"]
+    assert s.run("x <- rawToChar(as.raw(128)); Encoding(x) <- 'latin1'; paste0(x,'!')")?.strings == ["€!"]
+    assert s.run("rawToChar(multiple=TRUE,x=as.raw(65:66))")?.strings == ["A","B"]
+    assert (try s.run("rawToChar(as.raw(1), multiple=NA)")).is_err()
 }

@@ -1,0 +1,110 @@
+namespace rblood
+
+// Both the bundled manuals and installed session libraries map aliases to
+// page stems. Never interpret a topic as a path or evaluate a ? call's args.
+priv fn help_page(s: Runtime, pkg: str, root: str, key: str) -> Option<str> fails { Error } {
+    let file = "$root/help/AnIndex"
+    let index = if entry_id(s.heap.files,file).is_some() { file_text(s.heap.files,file)? }
+        else if root == "$PACKAGE_LIBRARY/$pkg" { standard_help_index(pkg) }
+        else { "" }
+    if key.is_empty() || key.contains("\n") || key.contains("\t") { return .None }
+    let prefix = "$key\t"
+    for line in index.lines() {
+        if !line.starts_with(prefix) { continue }
+        let stem = line[prefix.len()..].trim()
+        if stem.is_empty() || stem.contains("/") || stem is "." | ".." { continue }
+        return .Some("$root/help/$stem")
+    }
+    .None
+}
+
+priv fn help_name(x: Value) -> str fails { Error } {
+    if (x.kind is .Character | .Symbol) && x.strings.len() == 1 { return x.text(0) }
+    fail Error { message: "'topic' should be a name, length-one character vector or reserved word" }
+}
+
+priv fn help_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
+    package_library_setup(mut s)?
+    let topic = Value {}
+    let packages: Vec<str> = []
+    let paths = s.lib_paths.clone()
+    let kind = ""
+    let form = s.options.lookup("help_type") ?? string("text")
+    let all = s.options.lookup("help.try.all.packages") ?? logical(false)
+    let from_call = false
+    if name == "?" {
+        if call.args.len() > 3 { fail Error { message: "unused argument" } }
+        if call.args.len() == 3 { kind = help_name(quoted(mut s,env,call.args[1],"quote",0)?)? }
+        topic = quoted(mut s,env,call.args[call.args.len()-1],"quote",0)?
+        if topic.kind == .Language && !topic.items.is_empty() &&
+            !(topic.items[0].text(0) is "::" | ":::") {
+            from_call = true
+            topic = topic.items[0].clone()
+        }
+        if topic.kind == .Language && topic.items.len() == 3 && (topic.items[0].text(0) is "::" | ":::") {
+            packages.push(help_name(topic.items[1])?)
+            topic = topic.items[2].clone()
+        }
+    } else {
+        let args: Vec<Value> = []
+        for i in 1..call.args.len() {
+            let id = call.args[i]
+            let bare = s.code[id].kind is .Symbol | .Quoted
+            let literal = argument(call.names,"package",1) == .Some(i-1) ||
+                (argument(call.names,"topic",0) == .Some(i-1) && locate_binding(s,env,s.code[id].text).is_none())
+            if bare && literal { args.push(quoted(mut s,env,id,"quote",0)?) }
+            else { args.push(eval(mut s,env,id)?) }
+        }
+        if argument(call.names,"topic",0) is .Some(i) { topic = args[i].clone() }
+        if argument(call.names,"package",1) is .Some(i) { packages = args[i].strings.clone() }
+        if argument(call.names,"help_type",5) is .Some(i) { form = args[i].clone() }
+        if argument(call.names,"try.all.packages",4) is .Some(i) { all = args[i].clone() }
+        paths = package_paths(s,args,call.names,2)
+    }
+    let key = if topic.kind == .Null && !packages.is_empty() { "${packages[0]}-package" }
+        else if topic.kind == .Null { "help" } else { help_name(topic)? }
+    if kind == "package" { packages = [key.clone()] }
+    if !kind.is_empty() && !from_call { key = "$key-$kind" }
+    let unspecified = packages.is_empty()
+    if unspecified {
+        packages = ["base","stats","utils","graphics","grDevices","methods","datasets"]
+        for pkg in s.packages.order { if !packages.contains(pkg) { packages.push(pkg.clone()) } }
+    }
+    let out = Value { kind: .Character, classes: ["help_files_with_topic"] }
+    let tried_all = false
+    for pass in 0..2 {
+        if pass == 1 {
+            if !unspecified || !out.strings.is_empty() || !(condition_true(all) ?? false) { break }
+            tried_all = true
+            packages = package_inventory(s,paths)
+        }
+        for pkg in packages {
+            let .Some(root) = package_root(s,pkg,paths) else {
+                if !unspecified { fail Error { message: "there is no package called '$pkg'" } }
+                continue
+            }
+            if help_page(s,pkg,root,key)? is .Some(page) && !out.strings.contains(page) { out.strings.push(page.clone()) }
+        }
+    }
+    if out.strings.is_empty() && from_call {
+        fail Error { message: "no methods for '$key' and no documentation for it as a function",call: ".helpForCall(topicExpr, parent.frame())" }
+    }
+    let format = if form.len() == 0 { "text" } else { std.text.lower(form.text(0)) }
+    if !(format is "text" | "html" | "pdf") { fail Error { message: "'arg' should be one of \"text\", \"html\", \"pdf\"" } }
+    out.attrs.insert("topic",string(key))
+    out.attrs.insert("type",string(format))
+    out.attrs.insert("tried_all_packages",logical(tried_all))
+    let site = s.current_call
+    out.attrs.insert("call",condition_origin(mut s,env,site)?)
+    s.visible = true
+    out
+}
+
+test "question mark looks up documented calls without evaluating arguments" {
+    let s = Session.new()
+    assert s.run("x <- utils::'?'(stats::lm(stop('forced'))); attr(x,'topic')")?.strings == ["lm"]
+    assert s.run("unname(as.character(x))")?.strings == ["/rport/builtin-library/stats/help/lm"]
+    assert s.run("h <- help('abs',package=base); inherits(h,'help_files_with_topic')")?.nums == [1.0]
+    assert s.run("length(help('not_a_known_topic'))")?.nums == [0.0]
+    assert s.run("e <- tryCatch(?not_a_known_topic(stop('forced')),error=identity); identical(conditionCall(e),quote(.helpForCall(topicExpr,parent.frame())))")?.nums == [1.0]
+}

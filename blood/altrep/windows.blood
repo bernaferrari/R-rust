@@ -54,7 +54,7 @@ priv fn run_class_name(kind: Type) -> Option<str> {
 
 // Scalar operations over runs touch each stored value once. The result
 // may have a different storage class, for example division or comparison.
-priv fn transform_runs(name: str, args: Vec<Value>) -> Option<Value> fails { Error } {
+priv fn transform_runs(name: str, args: Vec<Value>, mut overflow: bool) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() > 2 { return .None }
     let index: u64 = if args[0].custom.is_some() { 0 } else { 1 }
     if index >= args.len() { return .None }
@@ -75,7 +75,7 @@ priv fn transform_runs(name: str, args: Vec<Value>) -> Option<Value> fails { Err
         let operands = args.clone()
         operands[index] = values.clone()
         operands[1-index] = scalar.materialized()?
-        math_operator(name,operands)?
+        checked_operator(name,operands,mut overflow)?
     } else { return .None }
     let .Some(label) = run_class_name(data.kind) else { return .None }
     let .Some(cls) = run_classes().lookup(alt_class_key("rblood",label)) else { fail Error { message: "invalid run class" } }

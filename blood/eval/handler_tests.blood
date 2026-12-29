@@ -188,3 +188,48 @@ test "invalid internal registrations leave dynamic stacks intact" {
     assert s.runtime.handlers.is_empty()
     assert s.runtime.restarts.is_empty()
 }
+
+test "calling handlers do not replace signal visibility or the previous error buffer" {
+    let s = Session.new()
+    let x = s.run("withVisible(withCallingHandlers(signalCondition(simpleCondition('x')),condition=function(e) invisible(NULL)))")?
+    assert x.items[0].kind == .Null && x.items[1].nums == [1.0]
+    assert s.run(".Internal(seterrmessage('seed')); tryCatch(stop(errorCondition('custom')),error=function(e) geterrmessage())")?.strings == ["seed"]
+}
+
+test "byte diagnostics survive a nested calling handler and GC" {
+    let s = Session.new()
+    let msg = s.run("x <- rawToChar(as.raw(c(97,255))); Encoding(x) <- 'UTF-8'; tryCatch(withCallingHandlers(toupper(x),error=function(e) gc()),error=conditionMessage)")?
+    assert has_raw_bytes(msg,0)
+    assert value_raw_bytes(msg,0)[16] == 255
+}
+
+test "empty extrema warn per bound and retain valid infinite inputs" {
+    let s = Session.new()
+    let _ = s.run("seen <- character(); f <- function(w) { seen <<- c(seen,conditionMessage(w)); invokeRestart('muffleWarning') }")?
+    let _ = s.run("withCallingHandlers({ min(Inf); max(-Inf); min(character(), 'ok'); max(NA_real_); range(c(NA,Inf),finite=TRUE) },warning=f)")?
+    assert s.run("seen")?.strings == ["no non-missing arguments, returning Inf","no non-missing arguments, returning -Inf"]
+    assert s.run("withCallingHandlers(max(NA_integer_,na.rm=TRUE),warning=f)")?.nums == [std.f64.NEG_INFINITY]
+    assert s.run("length(seen)")?.nums == [3.0]
+}
+
+test "try preserves explicit missing calls and lazy output arguments" {
+    let s = Session.new()
+    assert s.run("a <- try(stop('quiet',call.=FALSE),silent=TRUE); is.null(conditionCall(attr(a,'condition')))")?.nums == [1.0]
+    assert s.run("as.character(a)")?.strings == ["Error : quiet\n"]
+    assert s.run("identical(names(formals(try)),c('expr','silent','outFile'))")?.nums == [1.0]
+    assert s.run("f <- try; f(7L,silent=stop('forced'),outFile=stop('forced'))")?.nums == [7.0]
+    assert s.run("as.character(f(stop(simpleError('none')),silent=TRUE))")?.strings == ["Error : none\n"]
+}
+
+test "error buffer retains invalid interior bytes and trims incomplete tails" {
+    let s = Session.new()
+    assert s.run(".Internal(seterrmessage(rawToChar(as.raw(c(97,255,98,195))))); gc(); charToRaw(geterrmessage())")?.nums == [97.0,255.0,98.0]
+    assert s.run("x <- rawToChar(as.raw(c(97,255))); Encoding(x)<-'UTF-8'; z <- try(toupper(x),silent=TRUE); identical(charToRaw(z),charToRaw(geterrmessage()))")?.nums == [1.0]
+    assert s.run("as.raw(255) %in% charToRaw(z)")?.nums == [1.0]
+}
+
+test "protected calls distinguish do.call invocations from direct stops" {
+    let s = Session.new()
+    assert s.run("identical(tryCatch(do.call(stop,list('x')),error=conditionCall),quote(do.call(stop,list('x'))))")?.nums == [1.0]
+    assert s.run("f <- function() tryCatch(stop('x'),error=conditionCall); identical(f(),quote(doTryCatch(return(expr), name, parentenv, handler)))")?.nums == [1.0]
+}
