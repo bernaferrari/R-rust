@@ -56,6 +56,7 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "df.residual" => ["object"]
         "AIC" => ["object","k"]
         "confint" => ["object","parm","level"]
+        "profile" => ["fitted"]
         "initialize" => [".Object"]
         "!" => ["e1","e2"]
         "signif" | "round" | "Math2" => ["x","digits"]
@@ -195,7 +196,8 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         if is_builtin(key) { g.fallback=g.definition.clone() }
         if key == "norm" {
             let norm_def = eval_text(mut s, 2, "function(x, type, ...) norm(x, type = \"O\", ...)")?
-            g.entries.push(FormalMethod { classes: ["ANY", "missing"], definition: norm_def })
+            let wrapped = method_value(g, ["ANY", "missing"], norm_def)
+            g.entries.push(FormalMethod { classes: ["ANY", "missing"], definition: move wrapped })
         }
         return g
     }

@@ -110,6 +110,47 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             store_local(mut s,ns.scope,key,move x)?
             ns.symbols.push(move key)
         }
+    } else if ns.name == "stats4" {
+        let mpaths = s.lib_paths.clone()
+        let _ = package_load(mut s, "methods", mpaths)?
+        let _ = eval_text(mut s, ns.scope, "setClass(\"mle\", representation(call = \"language\", coef = \"numeric\", fullcoef = \"numeric\", fixed = \"numeric\", vcov = \"matrix\", min = \"numeric\", details = \"list\", minuslogl = \"function\", nobs = \"integer\", method = \"character\"))")?
+        let _ = eval_text(mut s, ns.scope, "setClass(\"summary.mle\", representation(call = \"language\", coef = \"matrix\", m2logL = \"numeric\"))")?
+        let _ = eval_text(mut s, ns.scope, "setClass(\"profile.mle\", representation(profile = \"list\", summary = \"summary.mle\"))")?
+        let mle_src = "mle <- function(minuslogl, start, optim = stats::optim, method = if (!useLim) \"BFGS\" else \"L-BFGS-B\", fixed = list(), nobs, lower, upper, ...) { call <- match.call(); fullcoef <- lapply(formals(minuslogl), function(i) if (mode(i) == \"name\" && as.character(i) == \"\") NA_real_ else eval(i, envir = environment(minuslogl))); nf <- names(fullcoef); signature <- list(lengths = lengths(fullcoef), names = lapply(fullcoef, names)); sigindex <- factor(rep(nf, signature$$lengths), levels = nf); npars <- sum(signature$$lengths); l2v <- function(l, default = NA_real_) { nm <- names(l); if (length(l) && is.null(nm)) stop(\"named list expected\"); oo <- match(nm, nf); if (anyNA(oo)) stop(\"some named values are not arguments to the supplied log-likelihood\"); skeleton <- lapply(signature$$lengths, rep_len, x = default); for (i in names(skeleton)) names(skeleton[[i]]) <- signature$$names[[i]]; skeleton[oo] <- l; v <- unlist(skeleton); names(v) <- make.unique(names(v)); v }; v2l <- function(v) split(v, sigindex); if (is.list(fixed)) fixed <- l2v(fixed); isfixed <- !is.na(fixed); if (missing(start)) start <- l2v(fullcoef) else if (is.list(start)) { nm <- names(start); if (anyNA(match(nf, nm))) { extras <- setdiff(nf, nm); start[extras] <- fullcoef[extras] }; start <- l2v(start) }; if (length(start) != npars) stop(\"Mismatch in length of start values\"); start <- start[!isfixed]; f <- function(p) { v <- numeric(npars); v[isfixed] <- fixed[isfixed]; v[!isfixed] <- p; l <- v2l(v); do.call(\"minuslogl\", l) }; useLim <- !missing(lower) || !missing(upper); if (useLim) { if (missing(lower)) lower <- rep_len(-Inf, npars); if (missing(upper)) upper <- rep_len(Inf, npars); if (is.list(lower)) lower <- l2v(lower, -Inf); if (is.list(upper)) upper <- l2v(upper, Inf); if (any(isfixed)) { if (!all(lower[isfixed] <= fixed[isfixed] & fixed[isfixed] <= upper[isfixed])) stop(\"fixed values violate constraints\"); lower <- lower[!isfixed]; upper <- upper[!isfixed] }; if (!all(lower <= start & start <= upper)) { warning(\"start values do not satisfy constraints\"); start <- pmin(pmax(start, lower), upper) } }; oout <- if (length(start)) { if (!useLim) optim(start, f, method = method, hessian = TRUE, ...) else optim(start, f, method = method, hessian = TRUE, lower = lower, upper = upper, ...) } else list(par = numeric(), value = f(start)); coef <- oout$$par; vcov <- if (length(coef)) solve(oout$$hessian) else matrix(numeric(), 0L, 0L); min <- oout$$value; fullcoef <- l2v(fullcoef); fullcoef[!isfixed] <- coef; fullcoef[isfixed] <- fixed[isfixed]; new(\"mle\", call = call, coef = coef, fullcoef = fullcoef, fixed = fixed, vcov = vcov, min = min, details = oout, minuslogl = minuslogl, nobs = if (missing(nobs)) NA_integer_ else nobs, method = method) }"
+        let _ = eval_text(mut s, ns.scope, mle_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"AIC\")")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"BIC\")")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"coef\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"coef\", \"mle\", function(object) object@fullcoef)")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"coef\", \"summary.mle\", function(object) object@coef)")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"show\", \"mle\", function(object) { cat(\"\\nCall:\\n\"); print(object@call); cat(\"\\nCoefficients:\\n\"); print(coef(object)) })")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"show\", \"summary.mle\", function(object) { cat(\"Maximum likelihood estimation\\n\\nCall:\\n\"); print(object@call); cat(\"\\nCoefficients:\\n\"); print(coef(object)); cat(\"\\n-2 log L:\", object@m2logL, \"\\n\") })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"summary\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"summary\", \"mle\", function(object, ...) { cmat <- cbind(Estimate = object@coef, \"Std. Error\" = sqrt(diag(object@vcov))); m2logL <- 2 * object@min; new(\"summary.mle\", call = object@call, coef = cmat, m2logL = m2logL) })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"profile\")")?
+        let prof_src = "setMethod(\"profile\", \"mle\", function(fitted, which = 1L:p, maxsteps = 100, alpha = 0.01, zmax = sqrt(qchisq(1 - alpha, 1L)), del = zmax/5, trace = FALSE, ...) { onestep <- function(step) { bi <- B0[i] + sgn * step * del * std.err[i]; fix <- fix0; fix[[ixfix]] <- bi; call$$fixed <- fix; pfit <- tryCatch(eval.parent(call, 2L), error = identity); if (inherits(pfit, \"error\")) return(NA) else { zz <- 2 * (pfit@min - fitted@min); ri <- pv0; ri[, names(pfit@coef)] <- pfit@coef; ri[, pi] <- bi; if (zz > -0.001) zz <- max(zz, 0) else stop(\"profiling has found a better solution, so original fit had not converged\"); z <- sgn * sqrt(zz); pvi <<- rbind(pvi, ri); zi <<- c(zi, z); call$$start <<- pfit@fullcoef }; if (trace) cat(bi, z, \"\\n\"); z }; summ <- summary(fitted); std.err <- summ@coef[, \"Std. Error\"]; Pnames <- names(B0 <- fitted@coef); B0full <- fitted@fullcoef; pv0 <- t(as.matrix(B0)); p <- length(Pnames); prof <- vector(\"list\", length = length(which)); names(prof) <- Pnames[which]; call <- fitted@call; call$$minuslogl <- fitted@minuslogl; ndeps <- eval.parent(call$$control$$ndeps); parscale <- eval.parent(call$$control$$parscale); fix0 <- fitted@fixed; isfixed0 <- !is.na(fix0); ixnfix0 <- seq_along(fix0)[!isfixed0]; for (i in which) { zi <- 0; pvi <- pv0; pi <- Pnames[[i]]; ixfix <- ixnfix0[[i]]; if (!is.null(ndeps)) call$$control$$ndeps <- ndeps[-i]; if (!is.null(parscale)) call$$control$$parscale <- parscale[-i]; for (sgn in c(-1, 1)) { if (trace) cat(\"\\nParameter:\", pi, c(\"down\", \"up\")[(sgn + 1)/2 + 1], \"\\n\"); step <- 0; z <- 0; call$$start <- B0full; lastz <- 0; while ((step <- step + 1) < maxsteps && abs(z) < zmax) { z <- onestep(step); if (is.na(z)) break; lastz <- z }; if (abs(lastz) < zmax) { for (dstep in c(0.2, 0.4, 0.6, 0.8, 0.9)) { z <- onestep(step - 1 + dstep); if (is.na(z) || abs(z) > zmax) break } } else if (length(zi) < 5L) { mxstep <- step - 1L; step <- 0.5; while ((step <- step + 1L) < mxstep) onestep(step) } }; si <- order(pvi[, i]); prof[[pi]] <- data.frame(z = zi[si]); prof[[pi]]$$par.vals <- pvi[si, , drop = FALSE] }; new(\"profile.mle\", profile = prof, summary = summ) })"
+        let _ = eval_text(mut s, ns.scope, prof_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"plot\")")?
+        let plot_src = "setMethod(\"plot\", signature(x = \"profile.mle\", y = \"missing\"), function(x, levels, conf = c(99, 95, 90, 80, 50)/100, nseg = 50, absVal = TRUE, ...) { obj <- x@profile; confstr <- NULL; if (missing(levels)) { levels <- sqrt(qchisq(pmax(0, pmin(1, conf)), 1)); confstr <- paste0(format(100 * conf), \"%\") }; if (any(levels <= 0)) { levels <- levels[levels > 0]; warning(\"levels truncated to positive values only\") }; if (is.null(confstr)) confstr <- paste0(format(100 * pchisq(levels^2, 1)), \"%\"); mlev <- max(levels) * 1.05; nm <- names(obj); opar <- par(mar = c(5, 4, 1, 1) + 0.1); for (i in nm) { xv <- obj[[i]]$$par.vals[, i]; zv <- obj[[i]]$$z; sp <- spline(xv, zv, n = max(50L, nseg)); bsp <- spline(zv, xv, n = max(50L, nseg)); xlim <- approx(sp$$y, sp$$x, xout = c(-mlev, mlev))$$y; if (is.na(xlim[1L])) xlim[1L] <- min(xv); if (is.na(xlim[2L])) xlim[2L] <- max(xv); x0 <- approx(sp$$y, sp$$x, xout = 0)$$y; yv <- if (absVal) abs(zv) else zv; ylim <- if (absVal) c(0, mlev) else c(-mlev, mlev); plot(xv, yv, xlab = i, ylim = ylim, xlim = xlim, ylab = if (absVal) \"|z|\" else \"z\", type = \"n\"); lines(sp$$x, if (absVal) abs(sp$$y) else sp$$y, col = 4); if (absVal) abline(v = x0, h = 0, col = 3, lty = 2) else abline(h = 0, v = x0, col = 3, lty = 2); for (lev in levels) { pred <- approx(sp$$y, sp$$x, xout = c(-lev, lev))$$y; lines(pred, if (absVal) rep(lev, 2) else c(-lev, lev), type = \"h\", col = 6, lty = 2); pred <- ifelse(is.na(pred), xlim, pred); if (absVal) lines(pred, rep(lev, 2), type = \"l\", col = 6, lty = 2) else { lines(c(x0, pred[2L]), rep(lev, 2), type = \"l\", col = 6, lty = 2); lines(c(pred[1L], x0), rep(-lev, 2), type = \"l\", col = 6, lty = 2) } } }; par(opar) })"
+        let _ = eval_text(mut s, ns.scope, plot_src)?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"confint\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"confint\", \"profile.mle\", function(object, parm, level = 0.95, ...) { of <- object@summary; pnames <- rownames(of@coef); if (missing(parm)) parm <- seq_along(pnames); if (is.character(parm)) parm <- match(parm, pnames, nomatch = 0L); a <- (1 - level)/2; a <- c(a, 1 - a); pct <- paste(round(100 * a, 1), \"%\"); ci <- array(NA, dim = c(length(parm), 2L), dimnames = list(pnames[parm], pct)); cutoff <- qnorm(a); for (pm in parm) { pro <- object@profile[[pnames[pm]]]; sp <- if (length(pnames) > 1L) spline(x = pro[, \"par.vals\"][, pm], y = pro[, 1L]) else spline(x = pro[, \"par.vals\"], y = pro[, 1L]); ci[pnames[pm], ] <- approx(sp$$y, sp$$x, xout = cutoff)$$y }; drop(ci) })")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"confint\", \"mle\", function(object, parm, level = 0.95, ...) { cat(\"Profiling...\\n\"); confint(profile(object), alpha = (1 - level)/4, parm, level, ...) })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"nobs\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"nobs\", \"mle\", function(object, ...) if (\"nobs\" %in% slotNames(object)) object@nobs else NA_integer_)")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"logLik\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"logLik\", \"mle\", function(object, ...) { if (!missing(...)) warning(\"extra arguments discarded\"); val <- -object@min; if (\"nobs\" %in% slotNames(object) && !is.na(no <- object@nobs)) attr(val, \"nobs\") <- no; attr(val, \"df\") <- length(object@coef); class(val) <- \"logLik\"; val })")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"vcov\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"vcov\", \"mle\", function(object, ...) object@vcov)")?
+        let _ = eval_text(mut s, ns.scope, "setGeneric(\"update\")")?
+        let _ = eval_text(mut s, ns.scope, "setMethod(\"update\", \"mle\", function(object, ..., evaluate = TRUE) { call <- object@call; extras <- match.call(expand.dots = FALSE)$$...; if (length(extras)) { existing <- !is.na(match(names(extras), names(call))); for (a in names(extras)[existing]) call[[a]] <- extras[[a]]; if (any(!existing)) { call <- c(as.list(call), extras[!existing]); call <- as.call(call) } }; if (evaluate) eval(call, parent.frame()) else call })")?
+        for sym in ["AIC","BIC","coef","confint","logLik","mle","nobs","plot","profile","show","summary","update","vcov"] {
+            if !s.frames[ns.scope].locals.contains(sym) {
+                let val = if s.methods.generics.get_view(sym) is .Some(g) { g.definition.clone() } else { lookup_symbol(mut s, 2, sym, false)? }
+                store_local(mut s, ns.scope, sym, move val)?
+            }
+            if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+        }
     } else {
         let candidates = package_standard_keys(ns.name)
         candidates.append_cloned(additional_exports(ns.name))
@@ -120,6 +161,13 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 let dfun = eval_text(mut s, ns.scope, data_src)?
                 store_local(mut s, ns.scope, "data", move dfun)?
                 ns.symbols.push("data")
+                continue
+            }
+            if ns.name == "stats" && key == "supsmu" {
+                let supsmu_src = "function(x, y, wt = rep(1, n), span = \"cv\", periodic = FALSE, bass = 0, trace = FALSE) { if (span == \"cv\") span <- 0 else if (span < 0 || span > 1) stop(\"'span' must be between 0 and 1.\"); n <- length(y); if (!n || !is.numeric(y)) stop(\"'y' must be numeric vector\"); if (length(x) != n) stop(\"number of observations in 'x' and 'y' must match.\"); if (length(wt) != n) stop(\"number of weights must match number of observations.\"); if (periodic) { iper <- 2L; xrange <- range(x); if (xrange[1L] < 0 || xrange[2L] > 1) stop(\"'x' must be between 0 and 1 for periodic smooth\") } else iper <- 1L; okay <- is.finite(x + y + wt); ord <- order(x[okay], y[okay]); ord <- cumsum(!okay)[okay][ord] + ord; xo <- x[ord]; leno <- length(ord); if (leno == 0L) stop(\"no finite observations\"); if (diff <- n - leno) warning(sprintf(ngettext(diff, \"%d observation with NA, NaN or Inf deleted\", \"%d observations with NAs, NaNs and/or Infs deleted\"), diff), domain = NA); .Fortran(C_setsmu, as.integer(trace)); smo <- .Fortran(C_supsmu, as.integer(leno), as.double(xo), as.double(y[ord]), as.double(wt[ord]), as.integer(iper), as.double(span), as.double(bass), smo = double(leno), double(n * 7L), double(1L))$$smo; dupx <- duplicated(xo); list(x = xo[!dupx], y = smo[!dupx]) }"
+                let sfun = eval_text(mut s, ns.scope, supsmu_src)?
+                store_local(mut s, ns.scope, "supsmu", move sfun)?
+                ns.symbols.push("supsmu")
                 continue
             }
             let x = lookup_symbol(mut s,2,key,false)?
@@ -188,6 +236,17 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
     }
     if ns.lazy_data is .Some(data) && !s.frames[ns.scope].locals.contains(key) && s.frames[data].locals.contains(key) {
         return lookup_symbol(mut s,data,key,false)?
+    }
+    if !internal && s.frames[ns.exports].locals.contains(key) {
+        let entry = lookup_symbol(mut s, ns.exports, key, false)?
+        if entry.kind == .Character && entry.len() == 1 && !entry.is_na(0) {
+            let target = entry.text(0)
+            if target != key {
+                return lookup_symbol(mut s, ns.scope, target, false)?
+            }
+        } else {
+            return entry
+        }
     }
     if (internal || ns.symbols.contains(key)) &&
         (s.frames[ns.scope].locals.contains(key) || s.frames[ns.imports].locals.contains(key)) {

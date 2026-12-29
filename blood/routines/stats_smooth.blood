@@ -283,10 +283,12 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let n = internal_natural(a[0])?
             let x = numeric_slice(a[1])
             let y = numeric_slice(a[2])
+            let w = numeric_slice(a[3])
+            let iper = a[4].numeric_at(0).to_i64()
             let span = a[5].numeric_at(0)
-            let f = if span > 0.0 && span <= 1.0 { span } else { 0.3 }
-            let smo = if n > 0 && x.len() >= n && y.len() >= n {
-                lowess_curve(x.slice(0, n), y.slice(0, n), f, 1, 0.0)
+            let alpha = a[6].numeric_at(0)
+            let smo = if n > 0 && x.len() >= n && y.len() >= n && w.len() >= n {
+                supsmu_core(n, x, y, w, iper, span, alpha)
             } else { [] }
             for i in 0..std.num.min(smo.len(), out[7].nums.len()) { out[7].nums[i] = smo[i] }
             return Value { kind: .List, items: out, names: names.clone() }
@@ -340,4 +342,207 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
         }
         _ => fail Error { message: "unknown stats smoothing routine '$key'" }
     }
+}
+
+priv fn supsmu_smooth(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, iper: i64, vsmlsq: f64) -> (Vec<f64>, Vec<f64>) {
+    let smo: Vec<f64> = Vec.filled(n, 0.0)
+    let acvr: Vec<f64> = Vec.filled(n, 0.0)
+    if n == 0 { return (smo, acvr) }
+    let ni = n.to_i64()
+    let xm: f64 = 0.0
+    let ym: f64 = 0.0
+    let var: f64 = 0.0
+    let cvar: f64 = 0.0
+    let fbw: f64 = 0.0
+    let jper: i64 = if iper < 0 { -iper } else { iper }
+    let ibw: i64 = (0.5 * span * n.to_f64() + 0.5).to_i64()
+    if ibw < 2 { ibw = 2 }
+    let it: i64 = 2 * ibw + 1
+    if it > ni { it = ni }
+    let i: i64 = 1
+    while i <= it {
+        let j: i64 = if jper == 2 { i - ibw - 1 } else { i }
+        let xti: f64 = 0.0
+        if j >= 1 {
+            xti = x[(j - 1).to_u64()]
+        } else {
+            j = ni + j
+            while j < 1 { j += ni }
+            xti = x[(j - 1).to_u64()] - 1.0
+        }
+        if j > ni {
+            while j > ni { j -= ni }
+        }
+        let ju = (j - 1).to_u64()
+        let wt = w[ju]
+        let fbo = fbw
+        fbw = fbw + wt
+        if fbw > 0.0 {
+            xm = (fbo * xm + wt * xti) / fbw
+            ym = (fbo * ym + wt * y[ju]) / fbw
+        }
+        let tmp: f64 = 0.0
+        if fbo > 0.0 { tmp = fbw * wt * (xti - xm) / fbo }
+        var = var + tmp * (xti - xm)
+        cvar = cvar + tmp * (y[ju] - ym)
+        i += 1
+    }
+    let j: i64 = 1
+    while j <= ni {
+        let out_i: i64 = j - ibw - 1
+        let in_i: i64 = j + ibw
+        if jper == 2 || (out_i >= 1 && in_i <= ni) {
+            let xto: f64 = 0.0
+            let xti: f64 = 0.0
+            if out_i < 1 {
+                out_i = ni + out_i
+                while out_i < 1 { out_i += ni }
+                xto = x[(out_i - 1).to_u64()] - 1.0
+                let in_clamped = in_i
+                while in_clamped > ni { in_clamped -= ni }
+                xti = x[(in_clamped - 1).to_u64()]
+                in_i = in_clamped
+            } else if in_i > ni {
+                in_i = in_i - ni
+                while in_i > ni { in_i -= ni }
+                xti = x[(in_i - 1).to_u64()] + 1.0
+                xto = x[(out_i - 1).to_u64()]
+            } else {
+                xto = x[(out_i - 1).to_u64()]
+                xti = x[(in_i - 1).to_u64()]
+            }
+            let out_u = (out_i - 1).to_u64()
+            let in_u = (in_i - 1).to_u64()
+            let wt_out = w[out_u]
+            let fbo = fbw
+            fbw = fbw - wt_out
+            let tmp: f64 = 0.0
+            if fbw > 0.0 { tmp = fbo * wt_out * (xto - xm) / fbw }
+            var = var - tmp * (xto - xm)
+            cvar = cvar - tmp * (y[out_u] - ym)
+            if fbw > 0.0 {
+                xm = (fbo * xm - wt_out * xto) / fbw
+                ym = (fbo * ym - wt_out * y[out_u]) / fbw
+            }
+            let wt_in = w[in_u]
+            fbo = fbw
+            fbw = fbw + wt_in
+            if fbw > 0.0 {
+                xm = (fbo * xm + wt_in * xti) / fbw
+                ym = (fbo * ym + wt_in * y[in_u]) / fbw
+            }
+            tmp = 0.0
+            if fbo > 0.0 { tmp = fbw * wt_in * (xti - xm) / fbo }
+            var = var + tmp * (xti - xm)
+            cvar = cvar + tmp * (y[in_u] - ym)
+        }
+        let ju = (j - 1).to_u64()
+        let a: f64 = if var > vsmlsq { cvar / var } else { 0.0 }
+        smo[ju] = a * (x[ju] - xm) + ym
+        if iper > 0 {
+            let h: f64 = if fbw > 0.0 { 1.0 / fbw } else { 0.0 }
+            if var > vsmlsq { h = h + (x[ju] - xm) * (x[ju] - xm) / var }
+            let denom = 1.0 - w[ju] * h
+            if denom > 0.0 {
+                acvr[ju] = (y[ju] - smo[ju]).abs() / denom
+            } else if j > 1 {
+                acvr[ju] = acvr[ju - 1]
+            } else {
+                acvr[ju] = 0.0
+            }
+        }
+        j += 1
+    }
+    // Recompute fitted values smo(j) as weighted mean for non-unique x(.) values.
+    let k: u64 = 0
+    while k < n {
+        let k0 = k
+        let sy = smo[k] * w[k]
+        let sw = w[k]
+        while k + 1 < n && x[k + 1] <= x[k] {
+            k += 1
+            sy += w[k] * smo[k]
+            sw += w[k]
+        }
+        if k > k0 {
+            let avg: f64 = if sw > 0.0 { sy / sw } else { 0.0 }
+            for m in k0..=k { smo[m] = avg }
+        }
+        k += 1
+    }
+    (smo, acvr)
+}
+
+priv fn supsmu_core(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, span: f64, alpha: f64) -> Vec<f64> {
+    if n == 0 { return [] }
+    if x[n - 1] <= x[0] {
+        let sy: f64 = 0.0
+        let sw: f64 = 0.0
+        for j in 0..n {
+            sy += w[j] * y[j]
+            sw += w[j]
+        }
+        let avg: f64 = if sw > 0.0 { sy / sw } else { 0.0 }
+        return Vec.filled(n, avg)
+    }
+    let spans: Vec<f64> = [0.05, 0.2, 0.5]
+    let big: f64 = 1.0e20
+    let sml: f64 = 1.0e-7
+    let eps: f64 = 1.0e-3
+    let i: u64 = n / 4
+    let j: u64 = 3 * i
+    if i < 1 { i = 1 }
+    if j < 1 { j = n }
+    if j > n { j = n }
+    let scale = x[j - 1] - x[i - 1]
+    while scale <= 0.0 && (i > 1 || j < n) {
+        if j < n { j += 1 }
+        if i > 1 { i -= 1 }
+        scale = x[j - 1] - x[i - 1]
+    }
+    let vsmlsq = (eps * scale) * (eps * scale)
+    let jper: i64 = iper
+    if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) { jper = 1 }
+    if jper < 1 || jper > 2 { jper = 1 }
+    if span > 0.0 {
+        let (smo, _) = supsmu_smooth(n, x, y, w, span, jper, vsmlsq)
+        return smo
+    }
+    let (s1, ac1) = supsmu_smooth(n, x, y, w, spans[0], jper, vsmlsq)
+    let (c1, _) = supsmu_smooth(n, x, ac1, w, spans[1], -jper, vsmlsq)
+    let (s2, ac2) = supsmu_smooth(n, x, y, w, spans[1], jper, vsmlsq)
+    let (c2, _) = supsmu_smooth(n, x, ac2, w, spans[1], -jper, vsmlsq)
+    let (s3, ac3) = supsmu_smooth(n, x, y, w, spans[2], jper, vsmlsq)
+    let (c3, _) = supsmu_smooth(n, x, ac3, w, spans[1], -jper, vsmlsq)
+    let best: Vec<f64> = Vec.filled(n, spans[0])
+    for idx in 0..n {
+        let resmin = big
+        let chosen = spans[0]
+        if c1[idx] < resmin { resmin = c1[idx]; chosen = spans[0] }
+        if c2[idx] < resmin { resmin = c2[idx]; chosen = spans[1] }
+        if c3[idx] < resmin { resmin = c3[idx]; chosen = spans[2] }
+        if alpha > 0.0 && alpha <= 10.0 && resmin < c3[idx] && resmin > 0.0 {
+            let ratio = resmin / c3[idx]
+            if ratio < sml { ratio = sml }
+            chosen = chosen + (spans[2] - chosen) * ratio.pow(10.0 - alpha)
+        }
+        best[idx] = chosen
+    }
+    let (sm_best, _) = supsmu_smooth(n, x, best, w, spans[1], -jper, vsmlsq)
+    let interp: Vec<f64> = Vec.filled(n, 0.0)
+    for idx in 0..n {
+        let sp = sm_best[idx]
+        if sp <= spans[0] { sp = spans[0] }
+        if sp >= spans[2] { sp = spans[2] }
+        let f = sp - spans[1]
+        if f < 0.0 {
+            let frac = -f / (spans[1] - spans[0])
+            interp[idx] = (1.0 - frac) * s2[idx] + frac * s1[idx]
+        } else {
+            let frac = f / (spans[2] - spans[1])
+            interp[idx] = (1.0 - frac) * s2[idx] + frac * s3[idx]
+        }
+    }
+    let (out, _) = supsmu_smooth(n, x, interp, w, spans[0], -jper, vsmlsq)
+    out
 }

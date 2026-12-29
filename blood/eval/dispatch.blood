@@ -73,6 +73,10 @@ priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails {
         start = parent
     }
     if package_method(s,key) is .Some(m) { return .Some(m) }
+    if scope != 0 && s.frames[0].locals.contains(key) {
+        let method = lookup_symbol(mut s, 0, key, false)?
+        if method.kind is .Closure | .Builtin { return .Some(move method) }
+    }
     if key is "close.connection" | "close.txtProgressBar" {
         return .Some(lookup_symbol(mut s, 2, key, true)?)
     }

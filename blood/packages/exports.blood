@@ -93,7 +93,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         ]
         "stats4" => [
             "AIC","BIC","coef","confint","logLik","mle",
-            "nobs","plot","show","summary","update","vcov",
+            "nobs","plot","profile","show","summary","update","vcov",
         ]
         "grDevices" => [
             "boxplot.stats","cm","dev.new","dev.next","dev.prev","dev.set",

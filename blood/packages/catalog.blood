@@ -52,7 +52,11 @@ priv fn package_data(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
         }
     }
     if pkg != "datasets" { return package_external_data(mut s,pkg,target.id,keys,args,names)? }
-    if argument(names,"package",std.u64.MAX).is_none() && !keys.is_empty() {
+    let pkg_missing = match argument(names,"package",std.u64.MAX) {
+        .None => true
+        .Some(pi) => args[pi].kind == .Null
+    }
+    if pkg_missing && !keys.is_empty() {
         for attached in package_attached(s) {
             if s.packages.loaded.get_view(attached) is .Some(ns) && ns.lazy_data is .Some(data) &&
                 s.frames[data].locals.contains(keys[0]) {

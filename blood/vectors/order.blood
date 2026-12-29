@@ -303,7 +303,24 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
 }
 
 priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = args[0]
+    let x_idx: u64 = 0
+    let len_default: u64 = 2
+    if name == "rep_len" {
+        len_default = 1
+        let x_named = argument(names, "x", std.u64.MAX)
+        let len_named = argument(names, "length.out", std.u64.MAX)
+        if x_named is .Some(xi) {
+            x_idx = xi
+            len_default = if xi == 0 { 1 } else { 0 }
+        } else if len_named is .Some(li) {
+            x_idx = if li == 0 { 1 } else { 0 }
+            len_default = li
+        }
+    } else if argument(names, "x", std.u64.MAX) is .Some(xi) {
+        x_idx = xi
+    }
+    if x_idx >= args.len() { x_idx = 0 }
+    let x = args[x_idx]
     if x.pairlist {
         if name=="rep" { fail Error { message:"replication of pairlists is defunct" } }
         fail Error { message:"attempt to replicate an object of type 'pairlist'" }
@@ -312,7 +329,7 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let each = checked_length(numeric_arg(args, names, "each", 3, 1.0)) catch {
         Error { .. } => fail Error { message: "invalid 'each' argument" }
     }
-    let length = argument(names, "length.out", if name == "rep_len" { 1 } else { 2 })
+    let length = argument(names, "length.out", len_default)
     let indices: Vec<u64> = []
     let stride = each * x.len()
     if length is .Some(k) {
