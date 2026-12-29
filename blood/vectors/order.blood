@@ -30,6 +30,7 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         if x.is_na(i) || x.is_nan(i) { absent.push(i) } else { idx.push(i) }
     }
     if name == "is.unsorted" {
+        if x.len() <= 1 { return logical(false) }
         if !na_rm && !absent.is_empty() { return missing(.Logical) }
         for k in 1..idx.len() {
             let cmp = vector_order(x, idx[k - 1], idx[k])

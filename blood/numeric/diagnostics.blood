@@ -67,6 +67,44 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     let q = decode_qr(model_field(fit,"qr")?)?
     let coef = model_field(fit,"coefficients")?
     let residuals = model_field(fit,"residuals")?
+    if (name is "summary" | "summary.lm" | "summary.mlm") &&
+        coef.dim.len() == 2 && residuals.dim.len() == 2 &&
+        coef.dim[0] == q.p && coef.dim[1] == residuals.dim[1] && coef.dim[1] > 0 {
+        let m = coef.dim[1]
+        let rnames = axis_labels(coef, 1)
+        let c_labels = axis_labels(coef, 0)
+        let out = Value { kind: .List, classes: ["listof"] }
+        for col_j in 0..m {
+            let sub_fit = fit.clone()
+            let new_cls: Vec<str> = []
+            for cl in sub_fit.classes {
+                if cl != "mlm" { new_cls.push(cl.clone()) }
+            }
+            sub_fit.classes = move new_cls
+            for fi in 0..sub_fit.names.len() {
+                let fname = sub_fit.names[fi]
+                if fname is "coefficients" | "residuals" | "fitted.values" | "effects" {
+                    let mat = sub_fit.items[fi]
+                    if mat.dim.len() == 2 && mat.dim[1] == m {
+                        let nr = mat.dim[0]
+                        let col_vec = gather(mat, Vec.from_fn(nr) { r => r + col_j * nr }, false)
+                        if fname == "coefficients" && !c_labels.is_empty() {
+                            col_vec.names = c_labels.clone()
+                        } else {
+                            let row_lbl = axis_labels(mat, 0)
+                            if !row_lbl.is_empty() { col_vec.names = row_lbl }
+                        }
+                        sub_fit.items[fi] = move col_vec
+                    }
+                }
+            }
+            let sub_sum = regression_summary("summary.lm", [sub_fit], [""])?
+            let rname = rnames.get_cloned(col_j) ?? "Y${col_j + 1}"
+            out.names.push("Response $rname")
+            out.items.push(move sub_sum)
+        }
+        return out
+    }
     if !coef.is_numeric() || coef.len() != q.p || !residuals.is_numeric() || residuals.len() < q.n || !residuals.dim.is_empty() {
         fail Error { message: "invalid linear model or multiple responses" }
     }
@@ -77,7 +115,10 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     let r = q.rank
     let df = (q.n-r).to_f64()
     let rss: f64 = 0.0
-    for i in 0..residuals.len() { rss += weights.nums[i]*residuals.nums[i]*residuals.nums[i] }
+    for i in 0..residuals.len() {
+        if residuals.is_na(i) || residuals.nums[i].is_nan() { continue }
+        rss += weights.nums[i]*residuals.nums[i]*residuals.nums[i]
+    }
     let variance = if known { 1.0 } else { rss / df }
     if name == "sigma" { return number(variance.sqrt()) }
     let inv = inverse_triangle(q)?

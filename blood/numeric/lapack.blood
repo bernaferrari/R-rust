@@ -416,7 +416,36 @@ priv fn reciprocal_condition(name: str, a: Vec<Value>) -> Value fails { Error } 
 
 priv fn real_determinant(a: Value, logarithm: bool) -> Value fails { Error } {
     let (n,p) = matrix_shape(a)?
-    if n != p || !finite_design(a) { fail Error { message: "finite square matrix required" } }
+    if n != p { fail Error { message: "finite square matrix required" } }
+    let has_missing = false
+    for k in 0..a.len() {
+        if a.is_na(k) || a.nums[k].is_nan() { has_missing = true }
+        else if !a.nums[k].is_finite() { fail Error { message: "finite square matrix required" } }
+    }
+    if has_missing {
+        let zero = false
+        for r in 0..n {
+            let all_zero = true
+            for c in 0..n {
+                let k = r + c * n
+                if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+            }
+            if all_zero { zero = true; break }
+        }
+        if !zero {
+            for c in 0..n {
+                let all_zero = true
+                for r in 0..n {
+                    let k = r + c * n
+                    if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+                }
+                if all_zero { zero = true; break }
+            }
+        }
+        let modulus = if zero { number(if logarithm { -std.f64.INFINITY } else { 0.0 }) } else { missing(.Double) }
+        modulus.attrs.insert("logarithm",logical(logarithm))
+        return Value { kind: .List,names: ["modulus","sign"],classes: ["det"],items: [modulus,integer(1)] }
+    }
     let data = a.nums.clone()
     let sign: i64 = 1
     let magnitude = 0.0

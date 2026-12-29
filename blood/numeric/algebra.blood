@@ -25,13 +25,32 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     let a_has_missing = false
     for j in 0..a.len() {
         if a.is_na(j) || a.nums[j].is_nan() {
-            if name == "solve" { a_has_missing = true }
+            if name == "solve" || name == "det" { a_has_missing = true }
             else { fail Error { message: "infinite or missing values in matrix" } }
         } else if !a.nums[j].is_finite() {
             fail Error { message: "infinite or missing values in matrix" }
         }
     }
     if a_has_missing {
+        if name == "det" {
+            for r in 0..rows {
+                let all_zero = true
+                for c in 0..cols {
+                    let k = r + c * rows
+                    if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+                }
+                if all_zero { return number(0.0) }
+            }
+            for c in 0..cols {
+                let all_zero = true
+                for r in 0..rows {
+                    let k = r + c * rows
+                    if a.is_na(k) || !a.nums[k].is_finite() || a.nums[k] != 0.0 { all_zero = false; break }
+                }
+                if all_zero { return number(0.0) }
+            }
+            return missing(.Double)
+        }
         if argument(names, "b", 1) is .Some(k) {
             let b = args[k]
             let (b_rows, b_cols) = if b.dim.len() == 2 { matrix_shape(b)? } else { (b.len(), 1u64) }

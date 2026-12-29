@@ -183,6 +183,18 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
     let labels: Vec<str> = []
     let cols: Vec<Value> = []
     formula_labels(terms[terms.len() - 1], mut labels)?
+    let expanded: Vec<str> = []
+    let lhs_name = if terms.len() == 3 { terms[1].text(0) } else { "" }
+    for lbl in labels {
+        if lbl == "." {
+            for fnm in frame.names {
+                if fnm != lhs_name && !expanded.contains(fnm) { expanded.push(fnm.clone()) }
+            }
+        } else if !expanded.contains(lbl) {
+            expanded.push(lbl.clone())
+        }
+    }
+    labels = move expanded
     let drop = io_flag(args, names, "drop.unused.levels", std.u64.MAX, false)
     let add_na = io_flag(args, names, "addNA", std.u64.MAX, false)
     let na_action = if argument(names, "na.action", std.u64.MAX) is .Some(ai) {
