@@ -2,13 +2,14 @@ namespace rblood
 
 // Invoke FUN only for observed groups. The result keeps the full Cartesian
 // extent, including levels that had no observations.
-priv fn tapply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+priv fn grouped_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>, by_row: bool) -> Value fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "missing 'INDEX'" } }
     let x = args[0]
     let groups = args[1]
     let index = if groups.kind == .List { group_index(groups.items, groups.names)? }
         else { group_index([groups.clone()], [])? }
-    if index.offsets.len() != x.len() { fail Error { message: "arguments must have same length" } }
+    let size = if !by_row { x.len() } else if x.classes.contains("data.frame") { frame_rows(x) } else { x.dim[0] }
+    if index.offsets.len() != size { fail Error { message: "arguments must have same length" } }
     if args.len() == 2 || args[2].kind == .Null {
         let codes = Value { kind: .Integer }
         for j in index.offsets {
@@ -31,7 +32,11 @@ priv fn tapply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> V
     let answers: Map<u64, Value> = Map.new()
     for j in 0..index.size {
         let .Some(rows) = buckets.remove(j) else { continue }
-        let params: Vec<Value> = [gather(x, rows, true)]
+        let group = if by_row {
+            let ids = Value { kind:.Integer,nums:rows.map { i => (i+1).to_f64() } }
+            builtin(mut s,env,"[",[x.clone(),ids,Value { kind:.Missing },logical(false)],["","","","drop"])?
+        } else { gather(x,rows,true) }
+        let params: Vec<Value> = [move group]
         let tags: Vec<str> = [""]
         for k in 3..args.len() {
             if names[k] is "simplify" | "default" { continue }

@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_learning_builtin(name: str) -> bool {
-    name is "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
+    name is "ns" | "bs" | "predict.ns" | "predict.bs" | "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
         "supsmu" | "ppr" | "predict.ppr" | "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
         "smooth.spline" | "predict.smooth.spline" | "predict.smooth.spline.fit" |
         "fitted.smooth.spline" | "residuals.smooth.spline" | "hatvalues.smooth.spline" | ".nknots.smspl"
@@ -10,6 +10,7 @@ priv fn is_learning_builtin(name: str) -> bool {
 priv fn is_learning_dispatch(name: str, args: Vec<Value>) -> bool {
     if args.is_empty() { return false }
     let classes = args[0].classes
+    if classes.contains("bs") || classes.contains("ns") { return name == "predict" }
     if classes.contains("smooth.spline.fit") { return name == "predict" }
     if classes.contains("kmeans") { return name == "fitted" || name == "fitted.values" }
     if classes.contains("ppr") { return name is "predict" | "fitted" | "fitted.values" | "residuals" | "resid" }
@@ -26,6 +27,12 @@ priv fn learn_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Valu
 
 priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len() != names.len() { fail Error { message: "invalid argument names" } }
+    if name is "ns" | "bs" { return new_spline_basis(mut s,name,args,names)? }
+    if name is "predict" | "predict.ns" | "predict.bs" && !args.is_empty() &&
+        (args[0].classes.contains("ns") || args[0].classes.contains("bs")) {
+        if argument(names,"newx",1) is .Some(i) { return fitted_basis(args[0],args[i])? }
+        return args[0].clone()
+    }
     if name is "splineDesign" | "spline.des" { return spline_design(name,args,names)? }
     if name == "loess.control" { return loess_control(args,names)? }
     if args.is_empty() { fail Error { message: "missing argument" } }

@@ -315,7 +315,11 @@ priv fn named_list(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
 }
 
 priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if name == "c" { return concatenate(args, names)? }
+    if name == "c" {
+        let out = concatenate(args, names)?
+        if !args.is_empty() && args[0].classes.contains("noquote") { out.classes = ["noquote"] }
+        return out
+    }
     if name == "single" {
         let out = empty_vector(.Double, checked_length(numeric_arg(args, names, "length", 0, 0.0))?)
         out.attrs.insert("Csingle", logical(true))

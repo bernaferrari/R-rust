@@ -1,0 +1,72 @@
+namespace rblood
+
+priv fn correlation_plot(mut d: Device, mut files: Files, result: Value, title: str) fails { Error } {
+    let x = model_field(result,"lag")?
+    let y = model_field(result,"acf")?
+    if y.dim.len() != 3 || y.dim[1] != 1 || y.dim[2] != 1 {
+        fail Error { message:"a univariate correlation series is required" }
+    }
+    x.dim.clear()
+    y.dim.clear()
+    let _ = graphics_builtin(mut d,mut files,"plot.default",[x,y,string("h"),string(title),string("Lag"),string("ACF")],
+        ["x","y","type","main","xlab","ylab"])?
+    let _ = graphics_builtin(mut d,mut files,"abline",[number(0.0)],["h"])?
+    let used = model_field(result,"n.used")?.numeric_at(0)
+    if used > 0.0 && model_field(result,"type")?.text(0) != "covariance" {
+        let limit = 1.959963984540054/used.sqrt()
+        for y in [-limit,limit] {
+            let _ = graphics_builtin(mut d,mut files,"abline",[number(y),integer(2),string("blue")],["h","lty","col"])?
+        }
+    }
+}
+
+priv fn time_diagnostics(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let rs = model_field(args[0],"residuals")?
+    let variance = model_field(args[0],"sigma2")?
+    let n = rs.len()
+    if !rs.is_numeric() || n < 2 || rs.nums.len() != n || variance.len()!=1 || !finite_design(variance) || variance.nums[0] <= 0.0 {
+        fail Error { message:"invalid ARIMA residuals or variance" }
+    }
+    let axis = series_axis(rs)?
+    let lag = checked_count(math_arg(args,names,"gof.lag",1,10.0)?)?
+    if lag == 0 || lag >= n { fail Error { message:"invalid goodness-of-fit lag" } }
+    let time = Value { kind:.Double }
+    let scaled = Value { kind:.Double }
+    for i in 0..n {
+        time.nums.push(axis.first+i.to_f64()/axis.rate)
+        math_push(mut scaled,rs.nums[i]/variance.nums[0].sqrt(),rs.is_na(i))
+    }
+    let visible = std.num.min(n-1,(10.0*n.to_f64().log10()).floor().to_u64())
+    let acf = autocorrelation("acf",[rs,integer(std.num.max(visible,lag).to_i64()),string("na.pass")],["x","lag.max","na.action"])?
+    let rho = model_field(acf,"acf")?
+    let x = Value { kind:.Double }
+    let p = Value { kind:.Double }
+    let sum: f64 = 0.0
+    for k in 1..=lag {
+        sum += rho.nums[k]*rho.nums[k]/(n-k).to_f64()
+        x.nums.push(k.to_f64())
+        p.nums.push(gamma_probability(0.5*n.to_f64()*(n+2).to_f64()*sum,0.5*k.to_f64(),false))
+    }
+    let saved = d.current.layout.clone()
+    let params = d.current.parameters.clone()
+    let grid = Value { kind:.Integer,nums:[3.0,1.0] }
+    let _ = graphics_builtin(mut d,mut files,"par",[grid],["mfrow"])?
+    defer {
+        d.current.layout = move saved
+        d.current.parameters = move params
+    }
+    let _ = graphics_builtin(mut d,mut files,"plot.default",[time,scaled,string("h"),string("Standardized Residuals"),string("Time"),string("")],
+        ["x","y","type","main","xlab","ylab"])?
+    let _ = graphics_builtin(mut d,mut files,"abline",[number(0.0)],["h"])?
+    correlation_plot(mut d,mut files,acf,"ACF of Residuals")?
+    let limits = Value { kind:.Double,nums:[0.0,1.0] }
+    let _ = graphics_builtin(mut d,mut files,"plot.default",[x,p,limits,string("lag"),string("p value"),string("p values for Ljung-Box statistic")],
+        ["x","y","ylim","xlab","ylab","main"])?
+    let _ = graphics_builtin(mut d,mut files,"abline",[number(0.05),integer(2),string("blue")],["h","lty","col"])?
+    Value {}
+}
+
+test "ARIMA diagnostics restore the active graphics layout" {
+    let s = Session.new()
+    let _ = s.run("pdf(NULL);par(mfrow=c(1,2));z <- arima(sin(1:30),c(1,0,0));tsdiag(z,6);stopifnot(identical(par('mfrow'),c(1L,2L)));dev.off()")?
+}

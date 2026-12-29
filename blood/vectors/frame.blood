@@ -180,6 +180,17 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
     frame
 }
 
+/// A matrix stored as one column must be indexed along its row axis,
+/// including when an outer join inserts a whole row of missing values.
+priv fn frame_column_rows(column: Value, rows: Vec<u64>) -> Value fails { Error } {
+    if column.dim.len() != 2 { return gather(column,rows,false) }
+    let ids = Value { kind:.Integer }
+    for r in rows {
+        if r == NA_INDEX { append_na(mut ids) } else { ids.nums.push((r+1).to_f64()) }
+    }
+    matrix_subset(column,ids,Value { kind:.Missing },false)?
+}
+
 priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fails { Error } {
     let v = args[0]
     if !two_axes && args[1].kind == .Logical && args[1].dim.len() == 2 {
@@ -216,7 +227,7 @@ priv fn frame_subset(args: Vec<Value>, two_axes: bool, drop: bool) -> Value fail
     } else { positions(labels.len()) }
     for col in cols {
         if col >= v.items.len() { fail Error { message: "undefined columns selected" } }
-        let column = gather(v.items[col], rows, false)
+        let column = frame_column_rows(v.items[col],rows)?
         if two_axes && drop && cols.len() == 1 { return column }
         out.names.push(v.names.get_cloned(col) ?? "")
         out.items.push(move column)

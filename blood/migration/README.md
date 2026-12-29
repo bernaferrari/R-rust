@@ -3,7 +3,7 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and both release builds.
-All 565 unit tests passed, with 443 executed and 122 cached. The CLI accepted
+All 582 unit tests passed, with 478 executed and 104 cached. The CLI accepted
 commands at browser stops and showed the updated local variable after
 stepping. Lint reported 124 warnings and no errors. Of those warnings, 105
 concern public embedding APIs without CLI
@@ -28,16 +28,16 @@ measure exit status only. The local R checkout was at `d4cc5d9`.
 
 A separate run used all 68 top-level `.R` scripts from the repository’s
 [pinned corpus](../../tests/upstream-r/README.md) at GNU R revision
-`bac583951`. The CLI returned zero for 48 scripts. Each script had a
+`bac583951`. The CLI returned zero for 51 scripts. Each script had a
 fresh session with the fixture tree imported at `/`, graphics and stats
 demos in their guest libraries, and the license at `/rport/doc/COPYING`.
 The limits were 25 million steps and 50 seconds per script. This run
 checked exit status without comparing the output to an oracle. Both
 UTF-8 drivers, `structure.R`, `eval-etc.R` and `reg-IO2.R` completed.
-The pinned `classes-methods.R` reaches an assertion about restoring
-subclasses of a class union. The pinned `reg-tests-2.R` reaches a
-parse-data parent mismatch for a line directive. The next paragraphs
-describe the local checkout unless otherwise specified.
+Three more pinned scripts now complete. `classes-methods.R` exercises
+class unions and inherited slots, `datetime3.R` covers week numbers and
+`reg-tests-2.R` checks parse-data parents for line directives. The next
+paragraphs describe the local checkout unless otherwise specified.
 
 The upstream `utf8-regex.R` script completes, including named captures,
 matrix extraction and replacement. `utf8.R` exceeds the default five million
@@ -75,15 +75,15 @@ The script compares it with -1079.069 at relative tolerance 2e-7.
 Blood accumulates the influence of each vertex separately and completes
 that prediction without the large workspace.
 
-After the recent data frame, modeling, package and I/O changes, 104 runtime
-scripts passed. Keeping private stats methods out of the export table and
-sharing unchanged SEXP children on scalar-index list updates brought the
-count to 106. The S4 class-name stress script now finishes in under a second.
-Two more scripts pass in embedded tests with their required inputs, the
-GNU bytecode string fixture and a guest directory for compiled closures.
-The LOESS generator also runs with its R source imported into the guest
-filesystem. Its 13 output vectors match the checked-in kernel JSON within
-4e-16. The [BFGS fixture harness](../optimization/vmmin_tests.blood)
+Three additional runtime scripts completed in the CLI with their inputs
+provided. The bytecode copy-on-write contract needs `functions` loaded
+from `gnu-bytecode-string-literals.rds`. The compiled closure and LOESS
+generators need the guest directory `/home/r/crates/r-runtime/tests/fixtures`,
+with `loess-native-outputs-input.R` imported for LOESS. These runs only
+checked exit status. An earlier comparison of the LOESS output against
+the checked-in kernel JSON found agreement within 4e-16 for 13 vectors.
+
+The [BFGS fixture harness](../optimization/vmmin_tests.blood)
 registers a Blood implementation of the fixture callbacks with the guest
 loader. It runs the original R driver, checks the returned optimum, and
 compares all six outputs with `optim` on the same objective. Both paths
@@ -101,16 +101,20 @@ exits early when the external `Pkgs` directory is absent. The standalone
 count includes that exit. With the `Pkgs` directory supplied, the script
 checks replacement of a symlinked installation, verifies the parse
 locations of three intentionally broken packages, loads six valid packages
-and checks their installed paths. It then needs an example script that
-`R CMD check` would generate in `PR17501.Rcheck`. The guest package
-commands currently implement build, install and removal.
+and checks their installed paths. The guest `R CMD check` generates the
+example script and failure log for `PR17501.Rcheck`. The package script
+continues through the S3 export checks and stops at the missing
+`tools:::.check_package_parseRd` helper. The guest checker covers
+installation, loading and examples. Full documentation, dependency
+and package test checks remain open.
 
 With `--import ../r-source/tests/eval-fns.R /eval-fns.R`,
 `eval-etc.R` completes. The companion `eval-etc-2.R` needs the Matrix package.
 
 `reg-tests-1e.R` passes the checks for parser error classes, messages and
-locations, then encounters a different failure diagnostic for a large
-Fisher table. `reg-tests-2.R` completes with both data files imported,
+locations, the large Fisher table diagnostic and named durations. It
+stops at `tools::Rd2txt` when converting a documentation fragment.
+`reg-tests-2.R` completes with both data files imported,
 including the identity-link Poisson fits with coefficient starts and step
 reduction.
 
@@ -242,10 +246,10 @@ for GUI editors and viewers, and four in `tools` for processes and HTTP.
 | Area | Implemented in Blood | Remaining work |
 | --- | --- | --- |
 | Evaluator and VM | [Signatures](../eval/signatures.blood), [argument adapters](../eval/adapters.blood), recursive mapping with forwarded promises, constant pools, [multiline debugging and instruction stops](../eval/debugger.blood) | Validate promise forcing, argument defaults, nonlocal transfers, visibility and source references. Constant insertion expects a named buffer. Instruction profiling counts executions instead of timer samples. |
-| Packages and methods | [Routine registry](../routines/registry.blood), [live namespace registration](../packages/registration.blood), package export candidates, S4 class cache, S3 dispatch and method forwarding | Supply the remaining routines and exported closures, complete S4 metadata and method selection, and cover more installed namespace directives. Guest native library loading is outside the current interface. |
+| Packages and methods | [Routine registry](../routines/registry.blood), [live namespace registration](../packages/registration.blood), package export candidates, [local package checks](../packages/check.blood), S4 class cache, S3 dispatch and method forwarding | Supply the remaining routines and exported closures, complete S4 metadata and method selection, and cover more installed namespace directives. Guest native library loading is outside the current interface. |
 | SEXP and streams | [Pairlist cell streams](../sexp/cell_stream.blood), promise and dots attributes, binding metadata, graph references and [cyclic attribute archives](../sexp/attribute_graph.blood) | The direct host reader handles dotted pairlist roots. Dense evaluator lists cannot preserve every nested improper tail or arbitrary cycle. Live resources need reconstruction. |
 | ALTREP | [Shared writable guest mappings](../altrep/mapped_writes.blood), registered classes, [lazy windows](../altrep/windows.blood), scalar run transforms and [bounded reductions](../altrep/reduce.blood) | General operations can still require dense expansion. Version 3 custom streams require a matching reader. Guest mappings do not expose host pointers. |
-| Numerics | [Complex QR](../numeric/complex_qr.blood), [complex SVD](../numeric/complex_svd.blood), [linear systems](../numeric/lapack.blood), [B-splines](../learning/bspline.blood), [stream jumps](../random/streams.blood) and rank samplers | Compare numerical tolerances, pivots, basis phases, degenerate inputs, tails and seeded draws. Sparse spline designs and many stats routines remain open. |
+| Numerics | [Complex QR](../numeric/complex_qr.blood), [complex SVD](../numeric/complex_svd.blood), [linear systems](../numeric/lapack.blood), [spline bases and prediction](../learning/spline_basis.blood), [principal components](../eval/princomp.blood), [stream jumps](../random/streams.blood) and rank samplers | Compare numerical tolerances, pivots, basis phases, degenerate inputs, tails and seeded draws. Sparse spline designs and many stats routines remain open. |
 | Graphics | [Recorded drawing commands](../graphics/display.blood), [graphics wrappers](../routines/graphics.blood), HCL, convex hulls, SVG, PDF, PostScript, PNG, BMP and headless screens | Complete device operations, additional bitmap formats, interactive events, font metrics, transforms and display list fidelity. |
 | Guest I/O | [Session input, timing and compression](../io/portable.blood), [path search](../io/glob.blood), raw search, file times and command arguments | Extend archive connections, time limits, locale and timezone support. Network, subprocess and GUI APIs need explicit host integration. |
 

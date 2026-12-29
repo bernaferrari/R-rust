@@ -1,0 +1,69 @@
+namespace rblood
+
+// Some standard methods are implemented inside the generic's Blood
+// dispatcher. Dynamic registrations take precedence over these defaults.
+priv fn registered_s3_method(mut s: Runtime, key: str) -> Option<Value> fails { Error, Jump } {
+    if package_method(s,key) is .Some(method) { return .Some(method.clone()) }
+    if key == "as.dendrogram.hclust" {
+        return .Some(Value { kind:.Builtin,strings:["as.dendrogram"] })
+    }
+    if base_s3_methods().contains(key) || key is "predict.loess" | "predict.smooth.spline" |
+        "predict.smooth.spline.fit" | "predict.ppr" | "predict.Arima" | "predict.ns" | "predict.bs" |
+        "predict.lm" | "predict.glm" | "plot.lm" | "fitted.kmeans" {
+        return .Some(lookup_symbol(mut s,2,key,true)?)
+    }
+    .None
+}
+
+priv fn get_anywhere(mut s: Runtime, env: u64, node: u64) -> Value fails { Error, Jump } {
+    let arg = s.code[node].clone()
+    let key = arg.text.clone()
+    if !(arg.kind is .Symbol | .Quoted) || locate_binding(s,env,key).is_some() {
+        let x = eval(mut s,env,node)?
+        if x.kind == .Character && x.len()==1 && !x.is_na(0) { key = x.text(0) }
+        else if !(arg.kind is .Symbol | .Quoted) { fail Error { message:"invalid object name" } }
+    }
+    let objs = Value { kind:.List }
+    let where = Value { kind:.Character }
+    let visible = Value { kind:.Logical }
+    let dups = Value { kind:.Logical }
+    let search = s.search.clone()
+    for frame in search {
+        if !s.frames[frame].locals.contains(key) && !(frame==2 && base_symbol(key)) { continue }
+        objs.items.push(lookup_symbol(mut s,frame,key,false)?)
+        where.strings.push(s.frames[frame].label.clone())
+        visible.nums.push(1.0)
+    }
+    // The full registered key is unambiguous even when either component
+    // contains dots. Splitting at a single dot loses valid methods.
+    if key.contains(".") && registered_s3_method(mut s,key)? is .Some(method) {
+        objs.items.push(method.clone())
+        where.strings.push("registered S3 method for $key")
+        visible.nums.push(0.0)
+    }
+    let loaded = s.packages.order.clone()
+    for name in loaded {
+        let .Some(ns) = s.packages.loaded.get_view(name) else { continue }
+        let frame = ns.scope
+        if !s.frames[frame].locals.contains(key) { continue }
+        let attached = where.strings.contains("package:$name")
+        objs.items.push(lookup_symbol(mut s,frame,key,false)?)
+        where.strings.push("namespace:$name")
+        visible.nums.push(math_truth(attached))
+    }
+    for i in 0..objs.items.len() {
+        let duplicate = false
+        for j in 0..i {
+            if same_value(objs.items[j],objs.items[i]) { duplicate=true; break }
+        }
+        dups.nums.push(math_truth(duplicate))
+    }
+    s.visible = true
+    Value { kind:.List,classes:["getAnywhere"],names:["name","objs","where","visible","dups"],
+        items:[string(key),objs,where,visible,dups] }
+}
+
+test "getAnywhere includes registered methods with dots in generic and class names" {
+    let s = Session.new()
+    let _ = s.run("for(k in c('predict.loess','as.dendrogram.hclust','predict.smooth.spline','print.data.frame'))stopifnot(any(startsWith(getAnywhere(k)$$where,'registered S3 method')));stopifnot(length(utils::getAnywhere('mean')$$objs)>0)")?
+}

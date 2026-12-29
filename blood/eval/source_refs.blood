@@ -249,6 +249,17 @@ priv fn parse_table(source: str, tokens: Vec<rblood.syntax.SourceToken>, reducti
         table.items[5].nums.push(0.0)
         table.items[7].nums.push(math_truth(terminal))
     }
+    // Enclosed comments already belong to the innermost reduction. Link
+    // leading trivia to the next top-level expression with a negative id.
+    // Walking backwards keeps long runs of comments linear.
+    let following: f64 = 0.0
+    for step in 0..pending.len() {
+        let index = pending[pending.len()-1-step]
+        let token = table.items[6].strings[index]
+        if token is "COMMENT" | "LINE_DIRECTIVE" {
+            if following > 0.0 { table.items[5].nums[index] = -following }
+        } else if token == "expr" { following = (index+1).to_f64() }
+    }
     // Source order places an enclosing call before its children. IDs
     // remain stable references into the original reduction order.
     let order = positions(count)

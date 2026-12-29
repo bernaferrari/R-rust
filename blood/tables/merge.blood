@@ -20,12 +20,12 @@ priv fn join_key(frame: Value, cols: Vec<u64>, kinds: Vec<Type>, row: u64) -> Ve
     key
 }
 
-priv fn join_side(mut result: Value, x: Value, y: Value, keys: Vec<str>, idx: Vec<u64>, suffix: str) {
+priv fn join_side(mut result: Value, x: Value, y: Value, keys: Vec<str>, idx: Vec<u64>, suffix: str) fails { Error } {
     for j in 0..x.items.len() {
         let label = x.names.get_cloned(j) ?? "V${j+1}"
         if keys.contains(label) { continue }
         result.names.push(if y.names.contains(label) { "$label$suffix" } else { label.clone() })
-        result.items.push(gather(x.items[j], idx, false))
+        result.items.push(frame_column_rows(x.items[j], idx)?)
     }
 }
 
@@ -112,8 +112,8 @@ priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         out.items.push(move key)
     }
     let suffixes: Vec<str> = if argument(names, "suffixes", 9) is .Some(i) { args[i].strings.clone() } else { [".x", ".y"] }
-    join_side(mut out, x, y, x_keys, xi, suffixes.get_cloned(0) ?? "")
-    join_side(mut out, y, x, y_keys, yi, suffixes.get_cloned(1) ?? "")
+    join_side(mut out, x, y, x_keys, xi, suffixes.get_cloned(0) ?? "")?
+    join_side(mut out, y, x, y_keys, yi, suffixes.get_cloned(1) ?? "")?
     if sort && !a.is_empty() {
         let order = positions(xi.len())
         order.sort_by { i, j =>
@@ -127,7 +127,7 @@ priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
             result
         }
         for col in mut out.items {
-            let sorted = gather(col, order, false)
+            let sorted = frame_column_rows(col, order)?
             col = move sorted
         }
     }

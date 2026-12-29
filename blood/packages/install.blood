@@ -138,7 +138,7 @@ priv fn change_packages(mut fs: Files, sources: Vec<str>, lib: str, remove: bool
 }
 
 priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fails { Error } {
-    if argv.len() < 4 || argv[1] != "CMD" { fail Error { message: "expected R CMD build, INSTALL or REMOVE" } }
+    if argv.len() < 4 || argv[1] != "CMD" { fail Error { message: "expected R CMD build, check, INSTALL or REMOVE" } }
     let lib = PACKAGE_LIBRARY.clone()
     let files: Vec<str> = []
     let pos: u64 = 3
@@ -149,11 +149,15 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
             lib = argv.get_cloned(pos) ?? ""
         } else if item.starts_with("--library=") { lib = item[10..].clone() }
         else if !item.starts_with("-") { files.push(item.clone()) }
+        else if argv[2] == "check" && (item is "--no-examples" | "--run-donttest") { }
         else if argv[2] == "INSTALL" && (item is "--no-help" | "--no-byte-compile") { }
         else if !(item is "--no-manual" | "--no-build-vignettes" | "--keep-empty-dirs" | "--no-resave-data" | "--no-multiarch" | "--no-test-load") {
             fail Error { message: "unsupported option '$item'" }
         }
         pos += 1
+    }
+    if argv[2] == "check" && files.len() == 1 {
+        return check_source(mut fs,files[0],argv.contains("--run-donttest"),argv.contains("--no-examples"))?
     }
     if argv[2] == "build" && files.len() == 1 {
         let archive = build_source(mut fs,files[0])?

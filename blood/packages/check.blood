@@ -1,0 +1,164 @@
+namespace rblood
+
+// The syntax pass includes \donttest, while ordinary execution excludes
+// it. Keep both renderings aligned with the same generated source lines.
+priv fn example_text(node: Value, run_tests: bool) -> str {
+    let tag = rd_section_tag(node)
+    if tag is "COMMENT" | "OPT" { return "" }
+    if tag is "\\dots" | "\\ldots" { return "..." }
+    if node.kind == .Character { return std.text.join(node.strings,"") }
+    let text = ""
+    for item in node.items { text.push(example_text(item,run_tests)) }
+    if tag == "LIST" { return "{$text}" }
+    let label = match tag {
+        "\\donttest" => "No test"
+        "\\dontrun" => "Not run"
+        "\\dontshow" | "\\testonly" => "Don't show"
+        "\\dontdiff" => "Ignore differences"
+        _ => return text
+    }
+    let skip = tag == "\\dontrun" || (tag == "\\donttest" && !run_tests)
+    let result = "## $label:\n"
+    let body = if text.starts_with("\n") { text[1..].clone() } else { text }
+    for line in body.lines() {
+        if skip { result.push("##D ") }
+        result.push("$line\n")
+    }
+    result.push("## End($label)\n")
+    result
+}
+
+priv struct PackageExamples {
+    source: str
+    runnable: str
+    topics: u64 = 0
+    pages: u64 = 0
+}
+
+priv fn package_examples(fs: Files, root: str, package: str, run_tests: bool) -> PackageExamples fails { Error } {
+    let header = "### Examples for package $package\n### Generated from package documentation\n\nlibrary(${quote_string(package)})\noptions(warn = 1)\n"
+    let examples = PackageExamples { source:header.clone(),runnable:header }
+    let man = "$root/man"
+    if !directory_exists(fs,man) { return examples }
+    for path in tar_collect(fs,man)? {
+        if !std.text.lower(path).ends_with(".rd") || directory_exists(fs,path) { continue }
+        let tree = parse_markup_tree(file_text(fs,path)?,"Rd","Rd_tag")
+        examples.pages += 1
+        let topic = gnu_basename(path)
+        let title = ""
+        for node in tree.items {
+            let tag = rd_section_tag(node)
+            if tag == "\\name" { topic = rd_content(node).trim() }
+            if tag == "\\title" { title = rd_content(node).trim() }
+        }
+        for node in tree.items {
+            if rd_section_tag(node) != "\\examples" { continue }
+            let label = topic.replace("\n"," ").replace("\r"," ")
+            let caption = title.replace("\n"," ").replace("\r"," ")
+            let start = "\n### Name: $label\n### Title: $caption\n### ** Examples\n\n"
+            examples.source.push(start)
+            examples.runnable.push(start)
+            examples.source.push(example_text(node,true))
+            examples.runnable.push(example_text(node,run_tests))
+            examples.source.push("\n### End examples for $label\n")
+            examples.runnable.push("\n### End examples for $label\n")
+            examples.topics += 1
+        }
+    }
+    let footer = "\n### * <FOOTER>\n### End of examples for package $package\n"
+    examples.source.push(footer)
+    examples.runnable.push(footer)
+    examples
+}
+
+priv fn example_parse_error(source: str, path: str, offset: u64, message: str) -> str {
+    let (_,line,col,_,_) = parse_position(source,offset)
+    let lines = source.split("\n")
+    let start = if line > 2 { line-2 } else { 1u64 }
+    let result = "Warning: parse error in file '$path': $line:$col: $message\n"
+    for i in start..(line+1) {
+        let text = lines.get_cloned(i-1) ?? ""
+        result.push("$i: $text\n")
+    }
+    result
+}
+
+// Install into a fresh session. Example scripts cannot see the caller's
+// bindings, write to the caller's files, or recursively spawn more checks.
+priv fn check_source(mut fs: Files, path: str, run_tests: bool, skip_examples: bool) -> CommandResult fails { Error } {
+    if fs.checking_package { fail Error { message:"nested package checks are unavailable" } }
+    let .Some(id) = entry_id(fs,path) else { fail Error { message:"cannot open package '$path'" } }
+    let scratch = Files {}
+    let root = if fs.entries[id].directory {
+        scratch = fs.clone()
+        canonical(fs,path)
+    } else { unpack_source(mut scratch,fs.entries[id].bytes)? }
+    let desc = inspect_source(scratch,root,false)?
+    let pkg = desc.name
+    let dir = canonical(fs,"$pkg.Rcheck")
+    if fs.links.contains(dir) || (!directory_exists(fs,dir) && !create_dir(mut fs,dir,false,493)) {
+        fail Error { message:"cannot create check directory '$dir'" }
+    }
+    let log_path = "$dir/00check.log"
+    let script_path = "$dir/$pkg-Ex.R"
+    let output_path = "$dir/$pkg-Ex.Rout"
+    let outputs = [log_path.clone(),script_path.clone(),output_path.clone()]
+    for file in outputs {
+        if fs.links.contains(file) || directory_exists(fs,file) {
+            fail Error { message:"invalid package check output '$file'" }
+        }
+    }
+    // Detach previous output entries before writing. This also keeps
+    // hard links and open descriptors attached to their original data.
+    for file in outputs { let _ = fs.names.remove(file) }
+    let session = Session.new()
+    package_library_setup(mut session.runtime)?
+    session.runtime.heap.files.checking_package = true
+    let log = "* using log directory '$dir'\n* checking source package '$pkg'\n* version ${desc.version}\n* package source: $path\n* checking DESCRIPTION ... OK\n* checking package name ... OK\n* checking package version ... OK\n* checking namespace ... OK\n"
+    let status: i64 = 0
+    let installed = try stage_source_package(mut session.runtime.heap.files,scratch,root,PACKAGE_LIBRARY,false)
+    if installed is .Err(err) {
+        status = 1
+        log.push("* checking package installation ... ERROR\n${err.message}\n")
+    } else {
+        log.push("* checking source files ... OK\n* checking R syntax ... OK\n* checking package installation ... OK\n")
+        let loaded = try session.run("library(${quote_string(pkg)})")
+        if loaded is .Err(err) {
+            status = 1
+            log.push("* checking package loading ... ERROR\n${err.message}\n")
+        } else {
+            log.push("* checking package loading ... OK\n")
+        }
+    }
+    if status == 0 && !skip_examples {
+        let examples = package_examples(scratch,root,pkg,run_tests)?
+        log.push("* checking documentation ... ${examples.pages} Rd files\n* extracting examples ... ${examples.topics} topics\n")
+        if examples.topics > 0 {
+            file_cat(mut fs,script_path,examples.source,false)?
+            log.push("* generated example script: $script_path\n* checking syntax of examples\n")
+            if (try rblood.syntax.parse(examples.source)) is .Err(issue) {
+                log.push(example_parse_error(examples.source,script_path,issue.offset,issue.message))
+                status = 1
+            } else {
+                let result = try session.run(examples.runnable)
+                let output = session.output()
+                if result is .Err(err) {
+                    status = 1
+                    output.push("Error: ${err.message}\n")
+                    log.push("* checking examples ... ERROR\n${err.message}\n")
+                } else { log.push("* checking examples ... OK\n") }
+                file_cat(mut fs,output_path,output,false)?
+            }
+        }
+    }
+    log.push("* DONE\n")
+    if status == 0 { log.push("Status: OK\n") } else { log.push("Status: 1 ERROR\n") }
+    file_cat(mut fs,log_path,log,false)?
+    CommandResult { status,output:move log }
+}
+
+test "guest package checks run examples in isolation and diagnose excluded syntax" {
+    let s = Session.new()
+    let _ = s.run("dir.create('src/man',recursive=TRUE);writeLines(c('Package: demoCheck','Version: 1.0'),'src/DESCRIPTION');writeLines(c('\\\\name{basic}','\\\\examples{','writeLines(\"output\", \"guest-file\")','\\\\donttest{stop(\"skipped\")}','}'),'src/man/basic.Rd'); rc <- tools:::run_Rcmd(c('check','src'),out='log');stopifnot(rc==0,!file.exists('guest-file'),file.exists('demoCheck.Rcheck/demoCheck-Ex.Rout'))")?
+    let _ = s.run("stopifnot(tools:::run_Rcmd(c('check','--run-donttest','src'),out='log')==1);writeLines(c('\\\\examples{','\\\\donttest{','f(','}','}'),'src/man/basic.Rd');stopifnot(system('R CMD build src')==0,tools:::run_Rcmd(c('check','demoCheck_1.0.tar.gz'),out='log')==1,any(grepl('parse error',readLines('log'))))")?
+}

@@ -10,11 +10,32 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
     if name=="setOldClass" {
         let chain = args[0].strings
         if chain.is_empty() { fail Error { message:"empty class specification" } }
+        let supplied: Option<ClassDef> = .None
+        if argument(names,"S4Class",4) is .Some(i) {
+            if io_flag(args,names,"test",3,false) { fail Error { message:"cannot use test=TRUE with an S4Class definition" } }
+            let source = class_key(args[i])
+            supplied = s.classes.lookup(source)
+            if supplied.is_none() { fail Error { message:"undefined S4 class '$source'" } }
+        }
+        let target = if argument(names,"where",2) is .Some(i) && args[i].kind == .Environment { args[i].id } else { env }
+        for i in 0..chain.len() {
+            let key = chain[i]
+            if key.is_empty() || chain.slice(0,i).contains(key) { fail Error { message:"invalid old class hierarchy" } }
+            if i+1<chain.len() && extends_class(s,chain[i+1],key) {
+                fail Error { message:"circular class inheritance involving '$key'" }
+            }
+        }
         for i in 0..chain.len() {
             let j = chain.len()-1-i
-            let def = ClassDef { old_class:true,abstract_class:true,package:package_caller(s,env) ?? ".GlobalEnv" }
-            if j+1<chain.len() { def.parents.push(chain[j+1].clone()) }
-            publish_class(mut s,env,chain[j],move def)?
+            // An S3 chain may terminate in a primitive type. Keep its
+            // built-in representation available for subsequent S4 classes.
+            if j > 0 && j+1 == chain.len() && builtin_class(chain[j]) { continue }
+            let current = s.classes.lookup(chain[j])
+            if j==0 && supplied.is_some() { current = supplied.clone() }
+            let def = current ?? ClassDef { abstract_class:true,package:package_caller(s,target) ?? ".GlobalEnv" }
+            def.old_class = true
+            if j+1<chain.len() { add_superclass(s,mut def,chain[j],chain[j+1])? }
+            publish_class(mut s,target,chain[j],move def)?
         }
         s.visible = false
         return Value {}
@@ -108,7 +129,7 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
             s.visible=false
             Value {}
         }
-        _ => class_metadata(key,def)
+        _ => resolved_class_metadata(s,key,def)
     }
 }
 

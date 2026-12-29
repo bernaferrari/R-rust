@@ -131,6 +131,31 @@ priv fn class_metadata(key: str, def: ClassDef) -> Value {
     result
 }
 
+// Keep the dispatch graph direct. Derive transitive relationships on
+// reflection so registering an old class or removing a class cannot leave
+// a stale cache in a class union.
+priv fn resolved_class_metadata(s: Runtime, key: str, def: ClassDef) -> Value {
+    let result = class_metadata(key,def)
+    let path = class_path(s,key)
+    let parents = path.keys.slice(1,path.keys.len())
+    result.attrs.insert("contains",Value { kind:.Character,strings:parents.clone(),names:move parents })
+    let children = def.union_members.clone()
+    let frontier = children.clone()
+    frontier.push(key.clone())
+    let i: u64 = 0
+    while i < frontier.len() {
+        for candidate in s.classes.keys_view() {
+            if s.classes.get_view(candidate) is .Some(child) && child.parents.contains(frontier[i]) && !frontier.contains(candidate) {
+                children.push(candidate.clone())
+                frontier.push(candidate.clone())
+            }
+        }
+        i += 1
+    }
+    result.attrs.insert("subclasses",Value { kind:.Character,strings:children.clone(),names:move children })
+    result
+}
+
 priv fn inherited_slots(s: Runtime, mut def: ClassDef, base: ClassDef) fails { Error } {
     if base.sealed { fail Error { message:"a sealed class cannot be extended" } }
     if !base.data_class.is_empty() {
@@ -165,7 +190,7 @@ priv fn add_superclass(s: Runtime, mut def: ClassDef, key: str, parent: str) fai
     if extends_class(s,parent,key) { fail Error { message:"circular class inheritance involving '$key'" } }
     if s.classes.get_view(parent) is .Some(base) { inherited_slots(s,mut def,base)? }
     else if builtin_class(parent) {
-        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" | "matrix" | "array" {
+        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" | "matrix" | "array" | "function" {
             if !def.data_class.is_empty() && def.data_class != parent { fail Error { message:"conflicting data parts" } }
             def.data_class = parent.clone()
         }
@@ -227,6 +252,10 @@ priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<st
     if argument(names,"contains",3) is .Some(k) { inherited.append_cloned(args[k].strings) }
     for parent in inherited { add_superclass(s,mut def,key,parent)? }
     if argument(names,"prototype",2) is .Some(k) { declare_prototype(mut def,args[k])? }
+    if def.data_class == "function" && !def.prototype.contains(".Data") {
+        let empty = build_function(mut s,2,Value { kind:.List,pairlist:true },Value {})?
+        def.prototype.insert(".Data",move empty)
+    }
     for i in 0..def.slots.len() {
         if def.prototype.get_view(def.slots[i]) is .Some(value) && !class_accepts(s,value,def.types[i]) {
             fail Error { message:"invalid prototype for slot '${def.slots[i]}': expected '${def.types[i]}'" }

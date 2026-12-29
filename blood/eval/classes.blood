@@ -19,6 +19,7 @@ priv fn instance_data(x: Value, def: ClassDef) -> Value {
 
 priv fn data_part_type(mode: str) -> Type fails { Error } {
     match mode {
+        "function" => .Closure
         "expression" => .Expression
         "formula" | "call" | "language" => .Language
         "name" | "symbol" => .Symbol

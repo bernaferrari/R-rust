@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_special(name: str) -> bool {
-    name is "function" | "?" | "help" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+    name is "getAnywhere" | "function" | "?" | "help" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
         "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" | "system.time" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
@@ -85,7 +85,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     }
     let arity: Option<u64> = match name {
         "next" | "break" => .Some(0u64)
-        "repeat" | "missing" | "quote" => .Some(1u64)
+        "repeat" | "missing" | "quote" | "getAnywhere" => .Some(1u64)
         "while" | "&&" | "||" | "<-" | "=" | "<<-" => .Some(2u64)
         "for" => .Some(3u64)
         _ => .None
@@ -120,6 +120,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
         "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" => data_call(mut s,env,call,name)?
         "Exec" | "Tailcall" => tail_call(mut s,env,call,name)?
         "evalq" | "local" => eval_quoted(mut s,env,call,name)?
+        "getAnywhere" => get_anywhere(mut s,env,ids[1])?
         "with" | "with.default" | "within" | "within.list" | "within.data.frame" => scoped_data(mut s,env,call,name)?
         "forceAndCall" | "declare" | "Recall" => explicit_call(mut s,env,call,name)?
         ".Internal" => internal_call(mut s,env,ids[1])?

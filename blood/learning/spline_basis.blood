@@ -1,0 +1,151 @@
+namespace rblood
+
+// Evaluate a dense row using the local B-spline recurrence. Outside the
+// boundary knots continue the first or last polynomial span. Natural
+// splines instead continue the tangent at the boundary.
+priv fn spline_basis_row(t: Vec<f64>, order: u64, x: f64, natural: bool, deriv: u64, skip: u64) -> Vec<f64> fails { Error } {
+    let boundary = x.clamp(t[order-1],t[t.len()-order])
+    let .Some(cursor) = bspline_cursor(t,order,boundary) else { fail Error { message:"invalid knot interval" } }
+    let linear = natural && x != boundary
+    let local = bspline_row(t,order,cursor,if linear { boundary } else { x },deriv)
+    if linear {
+        let slope = bspline_row(t,order,cursor,boundary,1)
+        for i in 0..order { local[i] += slope[i]*(x-boundary) }
+    }
+    let row = Vec.filled<f64>(t.len()-order-skip,0.0)
+    for i in 0..order {
+        let j = cursor-order+i
+        if j >= skip { row[j-skip] = local[i] }
+    }
+    row
+}
+
+priv fn spline_basis(name: str, x: Value, degree: u64, intercept: bool, knots: Value, bounds: Value) -> Value fails { Error } {
+    if !x.is_numeric() || degree == 0 || degree > 1023 || bounds.len()!=2 || !bounds.is_numeric() ||
+        !(knots.kind == .Null || knots.is_numeric()) { fail Error { message:"invalid spline specification" } }
+    let lo = bounds.numeric_at(0)
+    let hi = bounds.numeric_at(1)
+    if bounds.is_na(0) || bounds.is_na(1) || !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        fail Error { message:"invalid boundary knots" }
+    }
+    let order = degree+1
+    let skip: u64 = if intercept { 0 } else { 1 }
+    let natural = name == "ns"
+    let remove: u64 = if natural { 2 } else { 0 }
+    let width = knots.len()+order-skip
+    if width <= remove || width > MAX_LENGTH { fail Error { message:"invalid spline dimensions" } }
+    let n = x.len()
+    let p = width-remove
+    let size = matrix_count([n,p])?
+    let t = Vec.filled<f64>(order,lo)
+    for i in 0..knots.len() {
+        let knot = knots.numeric_at(i)
+        if knots.is_na(i) || !knot.is_finite() || knot < lo || knot > hi { fail Error { message:"invalid interior knots" } }
+        t.push(knot)
+    }
+    t.sort()
+    for _ in 0..order { t.push(hi) }
+    // The last columns of Q span the null space of the two end
+    // curvatures. Apply its reflectors without constructing a dense Q.
+    let projection: Option<Decomposition> = .None
+    if natural {
+        let constraints = spline_basis_row(t,order,lo,true,2,skip)?
+        constraints.append_copy(spline_basis_row(t,order,hi,true,2,skip)?)
+        let q = decompose(Value { kind:.Double,dim:[width,2],nums:move constraints },1e-7)?
+        if q.rank != 2 { fail Error { message:"singular natural spline constraints" } }
+        projection = .Some(move q)
+    }
+    let out = Value { kind:.Double,dim:[n,p],nums:Vec.filled(size,0.0),classes:[name.clone(),"basis","matrix"] }
+    for i in 0..n {
+        if x.is_na(i) || x.is_nan(i) {
+            for j in 0..p { out.mark_na(i+n*j) }
+            continue
+        }
+        let row = spline_basis_row(t,order,x.numeric_at(i),natural,0,skip)?
+        if projection is .Some(q) { reflect(q,mut row,0,2,true) }
+        for j in 0..p { out.nums[i+n*j] = row[j+remove] }
+    }
+    label_matrix(mut out,x.names.clone(),Vec.from_fn<str>(p) { j => "${j+1}" })
+    out.attrs.insert("degree",integer(degree.to_i64()))
+    out.attrs.insert("intercept",logical(intercept))
+    out.attrs.insert("knots",knots.clone())
+    out.attrs.insert("Boundary.knots",bounds.clone())
+    out
+}
+
+priv fn fitted_basis(basis: Value, x: Value) -> Value fails { Error } {
+    let name = basis.classes.get_cloned(0) ?? ""
+    if !(name is "ns" | "bs") { fail Error { message:"invalid spline basis" } }
+    let degree = internal_natural(attribute(basis,"degree"))?
+    if name == "ns" && degree != 3 { fail Error { message:"invalid natural spline degree" } }
+    spline_basis(name,x,degree,condition_true(attribute(basis,"intercept"))?,attribute(basis,"knots"),attribute(basis,"Boundary.knots"))?
+}
+
+priv fn new_spline_basis(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let natural = name == "ns"
+    let x = learn_arg(args,names,"x",0)
+    if !x.is_numeric() || x.len() > MAX_LENGTH { fail Error { message:"invalid spline input" } }
+    let degree: u64 = if natural { 3 } else { checked_count(math_arg(args,names,"degree",3,3.0)?)? }
+    if degree == 0 || degree > 1023 { fail Error { message:"'degree' must be integer >= 1" } }
+    let position: u64 = if natural { 3 } else { 4 }
+    let intercept = io_flag(args,names,"intercept",position,false)
+    let bounds = learn_arg(args,names,"Boundary.knots",position+1)
+    let points: Vec<f64> = []
+    for i in 0..x.len() {
+        if !x.is_na(i) && !x.is_nan(i) { points.push(x.numeric_at(i)) }
+    }
+    points.sort()
+    if bounds.kind == .Null {
+        if points.is_empty() { fail Error { message:"no non-missing spline inputs" } }
+        let lo = points[0]
+        let hi = points[points.len()-1]
+        if natural && points.len()==1 { lo = points[0]*0.875; hi = points[0]*1.125 }
+        bounds = Value { kind:.Double,nums:[lo.min(hi),lo.max(hi)] }
+    }
+    if bounds.len()!=2 || !bounds.is_numeric() || bounds.is_na(0) || bounds.is_na(1) {
+        fail Error { message:"invalid boundary knots" }
+    }
+    let lo = bounds.numeric_at(0).min(bounds.numeric_at(1))
+    let hi = bounds.numeric_at(0).max(bounds.numeric_at(1))
+    let inside = points.filter { x => x >= lo && x <= hi }
+    let df = learn_arg(args,names,"df",1)
+    let knots = learn_arg(args,names,"knots",2)
+    if knots.kind == .Null {
+        knots = Value { kind:.Double }
+        if df.kind != .Null {
+            let count = internal_natural(df)?
+            let minimum = (if natural { 1u64 } else { degree }) + (if intercept { 1 } else { 0 })
+            if count < minimum { signal(mut s,"warning","'df' was too small; have used $minimum")? }
+            if count > minimum {
+                if inside.is_empty() || count > MAX_LENGTH { fail Error { message:"invalid spline degrees of freedom" } }
+                let m = count-minimum
+                for j in 1..=m { knots.nums.push(type_seven(inside,j.to_f64()/(m+1).to_f64())) }
+                for edge in [lo,hi] {
+                    if !knots.nums.contains(edge) { continue }
+                    let near = if edge == lo { hi } else { lo }
+                    for knot in knots.nums {
+                        if knot != edge && (knot-edge).abs() < (near-edge).abs() { near = knot }
+                    }
+                    if near == lo || near == hi { fail Error { message:"all interior knots match boundary knots" } }
+                    for k in 0..m { if knots.nums[k]==edge { knots.nums[k] = edge+(near-edge)/8.0 } }
+                    signal(mut s,"warning","shoving 'interior' knots matching boundary knots to inside")?
+                }
+            }
+        }
+    }
+    if !natural && points.len()!=inside.len() && io_flag(args,names,"warn.outside",6,true) {
+        signal(mut s,"warning","some 'x' values beyond boundary knots may cause ill-conditioned bases")?
+    }
+    spline_basis(name,x,degree,intercept,knots,Value { kind:.Double,nums:[lo,hi] })?
+}
+
+test "natural splines preserve training knots across prediction and extrapolate linearly" {
+    let s = Session.new()
+    let _ = s.run("library(splines);x <- 1:10;b <- ns(x,df=4);stopifnot(identical(dim(b),c(10L,4L)),max(abs(predict(b,1:3)-b[1:3,]))<1e-12);e <- predict(b,c(10,11,12));stopifnot(max(abs(e[3,]-2*e[2,]+e[1,]))<1e-10)")?
+    let _ = s.run("train <- data.frame(height=58:72,weight=(1:15)^2);m <- lm(weight~ns(height,3),data=train);a <- model.frame(m)[1:3,];d <- model.frame(m,data=train[1:3,]);stopifnot(identical(as.vector(a[,2]),as.vector(d[,2])),ncol(a[,2])==3)")?
+}
+
+test "B-spline bases retain missing rows and sum to one with intercept" {
+    let s = Session.new()
+    let _ = s.run("b <- splines::bs(c(1:5,NA),df=5,intercept=TRUE);stopifnot(all(is.na(b[6,])),max(abs(rowSums(b[1:5,])-1))<1e-12)")?
+}

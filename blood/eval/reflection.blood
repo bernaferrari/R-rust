@@ -121,6 +121,8 @@ priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let params = if name == "formals<-" { replacement.clone() } else { definition.items[1].clone() }
     let body = if name == "body<-" { replacement.clone() } else { definition.items[2].clone() }
     let result = build_function(mut s,scope,params,body)?
+    result.s4 = old.s4
+    result.formal = old.formal
     result.classes = old.classes.clone()
     result.attrs = old.attrs.clone()
     result

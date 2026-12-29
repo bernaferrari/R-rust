@@ -112,6 +112,7 @@ priv struct FisherTable {
     percent: f64 = 80.0
     emin: f64 = 1.0
     budget: u64
+    oversized_key: u64 = 0
     probability: f64 = 0.0
     compensation: f64 = 0.0
 }
@@ -128,6 +129,30 @@ priv fn fisher_add(mut table: FisherTable, log_p: f64) {
 // factorial cost already reaches the observed likelihood threshold, or
 // via Mehta-Patel's Stirling/chi-square approximation in hybrid mode.
 priv fn fisher_walk(mut table: FisherTable, col: u64, row: u64, left: u64, total: u64, cost: f64) fails { Error } {
+    // FEXACT's secondary table encodes sorted residual margins in radix
+    // max(margin)+1. Blood enumerates without that table. Retain a bound
+    // for an actionable diagnostic only if enumeration exhausts its budget.
+    if row == 0 && col == 1 && table.oversized_key == 0 && table.columns.len() > 3 {
+        let active: u64 = 0
+        let least = total
+        for r in table.rows {
+            if r > 0 { active += 1; least = std.num.min(least,r) }
+        }
+        if active >= table.columns.len()-col {
+            let last = table.columns.len()-1
+            let base = table.columns[last]+1
+            if table.columns[last]-table.columns[last-1] >= least {
+                let key: u64 = 0
+                for j in col..=last {
+                    key = key*base+table.columns[j]-(if j==last { least } else { 0 })
+                    if key > 2147483647 { table.oversized_key = key; break }
+                }
+            }
+        }
+    }
+    if table.budget == 0 && table.oversized_key > 0 {
+        fail Error { message:"FEXACT error: hash key ${table.oversized_key} > INT_MAX. Increase workspace or use 'simulate.p.value=TRUE'" }
+    }
     if table.budget == 0 { fail Error { message: "FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'" } }
     table.budget -= 1
     if row == 0 && cost >= table.threshold {

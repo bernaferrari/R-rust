@@ -77,3 +77,14 @@ test "S4 rejects incompatible method formals before replacing an existing method
     let _ = s.run("stopifnot(inherits(try(setMethod('pairValue',c('character','numeric'),function(x) 0),silent=TRUE),'try-error'),pairValue('old',2)=='old')")?
     let _ = s.run("setGeneric('withExtra',function(x,...) standardGeneric('withExtra'));setMethod('withExtra','character',function(x,detail) detail);stopifnot(withExtra('x',detail=42)==42)")?
 }
+
+test "old classes keep S4 ancestry and refresh class union metadata" {
+    let s = Session.new()
+    let _ = s.run("setClass('Member',contains='VIRTUAL');setClassUnion('Group','Member');setClass('Parent',contains=c('Group','VIRTUAL'));setClass('Child',slots=c(id='integer'),contains='Parent');setOldClass(c('Child','oldClass'),S4Class='Child')")?
+    let _ = s.run("stopifnot('Child' %in% names(getClass('Group')@subclasses),'Group' %in% names(getClass('Child')@contains),'id' %in% names(getSlots('Child')),extends('Child','Group'));removeClass('Child');stopifnot(!('Child' %in% names(getClass('Group')@subclasses)))")?
+}
+
+test "an old class ending in function preserves later callable S4 classes" {
+    let s = Session.new()
+    let _ = s.run("setOldClass(c('older','function'));setClass('Callable',contains='function',slots=c(label='character'));f <- new('Callable',function(x)x+1,label='kept');trace('f',quote(x<-x+2),print=FALSE);stopifnot(f@label=='kept',f(2)==5);untrace('f');stopifnot(is(f,'Callable'),f(2)==3)")?
+}

@@ -94,3 +94,45 @@ test "task callbacks match named arguments and keep explicit null data" {
     assert s.run("seen")?.text(0) == "TRUE"
     assert s.run("getTaskCallbackNames()")?.len() == 0
 }
+
+test "leading parse trivia references the next expression and trailing trivia stays unattached" {
+    let s = Session.new()
+    let _ = s.run("pd <- getParseData(parse(text=c('#line 1 \"demo.R\"','# lead','1','{','# inside','2','}','# end'),keep.source=TRUE));p <- pd$$parent;txt <- pd$$text;stopifnot(p[txt=='# lead']==-p[txt=='1'],p[pd$$token=='LINE_DIRECTIVE']==-p[txt=='1'],p[txt=='# inside']>0,p[txt=='# end']==0)")?
+}
+
+test "by groups data frame rows with empty and multi-column indices" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(g=c(1,1,2),h=c(1,2,2),x=c(4,5,6));e <- d[FALSE,]; b <- by(e,e['g'],function(x)stop('empty'));stopifnot(length(b)==0);a <- by(d,d[c('g','h')],function(z)sum(z$$x));stopifnot(a[1,2]==5,is.na(a[2,1]),a[2,2]==6)")?
+}
+
+test "principal components use ML covariance and preserve names for prediction" {
+    let s = Session.new()
+    let _ = s.run("x <- cbind(a=c(-2,2,0,0),b=c(0,0,-1,1)); fit <- princomp(x);stopifnot(max(abs(fit$$sdev^2-c(2,.5)))<1e-10,identical(colnames(fit$$scores),c('Comp.1','Comp.2')),max(abs(predict(fit,x[,2:1])-fit$$scores))<1e-10)")?
+    let _ = s.run("f <- princomp(covmat=cov(x));stopifnot(is.null(f$$scores),all(is.na(predict(f,x))),is.na(f$$n.obs)); g <- princomp(covmat=cov.wt(x),x=x);stopifnot(g$$n.obs==4,nrow(g$$scores)==4)")?
+}
+
+test "formula principal components restore excluded rows and update predictors" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(x=c(NA,2,4,3,2),y=c(3,2,1,0,4),z=1:5);f <- princomp(~x+y,data=d,cor=TRUE,na.action=na.exclude);stopifnot(nrow(f$$scores)==5,all(is.na(f$$scores[1,])),abs(sum(f$$sdev^2)-2)<1e-9);stopifnot(length(update(f,~.+z)$$sdev)==3)")?
+}
+
+test "empty extraction and replacement indices carry the object and call" {
+    let s = Session.new()
+    let _ = s.run("e <- tryCatch(NULL[[]],error=identity);stopifnot(inherits(e,'MissingSubscriptError'),identical(e$$call,quote(NULL[[]])),is.null(e$$object),conditionMessage(e)=='missing subscript')")?
+    let _ = s.run("x <- 1:3;e <- tryCatch(x[[]] <- 0,error=identity);stopifnot(inherits(e,'MissingSubscriptError'),identical(x,1:3))")?
+}
+
+test "model frames reconstructed from the call retain original factor levels" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(y=1:4,g=factor(c('a','b','a','b')));a <- lm(y~g,data=d);b <- lm(y~g,data=d,model=FALSE);d$$g <- factor(d$$g,levels=c('b','a'));stopifnot(identical(model.frame(a),model.frame(b)),identical(model.frame(a),model.frame(a,data=d)))")?
+}
+
+test "sorted outer joins keep matrix columns intact and fill missing rows" {
+    let s = Session.new()
+    let _ = s.run("d <- data.frame(id=c(3,1));d$$m <- matrix(1:4,2);a <- merge(data.frame(id=1:3),d,all.x=TRUE);stopifnot(identical(dim(a$$m),c(3L,2L)),all(is.na(a$$m[2,])),all(a$$m[1,]==c(2,4)),all(a$$m[3,]==c(1,3)))")?
+}
+
+test "default diagnostic dispatch reports the supplied class" {
+    let s = Session.new()
+    let _ = s.run("e <- tryCatch(tsdiag(structure(1,class='meter')),error=conditionMessage);stopifnot(grepl('meter',e));m <- matrix(1:8%%3==0,2);stopifnot(identical(symnum(c(m)),c(symnum(m))))")?
+}

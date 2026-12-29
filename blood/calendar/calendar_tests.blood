@@ -95,3 +95,13 @@ test "calendar clock uses session zone with no process global mutation" {
     assert cal_call("date",[],[],"UTC",0.0,.None)?.text(0) == "Thu Jan  1 00:00:00 1970"
     assert cal_call("Sys.time",[],[],"US/Pacific",43200.0,.None)?.nums == [43200.0]
 }
+
+test "week zero does not escape into the previous year" {
+    let s = Session.new()
+    let _ = s.run("t <- strptime(c('2026 0 0','2026 01 0'),'%Y %U %w',tz='UTC');stopifnot(t[1]==t[2],format(t[1],'%Y-%m-%d')=='2026-01-04')")?
+}
+
+test "numeric duration coercion keeps names and low level construction preserves storage" {
+    let s = Session.new()
+    let _ = s.run("d <- as.difftime(c(x=1L),units='secs');stopifnot(identical(d,.difftime(c(x=1.),units='secs')),identical(d,as.difftime(d,units='hours')),typeof(.difftime(1L,'mins'))=='integer')")?
+}

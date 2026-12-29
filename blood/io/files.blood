@@ -4,6 +4,7 @@ namespace rblood
 // Names point to entries by ID: a rename preserves open connections, and a
 // hard link shares writes. Each Session owns a completely separate store.
 priv struct Files {
+    checking_package: bool = false
     names: Map<str, u64> = Map.new()
     entries: Vec<FileEntry> = []
     links: Map<str, str> = Map.new()

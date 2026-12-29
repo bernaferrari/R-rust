@@ -195,6 +195,11 @@ tab-separated alias and page pairs from `help/AnIndex`.
   over the conditional normal distribution. Formula expansion and matrix
   construction live in `eval/`. Fitting and prediction share predictor
   transformations, interaction ordering and training factor levels.
+  The spline bases from `splines::ns()` and `splines::bs()` store the
+  training knots and boundary conditions for new observations. Natural
+  splines continue linearly beyond the boundaries. `princomp()` accepts
+  formulas, observation matrices and covariance estimates. A covariance
+  matrix alone supplies no center, so scores for new rows are missing.
 * `descriptive/` handles density estimation, Fourier transforms, smoothers
   and related statistics. `optimization/` separates R callbacks from the
   numerical search and integration routines. `learning/` handles clustering
@@ -335,6 +340,13 @@ also accepts a source directory. It checks the package name,
 version, namespace, source file order and R syntax, then commits the staged
 files to the session library. A failed batch leaves the library unchanged.
 The guest commands `R CMD INSTALL` and `R CMD REMOVE` accept `-l LIB`.
+A local `R CMD check` accepts an archive or directory and writes its
+log, generated example source and captured example output under
+`<package>.Rcheck`. It installs and loads the package in a separate
+guest session. It parses examples inside `\donttest` and executes those
+examples only with `--run-donttest`. Use `--no-examples` to skip example
+processing. This check covers installation, loading and Rd examples.
+It does not run the full GNU package test, manual or dependency checks.
 The internal `tools:::run_Rcmd()` helper uses the guest command interpreter
 and can capture diagnostics in the same log as standard output. A parse
 error identifies the source file, line and column.

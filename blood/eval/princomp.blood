@@ -1,0 +1,142 @@
+namespace rblood
+
+priv fn principal_scores(fit: Value, x: Value) -> Value fails { Error } {
+    let load = model_field(fit,"loadings")?
+    let center = model_field(fit,"center")?
+    let scale = model_field(fit,"scale")?
+    let (n,p) = matrix_shape(x)?
+    if !x.is_numeric() || p != center.len() || p != scale.len() || load.dim != [p,p] {
+        fail Error { message:"'newdata' does not have the correct number of columns" }
+    }
+    let cols = axis_labels(x,1)
+    let z = Value { kind:.Double,dim:[n,p] }
+    for j in 0..p {
+        let k = if scale.names.len() == p && cols.len() == p {
+            cols.index_of(scale.names[j]) ?? p
+        } else { j }
+        if k >= p { fail Error { message:"'newdata' does not have named columns matching one or more of the original columns" } }
+        for i in 0..n {
+            let ix = i+k*n
+            if x.is_na(ix) || center.is_na(j) || scale.is_na(j) { append_na(mut z) }
+            else { math_push(mut z,(x.numeric_at(ix)-center.numeric_at(j))/scale.numeric_at(j),false) }
+        }
+    }
+    let scores = matrix_product("%*%",z,load)?
+    label_matrix(mut scores,axis_labels(x,0),axis_labels(load,1))
+    scores
+}
+
+priv fn principal_components(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let input = if argument(names,"formula",0) is .Some(i) { args[i].clone() }
+        else if argument(names,"x",0) is .Some(i) { args[i].clone() } else { Value {} }
+    let formula = input.kind == .Language && input.items.len() >= 2 && input.items[0].text(0) == "~"
+    let x = Value {}
+    let omitted = Value { kind:.Integer }
+    if input.kind != .Null {
+        let scope = env
+        if formula {
+            let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+            let parent = if input.attrs.lookup(".Environment") is .Some(e) && e.kind == .Environment { e.id } else { env }
+            scope = data_mask(mut s,parent,data)?
+            let terms = parse_terms(input,data.names)?
+            terms.intercept = false
+            let frame = resolve_frame(mut s,scope,input,terms,data,false,Value {})?
+            for column in frame.items {
+                if !column.is_numeric() || column.classes.contains("factor") { fail Error { message:"PCA applies only to numerical variables" } }
+            }
+            x = model_design(terms,frame)?
+        } else { x = as_data_matrix(input)? }
+        let (n,_) = matrix_shape(x)?
+        let labels = axis_labels(x,0)
+        let subset = if argument(names,"subset",if formula { 2 } else { 4 }) is .Some(i) { predictor(mut s,scope,args[i])? } else { Value {} }
+        let indices = if subset.kind == .Null { positions(n) } else { subscripts(subset,n,labels)? }
+        let action = if argument(names,"na.action",3) is .Some(i) && formula {
+            let text = args[i].strings.get_cloned(0) ?? ""
+            if text.contains("na.exclude") { "na.exclude" }
+            else if text.contains("na.pass") { "na.pass" }
+            else if text.contains("na.fail") { "na.fail" }
+            else { "na.omit" }
+        } else { "na.omit" }
+        omitted.classes = [if action == "na.exclude" { "exclude" } else { "omit" }]
+        let keep: Vec<u64> = []
+        let rows: Vec<str> = []
+        for k in 0..indices.len() {
+            let i = indices[k]
+            if i >= n { fail Error { message:"invalid subset" } }
+            if formula && incomplete_row(x,i,n) {
+                if action is "na.fail" | "na.pass" { fail Error { message:"missing values in object" } }
+                omitted.nums.push((k+1).to_f64())
+                omitted.names.push(labels.get_cloned(i) ?? "${i+1}")
+            } else {
+                keep.push(i)
+                if i < labels.len() { rows.push(labels[i].clone()) }
+            }
+        }
+        if keep.len()!=n || subset.kind!=.Null { x = selected_rows(x,keep,rows)? }
+    }
+    let covmat = if argument(names,"covmat",if formula { std.u64.MAX } else { 3 }) is .Some(i) { args[i].clone() } else { Value {} }
+    if covmat.kind == .Null {
+        if x.kind == .Null { fail Error { message:"missing 'x' or 'covmat'" } }
+        let (n,p) = matrix_shape(x)?
+        if n < p { fail Error { message:"'princomp' can only be used with more units than variables" } }
+        covmat = weighted_covariance([x.clone(),string("ML")],["x","method"])?
+    }
+    let cv = covmat.clone()
+    let obs = missing(.Logical)
+    let center = Value {}
+    if covmat.kind == .List {
+        cv = model_field(covmat,"cov")?
+        obs = model_field(covmat,"n.obs")?
+        center = model_field(covmat,"center") ?? Value {}
+    } else if x.kind != .Null {
+        signal(mut s,"warning","both 'x' and 'covmat' were supplied: 'x' will be ignored")?
+    }
+    let (p,q) = matrix_shape(cv)?
+    if p != q || p == 0 || !finite_design(cv) || !cv.is_numeric() { fail Error { message:"invalid covariance matrix" } }
+    let labels = axis_labels(cv,1)
+    let scale = Value { kind:.Double,names:labels.clone(),nums:Vec.filled(p,1.0) }
+    if io_flag(args,names,"cor",if formula { std.u64.MAX } else { 1 },false) {
+        for j in 0..p {
+            let variance = cv.numeric_at(j*(p+1))
+            if variance <= 0.0 { fail Error { message:"cannot use 'cor = TRUE' with a constant variable" } }
+            scale.nums[j] = variance.sqrt()
+        }
+        cv = covariance_cor(cv)?
+    }
+    let eig = real_eigen(cv,[cv.clone(),logical(true)],["x","symmetric"])?
+    let sdev = model_field(eig,"values")?
+    let load = model_field(eig,"vectors")?
+    let fix = io_flag(args,names,"fix_sign",if formula { std.u64.MAX } else { 5 },true)
+    let limit = -9.0*2.220446049250313e-16*sdev.nums[0]
+    for j in 0..p {
+        if sdev.nums[j] < limit { fail Error { message:"covariance matrix is not non-negative definite" } }
+        sdev.nums[j] = sdev.nums[j].max(0.0).sqrt()
+        sdev.names.push("Comp.${j+1}")
+        if fix && load.nums[j*p] < 0.0 {
+            for i in 0..p { load.nums[j*p+i] = -load.nums[j*p+i] }
+        }
+    }
+    label_matrix(mut load,labels.clone(),sdev.names.clone())
+    load.classes = ["loadings"]
+    let centered = center.kind != .Null
+    if !centered { center = Value { kind:.Double,nums:Vec.filled(p,0.0),na:Vec.filled(p,true) } }
+    let fit = Value { kind:.List,classes:["princomp"],names:["sdev","loadings","center","scale","n.obs"],items:[sdev,load,center,scale,obs] }
+    let scores = Value {}
+    if !omitted.nums.is_empty() { model_add(mut fit,"na.action",move omitted) }
+    if centered && x.kind != .Null && io_flag(args,names,"scores",if formula { std.u64.MAX } else { 2 },true) {
+        scores = restore_excluded(fit,principal_scores(fit,x)?)?
+    }
+    model_add(mut fit,"scores",move scores)
+    // A namespace wrapper forwards dots to the primitive. Keep the
+    // caller's data and formula expressions for update().
+    let site: Option<u64> = if s.frames[env].invocation is .Some(inv) && s.current_call is .Some(cur) &&
+        cur < s.code.len() && s.code[cur].args.len() == 2 && s.code[s.code[cur].args[1]].text == "..." {
+        .Some(inv)
+    } else { s.current_call }
+    let call = if site is .Some(id) && id < s.code.len() { quoted(mut s,env,id,"quote",0)? }
+        else { as_call([symbol("princomp"),input],["","x"])? }
+    model_add(mut fit,"call",move call)
+    fit
+}

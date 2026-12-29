@@ -156,8 +156,15 @@ priv fn s3_invoke(mut s: Runtime, move state: Dispatch, selected: S3Method) -> V
     s.current_call = invocation
     defer { s.current_call = previous }
     if method.kind == .Builtin {
-        let (values,labels) = force_method_values(mut s,state.call_env,state.actuals)?
         let key = method.strings.get_cloned(0) ?? ""
+        // A namespace may register a special form as the method. Preserve
+        // the unevaluated expression until its data mask has been created.
+        if key is "within.list" | "within.data.frame" | "with.default" {
+            let slots = match_formals(s,["data","expr","..."],state.actuals)?
+            let data = lookup_argument(mut s,state.call_env,state.actuals,slots[0],"data",Value { kind:.Missing })?
+            return scoped_default(mut s,state.call_env,key,state.actuals,data,slots[1])?
+        }
+        let (values,labels) = force_method_values(mut s,state.call_env,state.actuals)?
         return default_primitive(mut s,state.call_env,key,values,labels)?
     }
     if method.kind != .Closure || method.id >= s.closures.len() { fail Error { message: "invalid S3 method '${selected.key}'" } }

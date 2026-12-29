@@ -188,6 +188,7 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
     }
     for a in args {
         if !a.is_numeric() && !(a.kind is .Complex | .Null) && !(compare && a.kind is .Character | .Raw) {
+            if compare { fail Error { message:"comparison ($op) is possible only for atomic and list types" } }
             fail Error { message: "non-numeric argument to binary operator" }
         }
     }

@@ -151,7 +151,18 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             s.visible=true
             return string(key)
         }
-        "isGeneric" => return logical(s.methods.generics.contains(key))
+        "isGeneric" => {
+            if argument(names,"fdef",std.u64.MAX) is .Some(i) {
+                let declared = args[i].attrs.lookup("generic") ?? Value {}
+                if declared.kind != .Character || declared.len() != 1 { return logical(false) }
+                if declared.text(0) != key {
+                    signal(mut s,"warning","generic function has name '${declared.text(0)}' instead of '$key'")?
+                    return logical(false)
+                }
+                return logical(true)
+            }
+            return logical(s.methods.generics.contains(key))
+        }
         "setMethod" | "setReplaceMethod" => return register_method(mut s,env,key,args,names)?
         "removeGeneric" => {
             let .Some(g) = s.methods.generics.remove(key) else { return logical(false) }
