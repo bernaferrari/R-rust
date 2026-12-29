@@ -1,0 +1,41 @@
+namespace rblood
+
+priv fn learning_rows(s: Runtime, args: Vec<Value>, names: Vec<str>, x: Value, y: Value, weights: Value,
+    subset: Value, size: u64) -> (Vec<u64>,Vec<str>,Value) fails { Error } {
+    let default_na = (s.options.lookup("na.action") ?? string("na.omit")).text(0)
+    let na_action = if argument(names,"na.action",4) is .Some(j) {
+        let av = args[j].clone()
+        if av.kind is .Character && av.len() > 0 { av.text(0) }
+        else if av.kind is .Symbol { av.text(0) }
+        else { default_na.clone() }
+    } else { default_na.clone() }
+    let labels = axis_labels(x,0)
+    let rows = if subset.kind is .Null { positions(size) } else { subscripts(subset,size,labels)? }
+    let kept: Vec<u64> = []
+    let ids: Vec<str> = []
+    let omitted_nums: Vec<f64> = []
+    let omitted_names: Vec<str> = []
+    for pos in 0..rows.len() {
+        let i = rows[pos]
+        if i >= size || incomplete_row(x,i,size) || incomplete_row(y,i,size) || incomplete_row(weights,i,size) {
+            if na_action == "na.fail" { fail Error { message: "missing values in object" } }
+            omitted_nums.push((pos+1).to_f64())
+            omitted_names.push(if i >= size { "NA" } else { labels.get_cloned(i) ?? "${i+1}" })
+            continue
+        }
+        kept.push(i)
+        ids.push(labels.get_cloned(i) ?? "${i+1}")
+    }
+    let action = if omitted_nums.is_empty() { Value {} } else {
+        Value { kind: .Integer, classes: [if na_action == "na.exclude" { "exclude" } else { "omit" }], nums: omitted_nums, names: omitted_names }
+    }
+    (kept,ids,action)
+}
+
+priv fn learning_model_frame(frame: Value, kept: Vec<u64>, ids: Vec<str>, weights: Value) -> Value fails { Error } {
+    let data = Value { kind: .List, classes: ["data.frame"], names: frame.names.clone() }
+    for col in frame.items { data.items.push(selected_rows(col,kept,ids)?) }
+    if weights.kind != .Null { model_add(mut data,"(weights)",weights.clone()) }
+    data.attrs.insert("row.names",Value { kind: .Character, strings: ids.clone() })
+    data
+}

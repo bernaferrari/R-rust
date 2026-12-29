@@ -171,7 +171,7 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
             "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise" |
             "lowesw" | "lowesp" | "bvalus" | "rbart" | "setsmu" | "supsmu" |
             "stl" | "setppr" | "smart" | "pppred" {
-            return stats_smooth_routine(spec,args,names)?
+            return stats_smooth_routine(mut s,spec,args,names)?
         }
         if key is "optim" | "optimhess" | "nlm" | "do_fmin" | "zeroin2" | "call_dqagi" |
             "call_dqags" | "deriv" | "doD" | "modelmatrix" | "modelframe" | "termsform" |

@@ -1,0 +1,75 @@
+namespace rblood
+
+// Keep the numerical routines independent of the interpreter and its sinks.
+priv struct SmootherTrace {
+    enabled: bool
+    lines: Vec<str> = []
+}
+
+priv fn smoother_output(mut s: Runtime, trace: SmootherTrace) fails { Error } {
+    for line in trace.lines { emit_output(mut s,line)? }
+}
+
+// The public R interface compares span before coercion. A class can
+// provide separate Ops and as.double methods, each with observable effects.
+priv fn smoother_span(mut s: Runtime, env: u64, setting: Value) -> f64 fails { Error, Jump } {
+    if setting.kind == .Null { return 0.0 }
+    if condition_true(builtin(mut s,env,"==",[setting.clone(),string("cv")],["",""])?)? { return 0.0 }
+    if condition_true(builtin(mut s,env,"<",[setting.clone(),number(0.0)],["",""])?)? ||
+        condition_true(builtin(mut s,env,">",[setting.clone(),number(1.0)],["",""])?)? {
+        fail Error { message: "'span' must be between 0 and 1." }
+    }
+    let value = builtin(mut s,env,"as.double",[setting.clone()],[""])?
+    if !value.is_numeric() || value.len() != 1 || value.is_na(0) { fail Error { message: "invalid 'span' argument" } }
+    let span = value.numeric_at(0)
+    if !(span >= 0.0 && span <= 1.0) { fail Error { message: "'span' must be between 0 and 1." } }
+    span
+}
+
+priv fn fit_supsmu(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let x = learn_arg(args,names,"x",0)
+    let y = learn_arg(args,names,"y",1)
+    let n = y.len()
+    if n == 0 || !y.is_numeric() || y.classes.contains("factor") { fail Error { message: "'y' must be numeric vector" } }
+    if !x.is_numeric() || x.len() != n { fail Error { message: "number of observations in 'x' and 'y' must match." } }
+    let wt = learn_arg(args,names,"wt",2)
+    if wt.kind == .Null { wt = Value { kind: .Double,nums: Vec.filled(n,1.0) } }
+    if !wt.is_numeric() || wt.len() != n { fail Error { message: "number of weights must match number of observations." } }
+    let span = smoother_span(mut s,env,learn_arg(args,names,"span",3))?
+    let periodic = math_arg(args,names,"periodic",4,0.0)? != 0.0
+    let bass = math_arg(args,names,"bass",5,0.0)?
+    let trace = SmootherTrace { enabled: math_arg(args,names,"trace",6,0.0)? != 0.0 }
+    let order: Vec<u64> = []
+    for i in 0..n {
+        let xi = x.numeric_at(i)
+        if periodic && (x.is_na(i) || !(xi >= 0.0 && xi <= 1.0)) { fail Error { message: "'x' must be between 0 and 1 for periodic smooth" } }
+        if !x.is_na(i) && !y.is_na(i) && !wt.is_na(i) && (xi+y.numeric_at(i)+wt.numeric_at(i)).is_finite() { order.push(i) }
+    }
+    let count = order.len()
+    if count == 0 { fail Error { message: "no finite observations" } }
+    if count != n {
+        let lost = n-count
+        let msg = if lost == 1 { "1 observation with NA, NaN or Inf deleted" } else { "$lost observations with NAs, NaNs and/or Infs deleted" }
+        signal(mut s,"warning",msg)?
+    }
+    order.sort_by { i,j =>
+        let first = vector_order(x,i,j)
+        let second = if first is .Equal { vector_order(y,i,j) } else { first }
+        if second is .Equal { i.cmp(j) } else { second }
+    }
+    let xs = order.map { i => x.numeric_at(i) }
+    let ys = order.map { i => y.numeric_at(i) }
+    let ws = order.map { i => wt.numeric_at(i) }
+    s.projection.method = 0
+    s.projection.trace = trace.enabled
+    let curve = supsmu_core(mut trace,count,xs,ys,ws,if periodic { 2 } else { 1 },span,bass)?
+    smoother_output(mut s,trace)?
+    let keep: Vec<u64> = []
+    let result = Value { kind: .Double }
+    for i in 0..count {
+        if i > 0 && xs[i] == xs[i-1] { continue }
+        keep.push(order[i])
+        result.nums.push(curve[i])
+    }
+    Value { kind: .List,names: ["x","y"],items: [gather(x,keep,true),move result] }
+}

@@ -59,31 +59,7 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
     if !y.is_numeric() || y.len() != size || (weights.kind != .Null && weights.len() != size) || (simple && p != 1) {
         fail Error { message: "incompatible loess inputs" }
     }
-    let default_na = (s.options.lookup("na.action") ?? string("na.omit")).text(0)
-    let na_action = if argument(names,"na.action",4) is .Some(j) {
-        let av = args[j].clone()
-        if av.kind is .Character && av.len() > 0 { av.text(0) }
-        else if av.kind is .Symbol { av.text(0) }
-        else { default_na.clone() }
-    } else { default_na.clone() }
-    let labels = axis_labels(x,0)
-    let rows = if subset.kind is .Null { positions(size) } else { subscripts(subset,size,labels)? }
-    let kept: Vec<u64> = []
-    let ids: Vec<str> = []
-    let omitted_nums: Vec<f64> = []
-    let omitted_names: Vec<str> = []
-    for pos in 0..rows.len() {
-        let i = rows[pos]
-        if i >= size { fail Error { message: "invalid model subset" } }
-        if incomplete_row(x,i,size) || incomplete_row(y,i,size) || incomplete_row(weights,i,size) {
-            if na_action == "na.fail" { fail Error { message: "missing values in object" } }
-            omitted_nums.push((pos+1).to_f64())
-            omitted_names.push(labels.get_cloned(i) ?? "${i+1}")
-            continue
-        }
-        kept.push(i)
-        ids.push(labels.get_cloned(i) ?? "${i+1}")
-    }
+    let (kept,ids,action) = learning_rows(s,args,names,x,y,weights,subset,size)?
     let n = kept.len()
     if n < 2 { fail Error { message: "too few observations" } }
     x = selected_rows(x,kept,ids)?
@@ -92,7 +68,7 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
     if !finite_design(x) || !finite_design(y) { fail Error { message: "non-finite observations" } }
     for w in weights.nums { if w < 0.0 { fail Error { message: "negative weights" } } }
     let method = if simple { "loess" } else { string_arg(args,names,"method",13,"loess") }
-    if method == "model.frame" { return loess_model_frame(frame,kept,ids,if weighted { weights } else { Value {} })? }
+    if method == "model.frame" { return learning_model_frame(frame,kept,ids,if weighted { weights } else { Value {} })? }
     if method != "loess" { fail Error { message: "invalid loess method" } }
     let control = learn_arg(args,names,"control",14)
     if control.kind == .Null {
@@ -208,11 +184,8 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
         items: [integer(n.to_i64()),move fitted,move residual,number(enp),number((rss/delta1).sqrt()),number(delta1),number(delta2),number(trace),
             move divisor,move robust,move pars,move kd,Value { kind: .Character, strings: predictors.clone(), names: predictors.clone() },
             move x,move y,weights.clone(),move formula,move diagonal] }
-    if !omitted_nums.is_empty() {
-        let act = Value { kind: .Integer, classes: [if na_action == "na.exclude" { "exclude" } else { "omit" }], nums: omitted_nums, names: omitted_names }
-        model_add(mut out,"na.action",move act)
-    }
-    if want_model { model_add(mut out,"model",loess_model_frame(frame,kept,ids,if weighted { weights } else { Value {} })?) }
+    if action.kind != .Null { model_add(mut out,"na.action",move action) }
+    if want_model { model_add(mut out,"model",learning_model_frame(frame,kept,ids,if weighted { weights } else { Value {} })?) }
     out
 }
 
@@ -237,20 +210,16 @@ priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     if p != d || !query.is_numeric() || d == 0 || d > 4 { fail Error { message: "invalid loess prediction matrix" } }
     let pars = model_field(fit,"pars")?
     let direct = string_arg(pars.items,pars.names,"surface",5,"interpolate") == "direct"
-    let symmetric = string_arg(pars.items,pars.names,"family",7,"gaussian") == "symmetric"
-    let span = math_arg(pars.items,pars.names,"span",0,0.75)?
     let degree = checked_count(math_arg(pars.items,pars.names,"degree",1,2.0)?)?
-    let cell = math_arg(pars.items,pars.names,"cell",6,0.2)?
     let param = model_field(pars,"parametric") ?? Value { kind: .Logical, nums: Vec.filled(d,0.0) }
     let drop = model_field(pars,"drop.square") ?? Value { kind: .Logical, nums: Vec.filled(d,0.0) }
     let layout = loess_layout(param,drop,d,degree)?
-    let divisor = model_field(fit,"divisor")?
-    let model = loess_design(x,model_field(fit,"y")?,divisor,layout,degree,span)?
-    let weights = loess_weights(model_field(fit,"weights")?,n)?
-    let robust = loess_weights(model_field(fit,"robust")?,n)?
-    let scale = math_arg(fit.items,fit.names,"s",4,1.0)?
-    let one = math_arg(fit.items,fit.names,"one.delta",5,1.0)?
-    let two = math_arg(fit.items,fit.names,"two.delta",6,1.0)?
+    let divisor = model_field(fit,"divisor") ?? Value {}
+    if divisor.len() == 0 { divisor = number(1.0) }
+    if n == 0 || !finite_design(x) || (divisor.len() != 1 && divisor.len() != d) || !finite_design(divisor) {
+        fail Error { message: "invalid loess prediction data" }
+    }
+    for scale in divisor.nums { if scale <= 0.0 { fail Error { message: "invalid loess divisor" } } }
     let inside = Vec.filled<bool>(m,true)
     for j in 0..d {
         let low = x.nums[n*j]
@@ -273,25 +242,39 @@ priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     }
     let values: Vec<f64> = []
     let influence: Vec<f64> = []
-    if rows > 0 && direct {
-        let w = Vec.from_fn<f64>(n) { i => weights[i]*robust[i] }
-        let result = loess_direct(model,w,compact,rows,false,se)?
-        values = if symmetric && se { loess_direct(model,robust,compact,rows,false,false)?.fitted } else { result.fitted }
-        influence = result.influence
+    let weights: Vec<f64> = []
+    let kd = model_field(fit,"kd") ?? Value {}
+    if rows > 0 && !direct && kd.kind == .List && !se {
+        // A serialized tree already holds the fitted surface. No local
+        // regression or training parameters are needed for interpolation.
+        let (tree,coefficients) = loess_unpack(kd.items,d)?
+        values = loess_evaluate(tree,coefficients,compact,rows,d)
     } else if rows > 0 {
-        let kd = model_field(fit,"kd") ?? Value {}
-        if kd.kind == .List {
+        let span = math_arg(pars.items,pars.names,"span",0,0.75)?
+        let model = loess_design(x,model_field(fit,"y")?,divisor,layout,degree,span)?
+        weights = loess_weights(model_field(fit,"weights")?,n)?
+        if direct {
+            let symmetric = string_arg(pars.items,pars.names,"family",7,"gaussian") == "symmetric"
+            let robust = loess_weights(model_field(fit,"robust")?,n)?
+            let w = Vec.from_fn<f64>(n) { i => weights[i]*robust[i] }
+            let result = loess_direct(model,w,compact,rows,false,se)?
+            values = if symmetric && se { loess_direct(model,robust,compact,rows,false,false)?.fitted } else { result.fitted }
+            influence = result.influence
+        } else if kd.kind == .List {
             let (tree,coefficients) = loess_unpack(kd.items,d)?
             values = loess_evaluate(tree,coefficients,compact,rows,d)
-            if se { influence = loess_interpolate(model,tree,weights,compact,rows,false,true)?.influence }
+            influence = loess_interpolate(model,tree,weights,compact,rows,false,true)?.influence
         } else {
             // Models saved before kd was part of the public result.
+            let cell = math_arg(pars.items,pars.names,"cell",6,0.2)?
             let tree = loess_make_tree(model,cell*span)?
+            let robust = loess_weights(model_field(fit,"robust")?,n)?
             let w = Vec.from_fn<f64>(n) { i => weights[i]*robust[i] }
             values = loess_interpolate(model,tree,w,compact,rows,false,false)?.fitted
             if se { influence = loess_interpolate(model,tree,weights,compact,rows,false,true)?.influence }
         }
     }
+    let scale = if se { math_arg(fit.items,fit.names,"s",4,1.0)? } else { 1.0 }
     let fitted = Value { kind: .Double, names: axis_labels(query,0) }
     let errors = Value { kind: .Double, names: fitted.names.clone() }
     let row = 0u64
@@ -313,6 +296,8 @@ priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
         row += 1
     }
     if !se { return fitted }
+    let one = math_arg(fit.items,fit.names,"one.delta",5,1.0)?
+    let two = math_arg(fit.items,fit.names,"two.delta",6,1.0)?
     Value { kind: .List, names: ["fit","se.fit","residual.scale","df"],
         items: [move fitted,move errors,number(scale),number(one*one/two)] }
 }

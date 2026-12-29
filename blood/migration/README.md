@@ -2,7 +2,7 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 478 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 489 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
 updated local variable after stepping. Lint reported 120 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
@@ -23,7 +23,11 @@ The standalone CLI completed 106 of 110 runtime fixture scripts and 39 of 69
 upstream scripts with exit status zero. Four of the latter exited early on
 the offline DNS check. These counts measure script exits with no preloaded
 harness and a 28-second per-script timeout. They do not compare output.
-`reg-large.R` and `utf8.R` timed out.
+`utf8.R` reached the evaluator step limit. `reg-large.R` expects the GNU
+LOESS workspace limit to reject a single standard error prediction on
+42,000 observations.
+Blood accumulates the influence of each vertex separately and completes
+that prediction without the large workspace.
 
 After the recent data frame, modeling, package and I/O changes, 104 runtime
 scripts passed. Keeping private stats methods out of the export table and
@@ -44,12 +48,27 @@ Levinson recursion, Holt-Winters, STL and contingency tables. The native
 interface names indicate the R calling convention. These kernels run in
 Blood. Registration alone does not guarantee a complete implementation.
 
+Public LOESS fits and predictions use the same kernel for one to four
+predictors. Tests compare weighted two-predictor fits, uncertainty estimates
+and serialized interpolation trees with the stored GNU results. Interpolated
+predictions reuse the saved surface. Direct predictions and standard errors
+still need the training data and smoothing parameters.
+
 The registered smoothing spline routine uses the public fitter’s banded
-system and search. Packed projection pursuit prediction handles unsorted
-curves and tied projections. Three predictions in the two-response GNU
-example differ by one unit in the last place. Training projection pursuit
-models through `smart` and connecting public multidimensional `loess()` to
-the registered kernel remain open in `rport-baesn.20`.
+system and search. Public `supsmu`, `ppr` and the registered smoothing
+routines share the running linear smoother. Projection pursuit supports
+matrix and formula inputs, weighted multiple responses, forward fitting,
+backfitting, pruning and spline smoothers with fixed target degrees of
+freedom or generalized cross-validation. Saved fits use the compact model
+layout understood by `pppred`.
+
+The five-observation SMART regression checks the response scale, both loss
+entries, fitted values and the sequence of 16 smoothing passes. The two
+loss entries differ from the reference by less than 4e-18. Three
+predictions in the separate two-response GNU example differ by one unit in
+the last place. The native adapter writes residuals into the first part
+of `sp` and uses local Blood storage for the other temporary arrays. It
+does not reproduce the final contents of all Fortran scratch buffers.
 
 The registered Burg and Yule–Walker routines handle multiple series and
 return the selected coefficients plus covariance, partial correlation

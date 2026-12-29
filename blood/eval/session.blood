@@ -62,6 +62,7 @@ priv struct Runtime {
     datasets: Value = Value {}
     device: Device = Device {}
     random: Random = Random {}
+    projection: ProjectionControl = ProjectionControl {}
     seed_changed: bool = false
     handlers: Vec<Handler> = []
     global_handlers: Vec<Handler> = []
@@ -426,12 +427,6 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let paths = s.lib_paths.clone()
         let utils_ns = package_load(mut s, "utils", paths)?
         return lookup_symbol(mut s, utils_ns.scope, name, false)?
-    }
-    if name == "supsmu" {
-        package_library_setup(mut s)?
-        let paths = s.lib_paths.clone()
-        let stats_ns = package_load(mut s, "stats", paths)?
-        return lookup_symbol(mut s, stats_ns.scope, "supsmu", false)?
     }
     if name is "persp" | "pairs" | "pairs.default" | "contour" | "contour.default" | "filled.contour" |
         "stripchart" | "dotchart" | "stars" | "sunflowerplot" | "smoothScatter" | "mosaicplot" |

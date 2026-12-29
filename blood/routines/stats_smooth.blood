@@ -2,7 +2,7 @@ namespace rblood
 
 // Pure Blood implementations of the 32 stats smoothing, spline, loess,
 // density, bandwidth, PPR, and STL native routines.
-priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn stats_smooth_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let key = spec.symbol
     let a = dense_arguments(args)?
     match key {
@@ -256,10 +256,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "rbart" => return spline_buffers(a,names)?
-        "setsmu" => {
-            let out = a.clone()
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "setsmu" => return projection_routine(mut s,key,a,names)?
         "supsmu" => {
             // Fortran supsmu(n, x, y, w, iper, span, alpha, smo, sc, edf)
             let out = a.clone()
@@ -267,13 +264,24 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             let x = numeric_slice(a[1])
             let y = numeric_slice(a[2])
             let w = numeric_slice(a[3])
-            let iper = a[4].numeric_at(0).to_i64()
+            if n == 0 || x.len() < n || y.len() < n || w.len() < n || a[7].nums.len() < n ||
+                a[4].len() == 0 || a[5].len() == 0 || a[6].len() == 0 {
+                fail Error { message: "invalid supsmu buffers" }
+            }
+            let iper: i64 = if a[4].numeric_at(0) == 2.0 { 2 } else { 1 }
             let span = a[5].numeric_at(0)
-            let alpha = a[6].numeric_at(0)
-            let smo = if n > 0 && x.len() >= n && y.len() >= n && w.len() >= n {
-                supsmu_core(n, x, y, w, iper, span, alpha)
-            } else { [] }
-            for i in 0..std.num.min(smo.len(), out[7].nums.len()) { out[7].nums[i] = smo[i] }
+            if !(span >= 0.0 && span <= 1.0) { fail Error { message: "invalid supsmu span" } }
+            let trace = SmootherTrace { enabled: s.projection.trace }
+            if s.projection.method == 0 {
+                let smo = supsmu_core(mut trace,n,x,y,w,iper,span,a[6].numeric_at(0))?
+                routine_write(mut out[7],smo)?
+            } else {
+                if n < 6 { fail Error { message: "too few observations for spline" } }
+                let (smo,edf) = projection_smooth(mut trace,s.projection,x.slice(0,n),y.slice(0,n),w.slice(0,n))?
+                routine_write(mut out[7],smo)?
+                routine_write(mut out[9],[edf])?
+            }
+            smoother_output(mut s,trace)?
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "stl" => {
@@ -295,15 +303,12 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             return Value { kind: .List, items: out, names: names.clone() }
         }
         "pppred" => return projection_predict(a,names)?
-        "setppr" | "smart" => {
-            let out = a.clone()
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "setppr" | "smart" => return projection_routine(mut s,key,a,names)?
         _ => fail Error { message: "unknown stats smoothing routine '$key'" }
     }
 }
 
-priv fn supsmu_smooth(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, iper: i64, vsmlsq: f64) -> (Vec<f64>, Vec<f64>) {
+priv fn supsmu_smooth(mut trace: SmootherTrace, n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, iper: i64, vsmlsq: f64) -> (Vec<f64>, Vec<f64>) fails { Error } {
     let smo: Vec<f64> = Vec.filled(n, 0.0)
     let acvr: Vec<f64> = Vec.filled(n, 0.0)
     if n == 0 { return (smo, acvr) }
@@ -412,6 +417,10 @@ priv fn supsmu_smooth(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, 
         }
         j += 1
     }
+    if trace.enabled {
+        let line = sprintf([string("smooth(span=%4g, iper=%+2d) -> (var, cvar) = (%g, %g)\n"),number(span),integer(iper),number(var),number(cvar)])?
+        trace.lines.push(line.text(0))
+    }
     // Recompute fitted values smo(j) as weighted mean for non-unique x(.) values.
     let k: u64 = 0
     while k < n {
@@ -432,7 +441,7 @@ priv fn supsmu_smooth(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, span: f64, 
     (smo, acvr)
 }
 
-priv fn supsmu_core(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, span: f64, alpha: f64) -> Vec<f64> {
+priv fn supsmu_core(mut trace: SmootherTrace, n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, span: f64, alpha: f64) -> Vec<f64> fails { Error } {
     if n == 0 { return [] }
     if x[n - 1] <= x[0] {
         let sy: f64 = 0.0
@@ -464,15 +473,15 @@ priv fn supsmu_core(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, sp
     if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) { jper = 1 }
     if jper < 1 || jper > 2 { jper = 1 }
     if span > 0.0 {
-        let (smo, _) = supsmu_smooth(n, x, y, w, span, jper, vsmlsq)
+        let (smo, _) = supsmu_smooth(mut trace,n, x, y, w, span, jper, vsmlsq)?
         return smo
     }
-    let (s1, ac1) = supsmu_smooth(n, x, y, w, spans[0], jper, vsmlsq)
-    let (c1, _) = supsmu_smooth(n, x, ac1, w, spans[1], -jper, vsmlsq)
-    let (s2, ac2) = supsmu_smooth(n, x, y, w, spans[1], jper, vsmlsq)
-    let (c2, _) = supsmu_smooth(n, x, ac2, w, spans[1], -jper, vsmlsq)
-    let (s3, ac3) = supsmu_smooth(n, x, y, w, spans[2], jper, vsmlsq)
-    let (c3, _) = supsmu_smooth(n, x, ac3, w, spans[1], -jper, vsmlsq)
+    let (s1, ac1) = supsmu_smooth(mut trace,n, x, y, w, spans[0], jper, vsmlsq)?
+    let (c1, _) = supsmu_smooth(mut trace,n, x, ac1, w, spans[1], -jper, vsmlsq)?
+    let (s2, ac2) = supsmu_smooth(mut trace,n, x, y, w, spans[1], jper, vsmlsq)?
+    let (c2, _) = supsmu_smooth(mut trace,n, x, ac2, w, spans[1], -jper, vsmlsq)?
+    let (s3, ac3) = supsmu_smooth(mut trace,n, x, y, w, spans[2], jper, vsmlsq)?
+    let (c3, _) = supsmu_smooth(mut trace,n, x, ac3, w, spans[1], -jper, vsmlsq)?
     let best: Vec<f64> = Vec.filled(n, spans[0])
     for idx in 0..n {
         let resmin = big
@@ -487,7 +496,7 @@ priv fn supsmu_core(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, sp
         }
         best[idx] = chosen
     }
-    let (sm_best, _) = supsmu_smooth(n, x, best, w, spans[1], -jper, vsmlsq)
+    let (sm_best, _) = supsmu_smooth(mut trace,n, x, best, w, spans[1], -jper, vsmlsq)?
     let interp: Vec<f64> = Vec.filled(n, 0.0)
     for idx in 0..n {
         let sp = sm_best[idx]
@@ -502,6 +511,6 @@ priv fn supsmu_core(n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, iper: i64, sp
             interp[idx] = (1.0 - frac) * s2[idx] + frac * s3[idx]
         }
     }
-    let (out, _) = supsmu_smooth(n, x, interp, w, spans[0], -jper, vsmlsq)
+    let (out, _) = supsmu_smooth(mut trace,n, x, interp, w, spans[0], -jper, vsmlsq)?
     out
 }

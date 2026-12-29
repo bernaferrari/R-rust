@@ -147,11 +147,3 @@ priv fn loess_surface_fit(model: LoessKernel, tree: Option<LoessTree>, weights: 
     if tree is .Some(kd) { return loess_interpolate(model,kd,weights,model.x,model.n,diagonal,exact)? }
     loess_direct(model,weights,model.x,model.n,diagonal,exact)?
 }
-
-priv fn loess_model_frame(frame: Value, kept: Vec<u64>, ids: Vec<str>, weights: Value) -> Value fails { Error } {
-    let data = Value { kind: .List, classes: ["data.frame"], names: frame.names.clone() }
-    for col in frame.items { data.items.push(selected_rows(col,kept,ids)?) }
-    if weights.kind != .Null { model_add(mut data,"(weights)",weights.clone()) }
-    data.attrs.insert("row.names",Value { kind: .Character, strings: ids.clone() })
-    data
-}

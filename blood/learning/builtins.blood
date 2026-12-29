@@ -2,7 +2,7 @@ namespace rblood
 
 priv fn is_learning_builtin(name: str) -> bool {
     name is "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
-        "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
+        "supsmu" | "ppr" | "predict.ppr" | "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
         "smooth.spline" | "predict.smooth.spline" | "predict.smooth.spline.fit" |
         "fitted.smooth.spline" | "residuals.smooth.spline" | "hatvalues.smooth.spline" | ".nknots.smspl"
 }
@@ -12,6 +12,7 @@ priv fn is_learning_dispatch(name: str, args: Vec<Value>) -> bool {
     let classes = args[0].classes
     if classes.contains("smooth.spline.fit") { return name == "predict" }
     if classes.contains("kmeans") { return name == "fitted" || name == "fitted.values" }
+    if classes.contains("ppr") { return name is "predict" | "fitted" | "fitted.values" | "residuals" | "resid" }
     if classes.contains("loess") || classes.contains("smooth.spline") {
         return name is "predict" | "fitted" | "fitted.values" | "residuals" | "resid" | "hatvalues"
     }
@@ -43,10 +44,17 @@ priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             if !object.classes.contains("hclust") { fail Error { message: "no as.hclust method for this class" } }
             return object.clone()
         }
+        "supsmu" => return fit_supsmu(mut s,env,args,names)?
+        "ppr" => return fit_projection(mut s,env,args,names)?
         "loess" | "loess.smooth" => return fit_loess(mut s,env,name,args,names)?
         "smooth.spline" => return fit_smoothing_spline(args,names)?
         ".nknots.smspl" => return integer(sms_knots_count(checked_count(math_arg(args,names,"n",0,0.0)?)?).to_i64())
         _ => {}
+    }
+    if object.classes.contains("ppr") || name == "predict.ppr" {
+        if name is "predict" | "predict.ppr" { return predict_projection(mut s,env,args,names)? }
+        let key = if name is "resid" | "residuals" { "residuals" } else { "fitted.values" }
+        return restore_excluded(object,model_field(object,key)?)?
     }
     if object.classes.contains("kmeans") || name == "fitted.kmeans" { return fitted_kmeans(object,args,names)? }
     if object.classes.contains("smooth.spline") || object.classes.contains("smooth.spline.fit") ||

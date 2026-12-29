@@ -1,0 +1,163 @@
+namespace rblood
+
+priv fn projection_columns(x: Value, count: u64, prefix: str) -> Vec<str> {
+    let labels = axis_labels(x,1)
+    if labels.len() == count { return labels }
+    Vec.from_fn<str>(count) { i => "$prefix${i+1}" }
+}
+
+// Omitted predictions retain their original positions in each response.
+// The native routine and saved public models use the same interpolation.
+priv fn projection_values(x: Value, packed: Value, columns: Vec<str>) -> Value fails { Error } {
+    let (m,p) = matrix_shape(x)?
+    let q = columns.len()
+    if !x.is_numeric() || packed.nums.len() < 6 || packed.nums[1] != p.to_f64() || q == 0 || packed.nums[2] != q.to_f64() {
+        fail Error { message: "incompatible projection pursuit model or predictor columns" }
+    }
+    let size = matrix_count([m,q])?
+    let keep: Vec<u64> = []
+    for i in 0..m { if !incomplete_row(x,i,m) { keep.push(i) } }
+    let input: Vec<f64> = []
+    for j in 0..p { for i in keep { input.push(x.numeric_at(i+j*m)) } }
+    let (values,_,_) = projection_evaluate(keep.len(),input,packed,size,0,false)?
+    let out = Value { kind: .Double, dim: [m,q] }
+    for j in 0..q {
+        let pos = 0u64
+        for i in 0..m {
+            if pos < keep.len() && keep[pos] == i {
+                out.nums.push(values[j*keep.len()+pos])
+                pos += 1
+            } else { append_na(mut out) }
+        }
+    }
+    label_matrix(mut out,axis_labels(x,0),columns.clone())
+    out
+}
+
+priv fn projection_object(data: ProjectionData, fit: ProjectionFit, x: Value, y: Value, move call: Value) -> Value fails { Error } {
+    let mu = fit.terms.len()
+    let p = data.p
+    let q = data.q
+    let xn = projection_columns(x,p,"X")
+    let yn = projection_columns(y,q,"Y")
+    let labels = Vec.from_fn<str>(mu) { i => "term ${i+1}" }
+    let alpha = Value { kind: .Double,dim: [p,mu] }
+    let beta = Value { kind: .Double,dim: [q,mu] }
+    let edf = Value { kind: .Double }
+    for term in fit.terms {
+        for a in term.direction { alpha.nums.push(a) }
+        for b in term.loading { beta.nums.push(b*fit.scale) }
+        edf.nums.push(term.edf)
+    }
+    label_matrix(mut alpha,xn.clone(),labels.clone())
+    label_matrix(mut beta,yn.clone(),move labels)
+    let packed = Value { kind: .Double,nums: projection_pack(data,fit,mu,false)? }
+    let fitted = projection_values(x,packed,yn)?
+    let _ = fitted.attrs.remove("dimnames")
+    label_matrix(mut fitted,axis_labels(y,0),axis_labels(y,1))
+    let residual = fitted.clone()
+    for i in 0..fitted.len() { residual.nums[i] = y.numeric_at(i)-fitted.nums[i] }
+    let factor = data.n.to_f64()*fit.scale*fit.scale
+    let history = Value { kind: .Double,nums: fit.history.map { loss => loss*factor } }
+    Value { kind: .List,classes: ["ppr"],
+        names: ["call","mu","ml","p","q","gof","gofn","df","edf","xnames","ynames","alpha","beta","yb","ys","fitted.values","residuals","smod"],
+        items: [move call,integer(mu.to_i64()),integer(fit.history.len().to_i64()),integer(p.to_i64()),integer(q.to_i64()),
+            number(fit.loss*factor),move history,number(data.control.df),move edf,Value { kind: .Character,strings: xn },
+            Value { kind: .Character,strings: yn },drop_axes(alpha),drop_axes(beta),Value { kind: .Double,nums: fit.means.clone() },
+            number(fit.scale),drop_axes(fitted),drop_axes(residual),move packed] }
+}
+
+priv fn fit_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let first = if names.contains("formula") { learn_arg(args,names,"formula",0) } else { learn_arg(args,names,"x",0) }
+    let formula = first.classes.contains("formula") || first.kind == .Language
+    let x = Value {}
+    let y = Value {}
+    let weights = Value {}
+    let action = Value {}
+    let metadata = Value {}
+    let levels = Value {}
+    let model = Value {}
+    if formula {
+        if first.items.len() != 3 { fail Error { message: "response required in formula" } }
+        let data = learn_arg(args,names,"data",1)
+        let scope = data_mask(mut s,env,data)?
+        let terms = parse_terms(first,data.names)?
+        terms.intercept = false
+        let frame = resolve_frame(mut s,scope,first,terms,data,true,Value {})?
+        x = model_design(terms,frame)?
+        y = as_data_matrix(frame.items[0])?
+        weights = predictor(mut s,scope,learn_arg(args,names,"weights",2))?
+        let subset = predictor(mut s,scope,learn_arg(args,names,"subset",3))?
+        let size = x.dim[0]
+        if y.dim[0] != size || (weights.kind != .Null && weights.len() != size) { fail Error { message: "incompatible model lengths" } }
+        let (kept,ids,omitted) = learning_rows(s,args,names,x,y,weights,subset,size)?
+        action = move omitted
+        x = selected_rows(x,kept,ids)?
+        y = selected_rows(y,kept,ids)?
+        weights = selected_rows(weights,kept,ids)?
+        metadata = term_object(first,terms)?
+        metadata.attrs.insert(".ppr.columns",Value { kind: .Character,strings: data.names.clone() })
+        levels = frame_levels(terms,frame)?
+        if math_flag(args,names,"model",false)? { model = learning_model_frame(frame,kept,ids,weights)? }
+    } else {
+        x = as_data_matrix(first)?
+        y = as_data_matrix(learn_arg(args,names,"y",1))?
+        weights = predictor(mut s,env,learn_arg(args,names,"weights",2))?
+    }
+    let (n,p) = matrix_shape(x)?
+    let (ny,q) = matrix_shape(y)?
+    if n != ny || !x.is_numeric() || !y.is_numeric() { fail Error { message: "incompatible projection pursuit inputs" } }
+    let option = if formula { std.u64.MAX } else { 4u64 }
+    let requested = checked_count(math_arg(args,names,"nterms",option,0.0)?)?
+    if requested == 0 { fail Error { message: "positive 'nterms' is required" } }
+    let capacity = checked_count(math_arg(args,names,"max.terms",if formula { std.u64.MAX } else { 5 },requested.to_f64())?)?
+    let method = match string_arg(args,names,"sm.method",if formula { std.u64.MAX } else { 7 },"supsmu") {
+        "supsmu" => 0u64
+        "spline" => 1u64
+        "gcvspline" => 2u64
+        _ => fail Error { message: "invalid projection pursuit smoother" }
+    }
+    let control = ProjectionControl { method,
+        level: checked_count(math_arg(args,names,"optlevel",if formula { std.u64.MAX } else { 6 },2.0)?)?,
+        bass: math_arg(args,names,"bass",8,0.0)?,span: math_arg(args,names,"span",9,0.0)?,
+        df: math_arg(args,names,"df",10,5.0)?,penalty: math_arg(args,names,"gcvpen",11,1.0)?,
+        trace: math_arg(args,names,"trace",12,0.0)? != 0.0 }
+    let ww = learn_arg(args,names,"ww",if formula { std.u64.MAX } else { 3 })
+    let vectors = dense_arguments([move weights,move ww,move x,move y])?
+    let w = model_vector(vectors[0],n,1.0)?
+    let response = model_vector(vectors[1],q,1.0)?
+    if !finite_design(vectors[2]) || !finite_design(vectors[3]) { fail Error { message: "non-finite observations" } }
+    let yt = transpose_matrix(vectors[3])?.nums
+    let design = projection_data(p,q,n,transpose_matrix(vectors[2])?.nums,yt,w.nums,response.nums,control,capacity,requested)?
+    s.projection = control
+    let fit = projection_train(mut s,design,yt,capacity,requested)?
+    let call = if s.current_call is .Some(id) && id < s.code.len() { quoted(mut s,env,id,"quote",0)? } else { Value {} }
+    let out = projection_object(design,fit,vectors[2],vectors[3],move call)?
+    if formula {
+        out.classes = ["ppr.form","ppr"]
+        model_add(mut out,"terms",move metadata)
+        model_add(mut out,"xlevels",move levels)
+        if action.kind != .Null { model_add(mut out,"na.action",move action) }
+        if model.kind != .Null { model_add(mut out,"model",move model) }
+    }
+    out
+}
+
+priv fn predict_projection(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let fit = args[0]
+    let data = learn_arg(args,names,"newdata",1)
+    if data.kind == .Null { return restore_excluded(fit,model_field(fit,"fitted.values")?)? }
+    let meta = model_field(fit,"terms") ?? Value {}
+    let x = if meta.kind == .Null { as_data_matrix(data)? } else {
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let scope = data_mask(mut s,env,data)?
+        let terms = parse_terms(meta,attribute(meta,".ppr.columns").strings)?
+        terms.intercept = false
+        let frame = resolve_frame(mut s,scope,meta,terms,data,false,model_field(fit,"xlevels")?)?
+        model_design(terms,frame)?
+    }
+    drop_axes(projection_values(x,model_field(fit,"smod")?,model_field(fit,"ynames")?.strings)?)
+}

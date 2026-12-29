@@ -1,0 +1,331 @@
+namespace rblood
+
+// The Fortran COMMON parameters belong to a session. A public ppr call
+// also passes an explicit snapshot to every fit, including the refits.
+@derive(Copy)
+priv struct ProjectionControl {
+    span: f64 = 0.0
+    bass: f64 = 0.0
+    level: u64 = 2
+    method: u64 = 0
+    df: f64 = 4.0
+    penalty: f64 = 1.0
+    trace: bool = false
+}
+
+priv struct ProjectionData {
+    p: u64
+    q: u64
+    n: u64
+    x: Vec<f64>
+    w: Vec<f64>
+    ww: Vec<f64>
+    total: f64
+    control: ProjectionControl
+}
+
+priv struct ProjectionTerm {
+    direction: Vec<f64> = []
+    loading: Vec<f64> = []
+    position: Vec<f64> = []
+    curve: Vec<f64> = []
+    loss: f64 = 1e20
+    edf: f64 = 0.0
+}
+
+priv fn projection_unit(mut x: Vec<f64>) -> bool {
+    let norm = qr_norm(x,0,x.len())
+    if !norm.is_finite() || norm <= 0.0 { return false }
+    for v in mut x { v /= norm }
+    true
+}
+
+// Solve the weighted, centered normal equations by conjugate gradients.
+// Scaling each column by the current curve derivative gives the direction
+// update. The first pass uses derivative one.
+priv fn projection_direction(data: ProjectionData, y: Vec<f64>, slope: Vec<f64>) -> Vec<f64> fails { Error } {
+    let p = data.p
+    let n = data.n
+    let design = Vec.filled<f64>(p*n,0.0)
+    let gram = Vec.filled<f64>(matrix_count([p,p])?,0.0)
+    let r = Vec.filled<f64>(p,0.0)
+    for j in 0..p {
+        let mean = 0.0
+        for i in 0..n { mean += data.w[i]*slope[i]*data.x[j+i*p] }
+        mean /= data.total
+        for i in 0..n {
+            let z = slope[i]*data.x[j+i*p]-mean
+            design[i+n*j] = z
+            r[j] += data.w[i]*y[i]*z
+        }
+        r[j] /= data.total
+        for k in 0..(j+1) {
+            let sum = 0.0
+            for i in 0..n { sum += data.w[i]*design[i+n*j]*design[i+n*k] }
+            gram[j+p*k] = sum/data.total
+            gram[k+p*j] = sum/data.total
+        }
+    }
+    let result = Vec.filled<f64>(p,0.0)
+    let step = r.clone()
+    let product = Vec.filled<f64>(p,0.0)
+    let norm = 0.0
+    for v in r { norm += v*v }
+    for _ in 0..p {
+        if norm <= 0.0 { break }
+        let denom = 0.0
+        for j in 0..p {
+            let sum = gram[j+p*j]*step[j]
+            for k in 0..p { if j != k { sum += gram[j+p*k]*step[k] } }
+            product[j] = sum
+            denom += step[j]*sum
+        }
+        if !(denom > 0.0) { break }
+        let alpha = norm/denom
+        let next = 0.0
+        for j in 0..p {
+            result[j] += alpha*step[j]
+            r[j] -= alpha*product[j]
+            next += r[j]*r[j]
+        }
+        let beta = next/norm
+        for j in 0..p { step[j] = r[j]+beta*step[j] }
+        norm = next
+    }
+    result
+}
+
+// Pool nearby abscissae before differencing. Prefer the closer pair
+// when the two gaps on either side of a block both fall below the cutoff.
+@derive(Copy)
+priv struct ProjectionBlock {
+    x: f64
+    y: f64
+    weight: f64
+    end: u64
+}
+
+priv fn projection_merge(a: ProjectionBlock, b: ProjectionBlock) -> ProjectionBlock {
+    let w = a.weight+b.weight
+    ProjectionBlock { x: (a.x*a.weight+b.x*b.weight)/w, y: (a.y*a.weight+b.y*b.weight)/w, weight: w, end: b.end }
+}
+
+priv fn projection_slopes(x: Vec<f64>, y: Vec<f64>, w: Vec<f64>) -> Vec<f64> {
+    let n = x.len()
+    let slopes = Vec.filled<f64>(n,0.0)
+    if x[n-1] <= x[0] { return slopes }
+    let low = n/4-1
+    let high = 3*(n/4)-1
+    while x[high] <= x[low] {
+        if high+1 < n { high += 1 }
+        if low > 0 { low -= 1 }
+    }
+    let threshold = 0.04*(x[high]-x[low])
+    let blocks: Vec<ProjectionBlock> = []
+    let i = 0u64
+    while i < n {
+        let j = i+1
+        while j < n && x[j] == x[i] { j += 1 }
+        let block = ProjectionBlock { x: x[i],y: y[i],weight: w[i],end: j }
+        if j < n && x[j]-x[i] < threshold {
+            let k = j+1
+            while k < n && x[k] == x[j] { k += 1 }
+            if k == n || x[k]-x[j] >= x[j]-x[i] {
+                block = projection_merge(block,ProjectionBlock { x: x[j],y: y[k-1],weight: w[k-1],end: k })
+            } else {
+                blocks.push(block)
+                i = j
+                continue
+            }
+        }
+        while !blocks.is_empty() && block.x-blocks[blocks.len()-1].x < threshold {
+            let prev = blocks.pop() ?? block
+            block = projection_merge(prev,block)
+        }
+        i = block.end
+        blocks.push(block)
+    }
+    if blocks.len() < 2 { return slopes }
+    let first = 0u64
+    for k in 0..blocks.len() {
+        let a = blocks[if k == 0 { 0 } else { k-1 }]
+        let b = blocks[std.num.min(k+1,blocks.len()-1)]
+        let slope = (b.y-a.y)/(b.x-a.x)
+        for j in first..blocks[k].end { slopes[j] = slope }
+        first = blocks[k].end
+    }
+    slopes
+}
+
+priv fn projection_smooth(mut trace: SmootherTrace, c: ProjectionControl, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>) -> (Vec<f64>,f64) fails { Error } {
+    let n = x.len()
+    if c.method == 0 || x[n-1] <= x[0] { return (supsmu_core(mut trace,n,x,y,w,1,c.span,c.bass)?,0.0) }
+    let nk = std.num.min(n,15u64)
+    let positions = Vec.from_fn<f64>(n) { i => (x[i]-x[0])/(x[n-1]-x[0]) }
+    let knots = Vec.filled<f64>(4,0.0)
+    for j in 1..(nk-3) {
+        let t = ((n-1)*j).to_f64()/(nk-3).to_f64()
+        let k = t.floor().to_u64()
+        let frac = t-k.to_f64()
+        knots.push((1.0-frac)*positions[k]+frac*positions[k+1])
+    }
+    for _ in 0..4 { knots.push(1.0) }
+    let data = SmsData { x: move positions,y: y.clone(),w: w.clone(),within: 0.0,index: [] }
+    let system = sms_prepare(data,move knots)?
+    let rule = SmsCriterion { cv: false,penalty: c.penalty,offset: 0.0,target: if c.method == 1 { c.df } else { 0.0 } }
+    let controls = Value { kind: .List, names: ["low","high","tol","eps"],items: [number(0.0),number(1.5),number(0.01),number(0.000244)] }
+    let (spar,_) = sms_optimize(system,data,rule,controls)?
+    let fit = sms_solve(system,data,rule,sms_lambda(system,spar))?
+    if trace.enabled {
+        let line = sprintf([string("spline(df=%5.3g, g.pen=%11.6g, ismeth.=%+2d) -> (lambda, edf) = (%.7g, %5.2f)\n"),
+            number(c.df),number(c.penalty),integer(c.method.to_i64()),number(spar),number(fit.df)])?
+        trace.lines.push(line.text(0))
+    }
+    (fit.fitted,fit.df)
+}
+
+// Minimize the loss along the direction update with step halving. Keep
+// curves in observation order between passes so residuals line up with x.
+priv fn projection_ridge(mut trace: SmootherTrace, data: ProjectionData, y: Vec<f64>, move a: Vec<f64>, level: u64) -> ProjectionTerm fails { Error } {
+    let n = data.n
+    let p = data.p
+    if a.is_empty() { a = projection_direction(data,y,Vec.filled(n,1.0))? }
+    if !projection_unit(mut a) { a = Vec.filled(p,0.0); a[0] = 1.0 }
+    let best = ProjectionTerm {}
+    let step = Vec.filled<f64>(p,0.0)
+    let limit = if level >= 3 { 20u64 } else if level == 2 { 1u64 } else { 0u64 }
+    let cut: f64 = 1.0
+    let iteration = 0u64
+    loop {
+        let direction = Vec.from_fn<f64>(p) { j => a[j]+step[j] }
+        if !projection_unit(mut direction) { break }
+        let x = Vec.filled<f64>(n,0.0)
+        for i in 0..n {
+            for j in 0..p { x[i] += direction[j]*data.x[j+p*i] }
+            if !x[i].is_finite() { fail Error { message: "non-finite PPR projection" } }
+        }
+        let index = Vec.from_fn<f64>(n) { i => (i+1).to_f64()+0.1 }
+        projection_sort(mut x,mut index)
+        let order = Vec.from_fn<u64>(n) { i => index[i].to_u64()-1 }
+        let response = Vec.from_fn<f64>(n) { i => y[order[i]] }
+        let weights = Vec.from_fn<f64>(n) { i => data.w[order[i]].max(1e-20) }
+        let (curve,edf) = projection_smooth(mut trace,data.control,x,response,weights)?
+        let loss = 0.0
+        for i in 0..n {
+            let error = response[i]-curve[i]
+            loss += weights[i]*error*error
+        }
+        loss /= data.total
+        if !loss.is_finite() { fail Error { message: "non-finite PPR residuals" } }
+        if iteration > 0 && loss >= best.loss {
+            cut *= 0.5
+            if level < 3 || cut < 0.1 { break }
+            for v in mut step { v *= cut }
+            continue
+        }
+        let previous = best.loss
+        best.loss = loss
+        best.edf = edf
+        best.position = Vec.filled(n,0.0)
+        best.curve = Vec.filled(n,0.0)
+        for i in 0..n {
+            best.position[order[i]] = x[i]
+            best.curve[order[i]] = curve[i]
+        }
+        a = move direction
+        iteration += 1
+        if loss <= 0.0 || (previous-loss)/previous < 0.005 || iteration > limit || p == 1 { break }
+        let slopes = projection_slopes(x,curve,weights)
+        let gradient = Vec.filled<f64>(n,0.0)
+        for i in 0..n { gradient[order[i]] = slopes[i] }
+        let residual = Vec.from_fn<f64>(n) { i => y[i]-best.curve[i] }
+        step = projection_direction(data,residual,gradient)?
+        cut = 1.0
+    }
+    if best.curve.is_empty() { fail Error { message: "invalid projection direction" } }
+    best.direction = move a
+    let mean = 0.0
+    for i in 0..n { mean += data.w[i]*best.curve[i] }
+    mean /= data.total
+    let variance = 0.0
+    for i in 0..n {
+        best.curve[i] -= mean
+        variance += data.w[i]*best.curve[i]*best.curve[i]
+    }
+    if variance > 0.0 {
+        let scale = 1.0/(variance/data.total).sqrt()
+        for v in mut best.curve { v *= scale }
+    }
+    best
+}
+
+priv fn projection_loading(data: ProjectionData, terms: Vec<ProjectionTerm>) -> Vec<f64> {
+    let q = data.q
+    let initial = Vec.from_fn<f64>(q) { j => (j+1).to_f64() }
+    if q == 1 || terms.is_empty() { return initial }
+    let b = Vec.filled<f64>(q,0.0)
+    let total = 0.0
+    for j in 0..q {
+        for term in terms { b[j] += term.loading[j].abs() }
+        total += b[j]
+    }
+    for j in 0..q { b[j] = data.ww[j]*(total-b[j]) }
+    let start = if terms.len() >= q { terms.len()+1-q } else { 0u64 }
+    for i in start..terms.len() {
+        let dot = 0.0
+        let norm = 0.0
+        for j in 0..q {
+            let v = terms[i].loading[j]
+            dot += data.ww[j]*b[j]*v
+            norm += data.ww[j]*v*v
+        }
+        if norm > 0.0 {
+            for j in 0..q { b[j] -= dot/norm.sqrt()*terms[i].loading[j] }
+        }
+    }
+    for j in 1..q { if (b[j]-b[j-1]).abs() > 1e-20 { return b } }
+    initial
+}
+
+// Preserve the product's low bits when removing a nearly perfect fit.
+// The reference kernel contracts the multiply and add in the loss loop.
+priv fn projection_product_sum(a: f64, b: f64, c: f64) -> f64 {
+    let (product,low) = dd_two_prod(a,b)
+    if !low.is_finite() { return product+c }
+    let (sum,tail) = dd_two_sum(product,c)
+    sum+(low+tail)
+}
+
+priv fn projection_term(mut trace: SmootherTrace, data: ProjectionData, residual: Vec<f64>, move direction: Vec<f64>,
+    move loading: Vec<f64>, level: u64) -> ProjectionTerm fails { Error } {
+    let previous: f64 = 1e20
+    let q = data.q
+    let n = data.n
+    let iteration = 0u64
+    loop {
+        let target = Vec.filled<f64>(n,0.0)
+        for i in 0..n {
+            for j in 0..q { target[i] += data.ww[j]*loading[j]*residual[j+i*q] }
+        }
+        let term = projection_ridge(mut trace,data,target,move direction,level)?
+        term.loss = 0.0
+        for j in 0..q {
+            let dot = 0.0
+            for i in 0..n { dot += data.w[i]*residual[j+i*q]*term.curve[i] }
+            loading[j] = dot/data.total
+            let sum = 0.0
+            for i in 0..n {
+                let error = projection_product_sum(-loading[j],term.curve[i],residual[j+i*q])
+                sum = projection_product_sum(data.w[i],error*error,sum)
+            }
+            term.loss += data.ww[j]*sum/data.total
+        }
+        iteration += 1
+        if q == 1 || term.loss <= 0.0 || iteration > 20 || (previous-term.loss)/previous < 0.005 {
+            term.loading = move loading
+            return term
+        }
+        previous = term.loss
+        direction = term.direction
+    }
+}

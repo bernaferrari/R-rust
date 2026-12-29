@@ -82,7 +82,18 @@ priv fn projection_predict(a: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         fail Error { message: "invalid projection pursuit dimensions" }
     }
     let np = checked_count(a[0].nums[0])?
-    let smod = a[2].nums.clone()
+    let out = a.clone()
+    let (fit,sorted,work) = projection_evaluate(np,a[1].nums,a[2],a[3].nums.len(),a[4].nums.len(),true)?
+    out[2].nums = move sorted
+    routine_write(mut out[3],fit)?
+    routine_write(mut out[4],work)?
+    Value { kind: .List, items: out, names: names.clone() }
+}
+
+priv fn projection_evaluate(np: u64, query: Vec<f64>, model: Value, output_size: u64, workspace: u64,
+    native: bool) -> (Vec<f64>,Vec<f64>,Vec<f64>) fails { Error } {
+    if model.nums.len() < 5 { fail Error { message: "invalid projection pursuit model" } }
+    let smod = model.nums.clone()
     let dims: Vec<u64> = []
     for i in 0..5 {
         if smod[i] < 0.0 { fail Error { message: "negative model dimension" } }
@@ -95,20 +106,24 @@ priv fn projection_predict(a: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     let used = dims[4]
     let base = q+6
     let size = matrix_count([np,q])?
-    if used > m || (used > 0 && n == 0) || smod.len() < base || a[3].nums.len() < size {
+    if used > m || (used > 0 && n == 0) || smod.len() < base || output_size < size {
         fail Error { message: "invalid projection pursuit buffers" }
+    }
+    if used > 0 {
+        let _ = matrix_count([m,p+q+n])?
+        let _ = matrix_count([np,p])?
     }
     let loadings = base+p*m
     let curves = loadings+q*m
     let positions = curves+n*m
-    if used > 0 && (smod.len() < positions+n*used || a[1].nums.len() < np*p || a[4].nums.len() < 2*n) {
+    if used > 0 && (smod.len() < positions+n*used || query.len() < np*p || (native && workspace < 2*n)) {
         fail Error { message: "short projection pursuit buffer" }
     }
     let extent = if used == 0 { base } else { positions+n*used }
     for i in 0..extent {
-        if !smod[i].is_finite() || a[2].is_na(i) { fail Error { message: "invalid projection pursuit model" } }
+        if !smod[i].is_finite() || model.is_na(i) { fail Error { message: "invalid projection pursuit model" } }
     }
-    let out = a.clone()
+    let work = Vec.filled<f64>(if native && used > 0 { 2*n } else { 0 },0.0)
     let fit = Vec.filled<f64>(size,0.0)
     for term in 0..used {
         let start = positions+term*n
@@ -118,15 +133,17 @@ priv fn projection_predict(a: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         projection_sort(mut x,mut index)
         let original = smod.slice(curve,curve+n)
         let y = Vec.from_fn<f64>(n) { i => original[index[i].to_u64()-1] }
-        for i in 0..n {
-            smod[start+i] = x[i]
-            smod[curve+i] = y[i]
-            out[4].nums[i] = index[i]
-            out[4].nums[n+i] = original[i]
+        if native {
+            for i in 0..n {
+                smod[start+i] = x[i]
+                smod[curve+i] = y[i]
+                work[i] = index[i]
+                work[n+i] = original[i]
+            }
         }
         for i in 0..np {
             let z = 0.0
-            for j in 0..p { z += smod[base+p*term+j]*a[1].nums[i+np*j] }
+            for j in 0..p { z += smod[base+p*term+j]*query[i+np*j] }
             if !z.is_finite() { fail Error { message: "non-finite projection" } }
             let value = projection_value(x,y,z)
             for j in 0..q { fit[i+np*j] += smod[loadings+q*term+j]*value }
@@ -135,7 +152,49 @@ priv fn projection_predict(a: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     for j in 0..q {
         for i in 0..np { fit[i+np*j] = smod[q+5]*fit[i+np*j]+smod[j+5] }
     }
-    out[2].nums = move smod
-    routine_write(mut out[3],fit)?
-    Value { kind: .List, items: out, names: names.clone() }
+    (fit,smod,work)
+}
+
+priv fn projection_routine(mut s: Runtime, key: str, a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let out = a.clone()
+    if key == "setppr" {
+        for arg in a {
+            if arg.nums.is_empty() || arg.is_na(0) || !arg.nums[0].is_finite() { fail Error { message: "invalid setppr parameter" } }
+        }
+        let code = a[3].nums[0]
+        let method = checked_count(if code < 0.0 { -code-1.0 } else { code })?
+        if method > 2 { fail Error { message: "invalid projection smoother" } }
+        s.projection = ProjectionControl { span: a[0].nums[0],bass: a[1].nums[0],level: internal_natural(a[2])?,
+            method,df: a[4].nums[0],penalty: a[5].nums[0],trace: code < 0.0 }
+    } else if key == "setsmu" {
+        s.projection.method = 0
+        s.projection.trace = internal_natural(a[0])? != 0
+    } else {
+        let capacity = internal_natural(a[0])?
+        let requested = internal_natural(a[1])?
+        let p = internal_natural(a[2])?
+        let q = internal_natural(a[3])?
+        let n = internal_natural(a[4])?
+        let nx = matrix_count([p,n])?
+        let ny = matrix_count([q,n])?
+        let square = matrix_count([p,p])?
+        let model_size = matrix_count([capacity,p+q+2*n+1])?+q+7
+        let required = [model_size,ny+15*n+q+3*p,(square+p)/2+6*p]
+        for i in 0..3 {
+            let declared = internal_natural(a[10+i*2])?
+            if declared < required[i] || declared > a[9+i*2].nums.len() { fail Error { message: "invalid SMART workspace" } }
+        }
+        if a[5].nums.len() < n || a[6].nums.len() < nx || a[7].nums.len() < ny ||
+            a[8].nums.len() < q || a[15].nums.len() < capacity {
+            fail Error { message: "short SMART buffer" }
+        }
+        let y = a[7].nums.slice(0,ny)
+        let data = projection_data(p,q,n,a[6].nums.slice(0,nx),y,a[5].nums.slice(0,n),a[8].nums.slice(0,q),
+            s.projection,capacity,requested)?
+        let fit = projection_train(mut s,data,y,capacity,requested)?
+        routine_write(mut out[9],projection_pack(data,fit,capacity,true)?)?
+        routine_write(mut out[11],fit.residual)?
+        routine_write(mut out[15],Vec.from_fn(fit.terms.len()) { i => fit.terms[i].edf })?
+    }
+    Value { kind: .List,items: out,names: names.clone() }
 }

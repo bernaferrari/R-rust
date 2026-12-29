@@ -1,0 +1,169 @@
+namespace rblood
+
+priv struct ProjectionFit {
+    means: Vec<f64>
+    scale: f64
+    terms: Vec<ProjectionTerm> = []
+    loss: f64 = 0.0
+    history: Vec<f64>
+    residual: Vec<f64>
+}
+
+priv fn projection_residual(mut residual: Vec<f64>, term: ProjectionTerm, sign: f64) {
+    let q = term.loading.len()
+    for i in 0..term.curve.len() {
+        for j in 0..q { residual[i*q+j] += sign*term.loading[j]*term.curve[i] }
+    }
+}
+
+priv fn projection_loss(data: ProjectionData, residual: Vec<f64>) -> f64 {
+    let loss = 0.0
+    for i in 0..data.n {
+        for j in 0..data.q {
+            let v = residual[j+i*data.q]
+            loss += data.w[i]*data.ww[j]*v*v
+        }
+    }
+    loss/data.total
+}
+
+// Refit each term against its partial residual. Rejecting a proposed
+// replacement restores the previous term before the next update.
+priv fn projection_backfit(mut trace: SmootherTrace, data: ProjectionData, mut fit: ProjectionFit, level: u64) fails { Error } {
+    for _ in 0..21 {
+        let previous = fit.loss
+        for k in 0..fit.terms.len() {
+            projection_residual(mut fit.residual,fit.terms[k],1.0)
+            let update = projection_term(mut trace,data,fit.residual,fit.terms[k].direction.clone(),fit.terms[k].loading.clone(),level)?
+            if update.loss < fit.loss {
+                fit.loss = update.loss
+                fit.terms[k] = move update
+            }
+            projection_residual(mut fit.residual,fit.terms[k],-1.0)
+        }
+        if fit.loss <= 0.0 || (previous-fit.loss)/previous < 0.005 { break }
+    }
+}
+
+priv fn projection_weakest(data: ProjectionData, terms: Vec<ProjectionTerm>) -> u64 {
+    let lowest = std.f64.INFINITY
+    let index = 0u64
+    for i in 0..terms.len() {
+        let importance = 0.0
+        for j in 0..data.q { importance += data.ww[j]*terms[i].loading[j].abs() }
+        if importance <= lowest { lowest = importance; index = i }
+    }
+    index
+}
+
+priv fn projection_train(mut s: Runtime, data: ProjectionData, y: Vec<f64>, capacity: u64, requested: u64) -> ProjectionFit fails { Error } {
+    let q = data.q
+    let n = data.n
+    let means = Vec.filled<f64>(q,0.0)
+    let residual = y.clone()
+    let variance = 0.0
+    for j in 0..q {
+        for i in 0..n { means[j] += data.w[i]*y[j+i*q] }
+        means[j] /= data.total
+        let ss = 0.0
+        for i in 0..n {
+            residual[j+i*q] -= means[j]
+            let v = residual[j+i*q]
+            ss += data.w[i]*v*v
+        }
+        variance += data.ww[j]*ss/data.total
+    }
+    if !variance.is_finite() { fail Error { message: "invalid response variance" } }
+    let fit = ProjectionFit { means,scale: variance.sqrt(),history: Vec.filled(capacity,0.0),residual }
+    if variance == 0.0 { return fit }
+    let trace = SmootherTrace { enabled: data.control.trace }
+    let inverse = 1.0/fit.scale
+    for v in mut fit.residual { v *= inverse }
+    fit.loss = 1e20
+    for k in 0..capacity {
+        let previous = fit.loss
+        let init = projection_loading(data,fit.terms)
+        let term = projection_term(mut trace,data,fit.residual,[],move init,3)?
+        projection_residual(mut fit.residual,term,-1.0)
+        fit.loss = term.loss
+        fit.terms.push(move term)
+        if k != 0 && k+1 < capacity && data.control.level > 0 { projection_backfit(mut trace,data,mut fit,1)? }
+        if k > 0 && (fit.loss <= 0.0 || (previous-fit.loss)/previous < 0.005) { break }
+    }
+    loop {
+        if data.control.level > 0 { projection_backfit(mut trace,data,mut fit,data.control.level)? }
+        let size = fit.terms.len()
+        fit.history[size-1] = fit.loss
+        if size <= requested { break }
+        let weakest = projection_weakest(data,fit.terms)
+        projection_residual(mut fit.residual,fit.terms[weakest],1.0)
+        let last = fit.terms.pop() ?? ProjectionTerm {}
+        if weakest < fit.terms.len() { fit.terms[weakest] = move last }
+        fit.loss = projection_loss(data,fit.residual)
+    }
+    smoother_output(mut s,trace)?
+    fit
+}
+
+// SMART stores predictors and responses contiguously for each observation.
+// The model uses blocks of directions, loadings, ordinates and abscissae.
+// Public fits store only retained terms. The registered interface reserves
+// the full requested capacity plus a residual history.
+priv fn projection_pack(data: ProjectionData, fit: ProjectionFit, capacity: u64, history: bool) -> Vec<f64> fails { Error } {
+    let p = data.p
+    let q = data.q
+    let n = data.n
+    let base = q+6
+    let load = base+capacity*p
+    let curve = load+capacity*q
+    let position = curve+capacity*n
+    let tail = position+capacity*n
+    let size = if history { tail+1+capacity } else { tail }
+    let packed = Vec.filled<f64>(matrix_count([size])?,0.0)
+    packed[0] = capacity.to_f64()
+    packed[1] = p.to_f64()
+    packed[2] = q.to_f64()
+    packed[3] = n.to_f64()
+    packed[4] = fit.terms.len().to_f64()
+    for j in 0..q { packed[5+j] = fit.means[j] }
+    packed[5+q] = fit.scale
+    for k in 0..fit.terms.len() {
+        let term = fit.terms[k]
+        for j in 0..p { packed[base+k*p+j] = term.direction[j] }
+        for j in 0..q { packed[load+k*q+j] = term.loading[j] }
+        for i in 0..n {
+            packed[curve+k*n+i] = term.curve[i]
+            packed[position+k*n+i] = term.position[i]
+        }
+    }
+    if history {
+        packed[tail] = fit.loss
+        for i in 0..capacity { packed[tail+1+i] = fit.history[i] }
+    }
+    packed
+}
+
+priv fn projection_data(p: u64, q: u64, n: u64, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, ww: Vec<f64>,
+    control: ProjectionControl, capacity: u64, requested: u64) -> ProjectionData fails { Error } {
+    if requested == 0 || requested > capacity || n < 4 || p == 0 || q == 0 || (control.method > 0 && n < 6) ||
+        control.method > 2 || !control.span.is_finite() || control.span < 0.0 || control.span > 1.0 ||
+        !control.bass.is_finite() || !control.df.is_finite() || control.df <= 0.0 ||
+        !control.penalty.is_finite() || control.penalty <= 0.0 {
+        fail Error { message: "invalid projection pursuit controls" }
+    }
+    let _ = matrix_count([p,p])?
+    let _ = matrix_count([capacity,p+q+2*n+1])?
+    if x.len() != matrix_count([p,n])? || y.len() != matrix_count([q,n])? || w.len() != n || ww.len() != q {
+        fail Error { message: "invalid projection pursuit dimensions" }
+    }
+    let total = 0.0
+    for v in w {
+        if !v.is_finite() || v < 0.0 { fail Error { message: "invalid case weight" } }
+        total += v
+    }
+    if !total.is_finite() || total <= 0.0 { fail Error { message: "invalid weight sum" } }
+    for v in ww { if !v.is_finite() || v < 0.0 { fail Error { message: "invalid response weight" } } }
+    for v in x { if !v.is_finite() { fail Error { message: "invalid predictor" } } }
+    for v in y { if !v.is_finite() { fail Error { message: "invalid response" } } }
+    ProjectionData { p,q,n,x: x.clone(),w: w.clone(),ww: ww.clone(),total,control }
+}

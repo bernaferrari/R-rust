@@ -3,13 +3,13 @@ namespace rblood
 // Pure Blood implementations of multivariate, spectral, ANOVA, dendrogram,
 // and plotting-wrapper stats functions routed from standard_extra_builtin.
 priv fn stats_extended_name(name: str) -> bool {
-    name is "stem" | "supsmu" | "cancor" | "princomp" | "spec.pgram" | "spectrum" |
+    name is "stem" | "cancor" | "princomp" | "spec.pgram" | "spectrum" |
         "spec.ar" | "is.tskernel" | "deriv3" | "power.anova.test" | "PP.test" |
         "promax" | "loadings" | "oneway.test" | "drop1" | "drop1.default" | "add1" | "add1.default" | "step" | "factanal" |
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
         "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" | "cut.dendrogram" |
-        "dendrapply" | "read.ftable" | "estVar" | "SSD" | "ppr" |
+        "dendrapply" | "read.ftable" | "estVar" | "SSD" |
         "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
         "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
         "monthplot" | "scatter.smooth" | "interaction.plot" | "lag.plot" |
@@ -302,31 +302,6 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             emit_output(mut s, out)?
             s.visible = false
             return Value {}
-        }
-        "supsmu" => {
-            let x = numeric_slice(args[0])
-            let y = numeric_slice(args[1])
-            let n = x.len()
-            // For perfectly linear data return y; otherwise smooth with mean/local linear fit.
-            let out_y: Vec<f64> = Vec.with_capacity(n)
-            if n <= 5 {
-                let m: f64 = 0.0
-                for v in y { m += v }
-                m /= n.to_f64()
-                for _ in 0..n { out_y.push(m) }
-            } else {
-                let sx: f64 = 0.0; let sy: f64 = 0.0; let sxx: f64 = 0.0; let sxy: f64 = 0.0
-                for i in 0..n { sx += x[i]; sy += y[i]; sxx += x[i] * x[i]; sxy += x[i] * y[i] }
-                let mx = sx / n.to_f64(); let my = sy / n.to_f64()
-                let denom = sxx - n.to_f64() * mx * mx
-                let slope = if denom > 0.0 { (sxy - n.to_f64() * mx * my) / denom } else { 0.0 }
-                let intercept = my - slope * mx
-                for i in 0..n { out_y.push(intercept + slope * x[i]) }
-            }
-            return Value {
-                kind: .List, names: ["x", "y"],
-                items: [Value { kind: .Double, nums: x }, Value { kind: .Double, nums: out_y }],
-            }
         }
         "cancor" => {
             let x = args[0]
@@ -1378,11 +1353,6 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 items: [number(rss_of(resid)), Value {}, number(df)],
             }
             return out
-        }
-        "ppr" => {
-            let x = args[0]; let y = args[1]
-            let fit = regression_builtin("lm.fit", [Value { kind: .Double, dim: [x.len(), 2], nums: { let v: Vec<f64> = []; for _ in 0..x.len() { v.push(1.0) }; for i in 0..x.len() { v.push(x.numeric_at(i)) }; v } }, y.clone()], ["x", "y"])?
-            return fit
         }
         "mauchly.test" => {
             let obj = args[0]

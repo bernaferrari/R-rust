@@ -25,3 +25,11 @@ test "loess predictor ordering, parametric distance and square selection survive
     assert (try s.run("predict(f,matrix(1,2,3))")).is_err()
     assert s.run("d <- loess(y~x+z,surface='direct',family='symmetric',iterations=2); all(is.finite(predict(d,data.frame(x=c(-2,2),z=c(0,1)),se=TRUE)$$fit))")?.nums == [1.0]
 }
+
+test "saved LOESS surfaces interpolate without refitting while direct predictions require span" {
+    let s = Session.new()
+    let _ = s.run("x <- seq(0,1,length.out=30); y <- sin(x*5); f <- loess(y~x); old <- predict(f,.2); f$$pars$$span <- NaN; f$$divisor <- numeric(0)")?
+    assert s.run("identical(old,predict(f,.2))")?.nums == [1.0]
+    assert (try s.run("predict(f,.2,se=TRUE)")).is_err()
+    assert (try s.run("g <- loess(y~x,surface='direct'); g$$pars$$span <- NaN; predict(g,.2)")).is_err()
+}

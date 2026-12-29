@@ -56,23 +56,38 @@ priv fn weighted_lm_fit(x: Value, y: Value, weights: Value, offset: Value) -> Va
 
 priv fn restore_excluded(fit: Value, move v: Value) -> Value fails { Error } {
     let action = model_field(fit,"na.action") ?? Value {}
-    if !action.classes.contains("exclude") || !v.dim.is_empty() { return v }
-    let n = v.len()+action.len()
-    if !finite_design(action) || n > MAX_LENGTH { fail Error { message: "invalid na.action" } }
-    let out = Value { kind: v.kind }
+    if !action.classes.contains("exclude") || v.dim.len() > 2 { return v }
+    let matrix = v.dim.len() == 2
+    let (rows,cols) = if matrix { matrix_shape(v)? } else { (v.len(),1u64) }
+    let n = rows+action.len()
+    let _ = matrix_count([n,cols])?
+    if !action.is_numeric() { fail Error { message: "invalid na.action" } }
+    let labels = if matrix { axis_labels(v,0) } else { v.names.clone() }
+    let ids: Vec<str> = []
+    let indices: Vec<u64> = []
     let cursor: u64 = 0
     for i in 0..n {
-        if cursor < action.len() && action.nums[cursor] == (i+1).to_f64() {
-            append_na(mut out)
-            if !v.names.is_empty() { out.names.push(action.names.get_cloned(cursor) ?? "") }
+        if cursor < action.len() && !action.is_na(cursor) && action.numeric_at(cursor) == (i+1).to_f64() {
+            indices.push(NA_INDEX)
+            if !labels.is_empty() { ids.push(action.names.get_cloned(cursor) ?? "") }
             cursor += 1
         } else {
-            let j = i - cursor
-            if j >= v.len() { fail Error { message: "invalid na.action" } }
-            append_element(mut out,v,j)
-            if !v.names.is_empty() { out.names.push(v.names.get_cloned(j) ?? "") }
+            let j = i-cursor
+            if j >= rows { fail Error { message: "invalid na.action" } }
+            indices.push(j)
+            if !labels.is_empty() { ids.push(labels.get_cloned(j) ?? "") }
         }
     }
+    let out = Value { kind: v.kind }
+    for j in 0..cols {
+        for i in indices {
+            if i == NA_INDEX { append_na(mut out) } else { append_element(mut out,v,j*rows+i) }
+        }
+    }
+    if matrix {
+        out.dim = [n,cols]
+        label_matrix(mut out,move ids,axis_labels(v,1))
+    } else { out.names = move ids }
     out
 }
 
