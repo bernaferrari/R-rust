@@ -71,6 +71,24 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     result
 }
 
+priv fn equal_mode_name(v: Value) -> str {
+    match v.kind {
+        .Closure | .Builtin => "function"
+        .List => "list"
+        .Double | .Integer => "numeric"
+        .Logical => "logical"
+        .Character => "character"
+        .Complex => "complex"
+        .Raw => "raw"
+        .Null => "NULL"
+        .Environment => "environment"
+        .Language => "call"
+        .Symbol => "name"
+        .Expression => "expression"
+        _ => storage_name(v.kind)
+    }
+}
+
 priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let idx_a: Option<u64> = .None
     let idx_b: Option<u64> = .None
@@ -100,6 +118,17 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         sub_args[ia] = move ca
         sub_args[ib] = move cb
         return equal_values(sub_args, names)?
+    }
+    if (a.kind == .List) != (b.kind == .List) || ((a.kind is .Closure | .Builtin) != (b.kind is .Closure | .Builtin)) {
+        let msgs: Vec<str> = []
+        let ma = equal_mode_name(a)
+        let mb = equal_mode_name(b)
+        if ma != mb { msgs.push("Modes: $ma, $mb") }
+        if a.len() != b.len() { msgs.push("Lengths: ${a.len()}, ${b.len()}") }
+        let ta = class_names(a).get_cloned(0) ?? ma
+        let tb = class_names(b).get_cloned(0) ?? mb
+        msgs.push("target is $ta, current is $tb")
+        return Value { kind: .Character, strings: msgs }
     }
     if a.len() != b.len() {
         if a.is_numeric() && b.is_numeric() {

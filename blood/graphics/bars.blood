@@ -17,6 +17,7 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
     }
     let breaks = Value { kind: .Double }
     let bins = (data.len().to_f64().log2() + 1.0).ceil()
+    let from_rule = false
     if argument(names,"breaks",1) is .Some(k) {
         let value = args[k]
         if value.nums.len() > 1 {
@@ -47,8 +48,12 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
                 }
                 sample_sort(mut data)
                 bins = histogram_classes(method,data,5.0).nums[0]
+                from_rule = true
             }
         }
+    }
+    if from_rule && (bins > 2147483647.0 || !bins.is_finite()) {
+        bins = 1.0
     }
     if breaks.len() == 0 {
         if bins < 1.0 || bins > 1000000.0 || !bins.is_finite() { fail Error { message: "invalid number of 'breaks'" } }

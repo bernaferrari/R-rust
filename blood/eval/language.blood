@@ -451,7 +451,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                     sym
                 }
                 if want_quote { "quote($t)" } else { t }
-            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List || (want_digits17 && x.kind is .Double | .Complex)) {
+            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List || (want_digits17 && x.kind is .Double | .Complex) || (show_attrs && (attributes(x).len() > 0 || x.empty_names)) || !x.names.is_empty()) {
                 dput_formatted_bt_d17(x, cutoff, show_attrs, want_quote, true, backtick, want_digits17)
             } else {
                 let t = deparse_value(x)
@@ -821,8 +821,29 @@ priv fn is_formula_call(x: Value) -> bool {
     x.kind == .Language && (x.classes.contains("formula") || (!x.items.is_empty() && x.items[0].kind == .Symbol && x.items[0].text(0) == "~"))
 }
 
+priv fn dput_needs_lifted_names(names: Vec<str>) -> bool {
+    for nm in names {
+        if nm.is_empty() || nm == "recursive" || nm == "use.names" { return true }
+    }
+    false
+}
+
+priv fn deparse_s4_closure(x: Value) -> str {
+    let attrs = attributes(x)
+    if attrs.len() == 0 { return "asS4(${deparse_value(x)})" }
+    let parts: Vec<str> = [deparse_value(x)]
+    for i in 0..attrs.len() {
+        parts.push(argument_text(attrs.names[i], deparse_value(attrs.items[i])))
+    }
+    "asS4(${call_text("structure", parts)})"
+}
+
 priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
-    if x.s4 { db_push(mut db, deparse_instance(x)); return }
+    if x.s4 {
+        if x.kind == .Closure { db_push(mut db, deparse_s4_closure(x)) }
+        else { db_push(mut db, deparse_instance(x)) }
+        return
+    }
     if x.kind == .Symbol {
         let sym = x.strings.get_cloned(0) ?? ""
         let text = if db.backtick { quote_name(sym) } else { sym }
@@ -850,7 +871,10 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         return
     }
     let attrs = if db.show_attributes { attributes(x) } else { Value { kind: .List } }
-    let has_struct = false
+    let needs_lift_names = db.show_attributes && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() &&
+        (is_dput_int_seq(x) || x.name_na.contains(true) || dput_needs_lifted_names(x.names))
+    let empty_named_atomic = !(x.kind is .List) && x.len() == 0 && x.empty_names && db.show_attributes
+    let has_struct = needs_lift_names || empty_named_atomic
     for i in 0..attrs.len() {
         if attrs.names[i] != "names" { has_struct = true; break }
     }
@@ -859,7 +883,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         return
     }
     if has_struct { db_push(mut db, "structure(") }
-    let lift_names = has_struct && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() && (is_dput_int_seq(x) || x.name_na.contains(true))
+    let lift_names = has_struct && (needs_lift_names || empty_named_atomic)
     if x.kind is .List {
         let has_missing_arg = false
         if x.pairlist {
@@ -918,6 +942,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         let plain = x.clone()
         plain.names.clear()
         plain.name_na.clear()
+        plain.empty_names = false
         dput_write_atomic(mut db, plain)
     } else {
         dput_write_atomic(mut db, x)
@@ -927,11 +952,16 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         let factor_contrasts = x.classes.contains("factor") && attrs.names.contains("contrasts")
         let class_idx: Option<u64> = .None
         if lift_names {
+            let emitted_names = false
             for i in 0..attrs.len() {
                 if attrs.names[i] == "names" {
+                    emitted_names = true
                     db_push(mut db, ", names = ")
                     dput_write_value(mut db, attrs.items[i], false)
                 }
+            }
+            if !emitted_names && empty_named_atomic {
+                db_push(mut db, ", names = character(0)")
             }
         }
         if factor_contrasts {
@@ -961,7 +991,10 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
 }
 
 priv fn dput_formatted_bt_d17(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool, digits17: bool) -> str {
-    if x.s4 { return wrap_dump(deparse_instance(x)) }
+    if x.s4 {
+        if x.kind == .Closure { return wrap_dump(deparse_s4_closure(x)) }
+        return wrap_dump(deparse_instance(x))
+    }
     let db = DeparseBuf { cutoff, show_attributes, quote_expressions, trailing_comma_space, backtick, digits17 }
     dput_write_value(mut db, x, true)
     db.out

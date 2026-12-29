@@ -1337,6 +1337,24 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     return result
                 }
             }
+            if (name is "hist" | "hist.default") && argument(names, "breaks", 1) is .Some(bi) && args[bi].kind == .Character && args[bi].len() > 0 {
+                let rule = std.text.lower(args[bi].text(0))
+                let method = match rule {
+                    "sturges" => "nclass.Sturges"
+                    "scott" => "nclass.scott"
+                    "fd" | "freedman-diaconis" => "nclass.FD"
+                    _ => ""
+                }
+                if !method.is_empty() && argument(names, "x", 0) is .Some(xi) && args[xi].is_numeric() {
+                    if (try sample_data(args[xi], true)) is .Ok(hdata) && !hdata.is_empty() {
+                        sample_sort(mut hdata)
+                        let b = histogram_classes(method, hdata, 5.0).nums[0]
+                        if b > 2147483647.0 || !b.is_finite() {
+                            signal(mut s, "warning", "NAs introduced by coercion to integer range")?
+                        }
+                    }
+                }
+            }
             if name == "hist" && argument(names,"breaks",1) is .Some(i) && args[i].kind is .Closure | .Builtin {
                 let .Some(x) = argument(names,"x",0) else { fail Error { message: "missing histogram data" } }
                 let resolved = args.clone()

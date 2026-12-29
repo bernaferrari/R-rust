@@ -520,7 +520,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "determinant" => {
             let x = args[0].clone()
             if x.kind == .Complex { fail Error { message: "'determinant' not currently defined for complex matrices" } }
-            let log_flag = io_flag(args, names, "logarithm", 1, true)
+            let log_flag = if partial_arg(names, "logarithm", 1) is .Some(li) { condition_true(args[li])? } else { true }
             let d = linear_algebra("det", [x], ["x"])?.numeric_at(0)
             let sign: f64 = if d < 0.0 { -1.0 } else { 1.0 }
             let modulus = if log_flag { d.abs().ln() } else { d.abs() }

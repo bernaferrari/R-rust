@@ -182,3 +182,15 @@ test ".Device exists as non-function, backticks escape, and S4 formula subclasse
     assert s.run("deparse(as.name('`'), backtick=TRUE) == '`\\\\``'")?.nums == [1.0]
     assert s.run("mForm <- setClass('mForm', contains='formula'); mf <- mForm(~ f(x)); identical(mf, eval(parse(text=deparse(mf))))")?.nums == [1.0]
 }
+
+test "determinant partial arg, prompt, all.equal modes, hist FD clamp, and deparse structure" {
+    let s = Session.new()
+    assert s.run("m <- cbind(1, c(1, 1)); determinant(m, log = FALSE)$$mod == 0")?.nums == [1.0]
+    assert s.run("f <- function(FUN = `*`) {}; identical(prompt(f, NA)$$usage[2], 'f(FUN = `*`)')")?.nums == [1.0]
+    assert s.run("length(all.equal(list(), identity)) == 3")?.nums == [1.0]
+    assert s.run("L0 <- structure(setNames(logical(), character()), class = 'Logi'); identical(L0, eval(parse(text = deparse(L0))))")?.nums == [1.0]
+    assert s.run("abc <- setNames(letters[1:4], c('one', 'recursive', 'use.names', 'four')); identical(abc, eval(parse(text = deparse(abc))))")?.nums == [1.0]
+    assert s.run("en0 <- setNames(0L, ''); identical(en0, eval(parse(text = deparse(en0))))")?.nums == [1.0]
+    assert s.run("identical(y ~ f(x), eval(parse(text = deparse(y ~ f(x)))), ignore.environment = TRUE)")?.nums == [1.0]
+    assert s.run("XXL <- c(1:9, c(-1, 1) * 1e300); sum(suppressWarnings(hist(XXL, 'FD', plot = FALSE))$$counts) == length(XXL)")?.nums == [1.0]
+}
