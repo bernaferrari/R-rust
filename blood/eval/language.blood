@@ -396,7 +396,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                     sym
                 }
                 if want_quote { "quote($t)" } else { t }
-            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List) {
+            } else if name == "deparse" && (((x.kind is .Language | .Expression) && !x.items.is_empty() && x.bytecode.is_none()) || x.kind == .List || (want_digits17 && x.kind is .Double | .Complex)) {
                 dput_formatted_bt_d17(x, cutoff, show_attrs, want_quote, true, backtick, want_digits17)
             } else {
                 let t = deparse_value(x)

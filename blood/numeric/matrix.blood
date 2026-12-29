@@ -228,6 +228,9 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
         }
         return out
     }
+    if x.classes.contains("data.frame") {
+        return matrix_axis(name, as_data_matrix(x)?, args, names)?
+    }
     if x.dim.len() < 2 { fail Error { message: "'x' must be an array of at least two dimensions" } }
     if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
     let remove = math_arg(args, names, "na.rm", 1, 0.0)? != 0.0

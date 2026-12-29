@@ -171,6 +171,13 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ns.symbols.push("supsmu")
                 continue
             }
+            if ns.name == "stats" && key == "setNames" {
+                let sn_src = "function(object = nm, nm) { names(object) <- nm; object }"
+                let snfun = eval_text(mut s, ns.scope, sn_src)?
+                store_local(mut s, ns.scope, "setNames", move snfun)?
+                if !ns.symbols.contains("setNames") { ns.symbols.push("setNames") }
+                continue
+            }
             let x = lookup_symbol(mut s,2,key,false)?
             if ns.name != "base" && ns.name != "compiler" && x.kind == .Builtin &&
                 !(key is "?" | "help" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |

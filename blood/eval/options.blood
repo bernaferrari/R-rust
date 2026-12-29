@@ -121,6 +121,9 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         let measure = if relative { "relative" } else { "absolute" }
         return string("Mean $measure difference: ${decimal(difference, 7)}")
     }
+    if a.kind == .Closure && b.kind == .Closure {
+        return if deparse_value(a) == deparse_value(b) { logical(true) } else { string("Functions differ") }
+    }
     if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
     let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?
     let distance: f64 = 0.0

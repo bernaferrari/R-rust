@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_file_builtin(name: str) -> bool {
-    socket_name(name) || name is "pipe" | "fifo" | "scan" | "file" | "gzfile" | "bzfile" | "xzfile" | "url" | "open" | "close" | "close.connection" | "isOpen" | "flush" |
+    socket_name(name) || name is "pipe" | "fifo" | "scan" | "file" | "gzfile" | "bzfile" | "xzfile" | "url" | "open" | "close" | "close.connection" | "closeAllConnections" | "isOpen" | "flush" |
         "pushBack" | "clearPushBack" | "pushBackLength" | "rawConnection" | "rawConnectionValue" |
         "seek" | "isSeekable" | "truncate" | "isIncomplete" | "getConnection" |
         "readBin" | "writeBin" | "readLines" | "writeLines" | "readChar" | "writeChar" |
