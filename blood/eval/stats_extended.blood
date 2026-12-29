@@ -1069,8 +1069,8 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                         col_names.push("cov.r")
                         col_names.push("cook.d")
                         col_names.push("hat")
-                        mat.nums = Vec.with_capacity(n * cols * m)
-                        is_inf.nums = Vec.with_capacity(n * cols * m)
+                        mat.nums = Vec.filled(n * m * cols, 0.0)
+                        is_inf.nums = Vec.filled(n * m * cols, 0.0)
                     }
                     let dff_thr = 3.0 * (p.to_f64() / std.num.max(1, n - p).to_f64()).sqrt()
                     let cov_thr = 3.0 * p.to_f64() / std.num.max(1, n - p).to_f64()
@@ -1078,39 +1078,45 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     for j in 0..p {
                         for i in 0..n {
                             let v = dfb.nums[i + j * n]
-                            mat.nums.push(v)
-                            is_inf.nums.push(if v.abs() > 1.0 { 1.0 } else { 0.0 })
+                            let idx = i + k * n + j * n * m
+                            mat.nums[idx] = v
+                            is_inf.nums[idx] = if v.abs() > 1.0 { 1.0 } else { 0.0 }
                         }
                     }
                     for i in 0..n {
                         let v = dff.nums[i]
-                        mat.nums.push(v)
-                        is_inf.nums.push(if v.abs() > dff_thr { 1.0 } else { 0.0 })
+                        let idx = i + k * n + p * n * m
+                        mat.nums[idx] = v
+                        is_inf.nums[idx] = if v.abs() > dff_thr { 1.0 } else { 0.0 }
                     }
                     for i in 0..n {
                         let v = covr.nums[i]
-                        mat.nums.push(v)
-                        is_inf.nums.push(if (1.0 - v).abs() > cov_thr { 1.0 } else { 0.0 })
+                        let idx = i + k * n + (p + 1) * n * m
+                        mat.nums[idx] = v
+                        is_inf.nums[idx] = if (1.0 - v).abs() > cov_thr { 1.0 } else { 0.0 }
                     }
                     for i in 0..n {
                         let v = cook.nums[i]
-                        mat.nums.push(v)
-                        is_inf.nums.push(if v > 1.0 { 1.0 } else { 0.0 })
+                        let idx = i + k * n + (p + 2) * n * m
+                        mat.nums[idx] = v
+                        is_inf.nums[idx] = if v > 1.0 { 1.0 } else { 0.0 }
                     }
                     for i in 0..n {
                         let v = hat.nums[i]
-                        mat.nums.push(v)
-                        is_inf.nums.push(if v > hat_thr { 1.0 } else { 0.0 })
+                        let idx = i + k * n + (p + 3) * n * m
+                        mat.nums[idx] = v
+                        is_inf.nums[idx] = if v > hat_thr { 1.0 } else { 0.0 }
                     }
                 }
-                mat.dim = [n, cols, m]
-                is_inf.dim = [n, cols, m]
+                mat.dim = [n, m, cols]
+                is_inf.dim = [n, m, cols]
+                let dn_resp = if resp_names.is_empty() { Value {} } else { Value { kind: .Character, strings: resp_names } }
                 let dn = Value {
                     kind: .List,
                     items: [
                         Value { kind: .Character, strings: row_names },
+                        dn_resp,
                         Value { kind: .Character, strings: col_names },
-                        Value { kind: .Character, strings: resp_names },
                     ],
                 }
                 mat.attrs.insert("dimnames", dn.clone())

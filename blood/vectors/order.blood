@@ -440,9 +440,20 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         }
         for i in 0..n { indices.push(if stride == 0 { NA_INDEX } else { (i % stride) / each }) }
     } else if argument(names, "times", 1) is .Some(k) {
-        let times = args[k]
+        let times = args[k].clone()
+        if times.kind == .List {
+            let coerced = Value { kind: .Double, nums: Vec.with_capacity(times.items.len()) }
+            for item in times.items {
+                if item.len() != 1 || !item.is_numeric() || item.is_na(0) {
+                    fail Error { message: "invalid 'times' argument" }
+                }
+                coerced.nums.push(item.numeric_at(0))
+            }
+            times = move coerced
+        }
         if times.len() == 1 {
-            let value = checked_length(numeric_arg(args, names, "times", 1, -1.0)) catch {
+            if !times.is_numeric() || times.is_na(0) { fail Error { message: "invalid 'times' argument" } }
+            let value = checked_length(times.numeric_at(0)) catch {
                 Error { .. } => fail Error { message: "invalid 'times' argument" }
             }
             if value > 0 && stride > MAX_LENGTH / value { fail Error { message: "vector too large" } }

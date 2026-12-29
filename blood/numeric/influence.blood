@@ -47,6 +47,127 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
             } else { r }
         } else { r }
     }
+    if !raw && residuals.dim.len() == 2 && residuals.dim[0] == q.n && residuals.dim[1] >= 1 {
+        if !finite_design(residuals) {
+            fail Error { message: "invalid residuals or multiple responses" }
+        }
+        let n = q.n
+        let m = residuals.dim[1]
+        let k = q.rank
+        let df = (n - k).to_f64()
+        let row_labels = axis_labels(residuals, 0)
+        let resp_labels = axis_labels(residuals, 1)
+        let thin = if k == 0 { Value { kind: .Double, dim: [n, 0] } } else { q_matrix(q, k)? }
+        let hat = Value { kind: .Double, nums: Vec.with_capacity(n), names: row_labels.clone() }
+        for i in 0..n {
+            let h: f64 = 0.0
+            for j in 0..k {
+                let a = thin.nums[i + j * n]
+                h += a * a
+            }
+            if h > 1.0 - 1e-7 { h = 1.0 }
+            hat.nums.push(h)
+        }
+        if name == "hatvalues" { return hat }
+        let rss_vec: Vec<f64> = Vec.with_capacity(m)
+        let sigma = Value { kind: .Double, dim: [n, m], nums: Vec.with_capacity(n * m) }
+        for r in 0..m {
+            let rss_r: f64 = 0.0
+            for i in 0..n {
+                let e = residuals.nums[i + r * n]
+                rss_r += e * e
+            }
+            rss_vec.push(rss_r)
+            for i in 0..n {
+                let e = residuals.nums[i + r * n]
+                let h = hat.nums[i]
+                if df <= 1.0 { append_na(mut sigma) }
+                else {
+                    let deletion_rss = if h == 1.0 { rss_r } else { (rss_r - e * e / (1.0 - h)).max(0.0) }
+                    sigma.nums.push((deletion_rss / (df - 1.0)).sqrt())
+                }
+            }
+        }
+        label_matrix(mut sigma, row_labels.clone(), resp_labels.clone())
+        if name == "dfbeta" || name == "dfbetas" || name == "influence" || name == "lm.influence" {
+            let include = math_flag(args, names, "do.coef", true)?
+            if !include && (name == "influence" || name == "lm.influence") {
+                return Value { kind: .List, names: ["hat", "sigma", "wt.res"], items: [hat, sigma, residuals] }
+            }
+            let inv = if k == 0 { Value { kind: .Double, dim: [0, 0] } } else { inverse_triangle(q)? }
+            let inv_rqtt = if k == 0 { Value { kind: .Double, dim: [n, 0] } } else { matrix_product("tcrossprod", thin, inv)? }
+            let col_labels = axis_labels(q.packed, 1)
+            if col_labels.len() > k { col_labels.truncate(k) }
+            let dn_row = if row_labels.is_empty() { Value {} } else { Value { kind: .Character, strings: row_labels.clone() } }
+            let dn_col = if col_labels.is_empty() { Value {} } else { Value { kind: .Character, strings: col_labels.clone() } }
+            let dn_resp = if resp_labels.is_empty() { Value {} } else { Value { kind: .Character, strings: resp_labels.clone() } }
+            if name == "dfbetas" {
+                let norms: Vec<f64> = Vec.with_capacity(k)
+                for j in 0..k {
+                    let nm: f64 = 0.0
+                    for t in j..k {
+                        let z = inv.nums[j + t * k]
+                        nm += z * z
+                    }
+                    norms.push(nm.sqrt())
+                }
+                let out_nums: Vec<f64> = Vec.with_capacity(n * m * k)
+                for j in 0..k {
+                    for r in 0..m {
+                        for i in 0..n {
+                            let h = hat.nums[i]
+                            if h == 1.0 { out_nums.push(0.0) }
+                            else {
+                                out_nums.push(inv_rqtt.nums[i + j * n] * residuals.nums[i + r * n] / ((1.0 - h) * sigma.nums[i + r * n] * norms[j]))
+                            }
+                        }
+                    }
+                }
+                let out = Value { kind: .Double, dim: [n, m, k], nums: out_nums }
+                if !row_labels.is_empty() || !resp_labels.is_empty() || !col_labels.is_empty() {
+                    out.attrs.insert("dimnames", Value { kind: .List, items: [dn_row, dn_resp, dn_col] })
+                }
+                return out
+            }
+            let coef_nums: Vec<f64> = Vec.with_capacity(n * k * m)
+            for r in 0..m {
+                for j in 0..k {
+                    for i in 0..n {
+                        let h = hat.nums[i]
+                        if h == 1.0 { coef_nums.push(0.0) }
+                        else {
+                            coef_nums.push(inv_rqtt.nums[i + j * n] * residuals.nums[i + r * n] / (1.0 - h))
+                        }
+                    }
+                }
+            }
+            let coefficients = Value { kind: .Double, dim: [n, k, m], nums: coef_nums }
+            if !row_labels.is_empty() || !col_labels.is_empty() || !resp_labels.is_empty() {
+                coefficients.attrs.insert("dimnames", Value { kind: .List, items: [dn_row, dn_col, dn_resp] })
+            }
+            if name == "dfbeta" { return coefficients }
+            return Value { kind: .List, names: ["hat", "coefficients", "sigma", "wt.res"], items: [hat, coefficients, sigma, residuals] }
+        }
+        let output = Value { kind: .Double, dim: [n, m], nums: Vec.with_capacity(n * m) }
+        for r in 0..m {
+            let variance = rss_vec[r] / df
+            for i in 0..n {
+                let h = hat.nums[i]
+                let e = residuals.nums[i + r * n]
+                let s = sigma.nums[i + r * n]
+                let value = match name {
+                    "covratio" => (s * s / variance).pow(k.to_f64()) / (1.0 - h)
+                    "rstudent" => e / (s * (1.0 - h).sqrt())
+                    "rstandard" => e / (variance * (1.0 - h)).sqrt()
+                    "dffits" => e * h.sqrt() / ((1.0 - h) * s)
+                    _ => e * e * h / (k.to_f64() * variance * (1.0 - h) * (1.0 - h))
+                }
+                output.nums.push(value)
+            }
+        }
+        label_matrix(mut output, row_labels, resp_labels)
+        return output
+    }
     if residuals.len() != q.n || !finite_design(residuals) {
         fail Error { message: "invalid residuals or multiple responses" }
     }

@@ -134,9 +134,18 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
     let slots: Vec<u64> = []
     let has_ordered = false
     let ref_ord_slot: u64 = 0
+    let has_posixlt = false
     for i in 0..args.len() {
         if names[i] == "na.rm" || (name == "range" && names[i] == "finite") { continue }
         let x = args[i]
+        if parallel && x.classes.contains("POSIXlt") {
+            has_posixlt = true
+            let lx = cal_lt_length(x)
+            n = std.num.max(n, lx)
+            empty = empty || lx == 0
+            slots.push(i)
+            continue
+        }
         if parallel && x.classes.contains("ordered") {
             if !has_ordered { ref_ord_slot = i; has_ordered = true }
             n = std.num.max(n, x.len())
@@ -287,6 +296,27 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
         }
         return mmm
     }
+    if parallel && has_posixlt {
+        let x0 = args[slots[0]]
+        let tz = cal_attr(x0, "tzone", "")
+        let tz_eff = if tz.is_empty() { "UTC" } else { tz }
+        let ct_args: Vec<Value> = []
+        let ct_names: Vec<str> = []
+        for k in slots {
+            if args[k].classes.contains("POSIXlt") {
+                ct_args.push(cal_from_lt(args[k], cal_attr(args[k], "tzone", tz_eff)))
+            } else {
+                ct_args.push(args[k].clone())
+            }
+            ct_names.push("")
+        }
+        let ct_res = checked_extremes(name, ct_args, ct_names, remove, mut empty_result)?
+        let lt_res = cal_to_lt(ct_res, tz_eff)
+        if x0.attrs.lookup("tzone") is .Some(tz_attr) {
+            lt_res.attrs.insert("tzone", tz_attr)
+        }
+        return lt_res
+    }
     if parallel && empty {
         if args[slots[0]].len() == 0 && !args[slots[0]].classes.is_empty() {
             return args[slots[0]].clone()
@@ -294,11 +324,18 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
         return Value { kind }
     }
     let out = Value { kind }
-    if parallel && args[slots[0]].len() == n {
-        let x = args[slots[0]]
-        out.names = x.names.clone()
-        out.dim = x.dim.clone()
-        out.attrs = x.attrs.clone()
+    if parallel {
+        let x0 = args[slots[0]]
+        if x0.len() == n {
+            out.names = x0.names.clone()
+            out.dim = x0.dim.clone()
+            out.attrs = x0.attrs.clone()
+        }
+        if x0.classes.contains("POSIXct") || x0.classes.contains("Date") || x0.classes.contains("difftime") {
+            out.classes = x0.classes.clone()
+            if x0.attrs.lookup("tzone") is .Some(tz) { out.attrs.insert("tzone", tz) }
+            if x0.attrs.lookup("units") is .Some(u) { out.attrs.insert("units", u) }
+        }
     }
     let m: u64 = if parallel { n } else if name == "range" { 2 } else { 1 }
     for i in 0..m {

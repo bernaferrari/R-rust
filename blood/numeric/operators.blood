@@ -361,7 +361,13 @@ priv fn math_unary(op: str, x: Value) -> Value fails { Error } {
         fail Error { message: "invalid argument to unary operator" }
     }
     let kind: Type = if op == "!" { .Logical } else if x.kind == .Logical { .Integer } else { x.kind }
-    let out = numeric_like(x, kind)
+    let out = if x.kind == kind {
+        numeric_like(x, kind)
+    } else {
+        let v = Value { kind, names: x.names.clone(), dim: x.dim.clone(), nums: Vec.with_capacity(x.len()) }
+        if x.attrs.lookup("dimnames") is .Some(dn) { v.attrs.insert("dimnames", dn) }
+        v
+    }
     for i in 0..x.len() {
         let n = x.nums[i]
         let im = if x.kind == .Complex { x.imag[i] } else { 0.0 }

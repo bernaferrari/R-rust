@@ -29,7 +29,10 @@ priv fn series_math(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
     }
     let .Some(result) = numeric(name,data,names)? else { fail Error { message: "unknown time series operation" } }
     let out = result.clone()
-    if out.len() == data[source].len() {
+    let unary_coerced = args.len() == 1 &&
+        ((name == "!" && data[0].kind != .Logical && data[0].kind != .Raw) ||
+         ((name == "+" || name == "-") && data[0].kind == .Logical))
+    if !unary_coerced && out.len() == data[source].len() {
         out.classes = data[source].classes.clone()
         out.attrs.insert("tsp",attribute(data[source],"tsp"))
     }

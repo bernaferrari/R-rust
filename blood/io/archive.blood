@@ -163,6 +163,9 @@ priv fn unz_connection(mut fs: Files, zip_path: str, member: str, mode: str) -> 
 }
 
 priv fn gzcon_connection(mut fs: Files, con: Value) -> Value fails { Error } {
+    if con.classes.contains("textConnection") {
+        fail Error { message: "'con' is not a file or raw connection" }
+    }
     let id = handle(fs, con)?
     let c = fs.connections[id].clone()
     let .Some(entry) = c.entry else { fail Error { message: "gzcon requires an open connection" } }
