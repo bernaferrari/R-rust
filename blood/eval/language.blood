@@ -811,7 +811,13 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     if has_struct { db_push(mut db, "structure(") }
     let lift_names = has_struct && !(x.kind is .List) && !x.names.is_empty() && x.names.len() == x.len() && (is_dput_int_seq(x) || x.name_na.contains(true))
     if x.kind is .List {
-        let head = if x.pairlist { "pairlist(" } else { "list(" }
+        let has_missing_arg = false
+        if x.pairlist {
+            for item in x.items {
+                if item.kind == .Missing { has_missing_arg = true; break }
+            }
+        }
+        let head = if has_missing_arg { "as.pairlist(alist(" } else if x.pairlist { "pairlist(" } else { "list(" }
         db_push(mut db, head)
         let lbreak = false
         for i in 0..x.items.len() {
@@ -852,7 +858,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         if lbreak {
             db.indent -= 1
         }
-        db_push(mut db, ")")
+        db_push(mut db, if has_missing_arg { "))" } else { ")" })
     } else if x.kind == .Expression {
         let saved_q = db.quote_expressions
         db.quote_expressions = false

@@ -397,6 +397,10 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
 // Monotone inversion. A discrete quantile is the *smallest* integer
 // meeting the probability, not a rounded continuous solution.
 pub fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
+    law.invert_tol(target, lower, 1.5e-14)
+}
+
+pub fn Law.invert_tol(law: Law, target: f64, lower: bool, discrete_tol: f64) -> f64 {
     let discrete = law.discrete()
     let start = if law.family == .Hypergeometric { std.num.max(0.0, law.c - law.b) } else { 0.0 }
     let stop = match law.family {
@@ -412,7 +416,7 @@ pub fn Law.invert(law: Law, target: f64, lower: bool) -> f64 {
     }
     let lo = if discrete { start - 1.0 } else { start }
     let hi = if stop.is_finite() { stop } else { 1.0 }
-    let tolerance = if discrete { 1.5e-14 } else { 0.0 }
+    let tolerance = if discrete { discrete_tol } else { 0.0 }
     if stop.is_infinite() {
         loop {
             let p = law.probability(hi, lower)
@@ -501,7 +505,16 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
         },
         .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
         .Geometric if a == 1.0 => 0.0,
-        _ => law.invert(std.num.min(below, above), below <= above),
+        _ => {
+            let target = std.num.min(below, above)
+            let use_lower = below <= above
+            if law.discrete() && !logged && !use_lower && target < 0.0 {
+                let tol = std.num.min(0.1, std.num.max(1.5e-14, 16.0 * std.f64.EPSILON * (-target).exp()))
+                law.invert_tol(target, use_lower, tol)
+            } else {
+                law.invert(target, use_lower)
+            }
+        },
     }
 }
 

@@ -1,6 +1,116 @@
 namespace rblood
 
 // Additional stats/base/utils helpers routed from standard_extra_builtin.
+priv fn set_named_slot(mut list: Value, key: str, move val: Value) {
+    let idx = name_index(list.names, key, false)
+    if idx < list.items.len() {
+        list.items[idx] = move val
+    } else {
+        list.names.push(key.clone())
+        list.items.push(move val)
+    }
+}
+
+priv fn attach_family_closures(mut s: Runtime, mut fam: Value, is_family: bool) fails { Error, Jump } {
+    let link_key = if is_family { "link" } else { "name" }
+    let li = name_index(fam.names, link_key, false)
+    let link = if li < fam.items.len() { fam.items[li].text(0) } else { "identity" }
+    let (linkfun_src, linkinv_src, mu_eta_src, valideta_src) = match link {
+        "log" => (
+            "function(mu) log(mu)",
+            "function(eta) pmax(exp(eta), .Machine$$double.eps)",
+            "function(eta) pmax(exp(eta), .Machine$$double.eps)",
+            "function(eta) TRUE"
+        ),
+        "logit" => (
+            "function(mu) log(mu / (1 - mu))",
+            "function(eta) { eps <- .Machine$$double.eps; pmin(pmax(1 / (1 + exp(-eta)), eps), 1 - eps) }",
+            "function(eta) { p <- 1 / (1 + exp(-eta)); pmax(p * (1 - p), .Machine$$double.eps) }",
+            "function(eta) TRUE"
+        ),
+        "probit" => (
+            "function(mu) qnorm(mu)",
+            "function(eta) { eps <- .Machine$$double.eps; pmin(pmax(pnorm(eta), eps), 1 - eps) }",
+            "function(eta) pmax(dnorm(eta), .Machine$$double.eps)",
+            "function(eta) TRUE"
+        ),
+        "cloglog" => (
+            "function(mu) log(-log(1 - mu))",
+            "function(eta) { eps <- .Machine$$double.eps; pmin(pmax(-expm1(-exp(eta)), eps), 1 - eps) }",
+            "function(eta) pmax(exp(eta - exp(eta)), .Machine$$double.eps)",
+            "function(eta) TRUE"
+        ),
+        "cauchit" => (
+            "function(mu) qcauchy(mu)",
+            "function(eta) { eps <- .Machine$$double.eps; pmin(pmax(pcauchy(eta), eps), 1 - eps) }",
+            "function(eta) pmax(dcauchy(eta), .Machine$$double.eps)",
+            "function(eta) TRUE"
+        ),
+        "inverse" => (
+            "function(mu) 1 / mu",
+            "function(eta) 1 / eta",
+            "function(eta) -1 / (eta^2)",
+            "function(eta) all(is.finite(eta)) && all(eta != 0)"
+        ),
+        "sqrt" => (
+            "function(mu) sqrt(mu)",
+            "function(eta) eta^2",
+            "function(eta) 2 * eta",
+            "function(eta) TRUE"
+        ),
+        "1/mu^2" => (
+            "function(mu) 1 / mu^2",
+            "function(eta) 1 / sqrt(eta)",
+            "function(eta) -1 / (2 * eta^1.5)",
+            "function(eta) all(is.finite(eta)) && all(eta > 0)"
+        ),
+        _ => (
+            "function(mu) mu",
+            "function(eta) eta",
+            "function(eta) rep.int(1, length(eta))",
+            "function(eta) TRUE"
+        ),
+    }
+    set_named_slot(mut fam, "linkfun", eval_text(mut s, 2, linkfun_src)?)
+    set_named_slot(mut fam, "linkinv", eval_text(mut s, 2, linkinv_src)?)
+    set_named_slot(mut fam, "mu.eta", eval_text(mut s, 2, mu_eta_src)?)
+    set_named_slot(mut fam, "valideta", eval_text(mut s, 2, valideta_src)?)
+    if is_family {
+        let fi = name_index(fam.names, "family", false)
+        let fname = if fi < fam.items.len() { fam.items[fi].text(0) } else { "gaussian" }
+        let (var_src, dev_src, validmu_src) = match fname {
+            "binomial" | "quasibinomial" => (
+                "function(mu) mu * (1 - mu)",
+                "function(y, mu, wt) 2 * wt * (ifelse(y == 0, 0, y * log(y / mu)) + ifelse(y == 1, 0, (1 - y) * log((1 - y) / (1 - mu))))",
+                "function(mu) all(is.finite(mu)) && all(mu > 0 & mu < 1)"
+            ),
+            "poisson" | "quasipoisson" => (
+                "function(mu) mu",
+                "function(y, mu, wt) { r <- mu * wt; p <- which(y > 0); r[p] <- (wt * (y * log(y / mu) - (y - mu)))[p]; 2 * r }",
+                "function(mu) all(is.finite(mu)) && all(mu > 0)"
+            ),
+            "Gamma" => (
+                "function(mu) mu^2",
+                "function(y, mu, wt) -2 * wt * (log(ifelse(y == 0, 1, y / mu)) - (y - mu) / mu)",
+                "function(mu) all(is.finite(mu)) && all(mu > 0)"
+            ),
+            "inverse.gaussian" => (
+                "function(mu) mu^3",
+                "function(y, mu, wt) wt * ((y - mu)^2) / (y * mu^2)",
+                "function(mu) all(is.finite(mu)) && all(mu > 0)"
+            ),
+            _ => (
+                "function(mu) rep.int(1, length(mu))",
+                "function(y, mu, wt) wt * ((y - mu)^2)",
+                "function(mu) TRUE"
+            ),
+        }
+        set_named_slot(mut fam, "variance", eval_text(mut s, 2, var_src)?)
+        set_named_slot(mut fam, "dev.resids", eval_text(mut s, 2, dev_src)?)
+        set_named_slot(mut fam, "validmu", eval_text(mut s, 2, validmu_src)?)
+    }
+}
+
 priv fn stats_helper_name(name: str) -> bool {
     name is "na.contiguous" | "na.pass" | "na.fail" | "offset" | "C" |
         "bindtextdomain" | "localeToCharset" | "hat" | "inverse.gaussian" |
@@ -98,19 +208,23 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "inverse.gaussian" => {
             let link = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "1/mu^2" }
-            return Value {
+            let fam = Value {
                 kind: .List, classes: ["family"],
                 names: ["family", "link"],
                 items: [string("inverse.gaussian"), string(link)],
             }
+            attach_family_closures(mut s, mut fam, true)?
+            return fam
         }
         "quasi" => {
             let link = if argument(names, "link", 0) is .Some(i) && args[i].kind == .Character { args[i].text(0) } else { "identity" }
-            return Value {
+            let fam = Value {
                 kind: .List, classes: ["family"],
                 names: ["family", "link"],
                 items: [string("quasi"), string(link)],
             }
+            attach_family_closures(mut s, mut fam, true)?
+            return fam
         }
         "power" => {
             let lam = if !args.is_empty() && args[0].is_numeric() { args[0].numeric_at(0) } else { 1.0 }

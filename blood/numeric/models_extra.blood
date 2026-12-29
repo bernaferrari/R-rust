@@ -183,11 +183,13 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "make.link" => {
             let link = if args.is_empty() { "identity" } else { args[0].text(0) }
-            return Value {
+            let obj = Value {
                 kind: .List, classes: ["link-glm"],
-                names: ["name", "linkfun", "linkinv", "mu.eta"],
-                items: [string(link), string(link), string(link), string(link)],
+                names: ["name", "linkfun", "linkinv", "mu.eta", "valideta"],
+                items: [string(link), Value {}, Value {}, Value {}, Value {}],
             }
+            attach_family_closures(mut s, mut obj, false)?
+            return obj
         }
         "dmultinom" => {
             let x = numeric_slice(args[0])

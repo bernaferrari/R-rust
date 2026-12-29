@@ -161,6 +161,50 @@ priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         s.visible = false
         return Value {}
     }
+    if name == "showConnections" {
+        let show_all = io_flag(args, names, "all", 0, false)
+        let row_ids: Vec<str> = []
+        let desc: Vec<str> = []
+        let cls: Vec<str> = []
+        let modes: Vec<str> = []
+        let texts: Vec<str> = []
+        let opens: Vec<str> = []
+        let reads: Vec<str> = []
+        let writes: Vec<str> = []
+        let start_id: u64 = if show_all { 0 } else { 3 }
+        for id in start_id..s.heap.files.connections.len() {
+            let c = s.heap.files.connections[id]
+            if c.closed { continue }
+            row_ids.push(std.text.show(id))
+            desc.push(c.path.clone())
+            let c_class = if !c.codec.is_empty() { c.codec.clone() }
+                else if c.raw { "rawConnection" }
+                else if c.text { "textConnection" }
+                else if id < 3 { "terminal" }
+                else { "file" }
+            cls.push(c_class)
+            modes.push(c.mode.clone())
+            texts.push(if c.mode.contains("b") || c.raw { "binary" } else { "text" })
+            let is_open = id < 3 || c.entry.is_some()
+            opens.push(if is_open { "opened" } else { "closed" })
+            reads.push(if id == 0 || connection_can_read(c.mode) { "yes" } else { "no" })
+            writes.push(if id == 1 || id == 2 || connection_can_write(c.mode) { "yes" } else { "no" })
+        }
+        let nrow = row_ids.len()
+        let data: Vec<str> = Vec.with_capacity(nrow * 7)
+        for v in desc { data.push(v.clone()) }
+        for v in cls { data.push(v.clone()) }
+        for v in modes { data.push(v.clone()) }
+        for v in texts { data.push(v.clone()) }
+        for v in opens { data.push(v.clone()) }
+        for v in reads { data.push(v.clone()) }
+        for v in writes { data.push(v.clone()) }
+        let out = Value { kind: .Character, dim: [nrow, 7], strings: data }
+        let rnames = if nrow == 0 { Value {} } else { Value { kind: .Character, strings: row_ids } }
+        let cnames = Value { kind: .Character, strings: ["description", "class", "mode", "text", "isopen", "can read", "can write"] }
+        out.attrs.insert("dimnames", Value { kind: .List, items: [rnames, cnames] })
+        return out
+    }
     if name is "close" | "close.connection" && !args.is_empty() && args[0].classes.contains("txtProgressBar") {
         let kill_i = name_index(args[0].names, "kill", false)
         if kill_i < args[0].items.len() {

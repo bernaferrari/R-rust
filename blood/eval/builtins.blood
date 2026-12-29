@@ -1449,6 +1449,12 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 return value
             }
             let res = numeric(name, args, names)?
+            if name is "gaussian" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" &&
+                res is .Some(fam) && fam.classes.contains("family") {
+                let fam_copy = fam.clone()
+                attach_family_closures(mut s, mut fam_copy, true)?
+                return fam_copy
+            }
             if name == "chol" && res is .Some(m) && m.attrs.get_view("rank") is .Some(rk) && m.dim.len() == 2 && rk.numeric_at(0) < m.dim[0].to_f64() {
                 signal(mut s, "warning", "the matrix is either rank-deficient or not positive definite")?
             }

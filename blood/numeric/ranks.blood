@@ -52,7 +52,7 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let (a,b) = test_samples(args[0],y,paired,paired)?
     let signed = wilcox && (paired || y.kind == .Null)
     if a.is_empty() || (!signed && b.is_empty()) { fail Error { message: "not enough observations" } }
-    if math_flag(args,names,"conf.int",false)? { fail Error { message: "rank confidence intervals are unavailable" } }
+    let want_ci = math_flag(args,names,"conf.int",false)?
     let mu = if wilcox { math_arg(args,names,"mu",3,0.0)? } else { 0.0 }
     if !mu.is_finite() { fail Error { message: "invalid location shift" } }
     let values: Vec<f64> = []
@@ -118,6 +118,56 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let statistic = if signed { named_stat("V",observed) }
         else { named_stat("W",observed-m.to_f64()*(m+1).to_f64()*0.5) }
     let fit = hypothesis(method,move statistic,Value {},p)
+    if want_ci {
+        let diffs: Vec<f64> = []
+        if signed {
+            if a.len() > 500 { fail Error { message: "sample too large for Wilcoxon confidence interval" } }
+            for i in 0..a.len() {
+                for j in i..a.len() {
+                    diffs.push(0.5 * (a[i] + a[j]))
+                }
+            }
+        } else {
+            if a.len() * b.len() > 250000 { fail Error { message: "sample too large for Wilcoxon confidence interval" } }
+            for x in a {
+                for yv in b {
+                    diffs.push(x - yv)
+                }
+            }
+        }
+        let ord = sample_order(diffs)
+        let sorted: Vec<f64> = Vec.with_capacity(ord.len())
+        for idx in ord { sorted.push(diffs[idx]) }
+        let nd = sorted.len()
+        let est = if nd % 2 == 1 { sorted[nd / 2] } else { 0.5 * (sorted[nd / 2 - 1] + sorted[nd / 2]) }
+        let alpha = tail_alpha(options)
+        let z_crit = normal_quantile(1.0 - alpha)
+        let corr = if corrected { 0.5 } else { 0.0 }
+        let mean_stat = if signed {
+            let na = a.len().to_f64()
+            na * (na + 1.0) * 0.25
+        } else {
+            a.len().to_f64() * b.len().to_f64() * 0.5
+        }
+        let sd_stat = if signed {
+            let na = a.len().to_f64()
+            (na * (na + 1.0) * (2.0 * na + 1.0) / 24.0).sqrt()
+        } else {
+            let na = a.len().to_f64()
+            let nb = b.len().to_f64()
+            (na * nb * (na + nb + 1.0) / 12.0).sqrt()
+        }
+        let lo_k = (mean_stat - z_crit * sd_stat - corr).floor()
+        let hi_k = (mean_stat + z_crit * sd_stat + corr).ceil()
+        let lo_idx: u64 = if lo_k <= 0.0 { 0 } else if lo_k >= (nd - 1).to_f64() { nd - 1 } else { lo_k.to_u64() }
+        let hi_idx: u64 = if hi_k <= 0.0 { 0 } else if hi_k >= (nd - 1).to_f64() { nd - 1 } else { hi_k.to_u64() }
+        let lo_val = if options.side == .Less { -std.f64.INFINITY } else { sorted[lo_idx] }
+        let hi_val = if options.side == .Greater { std.f64.INFINITY } else { sorted[hi_idx] }
+        let ci = Value { kind: .Double, nums: [lo_val, hi_val] }
+        ci.attrs.insert("conf.level", number(options.level))
+        model_add(mut fit, "conf.int", move ci)
+        model_add(mut fit, "estimate", named_stat(if signed { "(pseudo)median" } else { "difference in location" }, est))
+    }
     add_alternative(mut fit,options.side,named_stat(if signed { "location" } else { "location shift" },mu))
     fit
 }

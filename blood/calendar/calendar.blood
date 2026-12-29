@@ -84,16 +84,21 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         _ => {}
     }
     if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
-    for a in args {
-        if (a.classes.contains("Date") || a.classes.contains("POSIXct") || a.classes.contains("difftime")) && !a.is_numeric() {
-            fail Error { message: "invalid date-time vector" }
-        }
-        if a.classes.contains("POSIXlt") && (a.kind != .List || a.items.len() < 6) {
-            fail Error { message: "invalid POSIXlt structure" }
+    let x_idx: u64 = if name == "as.character.POSIXt" {
+        if argument(names, "x", 0) is .Some(xi) { xi } else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    } else { 0 }
+    if name != "as.character.POSIXt" {
+        for a in args {
+            if (a.classes.contains("Date") || a.classes.contains("POSIXct") || a.classes.contains("difftime")) && !a.is_numeric() {
+                fail Error { message: "invalid date-time vector" }
+            }
+            if a.classes.contains("POSIXlt") && (a.kind != .List || a.items.len() < 6) {
+                fail Error { message: "invalid POSIXlt structure" }
+            }
         }
     }
     if cal_op(name) { return cal_operator(name,args,session,today)? }
-    let x = args[0]
+    let x = args[x_idx]
     let default_zone = cal_attr(x,"tzone",session)
     if name == ".POSIXlt" {
         let out = x.clone()
@@ -167,6 +172,115 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
             let out = format_vector("format",[plain],[""])?
             let units = cal_attr(x,"units","secs")
             for i in 0..out.len() { out.strings[i].push(" $units") }
+            return out
+        }
+        if op == "as.character" && (x.classes.contains("POSIXt") || x.classes.contains("POSIXct") || x.classes.contains("POSIXlt")) {
+            let dig_idx = if name == "as.character.POSIXt" {
+                if x_idx == 0 { argument(names, "digits", 1) } else { argument(names, "digits", 0) }
+            } else { argument(names, "digits", std.u64.MAX) }
+            let digits_opt: Option<u64> = if dig_idx is .Some(di) && args[di].is_numeric() && args[di].len() > 0 && !args[di].is_na(0) {
+                let dv = args[di].numeric_at(0)
+                .Some(if dv < 0.0 { 0 } else if dv > 15.0 { 15 } else { dv.trunc().to_u64() })
+            } else { .None }
+            let out_dec = if argument(names, "OutDec", std.u64.MAX) is .Some(oi) && args[oi].kind == .Character && args[oi].len() > 0 {
+                args[oi].text(0)
+            } else { "." }
+            let is_lt = x.classes.contains("POSIXlt")
+            let tz = if default_zone.is_empty() { session.clone() } else { default_zone.clone() }
+            let n = if is_lt { x.items[0].len() } else { x.nums.len() }
+            let has_time = false
+            for i in 0..n {
+                if is_lt {
+                    if x.items[0].is_na(i) || x.items[1].is_na(i) || x.items[2].is_na(i) { continue }
+                    let s_v = x.items[0].numeric_at(i)
+                    let m_v = x.items[1].numeric_at(i)
+                    let h_v = x.items[2].numeric_at(i)
+                    if !s_v.is_finite() { continue }
+                    if s_v != 0.0 || m_v != 0.0 || h_v != 0.0 { has_time = true; break }
+                } else {
+                    if x.is_na(i) || !cal_finite(x.nums[i]) { continue }
+                    let t = x.nums[i]
+                    if cal_mod(t.floor().to_i64() + cal_zone(tz, t).offset, 86400) != 0 || t != t.floor() {
+                        has_time = true; break
+                    }
+                }
+            }
+            let out = Value { kind: .Character }
+            for i in 0..n {
+                let year: i64 = 0
+                let month: i64 = 0
+                let day: i64 = 0
+                let hour: i64 = 0
+                let minute: i64 = 0
+                let sec: f64 = 0.0
+                if is_lt {
+                    if x.items[0].is_na(i) && !x.items[0].is_nan(i) { append_na(mut out); continue }
+                    sec = x.items[0].numeric_at(i)
+                    if sec.is_nan() { out.strings.push("NaN"); continue }
+                    if !cal_finite(sec) { out.strings.push(decimal(sec, 7)); continue }
+                    if x.items[5].is_na(i) { append_na(mut out); continue }
+                    minute = x.items[1].numeric_at(i).trunc().to_i64()
+                    hour = x.items[2].numeric_at(i).trunc().to_i64()
+                    day = x.items[3].numeric_at(i).trunc().to_i64()
+                    month = x.items[4].numeric_at(i).trunc().to_i64() + 1
+                    year = x.items[5].numeric_at(i).trunc().to_i64() + 1900
+                } else {
+                    if x.is_na(i) && !x.is_nan(i) { append_na(mut out); continue }
+                    let t = x.nums[i]
+                    if t.is_nan() { out.strings.push("NaN"); continue }
+                    if !cal_finite(t) { out.strings.push(decimal(t, 7)); continue }
+                    let zone = cal_zone(tz, t)
+                    let local = t.floor().to_i64() + zone.offset
+                    let days = cal_div(local, 86400)
+                    let date = civil_day(days)
+                    let secs_in_day = cal_mod(local, 86400)
+                    year = date.year
+                    month = date.month
+                    day = date.day
+                    hour = secs_in_day / 3600
+                    minute = (secs_in_day / 60) % 60
+                    sec = (secs_in_day % 60).to_f64() + (t - t.floor())
+                }
+                let s_text = "${std.text.show(year)}-${cal_pad(month, 2)}-${cal_pad(day, 2)}"
+                if has_time {
+                    let sec_int = sec.floor().to_i64()
+                    let frac_str = ""
+                    let max_d: u64 = if digits_opt is .Some(d) { std.num.min(d, 13) } else { 13 }
+                    if max_d > 0 {
+                        let dec = if digits_opt is .Some(d) {
+                            let scale = (10.0f64).pow(max_d.to_f64())
+                            let whole_frac = ((sec - sec.floor()) * scale + 0.5).floor().to_i64()
+                            if whole_frac >= scale.to_i64() {
+                                sec_int += 1
+                                ""
+                            } else {
+                                let fs = cal_pad(whole_frac, max_d)
+                                let end = fs.len()
+                                while end > 0 && fs.byte(end - 1) == '0' { end -= 1 }
+                                if end > 0 { fs[0..end].clone() } else { "" }
+                            }
+                        } else {
+                            let full = decimal(sec, 15)
+                            let dot = std.u64.MAX
+                            for k in 0..full.len() { if full.byte(k) == '.' { dot = k; break } }
+                            if dot < full.len() {
+                                let raw = full[(dot + 1)..full.len()]
+                                let keep = std.num.min(raw.len(), 13)
+                                let fs = raw[0..keep].clone()
+                                let end = fs.len()
+                                while end > 0 && fs.byte(end - 1) == '0' { end -= 1 }
+                                if end > 0 { fs[0..end].clone() } else { "" }
+                            } else { "" }
+                        }
+                        frac_str = dec
+                    }
+                    s_text.push(" ${cal_pad(hour, 2)}:${cal_pad(minute, 2)}:${cal_pad(sec_int, 2)}")
+                    if !frac_str.is_empty() {
+                        s_text.push("$out_dec$frac_str")
+                    }
+                }
+                out.strings.push(s_text)
+            }
             return out
         }
         let zone = string_arg(args,names,"tz",2,default_zone)
