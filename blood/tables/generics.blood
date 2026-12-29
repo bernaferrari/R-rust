@@ -21,7 +21,7 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
         }
         let rows = axis_labels(x,0)
         out.attrs.insert("row.names",if rows.is_empty() { row_numbers(n) } else { Value { kind: .Character,strings: rows } })
-    } else if x.kind == .List { out = data_frame(x.items,x.names)? }
+    } else if x.kind == .List { out = data_frame_raw(x.items,x.names,false)? }
     else {
         let label = string_arg(args,names,"optional.name",std.u64.MAX,"x")
         let col = x.clone()

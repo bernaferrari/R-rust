@@ -9,7 +9,7 @@ priv fn is_graphics_builtin(name: str) -> bool {
     (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
         "plot" | "plot.default" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
-        "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" |
+        "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" | "image" | "image.default" |
         "pretty" | "pretty.default" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
         "matplot" | "matlines" | "matpoints" | "symbols"
 }
@@ -76,6 +76,7 @@ priv fn surface_operation(mut d: PlotSurface, mut files: Files, name: str, args:
         "barplot" | "barplot.default" => return bar_plot(mut d,mut files,args,names)?
         "boxplot" | "boxplot.default" => return box_chart(mut d,mut files,args,names)?
         "pie" => return pie_chart(mut d,mut files,args,names)?
+        "image" | "image.default" => return image_chart(mut d,mut files,args,names)?
         "plot" | "plot.default" => {
             plot_series(mut d,mut files,"plot",args,names)?
             return Value {}

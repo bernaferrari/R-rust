@@ -24,10 +24,22 @@ priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: Pr
     display_value_args(mut s, env, x, path, options, depth, [], [])?
 }
 
+priv fn factor_has_dup_levels(v: Value) -> bool {
+    if !v.classes.contains("factor") { return false }
+    let seen: Set<str> = Set.new()
+    for lev in v.levels {
+        if !seen.insert(lev.clone()) { return true }
+    }
+    false
+}
+
 priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64, extra_args: Vec<Value>, extra_names: Vec<str>) fails { Error, Jump } {
     if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
     let visible = s.visible
     defer { s.visible = visible }
+    if factor_has_dup_levels(x) {
+        signal(mut s, "warning", "duplicated levels in factors are deprecated")?
+    }
     if depth != 0 {
         if x.s4 && show_formal_result(mut s,x)? { return }
         if x.classes.contains("condition") { write_condition(mut s,env,x)?; return }

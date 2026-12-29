@@ -126,6 +126,37 @@ priv fn cal_truncate(x: Value, units: str, round: bool) -> Value fails { Error }
     cal_to_lt(out,zone)
 }
 
+priv fn cal_hist_breaks(x: Value, spec: Value, monday: bool) -> Value fails { Error } {
+    let step = cal_step(spec, false)?
+    if step.months <= 0 && step.seconds <= 0.0 { fail Error { message: "invalid specification of 'breaks'" } }
+    let words = spec.text(0).split(" ")
+    let unit = words[words.len() - 1]
+    let zone = cal_attr(x, "tzone", "UTC")
+    let scale = if x.classes.contains("Date") { 86400.0 } else { 1.0 }
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for i in 0..x.nums.len() {
+        let t = x.nums[i] * scale
+        if !x.is_na(i) && cal_finite(t) { low = low.min(t); high = high.max(t) }
+    }
+    if !low.is_finite() { fail Error { message: "no non-missing arguments to min" } }
+    let start = cal_boundary(low, unit, zone, monday)?
+    if step.months == 0 && (high - start) / step.seconds >= MAX_LENGTH.to_f64() {
+        fail Error { message: "too many intervals" }
+    }
+    let cuts = Value { kind: .Double }
+    let t = start
+    while t <= high {
+        if cuts.nums.len() >= MAX_LENGTH { fail Error { message: "too many intervals" } }
+        cuts.nums.push(t / scale)
+        let next = cal_advance(start, step, cuts.nums.len().to_i64(), zone)
+        if !(next > t) { fail Error { message: "invalid interval" } }
+        t = next
+    }
+    cuts.nums.push(t / scale)
+    cuts
+}
+
 priv fn cal_cut(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 { fail Error { message: "argument \"breaks\" is missing, with no default" } }
     if args[1].kind != .Character { return cut_values(args,names)? }

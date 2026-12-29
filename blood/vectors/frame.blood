@@ -11,13 +11,17 @@ priv fn row_numbers(n: u64) -> Value {
 }
 
 priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    data_frame_raw(args, names, true)?
+}
+
+priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool) -> Value fails { Error } {
     let frame = Value { kind: .List, classes: ["data.frame"] }
     let n: u64 = 0
     let matrix_rn: Vec<str> = []
     for i in 0..args.len() {
         let name = names.get_cloned(i) ?? ""
-        if name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
-           name == "check.rows" || name == "fix.empty.names" || args[i].kind == .Null { continue }
+        if (accept_controls && (name == "row.names" || name == "stringsAsFactors" || name == "check.names" ||
+           name == "check.rows" || name == "fix.empty.names")) || args[i].kind == .Null { continue }
         if args[i].classes.contains("data.frame") {
             n = std.num.max(n, frame_rows(args[i]))
             for j in 0..args[i].items.len() {
@@ -46,11 +50,11 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
         frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
         frame.items.push(args[i].clone())
     }
-    if io_flag(args, names, "check.names", std.u64.MAX, true) {
+    if !accept_controls || io_flag(args, names, "check.names", std.u64.MAX, true) {
         let repaired = column_names(frame.names, true, true, true, ".")
         frame.names = move repaired
     }
-    let factors = io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
+    let factors = accept_controls && io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     for col in mut frame.items {
         if factors && col.kind == .Character {
             let factor = grouped_factor(col, false)?
@@ -65,7 +69,7 @@ priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
             col = move repeated
         }
     }
-    let rows = if argument(names, "row.names", std.u64.MAX) is .Some(i) && args[i].kind != .Null { args[i].clone() }
+    let rows = if accept_controls && argument(names, "row.names", std.u64.MAX) is .Some(i) && args[i].kind != .Null { args[i].clone() }
         else if !matrix_rn.is_empty() && matrix_rn.len() == n { Value { kind: .Character, strings: move matrix_rn } }
         else { row_numbers(n) }
     if rows.len() != n { fail Error { message: "row names supplied are of the wrong length" } }

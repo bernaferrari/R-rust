@@ -170,7 +170,7 @@ pub fn Law.valid(law: Law) -> bool {
         .Fisher | .Weibull => a > 0.0 && b > 0.0,
         .Poisson | .ChiSquare => a >= 0.0,
         .Binomial => a >= 0.0 && a.is_finite() && a == a.floor() && b >= 0.0 && b <= 1.0,
-        .NegativeBinomial => a >= 0.0 && b > 0.0 && b <= 1.0,
+        .NegativeBinomial => if law.c >= 0.0 { a >= 0.0 && law.c.is_finite() } else { a >= 0.0 && b > 0.0 && b <= 1.0 },
         .Geometric => a > 0.0 && a <= 1.0,
         .Hypergeometric => a >= 0.0 && b >= 0.0 && law.c >= 0.0 && law.c <= a + b &&
             a.is_finite() && b.is_finite() && a == a.floor() && b == b.floor() && law.c == law.c.floor(),
@@ -268,7 +268,28 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
             prob_log_binomial(x,a,b)
         },
         .NegativeBinomial => {
+            if law.c >= 0.0 {
+                let mu = law.c
+                if x == 0.0 && a == 0.0 { return 0.0 }
+                if a == 0.0 { return -std.f64.INFINITY }
+                if a.is_infinite() { return prob_log_poisson(x, mu) }
+                if mu == 0.0 { return log_boundary(x == 0.0) }
+                if x == 0.0 {
+                    return a * (if a < mu { (a / (a + mu)).ln() } else { (-mu / (a + mu)).log1p() })
+                }
+                if x < 1e-10 * a {
+                    let p = if a < mu { (a / (1.0 + a / mu)).ln() } else { (mu / (1.0 + mu / a)).ln() }
+                    let xx2s = if x < 1.34e154 { 0.5 * x * (x - 1.0) / a } else { x * (0.5 * x / a) }
+                    return x * p - mu - log_gamma(x + 1.0) + xx2s.log1p()
+                }
+                let p = if x < a { (-x / (a + x)).log1p() } else { (a / (a + x)).ln() }
+                return p + prob_log_binomial(a, x + a, a / (a + mu))
+            }
             if a == 0.0 { return log_boundary(x == 0.0) }
+            if x < 1e-10 * a {
+                let xx2s = if x < 1.34e154 { 0.5 * x * (x - 1.0) / a } else { x * (0.5 * x / a) }
+                return a * b.ln() + x * (a.ln() + (-b).log1p()) - log_gamma(x + 1.0) + xx2s.log1p()
+            }
             log_gamma(a + x) - log_gamma(a) - log_gamma(x + 1.0) + a * b.ln() + log_product(x, (-b).log1p())
         },
         .Geometric => if a == 1.0 { log_boundary(x == 0.0) } else { a.ln() + log_product(x, (-a).log1p()) },
@@ -675,7 +696,7 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
             }
             b = if slots[3].is_some() { values[3] } else { 1.0 / b }
         } else if family == .NegativeBinomial && slots[3].is_some() {
-            b = if values[3] < 0.0 { std.f64.NAN } else { a / (a + values[3]) }
+            b = if values[3] < 0.0 { std.f64.NAN } else if a.is_infinite() { 1.0 } else { a / (a + values[3]) }
         }
         if (family == .Wilcoxon && a * b > 10000.0) || (family == .SignedRank && a > 200.0) {
             fail Error { message: "rank distribution exceeds the exact computation limit" }
@@ -685,7 +706,8 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
             .Fisher | .Beta => values[3]
             _ => 0.0
         }
-        let law = Law { family, a, b, c: values[3], ncp }
+        let c_val = if family == .NegativeBinomial && slots[3].is_none() { -1.0 } else { values[3] }
+        let law = Law { family, a, b, c: c_val, ncp }
         let answer = if !law.valid() || x.is_nan() {
             std.f64.NAN
         } else if quantile {
