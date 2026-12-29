@@ -170,34 +170,40 @@ priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors:
 
 priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, comment_char: str, quote_chars: str, allow_escapes: bool) -> Vec<(u64, Vec<str>)> {
     let raw_rows: Vec<(u64, Vec<str>)> = []
-    let lines = source.split("\n")
     let comment_byte: u8 = if !comment_char.is_empty() { comment_char.byte(0) } else { 0 }
     let line_num: u64 = 0
-    for idx in 0..lines.len() {
-        let raw_line = lines[idx].clone()
-        if idx + 1 == lines.len() && raw_line.is_empty() { break }
-        if raw_line.ends_with("\r") { raw_line = raw_line[0..raw_line.len() - 1].clone() }
+    let pos: u64 = 0
+    let len = source.len()
+    while pos < len {
         line_num += 1
-        if line_num <= skipped { continue }
         let fields: Vec<str> = []
-        let pos: u64 = 0
-        let len = raw_line.len()
         let had_comment = false
         loop {
-            while pos < len && (raw_line.byte(pos) is ' ' | '\t') { pos += 1 }
+            while pos < len && (source.byte(pos) is ' ' | '\t') { pos += 1 }
             if pos >= len { break }
-            let b = raw_line.byte(pos)
-            if comment_byte != 0 && b == comment_byte { had_comment = true; break }
+            let b = source.byte(pos)
+            if b == '\r' {
+                pos += 1
+                if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                break
+            }
+            if b == '\n' { pos += 1; break }
+            if comment_byte != 0 && b == comment_byte {
+                had_comment = true
+                while pos < len && source.byte(pos) != '\n' { pos += 1 }
+                if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                break
+            }
             let is_quote = !quote_chars.is_empty() && quote_chars.contains(std.text.from_scalar(b.to_u32()))
             if is_quote {
                 let q = b
                 pos += 1
                 let field = ""
                 while pos < len {
-                    let cb = raw_line.byte(pos)
-                    if cb == '\\' && pos + 1 < len && (allow_escapes || raw_line.byte(pos + 1) == q || raw_line.byte(pos + 1) == '\\') {
+                    let cb = source.byte(pos)
+                    if cb == '\\' && pos + 1 < len && (allow_escapes || source.byte(pos + 1) == q || source.byte(pos + 1) == '\\') {
                         pos += 1
-                        let esc = raw_line.byte(pos)
+                        let esc = source.byte(pos)
                         pos += 1
                         match esc {
                             'n' => field.push("\n")
@@ -212,7 +218,7 @@ priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, commen
                         continue
                     }
                     if cb == q {
-                        if pos + 1 < len && raw_line.byte(pos + 1) == q {
+                        if pos + 1 < len && source.byte(pos + 1) == q {
                             field.push(std.text.from_scalar(q.to_u32()))
                             pos += 2
                             continue
@@ -220,20 +226,25 @@ priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, commen
                         pos += 1
                         break
                     }
-                    let dec = std.text.decode_char(raw_line, pos)
-                    field.push(raw_line[pos..pos + dec.len])
+                    if cb == '\n' { line_num += 1 }
+                    let dec = std.text.decode_char(source, pos)
+                    field.push(source[pos..pos + dec.len])
                     pos += dec.len
                 }
                 fields.push(move field)
             } else {
                 let field = ""
                 while pos < len {
-                    let cb = raw_line.byte(pos)
-                    if cb is ' ' | '\t' { break }
-                    if comment_byte != 0 && cb == comment_byte { had_comment = true; break }
+                    let cb = source.byte(pos)
+                    if cb is ' ' | '\t' | '\r' | '\n' { break }
+                    if comment_byte != 0 && cb == comment_byte {
+                        had_comment = true
+                        while pos < len && source.byte(pos) != '\n' { pos += 1 }
+                        break
+                    }
                     if allow_escapes && cb == '\\' && pos + 1 < len {
                         pos += 1
-                        let esc = raw_line.byte(pos)
+                        let esc = source.byte(pos)
                         pos += 1
                         match esc {
                             'n' => field.push("\n")
@@ -247,14 +258,18 @@ priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, commen
                         }
                         continue
                     }
-                    let dec = std.text.decode_char(raw_line, pos)
-                    field.push(raw_line[pos..pos + dec.len])
+                    let dec = std.text.decode_char(source, pos)
+                    field.push(source[pos..pos + dec.len])
                     pos += dec.len
                 }
                 fields.push(move field)
-                if had_comment { break }
+                if had_comment {
+                    if pos < len && source.byte(pos) == '\n' { pos += 1 }
+                    break
+                }
             }
         }
+        if line_num <= skipped { continue }
         if had_comment && fields.is_empty() { continue }
         if fields.is_empty() {
             if blank_skip { continue }

@@ -518,33 +518,82 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let x = numeric_slice(args[0])
             let degree = if args.len() >= 2 && args[1].is_numeric() { std.num.max(1, internal_natural(args[1])?) } else { 1 }
             let raw = io_flag(args, names, "raw", 3, false)
+            let coefs_arg: Option<Value> = if argument(names, "coefs", 2) is .Some(ci) && args[ci].kind == .List {
+                .Some(args[ci].clone())
+            } else { .None }
             let n = x.len()
             if n == 0 { fail Error { message: "empty input to poly" } }
             let cols: Vec<f64> = Vec.filled(n * degree, 0.0)
-            for j in 0..degree {
-                let p = (j + 1).to_f64()
-                for i in 0..n { cols[i + j * n] = x[i].pow(p) }
-            }
-            if !raw {
-                // Modified Gram-Schmidt orthogonalization
+            let saved_coefs: Option<Value> = .None
+            if raw {
                 for j in 0..degree {
-                    let mean = 0.0
-                    for i in 0..n { mean += cols[i + j * n] }
-                    mean /= n.to_f64()
-                    for i in 0..n { cols[i + j * n] -= mean }
-                    for k in 0..j {
-                        let dot = 0.0
-                        for i in 0..n { dot += cols[i + k * n] * cols[i + j * n] }
-                        for i in 0..n { cols[i + j * n] -= dot * cols[i + k * n] }
-                    }
-                    let norm2 = 0.0
-                    for i in 0..n { norm2 += cols[i + j * n] * cols[i + j * n] }
-                    let norm = if norm2 > 0.0 { norm2.sqrt() } else { 1.0 }
-                    for i in 0..n { cols[i + j * n] /= norm }
+                    let p = (j + 1).to_f64()
+                    for i in 0..n { cols[i + j * n] = x[i].pow(p) }
                 }
+            } else if coefs_arg is .Some(cv) {
+                let ai = name_index(cv.names, "alpha", false)
+                let ni = name_index(cv.names, "norm2", false)
+                if ai == NA_INDEX || ni == NA_INDEX {
+                    fail Error { message: "invalid 'coefs' argument to poly" }
+                }
+                let alpha = numeric_slice(cv.items[ai])
+                let norm2 = numeric_slice(cv.items[ni])
+                if alpha.len() < degree || norm2.len() < degree + 2 {
+                    fail Error { message: "invalid 'coefs' length in poly" }
+                }
+                let z_prev: Vec<f64> = Vec.filled(n, 1.0)
+                let z_cur: Vec<f64> = Vec.from_fn(n) { i => x[i] - alpha[0] }
+                let s0 = norm2[2].sqrt()
+                for i in 0..n { cols[i] = z_cur[i] / s0 }
+                for j in 1..degree {
+                    let ratio = norm2[j + 1] / norm2[j]
+                    let z_next: Vec<f64> = Vec.from_fn(n) { i => (x[i] - alpha[j]) * z_cur[i] - ratio * z_prev[i] }
+                    let sj = norm2[j + 2].sqrt()
+                    for i in 0..n { cols[i + j * n] = z_next[i] / sj }
+                    z_prev = move z_cur
+                    z_cur = move z_next
+                }
+                saved_coefs = .Some(cv.clone())
+            } else {
+                let alpha: Vec<f64> = []
+                let norm2: Vec<f64> = [1.0, n.to_f64()]
+                let mean: f64 = 0.0
+                for i in 0..n { mean += x[i] }
+                mean /= n.to_f64()
+                alpha.push(mean)
+                let z_prev: Vec<f64> = Vec.filled(n, 1.0)
+                let z_cur: Vec<f64> = Vec.from_fn(n) { i => x[i] - mean }
+                let n2: f64 = 0.0
+                for i in 0..n { n2 += z_cur[i] * z_cur[i] }
+                norm2.push(n2)
+                let s0 = if n2 > 0.0 { n2.sqrt() } else { 1.0 }
+                for i in 0..n { cols[i] = z_cur[i] / s0 }
+                for j in 1..degree {
+                    let num: f64 = 0.0
+                    let den = norm2[j + 1]
+                    for i in 0..n { num += x[i] * z_cur[i] * z_cur[i] }
+                    let aj = if den > 0.0 { num / den } else { 0.0 }
+                    alpha.push(aj)
+                    let ratio = if norm2[j] > 0.0 { den / norm2[j] } else { 0.0 }
+                    let z_next: Vec<f64> = Vec.from_fn(n) { i => (x[i] - aj) * z_cur[i] - ratio * z_prev[i] }
+                    let nj: f64 = 0.0
+                    for i in 0..n { nj += z_next[i] * z_next[i] }
+                    norm2.push(nj)
+                    let sj = if nj > 0.0 { nj.sqrt() } else { 1.0 }
+                    for i in 0..n { cols[i + j * n] = z_next[i] / sj }
+                    z_prev = move z_cur
+                    z_cur = move z_next
+                }
+                let coef_list = Value {
+                    kind: .List,
+                    names: ["alpha", "norm2"],
+                    items: [Value { kind: .Double, nums: alpha }, Value { kind: .Double, nums: norm2 }],
+                }
+                saved_coefs = .Some(move coef_list)
             }
             let out = Value { kind: .Double, dim: [n, degree], nums: cols, classes: ["poly", "matrix", "array"] }
             out.attrs.insert("degree", Value { kind: .Integer, nums: Vec.from_fn(degree) { j => (j + 1).to_f64() } })
+            if saved_coefs is .Some(sc) { out.attrs.insert("coefs", move sc) }
             let cnames = Value { kind: .Character, strings: Vec.from_fn<str>(degree) { j => "${j + 1}" } }
             out.attrs.insert("dimnames", Value { kind: .List, items: [Value {}, cnames] })
             return out

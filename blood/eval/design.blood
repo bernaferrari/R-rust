@@ -7,9 +7,22 @@ priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, 
         let y = predictor(mut s,scope,formula.items[1])?
         model_add(mut frame,deparse_value(formula.items[1]),move y)
     }
+    let pred_coefs = if !response { formula.attrs.lookup("predvars_coefs") ?? Value {} } else { Value {} }
     for j in 0..terms.predictors.len() {
         let label = terms.labels[j]
-        let x = predictor(mut s,scope,terms.predictors[j])?
+        let pred_expr = terms.predictors[j].clone()
+        if !response && pred_coefs.kind == .List {
+            let ci = name_index(pred_coefs.names, label, false)
+            if ci != NA_INDEX && pred_expr.kind == .Language && !pred_expr.items.is_empty() &&
+               pred_expr.items[0].text(0) == "poly" {
+                if pred_expr.names.is_empty() {
+                    pred_expr.names = Vec.filled(pred_expr.items.len(), "")
+                }
+                pred_expr.items.push(pred_coefs.items[ci].clone())
+                pred_expr.names.push("coefs")
+            }
+        }
+        let x = predictor(mut s,scope,pred_expr)?
         if (try levels.names.index_of(label)) is .Ok(i) && i < levels.items.len() {
             if x.len() > MAX_LENGTH { fail Error { message: "model frame too large" } }
             let known = levels.items[i]

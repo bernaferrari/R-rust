@@ -6,7 +6,7 @@ priv fn standard_extra_name(name: str) -> bool {
     name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
         ".row_names_info" | ".set_row_names" | "list2DF" | "data.matrix" |
         "sort.int" | "simplify2array" | "as.array" | "lower.tri" | "upper.tri" |
-        "noquote" | "qr.solve" | "qr.X" | "is.qr" | "is.table" | "data.class" |
+        "noquote" | "qr.solve" | "qr.X" | "is.qr" | "is.table" | "as.table" | "as.table.default" | "provideDimnames" | "data.class" |
         "determinant" | "provideDimnames" | "pmax.int" | "pmin.int" | "shQuote" |
         "format.pval" | "str" | "flush.console" | "xy.coords" | "xyz.coords" |
         "dev.hold" | "dev.flush" | "devAskNewPage" | "getFunction" |
@@ -324,6 +324,57 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "is.qr" => return logical(!args.is_empty() && args[0].classes.contains("qr"))
         "is.table" => return logical(!args.is_empty() && args[0].classes.contains("table"))
+        "provideDimnames" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            let out = args[0].clone()
+            if out.dim.is_empty() { return out }
+            let dn = out.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(out.dim.len(), Value {}) }
+            while dn.items.len() < out.dim.len() { dn.items.push(Value {}) }
+            for a in 0..out.dim.len() {
+                if dn.items[a].kind == .Null || dn.items[a].len() == 0 {
+                    let d = out.dim[a]
+                    let labels: Vec<str> = []
+                    for i in 0..d {
+                        let ch = std.text.from_scalar(65u32 + (i % 26).to_u32())
+                        let cycle = i / 26
+                        if cycle == 0 { labels.push(move ch) }
+                        else { labels.push("$ch$cycle") }
+                    }
+                    dn.items[a] = Value { kind: .Character, strings: move labels }
+                }
+            }
+            out.attrs.insert("dimnames", move dn)
+            return out
+        }
+        "as.table" | "as.table.default" => {
+            if args.is_empty() { fail Error { message: "missing object" } }
+            if args[0].classes.contains("table") { return args[0].clone() }
+            if !(!args[0].dim.is_empty() || args[0].is_numeric()) {
+                fail Error { message: "cannot coerce to a table" }
+            }
+            let out = args[0].clone()
+            if out.dim.is_empty() { out.dim = [out.len()] }
+            let dn = out.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(out.dim.len(), Value {}) }
+            while dn.items.len() < out.dim.len() { dn.items.push(Value {}) }
+            for a in 0..out.dim.len() {
+                if dn.items[a].kind == .Null || dn.items[a].len() == 0 {
+                    let d = out.dim[a]
+                    let labels: Vec<str> = []
+                    for i in 0..d {
+                        let ch = std.text.from_scalar(65u32 + (i % 26).to_u32())
+                        let cycle = i / 26
+                        if cycle == 0 { labels.push(move ch) }
+                        else { labels.push("$ch$cycle") }
+                    }
+                    dn.items[a] = Value { kind: .Character, strings: move labels }
+                }
+            }
+            out.attrs.insert("dimnames", move dn)
+            let new_cls: Vec<str> = ["table"]
+            for c in out.classes { new_cls.push(c.clone()) }
+            out.classes = move new_cls
+            return out
+        }
         "is.leaf" => return logical(!args.is_empty() && (args[0].attrs.lookup("leaf") is .Some(v) && (v.numeric_at(0) != 0.0)))
         "data.class" => {
             if args.is_empty() { fail Error { message: "missing argument" } }
@@ -463,18 +514,6 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                         }
                     }
                 }
-            }
-            return out
-        }
-        "provideDimnames" => {
-            if args.is_empty() { fail Error { message: "missing array" } }
-            let out = args[0].clone()
-            if out.attrs.lookup("dimnames").is_none() && !out.dim.is_empty() {
-                let dn = Value { kind: .List }
-                for d in out.dim {
-                    dn.items.push(Value { kind: .Character, strings: Vec.from_fn(d) { i => "V${i + 1}" } })
-                }
-                out.attrs.insert("dimnames", move dn)
             }
             return out
         }

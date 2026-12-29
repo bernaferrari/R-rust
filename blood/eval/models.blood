@@ -172,8 +172,19 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let frame = resolve_frame(mut s,scope,formula,terms,data,!matrix,Value {})?
     let metadata = term_object(formula,terms)?
     let types = Value { kind: .Character, names: frame.names.clone() }
-    for x in frame.items { types.strings.push(class_names(x).get_cloned(0) ?? "") }
+    let pred_coefs = Value { kind: .List }
+    for fi in 0..frame.items.len() {
+        let x = frame.items[fi]
+        types.strings.push(class_names(x).get_cloned(0) ?? "")
+        if x.classes.contains("poly") && x.attrs.get_view("coefs") is .Some(cv) {
+            pred_coefs.names.push(frame.names.get_cloned(fi) ?? "")
+            pred_coefs.items.push(cv.to_owned())
+        }
+    }
     metadata.attrs.insert("dataClasses",move types)
+    if !pred_coefs.items.is_empty() {
+        metadata.attrs.insert("predvars_coefs", move pred_coefs)
+    }
     frame.attrs.insert("terms",metadata.clone())
     s.visible = true
     if name is "model.frame" | "model.frame.default" {

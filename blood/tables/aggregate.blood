@@ -189,6 +189,14 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
         let av = args[ai]
         if av.kind == .Character && av.len() > 0 { av.text(0) }
         else if av.kind == .Builtin && av.strings.len() > 0 { av.strings[0].clone() }
+        else if av.kind == .Closure && av.strings.len() > 0 {
+            let txt = av.strings[0]
+            if txt.contains(".Primitive(\"na.fail\")") { "na.fail" }
+            else if txt.contains(".Primitive(\"na.pass\")") { "na.pass" }
+            else if txt.contains(".Primitive(\"na.exclude\")") { "na.exclude" }
+            else if txt.contains(".Primitive(\"na.omit\")") { "na.omit" }
+            else { "" }
+        }
         else { "" }
     } else if add_na { "na.pass" } else { "na.omit" }
     for label in labels {
