@@ -401,6 +401,39 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             }
             return args[x_idx].clone()
         }
+        "write" => {
+            if args.is_empty() { fail Error { message: "argument \"x\" is missing, with no default" } }
+            let x = args[0]
+            let file_idx = argument(names, "file", 1)
+            let conn: Option<Value> = if file_idx is .Some(ci) && args[ci].classes.contains("connection") {
+                .Some(args[ci].clone())
+            } else { .None }
+            let path = if conn.is_some() { "" } else { io_string(args, names, "file", 1, "data") }
+            let default_cols: f64 = if x.kind == .Character { 1.0 } else { 5.0 }
+            let ncols_raw = io_number(args, names, "ncolumns", 2, default_cols)
+            let ncols: u64 = if ncols_raw.is_finite() && ncols_raw >= 1.0 { ncols_raw.to_u64() } else { 1 }
+            let append_now = io_flag(args, names, "append", 3, false)
+            let sep = io_string(args, names, "sep", 4, " ")
+            let d = (s.options.lookup("digits") ?? integer(7)).numeric_at(0).clamp(1.0, 22.0).to_u64()
+            let scipen = (s.options.lookup("scipen") ?? integer(0)).numeric_at(0).round_ties_even().to_i32()
+            let text = ""
+            let n = x.len()
+            for j in 0..n {
+                if j > 0 {
+                    if j % ncols == 0 { text.push("\n") } else { text.push(sep.clone()) }
+                }
+                if x.is_na(j) { text.push("NA") }
+                else if x.kind == .Double { text.push(decimal_penalty(x.numeric_at(j), d, scipen)) }
+                else if x.kind == .Complex {
+                    let sign = if x.imag[j] < 0.0 { "" } else { "+" }
+                    text.push("${decimal_penalty(x.nums[j], d, scipen)}$sign${decimal_penalty(x.imag[j], d, scipen)}i")
+                } else { text.push(x.text(j)) }
+            }
+            if n > 0 { text.push("\n") }
+            if conn is .Some(c) { stream_write(mut s, c, text)? }
+            else if path.is_empty() { emit_output(mut s, text)? }
+            else { file_cat(mut s.heap.files, path, text, append_now)? }
+        }
         "invisible" => if !args.is_empty() { return args[0].clone() }
         "stop" | "message" | "warning" => return signal_output(mut s,env,name,args,names)?
         "stopifnot" => {

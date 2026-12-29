@@ -301,6 +301,7 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
             if a == 0.0 || b == 1.0 { return log_boundary(x == 0.0) }
             if a.is_infinite() { return -std.f64.INFINITY }
             if x == 0.0 { return a * b.ln() }
+            if !(a + x).is_finite() { return -std.f64.INFINITY }
             if a >= 8.0 && x >= 8.0 {
                 let m = a.max(x)
                 let s = a / m

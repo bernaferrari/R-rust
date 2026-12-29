@@ -106,6 +106,11 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         out.attrs.insert("tzone",string(string_arg(args,names,"tz",1,session)))
         return out
     }
+    if name == ".Date" {
+        let out = x.clone()
+        out.classes = ["Date"]
+        return out
+    }
     if name is ".Date" | ".POSIXct" | "strptime" || name.starts_with("as.Date") || name.starts_with("as.POSIX") {
         let date = name == ".Date" || name.starts_with("as.Date")
         let lt = name == "strptime" || name.starts_with("as.POSIXlt")

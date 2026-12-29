@@ -47,6 +47,50 @@ priv fn radix_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     out
 }
 
+priv fn drop_trailing_zeros_text(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let len = bytes.len()
+    let exp_pos = len
+    for i in 0..len {
+        if bytes[i] == 'e' || bytes[i] == 'E' {
+            exp_pos = i
+            break
+        }
+    }
+    let mantissa = s[0..exp_pos].clone()
+    let exp_part = if exp_pos < len { s[exp_pos..len].clone() } else { "" }
+    if !exp_part.is_empty() {
+        let ebytes = std.bytes.of_str(exp_part)
+        let start: u64 = 1
+        if start < ebytes.len() && (ebytes[start] == '+' || ebytes[start] == '-') { start += 1 }
+        if start < ebytes.len() {
+            let all_zero = true
+            for i in start..ebytes.len() {
+                if ebytes[i] != '0' { all_zero = false; break }
+            }
+            if all_zero { exp_part = "" }
+        }
+    }
+    let mbytes = std.bytes.of_str(mantissa)
+    let dot_pos = mbytes.len()
+    for i in 0..mbytes.len() {
+        if mbytes[i] == '.' { dot_pos = i; break }
+    }
+    if dot_pos < mbytes.len() {
+        let all_digits = true
+        for i in (dot_pos + 1)..mbytes.len() {
+            if mbytes[i] < '0' || mbytes[i] > '9' { all_digits = false; break }
+        }
+        if all_digits {
+            let end = mbytes.len()
+            while end > dot_pos + 1 && mbytes[end - 1] == '0' { end -= 1 }
+            if end == dot_pos + 1 { end = dot_pos }
+            mantissa = mantissa[0..end].clone()
+        }
+    }
+    "$mantissa$exp_part"
+}
+
 priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     let result = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
@@ -54,7 +98,11 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         let options = vector_format_options(args, names)?
         for i in 0..x.len() {
             if x.is_na(i) { result.strings.push("NA") }
-            else { result.strings.push(format_part(x.at(i), options, false, false).text(0)) }
+            else {
+                let piece = format_part(x.at(i), options, false, false).text(0)
+                if options.drop_zeros && x.kind == .Character { piece = drop_trailing_zeros_text(piece) }
+                result.strings.push(move piece)
+            }
         }
         return result
     }

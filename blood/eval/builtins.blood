@@ -67,7 +67,7 @@ priv fn family(name: str) -> Option<PrimitiveGroup> {
         "expand.model.frame" | "lm" | "glm" | "getCall" => .Some(.Formula)
         "body" | "formals" | "is.recursive" | "quote" | "expression" | "parse" | "eval" | "is.call" | "is.symbol" | "is.language" | "is.name" |
         "is.expression" | "deparse" | "deparse1" | "dput" | "dget" | "source" | "sys.source" | "as.name" | "as.symbol" | "call" | "as.call" => .Some(.Language)
-        "cat" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
+        "cat" | "write" | "print" | "print.default" | "print.function" | "invisible" | "stop" | "stopifnot" | "message" | "warning" => .Some(.Output)
         "environmentIsLocked" | "lockEnvironment" | "lockBinding" | "unlockBinding" | "bindingIsLocked" | "bindingIsActive" | "activeBindingFunction" | "makeActiveBinding" => .Some(.Binding)
         "sys.frames" | "sys.calls" | "sys.parents" | "sys.status" | "nargs" | "sys.nframe" | "sys.parent" | "sys.call" | "sys.function" | "sys.frame" | "parent.frame" => .Some(.Stack)
         "parent.env<-" | "as.environment" | "pos.to.env" | "getS3method" | "assign" | "get" | "exists" | "rm" | "remove" | "ls" | "objects" | "new.env" | "environment" |
@@ -1511,6 +1511,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 signal_resumable(mut s, cond, true, "NAs introduced by coercion", loc, false)?
             }
             if name is "ks.test" | "fisher.test" | "chisq.test" | "ansari.test" | "wilcox.test" { return statistical_test(mut s,env,name,args,names)? }
+            if (name is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%") && args.len() == 2 {
+                let arr_vec = (!args[0].dim.is_empty() && args[0].len() == 1 && args[1].dim.is_empty() && args[1].len() > 1) ||
+                    (!args[1].dim.is_empty() && args[1].len() == 1 && args[0].dim.is_empty() && args[0].len() > 1)
+                if arr_vec {
+                    signal(mut s, "warning", "Recycling array of length 1 in vector-array arithmetic is deprecated.\n  Use c() or as.vector() instead.")?
+                }
+            }
             if (name is "+" | "-" | "*") && args.len() == 2 {
                 let value = checked_operator(name,args,mut overflow)?
                 if overflow { signal(mut s,"warning","NAs produced by integer overflow")? }
