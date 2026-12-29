@@ -122,9 +122,18 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     match name {
         "standardGeneric" => return standard_dispatch(mut s,env,key)?
         "setGeneric" => {
-            if !s.methods.generics.contains(key) || argument(names,"def",1).is_some() {
+            let replacing_non_generic = false
+            let needs_install = !s.methods.generics.contains(key) || argument(names,"def",1).is_some()
+            if !needs_install && locate_binding(s,env,key).is_some() {
+                let cur = lookup_symbol(mut s,env,key,true)?
+                if cur.kind == .Closure && !cur.classes.contains("standardGeneric") {
+                    needs_install = true
+                    replacing_non_generic = true
+                }
+            }
+            if needs_install {
                 let g = install_generic(mut s,env,key,args,names)?
-                if s.methods.generics.get_view(key) is .Some(old) && old.signature==g.signature {
+                if !replacing_non_generic && s.methods.generics.get_view(key) is .Some(old) && old.signature==g.signature {
                     g.entries=old.entries.clone()
                 }
                 s.methods.generics.insert(key.clone(),move g)

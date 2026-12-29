@@ -11,7 +11,14 @@ priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails {
     if !(fun is "mean" | "sum" | "min" | "max" | "median" | "sd" | "var" | "prod" | "IQR") {
         fail Error { message: "unsupported aggregation function '$fun'" }
     }
-    math_summary(fun, [data.clone(), logical(remove_na)], ["", "na.rm"])?
+    let out = math_summary(fun, [data.clone(), logical(remove_na)], ["", "na.rm"])?
+    if (fun is "min" | "max" | "mean" | "median") && (data.classes.contains("POSIXct") || data.classes.contains("Date")) {
+        out.classes = data.classes.clone()
+        for ak in ["tzone", "origin"] {
+            if data.attrs.get_view(ak) is .Some(av) { out.attrs.insert(ak.clone(), av.to_owned()) }
+        }
+    }
+    out
 }
 
 /// Formula aggregation omits incomplete observations before splitting.
@@ -199,6 +206,20 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             let col_out = concatenate(answers, [])?
             col_out.names.clear()
             col_out.name_na.clear()
+            if !answers.is_empty() && !answers[0].classes.is_empty() {
+                let same_cls = true
+                for a_item in answers {
+                    if a_item.classes != answers[0].classes { same_cls = false; break }
+                }
+                if same_cls {
+                    col_out.classes = answers[0].classes.clone()
+                    for ak in ["tzone", "origin", "units"] {
+                        if answers[0].attrs.get_view(ak) is .Some(av) {
+                            col_out.attrs.insert(ak.clone(), av.to_owned())
+                        }
+                    }
+                }
+            }
             result.items.push(move col_out)
         }
         result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")

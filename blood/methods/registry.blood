@@ -212,8 +212,11 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
     g.formals = s.code[s.closures[found.id].node].names.clone()
     if argument(names,"signature",std.u64.MAX) is .Some(i) {
         for field in args[i].strings {
-            if !g.formals.contains(field) || field=="..." || g.signature.contains(field) {
+            if !g.formals.contains(field) || g.signature.contains(field) {
                 fail Error { message:"invalid dispatch argument '$field'" }
+            }
+            if field == "..." && args[i].strings.len() > 1 {
+                fail Error { message:"in method signature, '...' cannot be combined with other arguments" }
             }
             g.signature.push(field.clone())
         }

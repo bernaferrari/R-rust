@@ -153,7 +153,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         for j in 0..sub.len() {
             if j+1 < sub.len() && !recursive_value(current) { fail Error { message: "attempt to select more than one element in get1index" } }
             let index = sub.at(j)
-            let i = if index.kind is .Character {
+            let i = if index.kind is .Character | .Symbol {
                 let labels = if current.dim.len()==1 { axis_labels(current,0) } else { current.names.clone() }
                 name_index(labels, index.text(0), partial)
             } else if index.kind is .Logical {
@@ -247,6 +247,18 @@ priv fn replacement_indices(v: Value, args: Vec<Value>, mut labels: Vec<str>, si
         }
         if v.len() == 2 && dv > -3.0 { return [(2.0 + dv.trunc()).to_u64()] }
         fail Error { message: "attempt to select more than one element in OneIndex <real>" }
+    }
+    if single && args[1].kind == .Symbol {
+        while labels.len() < v.len() { labels.push("") }
+        let key = args[1].text(0)
+        let existing = name_index(labels, key, false)
+        if existing == NA_INDEX {
+            if labels.len() >= MAX_LENGTH { fail Error { message: "vector too large" } }
+            let next_i = labels.len()
+            labels.push(move key)
+            return [next_i]
+        }
+        return [existing]
     }
     if args[1].kind != .Character { return subscripts(args[1], v.len(), labels)? }
     if args[1].len() > MAX_LENGTH { fail Error { message: "selection too large to materialize" } }

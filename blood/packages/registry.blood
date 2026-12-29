@@ -171,6 +171,13 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 if !ns.symbols.contains("setNames") { ns.symbols.push("setNames") }
                 continue
             }
+            if ns.name == "stats" && key == "pbinom" {
+                let pb_src = "function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbinom, q, size, prob, lower.tail, log.p)"
+                let pbfun = eval_text(mut s, ns.scope, pb_src)?
+                store_local(mut s, ns.scope, "pbinom", move pbfun)?
+                if !ns.symbols.contains("pbinom") { ns.symbols.push("pbinom") }
+                continue
+            }
             let x = lookup_symbol(mut s,2,key,false)?
             if ns.name != "base" && ns.name != "compiler" && x.kind == .Builtin &&
                 !(key is "?" | "help" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |

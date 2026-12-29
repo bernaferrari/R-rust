@@ -205,7 +205,7 @@ priv fn draw_legend(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> Va
         }
     }
     let .Some(li) = leg_opt else { fail Error { message:"missing legend labels" } }
-    let labels = args[li]
+    let labels = if args[li].kind is .Language | .Symbol { string(deparse_value(args[li])) } else { args[li].clone() }
     if labels.len()==0 { fail Error { message:"'legend' is of length 0" } }
     let v = d.viewport
     let scale = io_number(args,names,"cex",std.u64.MAX,1.0)

@@ -42,6 +42,7 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         let key = names.get_cloned(i) ?? ""
         let write = !key.is_empty()
         if !write {
+            if args[i].kind is .Null { continue }
             if !(args[i].kind is .Character) || args[i].len() != 1 { fail Error { message: "invalid argument" } }
             key = args[i].text(0)
             s.visible = true
