@@ -66,7 +66,7 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         }
         "Sys.time" => { let out = cal_ct(""); out.nums.push(now); return out }
         "Sys.Date" => { let out = cal_date(); out.nums.push(local_day); return out }
-        "date" => return string(cal_format_one(now,session,"%a %b %e %H:%M:%S %Y",false))
+        "date" => return string(cal_format_one(now,session,"%a %b %e %H:%M:%S %Y",false,.None))
         "OlsonNames" => return Value { kind: .Character, strings: cal_zones() }
         "Sys.getlocale" | "Sys.setlocale" => {
             let key = string_arg(args,names,"category",0,"LC_ALL")
@@ -173,10 +173,13 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         if zone.is_empty() { zone = session.clone() }
         let fmt = string_arg(args,names,"format",1,"")
         let use_tz = numeric_arg(args,names,"usetz",3,0.0) != 0.0
+        let digits_secs: Option<u64> = if argument(names,"digits",std.u64.MAX) is .Some(di) && args[di].is_numeric() && !args[di].is_na(0) {
+            .Some(std.f64.max(0.0, args[di].numeric_at(0)).to_u64())
+        } else { .None }
         if argument(names,"format",1) is .Some(k) && args[k].kind == .Character && args[k].len() != 1 {
-            return cal_multi_format(x,args[k],zone,use_tz)
+            return cal_multi_format(x,args[k],zone,use_tz,digits_secs)
         }
-        return cal_strings(x,fmt,zone,use_tz)
+        return cal_strings(x,fmt,zone,use_tz,digits_secs)
     }
     if op is "months" | "weekdays" | "quarters" {
         return cal_labels(op,x,numeric_arg(args,names,"abbreviate",1,0.0) != 0.0,default_zone)

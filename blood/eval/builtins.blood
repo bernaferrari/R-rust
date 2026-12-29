@@ -1352,7 +1352,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
             }
             let x = stream_file(mut s,name,args,names)?
-            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "open" | "flush" |
+            if name is "Sys.setenv" | "Sys.unsetenv" | "writeLines" | "writeChar" | "close" | "close.connection" | "open" | "flush" |
                 "unlink" | "dir.create" | "setwd" | "Sys.chmod" | "Sys.setFileTime" || (name == "writeBin" && x.kind is .Null) {
                 s.visible = false
             }
@@ -1522,6 +1522,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name == "charToRaw" && !call_args.is_empty() && call_args[0].kind == .Character && call_args[0].len() > 1 {
                 signal(mut s, "warning", "argument should be a character vector of length 1\nall but the first element will be ignored")?
+            }
+            if name == "file.path" {
+                for j in 0..call_args.len() {
+                    let tag = names.get_cloned(j) ?? ""
+                    if tag is "fsep" | "recycle0" | "collapse" { continue }
+                    if call_args[j].kind != .Character && !call_args[j].classes.is_empty() {
+                        if builtin_dispatch(mut s, 0, "as.character", [call_args[j].clone()], [""])? is .Some(ch) {
+                            call_args[j] = ch
+                        }
+                    }
+                }
             }
             if name is "grep" | "grepl" | "sub" | "gsub" | "regexpr" | "gregexpr" | "regexec" | "strsplit" {
                 let is_sub = name == "sub" || name == "gsub"

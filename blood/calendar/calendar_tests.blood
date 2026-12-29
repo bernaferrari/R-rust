@@ -80,7 +80,7 @@ test "calendar POSIXlt replacement retains fractions smaller than an epoch times
 test "calendar recycles formats and distinguishes escaped percent directives" {
     let s = Session.new()
     let dates = s.run("as.Date(c('2020-02-03','2020-02-04'), format=c('%Y-%m-%d','%Y-%d-%m'))")?
-    assert cal_strings(dates,"","UTC",false).strings == ["2020-02-03","2020-04-02"]
+    assert cal_strings(dates,"","UTC",false,.None).strings == ["2020-02-03","2020-04-02"]
     let labels = s.run("format(as.Date('2024-01-01'),c('%F','%%F','%A'))")?
     assert labels.strings == ["2024-01-01","%F","Monday"]
     let days = s.run("as.numeric(seq(as.Date('1970-01-01'),length.out=3))")?

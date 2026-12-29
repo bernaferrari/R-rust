@@ -235,9 +235,85 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
     term_object(updated,parse_terms(updated,[])?)?
 }
 
-priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {
+priv fn frame_row_names(df: Value) -> Vec<str> {
+    if df.attrs.lookup("row.names") is .Some(rn) {
+        if rn.kind == .Integer && rn.len() == 2 && rn.is_na(0) {
+            let n = rn.numeric_at(1).abs().to_u64()
+            return Vec.from_fn(n) { i => "${i + 1}" }
+        }
+        return coerce_vector(rn, .Character).strings
+    }
+    let n = frame_rows(df)
+    Vec.from_fn(n) { i => "${i + 1}" }
+}
+
+priv fn subset_frame_rows(df: Value, keep: Vec<u64>, new_rn: Vec<str>) -> Value fails { Error } {
+    let out = Value { kind: .List, classes: df.classes.clone(), names: df.names.clone(), attrs: df.attrs.clone() }
+    for ci in 0..df.items.len() {
+        out.items.push(selected_rows(df.items[ci], keep, new_rn.clone())?)
+    }
+    out.attrs.insert("row.names", Value { kind: .Character, strings: new_rn.clone() })
+    out
+}
+
+priv fn apply_call_subset(mut s: Runtime, parent: u64, d_val: Value, call_v: Value) -> Value fails { Error, Jump } {
+    let sub_idx = name_index(call_v.names, "subset", false)
+    if sub_idx == NA_INDEX || sub_idx >= call_v.items.len() { return d_val.clone() }
+    let s_scope = data_mask(mut s, parent, d_val)?
+    let s_node = install_language(mut s, call_v.items[sub_idx], 0)?
+    let s_val = eval(mut s, s_scope, s_node)?
+    let keep_sub: Vec<u64> = []
+    if s_val.kind == .Logical {
+        for i in 0..s_val.len() {
+            if !s_val.is_na(i) && s_val.nums[i] != 0.0 { keep_sub.push(i) }
+        }
+    } else if s_val.is_numeric() {
+        for i in 0..s_val.len() {
+            if !s_val.is_na(i) && s_val.nums[i] >= 1.0 { keep_sub.push(s_val.nums[i].to_u64() - 1) }
+        }
+    }
+    if keep_sub.is_empty() { return d_val.clone() }
+    let rn_old = frame_row_names(d_val)
+    let rn_new: Vec<str> = []
+    for k in 0..keep_sub.len() {
+        let r = keep_sub[k]
+        rn_new.push(rn_old.get_cloned(r) ?? "${r + 1}")
+    }
+    subset_frame_rows(d_val, keep_sub, rn_new)?
+}
+
+priv fn align_frame_rows(step1: Value, frame_rn: Vec<str>) -> Value fails { Error } {
+    let work_rn = frame_row_names(step1)
+    if frame_rn.is_empty() || work_rn.is_empty() || frame_rn.len() > work_rn.len() { return step1.clone() }
+    let matched: Vec<u64> = []
+    for fi in 0..frame_rn.len() {
+        let rlabel = frame_rn[fi].clone()
+        let pos: Option<u64> = .None
+        for wi in 0..work_rn.len() {
+            if work_rn[wi] == rlabel { pos = .Some(wi); break }
+        }
+        if pos is .Some(wi) { matched.push(wi) } else { return step1.clone() }
+    }
+    subset_frame_rows(step1, matched, frame_rn)?
+}
+
+priv fn expand_aligned_data(mut s: Runtime, parent: u64, call_v: Value, frame_rn: Vec<str>) -> Option<Value> fails { Error, Jump } {
+    if call_v.kind != .Language || call_v.items.len() < 2 { return .None }
+    let data_idx = name_index(call_v.names, "data", false)
+    if data_idx == NA_INDEX || data_idx >= call_v.items.len() { return .None }
+    let d_node = install_language(mut s, call_v.items[data_idx], 0)?
+    let d_val = eval(mut s, parent, d_node)?
+    if d_val.kind != .List { return .None }
+    let subbed = apply_call_subset(mut s, parent, d_val, call_v)?
+    let aligned = align_frame_rows(subbed, frame_rn)?
+    .Some(aligned)
+}
+
+priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "missing variables" } }
     let frame = model_field(args[0],"model")?
+    let frame_rn_all = frame_row_names(frame)
+    let na_expand = io_flag(args, names, "na.expand", 3, false)
     let extras = if args[1].kind == .Character {
         let expr = if args[1].len() == 1 && args[1].text(0).trim().starts_with("~") {
             args[1].text(0)
@@ -248,16 +324,43 @@ priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails 
     } else {
         args[1].clone()
     }
-    let terms = parse_terms(extras,frame.names)?
+    let terms = parse_terms(extras,frame.names.clone())?
     let parent = if extras.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
-    let scope = data_mask(mut s,parent,frame)?
+    let aligned: Option<Value> = if args[0].kind == .List && args[0].names.contains("call") {
+        expand_aligned_data(mut s, parent, model_field(args[0], "call")?, frame_rn_all.clone())?
+    } else {
+        .None
+    }
+    let base_scope = if aligned is .Some(ad) { data_mask(mut s, parent, ad)? } else { parent }
+    let scope = data_mask(mut s,base_scope,frame)?
+    let added: Vec<u64> = []
     for j in 0..terms.labels.len() {
         if frame.names.contains(terms.labels[j]) { continue }
         let x = predictor(mut s,scope,terms.predictors[j])?
         if x.len() != frame_rows(frame) { fail Error { message: "variable lengths differ" } }
+        added.push(frame.items.len())
         model_add(mut frame,terms.labels[j],move x)
+    }
+    if !na_expand && !added.is_empty() {
+        let nrows = frame_rows(frame)
+        let keep: Vec<u64> = []
+        for i in 0..nrows {
+            let ok = true
+            for ci in added {
+                if frame.items[ci].is_na(i) { ok = false; break }
+            }
+            if ok { keep.push(i) }
+        }
+        if keep.len() < nrows {
+            let new_rn: Vec<str> = []
+            for k in 0..keep.len() {
+                let r = keep[k]
+                new_rn.push(frame_rn_all.get_cloned(r) ?? "${r + 1}")
+            }
+            return subset_frame_rows(frame, keep, new_rn)?
+        }
     }
     frame
 }

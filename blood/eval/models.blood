@@ -114,7 +114,7 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if formula.kind == .List {
         if name == "terms" { return model_field(formula,"terms")? }
         if name == "model.frame" { return model_field(formula,"model")? }
-        if name == "expand.model.frame" { return expand_frame(mut s,env,args)? }
+        if name == "expand.model.frame" { return expand_frame(mut s,env,args,names)? }
         if name is "formula" | "as.formula" {
             if formula.names.contains("formula") { return model_field(formula,"formula")? }
             let result = model_field(formula,"terms")?

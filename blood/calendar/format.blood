@@ -1,6 +1,6 @@
 namespace rblood
 
-priv fn cal_format_one(seconds: f64, tz: str, fmt: str, use_tz: bool) -> str {
+priv fn cal_format_one(seconds: f64, tz: str, fmt: str, use_tz: bool, digits_secs: Option<u64>) -> str {
     if !cal_finite(seconds) { return decimal(seconds,7) }
     let zone = cal_zone(tz,seconds)
     let local = seconds.floor().to_i64() + zone.offset
@@ -55,14 +55,31 @@ priv fn cal_format_one(seconds: f64, tz: str, fmt: str, use_tz: bool) -> str {
             'M' => cal_pad((time / 60) % 60,2)
             'S' => {
                 let sec = cal_pad(time % 60,2)
-                if alt && std.text.is_ascii_digit(cal_byte(fmt,i)) {
-                    let digits = std.num.min((fmt.byte(i)-'0').to_u64(),6)
-                    i += 1
-                    if digits > 0 {
+                if alt {
+                    if i < fmt.len() && std.text.is_ascii_digit(fmt.byte(i)) {
+                        let dval: u64 = 0
+                        while i < fmt.len() && std.text.is_ascii_digit(fmt.byte(i)) {
+                            dval = dval * 10 + (fmt.byte(i) - '0').to_u64()
+                            i += 1
+                        }
+                        let digits = std.num.min(dval, 6)
+                        if digits > 0 {
+                            let ten: f64 = 10.0
+                            let scale = ten.pow(digits.to_f64())
+                            let fraction = ((seconds-seconds.floor()) * scale + 1e-12).floor().to_i64()
+                            sec.push(".${cal_pad(fraction,digits)}")
+                        }
+                    } else if digits_secs is .Some(d) && d > 0 {
+                        let prec = std.num.min(d, 6)
                         let ten: f64 = 10.0
-                        let scale = ten.pow(digits.to_f64())
-                        let fraction = ((seconds-seconds.floor()) * scale).floor().to_i64()
-                        sec.push(".${cal_pad(fraction,digits)}")
+                        let scale = ten.pow(prec.to_f64())
+                        let fraction = ((seconds-seconds.floor()) * scale + 1e-12).floor().to_i64()
+                        if fraction > 0 {
+                            let fstr = cal_pad(fraction, prec)
+                            let end = fstr.len()
+                            while end > 0 && fstr.byte(end - 1) == '0' { end -= 1 }
+                            if end > 0 { sec.push(".${fstr[0..end]}") }
+                        }
                     }
                 }
                 sec
@@ -86,7 +103,7 @@ priv fn cal_format_one(seconds: f64, tz: str, fmt: str, use_tz: bool) -> str {
     out
 }
 
-priv fn cal_strings(v: Value, format: str, zone: str, use_tz: bool) -> Value {
+priv fn cal_strings(v: Value, format: str, zone: str, use_tz: bool, digits_secs: Option<u64>) -> Value {
     let x = cal_atomic(v)
     let out = Value { kind: .Character, names: x.names.clone() }
     let date = x.classes.contains("Date")
@@ -108,7 +125,7 @@ priv fn cal_strings(v: Value, format: str, zone: str, use_tz: bool) -> Value {
     for i in 0..x.nums.len() {
         if x.is_na(i) { append_na(mut out); continue }
         let t = if date { x.nums[i].floor()*86400.0 } else { x.nums[i] }
-        out.strings.push(cal_format_one(t,tz,fmt,use_tz && !date))
+        out.strings.push(cal_format_one(t,tz,fmt,use_tz && !date,digits_secs))
     }
     out
 }
@@ -119,7 +136,7 @@ priv fn cal_labels(op: str, v: Value, abbrev: bool, zone: str) -> Value {
         "weekdays" => if abbrev { "%a" } else { "%A" }
         _ => "%m"
     }
-    let out = cal_strings(v,fmt,zone,false)
+    let out = cal_strings(v,fmt,zone,false,.None)
     if op == "quarters" {
         for i in 0..out.len() {
             let month = std.num.parse_i64(out.strings[i]) ?? 0
@@ -144,20 +161,34 @@ priv fn print_calendar(mut out: str, v: Value, options: PrintOptions) {
         }
         return
     }
-    let values = cal_strings(v,"",cal_attr(v,"tzone","UTC"),true)
+    let values = cal_strings(v,"",cal_attr(v,"tzone","UTC"),true,.None)
     if values.len() == 0 { out.push("${v.classes[0]} of length 0\n"); return }
     print_vector(mut out,values,values.names,options)
 }
 
 
 // A vector of formats is recycled against the input in both directions.
-priv fn cal_multi_format(v: Value, formats: Value, zone: str, use_tz: bool) -> Value {
+priv fn cal_multi_format(v: Value, formats: Value, zone: str, use_tz: bool, digits_secs: Option<u64>) -> Value {
     let x = cal_atomic(v)
     let date = x.classes.contains("Date")
     let out = Value { kind: .Character }
     if formats.len() == 0 || x.nums.is_empty() { return out }
+    let default_fmt = "%Y-%m-%d"
+    if !date {
+        for i in 0..x.nums.len() {
+            let t = x.nums[i]
+            if x.is_na(i) || !cal_finite(t) { continue }
+            if cal_mod(t.floor().to_i64() + cal_zone(zone,t).offset,86400) != 0 || t != t.floor() {
+                default_fmt.push(" %H:%M:%S")
+                break
+            }
+        }
+    }
     let patterns: Vec<str> = []
-    for f in formats.strings { patterns.push(cal_expanded(f)) }
+    for f in formats.strings {
+        let exp = cal_expanded(f)
+        patterns.push(if exp.is_empty() { default_fmt.clone() } else { exp })
+    }
     if patterns.is_empty() { return out }
     let tz = if date { "UTC" } else { zone.clone() }
     let n = std.num.max(x.nums.len(),patterns.len())
@@ -167,7 +198,7 @@ priv fn cal_multi_format(v: Value, formats: Value, zone: str, use_tz: bool) -> V
         let k = i % patterns.len()
         if x.is_na(j) || formats.is_na(k) { append_na(mut out); continue }
         let t = if date { x.nums[j].floor()*86400.0 } else { x.nums[j] }
-        out.strings.push(cal_format_one(t,tz,patterns[k],use_tz && !date))
+        out.strings.push(cal_format_one(t,tz,patterns[k],use_tz && !date,digits_secs))
     }
     out
 }

@@ -379,21 +379,12 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
         }
         "deriv3" => {
-            let expr = args[0]
-            let vars = args[1]
-            let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
-                expr.items[expr.items.len() - 1].clone()
-            } else { expr.clone() }
-            let vname = vars.text(0)
-            let d1 = symbolic_diff(body, vname)?
-            let d2 = symbolic_diff(d1, vname)?
-            let expr_s = deparse_value(body)
-            let d1_s = deparse_value(d1)
-            let d2_s = deparse_value(d2)
-            let src = "expression({\n.value <- $expr_s\n.grad <- array(0, c(length(.value), 1L), list(NULL, c(\"$vname\")))\n.hessian <- array(0, c(length(.value), 1L, 1L), list(NULL, c(\"$vname\"), c(\"$vname\")))\n.grad[, \"$vname\"] <- $d1_s\n.hessian[, \"$vname\", \"$vname\"] <- $d2_s\nattr(.value, \"gradient\") <- .grad\nattr(.value, \"hessian\") <- .hessian\n.value\n})"
-            let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
-            let roots = install_program(mut s, move parsed)
-            return eval(mut s, env, roots[0])?
+            let slots = match_evaluated(["expr", "namevec", "function.arg", "tag", "env"], args, names)?
+            let expr = if slots[0] is .Some(i) { args[i].clone() } else { fail Error { message: "missing 'expr'" } }
+            let namevec = if slots[1] is .Some(i) { args[i].clone() } else { fail Error { message: "missing 'namevec'" } }
+            let fun_arg = if slots[2] is .Some(i) { args[i].clone() } else { Value {} }
+            let rho = if slots[4] is .Some(i) { args[i].clone() } else { Value {} }
+            return symbolic_deriv_routine(mut s, env, expr, namevec, fun_arg, logical(true), rho)?
         }
         "power.anova.test" => {
             let groups = io_number(args, names, "groups", 0, 3.0)

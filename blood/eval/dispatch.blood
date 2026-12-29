@@ -72,7 +72,11 @@ priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails {
         let .Some(parent) = s.frames[frame].parent else { break }
         start = parent
     }
-    package_method(s,key)
+    if package_method(s,key) is .Some(m) { return .Some(m) }
+    if key is "close.connection" | "close.txtProgressBar" {
+        return .Some(lookup_symbol(mut s, 2, key, true)?)
+    }
+    .None
 }
 
 priv fn s3_select(mut s: Runtime, scope: u64, generic: str, group: str, classes: Vec<str>, start: u64, fallback: bool) -> Option<S3Method> fails { Error, Jump } {

@@ -498,17 +498,69 @@ priv fn make_lang(op: str, args: Vec<Value>) -> Value {
 }
 
 priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: Value, fun_arg: Value, hessian: Value, rho: Value) -> Value fails { Error, Jump } {
-    let _ = fun_arg; let _ = hessian; let _ = rho
     let body = if expr.kind == .Language && expr.items.len() >= 2 && expr.items[0].text(0) == "~" {
         expr.items[expr.items.len() - 1].clone()
     } else if expr.kind == .Expression && !expr.items.is_empty() {
         expr.items[0].clone()
     } else { expr.clone() }
-    let vname = namevec.text(0)
-    let d1 = symbolic_diff(body, vname)?
+    let vars: Vec<str> = []
+    for i in 0..namevec.len() { vars.push(namevec.text(i)) }
+    if vars.is_empty() { fail Error { message: "empty 'namevec' argument" } }
+    let want_hessian = hessian.kind == .Logical && hessian.len() > 0 && !hessian.is_na(0) && hessian.nums[0] != 0.0
+    let nv = vars.len()
+    let d1: Vec<Value> = []
+    for j in 0..nv {
+        d1.push(symbolic_diff(body, vars[j])?)
+    }
+    let d2_src: Vec<str> = []
+    if want_hessian {
+        for j in 0..nv {
+            for k in 0..nv {
+                let djk = symbolic_diff(d1[j], vars[k])?
+                d2_src.push(deparse_value(djk))
+            }
+        }
+    }
     let expr_s = deparse_value(body)
-    let d1_s = deparse_value(d1)
-    let src = "expression({\n.value <- $expr_s\n.grad <- array(0, c(length(.value), 1L), list(NULL, c(\"$vname\")))\n.grad[, \"$vname\"] <- $d1_s\nattr(.value, \"gradient\") <- .grad\n.value\n})"
+    let quoted_vars = std.text.join(vars.map { v => "\"$v\"" }, ", ")
+    let block_src = "{\n.value <- $expr_s\n.grad <- array(0, c(length(.value), ${nv}L), list(NULL, c($quoted_vars)))\n"
+    if want_hessian {
+        block_src.push(".hessian <- array(0, c(length(.value), ${nv}L, ${nv}L), list(NULL, c($quoted_vars), c($quoted_vars)))\n")
+    }
+    for j in 0..nv {
+        block_src.push(".grad[, \"${vars[j]}\"] <- ${deparse_value(d1[j])}\n")
+    }
+    if want_hessian {
+        for j in 0..nv {
+            for k in 0..nv {
+                block_src.push(".hessian[, \"${vars[j]}\", \"${vars[k]}\"] <- ${d2_src[j * nv + k]}\n")
+            }
+        }
+    }
+    block_src.push("attr(.value, \"gradient\") <- .grad\n")
+    if want_hessian {
+        block_src.push("attr(.value, \"hessian\") <- .hessian\n")
+    }
+    block_src.push(".value\n}")
+    if fun_arg.kind == .Closure {
+        let parsed = rblood.syntax.parse(block_src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+        let roots = install_program(mut s, move parsed)
+        let body_lang = quoted(mut s, env, roots[0], "quote", 0)?
+        let fun_formals = closure_parts(mut s, fun_arg)?.items[1]
+        let fun_env = s.closures[fun_arg.id].env
+        return build_function(mut s, fun_env, fun_formals, body_lang)?
+    }
+    let want_fun_true = fun_arg.kind == .Logical && fun_arg.len() > 0 && !fun_arg.is_na(0) && fun_arg.nums[0] != 0.0
+    if want_fun_true || (fun_arg.kind == .Character && fun_arg.len() > 0) {
+        let fnames = if want_fun_true { vars.clone() } else { fun_arg.strings.clone() }
+        let params = Value { kind: .List, pairlist: true, names: fnames, items: Vec.filled(fnames.len(), Value { kind: .Missing }) }
+        let parsed = rblood.syntax.parse(block_src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
+        let roots = install_program(mut s, move parsed)
+        let body_lang = quoted(mut s, env, roots[0], "quote", 0)?
+        let target_env = if rho.kind == .Environment { rho.id } else { env }
+        return build_function(mut s, target_env, params, body_lang)?
+    }
+    let src = "expression($block_src)"
     let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
     let roots = install_program(mut s, move parsed)
     eval(mut s, env, roots[0])?

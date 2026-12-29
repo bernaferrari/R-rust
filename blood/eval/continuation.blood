@@ -40,6 +40,14 @@ priv fn install_mean(mut s: Runtime) -> Value fails { Error, Jump } {
 priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
     let fun = if name == "alist" {
         eval_text(mut s,2,"function(...) as.list(sys.call())[-1L]")?
+    } else if name == "close" {
+        eval_text(mut s,2,"function(con, ...) UseMethod(\"close\")")?
+    } else if name == "close.connection" {
+        let params = Value { kind: .List, pairlist: true, names: ["con", "type", "..."], items: [Value { kind: .Missing }, string("rw"), Value { kind: .Missing }] }
+        let body = as_call([Value { kind: .Builtin, strings: ["close.connection"] }, symbol("con"), symbol("type")], [])?
+        build_function(mut s, 2, params, body)?
+    } else if name == "close.txtProgressBar" {
+        eval_text(mut s,2,"function(con, ...) { con$$kill(); invisible(NULL) }")?
     } else {
         let params = Value { kind: .List,pairlist: true,names: ["x"],items: [Value { kind: .Missing }] }
         if name == "try" {

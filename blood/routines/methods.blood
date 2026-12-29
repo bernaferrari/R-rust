@@ -1,5 +1,16 @@
 namespace rblood
 
+priv fn methods_class_name_arg(v: Value) -> str fails { Error } {
+    if v.kind == .Character {
+        if v.len() == 0 || v.is_na(0) { fail Error { message: "invalid class name" } }
+        return v.text(0)
+    }
+    if v.kind == .Symbol {
+        return v.text(0)
+    }
+    fail Error { message: "invalid class name" }
+}
+
 // Pure Blood implementations of all 16 remaining methods native routines.
 priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = spec.symbol
@@ -76,15 +87,17 @@ priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args:
         }
         "R_methods_test_MAKE_CLASS" => {
             if args.is_empty() { fail Error { message: "missing class name" } }
+            let cname = methods_class_name_arg(args[0])?
             let ns = package_load(mut s, "methods", s.lib_paths.clone())?
             let getter = lookup_symbol(mut s, ns.scope, "getClass", true)?
-            return invoke_values(mut s, env, getter, [args[0].clone()], [""])?
+            return invoke_values(mut s, env, getter, [string(cname)], [""])?
         }
         "R_methods_test_NEW" => {
             if args.is_empty() { fail Error { message: "missing class name" } }
+            let cname = methods_class_name_arg(args[0])?
             let ns = package_load(mut s, "methods", s.lib_paths.clone())?
             let getter = lookup_symbol(mut s, ns.scope, "getClass", true)?
-            let def = invoke_values(mut s, env, getter, [args[0].clone()], [""])?
+            let def = invoke_values(mut s, env, getter, [string(cname)], [""])?
             let next_spec = spec.clone()
             next_spec.symbol = "new_object"
             next_spec.arity = 1

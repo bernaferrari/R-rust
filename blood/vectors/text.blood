@@ -23,6 +23,9 @@ priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
             if j > 0 { row.push(sep) }
             if args[part].len() == 0 { continue }
             let index = i % args[part].len()
+            if args[part].kind == .Character && byte_mark(args[part],index) {
+                if paths { fail Error { message: "strings with \"bytes\" encoding are not allowed" } }
+            }
             if args[part].kind == .Character && latin1_mark(args[part],index) {
                 let decoded = declared_latin1(value_raw_bytes(args[part],index))
                 if paths && decoded.1 { fail Error { message: "unable to translate '${decoded.0}' to UTF-8" } }

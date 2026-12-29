@@ -292,7 +292,15 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return stats_tests_routine(mut s, RoutineSpec { package: "stats", symbol: "rWishart", interface: .Call, arity: 3 }, args, names)?
         }
         "D" => return symbolic_d_routine(args[0], args[1])?
-        "deriv" => return symbolic_deriv_routine(mut s, env, args[0], args[1], Value {}, Value {}, Value {})?
+        "deriv" => {
+            let slots = match_evaluated(["expr", "namevec", "function.arg", "tag", "hessian", "env"], args, names)?
+            let expr = if slots[0] is .Some(i) { args[i].clone() } else { fail Error { message: "missing 'expr'" } }
+            let namevec = if slots[1] is .Some(i) { args[i].clone() } else { fail Error { message: "missing 'namevec'" } }
+            let fun_arg = if slots[2] is .Some(i) { args[i].clone() } else { Value {} }
+            let hessian = if slots[4] is .Some(i) { args[i].clone() } else { logical(false) }
+            let rho = if slots[5] is .Some(i) { args[i].clone() } else { Value {} }
+            return symbolic_deriv_routine(mut s, env, expr, namevec, fun_arg, hessian, rho)?
+        }
         "reformulate" => {
             let terms = args[0]
             let response = if args.len() >= 2 && args[1].kind == .Character && args[1].len() > 0 { args[1].text(0) } else { "" }

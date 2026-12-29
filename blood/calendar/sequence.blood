@@ -156,7 +156,7 @@ priv fn cal_cut(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         if !(next > t) { fail Error { message: "invalid interval" } }
         t = next
     }
-    let out = Value { kind: .Integer, classes: ["factor"], levels: cal_strings(cuts,"",zone,false).strings.clone() }
+    let out = Value { kind: .Integer, classes: ["factor"], levels: cal_strings(cuts,"",zone,false,.None).strings.clone() }
     if argument(names,"labels",2) is .Some(j) {
         if args[j].kind == .Logical && args[j].nums.get_cloned(0) == .Some(0.0) {
             out.classes = []
