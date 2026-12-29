@@ -205,7 +205,7 @@ priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
     }
     let series = NoncentralSeries { shape: a/2.0, second: b/2.0, lambda: law.ncp/2.0, lx, ly, beta: true }
     let result = mixture_value(series,density,lower)
-    if density { result+lx+ly-x.ln() } else { result }
+    if density { result + a.ln() - b.ln() + 2.0 * ly } else { result }
 }
 
 priv fn noncentral_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {

@@ -165,7 +165,11 @@ priv fn cal_zone(tz: str, seconds: f64) -> CalZone {
             start = (march - weekday_number(march)) * 86400 + 3600
             end = (october - weekday_number(october)) * 86400 + 3600
         } else {
-            let spring = if y >= 2007 { days_from_ymd(y,3,8) } else { days_from_ymd(y,4,1) }
+            let spring = if y >= 2007 { days_from_ymd(y,3,8) }
+                else if y >= 1987 { days_from_ymd(y,4,1) }
+                else if y == 1974 { days_from_ymd(y,1,6) }
+                else if y == 1975 { days_from_ymd(y,2,23) }
+                else { days_from_ymd(y,4,24) }
             let fall = if y >= 2007 { days_from_ymd(y,11,1) } else { days_from_ymd(y,10,25) }
             start = (spring + cal_mod(-weekday_number(spring),7)) * 86400 + (2 - base) * 3600
             end = (fall + cal_mod(-weekday_number(fall),7)) * 86400 + (1 - base) * 3600

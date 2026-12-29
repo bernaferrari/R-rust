@@ -28,7 +28,7 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
             let sds: Vec<f64> = Vec.from_fn(nc) { j => out.nums[j + j * nc].sqrt() }
             for a in 0..nc {
                 for b in 0..nc {
-                    out.nums[a + b * nc] = if a == b { 1.0 } else { out.nums[a + b * nc] / (sds[a] * sds[b]) }
+                    out.nums[a + b * nc] = if a == b { 1.0 } else { (out.nums[a + b * nc] / (sds[a] * sds[b])).clamp(-1.0, 1.0) }
                 }
             }
         }
@@ -68,7 +68,7 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
         xy += dx * (b - my)
     }
     if n < 2.0 || (name == "cor" && (xx == 0.0 || yy == 0.0)) { return missing(.Double) }
-    if name == "cor" { return number(xy / xx.sqrt() / yy.sqrt()) }
+    if name == "cor" { return number((xy / (xx.sqrt() * yy.sqrt())).clamp(-1.0, 1.0)) }
     if name == "sd" { return number((xx / (n - 1.0)).sqrt()) }
     number(xy / (n - 1.0))
 }

@@ -9,7 +9,7 @@ priv fn covariance_cor(x: Value) -> Value fails { Error } {
             let a = i*(n+1)
             let b = j*(n+1)
             if i == j { out.nums.push(1.0); continue }
-            let r = x.nums[i+j*n]/x.nums[a].sqrt()/x.nums[b].sqrt()
+            let r = (x.nums[i+j*n]/(x.nums[a].sqrt()*x.nums[b].sqrt())).clamp(-1.0, 1.0)
             math_push(mut out,r,x.is_na(a) || x.is_na(b) || x.is_na(i+j*n))
         }
     }

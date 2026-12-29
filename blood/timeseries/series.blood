@@ -52,11 +52,25 @@ priv fn series_point(x: Value, rate: f64, fallback: f64) -> f64 fails { Error } 
     point
 }
 
+priv fn series_freq_index(names: Vec<str>) -> Option<u64> {
+    if argument(names, "frequency", std.u64.MAX) is .Some(i) { return .Some(i) }
+    for i in 0..names.len() {
+        let tag = names[i]
+        if !tag.is_empty() && "frequency".starts_with(tag) { return .Some(i) }
+    }
+    argument(names, "frequency", 3)
+}
+
 priv fn series_rate(args: Vec<Value>, names: Vec<str>, fallback: f64) -> f64 fails { Error } {
-    let rate = math_arg(args,names,"frequency",3,fallback)?
+    let freq_idx = series_freq_index(names)
+    let rate = if freq_idx is .Some(fi) && fi < args.len() && args[fi].kind != .Missing {
+        let v = args[fi]
+        if !v.is_numeric() || v.len() == 0 || v.is_na(0) { fail Error { message: "invalid frequency" } }
+        v.numeric_at(0)
+    } else { fallback }
     if argument(names,"deltat",4) is .Some(i) && args[i].kind != .Missing {
         let step = math_arg(args,names,"deltat",4,1.0)?
-        if argument(names,"frequency",3) is .Some(k) && args[k].kind != .Missing && (rate*step-1.0).abs() > 1e-5 {
+        if freq_idx is .Some(k) && k < args.len() && args[k].kind != .Missing && (rate*step-1.0).abs() > 1e-5 {
             fail Error { message: "'frequency' and 'deltat' are inconsistent" }
         }
         rate = 1.0/step

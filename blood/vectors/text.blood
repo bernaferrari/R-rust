@@ -16,26 +16,62 @@ priv fn paste_values(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         parts.push(j)
     }
     let out = Value { kind: .Character }
+    let any_raw = false
     for i in 0..n {
         let row = ""
+        let raw_row: Vec<u8> = []
+        let has_raw = false
         for j in 0..parts.len() {
             let part = parts[j]
-            if j > 0 { row.push(sep) }
+            if j > 0 {
+                if has_raw { raw_row.append_copy(std.bytes.of_str(sep)) }
+                else { row.push(sep) }
+            }
             if args[part].len() == 0 { continue }
             let index = i % args[part].len()
             if args[part].kind == .Character && byte_mark(args[part],index) {
                 if paths { fail Error { message: "strings with \"bytes\" encoding are not allowed" } }
             }
-            if args[part].kind == .Character && latin1_mark(args[part],index) {
+            if args[part].kind == .Character && has_raw_bytes(args[part],index) && !latin1_mark(args[part],index) {
+                if !has_raw {
+                    raw_row.append_copy(std.bytes.of_str(row))
+                    has_raw = true
+                }
+                raw_row.append_copy(value_raw_bytes(args[part],index))
+            } else if args[part].kind == .Character && latin1_mark(args[part],index) {
                 let decoded = declared_latin1(value_raw_bytes(args[part],index))
                 if paths && decoded.1 { fail Error { message: "unable to translate '${decoded.0}' to UTF-8" } }
-                row.push(decoded.0)
-            } else { row.push(factor_label(args[part],index)) }
+                if has_raw { raw_row.append_copy(std.bytes.of_str(decoded.0)) }
+                else { row.push(decoded.0) }
+            } else {
+                let piece = factor_label(args[part],index)
+                if has_raw { raw_row.append_copy(std.bytes.of_str(piece)) }
+                else { row.push(piece) }
+            }
         }
-        out.strings.push(move row)
+        if has_raw {
+            any_raw = true
+            let text_val = if valid_utf8_bytes(raw_row) { raw_row.to_str() catch { _ => "" } } else { "" }
+            out.strings.push(move text_val)
+            set_raw_slot(mut out, i, raw_row)
+        } else {
+            out.strings.push(move row)
+        }
     }
     if collapse is .Some(k) && args[k].kind != .Null {
-        return string(std.text.join(out.strings, args[k].text(0)))
+        let sep_c = args[k].text(0)
+        if any_raw {
+            let joined: Vec<u8> = []
+            let sep_bytes = std.bytes.of_str(sep_c)
+            for i in 0..out.len() {
+                if i > 0 { joined.append_copy(sep_bytes) }
+                joined.append_copy(value_raw_bytes(out, i))
+            }
+            let res = string(if valid_utf8_bytes(joined) { joined.to_str() catch { _ => "" } } else { "" })
+            set_raw_slot(mut res, 0, joined)
+            return res
+        }
+        return string(std.text.join(out.strings, sep_c))
     }
     out
 }
