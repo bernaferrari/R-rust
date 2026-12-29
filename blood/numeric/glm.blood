@@ -114,15 +114,56 @@ priv fn glm_start(name: str, y: f64, w: f64) -> f64 fails { Error } {
     }
 }
 
+priv struct GlmInitial {
+    coefficients: Value = Value {}
+    eta: Value = Value {}
+    mu: Value = Value {}
+}
+
+priv fn glm_initial(args: Vec<Value>, names: Vec<str>, pos: u64) -> GlmInitial {
+    let init = GlmInitial {}
+    if argument(names,"start",pos) is .Some(i) { init.coefficients = args[i].clone() }
+    if argument(names,"etastart",pos+1) is .Some(i) { init.eta = args[i].clone() }
+    if argument(names,"mustart",pos+2) is .Some(i) { init.mu = args[i].clone() }
+    init
+}
+
+priv fn glm_valid_mean(name: str, mu: f64) -> bool {
+    if !mu.is_finite() { return false }
+    match name {
+        "binomial" | "quasibinomial" => mu > 0.0 && mu < 1.0
+        "poisson" | "quasipoisson" | "Gamma" => mu > 0.0
+        _ => true
+    }
+}
+
+priv fn glm_linear(x: Value, coefficients: Value, offsets: Value, i: u64) -> f64 {
+    let value = offsets.nums[i]
+    for j in 0..coefficients.len() {
+        if !coefficients.is_na(j) { value += coefficients.numeric_at(j)*x.nums[i+j*x.dim[0]] }
+    }
+    value
+}
+
 priv fn glm_fit(x: Value, y: Value, family: Value, weights: Value, offset: Value) -> Value fails { Error } {
-    glm_iterations(x,y,family,weights,offset,25,1e-8)?
+    glm_iterations(x,y,family,weights,offset,GlmInitial {},Value {})?
 }
 
 // Iteratively reweighted least squares reuses the same pivoting and alias
 // handling as lm.fit. The final QR describes the last working design, while
 // predictors, fitted values, and working residuals are on their own scales.
-priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset: Value, maxit: u64, epsilon: f64) -> Value fails { Error } {
-    let (n,_) = matrix_shape(x)?
+priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value fails { Error } {
+    let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
+    let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)
+    let (n,p) = matrix_shape(x)?
+    let offsets = model_vector(offset,n,0.0)?
+    let previous = initial.coefficients.clone()
+    if previous.kind != .Null && (previous.len() != p || !previous.is_numeric()) {
+        fail Error { message: "length of 'start' should equal $p" }
+    }
+    for v in [initial.eta.clone(),initial.mu.clone()] {
+        if v.kind != .Null && (v.len() != n || !v.is_numeric()) { fail Error { message: "invalid length for initial values" } }
+    }
     if n == 0 || !finite_design(y) { fail Error { message: "invalid glm response" } }
     if maxit == 0 || !epsilon.is_finite() || epsilon <= 0.0 { fail Error { message: "invalid glm control" } }
     let specification = resolve_glm_family(family)?
@@ -149,15 +190,20 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
         }
         if prior.nums[i] < 0.0 { fail Error { message: "negative weights not allowed" } }
         response.nums.push(v)
-        let start = glm_start(name,v,prior.nums[i])?
-        let linear = glm_link(link,start)
-        if !linear.is_finite() { fail Error { message: "cannot find valid starting values" } }
+        let generated = glm_start(name,v,prior.nums[i])?
+        let linear = if initial.eta.kind != .Null { initial.eta.numeric_at(i) }
+            else if previous.kind != .Null { glm_linear(x,previous,offsets,i) }
+            else if initial.mu.kind != .Null { glm_link(link,initial.mu.numeric_at(i)) }
+            else { glm_link(link,generated) }
+        let start = glm_inverse(link,linear)
+        if !linear.is_finite() || !glm_valid_mean(name,start) { fail Error { message: "cannot find valid starting values" } }
         eta.nums.push(linear)
         mu.nums.push(start)
         deviance += prior.nums[i]*unit_deviance(name,v,start)
     }
     let fit = Value {}
     let converged = false
+    let boundary = false
     let iterations: u64 = 0
     for step in 0..maxit {
         let working = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(n) }
@@ -166,20 +212,43 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
             let m = mu.nums[i]
             let slope = glm_slope(link,eta.nums[i],m)
             let var = glm_variance(name,m)
-            if var <= 0.0 || !var.is_finite() || slope == 0.0 { fail Error { message: "invalid working variance" } }
+            if prior.nums[i] == 0.0 || slope == 0.0 {
+                working.nums.push(eta.nums[i])
+                precision.nums.push(0.0)
+                continue
+            }
+            if var <= 0.0 || !var.is_finite() { fail Error { message: "invalid working variance" } }
             working.nums.push(eta.nums[i]+(response.nums[i]-m)/slope)
             precision.nums.push(prior.nums[i]*slope*slope/var)
         }
         fit = weighted_lm_fit(x,working,precision,offset)?
         let next_eta = model_field(fit,"fitted.values")?
         let next_deviance: f64 = 0.0
-        for i in 0..n {
-            let m = glm_inverse(link,next_eta.nums[i])
-            if !m.is_finite() || glm_variance(name,m) <= 0.0 { fail Error { message: "invalid fitted values" } }
-            mu.nums[i] = m
-            next_deviance += prior.nums[i]*unit_deviance(name,response.nums[i],m)
+        let candidate = model_field(fit,"coefficients")?
+        let reductions: u64 = 0
+        // Correct on the coefficient scale. Inverse links need not be linear,
+        // and an offset must be applied exactly once on each retry.
+        loop {
+            let valid = true
+            next_deviance = 0.0
+            for i in 0..n {
+                let m = glm_inverse(link,next_eta.nums[i])
+                if !next_eta.nums[i].is_finite() || !glm_valid_mean(name,m) { valid = false; break }
+                mu.nums[i] = m
+                next_deviance += prior.nums[i]*unit_deviance(name,response.nums[i],m)
+            }
+            if valid && next_deviance.is_finite() { break }
+            if previous.kind == .Null { fail Error { message: "no valid set of coefficients has been found: please supply starting values" } }
+            if reductions >= maxit { fail Error { message: "cannot correct step size" } }
+            reductions += 1
+            for j in 0..p {
+                if !candidate.is_na(j) { candidate.nums[j] = 0.5*candidate.nums[j] + 0.5*previous.numeric_at(j) }
+            }
+            for i in 0..n { next_eta.nums[i] = glm_linear(x,candidate,offsets,i) }
         }
-        if !next_deviance.is_finite() { fail Error { message: "non-finite deviance" } }
+        boundary = reductions != 0
+        previous = candidate.clone()
+        fit.items[0] = move candidate
         eta = next_eta
         iterations = step+1
         converged = (next_deviance-deviance).abs()/(0.1+next_deviance.abs()) < epsilon
@@ -199,10 +268,19 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
     model_add(mut fit,"deviance",number(deviance))
     model_add(mut fit,"iter",integer(iterations.to_i64()))
     model_add(mut fit,"converged",logical(converged))
+    model_add(mut fit,"boundary",logical(boundary))
     fit.classes = ["glm","lm"]
     let aic_val = model_likelihood("AIC",[fit.clone()],[""])?
     model_add(mut fit,"aic",move aic_val)
     fit
+}
+
+priv fn glm_call_control(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let control = Value { kind: .List }
+    for i in 0..names.len() {
+        if names[i] is "epsilon" | "maxit" | "trace" { model_add(mut control,names[i],args[i].clone()) }
+    }
+    glm_control(control.items,control.names)?
 }
 
 priv fn glm_control(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -220,7 +298,8 @@ priv fn glm_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         let offset = if argument(names,"offset",if name == "glm.fit" { 6 } else { 3 }) is .Some(i) { args[i].clone() } else { Value {} }
         if name == "lm.wfit" { return weighted_lm_fit(args[0],args[1],w,offset)? }
         let family = if argument(names,"family",7) is .Some(i) { args[i].clone() } else { Value {} }
-        return glm_fit(args[0],args[1],family,w,offset)?
+        let control = if argument(names,"control",8) is .Some(i) { args[i].clone() } else { Value {} }
+        return glm_iterations(args[0],args[1],family,w,offset,glm_initial(args,names,3),control)?
     }
     let link = if args.is_empty() { "" } else if args[0].classes.contains("link-glm") {
         model_field(args[0],"name")?.text(0)

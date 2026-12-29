@@ -1,0 +1,237 @@
+namespace rblood
+
+// Archive names are relative to a single extraction root. Keep the index
+// separate from the backing bytes, so listing never copies member payloads.
+priv struct TarMember {
+    path: str
+    directory: bool
+    mode: u64
+    offset: u64
+    size: u64
+}
+
+priv fn archive_name(path: str) -> str fails { Error } {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains("\0") {
+        fail Error { message: "invalid archive path '$path'" }
+    }
+    let parts: Vec<str> = []
+    for item in path.split("/") {
+        if item == ".." { fail Error { message: "archive path escapes extraction directory" } }
+        if item != "." && !item.is_empty() { parts.push(item.clone()) }
+    }
+    if parts.is_empty() { return "." }
+    std.text.join(parts,"/")
+}
+
+priv fn tar_field(mut block: Vec<u8>, at: u64, width: u64, text: str) fails { Error } {
+    if text.len() > width { fail Error { message: "field too long for ustar format" } }
+    for i in 0..text.len() { block[at+i] = text.byte(i) }
+}
+
+priv fn tar_number(mut block: Vec<u8>, at: u64, width: u64, value: u64) fails { Error } {
+    let digits = octal_mode(value)
+    if digits.len() >= width { fail Error { message: "value too large for ustar format" } }
+    let start = at+width-1-digits.len()
+    for i in at..start { block[i] = '0' }
+    tar_field(mut block,start,digits.len(),digits)?
+}
+
+priv fn tar_checksum(data: Vec<u8>, start: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0..512 { sum += if i >= 148 && i < 156 { 32 } else { data[start+i].to_u64() } }
+    sum
+}
+
+priv fn tar_append(mut data: Vec<u8>, path: str, entry: FileEntry) fails { Error } {
+    let name = archive_name(path)?
+    let block: Vec<u8> = Vec.filled(512,0)
+    let size = if entry.directory { 0u64 } else { entry.bytes.len() }
+    let padding = (512-size%512)%512
+    if size > MAX_LENGTH || data.len()+size+padding+1536 > MAX_LENGTH { fail Error { message: "archive too large" } }
+    let split: u64 = 0
+    if name.len() > 100 {
+        for i in 1..name.len() {
+            if name.byte(i) == '/' && i <= 155 && name.len()-i-1 <= 100 { split = i+1; break }
+        }
+        if split == 0 { fail Error { message: "path too long for ustar format" } }
+        tar_field(mut block,345,155,name[0..split-1])?
+    }
+    tar_field(mut block,0,100,name[split..])?
+    tar_number(mut block,100,8,entry.mode & 511)?
+    tar_number(mut block,108,8,0)?
+    tar_number(mut block,116,8,0)?
+    tar_number(mut block,124,12,size)?
+    tar_number(mut block,136,12,0)?
+    block[156] = if entry.directory { '5' } else { '0' }
+    tar_field(mut block,257,5,"ustar")?
+    tar_field(mut block,263,2,"00")?
+    let sum = tar_checksum(block,0)
+    tar_number(mut block,148,7,sum)?
+    block[155] = ' '
+    data.append_cloned(block)
+    if !entry.directory { data.append_cloned(entry.bytes) }
+    for _ in 0..padding { data.push(0) }
+}
+
+priv fn tar_collect(fs: Files, path: str) -> Vec<str> fails { Error } {
+    let root = canonical(fs,path)
+    let .Some(id) = entry_id(fs,root) else { fail Error { message: "cannot open '$path'" } }
+    let paths: Vec<str> = [root.clone()]
+    if fs.entries[id].directory {
+        let prefix = if root == "/" { "/" } else { "$root/" }
+        for key in fs.names.keys_view() {
+            if key.starts_with(prefix) && key != root { paths.push(key.clone()) }
+        }
+        paths.sort()
+    }
+    paths
+}
+
+priv fn tar_tree(fs: Files, mut bytes: Vec<u8>, path: str, prefix: str, exclude: str, package: bool) fails { Error } {
+    let base = canonical(fs,path)
+    for file in tar_collect(fs,base)? {
+        if file == exclude { continue }
+        let relative = if file == base { "" } else { file[if base == "/" { 1 } else { base.len()+1 }..].clone() }
+        if package && !relative.is_empty() {
+            let first = relative.split("/")[0]
+            if first is ".git" | ".svn" | ".Rbuildignore" | ".Rhistory" | ".RData" | "Read-and-delete-me" { continue }
+        }
+        let .Some(id) = entry_id(fs,file) else { fail Error { message: "missing archive input" } }
+        if fs.entries[id].queue { fail Error { message: "cannot archive an open queue" } }
+        if relative.is_empty() { tar_append(mut bytes,prefix,fs.entries[id])? }
+        else { tar_append(mut bytes,std.path.join(prefix,relative),fs.entries[id])? }
+    }
+}
+
+priv fn tar_write(mut fs: Files, path: str, move bytes: Vec<u8>, gzip: bool) fails { Error } {
+    for _ in 0..1024 { bytes.push(0) }
+    if gzip { bytes = std.compress.gzip.compress(bytes) }
+    if bytes.len() > MAX_LENGTH { fail Error { message: "archive too large" } }
+    let id = write_target(mut fs,path,false)?
+    fs.entries[id].bytes = move bytes
+}
+
+priv fn tar_text(data: Vec<u8>, start: u64, width: u64) -> str fails { Error } {
+    let end = start
+    while end < start+width && data[end] != 0 { end += 1 }
+    std.text.from_utf8(data.slice(start,end)) catch {
+        std.Malformed { .. } => fail Error { message: "invalid archive field" }
+    }
+}
+
+priv fn tar_octal(data: Vec<u8>, start: u64, width: u64) -> u64 fails { Error } {
+    let text = tar_text(data,start,width)?.trim()
+    if text.is_empty() { return 0 }
+    let n = std.num.parse_u64_radix(text,8) ?? std.u64.MAX
+    if n == std.u64.MAX { fail Error { message: "invalid archive number" } }
+    n
+}
+
+priv fn tar_pax_name(data: Vec<u8>, start: u64, end: u64) -> Option<str> fails { Error } {
+    let name: Option<str> = .None
+    let pos = start
+    while pos < end {
+        let split = pos
+        while split < end && std.text.is_ascii_digit(data[split]) { split += 1 }
+        if split == end || data[split] != ' ' { fail Error { message: "invalid pax record" } }
+        let n = std.num.parse_u64(tar_text(data,pos,split-pos)?) ?? 0
+        if n <= split-pos+2 || n > end-pos || data[pos+n-1] != '\n' { fail Error { message: "invalid pax record length" } }
+        let field = tar_text(data,split+1,pos+n-split-2)?
+        if field.starts_with("path=") { name = .Some(field[5..].clone()) }
+        if field.starts_with("size=") || field.starts_with("GNU.sparse.") { fail Error { message: "unsupported pax size override" } }
+        pos += n
+    }
+    name
+}
+
+priv fn tar_index(data: Vec<u8>) -> Vec<TarMember> fails { Error } {
+    let members: Vec<TarMember> = []
+    let pos: u64 = 0
+    let long_name: Option<str> = .None
+    while pos+512 <= data.len() {
+        let sum = tar_checksum(data,pos)
+        if data[pos] == 0 && sum == 256 && tar_octal(data,pos+148,8)? == 0 { return members }
+        if tar_octal(data,pos+148,8)? != sum { fail Error { message: "archive checksum mismatch" } }
+        let size = tar_octal(data,pos+124,12)?
+        let offset = pos+512
+        if size > data.len()-offset { fail Error { message: "truncated archive member" } }
+        let flag = data[pos+156]
+        if flag == 'L' { long_name = .Some(tar_text(data,offset,size)?) }
+        else if flag == 'x' { long_name = tar_pax_name(data,offset,offset+size)? }
+        else if flag != 'g' {
+            if !(flag is 0 | '0' | '5' | '7') { fail Error { message: "unsupported archive entry type" } }
+            let name = tar_text(data,pos,100)?
+            let prefix = tar_text(data,pos+345,155)?
+            if !prefix.is_empty() { name = "$prefix/$name" }
+            if long_name is .Some(full) { name = full.clone(); long_name = .None }
+            let directory = flag == '5' || name.ends_with("/")
+            let path = archive_name(name)?
+            if path == "." && !directory { fail Error { message: "invalid archive member" } }
+            let mode = tar_octal(data,pos+100,8)? & 511
+            members.push(TarMember { path,directory,mode,offset,size })
+        }
+        pos = offset+size+(512-size%512)%512
+    }
+    fail Error { message: "truncated archive" }
+}
+
+priv fn tar_extract(mut fs: Files, data: Vec<u8>, members: Vec<TarMember>, root: str, selected: Vec<str>) fails { Error } {
+    if !directory_exists(fs,root) && !create_dir(mut fs,root,true,493) { fail Error { message: "cannot create extraction directory" } }
+    for m in members {
+        if m.path == "." || (!selected.is_empty() && !selected.contains(m.path)) { continue }
+        let dest = std.path.join(root,m.path)
+        let dir = if m.directory { dest.clone() } else { std.path.parent(dest) ?? "" }
+        let current = dest.clone()
+        while current != root {
+            if fs.links.contains(current) { fail Error { message: "archive member crosses a symbolic link" } }
+            let parent = std.path.parent(current) ?? ""
+            if parent.is_empty() || parent == current { fail Error { message: "invalid extraction directory" } }
+            current = move parent
+        }
+        if !directory_exists(fs,dir) && !create_dir(mut fs,dir,true,493) { fail Error { message: "cannot create '$dir'" } }
+        if !m.directory {
+            if directory_exists(fs,dest) { fail Error { message: "cannot replace a directory with a file" } }
+            // Replace the directory entry, leaving any hard-linked file outside
+            // the destination and existing open readers untouched.
+            let _ = add_entry(mut fs,dest,FileEntry { mode: m.mode,bytes: data.slice(m.offset,m.offset+m.size) })
+        }
+    }
+}
+
+priv fn tar_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
+    if is_bzip2(bytes) || (bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139) ||
+        (bytes.len() >= 6 && get_word(bytes,0,6,false) == 0x005a587a37fd) {
+        return decompress_input(bytes)?
+    }
+    bytes.clone()
+}
+
+priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let fs = s.heap.files.clone()
+    let file = io_string(args,names,"tarfile",0,"")
+    if file.is_empty() { fail Error { message: "missing tarfile" } }
+    let files = if argument(names,"files",1) is .Some(i) && args[i].kind != .Null { args[i].strings.clone() } else { [] }
+    if name == "tar" {
+        let compression = io_string(args,names,"compression",2,"none")
+        if !(compression is "none" | "gzip" | "TRUE" | "FALSE") { fail Error { message: "unsupported tar compression" } }
+        let bytes: Vec<u8> = []
+        let source: Vec<str> = if files.is_empty() { ["."] } else { files.clone() }
+        for path in source {
+            let prefix = if path.starts_with("/") { gnu_basename(path) } else { archive_name(path)? }
+            tar_tree(fs,mut bytes,path,prefix,canonical(fs,file),false)?
+        }
+        tar_write(mut fs,file,move bytes,compression == "gzip" || compression == "TRUE")?
+    } else {
+        let .Some(id) = entry_id(fs,file) else { fail Error { message: "cannot open '$file'" } }
+        let data = tar_input(fs.entries[id].bytes)?
+        let members = tar_index(data)?
+        if io_flag(args,names,"list",2,false) {
+            return Value { kind: .Character,strings: members.map { m => m.path.clone() } }
+        }
+        let root = canonical(fs,io_string(args,names,"exdir",3,"."))
+        tar_extract(mut fs,data,members,root,files)?
+    }
+    s.heap.files = move fs
+    s.visible = false
+    integer(0)
+}

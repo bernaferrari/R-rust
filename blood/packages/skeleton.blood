@@ -24,7 +24,7 @@ priv fn skeleton_topic(mut plan: Skeleton, key: str, suffix: str) fails { Error 
     let title = if suffix == "-class" { "Class $label" } else if suffix == "-methods" { "Methods for $label" } else { label.clone() }
     let aliases = if suffix == "-class" { "\\alias{$label}\n" } else { "" }
     let page = if suffix == "-data" { stem.clone() } else { "$stem$suffix" }
-    plan.files.insert("man/$page.Rd","\\name{$topic}\n\\alias{$topic}\n${aliases}\\title{$title}\n\\description{$title.}\n")
+    plan.files.insert("man/$page.Rd","\\name{$topic}\n\\alias{$topic}\n${aliases}\\title{$title}\n\\description{\n%% Describe this topic here.\n}\n")
     if suffix == "-class" {
         if !plan.classes.contains(key) { plan.classes.push(key.clone()) }
     } else if suffix == "-methods" {

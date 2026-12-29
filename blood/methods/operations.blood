@@ -32,6 +32,7 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
         return out
     }
     let list = Value { kind:.List }
+    let signatures = Value { kind:.List }
     if argument(names,"f",0) is .Some(k) && args[k].kind!=.Null {
         if args[k].kind==.Character { keys=args[k].strings.clone() }
         else { keys=[generic_name(args[k])?] }
@@ -58,11 +59,20 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
             lines.push(std.text.join(parts,", "))
             list.names.push(std.text.join(entry.classes,"#"))
             list.items.push(entry.definition.clone())
+            signatures.items.push(Value { kind:.Character,strings:entry.classes.clone(),names:g.signature.clone() })
         }
         if !first { lines.push("") }
     }
     if name=="findMethods" {
         list.classes=["listOfMethods"]
+        list.s4 = true
+        list.formal = true
+        list.attrs.insert("names",Value { kind:.Character,strings:list.names.clone() })
+        list.attrs.insert("signatures",move signatures)
+        if keys.len() == 1 && s.methods.generics.lookup(keys[0]) is .Some(g) {
+            list.attrs.insert("arguments",Value { kind:.Character,strings:g.signature.clone() })
+            list.attrs.insert("generic",g.definition.clone())
+        }
         return list
     }
     if argument(names,"printTo",std.u64.MAX) is .Some(i) && args[i].kind==.Logical && args[i].nums.get_cloned(0)==.Some(0.0) {

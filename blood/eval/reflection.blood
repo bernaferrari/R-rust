@@ -3,6 +3,7 @@ namespace rblood
 priv fn builtin_formals(name: str) -> Option<Value> {
     let missing = Value { kind: .Missing }
     match name {
+        "identity" | "force" => .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [missing] })
         "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
         "identical" => .Some(Value {
             kind: .List, pairlist: true,

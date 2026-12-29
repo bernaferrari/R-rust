@@ -40,6 +40,9 @@ pub struct Node {
     pub kind: Kind
     pub offset: u64
     pub literal: u64 = 0
+    pub end: u64 = 0
+    pub source_unit: Option<u64> = .None
+    pub source_ref: Option<u64> = .None
     pub text: str = ""
     pub raw_bytes: Vec<u8> = []
     pub l_suffix: bool = false

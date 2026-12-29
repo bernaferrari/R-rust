@@ -20,7 +20,7 @@ priv fn option_defaults() -> Map<str, Value> {
     options
 }
 
-priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "getOption" {
         if args.is_empty() || !(args[0].kind is .Character) || args[0].len() != 1 { fail Error { message: "'x' must be a character string" } }
         if s.options.lookup(args[0].text(0)) is .Some(value) { return value }
@@ -53,10 +53,13 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
             if args[i].kind is .Null { let _ = s.options.remove(key); continue }
             let value = args[i].clone()
             if key is "width" | "digits" | "max.print" | "scipen" | "warn" | "warning.length" {
-                if !value.is_numeric() || value.len() != 1 || value.is_na(0) || !fits_integer(value.nums[0].trunc()) {
+                if value.kind == .Double && value.len() == 1 && !value.is_na(0) && !value.is_nan(0) && !fits_integer(value.numeric_at(0).trunc()) {
+                    signal(mut s,"warning","NAs introduced by coercion to integer range")?
+                }
+                if !value.is_numeric() || value.len() != 1 || value.is_na(0) || !fits_integer(value.numeric_at(0).trunc()) {
                     fail Error { message: "invalid '$key' parameter" }
                 }
-                let n = value.nums[0].to_i64()
+                let n = value.numeric_at(0).to_i64()
                 if (key == "digits" && (n < 1 || n > 22)) || (key == "width" && (n < 10 || n > 10000)) ||
                     (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
                 value = integer(n)

@@ -310,6 +310,33 @@ It can copy and inspect declarations from `code_files` or save functions and
 datasets from an environment. Declaration discovery is static. It cannot
 discover names created by executing arbitrary source code. The generated
 DESCRIPTION and help pages need editing before distribution.
+`tools::checkRdContents(dir = "example")` checks the package's Rd pages
+for missing descriptions, undocumented arguments and common placeholders.
+
+Build and install a local R source package inside one guest session.
+
+```sh
+./rblood --import-dir ./example /src/example -e '
+  dir.create("/lib")
+  stopifnot(system("R CMD build /src/example") == 0)
+  archive <- list.files(pattern = "^example_.*[.]tar[.]gz$")
+  install.packages(archive, lib = "/lib", repos = NULL, type = "source")
+  library(example, lib.loc = "/lib")
+'
+```
+
+The installer also accepts a source directory. It checks the package name,
+version, namespace, source file order and R syntax, then commits the staged
+files to the session library. A failed batch leaves the library unchanged.
+The guest commands `R CMD INSTALL` and `R CMD REMOVE` accept `-l LIB`.
+This path does not run configure scripts, compile native code, download
+repository dependencies or build binary packages. Installation is local
+to the session. Export a source archive to keep it for another run.
+
+`tar()` writes uncompressed or gzip-compressed ustar archives. `untar()`
+also reads bzip2 and XZ streams and recognizes PAX paths and GNU long
+names. Extraction supports regular files and directories. It rejects
+invalid header checksums, absolute paths, parent traversal and link entries.
 
 `demo()` reads package demo scripts and their index in the guest filesystem.
 For example, with a local R source checkout, run a demo with

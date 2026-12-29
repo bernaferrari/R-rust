@@ -33,6 +33,10 @@ priv fn install_language(mut s: Runtime, x: Value, depth: u64) -> u64 fails { Er
                 fail Error { message: "invalid formal argument list" }
             }
             node.kind = .Function
+            if x.items.len() > 3 && x.items[3].classes.contains("srcref") {
+                node.source_ref = .Some(s.literals.len())
+                s.literals.push(x.items[3].clone())
+            }
             for j in 0..params.items.len() {
                 let key = params.names[j]
                 if key.is_empty() || node.names.contains(key) { fail Error { message: "invalid formal argument '$key'" } }
@@ -65,6 +69,23 @@ priv fn eval_language(mut s: Runtime, env: u64, x: Value) -> Value fails { Error
     eval(mut s,env,id)?
 }
 
+// Preserve the parser position on the condition itself, even when a line
+// directive has changed the filename or the logical line number.
+priv fn parse_failure(mut s: Runtime, env: u64, source: str, offset: u64, detail: str, file: str) -> Value fails { Error, Jump } {
+    let (row,line,col,start,filename) = parse_position(source,offset)
+    let error = parse_message(source,offset,detail,file,row,line,col,start,filename)
+    if s.handlers.is_empty() && s.global_handlers.is_empty() { fail error }
+    let site = s.current_call
+    let location = condition_origin(mut s,env,site)?
+    let label = if filename.is_empty() { file.clone() } else { filename.clone() }
+    let message = if error.message.starts_with("line ") { "$label:$line:$col: $detail" } else { error.message.clone() }
+    let cond = Value { kind: .List,classes: ["parseError","error","condition"],
+        names: ["message","call","filename","lineno","colno"],
+        items: [string(message),location.clone(),string(label),integer(line.to_i64()),integer(col.to_i64())] }
+    let _ = dispatch_condition_at(mut s,cond,location,false)?
+    fail Jump.Reported(move error)
+}
+
 priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let count = io_number(args,names,"n",1,-1.0)
     let limit = if count < 0.0 || !count.is_finite() { std.u64.MAX } else { checked_count(count)? }
@@ -84,7 +105,7 @@ priv fn parse_input(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>)
     let data = s.options.lookup("keep.parse.data") ?? logical(true)
     let capture = retain && condition_true(data)?
     let (parsed,consumed) = rblood.syntax.parse_recorded(source,limit,capture) catch {
-        rblood.syntax.Error { message,offset } => fail parse_diagnostic_at(source,offset,message,io_string(args,names,"file",0,"<text>"))
+        rblood.syntax.Error { message,offset } => { return parse_failure(mut s,env,source,offset,message,io_string(args,names,"file",0,"<text>"))? }
     }
     if connection is .Some(id) && consumed < source.len() {
         s.heap.files.connections[id].pending.push("${source[consumed..]}\n")

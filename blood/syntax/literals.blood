@@ -126,7 +126,7 @@ priv fn escape_digits(source: str, mut i: u64, radix: u32, limit: u64) -> u32 fa
         n = n * radix + hex_digit(b)
         i += 1
     }
-    if i == offset { fail Error { offset, message: "missing digits in escape" } }
+    if i == offset { fail Error { offset: offset-1, message: "missing digits in escape" } }
     if n == 0 { fail Error { offset, message: "nul character not allowed" } }
     n
 }
@@ -185,7 +185,7 @@ priv fn quoted_raw(source: str, mut i: u64, allow_raw: bool) -> (str, Vec<u8>) f
                 i += 1
             }
             if n >= 0x110000 || (n >= 0xd800 && n <= 0xdfff) {
-                fail Error { offset: i, message: "invalid Unicode code point" }
+                fail Error { offset: i-1, message: "invalid Unicode code point" }
             }
             bytes.push_str(std.text.from_scalar(n))
         } else if code == 'x' || (code >= '0' && code <= '7') {

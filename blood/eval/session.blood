@@ -18,6 +18,7 @@ priv struct Runtime {
     // A weak hint for run_sexp, never a collector root.
     last_binding: Option<Sexp> = .None
     code: Vec<rblood.syntax.Node> = []
+    source_units: Vec<SourceUnit> = []
     literals: Vec<Value> = []
     frames: Vec<Frame> = [
         Frame { parent: .Some(2), label: ".GlobalEnv" },
@@ -619,7 +620,9 @@ priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Ju
             s.captures += 1
             let id_closure = s.closures.len()
             s.closures.push(Closure { node: id, env })
-            Value { kind: .Closure, id: id_closure, strings: [syntax_text(s, id, 0)] }
+            let fun = Value { kind: .Closure, id: id_closure, strings: [syntax_text(s, id, 0)] }
+            if closure_source(mut s,id)? is .Some(reference) { fun.attrs.insert("srcref",move reference) }
+            fun
         }
         .Call => {
             let saved = s.current_call

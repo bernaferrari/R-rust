@@ -13,6 +13,7 @@ priv enum Tag {
 }
 
 priv struct Token {
+    end: u64 = 0
     tag: Tag
     text: str
     raw_bytes: Vec<u8> = []
@@ -162,6 +163,7 @@ priv fn scan_tokens_full(source: str, capture: bool, mut spans: Vec<SourceToken>
         } else {
             tokens.push(Token { offset, tag: .Op, text: operator(source, mut i)? })
         }
+        if tokens.len() > before { tokens[before].end = i }
         if capture && b == '#' {
             spans.push(SourceToken { start: offset,end: i,token: if is_directive { "LINE_DIRECTIVE" } else { "COMMENT" } })
         } else if capture && tokens.len() > before && b != '\n' && b != '\r' {

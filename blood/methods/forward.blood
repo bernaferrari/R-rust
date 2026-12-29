@@ -132,7 +132,12 @@ priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, sup
     let actuals = if supplied.is_empty() { forward_method_arguments(mut s,frame,state.actuals)? }
         else { supplied.clone() }
     if repeat_generic {
-        let function = lookup_symbol(mut s,env,state.generic,true)?
+        // Method definitions can live in a different namespace from the
+        // generic. Redispatch through its registered definition so a local
+        // name or an unloaded search path cannot redirect the call.
+        let function = if s.methods.generics.get_view(state.generic) is .Some(g) {
+            g.definition.clone()
+        } else { lookup_symbol(mut s,env,state.generic,true)? }
         if function.kind == .Closure { return invoke_closure(mut s,env,function.id,actuals)? }
         let (values,tags) = force_method_values(mut s,env,actuals)?
         return invoke_values(mut s,env,function,values,tags)?

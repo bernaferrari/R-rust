@@ -179,12 +179,21 @@ priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fail
             let member = p.atom(.Symbol)
             lhs = p.call(op, offset, [lhs, member])
         } else {
+            let rhs_start = p.pos
+            let before = p.placeholders
             let right_assoc = op is "=" | "<-" | "<<-" | ":=" | "^"
             let rhs = p.expression(if right_assoc { rank } else { rank + 1 }, joined)?
             lhs = match op {
                 "->" => p.call("<-", offset, [rhs, lhs]),
                 "->>" => p.call("<<-", offset, [rhs, lhs]),
-                "|>" => pipe(mut p, lhs, rhs, offset)?,
+                "|>" => {
+                    let first = rhs_start
+                    while first < p.pos && p.tokens[first].text == "\n" { first += 1 }
+                    let site = p.tokens[first].offset
+                    let call = pipe(mut p,lhs,rhs,site)?
+                    if p.placeholders != before { fail Error { offset: site,message: "invalid use of pipe placeholder" } }
+                    call
+                },
                 _ => p.call(op, offset, [lhs, rhs]),
             }
         }
@@ -310,7 +319,8 @@ priv fn Parser.function_def(mut p: Parser, offset: u64, joined: bool) -> u64 fai
         }
     }
     args.push(p.expression(0, joined)?)
-    p.store(Node { offset, kind: .Function, args, names })
+    let end = p.tokens[p.pos-1].end
+    p.store(Node { offset, end, kind: .Function, args, names })
 }
 
 priv fn Parser.argument_name(mut p: Parser) -> str fails { Error } {

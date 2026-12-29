@@ -6,6 +6,16 @@ priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } 
     let parsed = rblood.syntax.parse(source) catch {
         rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
     }
+    // A script may enable keep.source before evaluating a declaration.
+    // Store the source once and allocate a srcfile only on first use.
+    let unit = s.source_units.len()
+    let found = false
+    for node in mut parsed.nodes {
+        if node.kind == .Function { node.source_unit = .Some(unit); found = true }
+    }
+    if found {
+        s.source_units.push(SourceUnit { text:source.clone(),directives:std.mem.take(mut parsed.directives) })
+    }
     install_program(mut s,move parsed)
 }
 
@@ -364,6 +374,9 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             } else { t }
         }
         if target.kind != .Closure {
+            if target.kind == .Builtin && (target.strings.get_cloned(0) ?? "") is "identity" | "force" {
+                return if name == "formals" { builtin_formals(target.strings[0]) ?? Value {} } else { Value { kind: .Symbol,strings: ["x"] } }
+            }
             if name == "formals" && target.kind == .Builtin && ((target.strings.get_cloned(0) ?? "") is "ls" | "objects") {
                 return eval_text(mut s, 2, "as.pairlist(alist(name = , pos = -1L, envir = as.environment(pos), all.names = FALSE, pattern = , sorted = TRUE))")?
             }

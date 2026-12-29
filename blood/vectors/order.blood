@@ -212,9 +212,17 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             out.attrs.insert("row.names", gather(labels, keep, false))
             return out
         }
+        if !x.dim.is_empty() && name != "unique" && numeric_arg(args,names,"MARGIN",2,1.0) == 0.0 {
+            let result = unique_vector(name,x,io_flag(args,names,"fromLast",3,false),Value {})
+            if name == "duplicated" {
+                result.dim = x.dim.clone()
+                if x.attrs.lookup("dimnames") is .Some(dn) { result.attrs.insert("dimnames",move dn) }
+            }
+            return result
+        }
         if x.dim.len() == 2 {
-            let from_last = numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0
-            let margin = numeric_arg(args, names, "MARGIN", 3, 1.0)
+            let from_last = numeric_arg(args, names, "fromLast", 3, 0.0) != 0.0
+            let margin = numeric_arg(args, names, "MARGIN", 2, 1.0)
             if margin == 1.0 || margin == 2.0 {
                 let nr = x.dim[0]
                 let nc = x.dim[1]

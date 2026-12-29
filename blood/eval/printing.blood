@@ -57,6 +57,17 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
         }
     }
     let out = ""
+    if x.kind == .Closure && x.attrs.lookup("srcref") is .Some(reference) {
+        let shown = x.clone()
+        let _ = shown.attrs.remove("srcref")
+        if io_flag(extra_args,extra_names,"useSource",std.u64.MAX,true) && reference.classes.contains("srcref") {
+            let lines = srcref_as_character(s,[reference],[""]) ?? Value {}
+            if !lines.strings.is_empty() { shown.strings = [std.text.join(lines.strings,"\n")] }
+        }
+        print_value(mut out,shown,path,options)
+        emit_output(mut s,out)?
+        return
+    }
     if self_formatted(x) {
         print_value(mut out,x,path,options)
         emit_output(mut s,out)?

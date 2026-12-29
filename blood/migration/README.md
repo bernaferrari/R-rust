@@ -3,7 +3,7 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and both release builds.
-All 540 unit tests passed, including 122 cached results. The CLI accepted
+All 549 unit tests passed without cached results. The CLI accepted
 commands at browser stops and showed the updated local variable after
 stepping. Lint reported 123 warnings and no errors. Of those warnings, 105
 concern public embedding APIs without CLI
@@ -20,7 +20,7 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 106 of 110 runtime fixture scripts and 46 of 69
+The standalone CLI completed 106 of 110 runtime fixture scripts and 48 of 69
 upstream scripts with exit status zero. Five of the latter exited early on
 offline checks, including the CRAN mirror probe. The CLI ran without a
 preloaded harness and with a 28-second timeout per script. These counts
@@ -80,9 +80,18 @@ The [command harness](../io/programs_tests.blood) registers a Blood
 equivalent of the external command used by `test-system.R`. It uses
 virtual time for delays. The standard CLI session has no test commands.
 `reg-win.R` exercises headless graphics, shared progress handles, hexadecimal
-formatting and binary downloads. `reg-packages.R` now creates package trees
-from S4 declarations and checks the generated files before requesting
-`R CMD build`, which remains unavailable in the guest shell.
+formatting and binary downloads. `classes-methods.R` completes. The
+`reg-packages.R` script builds a source archive, installs and loads an S4
+package, checks its methods and inspects generated documentation. It
+exits early when the external `Pkgs` directory is absent. The standalone
+count includes that exit. With `--import ../r-source/tests/eval-fns.R /eval-fns.R`,
+`eval-etc.R` completes. The companion `eval-etc-2.R` needs the Matrix package.
+
+`reg-tests-1e.R` passes the checks for parser error classes, messages and
+locations, then encounters a different failure diagnostic for a large
+Fisher table. `reg-tests-2.R` now passes the identity-link Poisson fits
+with coefficient starts and step reduction. Its later cases require
+`arima.rda` and `EmbeddedNuls.csv` in the guest filesystem.
 
 Registered stats routines now dispatch by symbol. Previously the k-means
 handler intercepted unrelated C and Fortran calls. The LOESS tests compare

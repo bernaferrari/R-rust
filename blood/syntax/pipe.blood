@@ -41,7 +41,7 @@ priv fn pipe(mut p: Parser, lhs: u64, rhs: u64, offset: u64) -> u64 fails { Erro
     let head = p.nodes[rhs].args[0]
     if p.nodes[head].kind is .Symbol && (p.nodes[head].text is
         "+" | "-" | "*" | "/" | "^" | ":" | "<-" | "<<-" | "=" | "(" | "{" |
-        "[" | "[[" | "$" | "@" | "if" | "for" | "while" | "repeat" | "break" | "next") {
+        "[" | "[[" | "$" | "@" | "if" | "for" | "while" | "repeat" | "break" | "next" | "return" | "function") {
         fail Error { offset, message: "unsupported function in RHS call of a pipe" }
     }
     try {

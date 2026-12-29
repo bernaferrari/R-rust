@@ -287,3 +287,40 @@ priv fn transfer(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) ->
     }
     out
 }
+
+priv fn guest_file_test(fs: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let op = io_string(args,names,"op",0,"")
+    if !(op is "-f" | "-d" | "-h" | "-L" | "-nt" | "-ot" | "-x" | "-w" | "-r") { fail Error { message: "test '$op' is not available" } }
+    let .Some(ix) = argument(names,"x",1) else { fail Error { message: "missing 'x'" } }
+    let compare = op is "-nt" | "-ot"
+    let iy = if compare {
+        let .Some(j) = argument(names,"y",2) else { fail Error { message: "missing 'y'" } }
+        j
+    } else { ix }
+    let result = Value { kind: .Logical }
+    let nx = args[ix].len()
+    let ny = args[iy].len()
+    if nx == 0 || ny == 0 { return result }
+    for i in 0..(if nx > ny { nx } else { ny }) {
+        let path = args[ix].text(i%nx)
+        let ok = false
+        if args[ix].is_na(i%nx) { ok = false }
+        else if op is "-h" | "-L" { ok = fs.links.contains(canonical(fs,path)) }
+        else if entry_id(fs,path) is .Some(k) {
+            if compare {
+                if !args[iy].is_na(i%ny) && entry_id(fs,args[iy].text(i%ny)) is .Some(j) {
+                    let a = fs.entries[k].modified
+                    let b = fs.entries[j].modified
+                    ok = if op == "-nt" { a > b } else { a < b }
+                }
+            } else if op == "-f" { ok = !fs.entries[k].directory }
+            else if op == "-d" { ok = fs.entries[k].directory }
+            else {
+                let bit: u64 = if op == "-x" { 1 } else if op == "-w" { 2 } else { 4 }
+                ok = ((fs.entries[k].mode >> 6) & bit) != 0
+            }
+        }
+        push_flag(mut result,ok)
+    }
+    result
+}

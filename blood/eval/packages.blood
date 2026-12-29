@@ -20,7 +20,7 @@ priv fn dataset(mut s: Runtime, key: str) -> Option<Value> fails { Error } {
 }
 
 priv fn is_package_builtin(name: str) -> bool {
-    is_lazy_builtin(name) || is_package_extra(name) || name is "setHook" | "getHook" | "packageEvent" |
+    installation_name(name) || is_lazy_builtin(name) || is_package_extra(name) || name is "setHook" | "getHook" | "packageEvent" |
         "registerS3method" | "registerS3methods" | ".libPaths" | "find.package" | "path.package" | "system.file" | "library" | "require" |
         "loadNamespace" | "unloadNamespace" | "requireNamespace" | "attachNamespace" | "loadedNamespaces" |
         "isNamespaceLoaded" | "isNamespace" | "asNamespace" | "getNamespace" | "getRegisteredNamespace" |
@@ -62,6 +62,7 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         return Value {}
     }
     package_library_setup(mut s)?
+    if installation_name(name) { return installation_builtin(mut s,name,args,names)? }
     if is_lazy_builtin(name) { return lazy_builtin(mut s,env,name,args,names)? }
     if is_package_extra(name) { return package_extra(mut s,env,name,args,names)? }
     match name {

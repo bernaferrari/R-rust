@@ -23,7 +23,7 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
         if value.nums.len() > 1 {
             for i in 0..value.len() {
                 let x = plot_number(value,i)
-                if !x.is_finite() { fail Error { message: "invalid breakpoints" } }
+                if x.is_nan() { fail Error { message: "invalid breakpoints" } }
                 breaks.nums.push(x)
             }
             breaks.nums.sort_by { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
@@ -106,9 +106,9 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
     for i in 0..n {
         let width = breaks.nums[i+1] - breaks.nums[i]
         if width <= 0.0 { fail Error { message: "'breaks' are not strictly increasing" } }
-        if (width - (breaks.nums[1]-breaks.nums[0])).abs() > 1e-7 * width { equidistant = false }
+        if !width.is_finite() || (width - (breaks.nums[1]-breaks.nums[0])).abs() > 1e-7 * width { equidistant = false }
         density.nums.push(counts.nums[i] / (width * data.len().to_f64()))
-        mids.nums.push(breaks.nums[i] + 0.5 * width)
+        mids.nums.push(0.5 * breaks.nums[i] + 0.5 * breaks.nums[i+1])
     }
     if io_flag(args,names,"plot",std.u64.MAX,true) {
         let freq = io_flag(args,names,"freq",2,!io_flag(args,names,"probability",std.u64.MAX,!equidistant))

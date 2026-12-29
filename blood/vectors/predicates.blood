@@ -7,6 +7,7 @@ priv struct IdentityOptions {
     unordered_attributes: bool = true
     ignore_environment: bool = false
     ignore_bytecode: bool = true
+    ignore_srcref: bool = true
 }
 
 priv fn same_number(a: f64, b: f64, options: IdentityOptions) -> bool {
@@ -24,6 +25,7 @@ priv fn identity_options(args: Vec<Value>, names: Vec<str>) -> IdentityOptions {
         one_na: io_flag(args,names,"single.NA",3,true),
         unordered_attributes: io_flag(args,names,"attrib.as.set",4,true),
         ignore_bytecode: io_flag(args,names,"ignore.bytecode",5,true),
+        ignore_srcref: io_flag(args,names,"ignore.srcref",7,true),
         ignore_environment: io_flag(args,names,"ignore.environment",6,false)
     }
 }
@@ -50,9 +52,12 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
     let b_miss = b.kind == .Missing || (b.kind == .Symbol && b.strings.len() == 1 && b.strings[0].is_empty())
     if a_miss && b_miss { return true }
     if a.kind == .Environment && b.kind == .Environment { return options.ignore_environment || a.id == b.id }
+    let skip_ref = options.ignore_srcref && a.kind == .Closure
+    let left_count = a.attrs.len() - (if skip_ref && a.attrs.contains("srcref") { 1u64 } else { 0u64 })
+    let right_count = b.attrs.len() - (if skip_ref && b.attrs.contains("srcref") { 1u64 } else { 0u64 })
     if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || a.levels != b.levels ||
-        a.missing_level != b.missing_level || a.attrs.len() != b.attrs.len() { return false }
+        a.missing_level != b.missing_level || left_count != right_count { return false }
     if a.kind == .Closure {
         if !same_function(a,b) { return false }
     } else if a.id != b.id { return false }
@@ -64,11 +69,12 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
     if !options.unordered_attributes {
         let left: Vec<str> = []
         let right: Vec<str> = []
-        for key in a.attrs.keys_view() { left.push(key.clone()) }
-        for key in b.attrs.keys_view() { right.push(key.clone()) }
+        for key in a.attrs.keys_view() { if !skip_ref || key != "srcref" { left.push(key.clone()) } }
+        for key in b.attrs.keys_view() { if !skip_ref || key != "srcref" { right.push(key.clone()) } }
         if left!=right { return false }
     }
     for key in a.attrs.keys_view() {
+        if skip_ref && key == "srcref" { continue }
         let .Some(x) = a.attrs.get_view(key) else { return false }
         let .Some(y) = b.attrs.get_view(key) else { return false }
         if !identical_with(x,y,options,same_function) { return false }

@@ -115,7 +115,10 @@ priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { E
     if env==0 || env>=s.frames.len() || s.frames[env].function_id.is_none() {
         fail Error { message:"'standardGeneric' called from outside a generic function" }
     }
-    let actuals = s.frames[env].actuals.clone()
+    let mark = checkpoint(s)
+    defer release_call(mut s,mark)
+    let supplied = s.frames[env].actuals.clone()
+    let actuals = forward_method_arguments(mut s,env,supplied)?
     let target: Vec<str> = []
     for field in g.signature {
         let formal = if g.primitive && key == "%*%" { if field == "e1" { "x" } else { "y" } }

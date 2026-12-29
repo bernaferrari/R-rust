@@ -47,6 +47,15 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
                      formula_offset: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let n = design.dim[0]
     let weights = model_option(mut s, scope, args, names, "weights")?
+    let initial = GlmInitial {}
+    if name == "glm" {
+        initial = glm_initial(args,names,6)
+        initial.eta = predictor(mut s,scope,initial.eta)?
+        initial.mu = predictor(mut s,scope,initial.mu)?
+        if (initial.eta.kind != .Null && initial.eta.len() != n) || (initial.mu.kind != .Null && initial.mu.len() != n) {
+            fail Error { message: "variable lengths differ" }
+        }
+    }
     let arg_offset = model_option(mut s, scope, args, names, "offset")?
     if arg_offset.kind != .Null && arg_offset.len() != n {
         fail Error { message: "variable lengths differ" }
@@ -73,7 +82,8 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         let i = indices[j]
         if i >= n { fail Error { message: "invalid model subset" } }
         let label = labels.get_cloned(i) ?? "${i+1}"
-        if incomplete_row(response, i, n) || incomplete_row(design, i, n) || incomplete_row(weights, i, n) || incomplete_row(offset, i, n) {
+        if incomplete_row(response, i, n) || incomplete_row(design, i, n) || incomplete_row(weights, i, n) || incomplete_row(offset, i, n) ||
+            incomplete_row(initial.eta,i,n) || incomplete_row(initial.mu,i,n) {
             if !(action is "na.exclude" | "na.omit") { fail Error { message: "missing values in object" } }
             omitted.nums.push((j+1).to_f64())
             omitted.names.push(move label)
@@ -94,10 +104,11 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         if family_arg.kind is .Closure | .Builtin {
             family_arg = invoke_values(mut s, scope, family_arg, [], [])?
         }
-        let control = if argument(names,"control",std.u64.MAX) is .Some(i) { args[i].clone() } else { glm_control([],[])? }
-        let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
-        let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)
-        let model = glm_iterations(x,y,family_arg,w,off,maxit,epsilon)?
+        initial.eta = selected_rows(initial.eta,selected,row_labels)?
+        initial.mu = selected_rows(initial.mu,selected,row_labels)?
+        let control = if argument(names,"control",10) is .Some(i) { args[i].clone() } else { glm_call_control(args,names)? }
+        let model = glm_iterations(x,y,family_arg,w,off,initial,control)?
+        if condition_true(model_field(model,"boundary")?)? { signal(mut s,"warning","glm.fit: algorithm stopped at boundary value")? }
         if !condition_true(model_field(model,"converged")?)? { signal(mut s,"warning","glm.fit: algorithm did not converge")? }
         model
     } else { weighted_lm_fit(x, y, w, off)? }

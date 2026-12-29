@@ -470,7 +470,7 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             continue
         } else if loading && !character_only && (label == (if name == "demo" { "topic" } else { "package" }) || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
             args.push(string(child.text))
-        } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" {
+        } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" | "etastart" | "mustart" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)
         } else if field || (name is "rm" | "save" | "data" && child.kind is .Symbol && label.is_empty()) {
             args.push(string(child.text))

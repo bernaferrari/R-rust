@@ -1,0 +1,174 @@
+namespace rblood
+
+priv fn installation_name(name: str) -> bool {
+    name is "file_test" | "checkRdContents" | "tar" | "untar" | "install.packages" | "remove.packages"
+}
+
+priv struct SourcePackage {
+    name: str
+    version: str
+}
+
+priv fn inspect_source(fs: Files, root: str, installing: bool) -> SourcePackage fails { Error } {
+    let fields = package_description(fs,root)?
+    let name = fields.lookup("Package") ?? ""
+    let version = fields.lookup("Version") ?? ""
+    if !package_identifier(name) { fail Error { message: "invalid package name '$name'" } }
+    let _ = package_version_parts(version)?
+    if installing && std.text.lower(fields.lookup("NeedsCompilation") ?? "no") == "yes" {
+        fail Error { message: "package '$name' requires native compilation" }
+    }
+    let _ = package_manifest(fs,root)?
+    for file in package_sources(fs,root,fields)? {
+        let source = file_text(fs,"$root/R/$file")?
+        let _ = rblood.syntax.parse(source) catch {
+            rblood.syntax.Error { message,offset } => fail Error { message: "R/$file at byte $offset: $message" }
+        }
+    }
+    SourcePackage { name,version }
+}
+
+priv fn build_source(mut fs: Files, path: str) -> str fails { Error } {
+    let root = canonical(fs,path)
+    let desc = inspect_source(fs,root,false)?
+    let file = "${desc.name}_${desc.version}.tar.gz"
+    let bytes: Vec<u8> = []
+    tar_tree(fs,mut bytes,root,desc.name,canonical(fs,file),true)?
+    tar_write(mut fs,file,move bytes,true)?
+    file
+}
+
+// Decode in an isolated file table. No archive paths, modes or link targets
+// are applied to an existing library during discovery.
+priv fn unpack_source(mut scratch: Files, bytes: Vec<u8>) -> str fails { Error } {
+    initialize_files(mut scratch)
+    let data = tar_input(bytes)?
+    let members = tar_index(data)?
+    let top = ""
+    for m in members {
+        if m.path == "." { continue }
+        let dir = m.path.split("/")[0]
+        if top.is_empty() { top = dir.clone() }
+        if top != dir { fail Error { message: "expected one top-level package directory" } }
+    }
+    if top.is_empty() { fail Error { message: "empty package archive" } }
+    tar_extract(mut scratch,data,members,"/src",[])?
+    "/src/$top"
+}
+
+priv fn library_target(fs: Files, lib: str, pkg: str) -> str fails { Error } {
+    let dir = resolved(fs,lib)
+    if !directory_exists(fs,dir) { fail Error { message: "invalid library '$lib'" } }
+    if !package_identifier(pkg) || (dir == PACKAGE_LIBRARY && standard_packages().contains(pkg)) {
+        fail Error { message: "invalid or protected package '$pkg'" }
+    }
+    let root = std.path.join(dir,pkg)
+    if fs.links.contains(root) { fail Error { message: "package destination is a symbolic link" } }
+    if entry_id(fs,root).is_some() && package_description(fs,root)?.lookup("Package") != .Some(pkg.clone()) {
+        fail Error { message: "refusing to replace unrelated directory '$root'" }
+    }
+    root
+}
+
+priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str, local: bool) -> str fails { Error } {
+    let desc = inspect_source(fs,source,true)?
+    let target = library_target(staged,lib,desc.name)?
+    if local && (source == target || target.starts_with("$source/") || source.starts_with("$target/")) {
+        fail Error { message: "source and destination overlap" }
+    }
+    if entry_id(staged,target).is_some() && !remove_entry(mut staged,target,true) {
+        fail Error { message: "cannot replace '$target'" }
+    }
+    let .Some(root_id) = entry_id(fs,source) else { fail Error { message: "missing package source" } }
+    let _ = add_entry(mut staged,target,fs.entries[root_id].clone())
+    for path in tar_collect(fs,source)? {
+        if path == source { continue }
+        let rel = path[if source == "/" { 1 } else { source.len()+1 }..].clone()
+        if rel == "inst" { continue }
+        if rel.starts_with("inst/") { rel = rel[5..].clone() }
+        else if !rel.is_empty() && !(rel.split("/")[0] is "DESCRIPTION" | "NAMESPACE" | "R" | "man" | "data" | "demo" | "help" | "LICENSE" | "LICENCE" | "NEWS" | "INDEX") { continue }
+        let dst = std.path.join(target,rel)
+        let .Some(id) = entry_id(fs,path) else { fail Error { message: "missing source '$path'" } }
+        if entry_id(staged,dst).is_some() || fs.entries[id].queue {
+            fail Error { message: "invalid or conflicting package file '$rel'" }
+        }
+        let _ = add_entry(mut staged,dst,fs.entries[id].clone())
+    }
+    desc.name
+}
+
+priv fn change_packages(mut fs: Files, sources: Vec<str>, lib: str, remove: bool) -> str fails { Error } {
+    if sources.is_empty() { fail Error { message: "no packages specified" } }
+    let staged = fs.clone()
+    let output = ""
+    for path in sources {
+        if remove {
+            let target = library_target(staged,lib,path)?
+            if !remove_entry(mut staged,target,true) { fail Error { message: "cannot remove package '$path'" } }
+            output.push("* removing '$path'\n")
+        } else {
+            let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open package '$path'" } }
+            let pkg = if fs.entries[id].directory {
+                stage_source_package(mut staged,fs,canonical(fs,path),lib,true)?
+            } else {
+                let scratch = Files {}
+                let root = unpack_source(mut scratch,fs.entries[id].bytes)?
+                stage_source_package(mut staged,scratch,root,lib,false)?
+            }
+            output.push("* DONE ($pkg)\n")
+        }
+    }
+    fs = move staged
+    output
+}
+
+priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fails { Error } {
+    if argv.len() < 4 || argv[1] != "CMD" { fail Error { message: "expected R CMD build, INSTALL or REMOVE" } }
+    let lib = PACKAGE_LIBRARY.clone()
+    let files: Vec<str> = []
+    let pos: u64 = 3
+    while pos < argv.len() {
+        let item = argv[pos]
+        if item is "-l" | "--library" {
+            pos += 1
+            lib = argv.get_cloned(pos) ?? ""
+        } else if item.starts_with("--library=") { lib = item[10..].clone() }
+        else if !item.starts_with("-") { files.push(item.clone()) }
+        else if !(item is "--no-manual" | "--no-build-vignettes" | "--keep-empty-dirs" | "--no-resave-data" | "--no-multiarch" | "--no-test-load") {
+            fail Error { message: "unsupported option '$item'" }
+        }
+        pos += 1
+    }
+    if argv[2] == "build" && files.len() == 1 {
+        let archive = build_source(mut fs,files[0])?
+        return CommandResult { output: "* building '$archive'\n" }
+    }
+    if !(argv[2] is "INSTALL" | "REMOVE") { fail Error { message: "invalid package command" } }
+    CommandResult { output: change_packages(mut fs,files,lib,argv[2] == "REMOVE")? }
+}
+
+priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "file_test" { return guest_file_test(s.heap.files,args,names)? }
+    if name == "checkRdContents" { return check_rd_contents(s,args,names)? }
+    if name is "tar" | "untar" { return tar_builtin(mut s,name,args,names)? }
+    let .Some(i) = argument(names,"pkgs",0) else { fail Error { message: "missing 'pkgs'" } }
+    let lib = io_string(args,names,"lib",1,s.lib_paths[0])
+    let _ = change_packages(mut s.heap.files,args[i].strings,lib,name == "remove.packages")?
+    s.visible = false
+    Value {}
+}
+
+test "local package build and archive installation preserve installed code across failed upgrades" {
+    let s = Session.new()
+    let _ = s.run("dir.create('lib'); dir.create('src/R',recursive=TRUE); dir.create('src/inst/datafiles',recursive=TRUE); writeLines(c('Package: demoPkg','Version: 1.2-3'),'src/DESCRIPTION'); writeLines('export(twice)','src/NAMESPACE'); writeLines('twice <- function(x) 2*x','src/R/code.R'); writeLines('payload','src/inst/datafiles/info'); stopifnot(system('R CMD build src')==0)")?
+    let _ = s.run("a <- 'demoPkg_1.2-3.tar.gz'; stopifnot('demoPkg/R/code.R' %in% untar(a,list=TRUE)); install.packages(a,lib='lib',repos=NULL,type='source'); stopifnot(readLines('lib/demoPkg/datafiles/info')=='payload')")?
+    let _ = s.run("writeLines('twice <- (','src/R/code.R'); stopifnot(inherits(try(install.packages('src',lib='lib',repos=NULL),silent=TRUE),'try-error')); library(demoPkg,lib.loc='lib'); stopifnot(twice(4)==8); remove.packages('demoPkg',lib='lib'); stopifnot(!dir.exists('lib/demoPkg'))")?
+}
+
+test "tar reads uncompressed binary payloads and rejects unsafe names and bad checksums" {
+    let s = Session.new()
+    let _ = s.run("writeBin(as.raw(c(0,1,255)),'a');writeLines('b','b');tar('files.tar',c('a','b'));untar('files.tar',files='a',exdir='dest');stopifnot(identical(readBin('dest/a','raw',3),as.raw(c(0,1,255))),!file.exists('dest/b'),all(file_test('-d','dest')),file_test('-f','dest/a'))")?
+    let _ = s.run("bytes <- readBin('files.tar','raw',10000);bytes[1] <- as.raw(99);writeBin(bytes,'bad.tar');stopifnot(inherits(try(untar('bad.tar',exdir='bad'),silent=TRUE),'try-error'),!dir.exists('bad'))")?
+    assert (try archive_name("x/../unsafe")).is_err()
+    assert (try archive_name("/unsafe")).is_err()
+}
