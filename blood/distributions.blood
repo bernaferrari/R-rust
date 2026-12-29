@@ -1,26 +1,74 @@
 namespace rblood
 
-/// Log of |Gamma(x)| by the g=7 Lanczos approximation and reflection.
+/// Chebyshev evaluation of Fullerton's 22-term gamma series on [-1, 1].
+priv fn chebyshev_eval_gamma(x: f64) -> f64 {
+    let gamcs: [f64; 22] = [
+        0.8571195590989331421920062399942e-2,
+        0.4415381324841006757191315771652e-2,
+        0.5685043681599363378632664588789e-1,
+        -0.4219835396418560501012500186624e-2,
+        0.1326808181212460220584006796352e-2,
+        -0.1893024529798880432523947023886e-3,
+        0.3606925327441245256578082217225e-4,
+        -0.6056761904460864218485548290365e-5,
+        0.1055829546302283344731823509093e-5,
+        -0.1811967365542384048291855891166e-6,
+        0.3117724964715322277790254593169e-7,
+        -0.5354219639019687140874081024347e-8,
+        0.9193275519859588946887786825940e-9,
+        -0.1577941280288339761767423273953e-9,
+        0.2707980622934954543266540433089e-10,
+        -0.4646818653825730144081661058933e-11,
+        0.7973350192007419656460767175359e-12,
+        -0.1368078209830916025799499172309e-12,
+        0.2347319486563800657233471771688e-13,
+        -0.4027432614949066932766570534699e-14,
+        0.6910051747372100912138336975257e-15,
+        -0.1185584500221992907052387126192e-15
+    ]
+    let twox = x * 2.0
+    let b2: f64 = 0.0
+    let b1: f64 = 0.0
+    let b0: f64 = 0.0
+    for i in 1..23 {
+        b2 = b1
+        b1 = b0
+        b0 = twox * b1 - b2 + gamcs[22 - i]
+    }
+    (b0 - b2) * 0.5
+}
+
+/// Gamma(x) for |x| <= 10 using Fullerton's Chebyshev expansion.
+priv fn gamma_small(x: f64) -> f64 {
+    let n: i64 = x.floor().to_i64() - 1
+    let y_loc = x - (n + 1).to_f64()
+    let val = chebyshev_eval_gamma(y_loc * 2.0 - 1.0) + 0.9375
+    if n == 0 { return val }
+    if n < 0 {
+        for i in 0..(-n).to_u64() { val /= x + i.to_f64() }
+        return val
+    }
+    for i in 1..(n.to_u64() + 1) { val *= y_loc + i.to_f64() }
+    val
+}
+
+/// Log of |Gamma(x)| following GNU R's lgammafn (Chebyshev for |x| <= 10, Stirling for |x| > 10).
 priv fn log_gamma(x: f64) -> f64 {
     if x.is_nan() { return x }
     if x == 1.0 || x == 2.0 { return 0.0 }
-    if x <= 0.0 && x == x.floor() { return std.f64.INFINITY }
-    if x < 0.5 {
-        return std.f64.PI.ln() - trig_pi("sinpi", x).abs().ln() - log_gamma(1.0 - x)
+    if x <= 0.0 && x == x.trunc() { return std.f64.INFINITY }
+    let y = x.abs()
+    if y < 1e-306 { return -y.ln() }
+    if y <= 10.0 { return gamma_small(x).abs().ln() }
+    if y.is_infinite() || y > 2.5327372760800758e305 { return std.f64.INFINITY }
+    if x > 0.0 {
+        if x > 1e17 { return x * (x.ln() - 1.0) }
+        let leading = (x - 0.5) * x.ln() + 0.91893853320467274178 - x
+        return if x > 4934720.0 { leading } else { leading + prob_stirling(x) }
     }
-    if x.is_infinite() { return x }
-    if x >= 8.0 {
-        return prob_stirling(x) + (x - 0.5) * x.ln() - x + 0.91893853320467272849
-    }
-    let coefficients: [f64; 8] = [
-        676.5203681218851, -1259.1392167224028, 771.32342877765313,
-        -176.61502916214059, 12.507343278686905, -0.13857109526572012,
-        9.9843695780195716e-6, 1.5056327351493116e-7
-    ]
-    let sum: f64 = 0.99999999999980993
-    for i in 0..8 { sum += coefficients[i] / (x + i.to_f64()) }
-    let t = x + 6.5
-    0.9189385332046727 + (x - 0.5) * t.ln() - t + sum.ln()
+    let sinpiy = trig_pi("sinpi", y).abs()
+    if sinpiy == 0.0 { return std.f64.NAN }
+    0.22579135264472743236 + (x - 0.5) * y.ln() - x - sinpiy.ln() - prob_stirling(y)
 }
 
 // Compute the small tail directly, then use log1p/expm1 for its complement.

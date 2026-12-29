@@ -412,7 +412,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                 dput_formatted_bt_d17(x, cutoff, show_attrs, want_quote, true, backtick, want_digits17)
             } else {
                 let t = deparse_value(x)
-                if want_quote && x.kind is .Language | .Symbol { "quote($t)" } else { t }
+                if want_quote && ((x.kind == .Language && !is_formula_call(x)) || x.kind == .Symbol) { "quote($t)" } else { t }
             }
             if name == "deparse" {
                 return Value { kind: .Character, strings: text.split("\n") }
@@ -783,6 +783,10 @@ priv fn is_dput_int_seq(v: Value) -> bool {
     true
 }
 
+priv fn is_formula_call(x: Value) -> bool {
+    x.kind == .Language && (x.classes.contains("formula") || (!x.items.is_empty() && x.items[0].kind == .Symbol && x.items[0].text(0) == "~"))
+}
+
 priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     if x.s4 { db_push(mut db, deparse_instance(x)); return }
     if x.kind == .Symbol {
@@ -792,7 +796,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
         return
     }
     if x.kind == .Language && !x.items.is_empty() {
-        if db.quote_expressions {
+        if db.quote_expressions && !is_formula_call(x) {
             db_push(mut db, "quote(")
             db.quote_expressions = false
             dput_write_language(mut db, x)

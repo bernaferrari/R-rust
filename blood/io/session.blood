@@ -132,8 +132,8 @@ priv fn raw_connection_value(fs: Files, id: u64) -> Value fails { Error } {
 }
 
 priv fn connection_cursor(mut fs: Files, id: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let seekable = !fs.connections[id].text && !fs.connections[id].compressed &&
-        !(fs.connections[id].codec is "url" | "fifo" | "pipe" | "sockconn" | "servsockconn")
+    let seekable = !fs.connections[id].text &&
+        !(fs.connections[id].codec is "bzfile" | "xzfile" | "gzcon" | "url" | "fifo" | "pipe" | "sockconn" | "servsockconn")
     if name == "isSeekable" { return logical(seekable) }
     if !seekable { fail Error { message: "seek not enabled for this connection" } }
     let .Some(entry) = fs.connections[id].entry else { fail Error { message: "connection is not open" } }

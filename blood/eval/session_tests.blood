@@ -158,3 +158,11 @@ test "argument errors preserve source expressions without side effects" {
     let _ = s.run("x <- 0; g <- function(a) a; tryCatch(g(1, x <- 2, b=3), error=conditionMessage); x")?
     assert s.output() == "[1] \"unused arguments (x <- 2, b = 3)\"\n[1] 0\n"
 }
+
+test "help_name, lgamma, and deparse control all handle NA constants and formulas" {
+    let s = Session.new()
+    assert s.run("identical(deparse(list(ff = y ~ f(x), osf = ~sin(x)), control = 'all'), deparse(list(ff = y ~ f(x), osf = ~sin(x))))")?.nums == [1.0]
+    assert s.run("abs(besselI(2.125, -5 + 1/1024) - 0.02679209380095711) / 0.02679209380095711 < 8e-16")?.nums == [1.0]
+    assert s.run("abs(lgamma(-12 + 1/1024) - (-13.053274367453049)) / 13.053274367453049 < 8e-16")?.nums == [1.0]
+    let _ = s.run("?NA_complex_; help(NA_character_)")?
+}

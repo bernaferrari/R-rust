@@ -69,4 +69,7 @@ test "gzip connections store compressed bytes and append complete text" {
     let result = io_call(mut fs,"readLines",[input])?
     assert result.strings.len() == 2
     assert result.strings[0] == "alpha" && result.strings[1] == "beta"
+    let plain = io_call(mut fs,"file",[string("x.gz"),string("r")])?
+    assert io_call(mut fs,"isSeekable",[plain.clone()])?.nums == [1.0]
+    assert io_call(mut fs,"seek",[plain])?.nums == [0.0]
 }

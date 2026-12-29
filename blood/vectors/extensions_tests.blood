@@ -118,6 +118,15 @@ test "findInterval honors endpoint conventions and validates monotonicity" {
     assert bad.is_err()
 }
 
+test "factor labels preserve NA levels and support length-one single-level labels" {
+    let labels = Value { kind: .Character, strings: ["a", ""], na: [false, true] }
+    let f = factor_builtin("factor", [row_numbers(2), labels], ["", "labels"])?
+    let lv = attribute(f, "levels")
+    assert f.missing_level == .Some(1) && lv.len() == 2 && lv.text(0) == "a" && lv.is_na(1)
+    let one = factor_builtin("factor", [row_numbers(1), string("only")], ["", "labels"])?
+    assert one.levels == ["only"]
+}
+
 test "date and timestamp subsetting keeps semantic attributes and drops unrelated attributes" {
     let x = Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums: [100.0, 200.0] }
     x.attrs.insert("tzone", string("UTC"))
