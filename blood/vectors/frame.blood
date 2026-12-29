@@ -12,6 +12,37 @@ priv fn row_numbers(n: u64) -> Value {
     Value { kind: .Integer, nums: Vec.from_fn(n) { i => (i + 1).to_f64() } }
 }
 
+priv fn table_to_data_frame(x: Value) -> Value fails { Error } {
+    let total = x.len()
+    let dims: Vec<u64> = if x.dim.is_empty() { [total] } else { x.dim.clone() }
+    let dn = x.attrs.lookup("dimnames") ?? Value {}
+    let out = Value { kind: .List, classes: ["data.frame"] }
+    let stride: u64 = 1
+    for d in 0..dims.len() {
+        let extent = dims[d]
+        let raw_name = dn.names.get_cloned(d) ?? ""
+        let col_name = if raw_name.is_empty() { "Var${d + 1}" } else { raw_name }
+        let levels: Vec<str> = if d < dn.items.len() && dn.items[d].kind == .Character && dn.items[d].len() == extent {
+            dn.items[d].strings.clone()
+        } else {
+            Vec.from_fn<str>(extent) { k => "${k + 1}" }
+        }
+        let nums: Vec<f64> = Vec.with_capacity(total)
+        for idx in 0..total {
+            let code = if extent == 0 { 0 } else { ((idx / stride) % extent) + 1 }
+            nums.push(code.to_f64())
+        }
+        out.names.push(col_name)
+        out.items.push(Value { kind: .Integer, classes: ["factor"], levels, nums })
+        stride *= extent
+    }
+    let freq = Value { kind: x.kind, nums: x.nums.clone(), imag: x.imag.clone(), strings: x.strings.clone(), bytes: x.bytes.clone(), na: x.na.clone() }
+    out.names.push("Freq")
+    out.items.push(move freq)
+    out.attrs.insert("row.names", row_numbers(total))
+    out
+}
+
 priv fn data_frame(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     data_frame_raw(args, names, true)?
 }
@@ -29,6 +60,16 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             n = std.num.max(n, col.len())
             frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
             frame.items.push(move col)
+            continue
+        }
+        if args[i].classes.contains("table") {
+            let tbl_df = table_to_data_frame(args[i])?
+            n = std.num.max(n, frame_rows(tbl_df))
+            for j in 0..tbl_df.items.len() {
+                let inner = tbl_df.names.get_cloned(j) ?? "X${j + 1}"
+                frame.names.push(if name.is_empty() { inner.clone() } else { "$name.$inner" })
+                frame.items.push(tbl_df.items[j].clone())
+            }
             continue
         }
         if args[i].classes.contains("data.frame") {

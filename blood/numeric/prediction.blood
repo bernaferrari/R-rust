@@ -137,7 +137,7 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
         return restore_excluded(fit, predict_terms(fit, args, names)?)?
     }
     let interval = if argument(names,"interval",std.u64.MAX) is .Some(i) { args[i].text(0) } else { "none" }
-    let standard = math_flag(args,names,"se.fit",false)?
+    let standard = math_flag(args,names,"se.fit",false)? || math_flag(args,names,"se",false)?
     let new_data = argument(names,"newdata",1).is_some()
     if !new_data && !standard && interval == "none" { return model_field(fit,"fitted.values")? }
     if !(interval is "none" | "confidence" | "prediction") { fail Error { message: "invalid prediction interval" } }
@@ -185,19 +185,23 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
     if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
     let q = decode_qr(model_field(fit,"qr")?)?
     if q.p != p { fail Error { message: "invalid model QR" } }
-    let inv = inverse_triangle(q)?
     let df = (q.n-q.rank).to_f64()
     let variance = if fit.classes.contains("glm") { glm_dispersion(fit,args,names)? }
         else { let (rss,_,_) = model_rss(fit)?; rss/df }
     let se = Value { kind: .Double, names: fitted.names.clone(), nums: Vec.with_capacity(n) }
-    for i in 0..n {
-        let h: f64 = 0.0
-        for j in 0..q.rank {
-            let z: f64 = 0.0
-            for k in 0..=j { z += design.nums[i+n*q.pivot[k]] * inv.nums[k+j*q.rank] }
-            h += z*z
+    if q.rank == 0 {
+        for i in 0..n { math_push(mut se, 0.0, fitted.is_na(i)) }
+    } else {
+        let inv = inverse_triangle(q)?
+        for i in 0..n {
+            let h: f64 = 0.0
+            for j in 0..q.rank {
+                let z: f64 = 0.0
+                for k in 0..=j { z += design.nums[i+n*q.pivot[k]] * inv.nums[k+j*q.rank] }
+                h += z*z
+            }
+            math_push(mut se,(variance*h).sqrt(),fitted.is_na(i))
         }
-        math_push(mut se,(variance*h).sqrt(),fitted.is_na(i))
     }
     if interval != "none" {
         let .Some(t) = distribution("qt",[number((1.0+level)/2.0),number(df)],["",""])? else {

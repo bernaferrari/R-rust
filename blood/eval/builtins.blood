@@ -1421,6 +1421,16 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
                 args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
+                let ci = name_index(args[0].names, "coefficients", false)
+                if ci < args[0].items.len() && args[0].items[ci].len() > 0 && args[0].items[ci].dim.is_empty() {
+                    let has_na_coef = false
+                    for k in 0..args[0].items[ci].len() {
+                        if args[0].items[ci].is_na(k) { has_na_coef = true; break }
+                    }
+                    if has_na_coef {
+                        signal(mut s, "warning", "prediction from rank-deficient fit; attr(*, \"non-estim\") has doubtful cases")?
+                    }
+                }
                 let resolved = args.clone()
                 resolved[i] = prediction_matrix(mut s,env,args[0],args[i])?
                 s.visible = true

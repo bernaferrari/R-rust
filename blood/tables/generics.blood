@@ -11,6 +11,7 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
     let out = Value {}
     if x.classes.contains("data.frame") { out = x.clone() }
     else if x.kind == .Null { out = data_frame([],[])? }
+    else if x.classes.contains("table") { out = table_to_data_frame(x)? }
     else if x.dim.len() == 2 {
         let (n,p) = matrix_shape(x)?
         let labels = axis_labels(x,1)

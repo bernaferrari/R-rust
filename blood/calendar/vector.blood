@@ -87,7 +87,7 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
             return cal_delta(delta,"auto")?
         }
         "names" => return optional_strings(x.names)
-        "is.na" | "is.finite" | "is.infinite" | "is.nan" => return missing_predicate(op,x)
+        "is.na" | "is.finite" | "is.infinite" | "is.nan" => return missing_predicate(op,x)?
         _ => {}
     }
     let values = args.clone()

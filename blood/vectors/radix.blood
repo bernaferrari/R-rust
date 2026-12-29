@@ -59,22 +59,62 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         return result
     }
     let mode = string_arg(args, names, "format", 4, if x.kind == .Integer { "d" } else if x.kind == .Character { "s" } else { "g" })
-    if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "d" | "i") { fail Error { message: "'format' must be one of {\"f\",\"e\",\"E\",\"g\",\"G\", \"fg\", \"s\"}" } }
+    if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "fg" | "d" | "i") { fail Error { message: "'format' must be one of {\"f\",\"e\",\"E\",\"g\",\"G\", \"fg\", \"s\"}" } }
     let digits = checked_length(numeric_arg(args, names, "digits", 2, if mode == "d" { 0.0 } else { 4.0 }))?
     let flags = string_arg(args, names, "flag", 5, "")
     let w = numeric_arg(args, names, "width", 1, (digits+1).to_f64())
     let width = checked_length(w.abs())?
     if width > 8192 || digits > 18 { fail Error { message: "invalid field width or precision" } }
-    let spec = Conversion {
-        code: mode.byte(0), width
-        precision: if mode == "s" || mode == "d" { .None } else { .Some(digits) }
-        left: w < 0.0 || flags.contains("-")
-        zero: flags.contains("0")
-        plus: flags.contains("+")
-        space: flags.contains(" ")
-        alternate: flags.contains("#")
+    if mode == "fg" {
+        let sig = std.num.max(digits, 1)
+        let keep_hash = flags.contains("#")
+        for i in 0..x.len() {
+            let p_use: u64 = digits
+            if !x.is_na(i) && x.numeric_at(i).is_finite() {
+                let v = x.numeric_at(i)
+                if v == 0.0 {
+                    p_use = if keep_hash && sig > 1 { sig - 1 } else { 0 }
+                } else {
+                    let exp10 = v.abs().log10().floor().to_i64()
+                    let p = std.num.max(0, sig.to_i64() - 1 - exp10)
+                    let scale = (10.0f64).pow(p.to_f64())
+                    let rounded = (v.abs() * scale + 0.5).floor() / scale
+                    if rounded > 0.0 && rounded.log10().floor().to_i64() > exp10 {
+                        exp10 = rounded.log10().floor().to_i64()
+                        p = std.num.max(0, sig.to_i64() - 1 - exp10)
+                    }
+                    p_use = p.to_u64()
+                }
+            }
+            let spec_i = Conversion {
+                code: 'f', width, precision: .Some(p_use),
+                left: w < 0.0 || flags.contains("-"),
+                zero: flags.contains("0"),
+                plus: flags.contains("+"),
+                space: flags.contains(" "),
+                alternate: keep_hash,
+            }
+            let formatted = format_conversion(spec_i, x, i)?
+            if !keep_hash && !x.is_na(i) && x.numeric_at(i).is_finite() && formatted.contains(".") {
+                let end = formatted.len()
+                while end > 0 && formatted.byte(end - 1) == '0' { end -= 1 }
+                if end > 0 && formatted.byte(end - 1) == '.' { end -= 1 }
+                formatted = formatted[0..end].clone()
+            }
+            result.strings.push(move formatted)
+        }
+    } else {
+        let spec = Conversion {
+            code: mode.byte(0), width
+            precision: if mode == "s" || mode == "d" { .None } else { .Some(digits) }
+            left: w < 0.0 || flags.contains("-")
+            zero: flags.contains("0")
+            plus: flags.contains("+")
+            space: flags.contains(" ")
+            alternate: flags.contains("#")
+        }
+        for i in 0..x.len() { result.strings.push(format_conversion(spec, x, i)?) }
     }
-    for i in 0..x.len() { result.strings.push(format_conversion(spec, x, i)?) }
     if mode != "s" {
         let maxw: u64 = 0
         for s in result.strings { if s.len() > maxw { maxw = s.len() } }

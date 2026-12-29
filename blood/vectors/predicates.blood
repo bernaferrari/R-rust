@@ -151,10 +151,13 @@ priv fn any_na_recursive(x: Value) -> bool {
         }
         return false
     }
-    missing_predicate("anyNA", x).nums.get_cloned(0) == .Some(1.0)
+    if (try missing_predicate("anyNA", x)) is .Ok(v) { v.nums.get_cloned(0) == .Some(1.0) } else { false }
 }
 
-priv fn missing_predicate(name: str, x: Value) -> Value {
+priv fn missing_predicate(name: str, x: Value) -> Value fails { Error } {
+    if (name is "is.nan" | "is.finite" | "is.infinite") && recursive_value(x) {
+        fail Error { message: "default method not implemented for type '${storage_name(x.kind)}'" }
+    }
     let out = Value { kind: .Logical, names: x.names.clone(), dim: x.dim.clone() }
     if x.attrs.lookup("dimnames") is .Some(labels) { out.attrs.insert("dimnames", move labels) }
     for i in 0..x.len() {

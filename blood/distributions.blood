@@ -510,6 +510,11 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
         .Poisson if a == 0.0 => 0.0,
         .ChiSquare if a == 0.0 && law.ncp > 0.0 && below <= -0.5*law.ncp => 0.0,
         .Gamma | .ChiSquare if a == 0.0 && law.ncp == 0.0 => if above.is_infinite() { std.f64.INFINITY } else { 0.0 },
+        .Gamma if a < 1.0 && below < 0.0 => {
+            let log_x = (below + log_gamma(a + 1.0)) / a
+            if log_x < -745.14 { return 0.0 }
+            law.invert(std.num.min(below, above), below <= above)
+        },
         .Tukey => {
             let p_low = if logged {
                 if lower { x.exp() } else { -x.expm1() }

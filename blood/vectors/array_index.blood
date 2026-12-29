@@ -106,6 +106,9 @@ priv fn array_subset(x: Value, args: Vec<Value>, selectors: Vec<u64>, single: bo
     let vector = drop && keep.len() <= 1
     if !vector {
         for axis in keep { out.dim.push(selection.axes[axis].len()) }
+        if x.classes.contains("table") && (out.dim.len() > 1 || out.dim.len() == x.dim.len()) {
+            out.classes = x.classes.clone()
+        }
     }
     let .Some(labels) = x.attrs.get_view("dimnames") else { return out }
     if labels.kind == .Null { return out }

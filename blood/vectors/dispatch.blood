@@ -125,7 +125,7 @@ pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
         .Replace => replace_subset(name, args)?
         .Metadata => vector_metadata(name, args, names)?
         .Predicate => vector_predicate(name, args, names)
-        .Missing => missing_predicate(name, args[0])
+        .Missing => missing_predicate(name, args[0])?
         .Convert => convert_vector(name, args, names)?
         .Choose => choose_elements(args)?
         .Sets => sets(name, args, names)?

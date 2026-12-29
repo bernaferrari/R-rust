@@ -76,6 +76,18 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     let a = args[0]
     let b = args[1]
     if same_value(a, b) { return logical(true) }
+    if a.classes.contains("POSIXt") && b.classes.contains("POSIXt") {
+        let ca = cal_atomic(a)
+        let cb = cal_atomic(b)
+        ca.classes.clear()
+        ca.attrs.clear()
+        cb.classes.clear()
+        cb.attrs.clear()
+        let sub_args = args.clone()
+        sub_args[0] = move ca
+        sub_args[1] = move cb
+        return equal_values(sub_args, names)?
+    }
     if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
