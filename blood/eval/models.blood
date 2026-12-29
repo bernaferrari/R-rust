@@ -77,6 +77,12 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     let off = selected_rows(offset, selected, row_labels)?
     let fit = if name == "glm" {
         let family_arg = if argument(names,"family",1) is .Some(i) { args[i].clone() } else { Value {} }
+        if family_arg.kind == .Character && family_arg.len() == 1 && !family_arg.is_na(0) {
+            family_arg = lookup_symbol(mut s, scope, family_arg.text(0), true)?
+        }
+        if family_arg.kind is .Closure | .Builtin {
+            family_arg = invoke_values(mut s, scope, family_arg, [], [])?
+        }
         let control = if argument(names,"control",std.u64.MAX) is .Some(i) { args[i].clone() } else { glm_control([],[])? }
         let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
         let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)

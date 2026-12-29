@@ -33,7 +33,9 @@ priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
     }
     if x > 32.0+nu*nu { return bessel_asymptotic(name,x,nu,scaled) }
     if name == "besselI" || (name == "besselJ" && (x < 9.0 || nu > x)) {
-        let a = (nu*(0.5*x).ln()-log_gamma(nu+1.0)-(if scaled { x } else { 0.0 })).exp()
+        let factor_exp = name == "besselI" && !scaled && x <= 700.0
+        let eff_scaled = scaled || factor_exp
+        let a = (nu*(0.5*x).ln()-log_gamma(nu+1.0)-(if eff_scaled { x } else { 0.0 })).exp()
         let sum = a
         let ratio = (if name == "besselI" { 0.25 } else { -0.25 })*x*x
         for k in 1..8193 {
@@ -42,7 +44,7 @@ priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
             sum += a
             if a.abs() <= 1.0e-16*sum.abs() { break }
         }
-        return sum
+        return if factor_exp { sum * x.exp() } else { sum }
     }
     // Schlaefli representation. Simpson panels resolve the oscillatory
     // part separately from the exponentially decaying half-line.

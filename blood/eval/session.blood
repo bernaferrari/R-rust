@@ -531,7 +531,7 @@ priv fn evaluation_step(mut s: Runtime) fails { Error } {
 }
 
 priv fn eval_inner(mut s: Runtime, env: u64, id: u64) -> Value fails { Error, Jump } {
-    if s.depth >= 160 { fail Error { message: "evaluation nested too deeply" } }
+    if s.depth >= 120 || s.stack.len() >= 38 { fail Error { message: "evaluation nested too deeply" } }
     evaluation_step(mut s)?
     s.depth += 1
     defer { s.depth -= 1 }

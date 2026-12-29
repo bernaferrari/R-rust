@@ -175,6 +175,66 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             out.attrs.insert("row.names", gather(labels, keep, false))
             return out
         }
+        if x.dim.len() == 2 {
+            let from_last = numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0
+            let margin = numeric_arg(args, names, "MARGIN", 3, 1.0)
+            if margin == 1.0 || margin == 2.0 {
+                let nr = x.dim[0]
+                let nc = x.dim[1]
+                let count = if margin == 1.0 { nr } else { nc }
+                let other = if margin == 1.0 { nc } else { nr }
+                let seen: Set<str> = Set.new()
+                let dup = Value { kind: .Logical, nums: Vec.filled(count, 0.0) }
+                let keep: Vec<u64> = []
+                for step in 0..count {
+                    let i = if from_last { count - 1 - step } else { step }
+                    let key = ""
+                    for j in 0..other {
+                        if j > 0 { key.push("\x1f") }
+                        let idx = if margin == 1.0 { i + j * nr } else { j + i * nr }
+                        if idx >= x.len() || x.is_na(idx) { key.push("\x00NA") }
+                        else { key.push(x.text(idx)) }
+                    }
+                    if !seen.insert(move key) {
+                        dup.nums[i] = 1.0
+                        if name == "anyDuplicated" && !from_last { return integer((i + 1).to_i64()) }
+                    } else {
+                        keep.push(i)
+                    }
+                }
+                if name == "anyDuplicated" {
+                    let i = count
+                    while i > 0 {
+                        i -= 1
+                        if dup.nums[i] != 0.0 { return integer((i + 1).to_i64()) }
+                    }
+                    return integer(0)
+                }
+                if name == "duplicated" { return dup }
+                if from_last { keep.reverse() }
+                let gather_idx: Vec<u64> = []
+                if margin == 1.0 {
+                    for c in 0..nc {
+                        for r in keep { gather_idx.push(r + c * nr) }
+                    }
+                } else {
+                    for c in keep {
+                        for r in 0..nr { gather_idx.push(r + c * nr) }
+                    }
+                }
+                let out = gather(x, gather_idx, false)
+                out.dim = if margin == 1.0 { [keep.len(), nc] } else { [nr, keep.len()] }
+                if x.attrs.lookup("dimnames") is .Some(dn) && dn.kind == .List && dn.items.len() == 2 {
+                    let new_dn = dn.clone()
+                    let axis: u64 = if margin == 1.0 { 0 } else { 1 }
+                    if new_dn.items[axis].kind != .Null {
+                        new_dn.items[axis] = gather(new_dn.items[axis], keep, false)
+                    }
+                    out.attrs.insert("dimnames", move new_dn)
+                }
+                return out
+            }
+        }
         let excluded = if argument(names, "incomparables", 1) is .Some(i) { args[i].clone() } else { Value {} }
         return unique_vector(name, x, numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0, excluded)
     }
