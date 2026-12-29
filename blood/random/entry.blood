@@ -6,23 +6,44 @@ priv fn multinomial_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -
     let .Some(j) = argument(names,"prob",2) else { fail Error { message: "missing probabilities" } }
     let p = args[j]
     if p.len() == 0 || !p.is_numeric() { fail Error { message: "invalid probabilities" } }
-    let total = 0.0
+    let total: f64 = 0.0
+    let comp: f64 = 0.0
     for k in 0..p.len() {
         if p.is_na(k) || !p.nums[k].is_finite() || p.nums[k] < 0.0 { fail Error { message: "invalid probabilities" } }
-        total += p.nums[k]
+        let y = p.nums[k] - comp
+        let t = total + y
+        comp = (t - total) - y
+        total = t
     }
     if total <= 0.0 || !total.is_finite() { fail Error { message: "too few positive probabilities" } }
+    let probs: Vec<f64> = Vec.from_fn(p.len()) { k => p.nums[k] / total }
+    let p_tot: f64 = 0.0
+    let p_comp_init: f64 = 0.0
+    for pk in probs {
+        let y = pk - p_comp_init
+        let t = p_tot + y
+        p_comp_init = (t - p_tot) - y
+        p_tot = t
+    }
     let out = Value { kind: .Integer, dim: [p.len(),n], nums: Vec.with_capacity(matrix_count([p.len(),n])?) }
     for _ in 0..n {
         let remaining = size.to_f64()
-        let mass = total
-        for k in 0..p.len() {
-            let count = if remaining <= 0.0 || p.nums[k] == 0.0 { 0.0 }
-                else if k+1 == p.len() || p.nums[k] >= mass { remaining }
-                else { draw_binomial(mut rng,remaining,p.nums[k]/mass) }
+        let mass = p_tot
+        let m_comp = p_comp_init
+        for k in 0..probs.len() {
+            let pk = probs[k]
+            let count = if remaining <= 0.0 || pk == 0.0 { 0.0 }
+                else if k + 1 == probs.len() { remaining }
+                else {
+                    let pp = pk / mass
+                    if pp < 1.0 { draw_binomial(mut rng, remaining, pp) } else { remaining }
+                }
             out.nums.push(count)
             remaining -= count
-            mass -= p.nums[k]
+            let y = -pk - m_comp
+            let t = mass + y
+            m_comp = (t - mass) - y
+            mass = t
         }
     }
     label_matrix(mut out,p.names.clone(),[])

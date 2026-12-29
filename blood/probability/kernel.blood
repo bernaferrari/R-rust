@@ -157,6 +157,83 @@ priv fn prob_beta_linear_tiny_b(x: f64, a: f64, b: f64) -> f64 {
     x.pow(a) * (b / (a + b)) * lg_diff.exp() * (1.0 + a * sum)
 }
 
+priv fn dd_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b
+    let v = s - a
+    let e = (a - (s - v)) + (b - v)
+    (s, e)
+}
+
+priv fn dd_two_prod(a: f64, b: f64) -> (f64, f64) {
+    let split: f64 = 134217729.0
+    let ca = split * a
+    let ah = ca - (ca - a)
+    let al = a - ah
+    let cb = split * b
+    let bh = cb - (cb - b)
+    let bl = b - bh
+    let p = a * b
+    let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+    (p, e)
+}
+
+priv fn dd_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (s1, s2) = dd_two_sum(a.0, b.0)
+    let (t1, t2) = dd_two_sum(a.1, b.1)
+    let (h1, h2) = dd_two_sum(s1, s2 + t1)
+    dd_two_sum(h1, h2 + t2)
+}
+
+priv fn dd_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (p1, p2) = dd_two_prod(a.0, b.0)
+    let p2_ = p2 + (a.0 * b.1 + a.1 * b.0)
+    dd_two_sum(p1, p2_)
+}
+
+priv fn dd_div(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let q1 = a.0 / b.0
+    let prod = dd_mul((q1, 0.0), b)
+    let r = dd_add(a, (-prod.0, -prod.1))
+    let q2 = r.0 / b.0
+    dd_two_sum(q1, q2)
+}
+
+// 106-bit natural log for positive finite x.
+priv fn dd_ln(x: f64) -> (f64, f64) {
+    let bits = x.to_bits()
+    let exp_biased = ((bits >> 52) & 0x7ff).to_i64()
+    let k = exp_biased - 1023
+    let mant_bits = (bits & 0x000fffffffffffff) | (1023u64 << 52)
+    let m = f64.from_bits(mant_bits)
+    if m > 1.4142135623730951 {
+        m *= 0.5
+        k += 1
+    }
+    let num = dd_two_sum(m, -1.0)
+    let den = dd_two_sum(m, 1.0)
+    let t = dd_div(num, den)
+    let t2 = dd_mul(t, t)
+    let pow = t
+    let sum = t
+    for i in 1..=22 {
+        pow = dd_mul(pow, t2)
+        let term = dd_div(pow, ((2 * i + 1).to_f64(), 0.0))
+        sum = dd_add(sum, term)
+    }
+    let ln_m: (f64, f64) = (sum.0 * 2.0, sum.1 * 2.0)
+    let ln2: (f64, f64) = (0.6931471805599453, 2.3190468138462996e-17)
+    dd_add(ln_m, dd_mul((k.to_f64(), 0.0), ln2))
+}
+
+priv fn prob_deviance_dd(x: f64, mean: f64) -> (f64, f64) {
+    let lx = dd_ln(x)
+    let lm = dd_ln(mean)
+    let diff_l = dd_add(lx, (-lm.0, -lm.1))
+    let term1 = dd_mul((x, 0.0), diff_l)
+    let term2 = dd_two_sum(mean, -x)
+    dd_add(term1, term2)
+}
+
 priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if lx == -std.f64.INFINITY { return log_boundary(!lower) }
     if ly == -std.f64.INFINITY { return log_boundary(lower) }
@@ -165,6 +242,11 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if a.is_infinite() || b.is_infinite() {
         if a == b { return log_boundary((lx >= ly) == lower) }
         return log_boundary(b.is_infinite() == lower)
+    }
+    if (a > 1e300 && b > 1e300) || !(a + b).is_finite() {
+        let diff = (lx - ly) - (a.ln() - b.ln())
+        if diff < -1e-12 { return log_boundary(!lower) }
+        if diff > 1e-12 { return log_boundary(lower) }
     }
     if a == b && lx == ly { return -0.6931471805599453 }
     if lx < -30.0 && b > 1e16 * std.num.max(1.0, a * a) && a > 0.0 && a.is_finite() && b.is_finite() {

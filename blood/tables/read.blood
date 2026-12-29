@@ -194,7 +194,7 @@ priv fn scan_whitespace_rows(source: str, skipped: u64, blank_skip: bool, commen
                 let field = ""
                 while pos < len {
                     let cb = raw_line.byte(pos)
-                    if allow_escapes && cb == '\\' && pos + 1 < len {
+                    if cb == '\\' && pos + 1 < len && (allow_escapes || raw_line.byte(pos + 1) == q || raw_line.byte(pos + 1) == '\\') {
                         pos += 1
                         let esc = raw_line.byte(pos)
                         pos += 1

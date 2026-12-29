@@ -132,6 +132,7 @@ priv fn cal_zone(tz: str, seconds: f64) -> CalZone {
         "America/Sao_Paulo" => { base = -3; label = "-03" }
         "Asia/Tokyo" => { base = 9; label = "JST" }
         "Asia/Shanghai" => { base = 8; label = "CST" }
+        "Asia/Singapore" => { base = 8; label = "+08" }
         "Asia/Kolkata" => return CalZone { offset: 19800, label: "IST" }
         "Australia/Sydney" | "Australia/Melbourne" => {
             let oct = days_from_ymd(y,10,1)

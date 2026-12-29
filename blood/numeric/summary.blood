@@ -159,24 +159,70 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
         let df0 = args[slots[0]]
         let nrows = frame_rows(df0)
         let ncols = df0.items.len()
-        let out_df = Value { kind: .List, classes: df0.classes.clone(), names: df0.names.clone(), attrs: df0.attrs.clone() }
-        for c in 0..ncols {
-            let col_args: Vec<Value> = []
-            let col_names: Vec<str> = []
-            for k in slots {
-                let ak = args[k]
-                if ak.classes.contains("data.frame") {
-                    if c >= ak.items.len() { fail Error { message: "incompatible data frames" } }
-                    col_args.push(ak.items[c].clone())
-                } else if ak.dim.len() == 2 && ak.dim[1] == ncols {
-                    let sub_idx = Vec.from_fn(nrows) { r => r + c * nrows }
-                    col_args.push(gather(ak, sub_idx, false))
-                } else {
-                    col_args.push(ak.clone())
-                }
-                col_names.push("")
+        let all_tabular = true
+        for k in slots {
+            let ak = args[k]
+            if !(ak.classes.contains("data.frame") || (ak.dim.len() == 2 && ak.dim[1] == ncols)) {
+                all_tabular = false
+                break
             }
-            out_df.items.push(extremes(name, col_args, col_names, remove)?)
+        }
+        if all_tabular {
+            let out_df = Value { kind: .List, classes: df0.classes.clone(), names: df0.names.clone(), attrs: df0.attrs.clone() }
+            for c in 0..ncols {
+                let col_args: Vec<Value> = []
+                let col_names: Vec<str> = []
+                for k in slots {
+                    let ak = args[k]
+                    if ak.classes.contains("data.frame") {
+                        if c >= ak.items.len() { fail Error { message: "incompatible data frames" } }
+                        col_args.push(ak.items[c].clone())
+                    } else {
+                        let sub_idx = Vec.from_fn(nrows) { r => r + c * nrows }
+                        col_args.push(gather(ak, sub_idx, false))
+                    }
+                    col_names.push("")
+                }
+                out_df.items.push(extremes(name, col_args, col_names, remove)?)
+            }
+            return out_df
+        }
+        // GNU R pmax.R semantics for data.frame vs vector/scalar:
+        // collect positions where (mmm < each) is TRUE and fill sequentially from each[m] (NA if m >= len).
+        let maximum = name == "pmax"
+        let out_df = df0.clone()
+        for si in 1..slots.len() {
+            let each = args[slots[si]]
+            let elen = each.len()
+            if elen == 0 { continue }
+            let hit: u64 = 0
+            for c in 0..ncols {
+                let col = out_df.items[c].clone()
+                if col.kind != .Double && each.is_numeric() { col = coerce_vector(col, .Double) }
+                for r in 0..nrows {
+                    let a_na = col.is_na(r)
+                    let j = (r + c * nrows) % elen
+                    let b_na = each.is_na(j)
+                    if !a_na && !b_na {
+                        let av = col.numeric_at(r)
+                        let bv = each.numeric_at(j)
+                        if (bv > av) == maximum {
+                            if hit < elen && !each.is_na(hit) {
+                                col.nums[r] = each.numeric_at(hit)
+                            } else {
+                                col.mark_na(r)
+                            }
+                            hit += 1
+                        }
+                    } else if a_na && !b_na && remove {
+                        col.nums[r] = each.numeric_at(j)
+                        if r < col.na.len() { col.na[r] = false }
+                    } else if !a_na && b_na && !remove {
+                        col.mark_na(r)
+                    }
+                }
+                out_df.items[c] = move col
+            }
         }
         return out_df
     }
