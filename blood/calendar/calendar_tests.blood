@@ -89,9 +89,9 @@ test "calendar recycles formats and distinguishes escaped percent directives" {
 }
 
 test "calendar clock uses session zone with no process global mutation" {
-    let east = cal_call("Sys.Date",[],[],"Pacific/Kiritimati",43200.0)?
-    let west = cal_call("Sys.Date",[],[],"Etc/GMT+12",43200.0)?
+    let east = cal_call("Sys.Date",[],[],"Pacific/Kiritimati",43200.0,.None)?
+    let west = cal_call("Sys.Date",[],[],"Etc/GMT+12",43200.0,.None)?
     assert east.nums == [1.0] && west.nums == [0.0]
-    assert cal_call("date",[],[],"UTC",0.0)?.text(0) == "Thu Jan  1 00:00:00 1970"
-    assert cal_call("Sys.time",[],[],"US/Pacific",43200.0)?.nums == [43200.0]
+    assert cal_call("date",[],[],"UTC",0.0,.None)?.text(0) == "Thu Jan  1 00:00:00 1970"
+    assert cal_call("Sys.time",[],[],"US/Pacific",43200.0,.None)?.nums == [43200.0]
 }

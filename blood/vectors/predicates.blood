@@ -208,6 +208,7 @@ priv fn choose_elements(args: Vec<Value>) -> Value fails { Error } {
 }
 
 priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "as.null" | "as.null.default" { return Value {} }
     let x = args[0]
     if name == "as.character" && x.kind == .Symbol { return string(x.text(0)) }
     if name=="as.list" { return list_from_vector(x) }

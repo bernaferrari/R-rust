@@ -12,6 +12,9 @@ priv struct PrintOptions {
     row_labels: Option<Vec<str>> = .None
     frame_quote: bool = false
     deparse_cutoff: u64 = 60
+    digits_secs: Option<u64> = .None
+    cal_digits: Option<u64> = .None
+    usetz: bool = true
 }
 
 priv fn primitive_print_header(name: str) -> str {
@@ -492,6 +495,10 @@ priv fn print_config(args: Vec<Value>, names: Vec<str>, defaults: PrintOptions) 
     }
     let .Some(target) = target_opt else { fail Error { message: "argument \"x\" is missing, with no default" } }
     if target >= args.len() { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let target_is_cal = is_calendar(args[target]) && !args[target].classes.contains("difftime")
+    if argument(names, "usetz", std.u64.MAX) is .Some(ui) && args[ui].len() > 0 {
+        options.usetz = args[ui].numeric_at(0) != 0.0
+    }
     let keys: Vec<str> = ["digits", "quote", "na.print", "print.gap", "right", "max", "width"]
     let quote_supplied = false
     for i in 0..keys.len() {
@@ -522,8 +529,13 @@ priv fn print_config(args: Vec<Value>, names: Vec<str>, defaults: PrintOptions) 
         if !x.is_finite() || arg.is_na(0) { fail Error { message: "invalid '$key' argument" } }
         match key {
             "digits" => {
-                if x < 1.0 || x >= 23.0 { fail Error { message: "invalid printing digits ${x.to_i64()}" } }
-                options.digits = x.to_u64()
+                if target_is_cal {
+                    if x < 0.0 || x >= 23.0 { fail Error { message: "invalid printing digits ${x.to_i64()}" } }
+                    options.cal_digits = .Some(x.to_u64())
+                } else {
+                    if x < 1.0 || x >= 23.0 { fail Error { message: "invalid printing digits ${x.to_i64()}" } }
+                    options.digits = x.to_u64()
+                }
             },
             "quote" => options.quote = x != 0.0,
             "right" => options.right = x != 0.0,

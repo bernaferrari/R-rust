@@ -369,7 +369,14 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     let repl_text = if sub && bytes { bytes_to_scalar_str(value_raw_bytes(args[1], 0)) } else if sub { args[1].text(0) } else { "" }
     let pat = compile_pattern_w(pat_text, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
-    if sub { out.names = x.names.clone() }
+    if sub {
+        out.names = x.names.clone()
+        out.name_na = x.name_na.clone()
+        if x.kind == .Character {
+            out.dim = x.dim.clone()
+            if x.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames", dn) }
+        }
+    }
     for i in 0..x.len() {
         let invalid_utf8 = !bytes && !sub && !x.is_na(i) && !byte_mark(x, i) && !latin1_mark(x, i) &&
             has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i])

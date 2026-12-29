@@ -72,9 +72,22 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
 }
 
 priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 { fail Error { message: "argument \"current\" is missing, with no default" } }
-    let a = args[0]
-    let b = args[1]
+    let idx_a: Option<u64> = .None
+    let idx_b: Option<u64> = .None
+    for i in 0..names.len() {
+        if i >= args.len() { break }
+        if names[i] == "target" && idx_a.is_none() { idx_a = .Some(i) }
+        else if names[i] == "current" && idx_b.is_none() { idx_b = .Some(i) }
+    }
+    for i in 0..args.len() {
+        if !(names.get_cloned(i) ?? "").is_empty() { continue }
+        if idx_a.is_none() { idx_a = .Some(i) }
+        else if idx_b.is_none() { idx_b = .Some(i) }
+    }
+    let .Some(ia) = idx_a else { fail Error { message: "argument \"target\" is missing, with no default" } }
+    let .Some(ib) = idx_b else { fail Error { message: "argument \"current\" is missing, with no default" } }
+    let a = args[ia]
+    let b = args[ib]
     if same_value(a, b) { return logical(true) }
     if a.classes.contains("POSIXt") && b.classes.contains("POSIXt") {
         let ca = cal_atomic(a)
@@ -84,8 +97,8 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         cb.classes.clear()
         cb.attrs.clear()
         let sub_args = args.clone()
-        sub_args[0] = move ca
-        sub_args[1] = move cb
+        sub_args[ia] = move ca
+        sub_args[ib] = move cb
         return equal_values(sub_args, names)?
     }
     if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
@@ -95,8 +108,8 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         let msgs: Vec<str> = []
         for i in 0..a.items.len() {
             let sub_args = args.clone()
-            sub_args[0] = a.items[i].clone()
-            sub_args[1] = b.items[i].clone()
+            sub_args[ia] = a.items[i].clone()
+            sub_args[ib] = b.items[i].clone()
             let res = equal_values(sub_args, names)?
             if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
                 let nm = a.names.get_cloned(i) ?? ""
@@ -107,16 +120,29 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         if msgs.is_empty() { return logical(true) }
         return Value { kind: .Character, strings: msgs }
     }
+    let tol_default = std.f64.EPSILON.sqrt()
+    let tol_pos: Option<u64> = .None
+    for i in 0..names.len() {
+        if i >= args.len() { break }
+        if names[i] == "tolerance" { tol_pos = .Some(i); break }
+    }
+    if tol_pos.is_none() {
+        for i in 0..names.len() {
+            if i >= args.len() { break }
+            if names[i] == "tol" { tol_pos = .Some(i); break }
+        }
+    }
+    if tol_pos.is_none() {
+        for i in 0..args.len() {
+            if i != ia && i != ib && (names.get_cloned(i) ?? "").is_empty() { tol_pos = .Some(i); break }
+        }
+    }
+    let tolerance = if tol_pos is .Some(ti) && args[ti].is_numeric() && args[ti].len() > 0 && !args[ti].is_na(0) {
+        args[ti].numeric_at(0)
+    } else { tol_default }
     if a.kind == .Complex || b.kind == .Complex {
         if !(a.kind == .Complex || a.is_numeric()) || !(b.kind == .Complex || b.is_numeric()) { return string("Values differ") }
-        let tol_default = std.f64.EPSILON.sqrt()
-    let tolerance = if argument(names, "tolerance", 2) is .Some(_) {
-        math_arg(args, names, "tolerance", 2, tol_default)?
-    } else if argument(names, "tol", std.u64.MAX) is .Some(_) {
-        math_arg(args, names, "tol", std.u64.MAX, tol_default)?
-    } else { tol_default }
-        let distance: f64 = 0.0
-        let scale: f64 = 0.0
+        let max_scale: f64 = 0.0
         let n: u64 = 0
         for i in 0..a.len() {
             if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
@@ -127,13 +153,26 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
             let bi = if b.kind == .Complex { b.imag[i] } else { 0.0 }
             if ar == br && ai == bi { continue }
             if !ar.is_finite() || !ai.is_finite() || !br.is_finite() || !bi.is_finite() { return string("Non-finite values differ") }
-            distance += (ar - br).hypot(ai - bi)
-            scale += ar.hypot(ai)
+            let mag = ar.hypot(ai)
+            if mag > max_scale { max_scale = mag }
             n += 1
         }
         if n == 0 { return logical(true) }
-        let relative = scale > tolerance * n.to_f64()
-        let difference = distance / (if relative { scale } else { n.to_f64() })
+        if max_scale == 0.0 { max_scale = 1.0 }
+        let distance: f64 = 0.0
+        let scale: f64 = 0.0
+        for i in 0..a.len() {
+            if a.is_na(i) || a.is_nan(i) { continue }
+            let ar = a.nums[i]
+            let ai = if a.kind == .Complex { a.imag[i] } else { 0.0 }
+            let br = b.nums[i]
+            let bi = if b.kind == .Complex { b.imag[i] } else { 0.0 }
+            if ar == br && ai == bi { continue }
+            distance += ((ar - br).hypot(ai - bi)) / max_scale
+            scale += ar.hypot(ai) / max_scale
+        }
+        let relative = scale > tolerance * (n.to_f64() / max_scale)
+        let difference = if relative { distance / scale } else { (distance / n.to_f64()) * max_scale }
         if difference <= tolerance { return logical(true) }
         let measure = if relative { "relative" } else { "absolute" }
         return string("Mean $measure difference: ${decimal(difference, 7)}")
@@ -142,31 +181,33 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         return if deparse_value(a) == deparse_value(b) { logical(true) } else { string("Functions differ") }
     }
     if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
-    let tol_default = std.f64.EPSILON.sqrt()
-    let tolerance = if argument(names, "tolerance", 2) is .Some(_) {
-        math_arg(args, names, "tolerance", 2, tol_default)?
-    } else if argument(names, "tol", std.u64.MAX) is .Some(_) {
-        math_arg(args, names, "tol", std.u64.MAX, tol_default)?
-    } else { tol_default }
-    let distance: f64 = 0.0
-    let scale: f64 = 0.0
+    let max_scale: f64 = 0.0
     let n: u64 = 0
     for i in 0..a.len() {
         if a.is_na(i) != b.is_na(i) || a.is_nan(i) != b.is_nan(i) { return string("Missing values differ") }
         if a.is_na(i) || a.is_nan(i) || a.nums[i] == b.nums[i] { continue }
         if !a.nums[i].is_finite() || !b.nums[i].is_finite() { return string("Non-finite values differ") }
-        distance += (a.nums[i] - b.nums[i]).abs()
-        scale += a.nums[i].abs()
+        let mag = a.nums[i].abs()
+        if mag > max_scale { max_scale = mag }
         n += 1
     }
     if n == 0 { return logical(true) }
+    if max_scale == 0.0 { max_scale = 1.0 }
+    let distance: f64 = 0.0
+    let scale: f64 = 0.0
+    for i in 0..a.len() {
+        if a.is_na(i) || a.is_nan(i) || a.nums[i] == b.nums[i] { continue }
+        distance += (a.nums[i] - b.nums[i]).abs() / max_scale
+        scale += a.nums[i].abs() / max_scale
+    }
     let use_scale: Option<f64> = if argument(names, "scale", std.u64.MAX) is .Some(si) && args[si].is_numeric() && args[si].len() > 0 {
         let sc = args[si].numeric_at(0)
         if sc > 0.0 { .Some(sc) } else { .None }
     } else { .None }
-    let relative = use_scale.is_some() || scale > tolerance * n.to_f64()
-    let difference = if use_scale is .Some(sc) { (distance / n.to_f64()) / sc }
-        else { distance / (if relative { scale } else { n.to_f64() }) }
+    let relative = use_scale.is_some() || scale > tolerance * (n.to_f64() / max_scale)
+    let difference = if use_scale is .Some(sc) { (distance / n.to_f64()) * (max_scale / sc) }
+        else if relative { distance / scale }
+        else { (distance / n.to_f64()) * max_scale }
     if difference <= tolerance { return logical(true) }
     let measure = if relative { "relative" } else { "absolute" }
     string("Mean $measure difference: ${decimal(difference, 7)}")

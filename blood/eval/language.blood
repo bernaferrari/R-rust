@@ -306,30 +306,42 @@ priv fn eval_text(mut s: Runtime, env: u64, text: str) -> Value fails { Error, J
 }
 
 priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is "body" | "formals" {
+        let target: Value = if args.is_empty() || args[0].kind == .Missing {
+            let fid: Option<u64> = if s.frames[env].function_id is .Some(f) {
+                .Some(f)
+            } else if !s.stack.is_empty() {
+                s.frames[s.stack[s.stack.len() - 1]].function_id
+            } else { .None }
+            let .Some(fun) = fid else { return Value {} }
+            if fun >= s.closures.len() { return Value {} }
+            let closure = s.closures[fun]
+            Value { kind: .Closure, id: fun, strings: [syntax_text(s, closure.node, 0)], plan: closure.plan, bytecode: closure.bytecode }
+        } else {
+            let t = args[0].clone()
+            if t.kind == .Character && t.len() == 1 && !t.is_na(0) {
+                lookup_symbol(mut s, env, t.text(0), true)?
+            } else { t }
+        }
+        if target.kind != .Closure {
+            if target.kind != .Builtin {
+                signal(mut s, "warning", "argument is not a function")?
+            }
+            return Value {}
+        }
+        let fun = s.code[s.closures[target.id].node].clone()
+        if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
+        if fun.names.is_empty() { return Value {} }
+        let params = Value { kind: .List, pairlist: true, names: fun.names.clone() }
+        for i in 0..fun.names.len() {
+            params.items.push(quoted(mut s,env,fun.args[i],"quote",0)?)
+        }
+        return params
+    }
     if args.is_empty() { fail Error { message: "argument is missing, with no default" } }
     let x = args[0]
     match name {
         "is.recursive" => logical(x.kind is .List | .Language | .Expression | .Environment | .Closure | .Builtin)
-        "body" | "formals" => {
-            let target = x.clone()
-            if target.kind == .Character && target.len() == 1 && !target.is_na(0) {
-                target = lookup_symbol(mut s, env, target.text(0), true)?
-            }
-            if target.kind != .Closure {
-                if target.kind != .Builtin {
-                    signal(mut s, "warning", "argument is not a function")?
-                }
-                return Value {}
-            }
-            let fun = s.code[s.closures[target.id].node].clone()
-            if name == "body" { return quoted(mut s,env,fun.args[fun.names.len()],"quote",0)? }
-            if fun.names.is_empty() { return Value {} }
-            let params = Value { kind: .List, pairlist: true, names: fun.names.clone() }
-            for i in 0..fun.names.len() {
-                params.items.push(quoted(mut s,env,fun.args[i],"quote",0)?)
-            }
-            params
-        }
         "parse" => parse_input(mut s,env,args,names)?
         "eval" => eval_in_scope(mut s,env,args,names)?
         "call" => {

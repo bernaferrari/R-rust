@@ -1202,7 +1202,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             let zone = s.heap.files.variables.lookup("TZ") ?? "UTC"
             if zone.is_empty() { zone = "UTC" }
             if !cal_finite(s.unix_time) { fail Error { message: "clock out of range" } }
-            return cal_call(name,args,names,zone,s.unix_time)?
+            let opt_digits_secs: Option<u64> = if s.options.get_view("digits.secs") is .Some(v) && v.is_numeric() && v.len() > 0 && !v.is_na(0) && v.numeric_at(0) >= 0.0 {
+                .Some(v.numeric_at(0).to_u64())
+            } else { .None }
+            return cal_call(name,args,names,zone,s.unix_time,opt_digits_secs)?
         }
         .Table => {
             if name is "write.csv" | "write.csv2" {
@@ -1497,6 +1500,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
                 let resolved = args.clone()
                 resolved[i] = prediction_matrix(mut s,env,args[0],args[i])?
+                if args[i].classes.contains("data.frame") {
+                    let n_new = frame_rows(args[i])
+                    let n_found = if resolved[i].dim.is_empty() { resolved[i].len() } else { resolved[i].dim[0] }
+                    if n_new != n_found {
+                        signal(mut s, "warning", "'newdata' had $n_new rows but variables found have $n_found rows")?
+                    }
+                }
                 s.visible = true
                 return regression_builtin(name,resolved,names)?
             }

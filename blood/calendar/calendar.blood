@@ -51,7 +51,7 @@ priv fn cal_generic(name: str) -> str {
 
 // The evaluator supplies session-local time and zone explicitly. No process
 // clock, locale or timezone state is accessed by calendar calculations.
-priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now: f64) -> Value fails { Error } {
+priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now: f64, opt_digits_secs: Option<u64>) -> Value fails { Error } {
     let local_day = ((now + cal_zone(session,now).offset.to_f64()) / 86400.0).floor()
     let today = civil_day(local_day.to_i64())
     match name {
@@ -66,7 +66,7 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         }
         "Sys.time" => { let out = cal_ct(""); out.nums.push(now); return out }
         "Sys.Date" => { let out = cal_date(); out.nums.push(local_day); return out }
-        "date" => return string(cal_format_one(now,session,"%a %b %e %H:%M:%S %Y",false,.None))
+        "date" => return string(cal_format_one(now,.None,session,"%a %b %e %H:%M:%S %Y",false,.None))
         "OlsonNames" => return Value { kind: .Character, strings: cal_zones() }
         "Sys.getlocale" | "Sys.setlocale" => {
             let key = string_arg(args,names,"category",0,"LC_ALL")
@@ -279,10 +279,48 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         if zone.is_empty() { zone = session.clone() }
         let fmt = string_arg(args,names,"format",1,"")
         let use_tz = numeric_arg(args,names,"usetz",3,0.0) != 0.0
-        let digits_secs: Option<u64> = if argument(names,"digits",std.u64.MAX) is .Some(di) && args[di].is_numeric() && !args[di].is_na(0) {
-            .Some(std.f64.max(0.0, args[di].numeric_at(0)).to_u64())
-        } else { .None }
-        let out = if argument(names,"format",1) is .Some(k) && args[k].kind == .Character && args[k].len() != 1 {
+        let digits_supplied = false
+        let digits_secs: Option<u64> = opt_digits_secs
+        if argument(names,"digits",std.u64.MAX) is .Some(di) {
+            if args[di].kind == .Null {
+                digits_secs = .None
+            } else if args[di].kind == .Missing {
+                digits_secs = opt_digits_secs
+            } else if args[di].is_numeric() && args[di].len() > 0 && !args[di].is_na(0) {
+                digits_secs = .Some(std.f64.max(0.0, args[di].numeric_at(0)).to_u64())
+                digits_supplied = true
+            } else if args[di].kind == .Character && args[di].len() > 0 && !args[di].is_na(0) {
+                let dv = std.num.parse_f64(args[di].text(0).trim()) ?? std.f64.NAN
+                if dv.is_finite() {
+                    digits_secs = .Some(std.f64.max(0.0, dv).to_u64())
+                    digits_supplied = true
+                }
+            }
+        }
+        let fmt_arg_opt = argument(names,"format",1)
+        let is_multi = fmt_arg_opt is .Some(k) && args[k].kind == .Character && args[k].len() != 1
+        let has_bare_os = false
+        if fmt_arg_opt is .Some(k) && is_multi {
+            for f in args[k].strings {
+                if cal_has_bare_os(cal_expanded(f)) { has_bare_os = true; break }
+            }
+        } else {
+            has_bare_os = cal_has_bare_os(cal_expanded(fmt))
+        }
+        let opt_d: u64 = if opt_digits_secs is .Some(d) { d } else { 0 }
+        let use_d: u64 = if digits_secs is .Some(d) { d } else { 0 }
+        if digits_supplied && use_d != opt_d && has_bare_os {
+            let xa = cal_atomic(x)
+            let is_lt = x.classes.contains("POSIXlt") && !x.items.is_empty()
+            let secs_vec: Vec<f64> = []
+            for i in 0..xa.nums.len() {
+                if xa.is_na(i) || !cal_finite(xa.nums[i]) { continue }
+                let es = if is_lt { x.items[0].numeric_at(i % x.items[0].len()) } else { xa.nums[i] - xa.nums[i].floor() }
+                secs_vec.push(es)
+            }
+            digits_secs = .Some(cal_use_digits(secs_vec, use_d))
+        }
+        let out = if fmt_arg_opt is .Some(k) && is_multi {
             cal_multi_format(x,args[k],zone,use_tz,digits_secs)
         } else {
             cal_strings(x,fmt,zone,use_tz,digits_secs)

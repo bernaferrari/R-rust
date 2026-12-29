@@ -101,6 +101,11 @@ priv fn prob_log_binomial(x: f64, n: f64, p: f64) -> f64 {
     let y = n-x
     let correction = prob_stirling(n)-prob_stirling(x)-prob_stirling(y)
     let center = 0.5*(n.ln()-x.ln()-y.ln())-0.9189385332046727
+    if n > 1e150 && x >= 8.0 && y >= 8.0 {
+        let s = x/n
+        let t = y/n
+        return center+correction-n*(prob_deviance(s,p)+prob_deviance(t,1.0-p))
+    }
     center+correction-prob_deviance(x,n*p)-prob_deviance(y,n*(1.0-p))
 }
 

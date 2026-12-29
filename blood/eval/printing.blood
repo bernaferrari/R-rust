@@ -9,6 +9,9 @@ priv fn session_print_options(s: Runtime) -> PrintOptions {
     if s.options.get_view("max.print") is .Some(v) { options.limit = v.numeric_at(0).to_u64() }
     if s.options.get_view("deparse.cutoff") is .Some(v) && v.is_numeric() && v.len() == 1 &&
         v.numeric_at(0) >= 20.0 && v.numeric_at(0) <= 500.0 { options.deparse_cutoff = v.numeric_at(0).to_u64() }
+    if s.options.get_view("digits.secs") is .Some(v) && v.is_numeric() && v.len() > 0 && !v.is_na(0) && v.numeric_at(0) >= 0.0 {
+        options.digits_secs = .Some(v.numeric_at(0).to_u64())
+    }
     options
 }
 

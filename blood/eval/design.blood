@@ -22,16 +22,21 @@ priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, 
         }
         model_add(mut frame,label,move x)
     }
-    let n = if data.classes.contains("data.frame") { frame_rows(data) } else { 0 }
+    let n: u64 = if response && data.classes.contains("data.frame") { frame_rows(data) } else { 0 }
     for x in frame.items {
         let size = if x.dim.is_empty() { x.len() } else { x.dim[0] }
         if n == 0 { n = size }
         if n != size { fail Error { message: "variable lengths differ" } }
     }
-    if n == 0 && frame.items.is_empty() && !data.items.is_empty() { n = data.items[0].len() }
+    if n == 0 && frame.items.is_empty() {
+        if data.classes.contains("data.frame") { n = frame_rows(data) }
+        else if !data.items.is_empty() { n = data.items[0].len() }
+    }
     // The frame has dense row labels, even when every column is compact.
     if n > MAX_LENGTH { fail Error { message: "model frame too large" } }
-    frame.attrs.insert("row.names",data.attrs.lookup("row.names") ?? row_numbers(n))
+    let rn = data.attrs.lookup("row.names")
+    let use_rn = if rn is .Some(r) && r.len() == n { r.clone() } else { row_numbers(n) }
+    frame.attrs.insert("row.names", use_rn)
     frame
 }
 
