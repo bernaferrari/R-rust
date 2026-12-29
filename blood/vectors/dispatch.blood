@@ -57,7 +57,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "is.na<-" | "levels" | "levels<-" | "nlevels" | "length" | "length<-" | "lengths" | "setNames" | "unname" |
         "nrow" | "ncol" | "NROW" | "NCOL" | "rownames" | "rownames<-" | "colnames" | "colnames<-" |
         "row.names" | "row.names<-" | "typeof" | "mode" | "mode<-" | "storage.mode" | "storage.mode<-" |
-        "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" |
+        "oldClass" | "oldClass<-" | "unclass" | "structure" | "attr" | "attr<-" | "attributes" | "attributes<-" | "mostattributes<-" |
         "comment" | "comment<-" => .Some(.Metadata)
         "is.logical" | "is.numeric" | "is.integer" | "is.double" | "is.real" | "is.complex" | "is.character" |
         "is.raw" | "is.pairlist" | "is.list" | "is.null" | "is.vector" | "is.atomic" | "is.function" | "is.environment" |

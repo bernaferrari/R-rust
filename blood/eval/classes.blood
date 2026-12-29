@@ -5,7 +5,7 @@ priv fn is_class_builtin(name: str) -> bool {
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
-        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "show" | "packageSlot" | "packageSlot<-"
+        "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "canCoerce" | "show" | "packageSlot" | "packageSlot<-"
 }
 
 priv fn instance_data(x: Value, def: ClassDef) -> Value {
@@ -230,6 +230,23 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             return Value {}
         }
         "setAs" | "as" | "as<-" => return formal_coercion(mut s,env,name,args,names)?
+        "canCoerce" => {
+            if args.len() < 2 { fail Error { message: "missing target class" } }
+            let to = class_key(args[1])
+            if class_accepts(s, x, to) { return logical(true) }
+            for cls in class_names(x) {
+                if extends_class(s, cls, to) { return logical(true) }
+                for parent in class_path(s, cls).keys {
+                    if s.methods.coercions.get_view(parent) is .Some(table) && table.contains(to) {
+                        return logical(true)
+                    }
+                }
+            }
+            if s.classes.lookup(to) is .Some(target) && !target.data_class.is_empty() && class_accepts(s, x, target.data_class) {
+                return logical(true)
+            }
+            return logical(false)
+        }
         "setClassUnion" | "setOldClass" | "setIs" | "setValidity" | "removeClass" | "isClass" |
         "getClass" | "getClassDef" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" | "isVirtualClass" | "isSealedClass" |
         "extends" | "showClass" => return class_query(mut s,env,name,args,names)?

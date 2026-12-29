@@ -267,3 +267,12 @@ test "POSIXlt mixed formats, options(NULL), NULL [<-, S4 oldClass new/as, and pl
     assert s.run("NUL <- NULL; NUL[character()] <- 'A'; identical(NUL, character())")?.nums == [1.0]
     assert s.run("library(graphics); plot(cos, xlim = c(-5, 5), n = 11, axes = FALSE); TRUE")?.nums == [1.0]
 }
+
+test "mostattributes<-, merge/as.hclust dendrogram, compact row.names, canCoerce, and plot.hclust" {
+    let s = Session.new()
+    assert s.run("d1 <- data.frame(a = 1:3, b = 4:6); x <- d1; mostattributes(x) <- attributes(d1); identical(names(x), c('a', 'b'))")?.nums == [1.0]
+    assert s.run("d1 <- data.frame(n = 1:3); d. <- structure(list(d1), class = 'data.frame', row.names = c(NA, -3L)); nrow(d.) == 3L")?.nums == [1.0]
+    assert s.run("library(stats); hc <- hclust(dist(c(1:2, 5)), method = 'ave'); d <- as.dendrogram(hc); dm <- merge(d, d); hcm <- as.hclust(dm); inherits(hcm, 'hclust') && length(hcm$$order) == 6L")?.nums == [1.0]
+    assert s.run("library(methods); setClass('CC_A', slots = c(foo = 'integer')); setOldClass('cc_foo'); setAs('cc_foo', 'CC_A', function(from) new('CC_A', foo = from)); o3 <- structure(1:3, class = c('cc_foo', 'cc_bar')); canCoerce(o3, 'CC_A')")?.nums == [1.0]
+    assert s.run("library(graphics); library(stats); hc <- hclust(dist(c(1:2, 5)), method = 'ave'); plot(hc, cex = 2, axes = FALSE, ann = FALSE); TRUE")?.nums == [1.0]
+}

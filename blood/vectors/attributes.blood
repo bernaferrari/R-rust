@@ -153,6 +153,12 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
                         return
                     }
                     let nrows = frame_rows(v)
+                    if data.kind == .Integer && data.len() == 2 && data.is_na(0) && data.nums[1].is_finite() {
+                        let n = data.nums[1].abs().to_u64()
+                        if n != nrows { fail Error { message: "invalid 'row.names' length" } }
+                        v.attrs.insert("row.names", row_numbers(n))
+                        return
+                    }
                     if data.len() != nrows { fail Error { message: "invalid 'row.names' length" } }
                     for i in 0..data.len() {
                         if data.is_na(i) || data.is_nan(i) {
@@ -216,6 +222,37 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
             for i in 0..data.items.len() {
                 if data.names[i].is_empty() { fail Error { message:"all attributes must be named" } }
                 if data.names[i]!="dim" { set_attribute(mut v,data.names[i],data.items[i])? }
+            }
+            refresh_syntax(mut v)
+        }
+        "mostattributes" => {
+            v.attrs = Map.new()
+            if v.kind != .Language { reset_vector_names(mut v) }
+            if data.kind == .Null { v.s4 = false }
+            v.missing_level = .None
+            v.classes.clear()
+            v.levels.clear()
+            v.dim.clear()
+            if data.kind != .Null && data.kind != .List { fail Error { message: "attributes must be a list or NULL" } }
+            if data.kind == .List {
+                if data.names.len() != data.items.len() { fail Error { message: "attributes must be named" } }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "dim" { set_attribute(mut v, "dim", data.items[i])? }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "dimnames" || data.names[i] == "names" {
+                        set_attribute(mut v, data.names[i], data.items[i])?
+                    }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i] == "class" { set_attribute(mut v, "class", data.items[i])? }
+                }
+                for i in 0..data.items.len() {
+                    if data.names[i].is_empty() { fail Error { message: "all attributes must be named" } }
+                    let nm = data.names[i]
+                    if nm is "dim" | "dimnames" | "names" | "class" { continue }
+                    set_attribute(mut v, nm, data.items[i])?
+                }
             }
             refresh_syntax(mut v)
         }

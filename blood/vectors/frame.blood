@@ -1,8 +1,14 @@
 namespace rblood
 
 priv fn frame_rows(v: Value) -> u64 {
-    if v.attrs.get_view("row.names") is .Some(rows) { return rows.len() }
+    if v.attrs.get_view("row.names") is .Some(rows) {
+        if rows.kind == .Integer && rows.len() == 2 && rows.is_na(0) && rows.nums[1].is_finite() {
+            return rows.nums[1].abs().to_u64()
+        }
+        return rows.len()
+    }
     if !v.items.is_empty() {
+        if v.items[0].classes.contains("data.frame") { return frame_rows(v.items[0]) }
         return if !v.items[0].dim.is_empty() { v.items[0].dim[0] } else { v.items[0].len() }
     }
     0
