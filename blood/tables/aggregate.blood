@@ -184,11 +184,36 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
     let cols: Vec<Value> = []
     formula_labels(terms[terms.len() - 1], mut labels)?
     let drop = io_flag(args, names, "drop.unused.levels", std.u64.MAX, false)
+    let add_na = io_flag(args, names, "addNA", std.u64.MAX, false)
+    let na_action = if argument(names, "na.action", std.u64.MAX) is .Some(ai) {
+        let av = args[ai]
+        if av.kind == .Character && av.len() > 0 { av.text(0) }
+        else if av.kind == .Builtin && av.strings.len() > 0 { av.strings[0].clone() }
+        else { "" }
+    } else if add_na { "na.pass" } else { "na.omit" }
     for label in labels {
         let col = frame.items[frame_column(frame, label)?]
-        cols.push(if drop { grouped_factor(col, true)? } else { col.clone() })
+        let prepared = if drop { grouped_factor(col, true)? } else { col.clone() }
+        if add_na {
+            prepared = factor_builtin("addNA", [prepared, logical(true)], ["", "ifany"])?
+        }
+        cols.push(move prepared)
     }
-    let out = cross_counts(cols, labels, weights, io_flag(args, names, "na.rm", std.u64.MAX, false))?
+    if na_action == "na.fail" {
+        let nrows = frame_rows(frame)
+        for i in 0..nrows {
+            if weights.kind != .Null && (weights.is_na(i) || weights.is_nan(i)) {
+                fail Error { message: "missing values in object" }
+            }
+            for col in cols {
+                if col.is_na(i) || col.is_nan(i) {
+                    fail Error { message: "missing values in object" }
+                }
+            }
+        }
+    }
+    let remove_na = (na_action != "na.pass" && !add_na) || io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let out = cross_counts(cols, labels, weights, remove_na)?
     out.classes = ["xtabs", "table"]
     out
 }

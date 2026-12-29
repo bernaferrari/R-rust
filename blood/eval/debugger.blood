@@ -191,6 +191,13 @@ priv fn browser_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
     let slots = match_evaluated(["text","condition","expr","skipCalls"],args,names)?
     s.visible = false
     if slots[2] is .Some(k) && !condition_true(args[k])? { return Value {} }
+    if !s.debugger.terminal {
+        if s.heap.files.variables.lookup("_R_CHECK_BROWSER_NONINTERACTIVE_") is .Some(bv) {
+            if !bv.is_empty() && !(bv is "false" | "FALSE" | "0") {
+                fail Error { message: "cannot use 'browser()' in non-interactive mode" }
+            }
+        }
+    }
     let skip = if slots[3] is .Some(k) { stack_index(args[k],"skipCalls")? } else { 0 }
     if skip < 0 || skip.to_u64() > s.stack.len() { fail Error { message: "invalid 'skipCalls' argument" } }
     let text = if slots[0] is .Some(k) { args[k].clone() } else { string("") }

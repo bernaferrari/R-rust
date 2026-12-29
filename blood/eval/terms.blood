@@ -52,8 +52,12 @@ priv fn expand_formula(mut terms: Terms, expr: Value, positive: bool) -> Vec<Vec
     let groups: Vec<Vec<u64>> = []
     if expr.kind is .Symbol && expr.text(0) == "." {
         if terms.dots.is_empty() { fail Error { message: "'.' in formula and no 'data' argument" } }
+        let seen: Set<str> = Set.new()
         let columns = terms.dots.clone()
         for key in columns {
+            if !seen.insert(key.clone()) {
+                fail Error { message: "duplicated name '$key' in data frame using '.'" }
+            }
             let id = term_variable(mut terms,symbol(key))
             include_term(mut groups,[id],true)?
         }
