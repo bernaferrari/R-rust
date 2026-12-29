@@ -71,12 +71,34 @@ priv fn cal_month_name(i: i64) -> str {
 }
 
 priv fn cal_zones() -> Vec<str> {
-    ["Africa/Abidjan","Africa/Accra","Africa/Addis_Ababa","America/Chicago","America/Denver","America/Los_Angeles","America/New_York","America/Phoenix","America/Sao_Paulo","America/Toronto","Asia/Kolkata","Asia/Shanghai","Asia/Tokyo","Australia/Sydney",
+    ["Africa/Abidjan","Africa/Accra","Africa/Addis_Ababa","Africa/Monrovia","America/Chicago","America/Denver","America/Los_Angeles","America/New_York","America/Phoenix","America/Sao_Paulo","America/Toronto","Asia/Kolkata","Asia/Shanghai","Asia/Tokyo","Australia/Sydney",
         "Etc/GMT","Etc/GMT+0","Etc/GMT+1","Etc/GMT+10","Etc/GMT+11","Etc/GMT+12","Etc/GMT+2","Etc/GMT+3",
         "Etc/GMT+4","Etc/GMT+5","Etc/GMT+6","Etc/GMT+7","Etc/GMT+8","Etc/GMT+9",
         "Etc/GMT-0","Etc/GMT-1","Etc/GMT-10","Etc/GMT-11","Etc/GMT-12","Etc/GMT-13","Etc/GMT-14",
         "Etc/GMT-2","Etc/GMT-3","Etc/GMT-4","Etc/GMT-5","Etc/GMT-6","Etc/GMT-7","Etc/GMT-8","Etc/GMT-9",
         "Etc/UTC","Europe/Berlin","Europe/London","Europe/Paris","GMT","Pacific/Kiritimati","US/Central","US/Eastern","US/Mountain","US/Pacific","UTC"]
+}
+
+priv fn cal_tzone_attr(tz: str) -> Value {
+    match tz {
+        "" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT" => string(tz)
+        "Europe/London" => Value { kind: .Character, strings: [tz.clone(), "GMT", "BST"] }
+        "Europe/Paris" | "Europe/Berlin" => Value { kind: .Character, strings: [tz.clone(), "CET", "CEST"] }
+        "US/Eastern" | "America/New_York" | "America/Toronto" => Value { kind: .Character, strings: [tz.clone(), "EST", "EDT"] }
+        "US/Central" | "America/Chicago" => Value { kind: .Character, strings: [tz.clone(), "CST", "CDT"] }
+        "US/Mountain" | "America/Denver" => Value { kind: .Character, strings: [tz.clone(), "MST", "MDT"] }
+        "US/Pacific" | "America/Los_Angeles" => Value { kind: .Character, strings: [tz.clone(), "PST", "PDT"] }
+        "Australia/Sydney" => Value { kind: .Character, strings: [tz.clone(), "AEST", "AEDT"] }
+        "Africa/Monrovia" | "Africa/Abidjan" | "Africa/Accra" => Value { kind: .Character, strings: [tz.clone(), "GMT", "   "] }
+        "Africa/Addis_Ababa" => Value { kind: .Character, strings: [tz.clone(), "EAT", "   "] }
+        "Pacific/Kiritimati" => Value { kind: .Character, strings: [tz.clone(), "+14", "   "] }
+        "America/Phoenix" => Value { kind: .Character, strings: [tz.clone(), "MST", "   "] }
+        "America/Sao_Paulo" => Value { kind: .Character, strings: [tz.clone(), "-03", "   "] }
+        "Asia/Tokyo" => Value { kind: .Character, strings: [tz.clone(), "JST", "   "] }
+        "Asia/Shanghai" => Value { kind: .Character, strings: [tz.clone(), "CST", "   "] }
+        "Asia/Kolkata" => Value { kind: .Character, strings: [tz.clone(), "IST", "   "] }
+        _ => string(tz)
+    }
 }
 
 priv struct CalZone {
@@ -101,6 +123,10 @@ priv fn cal_zone(tz: str, seconds: f64) -> CalZone {
         "Europe/Paris" | "Europe/Berlin" => { base = 1; label = "CET"; summer = "CEST"; european = true }
         "Europe/London" => { label = "GMT"; summer = "BST"; european = true }
         "Africa/Addis_Ababa" => { base = 3; label = "EAT" }
+        "Africa/Monrovia" => {
+            if seconds < 73526400.0 { return CalZone { offset: -2670, label: "MMT" } }
+            return CalZone { offset: 0, label: "GMT" }
+        }
         "Pacific/Kiritimati" => { base = 14; label = "+14" }
         "America/Phoenix" => { base = -7; label = "MST" }
         "America/Sao_Paulo" => { base = -3; label = "-03" }

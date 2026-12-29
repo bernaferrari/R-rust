@@ -57,6 +57,7 @@ priv fn cal_expanded(fmt: str) -> str {
 priv struct CalStamp {
     seconds: f64
     fraction: f64 = 0.0
+    no_gmtoff: bool = false
 }
 
 priv fn cal_parse(s: str, format: str, tz: str, today: Civil) -> Option<CalStamp> {
@@ -185,7 +186,7 @@ priv fn cal_parse(s: str, format: str, tz: str, today: Civil) -> Option<CalStamp
     }
     let local = (days * 86400 + hour * 3600 + minute * 60 + second).to_f64()
     let seconds = if offset is .Some(z) { local - z.to_f64() } else { cal_local_to_utc(local,tz) }
-    .Some(CalStamp { seconds, fraction })
+    .Some(CalStamp { seconds, fraction, no_gmtoff: offset.is_none() })
 }
 
 // R chooses one default input format from the first non-missing value.

@@ -270,6 +270,101 @@ priv fn loess_1d_fit(xs: Vec<f64>, ys: Vec<f64>, weights: Vec<f64>, span: f64, d
     Loess1dFit { tree, vals, slps, lf, lg, fitted, diagonal, trl, delta1, delta2 }
 }
 
+// Exact Floyd-Rivest partial sort matching GNU R loessf.f ehg106.
+// Indices il, ir, k are 0-based; pi holds 1-based Fortran positions.
+priv fn loess_ehg106(il: u64, ir: u64, k: u64, p: Vec<f64>, mut pi: Vec<u64>) {
+    let l = il
+    let r = ir
+    while l < r {
+        let t = p[pi[k] - 1]
+        let i = l
+        let j = r
+        let ii = pi[l]; pi[l] = pi[k]; pi[k] = ii
+        if t < p[pi[r] - 1] {
+            let ii2 = pi[l]; pi[l] = pi[r]; pi[r] = ii2
+        }
+        while i < j {
+            let ii3 = pi[i]; pi[i] = pi[j]; pi[j] = ii3
+            i += 1
+            j -= 1
+            while p[pi[i] - 1] < t { i += 1 }
+            while t < p[pi[j] - 1] { j -= 1 }
+        }
+        if p[pi[l] - 1] == t {
+            let ii4 = pi[l]; pi[l] = pi[j]; pi[j] = ii4
+        } else {
+            j += 1
+            let ii5 = pi[r]; pi[r] = pi[j]; pi[j] = ii5
+        }
+        if j <= k { l = j + 1 }
+        if k <= j {
+            if j == 0 { break }
+            r = j - 1
+        }
+    }
+}
+
+priv fn loess_lowesw_work(res: Vec<f64>, n: u64) -> (Vec<f64>, Vec<u64>) {
+    if n == 0 { return ([], []) }
+    let rw: Vec<f64> = Vec.from_fn(n) { i => res[i].abs() }
+    let pi: Vec<u64> = Vec.from_fn(n) { i => i + 1 }
+    let nh = n / 2
+    loess_ehg106(0, n - 1, nh, rw, mut pi)
+    let cmad = if n % 2 == 0 {
+        loess_ehg106(0, nh - 1, nh - 1, rw, mut pi)
+        3.0 * (rw[pi[nh] - 1] + rw[pi[nh - 1] - 1])
+    } else {
+        6.0 * rw[pi[nh] - 1]
+    }
+    let rsmall: f64 = 2.2250738585072014e-308
+    if cmad < rsmall {
+        for i in 0..n { rw[i] = 1.0 }
+    } else {
+        for i in 0..n {
+            if cmad * 0.999 < rw[i] {
+                rw[i] = 0.0
+            } else if cmad * 0.001 < rw[i] {
+                let u = rw[i] / cmad
+                let t = 1.0 - u * u
+                rw[i] = t * t
+            } else {
+                rw[i] = 1.0
+            }
+        }
+    }
+    (rw, pi)
+}
+
+priv fn loess_lowesp_work(n: u64, y: Vec<f64>, yhat: Vec<f64>, pwgts: Vec<f64>, rwgts: Vec<f64>) -> (Vec<u64>, Vec<f64>) {
+    if n == 0 { return ([], []) }
+    let ytilde: Vec<f64> = Vec.from_fn(n) { i => (y[i] - yhat[i]).abs() * pwgts[i].sqrt() }
+    let pi: Vec<u64> = Vec.from_fn(n) { i => i + 1 }
+    let m = n / 2
+    loess_ehg106(0, n - 1, m, ytilde, mut pi)
+    let mad = if n % 2 == 0 {
+        loess_ehg106(0, m - 1, m - 1, ytilde, mut pi)
+        (ytilde[pi[m - 1] - 1] + ytilde[pi[m] - 1]) / 2.0
+    } else {
+        ytilde[pi[m] - 1]
+    }
+    let c = (6.0 * mad) * (6.0 * mad) / 5.0
+    for i in 0..n {
+        let d = y[i] - yhat[i]
+        ytilde[i] = (1.0 - (d * d * pwgts[i]) / c) * rwgts[i].sqrt()
+    }
+    let sum: f64 = 0.0
+    let k = n
+    while k > 0 {
+        k -= 1
+        sum += ytilde[k]
+    }
+    let scale = n.to_f64() / sum
+    for i in 0..n {
+        ytilde[i] = yhat[i] + (scale * rwgts[i]) * (y[i] - yhat[i])
+    }
+    (pi, ytilde)
+}
+
 // Exact lowesw bisquare robustness weights (matching loessf.f).
 priv fn loess_lowesw(resid: Vec<f64>) -> Vec<f64> {
     let n = resid.len()

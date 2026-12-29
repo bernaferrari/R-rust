@@ -78,7 +78,8 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         identity
     }
     if triangular {
-        let upper = math_arg(args, names, "upper.tri", 3, math_truth(name == "backsolve"))? != 0.0
+        let upper_idx = match_evaluated(["r","b","k","upper.tri","transpose"], args, names)?[3]
+        let upper = if upper_idx is .Some(ui) { math_truth(condition_true(args[ui])?) } else { math_truth(name == "backsolve") } != 0.0
         let transpose = math_arg(args, names, "transpose", 4, 0.0)? != 0.0
         return triangular_solve(a.nums, move rhs, n, rows, upper, transpose)?
     }

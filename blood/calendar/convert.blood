@@ -32,7 +32,8 @@ priv fn cal_lt(tz: str) -> Value {
         let kind: Type = if key == "sec" { .Double } else if key == "zone" { .Character } else { .Integer }
         out.items.push(Value { kind })
     }
-    out.attrs.insert("tzone",string(tz))
+    out.attrs.insert("tzone",cal_tzone_attr(tz))
+    out.attrs.insert("balanced",logical(true))
     out
 }
 
@@ -61,7 +62,7 @@ priv fn cal_append_lt(mut out: Value, tz: str, stamp: CalStamp, na: bool) {
     out.items[7].nums.push((days - days_from_ymd(civil.year,1,1)).to_f64())
     out.items[8].nums.push(if zone.dst { 1.0 } else { 0.0 })
     out.items[9].strings.push(zone.label.clone())
-    out.items[10].nums.push(zone.offset.to_f64())
+    if stamp.no_gmtoff && !(tz is "" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") { append_na(mut out.items[10]) } else { out.items[10].nums.push(zone.offset.to_f64()) }
 }
 
 priv fn cal_to_lt(x: Value, tz: str) -> Value {
@@ -123,7 +124,7 @@ priv fn cal_coerce(x: Value, date: bool, lt: bool, tz: str, format: str, origin:
     if x.classes.contains("POSIXlt") {
         if lt {
             let out = x.clone()
-            out.attrs.insert("tzone",string(tz))
+            out.attrs.insert("tzone",cal_tzone_attr(tz))
             return out
         }
         let ct = cal_from_lt(x,if date { "UTC" } else { tz.clone() })

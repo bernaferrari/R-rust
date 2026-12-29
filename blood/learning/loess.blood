@@ -228,6 +228,7 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
     let delta2: f64 = 0.0
     let rss: f64 = 0.0
     let use_1d_interp = p == 1 && !direct
+    let cached_1d_kd: Option<Value> = .None
     if use_1d_interp {
         let xs = sample.x.nums.clone()
         let ys = sample.y.nums.clone()
@@ -265,6 +266,25 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
             let smooth = Value { kind: .Double, nums: Vec.from_fn<f64>(count) { i => loess_1d_eval(last_fit.tree, last_fit.vals, last_fit.slps, grid.nums[i]) } }
             return Value { kind: .List, names: ["x","y"], items: [move grid,move smooth] }
         }
+        let low = xs[0]
+        let high = low
+        for i in 0..n {
+            if xs[i] < low { low = xs[i] }
+            if xs[i] > high { high = xs[i] }
+        }
+        cached_1d_kd = .Some(Value {
+            kind: .List,
+            items: [
+                Value { kind: .Double, nums: last_fit.tree.vertices.clone() },
+                Value { kind: .Double, nums: last_fit.tree.leaves_lo.clone() },
+                Value { kind: .Double, nums: last_fit.tree.leaves_hi.clone() },
+                Value { kind: .Integer, nums: last_fit.tree.leaves_vi_lo.map { v => v.to_f64() } },
+                Value { kind: .Integer, nums: last_fit.tree.leaves_vi_hi.map { v => v.to_f64() } },
+                Value { kind: .Double, nums: last_fit.vals.clone() },
+                Value { kind: .Double, nums: last_fit.slps.clone() },
+                Value { kind: .Double, nums: [low, high] },
+            ],
+        })
         if family == "gaussian" {
             rss = 0.0
             for i in 0..n { rss += sample.weights.nums[i] * residual.nums[i] * residual.nums[i] }
@@ -394,6 +414,9 @@ priv fn fit_loess(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: 
         mod_frame.attrs.insert("row.names", Value { kind: .Character, strings: ids.clone() })
         model_add(mut out, "model", move mod_frame)
     }
+    if cached_1d_kd is .Some(kd) {
+        out.attrs.insert(".loess1d_kd", move kd)
+    }
     out
 }
 
@@ -407,6 +430,41 @@ priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     }
     let pars = model_field(fit,"pars")?
     let direct = string_arg(pars.items,pars.names,"surface",3,"interpolate") == "direct"
+    if !direct && !se && fit.attrs.lookup(".loess1d_kd") is .Some(kd_val) && kd_val.kind == .List && kd_val.items.len() == 8 {
+        let query_fast = if training { model_field(fit,"x")? } else if data.kind == .List {
+            let mark = checkpoint(s)
+            defer release_call(mut s,mark)
+            let scope = data_mask(mut s,env,data)?
+            let formula = model_field(fit,"formula")?
+            let terms = parse_terms(formula,data.names)?
+            let frame = resolve_frame(mut s,scope,formula,terms,data,false,Value {})?
+            loess_matrix(frame,terms.labels)?
+        } else { as_data_matrix(data)? }
+        let (m, p) = matrix_shape(query_fast)?
+        if p == 1 {
+            let tree = Loess1dTree {
+                vertices: kd_val.items[0].nums.clone(),
+                leaves_lo: kd_val.items[1].nums.clone(),
+                leaves_hi: kd_val.items[2].nums.clone(),
+                leaves_vi_lo: kd_val.items[3].nums.map { v => v.to_u64() },
+                leaves_vi_hi: kd_val.items[4].nums.map { v => v.to_u64() },
+            }
+            let vals = kd_val.items[5].nums.clone()
+            let slps = kd_val.items[6].nums.clone()
+            let low = kd_val.items[7].nums[0]
+            let high = kd_val.items[7].nums[1]
+            let fitted = Value { kind: .Double, names: axis_labels(query_fast, 0) }
+            for i in 0..m {
+                let z = query_fast.nums[i]
+                if query_fast.is_na(i) || !z.is_finite() || (!training && (z < low || z > high)) {
+                    math_push(mut fitted, std.f64.NAN, true)
+                } else {
+                    math_push(mut fitted, loess_1d_eval(tree, vals, slps, z), false)
+                }
+            }
+            return fitted
+        }
+    }
     let span = math_arg(pars.items,pars.names,"span",0,0.75)?
     let degree = checked_count(math_arg(pars.items,pars.names,"degree",1,2.0)?)?
     let cell = math_arg(pars.items,pars.names,"cell",5,0.2)?

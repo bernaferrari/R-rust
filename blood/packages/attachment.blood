@@ -105,6 +105,17 @@ priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: 
         _ => ?
     }
     if name != "requireNamespace" {
+        let already_attached = false
+        let pkg_label = "package:$pkg"
+        for fid in s.search {
+            if s.frames[fid].label == pkg_label { already_attached = true; break }
+        }
+        if name == "require" && !silent && !already_attached {
+            let msg_text = "Loading required package: $pkg\n"
+            let cond = simple_condition("message", string(msg_text), Value {})
+            cond.classes = ["packageStartupMessage", "simpleMessage", "message", "condition"]
+            signal_resumable(mut s, cond, false, msg_text, Value {}, false)?
+        }
         let pos = package_position(s,args,names,3)?
         let _ = package_attach(mut s,ns,pos) catch {
             Error { message,call } => {

@@ -74,6 +74,22 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if a.len() != b.len() { return string("Lengths: ${a.len()}, ${b.len()}") }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    if a.kind == .List && b.kind == .List {
+        let msgs: Vec<str> = []
+        for i in 0..a.items.len() {
+            let sub_args = args.clone()
+            sub_args[0] = a.items[i].clone()
+            sub_args[1] = b.items[i].clone()
+            let res = equal_values(sub_args, names)?
+            if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
+                let nm = a.names.get_cloned(i) ?? ""
+                let prefix = if nm.is_empty() { "Component ${i + 1}: " } else { "Component \"$nm\": " }
+                for m in 0..res.len() { msgs.push("$prefix${res.text(m)}") }
+            }
+        }
+        if msgs.is_empty() { return logical(true) }
+        return Value { kind: .Character, strings: msgs }
+    }
     if a.kind == .Complex || b.kind == .Complex {
         if !(a.kind == .Complex || a.is_numeric()) || !(b.kind == .Complex || b.is_numeric()) { return string("Values differ") }
         let tolerance = math_arg(args, names, "tolerance", 2, std.f64.EPSILON.sqrt())?

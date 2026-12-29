@@ -215,24 +215,44 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
         }
         "lowesw" => {
             let out = a.clone()
-            let res = numeric_slice(a[0])
-            let n = internal_natural(a[1])?
-            let rw: Vec<f64> = Vec.filled(n, 1.0)
-            let absr = res.map { v => v.abs() }
-            absr.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
-            let cmad = if absr.is_empty() { 0.0 } else { 6.0 * absr[absr.len() / 2] }
-            if cmad > 0.0 {
-                for i in 0..std.num.min(n, res.len()) {
-                    let r = res[i].abs() / cmad
-                    rw[i] = if r >= 1.0 { 0.0 } else { let t = 1.0 - r * r; t * t }
-                }
+            if a.len() < 4 || a[1].len() == 0 || !a[1].is_numeric() || a[1].is_na(0) || a[1].numeric_at(0) < 0.0 {
+                fail Error { message: "invalid integer argument" }
             }
-            out[2].nums = rw
-            return Value { kind: .List, items: out, names: names.clone() }
+            let n = a[1].numeric_at(0).to_u64()
+            let res = numeric_slice(a[0])
+            if n > res.len() || n > out[2].nums.len() || n > out[3].nums.len() {
+                fail Error { message: "invalid workspace length in 'lowesw'" }
+            }
+            let (rw, pi) = loess_lowesw_work(res, n)
+            for i in 0..n {
+                out[2].nums[i] = rw[i]
+                out[3].nums[i] = pi[i].to_f64()
+            }
+            let out_names: Vec<str> = []
+            for nm in names { if !nm.is_empty() { out_names = names.clone(); break } }
+            return Value { kind: .List, items: out, names: out_names }
         }
         "lowesp" => {
             let out = a.clone()
-            return Value { kind: .List, items: out, names: names.clone() }
+            if a.len() < 7 || a[0].len() == 0 || !a[0].is_numeric() || a[0].is_na(0) || a[0].numeric_at(0) < 0.0 {
+                fail Error { message: "invalid integer argument" }
+            }
+            let n = a[0].numeric_at(0).to_u64()
+            let y = numeric_slice(a[1])
+            let yhat = numeric_slice(a[2])
+            let pwgts = numeric_slice(a[3])
+            let rwgts = numeric_slice(a[4])
+            if n > y.len() || n > yhat.len() || n > pwgts.len() || n > rwgts.len() || n > out[5].nums.len() || n > out[6].nums.len() {
+                fail Error { message: "invalid workspace length in 'lowesp'" }
+            }
+            let (pi, ytilde) = loess_lowesp_work(n, y, yhat, pwgts, rwgts)
+            for i in 0..n {
+                out[5].nums[i] = pi[i].to_f64()
+                out[6].nums[i] = ytilde[i]
+            }
+            let out_names: Vec<str> = []
+            for nm in names { if !nm.is_empty() { out_names = names.clone(); break } }
+            return Value { kind: .List, items: out, names: out_names }
         }
         "bvalus" => {
             // Fortran bvalus(n, knot, coef, nk, x, s, order)

@@ -73,6 +73,9 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
         return graphics_builtin(mut s.device,mut s.heap.files,op,args,names)?
     }
     if internal_law(key) is .Some(target) { return internal_math(mut s,key,target,args)? }
+    if spec.package == "stats" && (key == "lowesw" || key == "lowesp") {
+        return stats_smooth_routine(spec,args,names)?
+    }
     if spec.interface is .C | .Fortran { return routine_clusters(key,args,names)? }
     if key is "signrank_free" | "wilcox_free" { return Value {} }
     if key is "r2dtable" | "rmultinom" { return random_builtin(mut s,key,args,names)? }

@@ -198,7 +198,13 @@ priv fn compile_pattern_w(pattern: str, fixed: bool, perl: bool, fold: bool, byt
     if fold { body = "(?i)$body" }
     let options = regex.CompileOptions { unicode: !bytes, longest: !perl }
     let matcher = regex.Matcher.compile(body, options) catch {
-        regex.Refused { why, .. } => fail Error { message: "invalid regular expression '$pattern': $why" }
+        regex.Refused { why, .. } => {
+            if perl {
+                warnings.push("PCRE pattern compilation error\n\t'$why'\n\tat '$pattern'")
+                fail Error { message: "invalid regular expression '$pattern'" }
+            }
+            fail Error { message: "invalid regular expression '$pattern': $why" }
+        }
     }
     for label in matcher.capture_names() { result.groups.push(label.clone()) }
     if !perl && result.groups.len() > 0 {

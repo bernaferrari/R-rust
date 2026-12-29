@@ -5,10 +5,11 @@ priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args:
     let key = spec.symbol
     match key {
         "new_object" => {
-            if args.is_empty() { fail Error { message: "missing class definition" } }
+            if args.is_empty() || args[0].kind == .Null || !args[0].s4 {
+                fail Error { message: "invalid class definition" }
+            }
             let def = args[0]
-            let cname = if def.kind == .Character { def.text(0) }
-                else if def.attrs.lookup("className") is .Some(cn) { cn.text(0) }
+            let cname = if def.attrs.lookup("className") is .Some(cn) { cn.text(0) }
                 else if def.kind == .List { (model_field(def, "className") ?? string("")).text(0) }
                 else { "" }
             if !cname.is_empty() && s.classes.contains(cname) {
@@ -37,9 +38,19 @@ priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args:
             return Value {}
         }
         "R_getClassFromCache" => {
-            let class_name = args[0].text(0)
-            if s.classes.get_view(class_name) is .Some(_) {
-                return class_builtin(mut s, env, "getClassDef", [string(class_name)], ["Class"])?
+            if args.len() < 2 { fail Error { message: "missing arguments to 'R_getClassFromCache'" } }
+            let cls = args[0]
+            let table = args[1]
+            if cls.s4 { return cls.clone() }
+            if cls.kind != .Character {
+                fail Error { message: "class should be either a character-string name or a class definition" }
+            }
+            if cls.len() == 0 { return Value {} }
+            if table.kind != .Environment {
+                fail Error { message: "class table is not an environment" }
+            }
+            if plain_binding(s, table.id, cls.text(0)) is .Some(val) {
+                return val.clone()
             }
             return Value {}
         }
@@ -64,19 +75,20 @@ priv fn methods_extra_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args:
             return string(".__$prefix${name}:$pkg")
         }
         "R_methods_test_MAKE_CLASS" => {
-            let cname = args[0].text(0)
-            if s.classes.contains(cname) {
-                return class_builtin(mut s, env, "getClassDef", [string(cname)], ["Class"])?
-            }
-            return Value {}
+            if args.is_empty() { fail Error { message: "missing class name" } }
+            let ns = package_load(mut s, "methods", s.lib_paths.clone())?
+            let getter = lookup_symbol(mut s, ns.scope, "getClass", true)?
+            return invoke_values(mut s, env, getter, [args[0].clone()], [""])?
         }
         "R_methods_test_NEW" => {
-            let cname = args[0].text(0)
-            if s.classes.contains(cname) {
-                return class_builtin(mut s, env, "new", [string(cname)], ["Class"])?
-            }
-            let obj = Value { kind: .List, s4: true, formal: true, classes: [cname] }
-            return obj
+            if args.is_empty() { fail Error { message: "missing class name" } }
+            let ns = package_load(mut s, "methods", s.lib_paths.clone())?
+            let getter = lookup_symbol(mut s, ns.scope, "getClass", true)?
+            let def = invoke_values(mut s, env, getter, [args[0].clone()], [""])?
+            let next_spec = spec.clone()
+            next_spec.symbol = "new_object"
+            next_spec.arity = 1
+            return methods_extra_routine(mut s, env, next_spec, [def], [""])?
         }
         "R_missingArg" => {
             let sym = args[0].text(0)
