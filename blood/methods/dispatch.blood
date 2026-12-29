@@ -117,7 +117,19 @@ priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { E
         let binding = s.frames[env].locals.lookup(formal)
         if binding.is_none() { target.push("missing"); continue }
         if binding is .Some(.Lazy(id)) && s.promises[id].absent { target.push("missing"); continue }
-        let x = lookup_symbol(mut s,env,formal,false)?
+        let saved_h = s.handlers.clone()
+        let saved_gh = s.global_handlers.clone()
+        defer {
+            s.handlers = saved_h.clone()
+            s.global_handlers = saved_gh.clone()
+        }
+        s.handlers.clear()
+        s.global_handlers.clear()
+        let x = lookup_symbol(mut s,env,formal,false) catch {
+            Error { message, call } => fail Error { message: "error in evaluating the argument '$field' in selecting a method for function '$key': $message", call }
+            Jump.Reported(Error { message, call }) => fail Error { message: "error in evaluating the argument '$field' in selecting a method for function '$key': $message", call }
+            _ => ?
+        }
         target.push(class_names(x).get_cloned(0) ?? "ANY")
     }
     let methods = inherited_methods(s,g,target,true)

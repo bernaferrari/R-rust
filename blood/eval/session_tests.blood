@@ -240,3 +240,12 @@ test "predict terms interval, all.equal S4 attrs, 0-col data.frame logic, S4 as.
     assert s.run("setClass('AVecTest', representation(stuff = 'numeric')); as.vector.AVecTest <- function(x, mode = 'any') x@stuff; v <- c(3.5, 0.1); a <- new('AVecTest', stuff = v); x <- y <- numeric(10); x[3:4] <- a; y[3:4] <- v; identical(x, y)")?.nums == [1.0]
     assert s.run("plot(0); isTRUE(all.equal(par(c('usr', 'xaxp', 'yaxp')), list(usr = c(0.568, 1.432, -1.08, 1.08), xaxp = c(0.6, 1.4, 4), yaxp = c(-1, 1, 4))))")?.nums == [1.0]
 }
+
+test "[.terms, structure named attr first, S4 selection error, plot.ts log=y, and getAnywhere" {
+    let s = Session.new()
+    assert s.run("tt <- terms(~ a + b - 1); tt2 <- terms(~ b - 1); identical(tt[2], tt2) && identical(tt[1:2], tt)")?.nums == [1.0]
+    assert s.run("cond <- structure(class = c('myerr', 'error', 'condition'), list(message = 'boom')); inherits(cond, 'myerr') && cond$$message == 'boom'")?.nums == [1.0]
+    assert s.run("f <- function(x) x; setGeneric('f'); setMethod('f', signature('NULL'), function(x) NULL); err <- tryCatch(f(stop('this is mentioned')), error = identity); identical(err$$message, \"error in evaluating the argument 'x' in selecting a method for function 'f': this is mentioned\")")?.nums == [1.0]
+    assert s.run("t1 <- ts(0:100); plot(cbind(t1, 10*t1, t1 - 4), log = 'y', plot.type = 'single'); par('usr')[4] > 3")?.nums == [1.0]
+    assert s.run("length(utils::getAnywhere('mean')$$objs) >= 1L")?.nums == [1.0]
+}

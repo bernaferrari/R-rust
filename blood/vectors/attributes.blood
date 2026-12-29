@@ -325,7 +325,14 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             string(storage_name(x.kind))
         }
         "structure" => {
-            let object = argument(names,".Data",0) ?? 0
+            let object: u64 = 0
+            if argument(names, ".Data", std.u64.MAX) is .Some(di) {
+                object = di
+            } else {
+                for i in 0..args.len() {
+                    if (names.get_cloned(i) ?? "").is_empty() { object = i; break }
+                }
+            }
             let out = args[object].clone()
             for i in 0..args.len() {
                 if i!=object && (names.get_cloned(i)==.Some("dim") || names.get_cloned(i)==.Some(".Dim")) {

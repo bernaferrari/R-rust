@@ -246,10 +246,21 @@ priv fn matrix_chart(mut d: PlotSurface, mut files: Files, name: str, args: Vec<
     }
     let cx = x.len()/n
     let cy = y.len()/n
+    let log_arg = io_string(args, names, "log", std.u64.MAX, "")
+    let log_x = log_arg.contains("x")
+    let log_y = log_arg.contains("y")
     let xr = AxisRange {}
     let yr = AxisRange {}
-    for i in 0..x.len() { wider(mut xr,plot_number(x,i)) }
-    for i in 0..y.len() { wider(mut yr,plot_number(y,i)) }
+    for i in 0..x.len() {
+        let xv = plot_number(x, i)
+        if log_x && xv.is_finite() && xv <= 0.0 { continue }
+        wider(mut xr, xv)
+    }
+    for i in 0..y.len() {
+        let yv = plot_number(y, i)
+        if log_y && yv.is_finite() && yv <= 0.0 { continue }
+        wider(mut yr, yv)
+    }
     if name is "matlines" | "matpoints" || io_flag(args,names,"add",std.u64.MAX,false) {
         if d.page == 0 { fail Error { message:"plot.new has not been called yet" } }
     } else { start_plot(mut d,mut files,xr,yr,args,names,if ix == iy { "Index" } else { "x" },"y",true)? }

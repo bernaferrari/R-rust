@@ -117,7 +117,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "str","strcapture","ls.str","lsf.str","flush.console","hashtab","is.hashtab","gethash","sethash",
             "remhash","clrhash","numhash","maphash","typhash","unzip","type.convert",
             "sessionInfo","count.fields","txtProgressBar","setTxtProgressBar","getTxtProgressBar",
-            "relist","as.relistable","is.relistable","example",
+            "relist","as.relistable","is.relistable","example","getAnywhere","print.getAnywhere",
         ]
         "tools" => [
             "R","file_ext","file_path_sans_ext","md5sum","sha256sum",

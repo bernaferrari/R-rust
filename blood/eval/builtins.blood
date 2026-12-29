@@ -1852,6 +1852,49 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
+            if name == "[" && call_args.len() >= 2 && call_args[0].classes.contains("terms") {
+                let tt = call_args[0]
+                let n_labels = match tt.attrs.get_view("term.labels") {
+                    .Some(tl) => tl.len()
+                    .None => 0
+                }
+                let keep_idx = call_args[1]
+                let kept: Set<u64> = Set.new()
+                if keep_idx.kind == .Logical {
+                    for k in 0..n_labels {
+                        let lk = k % std.num.max(1, keep_idx.len())
+                        if !keep_idx.is_na(lk) && keep_idx.numeric_at(lk) != 0.0 {
+                            let _ = kept.insert(k + 1)
+                        }
+                    }
+                } else if keep_idx.is_numeric() {
+                    let any_neg = false
+                    for k in 0..keep_idx.len() {
+                        if !keep_idx.is_na(k) && keep_idx.numeric_at(k) < 0.0 { any_neg = true; break }
+                    }
+                    if any_neg {
+                        for idx in 1..=n_labels { let _ = kept.insert(idx) }
+                        for k in 0..keep_idx.len() {
+                            if !keep_idx.is_na(k) && keep_idx.numeric_at(k) < 0.0 {
+                                let _ = kept.remove((-keep_idx.numeric_at(k)).trunc().to_u64())
+                            }
+                        }
+                    } else {
+                        for k in 0..keep_idx.len() {
+                            if !keep_idx.is_na(k) && keep_idx.numeric_at(k) >= 1.0 {
+                                let _ = kept.insert(keep_idx.numeric_at(k).trunc().to_u64())
+                            }
+                        }
+                    }
+                }
+                let dropx = Value { kind: .Integer }
+                for idx in 1..=n_labels {
+                    if !kept.contains(idx) { dropx.nums.push(idx.to_f64()) }
+                }
+                let keep_resp = io_flag(call_args, names, "keep.response", std.u64.MAX, false)
+                s.visible = true
+                return formula_builtin(mut s, env, "drop.terms", [tt.clone(), dropx, logical(keep_resp)], ["termobj", "dropx", "keep.response"])?
+            }
             if name == "[<-" && call_args.len() >= 3 && !call_args[0].classes.contains("data.frame") && !recursive_value(call_args[0]) {
                 let rhs_idx = call_args.len() - 1
                 if call_args[rhs_idx].s4 {
