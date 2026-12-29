@@ -32,7 +32,7 @@ priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
     if cal_op(name) { return is_calendar(args[0]) || (args.len() > 1 && is_calendar(args[1])) }
     if name == "seq" {
         for a in args {
-            if is_calendar(a) { return true }
+            if a.classes.contains("Date") || a.classes.contains("POSIXt") { return true }
         }
         return false
     }
@@ -95,7 +95,7 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
     } else if name == "seq" || name == "seq.Date" || name == "seq.POSIXt" {
         let found: u64 = 0
         for ai in 0..args.len() {
-            if is_calendar(args[ai]) { found = ai; break }
+            if args[ai].classes.contains("Date") || args[ai].classes.contains("POSIXt") { found = ai; break }
         }
         found
     } else { 0 }

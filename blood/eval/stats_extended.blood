@@ -809,26 +809,56 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return Value { kind: .List, classes: ["summary.manova"], names: ["stats"], items: [tbl] }
         }
         "factanal" => {
-            let x = args[0]
-            let (n, p) = matrix_shape(x)?
-            let k = if argument(names, "factors", 1) is .Some(i) { internal_natural(args[i])? } else { 1 }
-            // Standardize columns and compute correlation matrix S
-            let z: Vec<f64> = Vec.filled(n * p, 0.0)
-            for j in 0..p {
-                let m: f64 = 0.0
-                for i in 0..n { m += x.numeric_at(i + j * n) }
-                m /= n.to_f64()
-                let ss: f64 = 0.0
-                for i in 0..n { let d = x.numeric_at(i + j * n) - m; ss += d * d }
-                let sd = if ss > 0.0 { (ss / (n - 1).to_f64()).sqrt() } else { 1.0 }
-                for i in 0..n { z[i + j * n] = (x.numeric_at(i + j * n) - m) / sd }
-            }
-            let r_nums: Vec<f64> = Vec.filled(p * p, 0.0)
-            for a in 0..p {
-                for b in 0..p {
-                    let s_ab: f64 = 0.0
-                    for i in 0..n { s_ab += z[i + a * n] * z[i + b * n] }
-                    r_nums[a + b * p] = s_ab / (n - 1).to_f64()
+            let cov_arg = argument(names, "covmat", std.u64.MAX)
+            let k_idx = argument(names, "factors", if cov_arg.is_some() { std.u64.MAX } else { 1 })
+            let k = if k_idx is .Some(i) { internal_natural(args[i])? } else { 1 }
+            let p: u64 = 0
+            let r_nums: Vec<f64> = []
+            let var_names: Vec<str> = []
+            if cov_arg is .Some(ci) {
+                let cov_mat = if args[ci].kind == .List {
+                    model_field(args[ci], "cov")?
+                } else {
+                    args[ci].clone()
+                }
+                let (nr, nc) = matrix_shape(cov_mat)?
+                if nr != nc || nr == 0 { fail Error { message: "'covmat' must be a square matrix" } }
+                p = nr
+                var_names = axis_labels(cov_mat, 0)
+                r_nums = Vec.filled(p * p, 0.0)
+                for a in 0..p {
+                    let da = cov_mat.numeric_at(a + a * p)
+                    for b in 0..p {
+                        let db = cov_mat.numeric_at(b + b * p)
+                        let denom = (da * db).sqrt()
+                        r_nums[a + b * p] = if denom > 0.0 {
+                            cov_mat.numeric_at(a + b * p) / denom
+                        } else if a == b { 1.0 } else { 0.0 }
+                    }
+                }
+            } else {
+                let x = args[0]
+                let (n, np) = matrix_shape(x)?
+                p = np
+                var_names = axis_labels(x, 1)
+                // Standardize columns and compute correlation matrix S
+                let z: Vec<f64> = Vec.filled(n * p, 0.0)
+                for j in 0..p {
+                    let m: f64 = 0.0
+                    for i in 0..n { m += x.numeric_at(i + j * n) }
+                    m /= n.to_f64()
+                    let ss: f64 = 0.0
+                    for i in 0..n { let d = x.numeric_at(i + j * n) - m; ss += d * d }
+                    let sd = if ss > 0.0 { (ss / (n - 1).to_f64()).sqrt() } else { 1.0 }
+                    for i in 0..n { z[i + j * n] = (x.numeric_at(i + j * n) - m) / sd }
+                }
+                r_nums = Vec.filled(p * p, 0.0)
+                for a in 0..p {
+                    for b in 0..p {
+                        let s_ab: f64 = 0.0
+                        for i in 0..n { s_ab += z[i + a * n] * z[i + b * n] }
+                        r_nums[a + b * p] = s_ab / (n - 1).to_f64()
+                    }
                 }
             }
             // Start from SMC heuristic: (1 - 0.5*k/p) / diag(inv(S))
@@ -917,13 +947,17 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 let u = 1.0 - comm
                 if u < 0.005 { 0.005 } else { u }
             }
+            let load_mat = Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] }
+            let uniq_vec = Value { kind: .Double, nums: uniq }
+            if !var_names.is_empty() && var_names.len() == p {
+                uniq_vec.names = var_names.clone()
+                let fnames = Vec.from_fn(k) { j => "Factor${j + 1}" }
+                label_matrix(mut load_mat, var_names, fnames)
+            }
             return Value {
                 kind: .List, classes: ["factanal"],
                 names: ["uniquenesses", "loadings"],
-                items: [
-                    Value { kind: .Double, nums: uniq },
-                    Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] },
-                ],
+                items: [uniq_vec, load_mat],
             }
         }
         "tsSmooth" => return ts_smooth_fit(args)?

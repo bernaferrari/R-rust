@@ -116,6 +116,24 @@ priv fn unique_vector(name: str, x: Value, reverse: bool, incomparable: Value) -
     gather(x, idx, false)
 }
 
+priv fn partial_arg(names: Vec<str>, key: str, pos: u64) -> Option<u64> {
+    for i in 0..names.len() {
+        if names[i] == key { return .Some(i) }
+    }
+    let found: Option<u64> = .None
+    let matches: u64 = 0
+    for i in 0..names.len() {
+        let nm = names[i]
+        if !nm.is_empty() && key.starts_with(nm) {
+            found = .Some(i)
+            matches += 1
+        }
+    }
+    if matches == 1 { return found }
+    if pos < names.len() && names[pos].is_empty() { return .Some(pos) }
+    .None
+}
+
 priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     if name == "charmatch" || name == "pmatch" { return partial_match(name, args, names)? }
@@ -253,8 +271,10 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
                 return out
             }
         }
-        let excluded = if argument(names, "incomparables", 1) is .Some(i) { args[i].clone() } else { Value {} }
-        return unique_vector(name, x, numeric_arg(args, names, "fromLast", 2, 0.0) != 0.0, excluded)
+        let excluded = if partial_arg(names, "incomparables", 1) is .Some(i) && i < args.len() { args[i].clone() } else { Value {} }
+        let fl_idx = partial_arg(names, "fromLast", 2)
+        let from_last = if fl_idx is .Some(fi) && fi < args.len() && args[fi].len() > 0 { args[fi].numeric_at(0) != 0.0 } else { false }
+        return unique_vector(name, x, from_last, excluded)
     }
     if args.len() < 2 { fail Error { message: "argument 'y' is missing, with no default" } }
     let y = args[1]

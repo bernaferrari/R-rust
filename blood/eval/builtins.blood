@@ -1216,12 +1216,32 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
             }
             if name == "xtabs" && argument(names, "data", 1).is_none() && !args.is_empty() &&
-                args[0].kind == .Language && args[0].items.len() == 2 && args[0].items[0].text(0) == "~" {
-                let rhs = args[0].items[1].clone()
-                let label = deparse_value(rhs)
-                let node = install_language(mut s, rhs, 0)?
-                let vec = eval(mut s, env, node)?
-                let out = cross_counts([vec], [label], Value {}, io_flag(args, names, "na.rm", std.u64.MAX, false))?
+                args[0].kind == .Language && (args[0].items.len() is 2 | 3) && args[0].items[0].text(0) == "~" {
+                let has_lhs = args[0].items.len() == 3
+                let weights = if has_lhs {
+                    let lnode = install_language(mut s, args[0].items[1].clone(), 0)?
+                    eval(mut s, env, lnode)?
+                } else { Value {} }
+                let rhs = args[0].items[if has_lhs { 2 } else { 1 }].clone()
+                let term_nodes: Vec<Value> = []
+                let stack: Vec<Value> = [rhs]
+                while !stack.is_empty() {
+                    let cur = stack.pop() ?? Value {}
+                    if cur.kind == .Language && cur.items.len() == 3 && cur.items[0].text(0) == "+" {
+                        stack.push(cur.items[2].clone())
+                        stack.push(cur.items[1].clone())
+                    } else {
+                        term_nodes.push(cur)
+                    }
+                }
+                let cols: Vec<Value> = []
+                let labels: Vec<str> = []
+                for term in term_nodes {
+                    labels.push(deparse_value(term))
+                    let node = install_language(mut s, term, 0)?
+                    cols.push(eval(mut s, env, node)?)
+                }
+                let out = cross_counts(cols, labels, weights, io_flag(args, names, "na.rm", std.u64.MAX, false))?
                 out.classes = ["xtabs", "table"]
                 return out
             }

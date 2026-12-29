@@ -113,8 +113,18 @@ priv fn cal_seq(v: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             fail Error { message: "exactly two of 'to', 'by' and 'length.out' must be specified" }
         }
     }
-    if has_from && !is_calendar(args[from_idx ?? 0]) { fail Error { message: "'from' must be a date-time object" } }
-    if has_to && !is_calendar(args[to_idx ?? 0]) { fail Error { message: "'to' must be a date-time object" } }
+    if has_from {
+        let fi = from_idx ?? 0
+        if !(args[fi].classes.contains("Date") || args[fi].classes.contains("POSIXt")) {
+            fail Error { message: "'from' must be a date-time object" }
+        }
+    }
+    if has_to {
+        let ti = to_idx ?? 0
+        if !(args[ti].classes.contains("Date") || args[ti].classes.contains("POSIXt")) {
+            fail Error { message: "'to' must be a date-time object" }
+        }
+    }
     let n: u64 = if along_idx is .Some(j) && !(args[j].kind is .Null | .Missing) { args[j].len() }
         else if count_idx is .Some(j) && !(args[j].kind is .Null | .Missing) {
             checked_length(cal_component(args[j], 0).ceil())?

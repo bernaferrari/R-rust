@@ -419,7 +419,14 @@ priv fn read_table(source: str, name: str, args: Vec<Value>, names: Vec<str>) ->
 // Fixed widths are measured in Unicode scalars. A negative width skips
 // input, whereas a zero width creates an all-missing output column.
 priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let .Some(k) = argument(names, "widths", 1) else { fail Error { message: "missing 'widths'" } }
+    let w_opt = argument(names, "widths", 1)
+    if w_opt.is_none() {
+        for i in 0..names.len() {
+            let nm = names[i]
+            if !nm.is_empty() && "widths".starts_with(nm) && i < args.len() { w_opt = .Some(i); break }
+        }
+    }
+    let .Some(k) = w_opt else { fail Error { message: "missing 'widths'" } }
     let widths = coerce_vector(args[k], .Integer)
     if widths.len() == 0 {
         fail Error { message: "invalid 'length.out' value", call: "rep_len(sep, length(first) - 1L)" }
@@ -430,12 +437,19 @@ priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
     if columns.is_empty() { fail Error { message: "no columns to read" } }
     let skip = checked_length(io_number(args, names, "skip", std.u64.MAX, 0.0))?
     let limit = io_number(args, names, "n", std.u64.MAX, -1.0)
+    let comment_char = io_string(args, names, "comment.char", std.u64.MAX, "#")
     let lines = source.split("\n")
     let rows: u64 = 0
     for i in skip..lines.len() {
         if limit >= 0.0 && rows.to_f64() >= limit { break }
-        let line = lines[i]
+        let line = lines[i].clone()
         if i + 1 == lines.len() && line.is_empty() { break }
+        if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+        if !comment_char.is_empty() {
+            let cp = line.find(comment_char) catch { NotFound {} => line.len() }
+            if cp < line.len() { line = line[0..cp].clone() }
+        }
+        if line.trim().is_empty() { continue }
         if rows >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
         let cursor: u64 = 0
         let col: u64 = 0

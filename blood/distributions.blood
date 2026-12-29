@@ -98,18 +98,24 @@ priv fn beta_probability(x: f64, a: f64, b: f64, lower: bool) -> f64 {
     prob_beta_logs(x.ln(),(-x).log1p(),a,b,lower)
 }
 
+priv fn normal_mills_sum(z: f64) -> f64 {
+    let inv = 1.0 / z
+    let inverse = inv * inv
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    for i in 1..=30 {
+        term *= -(2.0 * i.to_f64() - 1.0) * inverse
+        sum += term
+        if term.abs() < 1e-17 { break }
+    }
+    sum
+}
+
 priv fn normal_log_tail(z: f64) -> f64 {
     if z < -10.0 {
         // Mills' ratio expansion avoids erfc underflow far into the tail.
-        let inverse = 1.0 / (z * z)
-        let term: f64 = 1.0
-        let sum: f64 = 1.0
-        for i in 1..=30 {
-            term *= -(2.0 * i.to_f64() - 1.0) * inverse
-            sum += term
-            if term.abs() < 1e-17 { break }
-        }
-        return -0.5 * z * z - 0.9189385332046727 - (-z).ln() + sum.ln()
+        let sum = normal_mills_sum(z)
+        return -(0.5 * z) * z - 0.9189385332046727 - (-z).ln() + sum.ln()
     }
     if z > 0.0 { return (-0.5 * (z / 2.0f64.sqrt()).erfc()).log1p() }
     (0.5 * (-z / 2.0f64.sqrt()).erfc()).ln()
@@ -337,10 +343,14 @@ priv fn inverse_normal(log_p: f64, lower: bool) -> f64 {
     if target.is_infinite() {
         return if negative { -std.f64.INFINITY } else { std.f64.INFINITY }
     }
-    let z = -(-2.0 * target).sqrt()
-    for _ in 0..12 {
+    let z = -((-target).sqrt() * 2.0f64.sqrt())
+    for _ in 0..16 {
         let log_cdf = normal_log_tail(z)
-        let correction = (log_cdf - target) * (log_cdf + 0.5 * z * z + 0.9189385332046727).exp()
+        let correction = if z < -10.0 {
+            (log_cdf - target) * (normal_mills_sum(z) / (-z))
+        } else {
+            (log_cdf - target) * (log_cdf + 0.5 * z * z + 0.9189385332046727).exp()
+        }
         z -= correction
         if correction.abs() <= 2.0e-16 * (1.0 + z.abs()) { break }
     }
