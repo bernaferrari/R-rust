@@ -241,6 +241,7 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
         s.runtime.pending_trace.clear()
         s.runtime.interrupts_suspended = false
         let caught_error = false
+        let caught_by_option = false
         let err_msg = ""
         value = eval_submission(mut s.runtime,root) catch {
             Jump.Reported(e) => {
@@ -249,9 +250,14 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
                     .Some(opt) => opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
                     .None => false
                 }
-                if catch_on {
+                let has_handler = match s.runtime.options.lookup("error") {
+                    .Some(hv) => hv.kind != .Null
+                    .None => false
+                }
+                if catch_on || has_handler {
                     err_msg = error_text(e)
                     caught_error = true
+                    caught_by_option = !catch_on
                     Value {}
                 } else { fail e }
             }
@@ -269,9 +275,14 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
                     .Some(opt) => opt.kind == .Logical && opt.len() == 1 && !opt.is_na(0) && opt.nums[0] != 0.0
                     .None => false
                 }
-                if catch_on {
+                let has_handler = match s.runtime.options.lookup("error") {
+                    .Some(hv) => hv.kind != .Null
+                    .None => false
+                }
+                if catch_on || has_handler {
                     err_msg = error_text(Error { message, call })
                     caught_error = true
+                    caught_by_option = !catch_on
                     Value {}
                 } else { fail Error { message, call } }
             }
@@ -280,6 +291,15 @@ pub fn Session.run(mut s: Session, source: str) -> Value fails { Error } {
             let line = "$err_msg\n"
             s.runtime.diagnostics.push(line.clone())
             s.runtime.transcript.push(line)
+            if caught_by_option {
+                if s.runtime.options.lookup("error") is .Some(handler) && handler.kind != .Null {
+                    if handler.kind is .Closure | .Builtin {
+                        let _: Option<Value> = try invoke_values(mut s.runtime, 0, handler, [], [])
+                    } else if handler.kind is .Expression | .Language | .Symbol {
+                        let _: Option<Value> = try eval_expression_value(mut s.runtime, 0, handler)
+                    }
+                }
+            }
             continue
         }
         s.runtime.frames[2].locals.insert(".Last.value", stored_binding(mut s.runtime.heap, value.clone())?)

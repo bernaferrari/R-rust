@@ -175,10 +175,67 @@ priv fn group_positions(g: Value, n: u64) -> Vec<Vec<u64>> fails { Error } {
 priv fn grouped_rows(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 { fail Error { message: "argument 'f' is missing" } }
     let drop = numeric_arg(args, names, "drop", 2, 0.0) != 0.0
-    let g = grouped_factor(args[1], drop)?
+    let g = if args[1].kind == .List && !args[1].classes.contains("factor") {
+        let iargs = args[1].items.clone()
+        iargs.push(logical(drop))
+        let inames = Vec.filled(args[1].items.len(), "")
+        inames.push("drop")
+        interaction_factor(iargs, inames)?
+    } else {
+        grouped_factor(args[1], drop)?
+    }
     let x = args[0]
     if name == "unsplit" {
         if x.kind != .List || x.len() != g.levels.len() { fail Error { message: "value must be a list of the correct length" } }
+        if !x.items.is_empty() && x.items[0].classes.contains("data.frame") {
+            let first = x.items[0]
+            let ncols = first.items.len()
+            let rn_first = attribute(first, "row.names")
+            let row_names_out = Value { kind: if rn_first.kind == .Integer { .Integer } else { .Character } }
+            let cols_out: Vec<Value> = []
+            for c in 0..ncols {
+                let tmpl = first.items[c]
+                cols_out.push(Value {
+                    kind: tmpl.kind,
+                    classes: tmpl.classes.clone(),
+                    levels: tmpl.levels.clone(),
+                })
+            }
+            let indices: Vec<u64> = Vec.filled(g.levels.len(), 0)
+            for j in 0..g.len() {
+                if g.is_na(j) {
+                    for c in 0..ncols { append_na(mut cols_out[c]) }
+                    append_na(mut row_names_out)
+                    continue
+                }
+                if j >= g.nums.len() || !(g.nums[j] >= 1.0 && g.nums[j] <= x.len().to_f64()) {
+                    fail Error { message: "malformed factor" }
+                }
+                let group = g.nums[j].to_u64() - 1
+                let df_g = x.items[group]
+                let nr_g = frame_rows(df_g)
+                if nr_g == 0 { fail Error { message: "replacement has length zero" } }
+                let row_in_g = indices[group] % nr_g
+                for c in 0..ncols {
+                    append_element(mut cols_out[c], df_g.items[c], row_in_g)
+                }
+                let rn_g = attribute(df_g, "row.names")
+                if row_in_g < rn_g.len() {
+                    if row_names_out.kind == .Integer && rn_g.kind == .Integer {
+                        row_names_out.nums.push(rn_g.nums[row_in_g])
+                    } else {
+                        row_names_out.kind = .Character
+                        row_names_out.strings.push(rn_g.text(row_in_g))
+                    }
+                } else {
+                    row_names_out.strings.push("${j + 1}")
+                }
+                indices[group] += 1
+            }
+            let out = Value { kind: .List, names: first.names.clone(), classes: first.classes.clone(), items: move cols_out }
+            out.attrs.insert("row.names", move row_names_out)
+            return out
+        }
         let kind: Type = .Null
         for item in x.items { kind = common_type(kind, item.kind) }
         let indices: Vec<u64> = Vec.filled(g.levels.len(), 0)

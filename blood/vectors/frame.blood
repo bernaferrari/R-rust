@@ -125,7 +125,7 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
     }
     let factors = accept_controls && io_flag(args, names, "stringsAsFactors", std.u64.MAX, false)
     for col in mut frame.items {
-        if factors && col.kind == .Character {
+        if factors && col.kind == .Character && !col.classes.contains("AsIs") {
             let factor = grouped_factor(col, false)?
             col = move factor
         }
@@ -135,6 +135,7 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
             }
             let idx = Vec.from_fn(n) { i => i % col.len() }
             let repeated = gather(col, idx, false)
+            if col.classes.contains("AsIs") { repeated.classes = col.classes.clone() }
             col = move repeated
         }
         if col.kind != .List && !col.names.is_empty() { col.names.clear() }
@@ -623,6 +624,36 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
                     }
                 }
                 out_frame.items[col] = move cval
+            }
+            return out_frame
+        }
+        if args[1].is_numeric() && args[1].dim.len() == 2 && args[1].dim[1] == 2 {
+            let idx = args[1]
+            let nr = idx.dim[0]
+            let nc = x.items.len()
+            let out_frame = x.clone()
+            let valid_pairs: Vec<(u64, u64)> = []
+            for i in 0..nr {
+                if idx.is_na(i) || idx.is_na(i + nr) || idx.is_nan(i) || idx.is_nan(i + nr) { continue }
+                let rv = idx.numeric_at(i).trunc()
+                let cv = idx.numeric_at(i + nr).trunc()
+                if rv < 0.0 || cv < 0.0 { fail Error { message: "negative values are not allowed in a matrix subscript" } }
+                if rv == 0.0 || cv == 0.0 { continue }
+                if rv > n.to_f64() || cv > nc.to_f64() { fail Error { message: "subscript out of bounds" } }
+                valid_pairs.push((rv.to_u64() - 1, cv.to_u64() - 1))
+            }
+            if !valid_pairs.is_empty() && rhs.len() == 0 { fail Error { message: "replacement has length zero" } }
+            let rlen = rhs.len()
+            for k in 0..valid_pairs.len() {
+                let (row, col) = valid_pairs[k]
+                let ridx = k % rlen
+                if rhs.is_na(ridx) || rhs.is_nan(ridx) {
+                    out_frame.items[col].mark_na(row)
+                } else {
+                    let single = rhs.at(ridx)
+                    let col_updated = replace_subset("[<-", [out_frame.items[col].clone(), integer((row + 1).to_i64()), single])?
+                    out_frame.items[col] = move col_updated
+                }
             }
             return out_frame
         }

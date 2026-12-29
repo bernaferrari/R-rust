@@ -18,7 +18,7 @@ priv fn accumulated_number(s: Accumulator) -> f64 { s.total + s.correction }
 priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let na_position: u64 = match name {
         "sd" | "median" | "median.default" | "IQR" => 1
-        "mean" | "mean.default" | "quantile" | "weighted.mean" | "var" => 2
+        "mean" | "mean.default" | "quantile" | "quantile.default" | "weighted.mean" | "var" => 2
         _ => std.u64.MAX
     }
     let remove = math_arg(args, names, "na.rm", na_position, 0.0)? != 0.0

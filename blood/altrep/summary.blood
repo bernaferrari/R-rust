@@ -103,7 +103,7 @@ priv fn range_summary(name: str, args: Vec<Value>, names: Vec<str>, seq: Compact
         "any" => .Some(logical(true))
         "all" => .Some(logical(!(low <= 0.0 && high >= 0.0 && seq.first.trunc() == seq.first)))
         "anyNA" => .Some(logical(false))
-        "quantile" | "IQR" => .Some(range_quantiles(name,seq,args,names)?)
+        "quantile" | "quantile.default" | "IQR" => .Some(range_quantiles(name,seq,args,names)?)
         "anyDuplicated" => .Some(integer(0))
         "unique" => .Some(x.clone())
         "is.unsorted" => .Some(logical(seq.step < 0.0))

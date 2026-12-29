@@ -7,11 +7,13 @@ priv fn cal_restore(move result: Value, source: Value, lt: bool) -> Value {
     result
 }
 
-priv fn cal_combine_lt(args: Vec<Value>, tz: str, today: Civil) -> Value fails { Error } {
+priv fn cal_combine_lt(args: Vec<Value>, names: Vec<str>, tz: str, today: Civil) -> Value fails { Error } {
     let items: Vec<Value> = []
+    let arg_names: Vec<str> = []
     let all_balanced = true
     let want_11 = false
-    for a in args {
+    for ai in 0..args.len() {
+        let a = args[ai]
         if a.kind == .Null { continue }
         let part = if a.classes.contains("POSIXlt") {
             let atz = cal_attr(a, "tzone", "")
@@ -19,7 +21,7 @@ priv fn cal_combine_lt(args: Vec<Value>, tz: str, today: Civil) -> Value fails {
                 bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
             if !bal { all_balanced = false }
             if atz == tz || (tz == "UTC" && atz.is_empty()) {
-                cal_balance(a, true, false)?
+                cal_balance(a, false, false)?
             } else {
                 all_balanced = false
                 let filled = cal_filled(a)?
@@ -43,6 +45,7 @@ priv fn cal_combine_lt(args: Vec<Value>, tz: str, today: Civil) -> Value fails {
         }
         if part.items.len() >= 11 { want_11 = true }
         items.push(move part)
+        arg_names.push(names.get_cloned(ai) ?? "")
     }
     if items.is_empty() { return cal_lt(tz) }
     let ncomp: u64 = if want_11 { 11 } else { 9 }
@@ -65,7 +68,11 @@ priv fn cal_combine_lt(args: Vec<Value>, tz: str, today: Civil) -> Value fails {
     for k in 0..ncomp {
         let col_vals: Vec<Value> = []
         for item in items { col_vals.push(item.items[k].clone()) }
-        out.items.push(concatenate(col_vals, [])?)
+        if k == 5 {
+            out.items.push(concatenate(col_vals, arg_names.clone())?)
+        } else {
+            out.items.push(concatenate(col_vals, [])?)
+        }
     }
     if args[0].attrs.get_view("tzone") is .Some(tza) {
         out.attrs.insert("tzone", tza.to_owned())
@@ -234,7 +241,34 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
     }
     if lt && op == "c" {
         let tz = cal_attr(args[0], "tzone", "UTC")
-        return cal_combine_lt(args, tz, today)?
+        return cal_combine_lt(args, names, tz, today)?
+    }
+    if lt && op == "split" {
+        let n = cal_lt_length(args[0])
+        let seq_idx = Value { kind: .Integer, nums: Vec.from_fn(n) { i => (i + 1).to_f64() } }
+        let split_args = args.clone()
+        split_args[0] = move seq_idx
+        let groups = grouped_rows("split", split_args, names)?
+        for i in 0..groups.items.len() {
+            groups.items[i] = cal_lt_subset(args[0], groups.items[i], false)?
+        }
+        return groups
+    }
+    if lt && op == "rep" {
+        let was_balanced = args[0].attrs.get_view("balanced") is .Some(bv) &&
+            bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0
+        let filled = cal_balance(args[0], true, false)?
+        let out = Value { kind: .List, names: filled.names.clone(), classes: args[0].classes.clone() }
+        for k in 0..filled.items.len() {
+            let rep_args = args.clone()
+            rep_args[0] = filled.items[k].clone()
+            out.items.push(repeat_vector("rep", rep_args, names)?)
+        }
+        if args[0].attrs.get_view("tzone") is .Some(tz) {
+            out.attrs.insert("tzone", tz.to_owned())
+        }
+        out.attrs.insert("balanced", if was_balanced { logical(true) } else { missing(.Logical) })
+        return out
     }
     let x = cal_atomic(args[0])
     let duration = x.classes.contains("difftime")

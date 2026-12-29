@@ -76,8 +76,23 @@ priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error 
     if fill { marker.mark_na(0) }
     else {
         let zone = cal_attr(x,"tzone","UTC")
+        let fractions: Vec<f64> = []
+        for i in 0..out.items[0].nums.len() {
+            let f = out.items[0].nums[i]
+            if f.is_finite() {
+                fractions.push(f - f.floor())
+                out.items[0].nums[i] = f.floor()
+            } else {
+                fractions.push(0.0)
+            }
+        }
         let ct = cal_from_lt(out,zone)
         out = cal_to_lt(ct,zone)
+        for i in 0..std.num.min(fractions.len(), ct.len()) {
+            if ct.nums[i].is_finite() && ct.nums[i].abs() < 9007199254740992.0 {
+                out.items[0].nums[i] += fractions[i]
+            }
+        }
         if orig_len == 9 && out.items.len() == 11 {
             out.items.truncate(9)
             out.names.truncate(9)

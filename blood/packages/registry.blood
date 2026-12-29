@@ -216,9 +216,6 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             for (sym, src) in grd_defs {
                 if !s.frames[ns.scope].locals.contains(sym) {
                     let fval = eval_text(mut s, ns.scope, src)?
-                    if sym is "contour.default" | "pairs.default" | "plot.design" {
-                        ns.methods.insert(sym.clone(), fval.clone())
-                    }
                     store_local(mut s, ns.scope, sym, move fval)?
                 }
                 if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
@@ -330,9 +327,6 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             for (sym, src) in stats_defs {
                 if !s.frames[ns.scope].locals.contains(sym) {
                     let fval = eval_text(mut s, ns.scope, src)?
-                    if sym is "contour.default" | "pairs.default" | "plot.design" {
-                        ns.methods.insert(sym.clone(), fval.clone())
-                    }
                     store_local(mut s, ns.scope, sym, move fval)?
                 }
                 if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
