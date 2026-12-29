@@ -4,6 +4,7 @@ namespace rblood
 // chosen by the embedder and is never dereferenced or written to a stream.
 // Tags and protected values, on the other hand, are ordinary graph edges.
 priv struct ExternalResource {
+    progress: Option<ProgressBar> = .None
     token: Option<u64> = .None
     protected: Value = Value {}
     tag: Value = Value {}
@@ -128,6 +129,7 @@ pub fn Session.set_external_pointer_protected(mut session: Session, pointer: Val
 /// Clearing the token preserves both portable fields and all aliases.
 pub fn Session.clear_external_pointer(mut session: Session, pointer: Value) fails { Error } {
     let id = pointer_index(session.runtime,pointer)?
+    session.runtime.resources.pointers[id].progress = .None
     session.runtime.resources.pointers[id].token = .None
 }
 

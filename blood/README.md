@@ -305,15 +305,38 @@ bzip2 and raw LZMA2 payloads. Import dependencies into the same library
 or add their guest directories to `.libPaths()`. Guest code cannot load
 a shared library from the host.
 
+Use `package.skeleton()` to create a source package in the guest library.
+It can copy and inspect declarations from `code_files` or save functions and
+datasets from an environment. Declaration discovery is static. It cannot
+discover names created by executing arbitrary source code. The generated
+DESCRIPTION and help pages need editing before distribution.
+
+`demo()` reads package demo scripts and their index in the guest filesystem.
+For example, with a local R source checkout, run a demo with
+`--import-dir ../r-source/src/library/graphics/demo /rport/builtin-library/graphics/demo -e 'demo(plotmath)'`.
+The CLI doesn't bundle the demo scripts. `tools::pkgVignettes()` discovers
+vignette sources and products, and `tools::getVignetteInfo()` reads installed
+`Meta/vignette.rds` indices. These operations don't run a document compiler.
+
 ### Guest commands and connections
 
 `system`, `system2`, and `pipe` run a small command interpreter inside
 the session. It handles quoting, variable expansion, assignments, pipelines,
 conditional lists and redirects. Its commands include `cat`, `echo`, `printf`,
-`printenv`, `pwd`, `true`, `false`, `exit`, and `sh -c`. An unknown executable
-returns status 127. No command starts a host process. Commands run synchronously
-even for `wait = FALSE`. Timeouts do not interrupt a command. Pipe input and
-output are buffered as UTF-8. Close a writable pipe to run its consumer.
+`printenv`, `pwd`, `sleep`, `true`, `false`, `exit`, and `sh -c`. An unknown
+executable returns status 127. No command starts a host process. Commands run
+synchronously even for `wait = FALSE`. Pipe input and output are buffered as
+UTF-8. Close a writable pipe to run its consumer.
+
+Use `Session.register_program(path, callback)` to install a pure Blood command.
+`Sys.which()` and the guest shell resolve registered paths using the session's
+`PATH`. The [callback](io/programs.blood) receives the argument vector, standard
+input, environment and remaining timeout. It returns an exit status and an
+ordered list of writes to standard output and standard error. Each write can
+specify a delay in seconds. Delays and `sleep` consume virtual time. A timeout
+preserves earlier writes and returns status 124. The session cannot preempt
+a callback during its computation. `Session.unregister_program(path)` removes
+the command.
 
 Use `fifo` for a named queue. For a duplex connection, create a
 `serverSocket`, connect to it with `socketConnection(port = ...)`, then call
@@ -328,6 +351,30 @@ response using `Session.register_url(url, status, headers, body)`. Provide
 header lines as strings and the body as bytes. `url`, `curlGetHeaders` and
 `download.file` resolve the same registered responses. Redirects can target
 another registered URL. Live HTTP, TLS and request negotiation are unavailable.
+
+`tools::CRAN_package_db()` and the CRAN check and source metadata readers
+accept a guest `file://` mirror or registered responses. Set `R_CRAN_WEB` and
+`R_CRAN_SRC` to override the CRAN repository in `options(repos = ...)`.
+If neither is configured, discovery checks the session's repositories file
+before using the standard CRAN URL.
+
+### Minimize a function from Blood
+
+`minimize_bfgs(start, control, objective, gradient)` uses the same search as
+unconstrained `optim(method = "BFGS")`. Supply callbacks that accept the full
+parameter vector and return `Result<f64,Error>` and `Result<Vec<f64>,Error>`.
+In `BfgsControl`, an empty mask optimizes every parameter. Otherwise the mask
+must have one entry per parameter and each false entry fixes that coordinate.
+The result includes the final parameters, objective, function and gradient
+counts, and convergence flag. See the [Rosenbrock example](optimization/vmmin_tests.blood)
+for the callback interface and registration as a session routine.
+
+`nlm()` reads analytic derivatives from the scalar objective's `gradient`
+and `hessian` attributes. It starts numerical differentiation with forward
+differences and uses centered differences at subsequent points. It uses a
+secant model when no Hessian is available. The default `gradtol` and
+`steptol` are both `1e-8`. Set both explicitly when comparing iteration
+counts to GNU R, where both default to `1e-6`.
 
 ### Register a Blood routine
 
@@ -417,7 +464,9 @@ File operations are in memory. Multiple graphics devices can retain separate
 plot state. File output supports SVG, PDF and PostScript. `pdf(NULL)` discards
 output. Recorded plots replay evaluated drawing commands at the target
 device size. Font metrics, transparency and shape rendering can differ
-between devices. Interactive windows and bitmap devices remain incomplete.
+between devices. `windows()`, `X11()` and `quartz()` create headless devices.
+`winProgressBar()` stores shared state in a session handle. Closing the bar
+invalidates every alias. No native window or desktop widget appears.
 
 The evaluator limits nesting to 160 and steps to five million per submission.
 Many vector operations cap dense lengths at ten million. Conversion from a

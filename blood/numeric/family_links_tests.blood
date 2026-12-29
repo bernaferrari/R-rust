@@ -1,0 +1,9 @@
+namespace rblood
+
+test "family link names take precedence over promises and other expressions evaluate once" {
+    let s = Session.new()
+    let _ = s.run("logit <- 'probit'; linkName <- 'cloglog'; stopifnot(binomial(logit)[['link']]=='logit', binomial(link=linkName)[['link']]=='cloglog', poisson(sqrt)[['link']]=='sqrt', gaussian(log)[['link']]=='log')")?
+    let _ = s.run("i <- 0; fam <- binomial({ i <- i+1; 'probit' }); stopifnot(i==1, fam[['link']]=='probit')")?
+    assert (glm_inverse("cauchit",glm_link("cauchit",0.25))-0.25).abs() < 1e-14
+    assert glm_slope("sqrt",3.0,9.0) == 6.0
+}

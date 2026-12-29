@@ -1,0 +1,87 @@
+namespace rblood
+
+priv fn cran_name(name: str) -> bool {
+    name is "findCRANmirror" | "CRAN_package_db" | "CRAN_check_results" | "CRAN_check_details" |
+        "CRAN_check_issues" | "CRAN_aliases_db" | "CRAN_archive_db" | "CRAN_authors_db" | "CRAN_current_db" |
+        "CRAN_rdxrefs_db" | "CRAN_baseurl_for_src_area" | "CRAN_baseurl_for_web_area" | ".get_CRAN_repository_URL"
+}
+
+priv fn cran_repository(s: Runtime) -> str fails { Error } {
+    if s.options.lookup("repos") is .Some(repos) {
+        let i = name_index(repos.names,"CRAN",false)
+        if i < repos.len() && !repos.is_na(i) && repos.text(i) != "@CRAN@" { return repos.text(i) }
+    }
+    let fs = s.heap.files
+    let home = fs.variables.lookup("HOME") ?? "/home/r"
+    for path in [fs.variables.lookup("R_REPOSITORIES") ?? "NULL","$home/.R/repositories","/rport/etc/repositories"] {
+        if path == "NULL" { continue }
+        let .Some(id) = entry_id(fs,path) else { continue }
+        if fs.entries[id].directory { continue }
+        for line in file_text(fs,path)?.lines() {
+            let fields = line.split("\t")
+            if fields.len() < 3 || fields[0].trim() != "CRAN" { continue }
+            let url = fields[2].trim().replace("\"","")
+            if !url.is_empty() && url != "@CRAN@" && url != "NA" { return url }
+        }
+        break
+    }
+    "https://CRAN.R-project.org"
+}
+
+priv fn cran_mirror(s: Runtime, area: str) -> str fails { Error } {
+    if s.heap.files.variables.lookup("R_CRAN_$area") is .Some(url) { return url }
+    cran_repository(s)?
+}
+
+priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "findCRANmirror" {
+        let slots = match_evaluated(["type"],args,names)?
+        let types = lookup_option(args,slots[0],Value { kind: .Character,strings: ["src","web"] })
+        let result = Value { kind: .Character }
+        for i in 0..types.len() {
+            let area = std.text.upper(types.text(i))
+            result.names.push("R_CRAN_$area")
+            result.strings.push(cran_mirror(s,area)?)
+        }
+        if result.len() == 1 { result.names = [] }
+        return result
+    }
+    let checks = name is "CRAN_check_results" | "CRAN_check_details"
+    let slots = match_evaluated(if checks { ["flavors"] } else { [] },args,names)?
+    if name == ".get_CRAN_repository_URL" { return string(cran_repository(s)?) }
+    let path = match name {
+        "CRAN_package_db" => "web/packages/packages.rds"
+        "CRAN_check_results" => "web/checks/check_results.rds"
+        "CRAN_check_details" => "web/checks/check_details.rds"
+        "CRAN_check_issues" => "web/checks/check_issues.rds"
+        "CRAN_aliases_db" => "src/contrib/Meta/aliases.rds"
+        "CRAN_archive_db" => "src/contrib/Meta/archive.rds"
+        "CRAN_authors_db" => "src/contrib/Meta/authors.rds"
+        "CRAN_current_db" => "src/contrib/Meta/current.rds"
+        "CRAN_rdxrefs_db" => "src/contrib/Meta/rdxrefs.rds"
+        "CRAN_baseurl_for_src_area" => { return string(cran_mirror(s,"SRC")?) }
+        _ => { return string(cran_mirror(s,"WEB")?) }
+    }
+    let url = cran_mirror(s,if path.starts_with("src/") { "SRC" } else { "WEB" })?
+    let bytes = download_body(s.heap.files,if url.ends_with("/") { "$url$path" } else { "$url/$path" })?
+    let db = package_decode_rds(mut s,move bytes)?
+    if name == "CRAN_package_db" && !db.classes.contains("data.frame") {
+        return invoke_values(mut s,env,Value { kind: .Builtin,strings: ["as.data.frame"] },[db,logical(false)],["","stringsAsFactors"])?
+    }
+    if checks && slots[0] is .Some(i) && args[i].kind != .Null {
+        let .Some(col) = db.items.get_cloned(name_index(db.names,"Flavor",false)) else { fail Error { message: "missing check flavor column" } }
+        let flavors: Vec<str> = Vec.from_fn(args[i].len()) { j => args[i].text(j) }
+        let rows = Value { kind: .Integer }
+        for j in 0..col.len() {
+            if flavors.contains(col.text(j)) { rows.nums.push((j+1).to_f64()) }
+        }
+        return frame_subset([db,rows,Value { kind: .Missing }],true,false)?
+    }
+    db
+}
+
+test "CRAN metadata uses session mirrors and reads compressed snapshots" {
+    let s = Session.new()
+    let _ = s.run("options(repos=c(CRAN='file:///tmp/cran')); dir.create('/tmp/cran/web/packages', recursive=TRUE); d <- data.frame(Package=c('a','b')); saveRDS(d, '/tmp/cran/web/packages/packages.rds'); stopifnot(identical(tools::CRAN_package_db(),d))")?
+    let _ = s.run("Sys.setenv(R_CRAN_WEB='file:///tmp/m'); dir.create('/tmp/m/web/checks',recursive=TRUE); d[['Flavor']] <- c('linux','win'); saveRDS(d,'/tmp/m/web/checks/check_results.rds'); stopifnot(identical(tools::CRAN_check_results('linux')[['Package']], 'a'), identical(tools:::CRAN_baseurl_for_web_area(), 'file:///tmp/m'), identical(utils::findCRANmirror('src'), 'file:///tmp/cran'))")?
+}

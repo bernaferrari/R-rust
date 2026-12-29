@@ -80,7 +80,12 @@ priv fn build_function(mut s: Runtime, scope: u64, params: Value, body: Value) -
 priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if args.len() < 2 { fail Error { message: "replacement value is missing" } }
     let old = args[0]
-    let replacement = args[args.len()-1]
+    let replacement = args[args.len()-1].clone()
+    if name == "body<-" && replacement.kind == .Expression {
+        if replacement.items.is_empty() { fail Error { message: "subscript out of bounds" } }
+        if replacement.len() > 1 { signal(mut s,"warning","using the first element of 'value' of type \"expression\"")? }
+        replacement = replacement.items[0].clone()
+    }
     if name == "environment<-" && old.kind != .Closure {
         let changed = old.clone()
         set_attribute(mut changed,".Environment",replacement)?
@@ -96,12 +101,7 @@ priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             args[1].id
         } else { env }
         if name == "body<-" {
-            let body = replacement.clone()
-            if body.kind == .Expression && body.len() > 0 {
-                if body.len() > 1 { signal(mut s, "warning", "using the first element of 'value' of type \"expression\"")? }
-                body = body.items[0].clone()
-            }
-            return build_function(mut s, target_env, Value { kind: .List, pairlist: true }, body)?
+            return build_function(mut s, target_env, Value { kind: .List, pairlist: true }, replacement)?
         }
         return build_function(mut s, target_env, replacement.clone(), Value {})?
     }
@@ -110,6 +110,12 @@ priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if name == "environment<-" {
         if replacement.kind != .Environment { fail Error { message: "replacement object is not an environment" } }
         scope = replacement.id
+    }
+    if name is "body<-" | "formals<-" {
+        if argument(names,"envir",1) is .Some(k) && k+1 < args.len() {
+            if args[k].kind != .Environment { fail Error { message: "invalid environment" } }
+            scope = args[k].id
+        }
     }
     let params = if name == "formals<-" { replacement.clone() } else { definition.items[1].clone() }
     let body = if name == "body<-" { replacement.clone() } else { definition.items[2].clone() }

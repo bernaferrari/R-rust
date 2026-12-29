@@ -1,7 +1,51 @@
 namespace rblood
 
-// Pure Blood implementations of 30 portable grDevices native routines.
-// (Host windowing devices X11 and Quartz remain outside the guest sandbox.)
+// Normalize the native argument layouts into a single guest device call.
+// Cairo passes points for vector output, Quartz uses inches and a DPI,
+// and X11 bitmap requests pass pixel sizes and a prefixed display name.
+priv fn native_plot_device(mut s: Runtime, key: str, a: Vec<Value>) -> Value fails { Error } {
+    let x11 = key == "X11"
+    let quartz = key == "Quartz"
+    let wi: u64 = if x11 { 1 } else { 2 }
+    let bg: u64 = if x11 { 7 } else if quartz { 8 } else { 5 }
+    let device_name = if x11 {
+        let display = a[0].text(0)
+        if display.starts_with("png::") { "png" }
+        else if display.starts_with("bmp::") { "bmp" }
+        else if display.starts_with("jpeg:") || display.starts_with("tiff:") { fail Error { message: "unsupported X11 bitmap format" } }
+        else { "X11" }
+    } else if quartz {
+        let format = std.text.lower(a[0].text(0))
+        if format is "" | "native" | "cocoa" | "carbon" | "quartz" || (format == "default" && a[1].kind == .Null) { "quartz" }
+        else if format == "default" { "pdf" }
+        else if format is "png" | "bmp" | "pdf" { format }
+        else { fail Error { message: "unsupported Quartz device type '$format'" } }
+    } else {
+        match internal_natural(a[1])? {
+            2 | 5 => "png"
+            4 => "svg"
+            6 => "pdf"
+            7 => "postscript"
+            9 => "bmp"
+            _ => fail Error { message: "unsupported Cairo device type" }
+        }
+    }
+    let screen = device_name is "X11" | "quartz"
+    let bitmap = device_name is "png" | "bmp"
+    let file = if screen { "" } else if x11 { a[0].text(0)[5..].clone() }
+        else if quartz && a[1].kind == .Null { "Rplot%03d.$device_name" }
+        else { a[if quartz { 1 } else { 0 }].text(0) }
+    let factor = if quartz && bitmap {
+        if a[10].len() == 0 || a[10].is_na(0) { 72.0 } else { a[10].numeric_at(0) }
+    } else if key == "devCairo" && !bitmap { 1.0/72.0 } else { 1.0 }
+    let width = number(a[wi].numeric_at(0)*factor)
+    let height = number(a[wi+1].numeric_at(0)*factor)
+    let background = if a[bg].len() == 0 { string("white") } else { a[bg].clone() }
+    let target = if device_name is "pdf" | "postscript" { "file" } else { "filename" }
+    graphics_builtin(mut s.device,mut s.heap.files,device_name,[string(file),width,height,a[wi+2].clone(),background],
+        [target,"width","height","pointsize","bg"])?
+}
+
 priv fn grdevices_extra_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let key = spec.symbol
     let a = dense_arguments(args)?
@@ -76,12 +120,7 @@ priv fn grdevices_extra_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Val
             let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.tex" }
             return graphics_builtin(mut s.device, mut s.heap.files, "svg", [string(file)], ["file"])?
         }
-        "devCairo" => {
-            let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.svg" }
-            let kind = if a.len() >= 2 && a[1].is_numeric() { a[1].numeric_at(0).to_i64() } else { 2 }
-            let op = if kind == 6 { "pdf" } else if kind == 7 { "postscript" } else { "svg" }
-            return graphics_builtin(mut s.device, mut s.heap.files, op, [string(file)], ["file"])?
-        }
+        "X11" | "Quartz" | "devCairo" => return native_plot_device(mut s,key,a)?
         "savePlot" => {
             let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplot.svg" }
             finish_page(s.device.current, mut s.heap.files)?

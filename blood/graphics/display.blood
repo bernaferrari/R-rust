@@ -32,6 +32,9 @@ priv fn replay_display(mut device: Device, mut files: Files, plot: Value) fails 
 }
 
 priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "plot.lm" || ((name is "plot" | "plot.default") && !args.is_empty() && args[0].classes.contains("lm")) {
+        return plot_model_diagnostics(mut device,mut files,args,names)?
+    }
     if name == "dev.displaylist" { return logical(device.active && device.current.recording) }
     if name == "recordPlot" {
         if !device.active { fail Error { message: "no current device to record from" } }

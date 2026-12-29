@@ -5,6 +5,10 @@ namespace rblood
 priv fn opt_bfgs_update(mut h: Vec<f64>, dx: Vec<f64>, dy: Vec<f64>) {
     let curvature = opt_dot(dx,dy)
     if curvature <= 1.0e-14*qr_norm(dx,0,dx.len())*qr_norm(dy,0,dy.len()) { return }
+    opt_secant_update(mut h,dx,dy,curvature)
+}
+
+priv fn opt_secant_update(mut h: Vec<f64>, dx: Vec<f64>, dy: Vec<f64>, curvature: f64) {
     let n = dx.len()
     let hy: Vec<f64> = Vec.filled(n,0.0)
     for i in 0..n {

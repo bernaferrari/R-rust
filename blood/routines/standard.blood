@@ -52,7 +52,7 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
     if spec.package == "grDevices" {
         if key is "CIDFontInUse" | "R_CreateAtVector" | "R_GAxisPars" | "Type1FontInUse" |
             "bmVersion" | "cairoFT" | "cairoProps" | "cairoVersion" | "makeQuartzDefault" |
-            "palette2" | "pangoVersion" | "PDF" | "PicTeX" | "PostScript" | "contourLines" |
+            "palette2" | "pangoVersion" | "Quartz" | "X11" | "PDF" | "PicTeX" | "PostScript" | "contourLines" |
             "defineGroup" | "devAskNewPage" | "devCairo" | "devUp" | "devcap" | "devcapture" |
             "devholdflush" | "getGraphicsEvent" | "getGraphicsEventEnv" | "savePlot" |
             "setClipPath" | "setGraphicsEventEnv" | "setMask" | "setPattern" | "useGroup" {

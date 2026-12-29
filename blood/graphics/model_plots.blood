@@ -1,0 +1,67 @@
+namespace rblood
+
+// Compute diagnostics once, then record ordinary plotting commands. The
+// display list must not retain a fitted model and its enclosing environment.
+priv fn plot_model_diagnostics(mut device: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || !args[0].classes.contains("lm") { fail Error { message: "'x' must be 'lm' or 'glm'" } }
+    let model = args[0]
+    let which = if argument(names,"which",1) is .Some(i) { args[i].clone() } else { Value { kind: .Integer,nums: [1.0,2.0,3.0,5.0] } }
+    if !which.is_numeric() { fail Error { message: "'which' must be numeric" } }
+    for i in 0..which.len() {
+        if which.is_na(i) || !(which.nums[i] >= 1.0 && which.nums[i] <= 6.0) { fail Error { message: "'which' must be in 1:6" } }
+    }
+    let fitted = model_field(model,"fitted.values")?
+    let residuals = if model.classes.contains("glm") { glm_residuals(model,[model.clone()],[""])? } else { model_field(model,"residuals")? }
+    let standardized = regression_influence("rstandard",[model.clone()],[""])?
+    let leverage = regression_influence("hatvalues",[model.clone()],[""])?
+    let n = residuals.len()
+    if n != fitted.len() || standardized.len() != n || leverage.len() != n || !residuals.dim.is_empty() {
+        fail Error { message: "incompatible model diagnostics" }
+    }
+    let titles: Vec<str> = ["Residuals vs Fitted","Normal Q-Q","Scale-Location","Cook's distance","Residuals vs Leverage","Cook's dist vs Leverage"]
+    let xlabels: Vec<str> = ["Fitted values","Theoretical Quantiles","Fitted values","Obs. number","Leverage","Leverage/(1-Leverage)"]
+    let ylabels: Vec<str> = ["Residuals","Standardized residuals","Square root of absolute standardized residuals","Cook's distance","Standardized residuals","Cook's distance"]
+    for panel in 1u64..7 {
+        if !which.nums.contains(panel.to_f64()) { continue }
+        let x = Value { kind: .Double }
+        let y = Value { kind: .Double }
+        if panel == 2 {
+            y = order_vector("sort",[standardized.clone()],[""])?
+            let offset = if y.len() <= 10 { 0.375 } else { 0.5 }
+            for i in 0..y.len() { x.nums.push(normal_quantile(((i+1).to_f64()-offset)/(y.len().to_f64()+1.0-2.0*offset))) }
+        } else if panel == 1 {
+            x = fitted.clone()
+            y = residuals.clone()
+        } else if panel == 3 {
+            x = fitted.clone()
+            y = standardized.clone()
+            for i in 0..n { y.nums[i] = y.nums[i].abs().sqrt() }
+        } else if panel == 5 {
+            x = leverage.clone()
+            y = standardized.clone()
+        } else {
+            y = regression_influence("cooks.distance",[model.clone()],[""])?
+            for i in 0..n {
+                let h = leverage.numeric_at(i)
+                x.nums.push(if panel == 4 { (i+1).to_f64() } else { h/(1.0-h) })
+            }
+        }
+        let values: Vec<Value> = [x,y,string(titles[panel-1]),string(xlabels[panel-1]),string(ylabels[panel-1])]
+        let tags: Vec<str> = ["x","y","main","xlab","ylab"]
+        for j in 1..args.len() {
+            let key = names.get_cloned(j) ?? ""
+            if key is "pch" | "col" | "cex" | "lwd" | "las" | "log" {
+                tags.push(key.clone())
+                values.push(args[j].clone())
+            }
+        }
+        let _ = graphics_builtin(mut device,mut files,"plot.default",values,tags)?
+    }
+    Value {}
+}
+
+test "model diagnostics render six panels without retaining model objects" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:8; y <- x+c(1,0,1,-1,0,2,0,1); z <- lm(y~x); pdf(NULL); plot(z,which=1:6); dev.off()")?
+    let _ = s.run("pdf(NULL); g <- glm(y~x,family=poisson(log)); plot(g); dev.off()")?
+}

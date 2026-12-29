@@ -7,6 +7,8 @@ priv struct CommandResult {
     diagnostic: str = ""
     status: i64 = 0
     exited: bool = false
+    elapsed: u64 = 0
+    timed_out: bool = false
 }
 
 priv fn shell_quote(text: str) -> str {
@@ -132,10 +134,23 @@ priv fn command_printf(argv: Vec<str>) -> CommandResult fails { Error } {
     result
 }
 
-priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str>, depth: u64) -> CommandResult fails { Error } {
+priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str>, depth: u64, timeout: u64, merge: bool) -> CommandResult fails { Error } {
     if argv.is_empty() { return CommandResult {} }
     let name = argv[0]
+    if program_path(fs,name,vars) is .Some(path) && fs.programs.lookup(path) is .Some(program) {
+        let request = ProgramInput { argv: argv.clone(),stdin: input.clone(),environment: vars.clone(),timeout }
+        let launch = program.run
+        return match launch(request) {
+            .Ok(out) => collect_program(out,merge,timeout)?
+            .Err(e) => fail e.clone()
+        }
+    }
     match name {
+        "sleep" => {
+            let delay = std.num.parse_u64(argv.get_cloned(1) ?? "") ?? std.u64.MAX
+            if delay == std.u64.MAX { return CommandResult { status: 1,diagnostic: "sleep: invalid time interval\n" } }
+            collect_program(ProgramOutput { writes: [ProgramWrite { delay }] },merge,timeout)?
+        }
         "true" | ":" => CommandResult {}
         "false" => CommandResult { status: 1 }
         "exit" => CommandResult { exited: true, status: (std.num.parse_i64(argv.get_cloned(1) ?? "0") ?? 2) & 255 }
@@ -155,7 +170,7 @@ priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str
             let script = if argv.len() == 1 { input.clone() }
                 else if argv[1] == "-c" && argv.len() >= 3 { argv[2].clone() }
                 else { file_text(fs,argv[1])? }
-            let child = run_commands(mut fs,script,input,vars,depth+1)?
+            let child = run_timed_commands(mut fs,script,input,vars,depth+1,timeout,merge)?
             child.exited = false
             child
         }
@@ -204,6 +219,10 @@ priv fn command_write(mut fs: Files, path: str, data: str, append: bool) fails {
 }
 
 priv fn run_commands(mut fs: Files, script: str, input: str, environment: Map<str,str>, depth: u64) -> CommandResult fails { Error } {
+    run_timed_commands(mut fs,script,input,environment,depth,0,false)?
+}
+
+priv fn run_timed_commands(mut fs: Files, script: str, input: str, environment: Map<str,str>, depth: u64, timeout: u64, merge: bool) -> CommandResult fails { Error } {
     if depth > 32 { fail Error { message: "shell nesting limit exceeded" } }
     let vars = environment.clone()
     let pos: u64 = 0
@@ -253,9 +272,13 @@ priv fn run_commands(mut fs: Files, script: str, input: str, environment: Map<st
         }
         if active {
             if argv.is_empty() { vars = local.clone() }
-            let piece = run_program(mut fs,argv,stdin,local,depth)?
+            let remaining = if timeout > 0 { timeout-result.elapsed } else { 0 }
+            let joined = err_to_out || (merge && errors.is_empty() && redirect.is_empty() && op != "|")
+            let piece = run_program(mut fs,argv,stdin,local,depth,remaining,joined)?
+            if piece.elapsed > std.u64.MAX-result.elapsed { fail Error { message: "program duration overflow" } }
+            result.elapsed += piece.elapsed
             if out_to_err { piece.diagnostic.push(piece.output); piece.output = "" }
-            if err_to_out { piece.output.push(piece.diagnostic); piece.diagnostic = "" }
+            if joined { piece.output.push(piece.diagnostic); piece.diagnostic = "" }
             if !errors.is_empty() { command_write(mut fs,errors,piece.diagnostic,false)? }
             else { result.diagnostic.push(piece.diagnostic) }
             stdin = ""
@@ -263,6 +286,7 @@ priv fn run_commands(mut fs: Files, script: str, input: str, environment: Map<st
             else if op == "|" { stdin = piece.output }
             else { result.output.push(piece.output) }
             result.status = piece.status
+            if piece.timed_out { result.timed_out = true; break }
             if piece.exited { result.exited = true; break }
         }
         if op != "|" { active = (op != "&&" || result.status == 0) && (op != "||" || result.status != 0) }
@@ -297,7 +321,7 @@ priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         fail Error { message: "invalid 'command' argument" }
     }
     let timeout = lookup_option(args,slots[if second { 10 } else { 9 }],integer(0))
-    let _ = internal_natural(timeout)?
+    let limit = internal_natural(timeout)?
     let wait = lookup_flag(lookup_option(args,slots[if second { 7 } else { 4 }],logical(true)),"wait",false)?
     let input = lookup_option(args,slots[5],Value {})
     let stdin = if input.len() > 0 { "${command_text(input,"\n")}\n" } else { "" }
@@ -333,9 +357,13 @@ priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         if lookup_flag(lookup_option(args,slots[2],logical(false)),"ignore.stdout",false)? { dest = "/dev/null" }
         if lookup_flag(lookup_option(args,slots[3],logical(false)),"ignore.stderr",false)? { errors = "/dev/null" }
     }
-    if merge { script.push(" 2>&1") }
     let vars = s.heap.files.variables.clone()
-    let result = run_commands(mut s.heap.files,script,stdin,vars,0)?
+    let shared = !dest.is_empty() && dest == errors && dest != "/dev/null"
+    let result = run_timed_commands(mut s.heap.files,script,stdin,vars,0,limit,merge || shared)?
+    // Diagnostics show the redirection implied by stderr = TRUE. Execution
+    // handles it separately so the ordering of interleaved writes survives.
+    if merge { script.push(" 2>&1") }
+    if result.timed_out { signal(mut s,"warning","command '$script' timed out after $limit seconds")? }
     if !errors.is_empty() { command_write(mut s.heap.files,errors,result.diagnostic,false)? }
     else if !result.diagnostic.is_empty() { emit_diagnostic(mut s,result.diagnostic)? }
     if !dest.is_empty() { command_write(mut s.heap.files,dest,result.output,dest == errors)? }
@@ -346,7 +374,7 @@ priv fn system_command(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         if dest.is_empty() { value.strings = result.output.lines() }
         if result.status != 0 {
             value.attrs.insert("status",integer(result.status))
-            signal(mut s,"warning","running command '$script' had status ${result.status}")?
+            if !result.timed_out { signal(mut s,"warning","running command '$script' had status ${result.status}")? }
         }
         return value
     }

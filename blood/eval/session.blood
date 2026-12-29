@@ -429,6 +429,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" | "print.noquote" { return install_print_method(mut s,name)? }
     if name is "alist" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
+    if name == "close.winProgressBar" { return install_base_wrapper(mut s,name)? }
     if name == "difftime" { return install_difftime(mut s)? }
     if name == "mean" { return install_mean(mut s)? }
     if name == "data" {

@@ -1,0 +1,167 @@
+namespace rblood
+
+// nlm receives derivatives on the scalar objective. Keep the accepted
+// result intact across the line search so no extra call is needed to read
+// the user's gradient and Hessian.
+priv struct NlmPoint {
+    x: Vec<f64>
+    value: f64
+    gradient: Vec<f64> = []
+    hessian: Value = Value {}
+}
+
+priv fn nlm_point(mut s: Runtime, p: OptProblem, x: Vec<f64>) -> NlmPoint fails { Error, Jump } {
+    let result = opt_invoke(mut s,p.f,p.f.fun,opt_input(p,x))?
+    if !result.is_numeric() || result.len() != 1 { fail Error { message: "invalid function value in 'nlm' optimizer" } }
+    let point = NlmPoint { x: x.clone(),value: result.numeric_at(0) }
+    if result.attrs.get_view("gradient") is .Some(g) {
+        if g.len() != x.len() || !opt_finite(g) { fail Error { message: "invalid gradient attribute" } }
+        point.gradient = g.nums.clone()
+        if result.attrs.lookup("hessian") is .Some(h) {
+            if h.len() != x.len()*x.len() || !opt_finite(h) { fail Error { message: "invalid Hessian attribute" } }
+            point.hessian = h.clone()
+            point.hessian.dim = [x.len(),x.len()]
+        }
+    }
+    point
+}
+
+priv fn nlm_difference(mut s: Runtime, p: OptProblem, point: NlmPoint, typical: Vec<f64>, first: bool) -> Vec<f64> fails { Error, Jump } {
+    let x = point.x.clone()
+    let g: Vec<f64> = []
+    for i in 0..x.len() {
+        let center = point.x[i]
+        let h = p.steps[i]*center.abs().max(typical[i])
+        x[i] = center+h
+        let plus = opt_scalar(mut s,p.f,opt_input(p,x))?
+        // At the initial point the objective may have a branch cut. Use
+        // the same forward direction as the initial Dennis-Schnabel step.
+        let slope = if first {
+            (plus-point.value)/h
+        } else {
+            x[i] = center-h
+            let minus = opt_scalar(mut s,p.f,opt_input(p,x))?
+            if !minus.is_finite() { (plus-point.value)/h }
+            else if !plus.is_finite() { (point.value-minus)/h }
+            else { (plus-minus)/(2.0*h) }
+        }
+        if !slope.is_finite() { fail Error { message: "non-finite finite-difference value [${i+1}]" } }
+        g.push(slope)
+        x[i] = center
+    }
+    g
+}
+
+priv fn nlm_minimize(mut s: Runtime, env: u64, call: OptArgs) -> Value fails { Error, Jump } {
+    let start = opt_require(call,"p")?
+    let n = start.len()
+    if n == 0 || !opt_finite(start) { fail Error { message: "invalid initial parameters" } }
+    let size = matrix_count([n,n])?
+    let typical = opt_recycle(call.params.lookup("typsize") ?? Value {},n,1.0)?
+    let length: f64 = 0.0
+    for i in 0..n {
+        if !typical[i].is_finite() { fail Error { message: "invalid 'typsize'" } }
+        typical[i] = if typical[i] == 0.0 { 1.0 } else { typical[i].abs() }
+        let z = start.nums[i]/typical[i]
+        length += z*z
+    }
+    let fscale = opt_number(call,"fscale",1.0).abs()
+    // The secant model can take a short step before the gradient has
+    // settled. Use the tighter default of the Blood quasi-Newton driver.
+    let gradtol = opt_number(call,"gradtol",1e-8)
+    let steptol = opt_number(call,"steptol",1e-8)
+    let stepmax = opt_number(call,"stepmax",1000.0*length.sqrt().max(1.0))
+    let ndigit = opt_number(call,"ndigit",12.0)
+    let limit = opt_count(opt_number(call,"iterlim",100.0),"iterlim")?
+    let level = opt_count(opt_number(call,"print.level",0.0),"print.level")?
+    if level > 2 || limit == 0 || !gradtol.is_finite() || gradtol < 0.0 || !steptol.is_finite() || steptol < 0.0 ||
+        !stepmax.is_finite() || stepmax <= 0.0 || !ndigit.is_finite() || ndigit == 0.0 || !fscale.is_finite() {
+        fail Error { message: "invalid 'nlm' controls" }
+    }
+    let radix: f64 = 10.0
+    let noise: f64 = if ndigit < 0.0 { std.f64.EPSILON } else { radix.pow(-ndigit).max(std.f64.EPSILON) }
+    let delta = noise.sqrt()
+    let f = objective(mut s,env,call,"f")?
+    let p = OptProblem { f,labels: start.names.clone(),maxiter: limit,tolerance: steptol,gradtol,
+        lower: Vec.filled(n,std.f64.NEG_INFINITY),upper: Vec.filled(n,std.f64.INFINITY),steps: Vec.filled(n,delta) }
+    let point = nlm_point(mut s,p,start.nums)?
+    if !point.value.is_finite() { fail Error { message: "non-finite initial function value" } }
+    let analytic = !point.gradient.is_empty()
+    let check = condition_true(call.params.lookup("check.analyticals") ?? logical(true))?
+    if !analytic || check {
+        let estimate = nlm_difference(mut s,p,point,typical,true)?
+        if analytic {
+            for i in 0..n {
+                let bound = point.value.abs().max(fscale)/point.x[i].abs().max(typical[i])
+                if (estimate[i]-point.gradient[i]).abs() > delta.sqrt().max(0.01)*bound.max(point.gradient[i].abs()) {
+                    fail Error { message: "probable coding error in analytic gradient" }
+                }
+            }
+        } else { point.gradient = move estimate }
+    }
+    let inv: Vec<f64> = Vec.filled(size,0.0)
+    for i in 0..n { inv[i+i*n] = typical[i]*typical[i] }
+    let iter: u64 = 0
+    let code: i64 = 4
+    let maxsteps: u64 = 0
+    while iter < limit {
+        let scaled: f64 = 0.0
+        for i in 0..n { scaled = scaled.max(point.gradient[i].abs()*point.x[i].abs().max(typical[i])) }
+        if scaled <= gradtol*point.value.abs().max(if fscale == 0.0 { 1.0 } else { fscale }) { code = 1; break }
+        let d: Vec<f64> = Vec.filled(n,0.0)
+        if point.hessian.kind != .Null {
+            let rhs = Value { kind: .Double,nums: point.gradient.map { a => -a } }
+            if (try pivoted_solve(point.hessian,move rhs,n,false)) is .Ok(solution) { d = solution.nums.clone() }
+        }
+        if !(opt_dot(d,point.gradient) < 0.0) {
+            for i in 0..n {
+                d[i] = 0.0
+                for j in 0..n { d[i] -= inv[i+j*n]*point.gradient[j] }
+            }
+        }
+        let norm: f64 = 0.0
+        for i in 0..n { let t = d[i]/typical[i]; norm += t*t }
+        let rate = if norm.sqrt() > stepmax { stepmax/norm.sqrt() } else { 1.0 }
+        let descent = opt_dot(d,point.gradient)
+        let next = NlmPoint { x: [],value: 0.0 }
+        let trial = point.x.clone()
+        for _ in 0..64 {
+            for i in 0..n { trial[i] = point.x[i]+rate*d[i] }
+            if trial == point.x { break }
+            let candidate = nlm_point(mut s,p,trial)?
+            if candidate.value.is_finite() && candidate.value <= point.value+1e-4*rate*descent {
+                next = move candidate
+                break
+            }
+            rate *= 0.5
+        }
+        if next.x.is_empty() { code = 3; break }
+        if next.gradient.is_empty() { next.gradient = nlm_difference(mut s,p,next,typical,false)? }
+        let dx: Vec<f64> = []
+        let dy: Vec<f64> = []
+        let relative: f64 = 0.0
+        for i in 0..n {
+            dx.push(next.x[i]-point.x[i])
+            dy.push(next.gradient[i]-point.gradient[i])
+            relative = relative.max(dx[i].abs()/next.x[i].abs().max(typical[i]))
+        }
+        opt_bfgs_update(mut inv,dx,dy)
+        point = move next
+        iter += 1
+        if level == 2 { emit_output(mut s,"iteration = $iter\nf(x) = ${point.value}\n")? }
+        if relative <= steptol { code = 2; break }
+        maxsteps = if rate*norm.sqrt() >= 0.99*stepmax { maxsteps+1 } else { 0 }
+        if maxsteps >= 5 { code = 5; break }
+    }
+    if level > 0 { emit_output(mut s,"iterations = $iter\nf(x) = ${point.value}\n")? }
+    let result = Value { kind: .List,names: ["minimum","estimate","gradient","code","iterations"],
+        items: [number(point.value),opt_input(p,point.x),Value { kind: .Double,nums: point.gradient.clone() },integer(code),integer(iter.to_i64())] }
+    if condition_true(call.params.lookup("hessian") ?? logical(false))? {
+        if point.hessian.kind != .Null { model_add(mut result,"hessian",point.hessian.clone()) }
+        else {
+            for i in 0..n { p.steps[i] = noise.sqrt().sqrt()*point.x[i].abs().max(typical[i]) }
+            model_add(mut result,"hessian",opt_hessian(mut s,mut p,point.x)?)
+        }
+    }
+    result
+}

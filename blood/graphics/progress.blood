@@ -1,0 +1,66 @@
+namespace rblood
+
+// The headless device keeps the same session-local lifetime as a native
+// progress bar. Only the external pointer is copied by R assignment.
+priv struct ProgressBar {
+    minimum: f64
+    maximum: f64
+    value: f64
+    width: u64
+    title: str
+    label: str
+}
+
+priv fn progress_name(name: str) -> bool {
+    name is "winProgressBar" | "setWinProgressBar" | "getWinProgressBar" | "close.winProgressBar"
+}
+
+priv fn progress_text(value: Value, key: str) -> str fails { Error } {
+    if value.len() == 0 || value.is_na(0) { fail Error { message: "invalid '$key' argument" } }
+    value.text(0)
+}
+
+priv fn progress_bar(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name == "winProgressBar" {
+        let slots = match_evaluated(["title","label","min","max","initial","width"],args,names)?
+        let title = progress_text(lookup_option(args,slots[0],string("R progress bar")),"title")?
+        let label = progress_text(lookup_option(args,slots[1],string("")),"label")?
+        let low = lookup_option(args,slots[2],number(0.0)).numeric_at(0)
+        let high = lookup_option(args,slots[3],number(1.0)).numeric_at(0)
+        let initial = lookup_option(args,slots[4],number(0.0)).numeric_at(0)
+        let width = internal_natural(lookup_option(args,slots[5],integer(300)))?
+        if width == 0 || !low.is_finite() || !high.is_finite() || low >= high || !initial.is_finite() {
+            fail Error { message: "invalid progress bar range or dimensions" }
+        }
+        let ptr = make_external_pointer(mut s,.None,symbol("winProgressBar"),Value {})?
+        s.resources.pointers[ptr.id].progress = .Some(ProgressBar { minimum: low,maximum: high,value: initial,width,title,label })
+        return Value { kind: .List,items: [ptr],names: ["pb"],classes: ["winProgressBar"] }
+    }
+    let closing = name is "close" | "close.winProgressBar"
+    let fields: Vec<str> = if closing { ["con","..."] } else if name == "getWinProgressBar" { ["pb"] }
+        else { ["pb","value","title","label"] }
+    let slots = match_evaluated(fields,args,names)?
+    let bar = lookup_option(args,slots[0],Value {})
+    if bar.kind != .List || !bar.classes.contains("winProgressBar") { fail Error { message: "invalid progress bar" } }
+    let .Some(ptr) = bar.items.get_cloned(name_index(bar.names,"pb",false)) else { fail Error { message: "invalid progress bar" } }
+    let id = pointer_index(s,ptr)?
+    if closing {
+        s.resources.pointers[id].progress = .None
+        s.visible = false
+        return Value {}
+    }
+    let .Some(state) = s.resources.pointers[id].progress.clone() else {
+        fail Error { message: "invalid progressbar -- has it been closed?" }
+    }
+    let previous = number(state.value)
+    if name == "setWinProgressBar" {
+        let .Some(i) = slots[1] else { fail Error { message: "missing progress bar value" } }
+        let v = args[i].numeric_at(0)
+        if v.is_finite() && v >= state.minimum && v <= state.maximum { state.value = v }
+        if slots[2] is .Some(j) && args[j].kind != .Null { state.title = progress_text(args[j],"title")? }
+        if slots[3] is .Some(j) && args[j].kind != .Null { state.label = progress_text(args[j],"label")? }
+        s.resources.pointers[id].progress = .Some(move state)
+        s.visible = false
+    }
+    previous
+}

@@ -1,0 +1,148 @@
+namespace rblood
+
+// Inspect declarations without executing package code in the caller. Keep
+// the original sources (including comments) and emit one page per topic.
+priv struct Skeleton {
+    files: Map<str,str> = Map.new()
+    data: Map<str,Vec<u8>> = Map.new()
+    exports: Vec<str> = []
+    classes: Vec<str> = []
+    methods: Vec<str> = []
+}
+
+priv fn skeleton_filename(key: str) -> str fails { Error } {
+    if key.is_empty() || key == "." || key == ".." || key.contains("/") || key.contains("\\") || key.contains("\0") {
+        fail Error { message: "invalid package file name '$key'" }
+    }
+    key.replace("<-","-set").replace(":","-").replace("*","-").replace("?","-")
+}
+
+priv fn skeleton_topic(mut plan: Skeleton, key: str, suffix: str) fails { Error } {
+    let stem = skeleton_filename(key)?
+    let label = key.replace("%","\\%").replace("{","\\{").replace("}","\\}")
+    let topic = if suffix == "-data" { label.clone() } else { "$label$suffix" }
+    let title = if suffix == "-class" { "Class $label" } else if suffix == "-methods" { "Methods for $label" } else { label.clone() }
+    let aliases = if suffix == "-class" { "\\alias{$label}\n" } else { "" }
+    let page = if suffix == "-data" { stem.clone() } else { "$stem$suffix" }
+    plan.files.insert("man/$page.Rd","\\name{$topic}\n\\alias{$topic}\n${aliases}\\title{$title}\n\\description{$title.}\n")
+    if suffix == "-class" {
+        if !plan.classes.contains(key) { plan.classes.push(key.clone()) }
+    } else if suffix == "-methods" {
+        if !plan.methods.contains(key) { plan.methods.push(key.clone()) }
+    } else if suffix.is_empty() && !plan.exports.contains(key) { plan.exports.push(key.clone()) }
+}
+
+priv fn skeleton_declaration(mut plan: Skeleton, program: rblood.syntax.Program, id: u64) fails { Error } {
+    let node = program.nodes[id]
+    if node.kind != .Call || node.args.len() < 2 { return }
+    let head = program.nodes[node.args[0]]
+    let op = if head.kind == .Call && head.args.len() == 3 && (program.nodes[head.args[0]].text is "::" | ":::") {
+        program.nodes[head.args[2]].text.clone()
+    } else { head.text.clone() }
+    if op == "{" {
+        for i in 1..node.args.len() { skeleton_declaration(mut plan,program,node.args[i])? }
+        return
+    }
+    let first = program.nodes[node.args[1]]
+    if op is "<-" | "=" && node.args.len() == 3 {
+        if first.kind is .Symbol | .Quoted { skeleton_topic(mut plan,first.text,"")? }
+        skeleton_declaration(mut plan,program,node.args[2])?
+    } else if first.kind == .String {
+        if op is "setClass" | "setClassUnion" | "setRefClass" { skeleton_topic(mut plan,first.text,"-class")? }
+        if op is "setMethod" | "setGeneric" | "setGroupGeneric" { skeleton_topic(mut plan,first.text,"-methods")? }
+        if op == "setReplaceMethod" { skeleton_topic(mut plan,"${first.text}<-","-methods")? }
+    }
+}
+
+priv fn skeleton_source(mut plan: Skeleton, fs: Files, file: str) fails { Error } {
+    let source = file_text(fs,file)?
+    let program = rblood.syntax.parse(source) catch {
+        rblood.syntax.Error { message,offset } => fail Error { message: "$file at byte $offset: $message" }
+    }
+    let base = skeleton_filename(gnu_basename(file))?
+    let name = if std.text.lower(base).ends_with(".r") { base.clone() } else { "$base.R" }
+    if plan.files.contains("R/$name") { fail Error { message: "duplicate source file '$name'" } }
+    plan.files.insert("R/$name",source)
+    for id in program.roots { skeleton_declaration(mut plan,program,id)? }
+}
+
+priv fn write_skeleton(mut fs: Files, root: str, plan: Skeleton) fails { Error } {
+    for dir in [root.clone(),"$root/R","$root/man","$root/data"] {
+        if !directory_exists(fs,dir) && !create_dir(mut fs,dir,false,493) { fail Error { message: "cannot create directory '$dir'" } }
+    }
+    for path in plan.files.keys_view() {
+        let source = plan.files.lookup(path) ?? ""
+        file_cat(mut fs,"$root/$path",source,false)?
+    }
+    for path in plan.data.keys_view() {
+        let id = write_target(mut fs,"$root/data/$path.rda",false)?
+        fs.entries[id].bytes = plan.data.lookup(path) ?? []
+    }
+}
+
+priv fn package_skeleton(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["name","list","environment","path","force","code_files","encoding"],args,names)?
+    let pkg = lookup_option(args,slots[0],string("anRpackage"))
+    if pkg.kind != .Character || pkg.len() != 1 || pkg.is_na(0) || !package_identifier(pkg.text(0)) {
+        fail Error { message: "Malformed package name." }
+    }
+    initialize_files(mut s.heap.files)
+    let name = pkg.text(0)
+    let path = lookup_option(args,slots[3],string(".")).text(0)
+    let root = canonical(s.heap.files,std.path.join(path,name))
+    let force = condition_true(lookup_option(args,slots[4],logical(false)))?
+    if entry_id(s.heap.files,root).is_some() && !force { fail Error { message: "directory '$root' already exists" } }
+    let code = lookup_option(args,slots[5],Value { kind: .Character })
+    if code.kind != .Character { fail Error { message: "'code_files' must be a character vector" } }
+    let plan = Skeleton {}
+    if !code.strings.is_empty() {
+        for file in code.strings { skeleton_source(mut plan,s.heap.files,file)? }
+    } else {
+        let env = if slots[2] is .Some(i) { lookup_environment(s,args[i])? } else { 0 }
+        let keys = if slots[1] is .Some(i) {
+            if args[i].kind != .Character { fail Error { message: "'list' must be a character vector naming R objects" } }
+            args[i].strings.clone()
+        } else { environment_keys(s,env,true) }
+        for key in keys {
+            if key == ".Random.seed" && env == 0 && slots[1].is_none() { continue }
+            if locate_binding(s,env,key).is_none() { signal(mut s,"warning","object '$key' not found")?; continue }
+            let value = lookup_symbol(mut s,env,key,false)?
+            let stem = skeleton_filename(key)?
+            if value.kind == .Closure {
+                let source = "${quote_name(key)} <- ${deparse_value(value)}\n"
+                plan.files.insert("R/$stem.R",source)
+                skeleton_topic(mut plan,key,"")?
+            } else {
+                let list = Value { kind: .List,pairlist: true,names: [key.clone()],items: [value] }
+                plan.data.insert(stem,encode_snapshot(mut s,list,3,false,true,true)?)
+                skeleton_topic(mut plan,key,"-data")?
+            }
+        }
+    }
+    let description = "Package: $name\nType: Package\nTitle: $name\nVersion: 1.0\nAuthor: Package Author\nMaintainer: Package Author <author@example.org>\nDescription: Functions and data for $name.\nLicense: What license is it under?\nEncoding: UTF-8\n"
+    let manifest = ""
+    if !plan.classes.is_empty() || !plan.methods.is_empty() {
+        description.push("Imports: methods\n")
+        manifest.push("import(methods)\n")
+    }
+    for key in plan.exports { manifest.push("export(${quote_string(key)})\n") }
+    for key in plan.classes { manifest.push("exportClasses(${quote_string(key)})\n") }
+    for key in plan.methods { manifest.push("exportMethods(${quote_string(key)})\n") }
+    plan.files.insert("DESCRIPTION",description)
+    plan.files.insert("NAMESPACE",manifest)
+    plan.files.insert("Read-and-delete-me","Edit DESCRIPTION and the documentation in man before building $name.\n")
+    // Stage the virtual file changes together. Failed writes leave existing
+    // files and open handles as they were before package.skeleton().
+    let staged = s.heap.files.clone()
+    write_skeleton(mut staged,root,plan)?
+    s.heap.files = move staged
+    s.visible = false
+    Value {}
+}
+
+test "package skeleton keeps source declarations and round trips functions and data" {
+    let s = Session.new()
+    let _ = s.run("writeLines(c('setClass(\"A\",contains=\"numeric\")','setMethod(\"show\",\"A\",function(object) print(object))'),'s.R'); package.skeleton('abc',code_files='s.R'); stopifnot(all(file.exists(c('abc/man/A-class.Rd','abc/man/show-methods.Rd'))),identical(readLines('s.R'),readLines('abc/R/s.R')))")?
+    let _ = s.run("x <- 1:4; f <- function(x) x*2; package.skeleton('xyz',list=c('x','f')); rm(x,f); load('xyz/data/x.rda'); source('xyz/R/f.R'); stopifnot(identical(x,1:4),f(5)==10)")?
+    let _ = s.run("writeLines('a <- (','bad.R'); stopifnot(inherits(try(package.skeleton('abc',force=TRUE,code_files='bad.R'),silent=TRUE),'try-error'),!file.exists('abc/R/bad.R'),file.exists('abc/R/s.R'))")?
+}

@@ -1,5 +1,16 @@
 namespace rblood
 
+// Family constructors capture the names of their standard links, even
+// when an object with that name is visible. Evaluate all other expressions.
+priv fn family_link_symbol(family: str, link: str) -> bool {
+    match family {
+        "binomial" | "quasibinomial" => link is "logit" | "probit" | "cloglog" | "cauchit" | "log"
+        "gaussian" | "Gamma" => link is "identity" | "log" | "inverse"
+        "poisson" | "quasipoisson" => link is "log" | "identity" | "sqrt"
+        _ => false
+    }
+}
+
 priv fn glm_family(name: str, link: str) -> Value fails { Error } {
     let standard = match name {
         "gaussian" => "identity"
@@ -9,8 +20,7 @@ priv fn glm_family(name: str, link: str) -> Value fails { Error } {
         _ => fail Error { message: "unknown family '$name'" }
     }
     let chosen = if link.is_empty() { standard } else { link.clone() }
-    if chosen != standard && !(chosen is "identity" | "log" | "inverse") &&
-        !((name == "binomial" || name == "quasibinomial") && chosen is "probit" | "cloglog") {
+    if !family_link_symbol(name,chosen) && !(chosen is "identity" | "log" | "inverse") {
         fail Error { message: "unsupported link '$chosen' for '$name'" }
     }
     Value { kind: .List, classes: ["family"], names: ["family","link"], items: [string(name),string(chosen)] }
@@ -26,6 +36,8 @@ priv fn resolve_glm_family(family: Value) -> Value fails { Error } {
 
 priv fn glm_link(link: str, mu: f64) -> f64 {
     match link {
+        "cauchit" => (std.f64.PI*(mu-0.5)).tan()
+        "sqrt" => mu.sqrt()
         "logit" => (mu/(1.0-mu)).ln()
         "log" => mu.ln()
         "inverse" => 1.0/mu
@@ -38,6 +50,8 @@ priv fn glm_link(link: str, mu: f64) -> f64 {
 priv fn glm_inverse(link: str, eta: f64) -> f64 {
     let eps = std.f64.EPSILON
     match link {
+        "cauchit" => (0.5+eta.atan()/std.f64.PI).clamp(eps,1.0-eps)
+        "sqrt" => eta*eta
         "logit" => (1.0/(1.0+(-eta).exp())).clamp(eps,1.0-eps)
         "log" => eta.exp().max(eps)
         "inverse" => 1.0/eta
@@ -49,6 +63,8 @@ priv fn glm_inverse(link: str, eta: f64) -> f64 {
 
 priv fn glm_slope(link: str, eta: f64, mu: f64) -> f64 {
     match link {
+        "cauchit" => (1.0/(std.f64.PI*(1.0+eta*eta))).max(std.f64.EPSILON)
+        "sqrt" => 2.0*eta
         "logit" => (mu*(1.0-mu)).max(std.f64.EPSILON)
         "log" => mu
         "inverse" => -mu*mu
@@ -206,7 +222,9 @@ priv fn glm_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         let family = if argument(names,"family",7) is .Some(i) { args[i].clone() } else { Value {} }
         return glm_fit(args[0],args[1],family,w,offset)?
     }
-    let link = if args.is_empty() { "" } else { args[0].text(0) }
+    let link = if args.is_empty() { "" } else if args[0].classes.contains("link-glm") {
+        model_field(args[0],"name")?.text(0)
+    } else { args[0].text(0) }
     glm_family(name,link)?
 }
 

@@ -1,0 +1,76 @@
+namespace rblood
+
+/// A program is an explicit session capability. The callback has no host
+/// effects and receives only the shell's selected arguments and text.
+/// Use simulated delays between writes to model deadlines without sleeping.
+pub struct ProgramInput {
+    pub argv: Vec<str>
+    pub stdin: str
+    pub environment: Map<str,str>
+    pub timeout: u64
+}
+
+pub struct ProgramWrite {
+    pub delay: u64 = 0
+    pub stderr: bool = false
+    pub text: str = ""
+}
+
+pub struct ProgramOutput {
+    pub writes: Vec<ProgramWrite> = []
+    pub status: u8 = 0
+}
+
+priv struct GuestProgram {
+    run: fn(ProgramInput) -> Result<ProgramOutput,Error>
+}
+
+pub fn Session.register_program(mut session: Session, path: str, run: fn(ProgramInput) -> Result<ProgramOutput,Error>) fails { Error } {
+    initialize_files(mut session.runtime.heap.files)
+    if path.is_empty() || path.ends_with("/") || path.contains("\0") { fail Error { message: "invalid program path" } }
+    let key = canonical(session.runtime.heap.files,path)
+    if session.runtime.heap.files.programs.contains(key) || entry_id(session.runtime.heap.files,key).is_some() {
+        fail Error { message: "program path already in use" }
+    }
+    session.runtime.heap.files.programs.insert(key,GuestProgram { run })
+}
+
+pub fn Session.unregister_program(mut session: Session, path: str) -> bool {
+    let key = canonical(session.runtime.heap.files,path)
+    session.runtime.heap.files.programs.remove(key).is_some()
+}
+
+priv fn program_path(fs: Files, name: str, vars: Map<str,str>) -> Option<str> {
+    if fs.programs.is_empty() || name.is_empty() { return .None }
+    if name.contains("/") {
+        let path = canonical(fs,name)
+        if fs.programs.contains(path) { return .Some(path) }
+        return .None
+    }
+    let paths = vars.lookup("PATH") ?? "."
+    for root in paths.split(":") {
+        let path = canonical(fs,std.path.join(root,name))
+        if fs.programs.contains(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn collect_program(output: ProgramOutput, merge: bool, timeout: u64) -> CommandResult fails { Error } {
+    let result = CommandResult { status: output.status.to_i64() }
+    for event in output.writes {
+        if timeout > 0 && event.delay >= timeout-result.elapsed {
+            result.elapsed = timeout
+            result.timed_out = true
+            result.status = 124
+            break
+        }
+        if event.delay > std.u64.MAX-result.elapsed { fail Error { message: "program duration overflow" } }
+        result.elapsed += event.delay
+        if event.text.len() > MAX_LENGTH-result.output.len()-result.diagnostic.len() {
+            fail Error { message: "command output too large" }
+        }
+        if event.stderr && !merge { result.diagnostic.push(event.text) }
+        else { result.output.push(event.text) }
+    }
+    result
+}

@@ -8,6 +8,7 @@ priv struct Files {
     entries: Vec<FileEntry> = []
     links: Map<str, str> = Map.new()
     connections: Vec<Connection> = []
+    programs: Map<str,GuestProgram> = Map.new()
     responses: Map<str,GuestResponse> = Map.new()
     variables: Map<str, str> = Map.new()
     pipe_output: str = ""

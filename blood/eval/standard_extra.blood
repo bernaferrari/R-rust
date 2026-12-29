@@ -3,7 +3,7 @@ namespace rblood
 // High-frequency base, utils, grDevices, and methods functions referenced
 // across standard R packages and conformance scripts.
 priv fn standard_extra_name(name: str) -> bool {
-    name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
+    name is "demo" | "package.skeleton" | "pkgVignettes" | "getVignetteInfo" || cran_name(name) || progress_name(name) || name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
         ".row_names_info" | ".set_row_names" | "list2DF" | "data.matrix" |
         "sort.int" | "simplify2array" | "as.array" | "lower.tri" | "upper.tri" |
         "noquote" | "qr.solve" | "qr.X" | "is.qr" | "is.table" | "as.table" | "as.table.default" | "provideDimnames" | "data.class" |
@@ -36,6 +36,12 @@ priv fn standard_extra_name(name: str) -> bool {
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "demo" { return run_demo(mut s,env,args,names)? }
+    if name == "package.skeleton" { return package_skeleton(mut s,args,names)? }
+    if name == "pkgVignettes" { return package_vignettes(mut s,args,names)? }
+    if name == "getVignetteInfo" { return installed_vignettes(mut s,args,names)? }
+    if cran_name(name) { return cran_builtin(mut s,env,name,args,names)? }
+    if progress_name(name) { return progress_bar(mut s,name,args,names)? }
     // Route directly to internal_extra / hashtab / archive / models / ftable helpers
     match name {
         "Cstack_info" | "La_library" | "La_version" | "Sys.getpid" | "Sys.info" | "Sys.sleep" |

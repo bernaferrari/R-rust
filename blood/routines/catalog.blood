@@ -201,7 +201,7 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
         ("C_strHeight",-1),("C_strWidth",-1),("C_symbols",-1),("C_xspline",-1),
     ]
     for pair in graphics_ext { table.push(RoutineSpec { package: "graphics",symbol: pair.0.clone(),interface: .External,arity: pair.1 }) }
-    // Additional grDevices native routines (30 portable entries)
+    // Additional grDevices routines, including both headless screen interfaces.
     let grd_calls: Vec<(str,i64)> = [
         ("CIDFontInUse",2),("R_CreateAtVector",4),("R_GAxisPars",3),("Type1FontInUse",2),
         ("bmVersion",0),("cairoFT",0),("cairoProps",1),("cairoVersion",0),
@@ -209,7 +209,7 @@ priv fn standard_routines() -> Vec<RoutineSpec> {
     ]
     for pair in grd_calls { table.push(RoutineSpec { package: "grDevices",symbol: pair.0.clone(),interface: .Call,arity: pair.1 }) }
     let grd_ext: Vec<(str,i64)> = [
-        ("PDF",23),("PicTeX",6),("PostScript",19),("contourLines",4),
+        ("Quartz",11),("X11",18),("PDF",23),("PicTeX",6),("PostScript",19),("contourLines",4),
         ("defineGroup",3),("devAskNewPage",1),("devCairo",12),("devUp",0),
         ("devcap",1),("devcapture",1),("devholdflush",1),("getGraphicsEvent",1),
         ("getGraphicsEventEnv",1),("savePlot",3),("setClipPath",2),("setGraphicsEventEnv",2),

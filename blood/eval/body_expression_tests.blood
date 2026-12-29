@@ -1,0 +1,6 @@
+namespace rblood
+
+test "expression replacement evaluates the generated derivative in the supplied environment" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) NULL; body(f) <- deriv(~ x*x, 'x'); stopifnot(f(3)==9,attr(f(3),'gradient')[1,1]==6); e <- new.env(); e[['a']] <- 5; f <- `body<-`(f,e,expression(x+a)); stopifnot(f(4)==9)")?
+}

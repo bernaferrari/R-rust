@@ -1,0 +1,218 @@
+namespace rblood
+
+// Reverse communication keeps the numerical state independent of R, so a
+// Blood routine and optim() use the same sequence of callback requests.
+pub struct BfgsControl {
+    pub mask: Vec<bool> = []
+    pub maxit: u64 = 100
+    pub abstol: f64 = std.f64.NEG_INFINITY
+    pub reltol: f64 = 1.4901161193847656e-8
+}
+
+pub struct BfgsResult {
+    pub par: Vec<f64>
+    pub value: f64
+    pub evaluations: u64
+    pub gradients: u64
+    pub converged: bool
+}
+
+@derive(Copy, Eq)
+priv enum BfgsRequest {
+    Objective
+    Gradient
+    Done
+}
+
+priv struct BfgsSearch {
+    control: BfgsControl
+    active: Vec<u64> = []
+    par: Vec<f64>
+    minimum: f64 = 0.0
+    evaluations: u64 = 0
+    gradients: u64 = 0
+    restart: u64 = 0
+    inverse: Vec<f64> = []
+    origin: Vec<f64> = []
+    gradient: Vec<f64> = []
+    direction: Vec<f64> = []
+    slope: f64 = 0.0
+    step: f64 = 1.0
+    request: BfgsRequest = .Objective
+}
+
+priv fn bfgs_search(start: Vec<f64>, control: BfgsControl) -> BfgsSearch fails { Error } {
+    if (!control.mask.is_empty() && control.mask.len() != start.len()) || !control.reltol.is_finite() ||
+        control.reltol < 0.0 || control.abstol.is_nan() || control.maxit > MAX_LENGTH {
+        fail Error { message: "invalid BFGS controls" }
+    }
+    let b = BfgsSearch { par: start.clone(),control: control.clone() }
+    for i in 0..start.len() {
+        if !start[i].is_finite() { fail Error { message: "invalid initial parameters" } }
+        if control.mask.is_empty() || control.mask[i] { b.active.push(i) }
+    }
+    let n = b.active.len()
+    if control.maxit != 0 {
+        b.inverse = Vec.filled(matrix_count([n,n])?,0.0)
+        b.direction = Vec.filled(n,0.0)
+    }
+    b
+}
+
+priv fn bfgs_trial(mut b: BfgsSearch) -> bool {
+    let changed = false
+    for i in 0..b.active.len() {
+        let y = b.origin[i]+b.step*b.direction[i]
+        b.par[b.active[i]] = y
+        if 10.0+b.origin[i] != 10.0+y { changed = true }
+    }
+    if changed { b.request = .Objective }
+    changed
+}
+
+// A failed line search gets one retry with the identity matrix. R also
+// restarts after more than 2*n gradient updates without a reset.
+priv fn bfgs_direction(mut b: BfgsSearch) {
+    let n = b.active.len()
+    if b.gradients-b.restart > 2*n { b.restart = b.gradients }
+    for _ in 0..2 {
+        if b.restart == b.gradients {
+            for i in 0..n {
+                for j in 0..n { b.inverse[i+j*n] = if i == j { 1.0 } else { 0.0 } }
+            }
+        }
+        b.slope = 0.0
+        b.step = 1.0
+        for i in 0..n {
+            b.origin[i] = b.par[b.active[i]]
+            let d = 0.0
+            for j in 0..n { d -= b.inverse[i+j*n]*b.gradient[j] }
+            b.direction[i] = d
+            b.slope += d*b.gradient[i]
+        }
+        if b.slope < 0.0 && bfgs_trial(mut b) { return }
+        if b.restart == b.gradients { break }
+        b.restart = b.gradients
+    }
+    b.request = .Done
+}
+
+priv fn bfgs_gradient(mut b: BfgsSearch, full: Vec<f64>) fails { Error } {
+    if full.len() != b.par.len() { fail Error { message: "invalid BFGS gradient length" } }
+    let next: Vec<f64> = []
+    for i in b.active {
+        if !full[i].is_finite() { fail Error { message: "NA/NaN gradient evaluation" } }
+        next.push(full[i])
+    }
+    b.gradients += 1
+    if b.gradients == 1 {
+        b.origin = Vec.filled(b.active.len(),0.0)
+        b.restart = 1
+    } else {
+        let dx: Vec<f64> = []
+        let dy: Vec<f64> = []
+        for i in 0..b.active.len() {
+            dx.push(b.step*b.direction[i])
+            dy.push(next[i]-b.gradient[i])
+        }
+        let curvature = opt_dot(dx,dy)
+        if curvature > 0.0 { opt_secant_update(mut b.inverse,dx,dy,curvature) }
+        else { b.restart = b.gradients }
+        if b.gradients >= b.control.maxit { b.request = .Done; return }
+    }
+    b.gradient = move next
+    bfgs_direction(mut b)
+}
+
+priv fn bfgs_value(mut b: BfgsSearch, value: f64) fails { Error } {
+    if b.control.maxit == 0 { b.minimum = value; b.request = .Done; return }
+    b.evaluations += 1
+    if b.evaluations == 1 {
+        if !value.is_finite() { fail Error { message: "initial value in 'vmmin' is not finite" } }
+        b.minimum = value
+        b.request = .Gradient
+        return
+    }
+    let accepted = value.is_finite() && value <= b.minimum+b.slope*b.step*0.0001
+    if !accepted {
+        b.step *= 0.2
+        if b.step > 0.0 && bfgs_trial(mut b) { return }
+    }
+    let tol = b.control.reltol
+    let progress = value > b.control.abstol && (value-b.minimum).abs() > tol*(b.minimum.abs()+tol)
+    if accepted || (!progress && value.is_finite()) { b.minimum = value }
+    if accepted && progress { b.request = .Gradient }
+    else if b.restart < b.gradients && b.gradients < b.control.maxit {
+        b.restart = b.gradients
+        bfgs_direction(mut b)
+    } else { b.request = .Done }
+}
+
+pub fn minimize_bfgs(start: Vec<f64>, control: BfgsControl, objective: fn(Vec<f64>) -> Result<f64,Error>,
+        gradient: fn(Vec<f64>) -> Result<Vec<f64>,Error>) -> BfgsResult fails { Error } {
+    let b = bfgs_search(start,control)?
+    while b.request != .Done {
+        if b.request == .Objective {
+            let value = match objective(b.par) { .Ok(x) => x, .Err(e) => fail e.clone() }
+            bfgs_value(mut b,value)?
+        } else {
+            let g = match gradient(b.par) { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
+            bfgs_gradient(mut b,g)?
+        }
+    }
+    BfgsResult { par: b.par.clone(),value: b.minimum,evaluations: b.evaluations,gradients: b.gradients,
+        converged: control.maxit == 0 || b.gradients < control.maxit }
+}
+
+priv fn opt_vmmin(mut s: Runtime, mut p: OptProblem, start: Vec<f64>, control: Value) -> OptSolution fails { Error, Jump } {
+    let report = opt_count(opt_control(control,"REPORT",10.0)?,"REPORT")?
+    if report == 0 && p.maxiter > 0 { fail Error { message: "REPORT must be > 0 (method = \"BFGS\")" } }
+    let trace = opt_control(control,"trace",0.0)? != 0.0
+    let abstol = model_field(control,"abstol") ?? number(-std.f64.INFINITY)
+    if abstol.len() != 1 || abstol.is_na(0) { fail Error { message: "invalid 'abstol' value" } }
+    let scale = opt_recycle(model_field(control,"parscale") ?? Value {},start.len(),1.0)?
+    let initial = start.clone()
+    for i in 0..scale.len() {
+        if !scale[i].is_finite() || scale[i] == 0.0 { fail Error { message: "invalid 'parscale' value" } }
+        initial[i] /= scale[i]
+    }
+    let b = bfgs_search(initial,BfgsControl { maxit: p.maxiter,abstol: abstol.numeric_at(0),reltol: p.tolerance })?
+    let x = start.clone()
+    while b.request != .Done {
+        for i in 0..x.len() { x[i] = b.par[i]*scale[i] }
+        if b.request == .Objective {
+            let value = opt_value(mut s,mut p,x)?
+            bfgs_value(mut b,value)?
+            if trace && b.evaluations == 1 { emit_output(mut s,sprintf([string("initial  value %f \n"),number(value)])?.text(0))? }
+        } else {
+            let g: Vec<f64> = []
+            if p.gradient.kind == .Null {
+                for i in 0..x.len() {
+                    let h = p.steps[i]
+                    x[i] = (b.par[i]+h)*scale[i]
+                    let plus = opt_scalar(mut s,p.f,opt_input(p,x))?/p.scale
+                    x[i] = (b.par[i]-h)*scale[i]
+                    let minus = opt_scalar(mut s,p.f,opt_input(p,x))?/p.scale
+                    x[i] = b.par[i]*scale[i]
+                    g.push((plus-minus)/(2.0*h))
+                }
+            } else {
+                g = opt_gradient(mut s,mut p,x)?
+                for i in 0..g.len() { g[i] *= scale[i] }
+            }
+            bfgs_gradient(mut b,g)?
+            if trace && b.gradients%report == 0 {
+                emit_output(mut s,sprintf([string("iter%4d value %f\n"),integer(b.gradients.to_i64()),number(b.minimum)])?.text(0))?
+            }
+        }
+    }
+    let converged = p.maxiter == 0 || b.gradients < p.maxiter
+    if trace && p.maxiter > 0 {
+        emit_output(mut s,sprintf([string("final  value %f \n"),number(b.minimum)])?.text(0))?
+        emit_output(mut s,if converged { "converged\n" } else { "stopped after ${b.gradients} iterations\n" })?
+    }
+    for i in 0..x.len() { x[i] = b.par[i]*scale[i] }
+    p.calls = b.evaluations
+    p.gradients = b.gradients
+    OptSolution { x,value: b.minimum,iterations: b.gradients,converged }
+}

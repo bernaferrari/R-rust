@@ -91,7 +91,7 @@ priv fn s3_lookup(mut s: Runtime, scope: u64, key: str) -> Option<Value> fails {
         let method = lookup_symbol(mut s, 0, key, false)?
         if method.kind is .Closure | .Builtin { return .Some(move method) }
     }
-    if key is "close.connection" | "close.txtProgressBar" {
+    if key is "close.connection" | "close.txtProgressBar" | "close.winProgressBar" {
         return .Some(lookup_symbol(mut s, 2, key, true)?)
     }
     .None

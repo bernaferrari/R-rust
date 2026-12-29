@@ -81,6 +81,10 @@ priv fn guest_which(fs: Files, commands: Value) -> Value fails { Error } {
         let command = commands.text(i)
         let result = ""
         if !command.is_empty() && !commands.is_na(i) {
+            if program_path(fs,command,fs.variables) is .Some(path) {
+                out.strings.push(path)
+                continue
+            }
             for root in paths.split(":") {
                 let path = if command.contains("/") || root.is_empty() { command.clone() } else { std.path.join(root,command) }
                 if entry_id(fs,path) is .Some(id) && !fs.entries[id].directory && (fs.entries[id].mode & 73) != 0 {

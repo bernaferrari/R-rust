@@ -50,6 +50,10 @@ priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, 
         let params = Value { kind: .List, pairlist: true, names: ["con", "type", "..."], items: [Value { kind: .Missing }, string("rw"), Value { kind: .Missing }] }
         let body = as_call([Value { kind: .Builtin, strings: ["close.connection"] }, symbol("con"), symbol("type")], [])?
         build_function(mut s, 2, params, body)?
+    } else if name == "close.winProgressBar" {
+        let params = Value { kind: .List, pairlist: true, names: ["con","..."], items: [Value { kind: .Missing },Value { kind: .Missing }] }
+        let body = as_call([Value { kind: .Builtin, strings: [name.clone()] },symbol("con")],[])?
+        build_function(mut s,2,params,body)?
     } else if name == "close.txtProgressBar" {
         eval_text(mut s,2,"function(con, ...) { con$$kill(); invisible(NULL) }")?
     } else if name == "quantile" {

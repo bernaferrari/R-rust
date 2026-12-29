@@ -27,9 +27,9 @@ priv fn opt_counts(calls: u64, gradients: u64, no_gradient: bool) -> Value {
 priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let call = opt_driver_args(name,args,names)?
     let port = name == "nlminb"
-    let nlm = name == "nlm"
+    if name == "nlm" { return nlm_minimize(mut s,env,call)? }
     let constrained = name == "constrOptim"
-    let key = if port { "start" } else if nlm { "p" } else if constrained { "theta" } else { "par" }
+    let key = if port { "start" } else if constrained { "theta" } else { "par" }
     let start = opt_require(call,key)?
     let n = start.len()
     if !opt_finite(start) || n == 0 { fail Error { message: "invalid initial parameters" } }
@@ -37,7 +37,7 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     if !(c.kind is .Null | .List) { fail Error { message: "'control' must be a list" } }
     let method = opt_string(call,"method",if name == "optim" { "Nelder-Mead" } else { "BFGS" })
     if !(method is "BFGS" | "Nelder-Mead" | "Brent" | "L-BFGS-B" | "CG" | "SANN") { fail Error { message: "unsupported optimization method '$method'" } }
-    let f = objective(mut s,env,call,if nlm || constrained { "f" } else if port { "objective" } else { "fn" })?
+    let f = objective(mut s,env,call,if constrained { "f" } else if port { "objective" } else { "fn" })?
     let gradient = opt_callback(mut s,env,call,if port { "gradient" } else if constrained { "grad" } else { "gr" })?
     let hessian = if port { opt_callback(mut s,env,call,"hessian")? } else { Value {} }
     let lower = opt_recycle(call.params.lookup("lower") ?? Value {},n,-std.f64.INFINITY)?
@@ -51,15 +51,14 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
         if lower[j].is_finite() || upper[j].is_finite() { bounded = true }
     }
     let scale = opt_control(c,"fnscale",1.0)?
-    let limit = if nlm { opt_number(call,"iterlim",100.0) } else if port { opt_control(c,"iter.max",150.0)? }
-        else { opt_control(c,"maxit",if method == "SANN" { 10000.0 } else if method == "Nelder-Mead" { 500.0 } else { 100.0 })? }
+    let limit = opt_control(c,"maxit",if method == "SANN" { 10000.0 } else if method == "Nelder-Mead" { 500.0 } else { 100.0 })?
     let maxiter = opt_count(limit,"maxit")?
-    let tolerance = opt_control(c,if port { "rel.tol" } else { "reltol" },if port || nlm { 1e-10 } else { 1.4901161193847656e-8 })?
+    let tolerance = opt_control(c,"reltol",1.4901161193847656e-8)?
     let gradtol = opt_number(call,"gradtol",opt_control(c,"pgtol",1e-8)?)
     if scale == 0.0 || tolerance <= 0.0 || !gradtol.is_finite() || gradtol < 0.0 {
         fail Error { message: "invalid optimization controls" }
     }
-    let steps = opt_recycle(model_field(c,"ndeps") ?? Value {},n,if nlm || port { 1e-5 } else { 0.001 })?
+    let steps = opt_recycle(model_field(c,"ndeps") ?? Value {},n,0.001)?
     for h in steps { if !h.is_finite() || h <= 0.0 { fail Error { message: "invalid 'ndeps'" } } }
     let p = OptProblem { f, gradient, hessian, labels: start.names.clone(), scale, steps, lower, upper, maxiter, tolerance, gradtol,
         alpha: opt_control(c,"alpha",1.0)?, beta: opt_control(c,"beta",0.5)?, gamma: opt_control(c,"gamma",2.0)? }
@@ -84,31 +83,22 @@ priv fn opt_minimize(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
         }
         let best = opt_brent(mut s,p.f,p.lower[0],p.upper[0],tolerance,scale)?
         OptSolution { x: [best.x], value: best.y, converged: true }
+    } else if name == "optim" && method == "BFGS" && !bounded {
+        opt_vmmin(mut s,mut p,start.nums,c)?
     } else if maxiter == 0 {
         OptSolution { x: start.nums.clone(), value: opt_value(mut s,mut p,start.nums)?, converged: true }
     } else if simplex { opt_simplex(mut s,mut p,start.nums)? }
     else if method == "SANN" { opt_anneal(mut s,mut p,start.nums,c)? }
     else {
-        let algorithm = if bounded && !port { "L-BFGS-B" } else { method.clone() }
+        let algorithm = if bounded { "L-BFGS-B" } else { method.clone() }
         opt_quasi_newton(mut s,mut p,start.nums.clone(),algorithm,c)?
     }
     let solution = opt_input(p,fit.x)
     let value = number(fit.value*scale)
-    let iterations = integer(fit.iterations.to_i64())
     let status = integer(if fit.converged { 0 } else { 1 })
     let counts = opt_counts(p.calls,p.gradients,simplex || method == "Brent" || method == "SANN")
     if method == "Brent" { counts.mark_na(0) }
-    if port {
-        let message = if fit.converged { "X-convergence (3)" } else { "iteration limit reached without convergence (10)" }
-        return Value { kind: .List, names: ["par","objective","convergence","iterations","evaluations","message"],
-            items: [solution,value,status,iterations,counts,string(message)] }
-    }
-    let out = if nlm {
-        Value { kind: .List, names: ["minimum","estimate","gradient","code","iterations"],
-            items: [value,solution,Value { kind: .Double, nums: fit.gradient.clone() },integer(if fit.converged { 1 } else { 4 }),iterations] }
-    } else {
-        Value { kind: .List, names: ["par","value","counts","convergence","message"], items: [solution,value,counts,status,Value {}] }
-    }
+    let out = Value { kind: .List, names: ["par","value","counts","convergence","message"], items: [solution,value,counts,status,Value {}] }
     if opt_number(call,"hessian",0.0) != 0.0 { model_add(mut out,"hessian",opt_hessian(mut s,mut p,fit.x)?) }
     out
 }

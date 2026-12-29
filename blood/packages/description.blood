@@ -29,8 +29,9 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
     }
     for pkg in standard_packages() {
         let root = std.path.join(PACKAGE_LIBRARY,pkg)
-        if entry_id(s.heap.files,root).is_some() { continue }
-        let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 })
+        if entry_id(s.heap.files,root).is_some() {
+            if !directory_exists(s.heap.files,root) || entry_id(s.heap.files,"$root/DESCRIPTION").is_some() { continue }
+        } else { let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 }) }
         let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
         file_cat(mut s.heap.files,std.path.join(root,"DESCRIPTION"),description,false)?
         if pkg == "datasets" {

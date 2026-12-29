@@ -1,0 +1,83 @@
+namespace rblood
+
+priv fn demo_titles(mut s: Runtime, root: str) -> Map<str,str> fails { Error } {
+    let titles: Map<str,str> = Map.new()
+    let index = "$root/Meta/demo.rds"
+    if entry_id(s.heap.files,index).is_some() {
+        let table = package_read_rds(mut s,index)?
+        if table.dim.len() == 2 && table.dim[1] >= 2 {
+            for i in 0..table.dim[0] { titles.insert(table.text(i),table.text(i+table.dim[0])) }
+        } else if table.items.len() >= 2 {
+            for i in 0..std.num.min(table.items[0].len(),table.items[1].len()) {
+                titles.insert(table.items[0].text(i),table.items[1].text(i))
+            }
+        }
+    } else if entry_id(s.heap.files,"$root/demo/00Index").is_some() {
+        for line in file_text(s.heap.files,"$root/demo/00Index")?.lines() {
+            let i: u64 = 0
+            while i < line.len() && !(line.byte(i) is ' ' | '\t') { i += 1 }
+            if i > 0 && i < line.len() { titles.insert(line[0..i].clone(),line[i..].trim().clone()) }
+        }
+    }
+    titles
+}
+
+priv fn run_demo(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    package_library_setup(mut s)?
+    let slots = match_evaluated(["topic","package","lib.loc","character.only","verbose","type","echo","ask","encoding"],args,names)?
+    let topic = lookup_option(args,slots[0],Value {})
+    let packages = lookup_option(args,slots[1],Value {})
+    let mode = lookup_option(args,slots[5],string("console"))
+    if mode.len() == 0 || !(mode.text(0) is "console" | "html") { fail Error { message: "invalid demo type" } }
+    let paths = package_paths(s,args,names,2)
+    let choices = if packages.kind == .Null { package_attached(s) } else { packages.strings.clone() }
+    if packages.kind == .Null && !slots[0].is_none() {
+        for pkg in standard_packages() { if !choices.contains(pkg) { choices.push(pkg.clone()) } }
+    }
+    let columns = Vec.from_fn(4) { _ => Value { kind: .Character } }
+    let selected = ""
+    for pkg in choices {
+        let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
+        let dir = "$root/demo"
+        if !directory_exists(s.heap.files,dir) { continue }
+        let titles = if slots[0].is_none() { demo_titles(mut s,root)? } else { Map.new() }
+        for file in package_dir_files(s.heap.files,dir) {
+            let lower = std.text.lower(file)
+            if !lower.ends_with(".r") && !lower.ends_with(".s") && !lower.ends_with(".q") { continue }
+            let item = vignette_stem(file)
+            if slots[0].is_none() {
+                columns[0].strings.push(pkg.clone())
+                columns[1].strings.push(std.path.parent(root) ?? "")
+                columns[2].strings.push(item.clone())
+                columns[3].strings.push(titles.lookup(item) ?? "")
+            } else if topic.len() == 1 && item == topic.text(0) {
+                if selected.is_empty() { selected = "$dir/$file" }
+                else { signal(mut s,"warning","Demo for topic '$item' found more than once, using '$selected'")? }
+            }
+        }
+    }
+    if slots[0].is_none() {
+        let db = package_table(columns,["Package","LibPath","Item","Title"],"packageIQR")?
+        return Value { kind: .List,classes: ["packageIQR"],names: ["title","header","results","footer"],items: [string("Demos"),Value {},db.items[0].clone(),Value {}] }
+    }
+    if topic.len() != 1 || topic.is_na(0) { fail Error { message: "invalid demo topic" } }
+    let key = topic.text(0)
+    if selected.is_empty() { fail Error { message: "No demo found for topic '$key'" } }
+    let echo = condition_true(lookup_option(args,slots[6],logical(true)))?
+    let ask = lookup_option(args,slots[7],s.options.lookup("demo.ask") ?? logical(false))
+    let previous = s.options.lookup("device.ask.default")
+    defer {
+        if previous is .Some(saved) { s.options.insert("device.ask.default",saved.clone()) }
+        else { let _ = s.options.remove("device.ask.default") }
+    }
+    s.options.insert("device.ask.default",if ask.kind == .Character && ask.text(0) == "default" { logical(false) } else { ask })
+    if echo { emit_output(mut s,"\n\ndemo($key)\n")? }
+    let encoding = lookup_option(args,slots[8],string("UTF-8"))
+    language_builtin(mut s,env,"source",[string(selected),logical(echo),encoding],["file","echo","encoding"])?
+}
+
+test "demo discovers installed scripts and restores options on failure" {
+    let s = Session.new()
+    let _ = s.run("dir.create('lib/plots/demo',recursive=TRUE); writeLines(c('Package: plots','Version: 1.0'),'lib/plots/DESCRIPTION'); writeLines('dots   Dot plots','lib/plots/demo/00Index'); writeLines('demo_value <- 6*7','lib/plots/demo/dots.R'); x <- demo(package='plots',lib.loc='lib'); stopifnot(x[['results']][1,4]=='Dot plots'); demo(dots,package='plots',lib.loc='lib',echo=FALSE); stopifnot(demo_value==42)")?
+    let _ = s.run("options(device.ask.default=TRUE); writeLines('stop(\"broken\")','lib/plots/demo/bad.R'); name <- 'bad'; stopifnot(inherits(try(demo(name,package='plots',lib.loc='lib',character.only=TRUE,ask=FALSE),silent=TRUE),'try-error'),getOption('device.ask.default'))")?
+}

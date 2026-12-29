@@ -1,0 +1,8 @@
+namespace rblood
+
+test "registered screen interfaces keep their units and create guest bitmap files" {
+    let s = Session.new()
+    let _ = s.run(".External2(grDevices:::C_X11,'',4,3,12,1,'true',256,'white','white',NULL,NA_integer_,0,0,'',0,0,'',NULL); stopifnot(all(dev.size()==c(4,3))); dev.off()")?
+    let _ = s.run(".External(grDevices:::C_Quartz,'png','chart.png',4,3,12,'',TRUE,'','white','white',72); stopifnot(all(dev.size('px')==c(288,216))); plot(1); dev.off(); stopifnot(identical(as.integer(readBin('chart.png','raw',4)),c(137L,80L,78L,71L)))")?
+    let _ = s.run(".External(grDevices:::C_devCairo,'graph.bmp',9L,288,216,12,'white',NA,0,100,'',300,NULL); plot(1); dev.off(); stopifnot(rawToChar(readBin('graph.bmp','raw',2))=='BM')")?
+}

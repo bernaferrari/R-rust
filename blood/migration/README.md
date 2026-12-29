@@ -2,10 +2,11 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 517 unit tests, and both
-release builds. The CLI accepted commands at browser stops and showed the
-updated local variable after stepping. Lint reported 120 warnings and no
-errors. Of those warnings, 102 concern public embedding APIs without CLI
+Blood 0.0.25 passed `blood check --all-errors` and both release builds.
+All 540 unit tests passed, including 122 cached results. The CLI accepted
+commands at browser stops and showed the updated local variable after
+stepping. Lint reported 123 warnings and no errors. Of those warnings, 105
+concern public embedding APIs without CLI
 callers, 11 concern cloning in loops and seven concern error handling.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
@@ -19,14 +20,30 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 106 of 110 runtime fixture scripts and 42 of 69
-upstream scripts with exit status zero. Four of the latter exited early on
-the offline DNS check. These counts measure script exits with no preloaded
-harness and a 28-second per-script timeout. They do not compare output.
+The standalone CLI completed 106 of 110 runtime fixture scripts and 46 of 69
+upstream scripts with exit status zero. Five of the latter exited early on
+offline checks, including the CRAN mirror probe. The CLI ran without a
+preloaded harness and with a 28-second timeout per script. These counts
+measure exit status only.
 The upstream `utf8-regex.R` script completes, including named captures,
 matrix extraction and replacement. `utf8.R` exceeds the default five million
 steps and completes with `--max-steps 25000000`. The `reg-IO2.R` script
 also completes with `--import ../r-source/tests/WinUnicode.dat /WinUnicode.dat`.
+
+The unmodified `demos2.R` completes when supplied with the five demo
+scripts. Run this command from the Blood package with a local source tree.
+
+```sh
+./rblood \
+  --import-dir ../r-source/src/library/graphics/demo /rport/builtin-library/graphics/demo \
+  --import-dir ../r-source/src/library/stats/demo /rport/builtin-library/stats/demo \
+  ../r-source/tests/demos2.R
+```
+
+The demo run exercises family link lookup, linear and generalized linear
+model diagnostic plots, expression replacement in function bodies, and the
+helical valley and Rosenbrock minimizations. A successful run exercises the
+plot commands without comparing rendered pages with GNU graphics devices.
 
 The upstream `primitives.R` script completes. It checks S3 dispatch, base
 primitive enumeration, S4 registration and argument names. The strict beta
@@ -52,7 +69,20 @@ Two more scripts pass in embedded tests with their required inputs, the
 GNU bytecode string fixture and a guest directory for compiled closures.
 The LOESS generator also runs with its R source imported into the guest
 filesystem. Its 13 output vectors match the checked-in kernel JSON within
-4e-16. The BFGS oracle still requires a GNU R shared library.
+4e-16. The [BFGS fixture harness](../optimization/vmmin_tests.blood)
+registers a Blood implementation of the fixture callbacks with the guest
+loader. It runs the original R driver, checks the returned optimum, and
+compares all six outputs with `optim` on the same objective. Both paths
+share the search algorithm. This comparison checks the two callback
+interfaces and cannot independently establish numerical parity with GNU R.
+
+The [command harness](../io/programs_tests.blood) registers a Blood
+equivalent of the external command used by `test-system.R`. It uses
+virtual time for delays. The standard CLI session has no test commands.
+`reg-win.R` exercises headless graphics, shared progress handles, hexadecimal
+formatting and binary downloads. `reg-packages.R` now creates package trees
+from S4 declarations and checks the generated files before requesting
+`R CMD build`, which remains unavailable in the guest shell.
 
 Registered stats routines now dispatch by symbol. Previously the k-means
 handler intercepted unrelated C and Fortran calls. The LOESS tests compare
@@ -139,7 +169,7 @@ checks skipped for Blood-only changes per `blood/AGENTS.md`):
 | Surface | Reference entries | Routed in Blood | Remaining source gaps |
 | --- | ---: | ---: | --- |
 | GNU internal functions | 561 | 559 (99.6%) | [2 Windows-only names](remaining-internal.tsv) |
-| Package routines | 445 | 395 (88.8%) | [50 fork/TclTk/GUI/process/HTTPD entries](remaining-native.tsv) |
+| Package routines | 445 | 397 (89.2%) | [48 fork/TclTk/GUI/process/HTTPD entries](remaining-native.tsv) |
 | Previously absent public primitives | 20 | 20 (100%) | Routed and validated via `blood test` + `./verify` |
 
 For internals, the scan matched every name in [the catalog](../eval/catalog.blood)
@@ -154,11 +184,12 @@ These counts measure dispatch coverage. They do not establish behavior parity.
 
 For package routines, the scan strictly matched `(package, interface, symbol, arity)` in
 [the standard routine table](../routines/catalog.blood) against [native.tsv](native.tsv).
-100% of `stats`, `methods`, `graphics`, `splines` and `datasets` registrations are now
-present in pure Blood. The 50 unmatched registrations are exclusively non-portable host
-surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 4 in `utils`
-(GUI editors/viewers), 4 in `tools` (`ps_kill`, `ps_priority`,
-`startHTTPD`, `stopHTTPD`) and 2 in `grDevices` (`Quartz`, `X11`).
+The table covers every listed registration for `stats`, `methods`, `graphics`,
+`grDevices`, `splines` and `datasets`. The [device adapters](../routines/grdevices.blood)
+route X11 and Quartz to headless screens and translate bitmap parameters
+into guest file operations. The 48 unmatched entries comprise 20 in
+`parallel` for fork and file descriptor IPC, 20 in `tcltk`, four in `utils`
+for GUI editors and viewers, and four in `tools` for processes and HTTP.
 
 ### Newly added Blood modules in this pass
 
@@ -177,7 +208,7 @@ surfaces: 20 in `parallel` (POSIX fork/fd IPC), 20 in `tcltk`, 4 in `utils`
 | SEXP and streams | [Pairlist cell streams](../sexp/cell_stream.blood), promise and dots attributes, binding metadata, graph references and [cyclic attribute archives](../sexp/attribute_graph.blood) | The direct host reader handles dotted pairlist roots. Dense evaluator lists cannot preserve every nested improper tail or arbitrary cycle. Live resources need reconstruction. |
 | ALTREP | [Shared writable guest mappings](../altrep/mapped_writes.blood), registered classes, [lazy windows](../altrep/windows.blood), scalar run transforms and [bounded reductions](../altrep/reduce.blood) | General operations can still require dense expansion. Version 3 custom streams require a matching reader. Guest mappings do not expose host pointers. |
 | Numerics | [Complex QR](../numeric/complex_qr.blood), [complex SVD](../numeric/complex_svd.blood), [linear systems](../numeric/lapack.blood), [B-splines](../learning/bspline.blood), [stream jumps](../random/streams.blood) and rank samplers | Compare numerical tolerances, pivots, basis phases, degenerate inputs, tails and seeded draws. Sparse spline designs and many stats routines remain open. |
-| Graphics | [Recorded drawing commands](../graphics/display.blood), [graphics wrappers](../routines/graphics.blood), HCL, convex hulls, SVG, PDF and PostScript | Complete device operations, bitmap output, interactive events, font metrics, transforms and display list fidelity. |
+| Graphics | [Recorded drawing commands](../graphics/display.blood), [graphics wrappers](../routines/graphics.blood), HCL, convex hulls, SVG, PDF, PostScript, PNG, BMP and headless screens | Complete device operations, additional bitmap formats, interactive events, font metrics, transforms and display list fidelity. |
 | Guest I/O | [Session input, timing and compression](../io/portable.blood), [path search](../io/glob.blood), raw search, file times and command arguments | Extend archive connections, time limits, locale and timezone support. Network, subprocess and GUI APIs need explicit host integration. |
 
 ## Original inventory

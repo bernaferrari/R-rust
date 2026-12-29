@@ -426,8 +426,9 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
     let names: Vec<str> = []
     let arg_exprs: Vec<Option<u64>> = []
     let binding_call = name is "cbind" | "rbind"
-    let loading = name is "library" | "require"
-    let character_only = if loading && argument(call.names,"character.only",std.u64.MAX) is .Some(k) {
+    let loading = name is "library" | "require" | "demo"
+    let character_pos = if name == "demo" { 3 } else { std.u64.MAX }
+    let character_only = if loading && argument(call.names,"character.only",character_pos) is .Some(k) {
         condition_true(eval(mut s,env,call.args[k+1])?)?
     } else { false }
     for i in 1..call.args.len() {
@@ -454,11 +455,20 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             fail Error { message: "argument $i is empty" }
         }
         let label = call.names[i - 1].clone()
-        if name == "model.extract" && i == 2 && child.kind is .Symbol {
+        if (label == "link" || (i == 1 && label.is_empty())) && (child.kind is .Symbol | .Quoted) && family_link_symbol(name,child.text) {
             args.push(string(child.text))
-        } else if loading && label == "character.only" {
+        } else if name == "model.extract" && i == 2 && child.kind is .Symbol {
+            args.push(string(child.text))
+        } else if loading && (label == "character.only" || (name == "demo" && i == 4 && label.is_empty())) {
             args.push(logical(character_only))
-        } else if loading && !character_only && (label == "package" || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
+        } else if name == "demo" && !character_only && (label == "topic" || (i == 1 && label.is_empty())) &&
+            child.kind == .Call && child.args.len() == 3 && (s.code[child.args[0]].text is "::" | ":::") {
+            args.push(string(s.code[child.args[2]].text))
+            names.push("topic")
+            args.push(string(s.code[child.args[1]].text))
+            names.push("package")
+            continue
+        } else if loading && !character_only && (label == (if name == "demo" { "topic" } else { "package" }) || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
             args.push(string(child.text))
         } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)

@@ -1,6 +1,4 @@
 package	interface	binding	symbol	arity	rlevel_files	rlevel_example
-grDevices	External	C_Quartz	Quartz	11	0	-
-grDevices	External	C_X11	X11	18	0	-
 parallel	Call	C_mc_affinity	mc_affinity	1	0	-
 parallel	Call	C_mc_children	mc_children	0	0	-
 parallel	Call	C_mc_cleanup	mc_cleanup	3	0	-

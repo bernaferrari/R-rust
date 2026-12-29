@@ -1,0 +1,152 @@
+namespace rblood
+
+priv fn package_dir_files(fs: Files, dir: str) -> Vec<str> {
+    let prefix = if dir == "/" { "/" } else { "$dir/" }
+    let files: Vec<str> = []
+    for path in fs.names.keys_view() {
+        if !path.starts_with(prefix) || directory_exists(fs,path) { continue }
+        let name = path[prefix.len()..]
+        if !name.contains("/") && !name.starts_with(".") { files.push(name.clone()) }
+    }
+    files.sort()
+    files
+}
+
+priv fn vignette_directive(lines: Vec<str>, field: str, fallback: str) -> str {
+    let marker = "\\Vignette$field{"
+    for line in lines {
+        let .Ok(i) = try line.find(marker) else { continue }
+        let rest = line[i+marker.len()..]
+        if (try rest.find("}")) is .Ok(j) { return rest[0..j].trim().clone() }
+    }
+    fallback.clone()
+}
+
+priv fn vignette_stem(path: str) -> str {
+    let file = gnu_basename(path)
+    let i = file.len()
+    while i > 0 {
+        i -= 1
+        if file.byte(i) == '.' && i > 0 { return file[0..i].clone() }
+    }
+    file
+}
+
+priv fn package_vignettes(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    package_library_setup(mut s)?
+    let slots = match_evaluated(["package","dir","subdirs","lib.loc","output","source","check"],args,names)?
+    let root = if slots[0] is .Some(i) {
+        if args[i].len() != 1 { fail Error { message: "argument 'package' must be of length 1" } }
+        let pkg = args[i].text(0)
+        let .Some(path) = package_root(s,pkg,package_paths(s,args,names,3)) else { fail Error { message: "there is no package called '$pkg'" } }
+        path
+    } else if slots[1] is .Some(i) {
+        canonical(s.heap.files,args[i].text(0))
+    } else { fail Error { message: "you must specify 'package' or 'dir'" } }
+    if !directory_exists(s.heap.files,root) { fail Error { message: "directory '$root' does not exist" } }
+    let dirs = lookup_option(args,slots[2],Value {})
+    let subdirs: Vec<str> = if dirs.kind == .Null { [if slots[0].is_some() { "doc" } else { "vignettes" }] } else { dirs.strings.clone() }
+    let dir = ""
+    for sub in subdirs {
+        let path = canonical(s.heap.files,std.path.join(root,sub))
+        if directory_exists(s.heap.files,path) { dir = move path; break }
+    }
+    if dir.is_empty() { return Value {} }
+    let fields = if entry_id(s.heap.files,"$root/DESCRIPTION").is_some() { package_description(s.heap.files,root)? } else { Map.new() }
+    let default_encoding = fields.lookup("Encoding") ?? ""
+    let files = package_dir_files(s.heap.files,dir)
+    let docs = Value { kind: .Character }
+    let topics = Value { kind: .Character }
+    let engines = Value { kind: .Character }
+    let patterns = Value { kind: .Character }
+    let encodings = Value { kind: .Character }
+    let outputs = Value { kind: .Character }
+    let sources = Value { kind: .List }
+    let messages = Value { kind: .Character }
+    let output = io_flag(args,names,"output",4,false)
+    let source = io_flag(args,names,"source",5,false)
+    for file in files {
+        let lower = std.text.lower(file)
+        let sweave = lower.ends_with(".rnw") || lower.ends_with(".snw") || lower.ends_with(".rtex") || lower.ends_with(".stex")
+        if !sweave && !lower.ends_with(".rmd") && !lower.ends_with(".rhtml") && !lower.ends_with(".rasis") { continue }
+        let path = "$dir/$file"
+        let lines = file_text(s.heap.files,path)?.lines()
+        let engine = vignette_directive(lines,"Engine",if sweave { "utils::Sweave" } else { "" })
+        if engine.is_empty() {
+            messages.strings.push("No vignette engine was specified for '$file'")
+            continue
+        }
+        let encoding = vignette_directive(lines,"Encoding",if lines.contains("%\\SweaveUTF8") { "UTF-8" } else { default_encoding })
+        let topic = vignette_stem(file)
+        docs.strings.push(path.clone())
+        topics.strings.push(topic.clone())
+        engines.strings.push(engine)
+        patterns.strings.push(if sweave { "[.][RrSs](nw|tex)$$" } else { "[.]${file[topic.len()+1..]}$$" })
+        encodings.names.push(path.clone())
+        if encoding.is_empty() { append_na(mut encodings) } else { encodings.strings.push(encoding) }
+        if output {
+            let product = ""
+            for ext in ["pdf","html","htm"] {
+                if files.contains("$topic.$ext") { product = "$dir/$topic.$ext"; break }
+            }
+            outputs.strings.push(product)
+        }
+        if source {
+            let scripts = Value { kind: .Character }
+            for other in files {
+                if other == "$topic.R" || other == "$topic.r" || (other.starts_with("$topic-") && other.ends_with(".R")) {
+                    scripts.strings.push("$dir/$other")
+                }
+            }
+            sources.names.push(path.clone())
+            sources.items.push(move scripts)
+        }
+    }
+    let result = Value { kind: .List,classes: ["pkgVignettes"],
+        names: ["docs","names","engines","patterns","encodings","dir","pkgdir","msg"],
+        items: [docs,topics,engines,patterns,encodings,string(dir),string(root),messages] }
+    if output { result.names.push("outputs"); result.items.push(move outputs) }
+    if source { result.names.push("sources"); result.items.push(move sources) }
+    result
+}
+
+priv fn installed_vignettes(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    package_library_setup(mut s)?
+    let slots = match_evaluated(["package","lib.loc","all"],args,names)?
+    let paths = package_paths(s,args,names,1)
+    let packages = lookup_option(args,slots[0],Value {})
+    let inventory = if packages.kind == .Null { package_inventory(s,paths) } else { packages.strings.clone() }
+    let labels = Value { kind: .Character,strings: ["Package","Dir","Topic","File","Title","R","PDF"] }
+    let rows: Vec<Vec<str>> = []
+    for pkg in inventory {
+        let .Some(root) = package_root(s,pkg,paths) else { fail Error { message: "there is no package called '$pkg'" } }
+        let index = "$root/Meta/vignette.rds"
+        if !directory_exists(s.heap.files,"$root/doc") || entry_id(s.heap.files,index).is_none() { continue }
+        let entries = package_read_rds(mut s,index)?
+        let files = package_field(entries,"File")
+        let titles = package_field(entries,"Title")
+        let scripts = package_field(entries,"R")
+        let pdfs = package_field(entries,"PDF")
+        let base = rows.len()
+        for i in 0..files.len() {
+            let file = gnu_basename(files.text(i))
+            let title = if i < titles.len() { titles.text(i) } else { "" }
+            let r = if i < scripts.len() { scripts.text(i) } else { "" }
+            let pdf = if i < pdfs.len() { pdfs.text(i) } else { "" }
+            let topic = vignette_stem(if !r.is_empty() { r } else if !pdf.is_empty() { pdf } else { file })
+            let j = rows.len()
+            rows.push([pkg.clone(),root.clone(),topic,file,title,r,pdf])
+            while j > base && rows[j][4] < rows[j-1][4] { let prev = rows[j-1].clone(); rows[j-1] = rows[j].clone(); rows[j] = move prev; j -= 1 }
+        }
+    }
+    let result = Value { kind: .Character,dim: [rows.len(),labels.len()] }
+    for col in 0..labels.len() { for row in rows { result.strings.push(row[col].clone()) } }
+    result.attrs.insert("dimnames",Value { kind: .List,items: [Value {},labels] })
+    result
+}
+
+test "package vignettes distinguish source files, products and installed indices" {
+    let s = Session.new()
+    let _ = s.run("dir.create('proj/vignettes',recursive=TRUE); writeLines('Intro','proj/vignettes/a.Rnw'); file.create('proj/vignettes/a.pdf','proj/vignettes/a.R'); v <- tools::pkgVignettes(dir='proj',source=TRUE,output=TRUE); stopifnot(inherits(v,'pkgVignettes'), v[['engines']]=='utils::Sweave', basename(v[['outputs']])=='a.pdf', basename(v[['sources']][[1]])=='a.R')")?
+    let _ = s.run("dir.create('lib/demoPkg/doc',recursive=TRUE); dir.create('lib/demoPkg/Meta'); writeLines(c('Package: demoPkg','Version: 1.0'),'lib/demoPkg/DESCRIPTION'); saveRDS(data.frame(File=c('b.Rnw','a.Rnw'),Title=c('Beta','Alpha'),PDF=c('b.pdf','a.pdf')),'lib/demoPkg/Meta/vignette.rds'); m <- tools::getVignetteInfo('demoPkg',lib.loc='lib'); stopifnot(identical(m[,'Topic'],c('a','b')))")?
+}
