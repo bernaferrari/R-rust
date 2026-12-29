@@ -497,6 +497,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if name == "summary" && !args.is_empty() && args[0].classes.contains("manova") {
         return stats_extended_builtin(mut s, env, "summary.manova", args, names)?
     }
+    if name == "summary" && !args.is_empty() && args[0].classes.contains("aovlist") {
+        return stats_extended_builtin(mut s, env, "summary.aovlist", args, names)?
+    }
     if name == "summary" && !args.is_empty() && args[0].classes.contains("aov") {
         return stats_extended_builtin(mut s, env, "summary.aov", args, names)?
     }

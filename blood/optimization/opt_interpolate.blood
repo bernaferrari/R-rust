@@ -59,14 +59,14 @@ priv fn opt_interp_values(data: Value, query: Value, deriv: u64) -> Value fails 
     for k in 0..query.len() {
         if query.is_na(k) { append_na(mut out); continue }
         let t = query.nums[k]
+        if method == "natural" && (t <= x[0] || t > x[n-1]) {
+            let j = if t <= x[0] { 0 } else { n-1 }
+            out.nums.push(if deriv == 0 { y[j]+m[j]*(t-x[j]) } else if deriv == 1 { m[j] } else { 0.0 })
+            continue
+        }
         if t < x[0] || t > x[n-1] {
             if method is "linear" | "constant" {
                 append_element(mut out,data.items[if t < x[0] { 4u64 } else { 5u64 }],0)
-                continue
-            }
-            if method == "natural" {
-                let j = if t < x[0] { 0 } else { n-1 }
-                out.nums.push(if deriv == 0 { y[j]+m[j]*(t-x[j]) } else if deriv == 1 { m[j] } else { 0.0 })
                 continue
             }
         }

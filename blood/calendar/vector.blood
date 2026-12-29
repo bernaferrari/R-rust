@@ -35,7 +35,7 @@ priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Err
     let indices = subscripts(index,n,src.items[5].names)?
     if single && (indices.len() != 1 || indices[0] >= n) {
         if index.kind == .Character && index.len() == 1 && !index.is_na(0) && src.names.contains(index.text(0)) {
-            fail Error { message: "subscript out of bounds; use x[, \"${index.text(0)}\"] to extract component" }
+            fail Error { message: "No element named \"${index.text(0)}\" found in x, did you mean x[, \"${index.text(0)}\"] instead?" }
         }
         fail Error { message: "subscript out of bounds" }
     }

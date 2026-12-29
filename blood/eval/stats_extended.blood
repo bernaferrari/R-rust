@@ -8,7 +8,7 @@ priv fn stats_extended_name(name: str) -> bool {
         "promax" | "loadings" | "oneway.test" | "drop1" | "add1" | "step" | "factanal" |
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
-        "stat.anova" | "summary.aov" | "model.tables" | "as.dendrogram" |
+        "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" |
         "dendrapply" | "read.ftable" | "estVar" | "SSD" | "ppr" |
         "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
         "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
@@ -1164,20 +1164,48 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "summary.aov" => {
             let fit = args[0]
-            let fitted = model_field(fit, "fitted.values")?
             let resid = model_field(fit, "residuals")?
             let n = resid.len()
             let rss = rss_of(resid)
-            let df_res = (n - 2).to_f64()
+            let df_res = if (try model_field(fit, "df.residual")) is .Ok(dfv) && dfv.len() > 0 {
+                dfv.numeric_at(0)
+            } else if n > 2 {
+                (n - 2).to_f64()
+            } else {
+                0.0
+            }
+            let rank: u64 = if (try model_field(fit, "rank")) is .Ok(rv) && rv.len() > 0 {
+                rv.numeric_at(0).to_u64()
+            } else { 1 }
+            let ms_res = if df_res > 0.0 { rss / df_res } else { std.f64.NAN }
+            if rank == 0 {
+                let fcol = missing(.Double)
+                let pcol = missing(.Double)
+                let tbl = Value {
+                    kind: .List, classes: ["anova", "data.frame"],
+                    names: ["Df", "Sum Sq", "Mean Sq", "F value", "Pr(>F)"],
+                    items: [
+                        Value { kind: .Double, nums: [df_res] },
+                        Value { kind: .Double, nums: [rss] },
+                        Value { kind: .Double, nums: [ms_res] },
+                        fcol,
+                        pcol,
+                    ],
+                }
+                tbl.attrs.insert("row.names", Value { kind: .Character, strings: ["Residuals"] })
+                return Value { kind: .List, classes: ["summary.aov", "listof"], items: [tbl] }
+            }
+            let fitted = model_field(fit, "fitted.values")?
             let m: f64 = 0.0
-            for i in 0..n { m += fitted.numeric_at(i) }
-            m /= n.to_f64()
+            if n > 0 {
+                for i in 0..n { m += fitted.numeric_at(i) }
+                m /= n.to_f64()
+            }
             let ess: f64 = 0.0
             for i in 0..n { let d = fitted.numeric_at(i) - m; ess += d * d }
             let ms_reg = ess
-            let ms_res = rss / df_res
-            let fval = ms_reg / ms_res
-            let pval = beta_probability(df_res / (df_res + fval), df_res * 0.5, 0.5, true).exp()
+            let fval = if df_res > 0.0 && ms_res > 0.0 { ms_reg / ms_res } else { std.f64.NAN }
+            let pval = if fval.is_finite() { beta_probability(df_res / (df_res + fval), df_res * 0.5, 0.5, true).exp() } else { std.f64.NAN }
             let fcol = number(fval); append_na(mut fcol)
             let pcol = number(pval); append_na(mut pcol)
             let tbl = Value {
@@ -1192,12 +1220,26 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 ],
             }
             let rn_label = "g"
-            let call_val = fit.attrs.lookup("call") ?? model_field(fit, "call")?
+            let call_val: Value = if fit.attrs.lookup("call") is .Some(cv) { cv }
+                else if (try model_field(fit, "call")) is .Ok(cv) { cv.clone() }
+                else { Value {} }
             if call_val.kind == .Language && call_val.items.len() >= 2 && call_val.items[1].kind == .Language && call_val.items[1].items.len() >= 3 {
                 rn_label = deparse_value(call_val.items[1].items[2])
             }
             tbl.attrs.insert("row.names", Value { kind: .Character, strings: [rn_label, "Residuals"] })
             return Value { kind: .List, classes: ["summary.aov", "listof"], items: [tbl] }
+        }
+        "summary.aovlist" => {
+            let obj = args[0]
+            let out_names: Vec<str> = []
+            let out_items: Vec<Value> = []
+            for i in 0..obj.items.len() {
+                let sname = obj.names.get_cloned(i) ?? "${i + 1}"
+                let item = stats_extended_builtin(mut s, env, "summary.aov", [obj.items[i].clone()], [""])?
+                out_names.push("Error: $sname")
+                out_items.push(move item)
+            }
+            return Value { kind: .List, classes: ["summary.aovlist", "listof"], names: out_names, items: out_items }
         }
         "model.tables" => {
             let fit = args[0]

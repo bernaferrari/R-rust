@@ -169,7 +169,7 @@ pub fn Law.valid(law: Law) -> bool {
         .Beta => a >= 0.0 && b >= 0.0,
         .Fisher | .Weibull => a > 0.0 && b > 0.0,
         .Poisson | .ChiSquare => a >= 0.0,
-        .Binomial => a >= 0.0 && a.is_finite() && a == a.floor() && b >= 0.0 && b <= 1.0,
+        .Binomial => a >= 0.0 && a == a.floor() && b >= 0.0 && b <= 1.0,
         .NegativeBinomial => if law.c >= 0.0 { a >= 0.0 && law.c.is_finite() } else { a >= 0.0 && b > 0.0 && b <= 1.0 },
         .Geometric => a > 0.0 && a <= 1.0,
         .Hypergeometric => a >= 0.0 && b >= 0.0 && law.c >= 0.0 && law.c <= a + b &&
@@ -264,6 +264,7 @@ pub fn Law.density(law: Law, x: f64) -> f64 {
         },
         .Poisson => prob_log_poisson(x,a),
         .Binomial => {
+            if a.is_infinite() { return if b == 0.0 { log_boundary(x == 0.0) } else { -std.f64.INFINITY } }
             if x > a { return -std.f64.INFINITY }
             prob_log_binomial(x,a,b)
         },
@@ -404,6 +405,7 @@ pub fn Law.probability(law: Law, q: f64, lower: bool) -> f64 {
         .Fisher => fisher_value(law,x,false,lower),
         .Poisson => gamma_probability(a, x + 1.0, !lower),
         .Binomial => {
+            if a.is_infinite() { return if b == 0.0 { log_boundary(lower) } else { log_boundary(!lower) } }
             if x >= a { return log_boundary(lower) }
             beta_probability(b, x + 1.0, a - x, !lower)
         },
@@ -552,6 +554,7 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             if log_1mx < -54.0 { return 1.0 }
             law.invert(above, false)
         },
+        .Binomial if a.is_infinite() => if b == 0.0 || below.is_infinite() { 0.0 } else { std.f64.INFINITY },
         .NegativeBinomial if b == 1.0 || a == 0.0 => 0.0,
         .Geometric if a == 1.0 => 0.0,
         _ => {
