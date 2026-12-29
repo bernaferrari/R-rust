@@ -16,8 +16,38 @@ priv struct Connection {
     timeout: u64 = 60
     pending: Vec<str> = []
     codec: str = ""
+    encoding: str = ""
     compressed: bool = false
     backing: Option<u64> = .None
+}
+
+priv fn decode_utf16_bytes(bytes: Vec<u8>, enc: str) -> Vec<u8> {
+    let le = if enc is "ucs-2be" | "ucs2be" | "utf-16be" { false }
+        else if enc is "ucs-2le" | "ucs2le" | "utf-16le" { true }
+        else if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff { false }
+        else { true }
+    let pos: u64 = 0
+    if bytes.len() >= 2 {
+        if le && bytes[0] == 0xff && bytes[1] == 0xfe { pos = 2 }
+        else if !le && bytes[0] == 0xfe && bytes[1] == 0xff { pos = 2 }
+    }
+    let out: Vec<u8> = []
+    while pos + 1 < bytes.len() {
+        let u1: u64 = if le { bytes[pos].to_u64() | (bytes[pos + 1].to_u64() << 8) }
+            else { (bytes[pos].to_u64() << 8) | bytes[pos + 1].to_u64() }
+        pos += 2
+        let cp = u1
+        if u1 >= 0xd800 && u1 <= 0xdbff && pos + 1 < bytes.len() {
+            let u2: u64 = if le { bytes[pos].to_u64() | (bytes[pos + 1].to_u64() << 8) }
+                else { (bytes[pos].to_u64() << 8) | bytes[pos + 1].to_u64() }
+            if u2 >= 0xdc00 && u2 <= 0xdfff {
+                cp = 0x10000 + ((u1 - 0xd800) << 10) + (u2 - 0xdc00)
+                pos += 2
+            }
+        }
+        for b in std.bytes.of_str(std.text.from_scalar(cp.to_u32())) { out.push(b) }
+    }
+    out
 }
 
 priv fn handle(fs: Files, v: Value) -> u64 fails { Error } {
@@ -81,6 +111,12 @@ priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
         target = fs.entries.len()
         fs.entries.push(FileEntry { bytes })
     }
+    if mode.starts_with("r") && (fs.connections[id].encoding is "ucs-2" | "ucs-2le" | "ucs2le" | "ucs-2be" | "ucs2be" | "utf-16" | "utf-16le" | "utf-16be") {
+        let decoded = decode_utf16_bytes(fs.entries[target].bytes, fs.connections[id].encoding)
+        fs.connections[id].backing = .Some(target)
+        target = fs.entries.len()
+        fs.entries.push(FileEntry { bytes: move decoded })
+    }
     fs.connections[id].mode = mode.clone()
     fs.connections[id].position = if append { fs.entries[target].bytes.len() } else { 0 }
     fs.connections[id].entry = .Some(target)
@@ -107,7 +143,7 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
         let enc_low = std.text.lower(enc)
         if !enc_low.is_empty() && !(enc_low is "native.enc" | "utf-8" | "utf8" | "ascii" | "latin1" | "latin-1" |
             "iso-8859-1" | "iso8859-1" | "cp1252" | "windows-1252" | "macroman" | "bytes" | "c" | "posix" |
-            "ucs-2" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "iso-8859-2" | "iso-8859-15") {
+            "ucs-2" | "ucs-2le" | "ucs-2be" | "ucs2le" | "ucs2be" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "iso-8859-2" | "iso-8859-15") {
             fail Error { message: "unsupported conversion from '$enc' to 'UTF-8'" }
         }
         let remote = (name is "file" | "url") && web_url(path)
@@ -121,7 +157,7 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
         if !mode.is_empty() { validate_connection_mode(mode)? }
         let filename = if name == "pipe" || remote { path.clone() } else { canonical(fs,path) }
         let codec = if remote { "url" } else if name == "url" { "file" } else { name.clone() }
-        fs.connections.push(Connection { path: filename, mode: "", compressed: (name is "gzfile" | "xzfile" | "bzfile"), codec: codec.clone() })
+        fs.connections.push(Connection { path: filename, mode: "", encoding: enc_low, compressed: (name is "gzfile" | "xzfile" | "bzfile"), codec: codec.clone() })
         if !mode.is_empty() {
             open_connection(mut fs,id,mode) catch {
                 Error { message,call } => {

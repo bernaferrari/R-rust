@@ -1525,6 +1525,12 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     return result
                 }
             }
+            if (name is "plot.new" | "frame" | "grid.newpage") && !s.device.active {
+                if s.options.lookup("device") is .Some(dev_opt) && dev_opt.kind is .Closure | .Builtin {
+                    let _ = invoke_values(mut s, env, dev_opt, [], [])?
+                    if !s.device.active { fail Error { message: "unable to start device" } }
+                }
+            }
             let result = graphics_builtin(mut s.device, mut s.heap.files, name, args, names)?
             s.visible = graphics_visible(name,args,names)
             return result

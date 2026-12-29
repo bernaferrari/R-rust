@@ -212,3 +212,13 @@ test "aov positional data, raw byte colnames in summary, dendrogram leaves, and 
     assert s.run("d <- as.dendrogram(hclust(dist(sin(1:7)))); dl <- d[[c(2, 1, 2)]]; inherits(dl, 'dendrogram') && is.leaf(dl) && identical(d, as.dendrogram(d)) && identical(order.dendrogram(dl), as.vector(dl))")?.nums == [1.0]
     assert s.run("X <- cbind(int = 1, c2 = c(2, 8, 3, 10), c3 = c(2, 5, 2, 2)); y <- c(2, 3, 5, 7); identical(names(Re(qr.coef(qr(X + 0i), y))), colnames(X))")?.nums == [1.0]
 }
+
+test "model.tables aovlist, backSpline decreasing knots, type.convert numerals, and invalid device fn" {
+    let s = Session.new()
+    assert s.run("d <- data.frame(blk = gl(2, 2), trt = factor(c('a','b','a','b')), y = c(1, 2, 3, 4)); is.list(model.tables(aov(y ~ trt + Error(blk), d))$$tables)")?.nums == [1.0]
+    assert s.run("require(splines); sp <- interpSpline(c(1, 2, 3, 4), c(10, 7, 5, 2)); dy <- diff(predict(backSpline(sp), c(3, 5, 7, 9))$$y); all(dy < 0)")?.nums == [1.0]
+    assert s.run("is.numeric(type.convert('0x1.ffa0000000001p-1', numerals = 'no.loss', as.is = FALSE))")?.nums == [1.0]
+    assert s.run("is.factor(type.convert('1234567890123456789', numerals = 'no.loss', as.is = FALSE))")?.nums == [1.0]
+    assert s.run("w <- FALSE; tryCatch(withCallingHandlers(type.convert('1234567890123456789', numerals = 'warn.loss', as.is = FALSE), warning = function(e) w <<- TRUE)); w")?.nums == [1.0]
+    assert s.run("graphics.off(); op <- options(device = function(...) {}); ok <- inherits(try(plot.new(), silent = TRUE), 'try-error'); options(op); ok")?.nums == [1.0]
+}

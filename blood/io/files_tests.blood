@@ -73,3 +73,9 @@ test "gzip connections store compressed bytes and append complete text" {
     assert io_call(mut fs,"isSeekable",[plain.clone()])?.nums == [1.0]
     assert io_call(mut fs,"seek",[plain])?.nums == [0.0]
 }
+
+test "UCS-2LE decoding strips BOM and handles UTF-16LE bytes" {
+    let raw: Vec<u8> = [0xff, 0xfe, 0x31, 0x00, 0x20, 0x00, 0x32, 0x00, 0x0d, 0x00, 0x0a, 0x00]
+    let decoded = decode_utf16_bytes(raw, "ucs-2le")
+    assert decoded == [0x31, 0x20, 0x32, 0x0d, 0x0a]
+}

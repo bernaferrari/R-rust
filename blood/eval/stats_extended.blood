@@ -1397,6 +1397,14 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "model.tables" => {
             let fit = args[0]
+            if fit.classes.contains("aovlist") {
+                let tbls = Value { kind: .List, names: fit.names.clone() }
+                for item in fit.items {
+                    if (try model_field(item, "fitted.values")) is .Ok(fv) { tbls.items.push(fv) }
+                    else { tbls.items.push(Value {}) }
+                }
+                return Value { kind: .List, classes: ["tables.aovlist"], names: ["tables", "n"], items: [tbls, Value { kind: .List }] }
+            }
             let fitted = model_field(fit, "fitted.values")?
             let tbls = Value { kind: .List, items: [Value {}, fitted] }
             return Value { kind: .List, names: ["tables"], items: [tbls] }

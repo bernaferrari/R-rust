@@ -1,5 +1,51 @@
 namespace rblood
 
+priv fn double_has_precision_loss(raw: str, dec: str, val: f64) -> bool {
+    if val == 0.0 || !val.is_finite() { return false }
+    let s = raw.trim()
+    if s.starts_with("+") || s.starts_with("-") { s = s[1..].clone() }
+    let low = std.text.lower(s)
+    if low.starts_with("0x") {
+        let rest = low[2..].clone()
+        let end = rest.find("p") ?? rest.len()
+        let mant = rest[0..end].clone()
+        let digits = ""
+        for c in mant.chars() {
+            if c != '.' { digits.push(std.text.from_scalar(c)) }
+        }
+        let start: u64 = 0
+        while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+        let stop = digits.len()
+        while stop > start && digits.byte(stop - 1) == '0' { stop -= 1 }
+        if stop == start { return false }
+        let fb = digits.byte(start)
+        let lb = digits.byte(stop - 1)
+        let first: u64 = if fb >= '0' && fb <= '9' { (fb - '0').to_u64() } else if fb >= 'a' && fb <= 'f' { (fb - 'a' + 10).to_u64() } else { 0 }
+        let last: u64 = if lb >= '0' && lb <= '9' { (lb - '0').to_u64() } else if lb >= 'a' && lb <= 'f' { (lb - 'a' + 10).to_u64() } else { 0 }
+        let msb: u64 = if first >= 8 { 4 } else if first >= 4 { 3 } else if first >= 2 { 2 } else { 1 }
+        let ctz: u64 = if (last & 1) != 0 { 0 } else if (last & 2) != 0 { 1 } else if (last & 4) != 0 { 2 } else { 3 }
+        let bits = (stop - start - 1) * 4 + msb - ctz
+        return bits > 53
+    }
+    let end = low.find("e") ?? low.len()
+    let mant = low[0..end].clone()
+    let dec_b: u8 = if dec.is_empty() { '.' } else { dec.byte(0) }
+    let digits = ""
+    for i in 0..mant.len() {
+        let b = mant.byte(i)
+        if b >= '0' && b <= '9' { digits.push(std.text.from_scalar(b.to_u32())) }
+        else if b != dec_b && b != '.' { return false }
+    }
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+    let stop = digits.len()
+    while stop > start && digits.byte(stop - 1) == '0' { stop -= 1 }
+    let sig = stop - start
+    if sig <= 15 { return false }
+    if sig > 16 { return true }
+    val.abs() > 9007199254740992.0
+}
+
 // High-impact stats modeling, contrast, NA-action, and distribution helpers.
 priv fn formula_error_terms(node: Value, mut found: Vec<Value>) -> Option<Value> {
     if node.kind == .Language && !node.items.is_empty() && node.items[0].kind == .Symbol {
@@ -693,12 +739,36 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             } else { ["NA"] }
             let factors = io_flag(args, names, "as.is", 2, false) == false
             let dec = io_string(args, names, "dec", 3, ".")
+            let num_opt = partial_arg(names, "numerals", 4)
+            let numerals = if num_opt is .Some(ni) && args[ni].kind == .Character && args[ni].len() > 0 {
+                let raw_n = args[ni].text(0)
+                if "warn.loss".starts_with(raw_n) { "warn.loss" }
+                else if "no.loss".starts_with(raw_n) { "no.loss" }
+                else { "allow.loss" }
+            } else { "allow.loss" }
             let cleaned = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
             for i in 0..x.len() {
                 if x.is_na(i) || na_list.contains(x.strings[i]) { append_na(mut cleaned) }
                 else { cleaned.strings.push(x.strings[i].clone()) }
             }
-            return decode_column(cleaned, "NA", dec, factors)?
+            let converted = decode_column(cleaned, "NA", dec, factors)?
+            if converted.kind == .Double && numerals != "allow.loss" {
+                let lost = false
+                for i in 0..cleaned.len() {
+                    if !cleaned.is_na(i) && double_has_precision_loss(cleaned.strings[i], dec, converted.nums[i]) {
+                        lost = true
+                        break
+                    }
+                }
+                if lost {
+                    if numerals == "warn.loss" {
+                        signal(mut s, "warning", "accuracy loss in conversion to double")?
+                    } else {
+                        return if factors { grouped_factor(cleaned, false)? } else { cleaned }
+                    }
+                }
+            }
+            return converted
         }
         "attr.all.equal" => {
             let _ = args
