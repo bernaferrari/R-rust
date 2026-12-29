@@ -2,11 +2,14 @@ namespace rblood
 
 priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let .Some(j) = argument(names,"x",0) else { fail Error { message: "'x' must be numeric" } }
-    if !args[j].is_numeric() { fail Error { message: "'x' must be numeric" } }
+    let is_date = args[j].classes.contains("Date")
+    let is_posix = args[j].classes.contains("POSIXct") || args[j].classes.contains("POSIXlt")
+    let xval = if is_date || is_posix { cal_atomic(args[j]) } else { args[j].clone() }
+    if !xval.is_numeric() { fail Error { message: "'x' must be numeric" } }
     let limits = AxisRange {}
     let data: Vec<f64> = []
-    for i in 0..args[j].len() {
-        let x = plot_number(args[j],i)
+    for i in 0..xval.len() {
+        let x = plot_number(xval,i)
         if x.is_finite() {
             data.push(x)
             wider(mut limits,x)
@@ -27,14 +30,37 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
             bins = plot_number(value,0)
         } else if value.kind == .Character {
             let rule = std.text.lower(value.text(0))
-            let method = match rule {
-                "sturges" => "nclass.Sturges"
-                "scott" => "nclass.scott"
-                "fd" | "freedman-diaconis" => "nclass.FD"
-                _ => fail Error { message: "invalid histogram rule" }
+            let cal_step_v: f64 = if is_date || is_posix {
+                match rule {
+                    "sec" | "secs" => if is_posix { 1.0 } else { 0.0 }
+                    "min" | "mins" => if is_posix { 60.0 } else { 0.0 }
+                    "hour" | "hours" => if is_posix { 3600.0 } else { 0.0 }
+                    "day" | "days" => if is_date { 1.0 } else { 86400.0 }
+                    "week" | "weeks" => if is_date { 7.0 } else { 604800.0 }
+                    "month" | "months" => if is_date { 30.0 } else { 2592000.0 }
+                    "quarter" | "quarters" => if is_date { 90.0 } else { 7776000.0 }
+                    "year" | "years" => if is_date { 365.0 } else { 31536000.0 }
+                    _ => 0.0
+                }
+            } else { 0.0 }
+            if cal_step_v > 0.0 && !data.is_empty() {
+                let start_b = (limits.low / cal_step_v).floor() * cal_step_v
+                let end_b = std.num.max((limits.high / cal_step_v).ceil() * cal_step_v, start_b + cal_step_v)
+                let cur = start_b
+                while cur <= end_b + cal_step_v * 1e-9 && breaks.nums.len() < 2000000 {
+                    breaks.nums.push(cur)
+                    cur += cal_step_v
+                }
+            } else {
+                let method = match rule {
+                    "sturges" => "nclass.Sturges"
+                    "scott" => "nclass.scott"
+                    "fd" | "freedman-diaconis" => "nclass.FD"
+                    _ => fail Error { message: "invalid histogram rule" }
+                }
+                sample_sort(mut data)
+                bins = histogram_classes(method,data).nums[0]
             }
-            sample_sort(mut data)
-            bins = histogram_classes(method,data).nums[0]
         }
     }
     if breaks.len() == 0 {

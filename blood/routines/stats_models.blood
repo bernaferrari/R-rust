@@ -458,6 +458,9 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value fails { Error } {
                 "lgamma" => return make_mul(make_lang("digamma", [u.clone()]), du)
                 "digamma" => return make_mul(make_lang("trigamma", [u.clone()]), du)
                 "trigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(2)]), du)
+                "psigamma" => return make_mul(make_lang("psigamma", [u.clone(), integer(1)]), du)
+                "factorial" => return make_mul(make_mul(make_lang("factorial", [u.clone()]), make_lang("digamma", [make_add(u.clone(), number(1.0))])), du)
+                "lfactorial" => return make_mul(make_lang("digamma", [make_add(u.clone(), number(1.0))]), du)
                 "pnorm" => return make_mul(make_lang("dnorm", [u.clone()]), du)
                 "dnorm" => return make_mul(make_lang("-", [make_mul(u.clone(), make_lang("dnorm", [u.clone()]))]), du)
                 _ => fail Error { message: "Function '$op' is not in the derivatives table" }
@@ -485,6 +488,14 @@ priv fn symbolic_diff(expr: Value, var: str) -> Value fails { Error } {
                 }
                 let term = make_add(make_mul(dv, make_lang("log", [u.clone()])), make_div(make_mul(v.clone(), du), u))
                 return make_mul(make_lang("^", [u.clone(), v.clone()]), term)
+            }
+            if op == "psigamma" {
+                let next_deriv = if v.is_numeric() && v.len() == 1 {
+                    integer(v.numeric_at(0).to_i64() + 1)
+                } else {
+                    make_add(v.clone(), integer(1))
+                }
+                return make_mul(make_lang("psigamma", [u.clone(), next_deriv]), du)
             }
         }
     }

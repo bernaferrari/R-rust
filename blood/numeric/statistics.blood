@@ -1,35 +1,115 @@
 namespace rblood
 
-priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
-    let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
-    if other.is_none() && name != "sd" && x.dim.len() == 2 {
-        let nr = x.dim[0]
-        let nc = x.dim[1]
-        let out = Value { kind: .Double, dim: [nc, nc], nums: Vec.filled(nc * nc, 0.0) }
-        let labels = axis_labels(x, 1)
-        if !labels.is_empty() { label_matrix(mut out, labels.clone(), labels) }
-        let denom = (nr - 1).to_f64()
-        let means: Vec<f64> = Vec.filled(nc, 0.0)
-        for j in 0..nc {
-            let s: f64 = 0.0
-            for i in 0..nr { s += x.numeric_at(i + j * nr) }
-            means[j] = s / nr.to_f64()
-        }
-        for a in 0..nc {
-            for b in 0..nc {
-                let ss: f64 = 0.0
-                for i in 0..nr {
-                    ss += (x.numeric_at(i + a * nr) - means[a]) * (x.numeric_at(i + b * nr) - means[b])
-                }
-                out.nums[a + b * nc] = ss / denom
+priv fn stat_pair_moment(name: str, xv: Vec<f64>, yv: Vec<f64>, spearman: bool, kendall: bool) -> f64 {
+    let n = xv.len()
+    if n < 2 { return std.f64.NAN }
+    if kendall && name == "cor" {
+        let conc: f64 = 0.0
+        let tx: f64 = 0.0
+        let ty: f64 = 0.0
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = xv[i] - xv[j]
+                let dy = yv[i] - yv[j]
+                if dx == 0.0 && dy == 0.0 { continue }
+                if dx == 0.0 { tx += 1.0 }
+                else if dy == 0.0 { ty += 1.0 }
+                else if dx * dy > 0.0 { conc += 1.0 }
+                else { conc -= 1.0 }
             }
         }
-        if name == "cor" {
-            let sds: Vec<f64> = Vec.from_fn(nc) { j => out.nums[j + j * nc].sqrt() }
-            for a in 0..nc {
-                for b in 0..nc {
-                    out.nums[a + b * nc] = if a == b { 1.0 } else { (out.nums[a + b * nc] / (sds[a] * sds[b])).clamp(-1.0, 1.0) }
+        let pairs = (n * (n - 1) / 2).to_f64()
+        let denom = ((pairs - tx) * (pairs - ty)).sqrt()
+        if denom == 0.0 { return std.f64.NAN }
+        return (conc / denom).clamp(-1.0, 1.0)
+    }
+    let a = if spearman { midranks(xv).0 } else { xv }
+    let b = if spearman { midranks(yv).0 } else { yv }
+    let nf = n.to_f64()
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    for i in 0..n { mx += a[i]; my += b[i] }
+    mx /= nf
+    my /= nf
+    let xx: f64 = 0.0
+    let yy: f64 = 0.0
+    let xy: f64 = 0.0
+    for i in 0..n {
+        let dx = a[i] - mx
+        let dy = b[i] - my
+        xx += dx * dx
+        yy += dy * dy
+        xy += dx * dy
+    }
+    if name == "cor" {
+        if xx == 0.0 || yy == 0.0 { return std.f64.NAN }
+        return (xy / (xx.sqrt() * yy.sqrt())).clamp(-1.0, 1.0)
+    }
+    xy / (nf - 1.0)
+}
+
+priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
+    let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
+    let use_arg = io_string(args, names, "use", std.u64.MAX, "everything")
+    let method_arg = io_string(args, names, "method", std.u64.MAX, "pearson")
+    let complete = use_arg.starts_with("c") || use_arg.starts_with("na")
+    let pairwise = use_arg.starts_with("p")
+    let spearman = method_arg.starts_with("s")
+    let kendall = method_arg.starts_with("k")
+    let y_is_mat = other is .Some(k) && args[k].dim.len() == 2
+    if name != "sd" && (x.dim.len() == 2 || y_is_mat) {
+        let yv_obj = if other is .Some(k) { args[k].clone() } else { x.clone() }
+        let nr: u64 = if x.dim.len() == 2 { x.dim[0] } else { x.len() }
+        let nc1: u64 = if x.dim.len() == 2 { x.dim[1] } else { 1 }
+        let nry: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[0] } else { yv_obj.len() }
+        let nc2: u64 = if yv_obj.dim.len() == 2 { yv_obj.dim[1] } else { 1 }
+        if nr != nry { fail Error { message: "incompatible dimensions" } }
+        let out = Value { kind: .Double, dim: [nc1, nc2], nums: Vec.filled(nc1 * nc2, 0.0) }
+        let rlabels = if x.dim.len() == 2 { axis_labels(x, 1) } else { [] }
+        let clabels = if yv_obj.dim.len() == 2 { axis_labels(yv_obj, 1) } else { [] }
+        if !rlabels.is_empty() || !clabels.is_empty() { label_matrix(mut out, rlabels, clabels) }
+        let keep_rows: Vec<u64> = []
+        if complete {
+            for i in 0..nr {
+                let ok = true
+                for j in 0..nc1 {
+                    let idx = i + j * nr
+                    if x.is_na(idx) || x.is_nan(idx) { ok = false; break }
                 }
+                if ok {
+                    for j in 0..nc2 {
+                        let idx = i + j * nr
+                        if yv_obj.is_na(idx) || yv_obj.is_nan(idx) { ok = false; break }
+                    }
+                }
+                if ok { keep_rows.push(i) }
+            }
+        } else {
+            for i in 0..nr { keep_rows.push(i) }
+        }
+        for a in 0..nc1 {
+            for b in 0..nc2 {
+                let xv: Vec<f64> = []
+                let yv: Vec<f64> = []
+                let has_na = false
+                for i in keep_rows {
+                    let ia = i + a * nr
+                    let ib = i + b * nr
+                    let bad = x.is_na(ia) || x.is_nan(ia) || yv_obj.is_na(ib) || yv_obj.is_nan(ib)
+                    if bad {
+                        if pairwise { continue }
+                        has_na = true
+                        break
+                    }
+                    xv.push(x.numeric_at(ia))
+                    yv.push(yv_obj.numeric_at(ib))
+                }
+                let idx_out = a + b * nc1
+                if has_na { out.mark_na(idx_out); continue }
+                let val = if other.is_none() && name == "cor" && a == b && xv.len() >= 2 { 1.0 }
+                    else { stat_pair_moment(name, xv, yv, spearman, kendall) }
+                if val.is_nan() { out.mark_na(idx_out) }
+                else { out.nums[idx_out] = val }
             }
         }
         return out
@@ -38,6 +118,26 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
         if !args[k].is_numeric() || x.len() != args[k].len() { fail Error { message: "incompatible dimensions" } }
     } else if name == "cor" || name == "cov" {
         fail Error { message: "supply both 'x' and 'y' or a matrix-like 'x'" }
+    }
+    if name != "sd" && (spearman || kendall || complete || pairwise) {
+        let xv: Vec<f64> = []
+        let yv: Vec<f64> = []
+        for i in 0..x.len() {
+            let bad = x.is_na(i) || x.is_nan(i)
+            let bval = x.numeric_at(i)
+            if other is .Some(k) {
+                bad = bad || args[k].is_na(i) || args[k].is_nan(i)
+                bval = args[k].numeric_at(i)
+            }
+            if bad {
+                if complete || pairwise || remove { continue }
+                return missing(.Double)
+            }
+            xv.push(x.numeric_at(i))
+            yv.push(bval)
+        }
+        let val = stat_pair_moment(name, xv, yv, spearman, kendall)
+        return if val.is_nan() { missing(.Double) } else { number(val) }
     }
     // Online central moments avoid subtracting large, nearly equal sums.
     let n: f64 = 0.0

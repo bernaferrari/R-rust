@@ -200,7 +200,12 @@ priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
     let lx = -prob_softplus(-odds)
     let ly = -prob_softplus(odds)
     if law.ncp == 0.0 {
-        if density { return prob_beta_scale(lx,ly,a/2.0,b/2.0)-x.ln() }
+        if density {
+            let half_a = a / 2.0
+            let half_b = b / 2.0
+            let t1 = if half_a == 1.0 { 0.0 } else { (half_a - 1.0) * lx }
+            return t1 + (half_b + 1.0) * ly + a.ln() - b.ln() - prob_log_beta(half_a, half_b)
+        }
         return prob_beta_logs(lx,ly,a/2.0,b/2.0,lower)
     }
     let series = NoncentralSeries { shape: a/2.0, second: b/2.0, lambda: law.ncp/2.0, lx, ly, beta: true }

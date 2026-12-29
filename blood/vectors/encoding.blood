@@ -80,7 +80,12 @@ priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
     for i in 0..result.len() {
         let encoding = args[1].text(i % args[1].len())
         if encoding == "bytes" { mark_bytes(mut result, i) }
-        else if encoding == "latin1" { mark_latin1(mut result, i) }
+        else if encoding == "latin1" {
+            mark_latin1(mut result, i)
+            if has_raw_bytes(result, i) && result.strings[i].is_empty() {
+                result.strings[i] = declared_latin1(result.raw_strings[i]).0
+            }
+        }
         else if encoding == "UTF-8" { mark_utf8(mut result, i) }
     }
     result

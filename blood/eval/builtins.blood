@@ -1810,7 +1810,17 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
         "ls" | "objects" => 0
         _ => std.u64.MAX
     }
-    if argument(names, "envir", pos) is .Some(i) {
+    let env_idx = argument(names, "envir", pos)
+    if env_idx.is_none() && name is "ls" | "objects" {
+        for k in 0..names.len() {
+            let tag = names[k]
+            if !tag.is_empty() && "envir".starts_with(tag) && k < args.len() {
+                env_idx = .Some(k)
+                break
+            }
+        }
+    }
+    if env_idx is .Some(i) {
         if args[i].kind is .Environment {
             target = args[i].id
         } else if name is "ls" | "objects" && args[i].kind is .Character | .Double | .Integer && args[i].len() == 1 {
