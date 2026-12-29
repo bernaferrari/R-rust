@@ -556,6 +556,10 @@ priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
 }
 
 priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {
+    if column.classes.contains("POSIXlt") {
+        let ct = cal_from_lt(column, cal_attr(column, "tzone", "UTC"))
+        return recycle_column(ct, rows)?
+    }
     if !column.dim.is_empty() {
         if column.dim[0] == rows { return column.clone() }
         fail Error { message: "replacement has ${column.dim[0]} rows, data has $rows" }
@@ -666,6 +670,9 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
             let replacement = Value { kind: .List }
             for column in rhs.items { replacement.items.push(recycle_column(column, n)?) }
             replacement
+        } else if name == "[<-" && rhs.kind != .Null && rhs.kind != .List && rhs.len() == 0 {
+            let na_col = gather(Value { kind: rhs.kind }, Vec.filled(n, NA_INDEX), false)
+            Value { kind: .List, items: [na_col] }
         } else {
             Value { kind: .List, items: [recycle_column(rhs, n)?] }
         }
@@ -713,7 +720,8 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         }
     }
     let cols = subscripts(args[2], target.len(), target.names)?
-    if rhs.len() == 0 && !rows.is_empty() && !cols.is_empty() { fail Error { message: "replacement has length zero" } }
+    let zero_atomic_whole = name == "[<-" && (args[1].kind is .Missing) && rhs.kind != .Null && rhs.kind != .List && rhs.len() == 0
+    if rhs.len() == 0 && !rows.is_empty() && !cols.is_empty() && !zero_atomic_whole { fail Error { message: "replacement has length zero" } }
     if name == "[[<-" && (rows.len() != 1 || cols.len() != 1) { fail Error { message: "invalid replacement" } }
     let indices = Value { kind: .Integer }
     for row in rows {
@@ -725,7 +733,9 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         if col >= target.items.len() { fail Error { message: "undefined columns selected" } }
         if rows.is_empty() { continue }
         if args[1].kind is .Missing {
-            let val = if cols.len() == 1 && rhs.classes.contains("data.frame") {
+            let val = if zero_atomic_whole {
+                gather(Value { kind: rhs.kind }, Vec.filled(n, NA_INDEX), false)
+            } else if cols.len() == 1 && rhs.classes.contains("data.frame") {
                 if frame_rows(rhs) != n && rhs.len() != 0 {
                     fail Error { message: "replacement has ${frame_rows(rhs)} rows, data has $n" }
                 }

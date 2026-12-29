@@ -94,6 +94,7 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
 priv fn install_print_method(mut s: Runtime, name: str) -> Value fails { Error, Jump } {
     let source = match name {
         "print.function" => "function(x,useSource=TRUE,...) print.default(x,useSource=useSource,...)"
+        "print.noquote" => "function(x, quote = FALSE, right = FALSE, ...) { if (copy <- !is.null(cl <- attr(x, 'class'))) { isNQ <- cl == 'noquote'; if (missing(right)) right <- any('right' == names(cl[isNQ])); if (copy <- any(isNQ)) { ox <- x; cl <- cl[!isNQ]; attr(x, 'class') <- if (length(cl)) cl } }; print(x, quote = quote, right = right, ...); invisible(if (copy) ox else x) }"
         "print.data.frame" => "function(x,...,digits=NULL,quote=FALSE,right=TRUE,row.names=TRUE,max=NULL) print.default(x,digits=digits,quote=quote,right=right,row.names=row.names,max=max,...)"
         "print.table" => "function(x,digits=getOption('digits'),quote=FALSE,na.print='',zero.print='0',right=is.numeric(x)||is.complex(x),justify='none',...) print.default(x,digits=digits,quote=quote,na.print=na.print,zero.print=zero.print,right=right,...)"
         "prmatrix" => "function(x,rowlab=dn[[1L]],collab=dn[[2L]],quote=TRUE,right=FALSE,na.print=NULL,...) { x <- as.matrix(x); dn <- dimnames(x); .Internal(prmatrix(x,rowlab,collab,quote,right,na.print)) }"

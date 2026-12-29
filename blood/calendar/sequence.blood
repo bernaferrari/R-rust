@@ -258,7 +258,12 @@ priv fn cal_hist_breaks(x: Value, spec: Value, monday: bool) -> Value fails { Er
 
 priv fn cal_cut(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 2 { fail Error { message: "argument \"breaks\" is missing, with no default" } }
-    if args[1].kind != .Character { return cut_values(args,names)? }
+    if args[1].kind != .Character {
+        let cut_args = args.clone()
+        cut_args[0] = x.clone()
+        if cut_args[1].classes.contains("POSIXlt") { cut_args[1] = cal_atomic(cut_args[1]) }
+        return cut_values(cut_args, names)?
+    }
     let step = cal_step(args[1],false)?
     if step.months <= 0 && step.seconds <= 0.0 { fail Error { message: "invalid specification of 'breaks'" } }
     let words = args[1].text(0).split(" ")
