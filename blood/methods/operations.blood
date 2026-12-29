@@ -77,6 +77,22 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         let fun = if args[0].kind==.Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
         return logical(fun.kind==.Closure && fun.id<s.closures.len() && has_dispatch_call(s,fun.id,"UseMethod"))
     }
+    if name=="isS3method" {
+        let slots = match_evaluated(["method","f","class","envir"],args,names)?
+        let target_env = if slots[3] is .Some(ei) && args[ei].kind==.Environment { args[ei].id } else { env }
+        let mname = if slots[0] is .Some(mi) && args[mi].kind==.Character && args[mi].len()>0 {
+            args[mi].text(0)
+        } else if slots[1] is .Some(fi) && slots[2] is .Some(ci) && args[fi].kind==.Character && args[ci].kind==.Character && args[fi].len()>0 && args[ci].len()>0 {
+            "${args[fi].text(0)}.${args[ci].text(0)}"
+        } else {
+            return logical(false)
+        }
+        if mname == "t.test" { return logical(false) }
+        if s3_lookup(mut s, target_env, mname)?.is_some() || base_s3_methods().contains(mname) || package_method(s, mname).is_some() {
+            return logical(true)
+        }
+        return logical(false)
+    }
     let key = method_name(s,env,args[0])?
     if name is "setGroupGeneric" | "getGroup" | "getGroupMembers" | "isGroup" {
         return group_operation(mut s,env,name,key,args,names)?

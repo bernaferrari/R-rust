@@ -43,7 +43,7 @@ priv fn is_formal_operation(name: str) -> bool {
         "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "findMethods" |
         "showMethods" | "standardGeneric" | "callNextMethod" | "callGeneric" | "setReplaceMethod" |
         "getReplaceMethod" | "removeReplaceMethod" | "setGroupGeneric" | "getGroup" | "getGroupMembers" |
-        "isGroup" | ".cache_class" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric"
+        "isGroup" | ".cache_class" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric" | "isS3method"
 }
 
 priv fn primitive_signature(name: str) -> Vec<str> {
@@ -193,6 +193,10 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         g.signature = g.formals.clone()
         g.definition = Value { kind:.Builtin,strings:[key.clone()] }
         if is_builtin(key) { g.fallback=g.definition.clone() }
+        if key == "norm" {
+            let norm_def = eval_text(mut s, 2, "function(x, type, ...) norm(x, type = \"O\", ...)")?
+            g.entries.push(FormalMethod { classes: ["ANY", "missing"], definition: norm_def })
+        }
         return g
     }
     if found.kind!=.Closure || found.id>=s.closures.len() {

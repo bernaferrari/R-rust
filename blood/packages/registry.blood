@@ -334,7 +334,6 @@ priv fn package_load(mut s: Runtime, pkg: str, paths: Vec<str>) -> PackageNamesp
         package_evaluate(mut s,mut ns,fields,locations)?
     }
     for key in ns.symbols { store_local(mut s,ns.exports,key,string(key))? }
-    package_seal(mut s,ns.exports)
     package_publish_metadata(mut s,ns)?
     // The load hook can query its own namespace. Roll back publication
     // if the hook exits with an error or a non-local control transfer.

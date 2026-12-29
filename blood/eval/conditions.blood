@@ -389,7 +389,15 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
             else if name == "print" && args[0].classes.contains("restart") { emit_output(mut s,restart_text(args[0]))? }
             else {
                 let options = print_config(args,names,session_print_options(s))?
-                display_value(mut s,env,args[argument(names,"x",0) ?? 0],"",options,0)?
+                let x_idx = argument(names,"x",0) ?? 0
+                let extra_args: Vec<Value> = []
+                let extra_names: Vec<str> = []
+                for k in 0..args.len() {
+                    if k == x_idx { continue }
+                    extra_args.push(args[k].clone())
+                    extra_names.push(names.get_cloned(k) ?? "")
+                }
+                display_value_args(mut s,env,args[x_idx],"",options,0,extra_args,extra_names)?
             }
             return args[0].clone()
         }

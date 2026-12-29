@@ -24,6 +24,11 @@ priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> V
     if s.packages.attaching.contains(ns.name) { fail Error { message: "recursive attachment of package '${ns.name}'" } }
     let _ = s.packages.attaching.insert(ns.name.clone())
     defer { let _ = s.packages.attaching.remove(ns.name) }
+    if ns.name == "stats4" {
+        let m_paths = s.lib_paths.clone()
+        let m_ns = package_load(mut s, "methods", m_paths)?
+        let _ = package_attach(mut s, m_ns, position)?
+    }
     for pkg in ns.depends {
         if s.packages.loaded.lookup(pkg) is .Some(other) {
             let _ = package_attach(mut s,other,position)?
@@ -31,6 +36,9 @@ priv fn package_attach(mut s: Runtime, ns: PackageNamespace, position: u64) -> V
     }
     let source = Value { kind: .List }
     let target = search_builtin(mut s,"attach",[source,integer(position.to_i64()+1),string(label)],["","pos","name"])?
+    if !ns.root.is_empty() && target.kind == .Environment && target.id < s.frames.len() {
+        s.frames[target.id].env_attrs.insert("path", string(ns.root))
+    }
     let done = false
     defer {
         // A failed hook must not leave the new package on the search path.

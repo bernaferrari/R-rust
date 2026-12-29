@@ -87,6 +87,48 @@ priv fn resume_formal_method(mut s: Runtime, env: u64, repeat_generic: bool, sup
     if depth == 0 { fail Error { message: "a method must be active to call the next method" } }
     let state = s.methods.active[depth-1].clone()
     let frame = active_method_frame(s,env,state.method)
+    if !repeat_generic && supplied.is_empty() && s.frames[frame].function_id is .Some(fn_id) {
+        let formals = s.code[s.closures[fn_id].node].names.clone()
+        let matches = match_promises(s, formals, state.actuals)?
+        let next_actuals: Vec<Actual> = []
+        let head_id = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Symbol, text: ".nextMethod", offset: 0 })
+        let call_args: Vec<u64> = [head_id]
+        let call_names: Vec<str> = []
+        for j in 0..formals.len() {
+            let fname = formals[j].clone()
+            if fname == "..." {
+                for i in 0..state.actuals.len() {
+                    if !matches.consumed[i] && !s.promises[state.actuals[i].promise].absent {
+                        next_actuals.push(state.actuals[i].clone())
+                    }
+                }
+            } else if matches.slots[j] is .Some(idx) {
+                let p_orig = state.actuals[idx].promise
+                let is_abs = s.promises[p_orig].absent
+                if !is_abs {
+                    if s.frames[frame].locals.lookup(fname) is .Some(.Lazy(lp)) && s.promises[lp].absent {
+                        is_abs = true
+                    }
+                }
+                if !is_abs {
+                    let sym_node = s.code.len()
+                    s.code.push(rblood.syntax.Node { kind: .Symbol, text: fname.clone(), offset: 0 })
+                    let p = s.promises.len()
+                    s.promises.push(Promise { node: sym_node, env: frame })
+                    next_actuals.push(Actual { name: fname.clone(), promise: p })
+                    call_args.push(sym_node)
+                    call_names.push(fname.clone())
+                }
+            }
+        }
+        let next_call_id = s.code.len()
+        s.code.push(rblood.syntax.Node { kind: .Call, args: call_args, names: call_names, offset: 0 })
+        let saved_call = s.current_call
+        s.current_call = .Some(next_call_id)
+        defer { s.current_call = saved_call }
+        return invoke_formal_method(mut s,env,state.generic,state.target,next_actuals,move state.remaining)?
+    }
     let actuals = if supplied.is_empty() { forward_method_arguments(mut s,frame,state.actuals)? }
         else { supplied.clone() }
     if repeat_generic {

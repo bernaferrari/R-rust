@@ -111,7 +111,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
         "utils" => [
             ".S3methods","?","adist","aregexec","assignInNamespace","capture.output",
             "compareVersion","find","getParseData","getParseText","getS3method","getSrcFilename",
-            "getSrcref","glob2rx","help","isS3stdGeneric","methods","modifyList",
+            "getSrcref","glob2rx","help","isS3method","isS3stdGeneric","methods","modifyList",
             "packageDate","packageName","page","prompt","read.csv2","read.delim2",
             "read.fwf","removeSource","stack","unstack","write.csv2",
             "str","flush.console","hashtab","is.hashtab","gethash","sethash",

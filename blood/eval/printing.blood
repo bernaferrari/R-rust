@@ -21,13 +21,25 @@ priv fn session_render(s: Runtime, x: Value) -> str {
 // Flush labels before dispatch. A callback can write to a sink, signal an
 // error, collect garbage, or mutate the environment whose attributes we visit.
 priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64) fails { Error, Jump } {
+    display_value_args(mut s, env, x, path, options, depth, [], [])?
+}
+
+priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, options: PrintOptions, depth: u64, extra_args: Vec<Value>, extra_names: Vec<str>) fails { Error, Jump } {
     if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
     let visible = s.visible
     defer { s.visible = visible }
     if depth != 0 {
         if x.s4 && show_formal_result(mut s,x)? { return }
         if x.classes.contains("condition") { write_condition(mut s,env,x)?; return }
-        if !x.classes.is_empty() && builtin_dispatch(mut s,env,"print",[x.clone()],[""])? is .Some(_) { return }
+        if !x.classes.is_empty() {
+            let d_args: Vec<Value> = [x.clone()]
+            let d_names: Vec<str> = [""]
+            for k in 0..extra_args.len() {
+                d_args.push(extra_args[k].clone())
+                d_names.push(extra_names.get_cloned(k) ?? "")
+            }
+            if builtin_dispatch(mut s,env,"print",d_args,d_names)? is .Some(_) { return }
+        }
     }
     let out = ""
     if self_formatted(x) {
@@ -41,7 +53,7 @@ priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: Pr
         for i in 0..n {
             let tag = "$path${list_tag(x.names.get_cloned(i) ?? "",i)}"
             emit_output(mut s,"$tag\n")?
-            display_value(mut s,env,x.at(i),tag,options,depth+1)?
+            display_value_args(mut s,env,x.at(i),tag,options,depth+1,extra_args,extra_names)?
             emit_output(mut s,"\n")?
         }
         if n < x.len() {
@@ -59,7 +71,7 @@ priv fn display_value(mut s: Runtime, env: u64, x: Value, path: str, options: Pr
         let item = if frame { s.frames[x.id].env_attrs.lookup(key) } else { x.attrs.lookup(key) }
         if item is .Some(child) {
             emit_output(mut s,"attr(,${escaped_text(key,true)})\n")?
-            display_value(mut s,env,child,"",options,depth+1)?
+            display_value_args(mut s,env,child,"",options,depth+1,extra_args,extra_names)?
         }
     }
 }
