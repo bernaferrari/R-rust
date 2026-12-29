@@ -46,7 +46,7 @@ priv fn histogram(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
                     _ => fail Error { message: "invalid histogram rule" }
                 }
                 sample_sort(mut data)
-                bins = histogram_classes(method,data).nums[0]
+                bins = histogram_classes(method,data,5.0).nums[0]
             }
         }
     }

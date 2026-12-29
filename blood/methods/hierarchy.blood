@@ -21,7 +21,7 @@ priv struct ClassDef {
 priv fn builtin_class(key: str) -> bool {
     key is "ANY" | "NULL" | "logical" | "integer" | "numeric" | "double" | "complex" | "character" | "raw" |
         "list" | "matrix" | "array" | "vector" | "function" | "environment" | "expression" | "language" |
-        "name" | "call" | "missing" | "factor" | "ordered" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
+        "formula" | "name" | "call" | "missing" | "factor" | "ordered" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
         "POSIXlt" | "pairlist" | "externalptr" | "weakref" | "S4" | "classGeneratorFunction" |
         "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition"
 }
@@ -34,6 +34,7 @@ priv fn basic_parents(key: str) -> Vec<str> {
         "data.frame" => ["list"]
         "ordered" => ["factor"]
         "POSIXct" | "POSIXlt" => ["POSIXt"]
+        "formula" => ["call"]
         "call" | "name" => ["language"]
         "groupGenericFunction" => ["standardGeneric"]
         "standardGeneric" | "MethodDefinition" | "classGeneratorFunction" => ["function"]
@@ -96,7 +97,7 @@ priv fn class_metadata(key: str, def: ClassDef) -> Value {
     let slots = Value { kind:.List,names:def.slots.clone() }
     let proto = Value { kind:.List,classes:[key.clone()],s4:true,formal:def.data_class.is_empty() }
     if !def.data_class.is_empty() {
-        proto.kind=vector_type(def.data_class) ?? .List
+        proto.kind=data_part_type(def.data_class) ?? .List
         if def.prototype.lookup(".Data") is .Some(value) {
             proto=value.clone()
             proto.s4=true
@@ -160,7 +161,7 @@ priv fn add_superclass(s: Runtime, mut def: ClassDef, key: str, parent: str) fai
     if extends_class(s,parent,key) { fail Error { message:"circular class inheritance involving '$key'" } }
     if s.classes.get_view(parent) is .Some(base) { inherited_slots(s,mut def,base)? }
     else if builtin_class(parent) {
-        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" {
+        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" {
             if !def.data_class.is_empty() && def.data_class != parent { fail Error { message:"conflicting data parts" } }
             def.data_class = parent.clone()
         }

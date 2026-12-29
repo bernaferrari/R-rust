@@ -456,6 +456,8 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         "pi" => number(std.f64.PI)
         "p.adjust.methods" => Value { kind: .Character, strings: ["holm","hochberg","hommel","bonferroni","BH","BY","fdr","none"] }
         ".Machine" => machine_properties()
+        ".Device" => string("null device")
+        ".Devices" => Value { kind: .List, items: [string("null device")] }
         ".BaseNamespaceEnv" => Value { kind: .Environment, id: 2 }
         ".AutoloadEnv" => autoload_env(mut s)
         ".Library" => string(PACKAGE_LIBRARY)

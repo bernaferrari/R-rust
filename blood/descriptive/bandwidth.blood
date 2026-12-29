@@ -15,25 +15,39 @@ priv fn sample_sd(sorted: Vec<f64>) -> f64 {
     (squares/(sorted.len()-1).to_f64()).sqrt()
 }
 
-priv fn histogram_classes(name: str, sorted: Vec<f64>) -> Value {
+priv fn histogram_classes(name: str, sorted: Vec<f64>, digits: f64) -> Value {
     let n = sorted.len()
     if name == "nclass.Sturges" {
         if n == 0 { return number(std.f64.NEG_INFINITY) }
-        return number(n.to_f64().log2().ceil()+1.0)
+        return number((n.to_f64().log2() + 1.0).ceil())
     }
     if n < 2 { return number(1.0) }
-    let spread = sorted[n-1] - sorted[0]
-    let width = 3.5*sample_sd(sorted)
-    if name == "nclass.FD" {
-        let percentile: f64 = 0.25
-        while percentile >= 0.001953125 {
-            let gap = type_seven(sorted,1.0-percentile)-type_seven(sorted,percentile)
-            if gap > 0.0 { width = 2.0*gap; break }
-            percentile *= 0.5
+    let spread = sorted[n - 1] - sorted[0]
+    if name == "nclass.scott" {
+        let h = 3.5 * sample_sd(sorted) * n.to_f64().pow(-1.0 / 3.0)
+        if h > 0.0 && h.is_finite() { return number((spread / h).ceil().max(1.0)) }
+        return number(1.0)
+    }
+    let x_dot: Vec<f64> = if digits.is_finite() {
+        sorted.map { v => round_significant(v, digits) }
+    } else {
+        sorted.clone()
+    }
+    sample_sort(mut x_dot)
+    let h = 2.0 * (type_seven(x_dot, 0.75) - type_seven(x_dot, 0.25))
+    if h == 0.0 {
+        let al: f64 = 0.25
+        while h == 0.0 {
+            al *= 0.5
+            if al < 1.0 / 512.0 { break }
+            h = (type_seven(x_dot, 1.0 - al) - type_seven(x_dot, al)) / (1.0 - 2.0 * al)
         }
     }
-    if width <= 0.0 { return number(1.0) }
-    number((spread*n.to_f64().pow(1.0/3.0)/width).ceil().max(1.0))
+    if h == 0.0 { h = 3.5 * sample_sd(sorted) }
+    if h > 0.0 && h.is_finite() {
+        return number((spread / h * n.to_f64().pow(1.0 / 3.0)).ceil().max(1.0))
+    }
+    number(1.0)
 }
 
 priv struct PairCounts {
@@ -169,6 +183,7 @@ priv fn select_bandwidth(name: str, sorted: Vec<f64>, args: Vec<Value>, names: V
 priv fn bandwidth_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let sorted = sample_data(args[0],false)?
     sample_sort(mut sorted)
-    if name.starts_with("nclass.") { return histogram_classes(name, sorted) }
+    let digits = if name == "nclass.FD" { numeric_arg(args, names, "digits", 1, 5.0) } else { 5.0 }
+    if name.starts_with("nclass.") { return histogram_classes(name, sorted, digits) }
     number(select_bandwidth(name,sorted,args,names)?)
 }

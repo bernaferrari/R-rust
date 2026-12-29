@@ -55,6 +55,9 @@ test "normal scale bandwidth and histogram rules handle tied observations" {
     let s = Session.new()
     assert s.run("nclass.FD(rep(7,32))")?.nums == [1.0]
     assert s.run("nclass.Sturges(1:16)")?.nums == [5.0]
+    assert s.run("nclass.FD(c(1, 1, 1, 1 + 1e-10, 2))")?.nums == [3.0]
+    assert s.run("nclass.FD(c(1, 1, 1, 1 + 1e-4, 2))")?.nums == [8550.0]
+    assert s.run("nclass.scott(c(1:9, c(-1, 1) * 1e300))")?.nums == [1.0]
     assert s.run("bw.nrd0(rep(0,5))")?.nums[0] > 0.0
     assert (try s.run("bw.nrd0(1)")).is_err()
 }

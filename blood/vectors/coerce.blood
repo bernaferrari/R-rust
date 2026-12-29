@@ -192,6 +192,9 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
 priv fn coerce_vector(v: Value, kind: Type) -> Value {
     if v.kind == kind && v.is_reference() { return v.clone() }
     if kind==.Character && recursive_value(v) { return recursive_characters(v) }
+    if kind == .Logical && v.classes.contains("factor") {
+        return coerce_vector(coerce_vector(v, .Character), .Logical)
+    }
     let out = Value { kind,compact: v.compact && (kind is .Integer | .Double) }
     for i in 0..v.len() {
         if kind is .Character && v.classes.contains("factor") && !v.is_na(i) {

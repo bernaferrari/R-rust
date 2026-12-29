@@ -17,9 +17,18 @@ priv fn instance_data(x: Value, def: ClassDef) -> Value {
     result
 }
 
+priv fn data_part_type(mode: str) -> Type fails { Error } {
+    match mode {
+        "expression" => .Expression
+        "formula" | "call" | "language" => .Language
+        "name" | "symbol" => .Symbol
+        _ => vector_type(mode)?
+    }
+}
+
 priv fn assign_data(mut obj: Value, value: Value, def: ClassDef) fails { Error } {
     if def.data_class.is_empty() { fail Error { message:"class has no data part" } }
-    let expected = vector_type(def.data_class)?
+    let expected = data_part_type(def.data_class)?
     if value.kind != expected && !(expected == .Double && value.kind==.Integer) {
         fail Error { message:"invalid object for the data part of class '${def.data_class}'" }
     }
@@ -78,7 +87,7 @@ priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut rem
     remaining -= def.slots.len()+1
     let obj = Value { kind:.List,s4:true,formal:def.data_class.is_empty(),classes:[key.clone()] }
     if !def.data_class.is_empty() {
-        obj.kind = vector_type(def.data_class)?
+        obj.kind = data_part_type(def.data_class)?
         if def.prototype.lookup(".Data") is .Some(value) { assign_data(mut obj,value,def)? }
     }
     for i in 0..def.slots.len() {
@@ -320,6 +329,7 @@ priv fn deparse_instance(x: Value) -> str {
         fields.push(argument_text(".Data",deparse_value(data)))
     }
     for key in x.attrs.keys_view() {
+        if x.kind == .Language && key == ".Environment" { continue }
         if x.attrs.get_view(key) is .Some(slot) { fields.push(argument_text(key,deparse_value(slot))) }
     }
     call_text("new",fields)

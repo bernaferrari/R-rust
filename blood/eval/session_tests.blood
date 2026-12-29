@@ -175,3 +175,10 @@ test "deparse non-finite complex values and formals of ls are reparsable" {
     assert s.run("pl <- pairlist(a=1, b=2); length(pl) <- 1; identical(pl, pairlist(a=1))")?.nums == [1.0]
     assert s.run("al <- formals(ls); length(al) <- 2; identical(al, as.pairlist(alist(name=, pos=-1L)))")?.nums == [1.0]
 }
+
+test ".Device exists as non-function, backticks escape, and S4 formula subclasses round-trip" {
+    let s = Session.new()
+    assert s.run("exists('.Device') && !exists('.Device', mode='function')")?.nums == [1.0]
+    assert s.run("deparse(as.name('`'), backtick=TRUE) == '`\\\\``'")?.nums == [1.0]
+    assert s.run("mForm <- setClass('mForm', contains='formula'); mf <- mForm(~ f(x)); identical(mf, eval(parse(text=deparse(mf))))")?.nums == [1.0]
+}

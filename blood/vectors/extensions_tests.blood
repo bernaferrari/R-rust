@@ -137,6 +137,12 @@ test "data.frame expands plain lists respecting check.names and length<- preserv
     assert short_pl.pairlist && short_pl.len() == 1 && short_pl.names == ["a"]
 }
 
+test "as.logical coerces factors via character level labels" {
+    let f = factor_builtin("factor", [Value { kind: .Character, strings: ["FALSE", "TRUE", "other"] }], [""])?
+    let l = coerce_vector(f, .Logical)
+    assert l.kind == .Logical && l.len() == 3 && l.nums[0] == 0.0 && l.nums[1] == 1.0 && l.is_na(2)
+}
+
 test "date and timestamp subsetting keeps semantic attributes and drops unrelated attributes" {
     let x = Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums: [100.0, 200.0] }
     x.attrs.insert("tzone", string("UTC"))

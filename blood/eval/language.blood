@@ -46,7 +46,20 @@ priv fn is_syntactic_name(name: str) -> bool {
 }
 
 priv fn quote_name(name: str) -> str {
-    if is_syntactic_name(name) { name.clone() } else { "`$name`" }
+    if is_syntactic_name(name) { return name.clone() }
+    let out = "`"
+    for c in name.chars() {
+        match c {
+            '\\' => out.push("\\\\")
+            '`' => out.push("\\`")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            _ => out.push(std.text.from_scalar(c))
+        }
+    }
+    out.push("`")
+    out
 }
 
 priv fn argument_text(name: str, value: str) -> str {
