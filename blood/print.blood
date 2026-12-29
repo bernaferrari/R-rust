@@ -406,7 +406,7 @@ priv fn print_body(mut out: str, v: Value, path: str, options: PrintOptions) {
             },
             .Environment => out.push(if v.id == 0 { "<environment: R_GlobalEnv>\n" } else { "<environment>\n" }),
             .List => {
-                if v.len() == 0 { out.push("list()\n") }
+                if v.len() == 0 { out.push(if v.empty_names { "named list()\n" } else { "list()\n" }) }
                 let n = print_count(options,v.len())
                 for i in 0..n {
                     let tag = "$path${list_tag(v.names.get_cloned(i) ?? "", i)}"

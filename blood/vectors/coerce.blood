@@ -304,9 +304,6 @@ pub fn concatenate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
 }
 
 priv fn named_list(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    for i in 0..args.len() {
-        if args[i].kind is .Missing { fail Error { message: "argument ${i + 1} is empty" } }
-    }
     let out = Value { kind: .List, items: args.clone() }
     for name in names {
         if !name.is_empty() { out.names = names.clone(); break }

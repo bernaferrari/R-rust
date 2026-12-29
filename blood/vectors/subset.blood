@@ -192,6 +192,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         return result
     }
     let out = gather(v, subscripts(sub, v.len(), v.names)?, true)
+    if out.len() == 0 && (!v.names.is_empty() || v.empty_names) { out.empty_names = true }
     if v.classes.contains("warnings") { out.classes = ["warnings"] }
     out
 }

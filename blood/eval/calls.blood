@@ -434,6 +434,9 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             let n = s.frames[frame].dots.len()
             for j in 0..n {
                 let actual = s.frames[frame].dots[j].clone()
+                if (name is "list" | "c" | "sum" | "prod" | "min" | "max") && s.promises[actual.promise].absent {
+                    fail Error { message: "argument ${args.len() + 1} is empty" }
+                }
                 if i > 1 && (name is "[" | "[[") && promise_missing(s,actual.promise,false)? {
                     args.push(Value { kind: .Missing })
                 } else { args.push(force_promise(mut s,actual.promise,actual.name,env)?) }

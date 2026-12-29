@@ -84,6 +84,7 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     let fun = if raw_fun == "function(x, ...) UseMethod(\"mean\")" { "mean" } else { raw_fun }
     let formula = args[0].kind == .Language
     let remove_na = io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let simplify = io_flag(args, names, "simplify", std.u64.MAX, true)
     let groups = Value { kind: .List }
     let columns = Value { kind: .List }
     if formula {
@@ -102,7 +103,17 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         if args[1].kind != .List || args[1].items.is_empty() { fail Error { message: "'by' must be a list" } }
         groups = args[1].clone()
         if args[0].kind == .List { columns = args[0].clone() }
-        else {
+        else if args[0].dim.len() == 2 {
+            let nr = args[0].dim[0]
+            let nc = args[0].dim[1]
+            let col_labels = axis_labels(args[0], 1)
+            for c in 0..nc {
+                let col_c = gather(args[0], Vec.from_fn(nr) { r => r + c * nr }, false)
+                columns.items.push(move col_c)
+                let lbl = col_labels.get_cloned(c) ?? ""
+                columns.names.push(if lbl.is_empty() { "V${c + 1}" } else { lbl })
+            }
+        } else {
             columns.items.push(args[0].clone())
             columns.names.push("x")
         }
@@ -155,7 +166,14 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             let sample = gather(columns.items[j], indices, false)
             answers.push(grouped_summary(fun, sample, remove_na)?)
         }
-        result.items.push(concatenate(answers, [])?)
+        if !simplify {
+            result.items.push(Value { kind: .List, items: answers })
+        } else {
+            let col_out = concatenate(answers, [])?
+            col_out.names.clear()
+            col_out.name_na.clear()
+            result.items.push(move col_out)
+        }
         result.names.push(columns.names.get_cloned(j) ?? "x${j+1}")
     }
     result

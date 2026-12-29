@@ -63,7 +63,7 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
         return
     }
     if x.kind == .List && x.dim.is_empty() {
-        if x.len() == 0 { out.push("list()\n") }
+        if x.len() == 0 { out.push(if x.empty_names { "named list()\n" } else { "list()\n" }) }
         let n = print_count(options,x.len())
         for i in 0..n {
             let tag = "$path${list_tag(x.names.get_cloned(i) ?? "",i)}"
