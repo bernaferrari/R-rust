@@ -133,6 +133,25 @@ priv fn poly_lg1p(u: f64) -> f64 {
     acc
 }
 
+priv fn prob_beta_linear_tiny_b(x: f64, a: f64, b: f64) -> f64 {
+    let u = 1.0 + a
+    let lg_diff = if b < 1e-4 {
+        b * (psi_value(u, 0.0) + b * (0.5 * psi_value(u, 1.0) + (b / 6.0) * psi_value(u, 2.0))) - poly_lg1p(b)
+    } else {
+        log_gamma(u + b) - log_gamma(u) - log_gamma(1.0 + b)
+    }
+    let coef: f64 = 1.0
+    let sum: f64 = 0.0
+    for k_i in 1..=250 {
+        let k = k_i.to_f64()
+        coef *= (k - b) * x / k
+        let term = coef / (a + k)
+        sum += term
+        if (a * term).abs() <= 1e-16 * (1.0 + (a * sum).abs()) && k_i >= 4 { break }
+    }
+    x.pow(a) * (b / (a + b)) * lg_diff.exp() * (1.0 + a * sum)
+}
+
 priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     if lx == -std.f64.INFINITY { return log_boundary(!lower) }
     if ly == -std.f64.INFINITY { return log_boundary(lower) }

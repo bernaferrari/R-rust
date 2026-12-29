@@ -51,7 +51,12 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         for i in mut idx { i = ordinal[i] }
     }
     if name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
-    gather(x, idx, true)
+    let sorted = gather(x, idx, true)
+    if name == "sort" && io_flag(args, names, "index.return", std.u64.MAX, false) {
+        let ix = Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } }
+        return Value { kind: .List, names: ["x", "ix"], items: [move sorted, move ix] }
+    }
+    sorted
 }
 
 // Preserve the distinction between a literal "NA", the NA sentinel and NaN.

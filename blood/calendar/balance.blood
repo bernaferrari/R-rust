@@ -16,6 +16,7 @@ priv fn cal_date_components(x: Value, zone: Value) -> Value fails { Error } {
         if i < out.items[10].na.len() { out.items[10].na[i] = false }
     }
     out.items[5].names = x.names.clone()
+    out.items[5].name_na = x.name_na.clone()
     out.attrs.insert("balanced",logical(true))
     out
 }
@@ -35,7 +36,10 @@ priv fn cal_filled(x: Value) -> Value fails { Error } {
         let filled = Value { kind: col.kind }
         for j in 0..n {
             append_element(mut filled,col,j % col.len())
-            if !col.names.is_empty() { filled.names.push(col.names.get_cloned(j % col.len()) ?? "") }
+            if !col.names.is_empty() {
+                filled.names.push(col.names.get_cloned(j % col.len()) ?? "")
+                if !col.name_na.is_empty() { filled.name_na.push(col.name_na.get_cloned(j % col.len()) ?? false) }
+            }
         }
         out.items[k] = move filled
     }

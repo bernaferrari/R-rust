@@ -72,6 +72,7 @@ priv fn cal_to_lt(x: Value, tz: str) -> Value {
         cal_append_lt(mut out,tz,CalStamp { seconds: x.nums[i] * scale },x.is_na(i))
     }
     out.items[5].names = x.names.clone()
+    out.items[5].name_na = x.name_na.clone()
     out
 }
 
@@ -92,6 +93,7 @@ priv fn cal_from_lt(x: Value, tz: str) -> Value {
     let out = cal_ct(tz)
     if x.items.len() < 6 { return out }
     out.names = x.items[5].names.clone()
+    out.name_na = x.items[5].name_na.clone()
     for i in 0..cal_lt_length(x) {
         let sec = cal_component(x.items[0],i)
         let minute = cal_component(x.items[1],i)
@@ -167,7 +169,13 @@ priv fn cal_coerce(x: Value, date: bool, lt: bool, tz: str, format: str, origin:
         else if date { out.nums.push((stamp.seconds / 86400.0).floor()) }
         else { out.nums.push(stamp.seconds + stamp.fraction) }
     }
-    if lt { out.items[5].names = x.names.clone() } else { out.names = x.names.clone() }
+    if lt {
+        out.items[5].names = x.names.clone()
+        out.items[5].name_na = x.name_na.clone()
+    } else {
+        out.names = x.names.clone()
+        out.name_na = x.name_na.clone()
+    }
     out
 }
 

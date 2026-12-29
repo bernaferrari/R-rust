@@ -529,6 +529,24 @@ pub fn Law.quantile(law: Law, x: f64, lower: bool, logged: bool) -> f64 {
             if a == b && below == above { return 0.5 }
             if a == 0.0 && (b != 0.0 || below < above) { 0.0 } else { 1.0 }
         },
+        .Beta if !logged && lower && law.ncp == 0.0 && x > 0.0 && x < 0.5 && a > 0.0 && a < 1.0 && b > 0.0 && b < 0.5 && prob_beta_linear_tiny_b(0.7, a, b) >= x => {
+            let lo: f64 = 0.0
+            let guess = (2.0 * x * (a + b) / b).pow(1.0 / a)
+            let hi: f64 = if guess.is_finite() && guess > 0.0 && guess < 0.7 { guess } else { 0.7 }
+            while hi < 0.7 && prob_beta_linear_tiny_b(hi, a, b) < x {
+                hi = std.num.min(0.7, hi * 2.0)
+            }
+            for _ in 0..1100 {
+                let mid = lo + 0.5 * (hi - lo)
+                if mid == lo || mid == hi { break }
+                let pm = prob_beta_linear_tiny_b(mid, a, b)
+                if pm.is_nan() { return pm }
+                if pm >= x { hi = mid } else { lo = mid }
+            }
+            let pl = prob_beta_linear_tiny_b(lo, a, b)
+            let ph = prob_beta_linear_tiny_b(hi, a, b)
+            if !pl.is_nan() && !ph.is_nan() && (pl - x).abs() < (ph - x).abs() { lo } else { hi }
+        },
         .Beta if above < below && law.ncp == 0.0 => {
             let log_1mx = (above + prob_log_beta(a, b) + b.ln()) / b
             if log_1mx < -54.0 { return 1.0 }
@@ -728,6 +746,9 @@ priv fn distribution(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Val
                 } else {
                     law.density(x).exp()
                 }
+            } else if family == .Beta && !density && !logged && law.ncp == 0.0 && lower &&
+                x > 0.0 && x <= 0.7 && a > 0.0 && a < 1.0 && b > 0.0 && b < 0.5 {
+                prob_beta_linear_tiny_b(x, a, b)
             } else {
                 let result = if density { law.density(x) } else { law.probability(x, lower) }
                 if logged { result } else { result.exp() }

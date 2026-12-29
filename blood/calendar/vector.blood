@@ -48,6 +48,33 @@ priv fn cal_lt_subset(v: Value, index: Value, single: bool) -> Value fails { Err
 priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> Value fails { Error } {
     let lt = args[0].classes.contains("POSIXlt")
     if lt && op == "length" { return integer(cal_lt_length(args[0]).to_i64()) }
+    if lt && op == "names" {
+        if args[0].items.len() < 6 { return Value {} }
+        return vector_names(args[0].items[5])
+    }
+    if lt && op == "names<-" {
+        if args[0].items.len() < 6 { fail Error { message: "invalid POSIXlt structure" } }
+        let out = args[0].clone()
+        let n = cal_lt_length(out)
+        if out.items[5].len() < n && out.items[5].len() > 0 {
+            let yr = out.items[5]
+            let filled = Value { kind: yr.kind }
+            for j in 0..n {
+                let src_idx = j % yr.len()
+                append_element(mut filled, yr, src_idx)
+                if !yr.names.is_empty() {
+                    filled.names.push(yr.names.get_cloned(src_idx) ?? "")
+                    if !yr.name_na.is_empty() { filled.name_na.push(yr.name_na.get_cloned(src_idx) ?? false) }
+                }
+            }
+            out.items[5] = move filled
+        }
+        let val = if args.len() > 1 { args[1].clone() } else { Value {} }
+        let yr_copy = out.items[5].clone()
+        set_vector_names(mut yr_copy, val, true)?
+        out.items[5] = move yr_copy
+        return out
+    }
     if lt && op is "[" | "[[" && args.len() > 1 { return cal_lt_subset(args[0],args[1],op == "[[")? }
     if lt && op is "[<-" | "[[<-" && args.len() == 3 { return cal_lt_replace(op,args)? }
     let x = cal_atomic(args[0])

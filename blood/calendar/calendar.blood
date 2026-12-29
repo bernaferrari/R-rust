@@ -35,7 +35,7 @@ priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
         "[" | "[[" | "[<-" | "[[<-" | "c" | "rep" | "sort" | "rev" | "split" | "unique" | "head" | "tail" |
         "format" | "as.character" | "as.numeric" | "as.double" | "as.integer" | "as.list" | "is.numeric" |
         "seq" | "cut" | "trunc" | "round" | "mean" | "min" | "max" | "median" | "range" | "diff" | "xtfrm" => true
-        "length" | "names" | "is.na" | "is.nan" | "is.infinite" | "is.finite" => args[0].classes.contains("POSIXlt")
+        "length" | "names" | "names<-" | "is.na" | "is.nan" | "is.infinite" | "is.finite" => args[0].classes.contains("POSIXlt")
         _ => false
     }
 }
