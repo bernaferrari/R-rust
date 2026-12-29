@@ -367,6 +367,34 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let utils_only: Vec<str> = ["count.fields","flush.console","modifyList","str","head","tail",".checkHT"]
             package_import(mut s, mut ns, PackageImport { provider: "utils", only: utils_only }, ipaths)?
         }
+        if ns.name == "stats" {
+            let rng_defs = [
+                ("rbeta", "function(n, shape1, shape2, ncp = 0) if (missing(ncp)) .Primitive(\"rbeta\")(n, shape1, shape2) else .Primitive(\"rbeta\")(n, shape1, shape2, ncp = ncp)"),
+                ("rbinom", "function(n, size, prob) .Primitive(\"rbinom\")(n, size, prob)"),
+                ("rcauchy", "function(n, location = 0, scale = 1) .Primitive(\"rcauchy\")(n, location, scale)"),
+                ("rchisq", "function(n, df, ncp = 0) if (missing(ncp)) .Primitive(\"rchisq\")(n, df) else .Primitive(\"rchisq\")(n, df, ncp = ncp)"),
+                ("rexp", "function(n, rate = 1) .Primitive(\"rexp\")(n, rate)"),
+                ("rf", "function(n, df1, df2, ncp) if (missing(ncp)) .Primitive(\"rf\")(n, df1, df2) else .Primitive(\"rf\")(n, df1, df2, ncp = ncp)"),
+                ("rgamma", "function(n, shape, rate = 1, scale = 1/rate) { if (!missing(rate) && !missing(scale)) stop(\"specify 'rate' or 'scale' but not both\"); if (missing(scale)) .Primitive(\"rgamma\")(n, shape, rate = rate) else .Primitive(\"rgamma\")(n, shape, scale = scale) }"),
+                ("rgeom", "function(n, prob) .Primitive(\"rgeom\")(n, prob)"),
+                ("rhyper", "function(nn, m, n, k) .Primitive(\"rhyper\")(nn, m, n, k)"),
+                ("rlnorm", "function(n, meanlog = 0, sdlog = 1) .Primitive(\"rlnorm\")(n, meanlog, sdlog)"),
+                ("rlogis", "function(n, location = 0, scale = 1) .Primitive(\"rlogis\")(n, location, scale)"),
+                ("rnbinom", "function(n, size, prob, mu) { if (!missing(mu)) { if (!missing(prob)) stop(\"'prob' and 'mu' both specified\"); .Primitive(\"rnbinom\")(n, size, mu = mu) } else .Primitive(\"rnbinom\")(n, size, prob = prob) }"),
+                ("rnorm", "function(n, mean = 0, sd = 1) .Primitive(\"rnorm\")(n, mean, sd)"),
+                ("rpois", "function(n, lambda) .Primitive(\"rpois\")(n, lambda)"),
+                ("rsignrank", "function(nn, n) .Primitive(\"rsignrank\")(nn, n)"),
+                ("rt", "function(n, df, ncp) if (missing(ncp)) .Primitive(\"rt\")(n, df) else .Primitive(\"rt\")(n, df, ncp = ncp)"),
+                ("runif", "function(n, min = 0, max = 1) .Primitive(\"runif\")(n, min, max)"),
+                ("rweibull", "function(n, shape, scale = 1) .Primitive(\"rweibull\")(n, shape, scale)"),
+                ("rwilcox", "function(nn, m, n) .Primitive(\"rwilcox\")(nn, m, n)"),
+            ]
+            for (sym, src) in rng_defs {
+                let fval = eval_text(mut s, ns.scope, src)?
+                store_local(mut s, ns.scope, sym, move fval)?
+                if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
+            }
+        }
         if ns.name == "methods" {
             let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
             store_local(mut s, ns.scope, ".S4methods", move s4m)?
@@ -402,12 +430,14 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("format.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { fmt_one <- function(e) { auth <- e$$author; auth_str <- if (inherits(auth, \"person\")) paste(vapply(unclass(auth), function(p) paste(c(p$$given, p$$family), collapse = \" \"), \"\"), collapse = \", \") else as.character(auth); yr <- if (!is.null(e$$year)) paste0(\"(\", e$$year, \"). \") else \"\"; ttl <- if (!is.null(e$$title)) paste0(e$$title, \". \") else \"\"; org <- if (!is.null(e$$organization)) paste0(e$$organization, \", \") else \"\"; addr <- if (!is.null(e$$address)) paste0(e$$address, \". \") else \"\"; url <- if (!is.null(e$$url)) paste0(\"URL \", e$$url, \".\") else \"\"; txt <- paste0(auth_str, \" \", yr, ttl, org, addr, url); if (isTRUE(bibtex)) { bt_attr <- attr(e, \"bibtype\"); bt <- if (is.null(bt_attr)) \"Misc\" else bt_attr; fnames <- names(e); flines <- vapply(fnames, function(fn) { v <- e[[fn]]; vs <- if (inherits(v, \"person\")) auth_str else as.character(v)[1L]; paste0(\"    \", fn, \" = {\", vs, \"}\") }, \"\"); bib <- paste0(\"\\n\\nA BibTeX entry for LaTeX users is\\n\\n  @\", bt, \"{,\\n\", paste(flines, collapse = \",\\n\"), \"\\n  }\"); paste0(txt, bib) } else txt }; u <- unclass(x); out <- character(); mh <- attr(x, \"mheader\"); if (!is.null(mh)) out <- c(out, mh); for (e in u) { h <- attr(e, \"header\"); if (!is.null(h)) out <- c(out, h); out <- c(out, fmt_one(e)); f <- attr(e, \"footer\"); if (!is.null(f)) out <- c(out, f) }; mf <- attr(x, \"mfooter\"); if (!is.null(mf)) out <- c(out, mf); out }"),
                 ("print.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { cat(paste(format(x, style = style, bibtex = bibtex, ...), collapse = \"\\n\\n\"), \"\\n\", sep = \"\"); invisible(x) }"),
                 ("citation", "function(package = \"base\", lib.loc = NULL, auto = NULL) { if (!is.null(auto)) { d <- auto; url <- d$$URL; if (!is.null(url)) url <- strsplit(url, \"[\\n, ]+\")[[1L]][1L]; res <- bibentry(bibtype = \"Manual\", title = paste0(d$$Package, \": \", d$$Title), author = d$$Author, year = format(Sys.Date(), \"%Y\"), note = paste0(\"R package version \", d$$Version), url = url, header = paste0(\"To cite package '\", d$$Package, \"' in publications use:\")); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; if (identical(package, \"base\")) { res <- bibentry(bibtype = \"Manual\", title = \"R: A Language and Environment for Statistical Computing\", author = person(\"R Core Team\"), organization = \"R Foundation for Statistical Computing\", address = \"Vienna, Austria\", year = R.version$$year, url = \"https://www.R-project.org/\", header = \"To cite R in publications use:\", footer = \"We have invested a lot of time and effort in creating R, please cite it when using it for data analysis. See also 'citation(\\\"pkgname\\\")' for citing R packages.\"); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; desc <- packageDescription(package, lib.loc = lib.loc); citation(auto = desc) }"),
+                ("conformToProto", "function(mat, proto) { ans <- lapply(seq_along(proto), function(i) { if (isS4(proto[[i]])) methods::as(mat[, i], class(proto[[i]])) else { fun <- match.fun(paste0(\"as.\", class(proto[[i]])[1L])); fun(mat[, i]) } }); names(ans) <- names(proto); if (isS4(proto)) methods::as(ans, class(proto)) else as.data.frame(ans, optional = TRUE, stringsAsFactors = FALSE) }"),
+                ("strcapture", "function(pattern, x, proto, perl = FALSE, useBytes = FALSE) { m <- regexec(pattern, x, perl = perl, useBytes = useBytes); str <- regmatches(x, m); ntokens <- length(proto) + 1L; nomatch <- lengths(str) == 0L; str[nomatch] <- list(rep.int(NA_character_, ntokens)); if (length(str) > 0L && length(str[[1L]]) != ntokens) stop(\"The number of captures in 'pattern' != 'length(proto)'\"); mat <- matrix(as.character(unlist(str)), ncol = ntokens, byrow = TRUE)[, -1L, drop = FALSE]; conformToProto(mat, proto) }"),
             ]
             for (sym, src) in utils_defs {
                 let fval = eval_text(mut s, ns.scope, src)?
                 if sym is "$.bibentry" | "$<-.bibentry" | "format.bibentry" | "print.bibentry" {
                     ns.methods.insert(sym.clone(), fval.clone())
-                } else if !ns.symbols.contains(sym) {
+                } else if sym != "conformToProto" && !ns.symbols.contains(sym) {
                     ns.symbols.push(sym.clone())
                 }
                 store_local(mut s, ns.scope, sym, move fval)?

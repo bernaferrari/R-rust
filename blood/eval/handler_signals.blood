@@ -70,6 +70,12 @@ priv fn invalid_case_input(mut s: Runtime, env: u64, raw: Vec<u8>) -> Value fail
     let text = message.text(0)
     let site = s.current_call
     let location = condition_origin(mut s,env,site)?
+    if !s.stack.is_empty() && location.kind == .Language && !location.items.is_empty() &&
+        location.items[0].kind == .Language && !location.items[0].items.is_empty() &&
+        location.items[0].items[0].text(0) == ".Primitive" {
+        let outer = stack_call(mut s, s.stack.len())?
+        if outer.kind != .Null { location = outer }
+    }
     let call = if location.kind == .Null { "" } else { deparse_value(location) }
     report_error(mut s,move message,move location,Error { message: text,call })?
 }
@@ -181,6 +187,12 @@ priv fn signal(mut s: Runtime, kind: str, text: str) fails { Error, Jump } {
     let env = stack_environment(s,s.stack.len())
     let site = s.current_call
     let location = condition_origin(mut s,env,site)?
+    if !s.stack.is_empty() && location.kind == .Language && !location.items.is_empty() &&
+        location.items[0].kind == .Language && !location.items[0].items.is_empty() &&
+        location.items[0].items[0].text(0) == ".Primitive" {
+        let outer = stack_call(mut s, s.stack.len())?
+        if outer.kind != .Null { location = outer }
+    }
     let warning = kind == "warning"
     let msg = if warning || text.ends_with("\n") { text.clone() } else { "$text\n" }
     let cond = simple_condition(kind,string(msg),location.clone())

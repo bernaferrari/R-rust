@@ -126,6 +126,9 @@ priv fn infer_column(values: Value, decimal_mark: str) -> Type {
 }
 
 priv fn decode_column(values: Value, requested: str, decimal_mark: str, factors: bool) -> Value fails { Error } {
+    if requested == "Date" { return cal_call("as.Date", [values.clone()], [""], "UTC", 0.0, .None)? }
+    if requested == "POSIXct" { return cal_call("as.POSIXct", [values.clone()], [""], "UTC", 0.0, .None)? }
+    if requested == "POSIXlt" { return cal_call("as.POSIXlt", [values.clone()], [""], "UTC", 0.0, .None)? }
     let auto = requested == "NA" || requested.is_empty()
     let kind = if auto { infer_column(values, decimal_mark) }
         else if requested == "factor" { Type.Character }

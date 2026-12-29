@@ -64,7 +64,12 @@ priv fn generate_levels(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     if ordered != 0.0 { result.classes = ["ordered", "factor"] }
     if argument(names, "labels", 3) is .Some(i) {
         if args[i].len() != n { fail Error { message: "invalid 'labels'" } }
-        result.levels = coerce_vector(args[i], .Character).strings
+        let labs = coerce_vector(args[i], .Character).strings
+        let seen: Set<str> = Set.new()
+        for j in 0..labs.len() {
+            if !seen.insert(labs[j].clone()) { fail Error { message: "factor level [${j + 1}] is duplicated" } }
+        }
+        result.levels = move labs
     } else { result.levels = Vec.from_fn(n) { i => "${i + 1}" } }
     for i in 0..length {
         if n == 0 || k == 0 { append_na(mut result) }
@@ -106,6 +111,27 @@ priv fn interaction_factor(args: Vec<Value>, names: Vec<str>) -> Value fails { E
             }
         }
         out.levels = move levels
+    }
+    let unique_levels: Vec<str> = []
+    let seen: Map<str, u64> = Map.new()
+    let remap: Vec<u64> = []
+    for idx in 0..out.levels.len() {
+        if seen.lookup(out.levels[idx]) is .Some(code) {
+            remap.push(code)
+        } else {
+            let code = unique_levels.len() + 1
+            seen.insert(out.levels[idx].clone(), code)
+            unique_levels.push(out.levels[idx].clone())
+            remap.push(code)
+        }
+    }
+    if unique_levels.len() < out.levels.len() {
+        for i in 0..out.nums.len() {
+            if !out.is_na(i) && out.nums[i] >= 1.0 && out.nums[i] <= remap.len().to_f64() {
+                out.nums[i] = remap[out.nums[i].to_u64() - 1].to_f64()
+            }
+        }
+        out.levels = move unique_levels
     }
     if drop { return grouped_factor(out, true)? }
     out

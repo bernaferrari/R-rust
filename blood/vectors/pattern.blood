@@ -446,13 +446,17 @@ priv fn split_text(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
 }
 
 priv fn split_text_w(args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
-    if args.len() < 2 || args[0].kind != .Character {
+    let slots = match_evaluated(["x", "split", "fixed", "perl", "useBytes"], args, names)?
+    let .Some(xi) = slots[0] else { fail Error { message: "argument \"x\" is missing, with no default" } }
+    let .Some(si) = slots[1] else { fail Error { message: "argument \"split\" is missing, with no default" } }
+    let x = args[xi]
+    if x.kind != .Character {
         fail Error { message: "non-character argument" }
     }
-    let split_arg = if args[1].kind == .Null || args[1].len() == 0 { string("") } else { coerce_vector(args[1], .Character) }
-    let fixed = strict_bool_flag(args, names, "fixed", 2, false)?
-    let perl = strict_bool_flag(args, names, "perl", 3, false)?
-    let use_bytes = strict_bool_flag(args, names, "useBytes", 4, false)?
+    let split_arg = if args[si].kind == .Null || args[si].len() == 0 { string("") } else { coerce_vector(args[si], .Character) }
+    let fixed = if slots[2] is .Some(fi) { strict_bool_flag([args[fi].clone()], ["fixed"], "fixed", 0, false)? } else { false }
+    let perl = if slots[3] is .Some(pi) { strict_bool_flag([args[pi].clone()], ["perl"], "perl", 0, false)? } else { false }
+    let use_bytes = if slots[4] is .Some(bi) { strict_bool_flag([args[bi].clone()], ["useBytes"], "useBytes", 0, false)? } else { false }
     let eff_perl = perl && !fixed
     let separators: Vec<SearchPattern> = []
     for k in 0..split_arg.len() {
@@ -460,17 +464,17 @@ priv fn split_text_w(args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) 
             else { decode_latin1_or_text(split_arg, k) }
         separators.push(compile_pattern_w(sep_text, fixed, eff_perl, false, use_bytes, mut warnings)?)
     }
-    let out = Value { kind: .List, names: args[0].names.clone() }
-    for i in 0..args[0].len() {
+    let out = Value { kind: .List, names: x.names.clone() }
+    for i in 0..x.len() {
         let j = i % std.num.max(1, split_arg.len())
         let pieces = Value { kind: .Character }
-        if args[0].is_na(i) { append_na(mut pieces) }
+        if x.is_na(i) { append_na(mut pieces) }
         else if split_arg.is_na(j) {
             let idx = pieces.strings.len()
-            pieces.strings.push(args[0].strings[i].clone())
-            copy_string_meta(mut pieces, idx, args[0], i)
+            pieces.strings.push(x.strings[i].clone())
+            copy_string_meta(mut pieces, idx, x, i)
         } else if use_bytes {
-            let raw = value_raw_bytes(args[0], i)
+            let raw = value_raw_bytes(x, i)
             let sep_raw = value_raw_bytes(split_arg, j)
             if sep_raw.is_empty() {
                 for b in raw { push_byte_piece(mut pieces, [b]) }
@@ -559,7 +563,7 @@ priv fn split_text_w(args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) 
                 }
             }
         } else {
-            let s = decode_latin1_or_text(args[0], i)
+            let s = decode_latin1_or_text(x, i)
             let sep = decode_latin1_or_text(split_arg, j)
             if sep.is_empty() {
                 for c in s.chars() { pieces.strings.push(std.text.from_scalar(c)) }

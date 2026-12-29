@@ -255,7 +255,15 @@ priv fn frame_row_names(df: Value) -> Vec<str> {
 priv fn subset_frame_rows(df: Value, keep: Vec<u64>, new_rn: Vec<str>) -> Value fails { Error } {
     let out = Value { kind: .List, classes: df.classes.clone(), names: df.names.clone(), attrs: df.attrs.clone() }
     for ci in 0..df.items.len() {
-        out.items.push(selected_rows(df.items[ci], keep, new_rn.clone())?)
+        let col = df.items[ci]
+        let col_labels: Vec<str> = if col.names.is_empty() {
+            []
+        } else {
+            let ls: Vec<str> = []
+            for r in keep { ls.push(col.names.get_cloned(r) ?? "") }
+            ls
+        }
+        out.items.push(selected_rows(col, keep, col_labels)?)
     }
     out.attrs.insert("row.names", Value { kind: .Character, strings: new_rn.clone() })
     out

@@ -133,7 +133,7 @@ priv fn cal_zone(tz: str, seconds: f64) -> CalZone {
         "Asia/Tokyo" => { base = 9; label = "JST" }
         "Asia/Shanghai" => { base = 8; label = "CST" }
         "Asia/Kolkata" => return CalZone { offset: 19800, label: "IST" }
-        "Australia/Sydney" => {
+        "Australia/Sydney" | "Australia/Melbourne" => {
             let oct = days_from_ymd(y,10,1)
             let apr = days_from_ymd(y,4,1)
             let start = (oct + cal_mod(-weekday_number(oct),7)) * 86400 - 28800

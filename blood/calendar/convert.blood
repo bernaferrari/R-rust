@@ -136,6 +136,9 @@ priv fn cal_coerce(x: Value, date: bool, lt: bool, tz: str, format: str, origin:
     let out = if date { cal_date() } else if lt { cal_lt(tz) } else { cal_ct(tz) }
     let source_date = x.classes.contains("Date")
     let instant = x.classes.contains("POSIXct")
+    if !date && !lt && (x.kind == .Null || (x.kind == .Integer && origin == 0.0 && !source_date)) {
+        out.kind = .Integer
+    }
     let first = true
     let selected = format.clone()
     let parse_zone = if date { "UTC" } else { tz.clone() }

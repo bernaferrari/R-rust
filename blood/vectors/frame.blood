@@ -282,7 +282,29 @@ priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value f
         if tags.len() == 1 {
             for j in 0..out.levels.len() { out.levels[j] = "${tags.strings[0]}${j + 1}" }
         } else if tags.len() == out.levels.len() {
-            out.levels = tags.strings
+            let unique_levels: Vec<str> = []
+            let seen: Map<str, u64> = Map.new()
+            let remap: Vec<u64> = []
+            for idx in 0..tags.strings.len() {
+                if seen.lookup(tags.strings[idx]) is .Some(code) {
+                    remap.push(code)
+                } else {
+                    let code = unique_levels.len() + 1
+                    seen.insert(tags.strings[idx].clone(), code)
+                    unique_levels.push(tags.strings[idx].clone())
+                    remap.push(code)
+                }
+            }
+            if unique_levels.len() < tags.strings.len() {
+                for k in 0..out.nums.len() {
+                    if !out.is_na(k) && out.nums[k] >= 1.0 && out.nums[k] <= remap.len().to_f64() {
+                        out.nums[k] = remap[out.nums[k].to_u64() - 1].to_f64()
+                    }
+                }
+                out.levels = move unique_levels
+            } else {
+                out.levels = tags.strings
+            }
         } else { fail Error { message: "invalid 'labels'" } }
     }
     out

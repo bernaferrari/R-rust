@@ -53,7 +53,7 @@ priv fn random_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
     let n = if count.len() != 1 { count.len() } else if count.is_numeric() && !count.is_na(0) {
         checked_count(count.nums[0])?
     } else { fail Error { message: "invalid arguments" } }
-    let discrete = family is .Binomial | .Geometric | .Poisson | .NegativeBinomial | .Hypergeometric
+    let discrete = family is .Binomial | .Geometric | .Poisson | .NegativeBinomial | .Hypergeometric | .SignedRank | .Wilcoxon
     let out = Value { kind: if discrete { .Integer } else { .Double }, nums: Vec.with_capacity(n) }
     let defaults: [f64; 4] = [0.0,0.0,0.0,0.0]
     for k in 1..keys.len() {
