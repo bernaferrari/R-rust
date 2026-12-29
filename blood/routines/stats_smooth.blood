@@ -255,10 +255,7 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             routine_write(mut out[5],res)?
             return Value { kind: .List, items: out, names: names.clone() }
         }
-        "rbart" => {
-            let out = a.clone()
-            return Value { kind: .List, items: out, names: names.clone() }
-        }
+        "rbart" => return spline_buffers(a,names)?
         "setsmu" => {
             let out = a.clone()
             return Value { kind: .List, items: out, names: names.clone() }
@@ -297,7 +294,8 @@ priv fn stats_smooth_routine(spec: RoutineSpec, args: Vec<Value>, names: Vec<str
             routine_write(mut out[16],trend)?
             return Value { kind: .List, items: out, names: names.clone() }
         }
-        "setppr" | "smart" | "pppred" => {
+        "pppred" => return projection_predict(a,names)?
+        "setppr" | "smart" => {
             let out = a.clone()
             return Value { kind: .List, items: out, names: names.clone() }
         }

@@ -30,6 +30,7 @@ priv struct SmsCriterion {
     penalty: f64
     offset: f64
     target: f64
+    signed_df: bool = false
 }
 
 priv struct SmsFit {
@@ -204,7 +205,7 @@ priv fn sms_solve(system: SmsSystem, data: SmsData, rule: SmsCriterion, lambda: 
         cv += data.w[i]*error*error/((1.0-hat)*(1.0-hat))
     }
     let rem = 1.0-(rule.offset+rule.penalty*df)/total
-    let criterion = if rule.target > 0.0 { 3.0+(df-rule.target)*(df-rule.target) }
+    let criterion = if rule.signed_df { df-rule.offset } else if rule.target > 0.0 { 3.0+(df-rule.target)*(df-rule.target) }
         else if rule.cv { cv/data.x.len().to_f64() } else { (rss+data.within)/(total*rem*rem) }
     SmsFit { coefficients: move coef, fitted, leverage, df, criterion, rss, lambda }
 }
@@ -219,7 +220,7 @@ priv fn sms_loss(system: SmsSystem, data: SmsData, rule: SmsCriterion, spar: f64
 }
 
 // Brent minimization with the stopping rule in r-stats/src/spline/sbart.rs.
-priv fn sms_optimize(system: SmsSystem, data: SmsData, rule: SmsCriterion, controls: Value) -> f64 fails { Error } {
+priv fn sms_optimize(system: SmsSystem, data: SmsData, rule: SmsCriterion, controls: Value) -> (f64,u64) fails { Error } {
     let lo = math_arg(controls.items,controls.names,"low",0,-1.5)?
     let hi = math_arg(controls.items,controls.names,"high",1,1.5)?
     let tol = math_arg(controls.items,controls.names,"tol",2,1e-4)?
@@ -235,10 +236,12 @@ priv fn sms_optimize(system: SmsSystem, data: SmsData, rule: SmsCriterion, contr
     let fw = fx
     let e: f64 = 0.0
     let d: f64 = 0.0
+    let iterations = 1u64
     for _ in 0..maxit {
         let center = 0.5*(lo+hi)
         let step = eps*x.abs()+tol/3.0
         if (x-center).abs() <= 2.0*step-0.5*(hi-lo) { break }
+        iterations += 1
         let parabola = false
         if e.abs() > step && fx < 1e100 && fv < 1e100 && fw < 1e100 {
             let r = (x-w)*(fx-fv)
@@ -279,5 +282,5 @@ priv fn sms_optimize(system: SmsSystem, data: SmsData, rule: SmsCriterion, contr
             } else if fu <= fv || v == x || v == w { v = u; fv = fu }
         }
     }
-    x
+    (x,iterations)
 }

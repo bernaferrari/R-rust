@@ -1,0 +1,77 @@
+namespace rblood
+
+// rbart exposes the normal equations, the banded Cholesky factor and
+// selected inverse in caller storage. The factor is stored by column,
+// with the main diagonal last. The inverse is stored by starting row.
+priv fn spline_workspace(mut scratch: Value, system: SmsSystem, lambda: f64, leverage: bool) fails { Error } {
+    let n = system.rhs.len()
+    let factor = sms_factor(system,lambda)?
+    let inverse = if leverage { sms_inverse(factor) } else { [] }
+    for i in 0..n {
+        scratch.nums[i] = system.rhs[i]
+        for j in 0..4 {
+            scratch.nums[(1+j)*n+i] = system.gram[4*i+j]
+            scratch.nums[(5+j)*n+i] = system.penalty[4*i+j]
+            if i+j < n { scratch.nums[9*n+4*(i+j)+3-j] = factor[4*i+j] }
+            if leverage { scratch.nums[13*n+4*i+3-j] = inverse[4*i+j] }
+        }
+    }
+}
+
+priv fn spline_buffers(a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let n = internal_natural(a[6])?
+    let nk = internal_natural(a[8])?
+    if n < 4 || nk < 6 || a[7].nums.len() < nk+4 || a[13].nums.len() < 4 ||
+        a[15].nums.len() < 5 || a[16].nums.len() < 17*nk || internal_natural(a[17])? != 4 ||
+        internal_natural(a[18])? == 0 { fail Error { message: "invalid smoothing spline dimensions" } }
+    for j in [0u64,1,5,14] {
+        if a[j].nums.is_empty() { fail Error { message: "invalid smoothing spline parameter" } }
+    }
+    for j in [2u64,3,4] {
+        if a[j].nums.len() < n || !finite_design(a[j]) { fail Error { message: "invalid smoothing spline data" } }
+    }
+    let ip = a[13].nums
+    let params = a[15].nums
+    let kind = checked_count(ip[0])?
+    let lambda_scale = ip[3] == 1.0
+    let supplied = ip[1] == 1.0
+    if kind > 4 || (!supplied && (lambda_scale || kind == 0)) { fail Error { message: "invalid smoothing criterion" } }
+    let data = SmsData { x: a[2].nums.slice(0,n), y: a[3].nums.slice(0,n), w: a[4].nums.slice(0,n), within: a[5].nums[0], index: [] }
+    let knots = a[7].nums.slice(0,nk+4)
+    for i in 0..n {
+        if data.w[i] < 0.0 || (i > 0 && data.x[i] < data.x[i-1]) { fail Error { message: "invalid smoothing spline design" } }
+    }
+    if data.x[0] != 0.0 || data.x[n-1] != 1.0 { fail Error { message: "expected scaled spline abscissae" } }
+    for i in 0..knots.len() {
+        if !knots[i].is_finite() || (i > 0 && knots[i] < knots[i-1]) { fail Error { message: "invalid spline knots" } }
+    }
+    let system = sms_prepare(data,move knots)?
+    let offset = a[1].nums[0]
+    let rule = SmsCriterion { cv: kind == 2, penalty: a[0].nums[0], offset,
+        target: if kind == 3 { offset } else { 0.0 }, signed_df: kind == 4 }
+    let spar = a[14].nums[0]
+    let out = a.clone()
+    if !supplied {
+        let controls = Value { kind: .List, names: ["low","high","tol","eps","maxit"],
+            items: [number(params[0]),number(params[1]),number(params[2]),number(params[3]),number(ip[2])] }
+        let (opt,iterations) = sms_optimize(system,data,rule,controls)?
+        spar = opt
+        out[13].nums[2] = iterations.to_f64()
+        routine_write(mut out[14],[spar])?
+    }
+    let lambda = if lambda_scale { spar } else { sms_lambda(system,spar) }
+    if !lambda.is_finite() || lambda < 0.0 { fail Error { message: "invalid smoothing parameter" } }
+    let fit = sms_solve(system,data,rule,lambda)?
+    routine_write(mut out[4],Vec.from_fn(n) { i => data.w[i].sqrt() })?
+    routine_write(mut out[9],fit.coefficients)?
+    routine_write(mut out[10],fit.fitted)?
+    if kind > 0 {
+        routine_write(mut out[11],fit.leverage)?
+        routine_write(mut out[12],[fit.criterion])?
+    }
+    out[15].nums[0] = lambda
+    out[15].nums[4] = if lambda_scale { 1.0 } else { system.ratio }
+    spline_workspace(mut out[16],system,lambda,kind > 0)?
+    routine_write(mut out[19],[0.0])?
+    Value { kind: .List, items: out, names: names.clone() }
+}

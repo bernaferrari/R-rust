@@ -128,7 +128,7 @@ priv fn fit_smoothing_spline(args: Vec<Value>, names: Vec<str>) -> Value fails {
     if fixed.kind != .Null && selected.kind != .Null { fail Error { message: "must not specify both 'spar' and 'lambda'" } }
     if fixed.len() > 1 || selected.len() > 1 { fail Error { message: "smoothing parameter must be scalar" } }
     let spar = if fixed.kind != .Null { 0.0 } else if selected.kind != .Null { math_arg(args,names,"spar",4,0.0)? }
-        else { sms_optimize(system,data,rule,learn_arg(args,names,"control.spar",12))? }
+        else { sms_optimize(system,data,rule,learn_arg(args,names,"control.spar",12))?.0 }
     let lambda = if fixed.kind == .Null { sms_lambda(system,spar) } else { math_arg(args,names,"lambda",5,0.0)? }
     if !lambda.is_finite() || lambda < 0.0 { fail Error { message: "invalid smoothing parameter" } }
     let fit = sms_solve(system,data,rule,lambda)?

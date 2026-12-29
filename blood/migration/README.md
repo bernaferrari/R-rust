@@ -2,12 +2,11 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors`, all 473 unit tests, and both
+Blood 0.0.25 passed `blood check --all-errors`, all 475 unit tests, and both
 release builds. The CLI accepted commands at browser stops and showed the
-updated local variable after stepping. Lint reported 122 warnings and no
+updated local variable after stepping. Lint reported 120 warnings and no
 errors. Of those warnings, 102 concern public embedding APIs without CLI
-callers, 11 concern cloning in loops, seven concern error handling, one concerns a
-redundant copy and one concerns an unused local.
+callers, 11 concern cloning in loops and seven concern error handling.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -44,6 +43,12 @@ Additional tests cover tree reconstruction, clustering histories, the
 Levinson recursion, Holt-Winters, STL and contingency tables. The native
 interface names indicate the R calling convention. These kernels run in
 Blood. Registration alone does not guarantee a complete implementation.
+
+The registered smoothing spline routine uses the public fitter’s banded
+system and search. Packed projection pursuit prediction handles unsorted
+curves and tied projections. Three predictions in the two-response GNU
+example differ by one unit in the last place. Training projection pursuit
+models through `smart` remains incomplete.
 
 The printing changes added six successful scripts covering callbacks on
 attributes and list elements, print methods, matrix labels, tables, digits

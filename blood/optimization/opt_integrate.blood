@@ -170,7 +170,6 @@ priv fn opt_integrate(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
     let stalled: u64 = 0
     let epstab: Vec<f64> = [sum]
     let res3la: Vec<f64> = []
-    let tier_width = (b - a) * 0.5
     let best_val = sum
     let best_err = error
     let have_extrap = false

@@ -1,0 +1,141 @@
+namespace rblood
+
+// The stats variant of CACM 347 stores indices in doubles, but a saved
+// permutation entry passes through an integer temporary. The exact tie
+// order affects which ordinate is selected at a repeated abscissa.
+priv fn projection_swap(mut x: Vec<f64>, mut index: Vec<f64>, a: u64, b: u64) {
+    let value = x[a]
+    let saved = index[a].trunc()
+    x[a] = x[b]
+    index[a] = index[b]
+    x[b] = value
+    index[b] = saved
+}
+
+priv fn projection_sort(mut x: Vec<f64>, mut index: Vec<f64>) {
+    if x.len() < 2 { return }
+    let stack: Vec<(u64,u64)> = [(0u64,x.len()-1)]
+    while !stack.is_empty() {
+        let (start,end) = stack.pop() ?? (0u64,0u64)
+        if start >= end { continue }
+        if start != 0 && end-start <= 10 {
+            for j in (start+1)..(end+1) {
+                if x[j-1] <= x[j] { continue }
+                let key = x[j]
+                let saved = index[j].trunc()
+                let i = j
+                while i > 0 && key < x[i-1] {
+                    index[i] = index[i-1]
+                    x[i] = x[i-1]
+                    i -= 1
+                }
+                x[i] = key
+                index[i] = saved
+            }
+            continue
+        }
+        let mid = (start+end)/2
+        if x[start] > x[mid] { projection_swap(mut x,mut index,mid,start) }
+        if x[end] < x[mid] {
+            projection_swap(mut x,mut index,mid,end)
+            if x[start] > x[mid] { projection_swap(mut x,mut index,mid,start) }
+        }
+        let pivot = x[mid]
+        let left = start
+        let right = end
+        loop {
+            right -= 1
+            while x[right] > pivot { right -= 1 }
+            left += 1
+            while x[left] < pivot { left += 1 }
+            if left > right { break }
+            projection_swap(mut x,mut index,right,left)
+        }
+        if right-start > end-left {
+            stack.push((start,right))
+            stack.push((left,end))
+        } else {
+            stack.push((left,end))
+            stack.push((start,right))
+        }
+    }
+}
+
+priv fn projection_value(x: Vec<f64>, y: Vec<f64>, z: f64) -> f64 {
+    let n = x.len()
+    if z <= x[0] { return y[0] }
+    if z >= x[n-1] { return y[n-1] }
+    let lo = 0u64
+    let hi = n+1
+    while lo+1 < hi {
+        let mid = (lo+hi)/2
+        if z == x[mid-1] { return y[mid-1] }
+        if z < x[mid-1] { hi = mid } else { lo = mid }
+    }
+    y[lo-1]+(y[hi-1]-y[lo-1])*(z-x[lo-1])/(x[hi-1]-x[lo-1])
+}
+
+// The five header counts describe capacity, predictors, responses, training
+// observations and active terms. Constant models omit all term storage.
+priv fn projection_predict(a: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if a[0].kind != .Integer || a[0].nums.is_empty() || a[0].is_na(0) || a[2].nums.len() < 5 {
+        fail Error { message: "invalid projection pursuit dimensions" }
+    }
+    let np = checked_count(a[0].nums[0])?
+    let smod = a[2].nums.clone()
+    let dims: Vec<u64> = []
+    for i in 0..5 {
+        if smod[i] < 0.0 { fail Error { message: "negative model dimension" } }
+        dims.push(checked_count(smod[i]+0.1)?)
+    }
+    let m = dims[0]
+    let p = dims[1]
+    let q = dims[2]
+    let n = dims[3]
+    let used = dims[4]
+    let base = q+6
+    let size = matrix_count([np,q])?
+    if used > m || (used > 0 && n == 0) || smod.len() < base || a[3].nums.len() < size {
+        fail Error { message: "invalid projection pursuit buffers" }
+    }
+    let loadings = base+p*m
+    let curves = loadings+q*m
+    let positions = curves+n*m
+    if used > 0 && (smod.len() < positions+n*used || a[1].nums.len() < np*p || a[4].nums.len() < 2*n) {
+        fail Error { message: "short projection pursuit buffer" }
+    }
+    let extent = if used == 0 { base } else { positions+n*used }
+    for i in 0..extent {
+        if !smod[i].is_finite() || a[2].is_na(i) { fail Error { message: "invalid projection pursuit model" } }
+    }
+    let out = a.clone()
+    let fit = Vec.filled<f64>(size,0.0)
+    for term in 0..used {
+        let start = positions+term*n
+        let curve = curves+term*n
+        let x = smod.slice(start,start+n)
+        let index = Vec.from_fn<f64>(n) { i => (i+1).to_f64()+0.1 }
+        projection_sort(mut x,mut index)
+        let original = smod.slice(curve,curve+n)
+        let y = Vec.from_fn<f64>(n) { i => original[index[i].to_u64()-1] }
+        for i in 0..n {
+            smod[start+i] = x[i]
+            smod[curve+i] = y[i]
+            out[4].nums[i] = index[i]
+            out[4].nums[n+i] = original[i]
+        }
+        for i in 0..np {
+            let z = 0.0
+            for j in 0..p { z += smod[base+p*term+j]*a[1].nums[i+np*j] }
+            if !z.is_finite() { fail Error { message: "non-finite projection" } }
+            let value = projection_value(x,y,z)
+            for j in 0..q { fit[i+np*j] += smod[loadings+q*term+j]*value }
+        }
+    }
+    for j in 0..q {
+        for i in 0..np { fit[i+np*j] = smod[q+5]*fit[i+np*j]+smod[j+5] }
+    }
+    out[2].nums = move smod
+    routine_write(mut out[3],fit)?
+    Value { kind: .List, items: out, names: names.clone() }
+}

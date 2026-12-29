@@ -126,6 +126,7 @@ priv fn loess_make_tree(model: LoessKernel, cell: f64) -> LoessTree fails { Erro
 
 // A linear combination of the stored values and partial derivatives applies
 // equally to predictions and to every column of the smoother matrix.
+@derive(Copy)
 priv struct LoessTerm {
     index: u64
     weight: f64
@@ -161,7 +162,7 @@ priv fn loess_blend(tree: LoessTree, path: Vec<u64>, cell: LoessCell, point: Vec
         let other = tree.cells[id].corners
         let lo = other[offset]
         let hi = other[offset+(1u64 << along)]
-        let clipped = ends.clone()
+        let clipped = ends
         if tree.vertices[lo][along] > tree.vertices[ends[0]][along] { clipped[0] = lo }
         if tree.vertices[hi][along] < tree.vertices[ends[1]][along] { clipped[1] = hi }
         if ends == clipped { return }
