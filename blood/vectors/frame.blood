@@ -2,7 +2,9 @@ namespace rblood
 
 priv fn frame_rows(v: Value) -> u64 {
     if v.attrs.get_view("row.names") is .Some(rows) { return rows.len() }
-    if !v.items.is_empty() { return v.items[0].len() }
+    if !v.items.is_empty() {
+        return if v.items[0].dim.len() == 2 { v.items[0].dim[0] } else { v.items[0].len() }
+    }
     0
 }
 
@@ -317,6 +319,10 @@ priv fn replace_levels(mut v: Value, labels: Value) fails { Error } {
 }
 
 priv fn recycle_column(column: Value, rows: u64) -> Value fails { Error } {
+    if column.dim.len() == 2 {
+        if column.dim[0] == rows { return column.clone() }
+        fail Error { message: "replacement has ${column.dim[0]} rows, data has $rows" }
+    }
     if column.len() == rows { return column.clone() }
     if column.len() == 0 || column.len() > rows || rows % column.len() != 0 {
         fail Error { message: "replacement has ${column.len()} rows, data has $rows" }
@@ -397,7 +403,8 @@ priv fn replace_frame(name: str, args: Vec<Value>) -> Value fails { Error } {
         let result = replace_subset(name, [target, args[1].clone(), value])?
         result.classes = x.classes.clone()
         for column in result.items {
-            if column.len() != n { fail Error { message: "new columns would leave holes after existing columns" } }
+            let col_rows = if column.dim.len() == 2 { column.dim[0] } else { column.len() }
+            if col_rows != n { fail Error { message: "new columns would leave holes after existing columns" } }
         }
         return result
     }

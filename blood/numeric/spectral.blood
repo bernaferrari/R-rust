@@ -144,7 +144,20 @@ priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
 }
 
 priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = as_data_matrix(args[0])?
+    let raw_x = args[0]
+    let x = if name == "kappa" && (raw_x.classes.contains("lm") || raw_x.classes.contains("qr")) {
+        let q = if raw_x.classes.contains("qr") { decode_qr(raw_x)? } else { decode_qr(model_field(raw_x, "qr")?)? }
+        let r = Value { kind: .Double, dim: [q.rank, q.rank], nums: Vec.filled(q.rank * q.rank, 0.0) }
+        let qr_rows = q.packed.dim[0]
+        for j in 0..q.rank {
+            for i in 0..=j {
+                r.nums[i + j * q.rank] = q.packed.nums[i + j * qr_rows]
+            }
+        }
+        r
+    } else {
+        as_data_matrix(raw_x)?
+    }
     let (n,p) = matrix_shape(x)?
     if name == "norm" && x.kind == .Complex {
         let kind = string_arg(args,names,"type",1,"O")

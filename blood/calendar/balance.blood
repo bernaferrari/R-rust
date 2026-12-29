@@ -53,10 +53,18 @@ priv fn cal_component_dates(x: Value) -> Value fails { Error } {
 
 priv fn cal_balance(x: Value, fill: bool, classed: bool) -> Value fails { Error } {
     if !fill && x.attrs.get_view("balanced") is .Some(bv) &&
-        bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0 {
-        let out = x.clone()
-        if !classed { out.classes.clear() }
-        return out
+        bv.kind == .Logical && bv.len() > 0 && !bv.is_na(0) && bv.numeric_at(0) != 0.0 &&
+        x.kind == .List && x.items.len() >= 9 {
+        let uniform = true
+        let base_len = x.items[0].len()
+        for k in 1..x.items.len() {
+            if x.items[k].len() != base_len { uniform = false; break }
+        }
+        if uniform {
+            let out = x.clone()
+            if !classed { out.classes.clear() }
+            return out
+        }
     }
     let out = cal_filled(x)?
     let marker = logical(true)

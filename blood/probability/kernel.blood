@@ -138,6 +138,29 @@ priv fn prob_beta_logs(lx: f64, ly: f64, a: f64, b: f64, lower: bool) -> f64 {
     let left = if reflect { b } else { a }
     let right = if reflect { a } else { b }
     let z = if reflect { ly.exp() } else { lx.exp() }
+    if left < 1e-4 && right >= 0.5 && right.is_finite() && z <= 0.5 && right < 1e4 {
+        let c: [f64; 9] = [-0.5772156649015329, 0.8224670334241132, -0.40068563438653143,
+            0.27058080842778455, -0.20738555102867398, 0.1695571769974082,
+            -0.1440498967688461, 0.12550966952474304, -0.11133426586956469]
+        let lg1p_left: f64 = 0.0
+        for i in 0..9 { lg1p_left = (lg1p_left + c[8 - i]) * left }
+        let l_z = if reflect { ly } else { lx }
+        let ratio_diff = if left < 1e-4 * right {
+            left * psi_value(right, 0.0)
+        } else {
+            log_gamma(left + right) - log_gamma(right)
+        }
+        let coef: f64 = 1.0
+        let sum: f64 = 0.0
+        for k_i in 1..=200 {
+            let k = k_i.to_f64()
+            coef *= (k - right) * z / k
+            let term = coef / (left + k)
+            sum += term
+            if term.abs() <= 1e-16 * sum.abs() && k_i >= 4 { break }
+        }
+        return log_tail(left * l_z - lg1p_left + ratio_diff + (left * sum).log1p(), lower != reflect)
+    }
     let scale = prob_beta_scale(lx,ly,a,b)-left.ln()
     if z == 0.0 { return log_tail(scale,lower != reflect) }
     if left > 1e10 && right > 1e10 {

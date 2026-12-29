@@ -2,7 +2,8 @@ namespace rblood
 
 priv fn color_operation(name: str) -> bool {
     name is "hcl" | "chull" | "rgb" | "hsv" | "col2rgb" | "rgb2hsv" | "gray" | "grey" | "rainbow" | "gray.colors" |
-        "grey.colors" | "colors" | "colours" | "palette" | "palette.colors" | "adjustcolor" | "as.raster" | "is.raster"
+        "grey.colors" | "heat.colors" | "terrain.colors" | "topo.colors" | "cm.colors" |
+        "colors" | "colours" | "palette" | "palette.colors" | "adjustcolor" | "as.raster" | "is.raster"
 }
 
 priv fn standard_palette() -> Vec<str> {
@@ -127,6 +128,16 @@ priv fn color_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     out
 }
 
+priv fn palette_lerp(a: f64, b: f64, len: u64, idx: u64) -> f64 {
+    if len <= 1 { a } else { a + (b - a) * (idx.to_f64() / (len - 1).to_f64()) }
+}
+
+priv fn palette_alpha(args: Vec<Value>, names: Vec<str>, idx: u64) -> f64 {
+    if argument(names, "alpha", 1) is .Some(ai) && args[ai].kind != .Null && args[ai].len() > 0 {
+        args[ai].numeric_at(idx % args[ai].len())
+    } else { 1.0 }
+}
+
 priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "hcl" { return hcl_colors(args,names)? }
     if name == "chull" { return convex_hull(args)? }
@@ -177,6 +188,70 @@ priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Ve
     }
     let n = checked_count(numeric_arg(args,names,"n",0,0.0))?
     if n == 0 { return out }
+    if name is "heat.colors" | "terrain.colors" | "topo.colors" | "cm.colors" {
+        let explicit = argument(names, "alpha", 1) is .Some(ai) && args[ai].kind != .Null
+        let rev = io_flag(args, names, "rev", 2, false)
+        if name == "heat.colors" {
+            let j = n / 4
+            let i_len = n - j
+            for idx in 0..i_len {
+                let h = if i_len <= 1 { 0.0 } else { (1.0 / 6.0) * (idx.to_f64() / (i_len - 1).to_f64()) }
+                out.strings.push(hsv_color(h, 1.0, 1.0, palette_alpha(args, names, idx), explicit)?)
+            }
+            if j > 0 {
+                let s0 = 1.0 - 1.0 / (2.0 * j.to_f64())
+                let s1 = 1.0 / (2.0 * j.to_f64())
+                for idx in 0..j {
+                    out.strings.push(hsv_color(1.0 / 6.0, palette_lerp(s0, s1, j, idx), 1.0, palette_alpha(args, names, i_len + idx), explicit)?)
+                }
+            }
+        } else if name == "terrain.colors" {
+            let k = n / 2
+            for idx in 0..k {
+                let t = if k <= 1 { 0.0 } else { idx.to_f64() / (k - 1).to_f64() }
+                let h = (4.0 / 12.0) + (2.0 / 12.0 - 4.0 / 12.0) * t
+                let v = 0.65 + (0.9 - 0.65) * t
+                out.strings.push(hsv_color(h, 1.0, v, palette_alpha(args, names, idx), explicit)?)
+            }
+            let m = n - k + 1
+            for idx in 1..m {
+                let t = if m <= 1 { 0.0 } else { idx.to_f64() / (m - 1).to_f64() }
+                let h = (2.0 / 12.0) * (1.0 - t)
+                let s = 1.0 - t
+                let v = 0.9 + (0.95 - 0.9) * t
+                out.strings.push(hsv_color(h, s, v, palette_alpha(args, names, k + idx - 1), explicit)?)
+            }
+        } else if name == "topo.colors" {
+            let j = n / 3
+            let k = n / 3
+            let i_len = n - j - k
+            for idx in 0..i_len {
+                out.strings.push(hsv_color(palette_lerp(43.0 / 60.0, 31.0 / 60.0, i_len, idx), 1.0, 1.0, palette_alpha(args, names, idx), explicit)?)
+            }
+            for idx in 0..j {
+                out.strings.push(hsv_color(palette_lerp(23.0 / 60.0, 11.0 / 60.0, j, idx), 1.0, 1.0, palette_alpha(args, names, i_len + idx), explicit)?)
+            }
+            for idx in 0..k {
+                out.strings.push(hsv_color(palette_lerp(10.0 / 60.0, 6.0 / 60.0, k, idx), palette_lerp(1.0, 0.3, k, idx), 1.0, palette_alpha(args, names, i_len + j + idx), explicit)?)
+            }
+        } else {
+            let even_n = n % 2 == 0
+            let k = n / 2
+            let l1 = if even_n { k } else { k + 1 }
+            let l2 = if even_n { n - k + 1 } else { n - k }
+            let s1_end = if even_n { 0.5 / k.to_f64() } else { 0.0 }
+            for idx in 0..l1 {
+                out.strings.push(hsv_color(6.0 / 12.0, palette_lerp(0.5, s1_end, l1, idx), 1.0, palette_alpha(args, names, idx), explicit)?)
+            }
+            if l2 > 1 {
+                for idx in 1..l2 {
+                    out.strings.push(hsv_color(10.0 / 12.0, palette_lerp(0.0, 0.5, l2, idx), 1.0, palette_alpha(args, names, l1 + idx - 1), explicit)?)
+                }
+            }
+        }
+        if rev { out.strings.reverse() }
+        return out
+    }
     let rainbow = name == "rainbow"
     let start = numeric_arg(args,names,"start",if rainbow { 3 } else { 1 },if rainbow { 0.0 } else { 0.3 })
     let end = numeric_arg(args,names,"end",if rainbow { 4 } else { 2 },if rainbow { 1.0-1.0/n.to_f64() } else { 0.9 })
