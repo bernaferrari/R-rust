@@ -428,7 +428,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
     if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
     if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" | "print.noquote" { return install_print_method(mut s,name)? }
-    if name is "%||%" | "alist" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
+    if name is "%||%" | "alist" | "simplify2array" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "close.winProgressBar" { return install_base_wrapper(mut s,name)? }
     if name == "difftime" { return install_difftime(mut s)? }
@@ -439,7 +439,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let utils_ns = package_load(mut s, "utils", paths)?
         return lookup_symbol(mut s, utils_ns.scope, "data", false)?
     }
-    if name is "citation" | "bibentry" | "person" | "strcapture" | "ls.str" | "lsf.str" | "relist" | "as.relistable" | "is.relistable" | "example" | "prompt" {
+    if name is "getSrcLocation" | "getSrcDirectory" | "citation" | "bibentry" | "person" | "strcapture" | "ls.str" | "lsf.str" | "relist" | "as.relistable" | "is.relistable" | "example" | "prompt" {
         package_library_setup(mut s)?
         let paths = s.lib_paths.clone()
         let utils_ns = package_load(mut s, "utils", paths)?
@@ -520,7 +520,11 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
             }
             Value { kind: .Double, classes: ["POSIXct", "POSIXt"], nums }
         }
-        "R.version" | "version" => internal_extra(mut s,env,"Version",[],[])?
+        "R.version" | "version" => {
+            let version = internal_extra(mut s,env,"Version",[],[])?
+            version.classes = ["simple.list"]
+            version
+        }
         "R.version.string" => {
             let v = internal_extra(mut s,env,"Version",[],[])?
             v.items[12].clone()

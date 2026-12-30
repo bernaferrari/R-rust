@@ -58,9 +58,16 @@ priv fn file_builtin(mut files: Files, name: str, args: Vec<Value>, names: Vec<s
             let recursive = io_flag(args,names,"recursive",1,false)
             let status: i64 = 0
             if !args.is_empty() {
-                for path in args[0].strings {
-                    if (entry_id(files,path).is_some() || files.links.contains(canonical(files,path))) &&
-                        !remove_entry(mut files,path,recursive) { status = 1 }
+                let expand = io_flag(args,names,"expand",3,true)
+                for pattern in args[0].strings {
+                    // Resolve the complete match set before removing directories.
+                    let paths: Vec<str> = if expand && (pattern.contains("*") || pattern.contains("?") || pattern.contains("[")) {
+                        guest_glob(files,string(pattern),false)?.strings
+                    } else if expand { [expand_home(files,pattern)] } else { [pattern.clone()] }
+                    for path in paths {
+                        if (entry_id(files,path).is_some() || files.links.contains(canonical(files,path))) &&
+                            !remove_entry(mut files,path,recursive) { status = 1 }
+                    }
                 }
             }
             integer(status)

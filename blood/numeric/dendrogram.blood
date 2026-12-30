@@ -1,0 +1,60 @@
+namespace rblood
+
+// Number internal nodes in preorder and sort their heights afterward.
+// Reversed preorder breaks ties with children before their parents.
+priv fn dendrogram_hierarchy(tree: Value, call: Value) -> Value fails { Error } {
+    let members = attribute(tree,"members")
+    if members.len()!=1 || !members.is_numeric() { fail Error { message:"invalid dendrogram membership" } }
+    let n = checked_count(members.numeric_at(0))?
+    if n<2 || n>MAX_LENGTH/2 { fail Error { message:"invalid dendrogram size" } }
+    let pending: Vec<Value> = [tree.clone()]
+    let slots: Vec<u64> = [0]
+    let links: Vec<i64> = Vec.filled(2*n-1,0i64)
+    let heights: Vec<f64> = []
+    let order = Value { kind:.Integer }
+    let labels = Value { kind:.Character,strings:Vec.filled(n,"") }
+    let seen: Set<u64> = Set.new()
+    while !pending.is_empty() {
+        let child = pending.pop() ?? Value {}
+        let slot = slots.pop() ?? 0
+        if child.kind==.List {
+            if child.items.len()!=2 || heights.len()>=n-1 { fail Error { message:"dendrogram must be binary" } }
+            heights.push(dend_height(child))
+            let id = heights.len()
+            links[slot] = id.to_i64()
+            pending.push(child.items.pop() ?? Value {})
+            slots.push(id*2)
+            pending.push(child.items.pop() ?? Value {})
+            slots.push(id*2-1)
+        } else {
+            if !child.is_numeric() || child.len()!=1 { fail Error { message:"invalid dendrogram leaf" } }
+            let id = checked_count(child.numeric_at(0))?
+            if id==0 || id>n || !seen.insert(id) { fail Error { message:"invalid dendrogram order" } }
+            links[slot] = -id.to_i64()
+            order.nums.push(id.to_f64())
+            let label = attribute(child,"label")
+            if label.len()>0 { labels.strings[id-1]=label.text(0) }
+        }
+    }
+    if seen.len()!=n || heights.len()!=n-1 { fail Error { message:"inconsistent number of leaves" } }
+    let indices = Vec.from_fn<u64>(n-1) { i => n-i-2 }
+    indices.sort_by { a,b =>
+        if heights[a]<heights[b] { .Less } else if heights[a]>heights[b] { .Greater }
+        else if a>b { .Less } else if a<b { .Greater } else { .Equal }
+    }
+    let rank: Vec<u64> = Vec.filled(n,0u64)
+    let height = Value { kind:.Double }
+    for i in 0..indices.len() {
+        rank[indices[i]+1] = i+1
+        height.nums.push(heights[indices[i]])
+    }
+    let merge = Value { kind:.Integer,dim:[n-1,2] }
+    for side in 1..=2 {
+        for index in indices {
+            let link = links[2*index+side]
+            merge.nums.push(if link<0 { link.to_f64() } else { rank[link.to_u64()].to_f64() })
+        }
+    }
+    Value { kind:.List,classes:["hclust"],names:["merge","height","order","labels","call","method","dist.method"],
+        items:[merge,height,order,labels,call.clone(),missing(.Character),missing(.Character)] }
+}

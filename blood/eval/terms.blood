@@ -383,7 +383,9 @@ priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
         args[1].clone()
     }
     let terms = parse_terms(extras,frame.names.clone())?
-    let parent = if extras.attrs.lookup(".Environment") is .Some(e) && e.kind is .Environment { e.id } else { env }
+    let original = model_field(args[0],"terms") ?? Value {}
+    let parent = if original.attrs.lookup(".Environment") is .Some(e) && e.kind == .Environment { e.id }
+        else if extras.attrs.lookup(".Environment") is .Some(e) && e.kind == .Environment { e.id } else { env }
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let aligned: Option<Value> = if args[0].kind == .List && args[0].names.contains("call") {
@@ -397,6 +399,17 @@ priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
     for j in 0..terms.labels.len() {
         if frame.names.contains(terms.labels[j]) { continue }
         let x = predictor(mut s,scope,terms.predictors[j])?
+        if aligned.is_none() && x.len() != frame_rows(frame) && !frame_rn_all.is_empty() {
+            // Without a data argument, row names identify the original
+            // observations retained by subset and the NA action.
+            let rows: Vec<u64> = []
+            for label in frame_rn_all {
+                let n = std.num.parse_u64_radix(label,10) ?? 0
+                if n == 0 || n > x.len() { fail Error { message: "variable lengths differ" } }
+                rows.push(n-1)
+            }
+            x = frame_column_rows(x,rows)?
+        }
         if x.len() != frame_rows(frame) { fail Error { message: "variable lengths differ" } }
         added.push(frame.items.len())
         model_add(mut frame,terms.labels[j],move x)

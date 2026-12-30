@@ -33,6 +33,7 @@ priv fn inverse_triangle(q: Decomposition) -> Value fails { Error } {
 
 priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let fit = args[0]
+    if name=="summary" && fit.classes.contains("prcomp") { return component_summary(fit)? }
     if name == "summary" && fit.classes.contains("factor") { return summary_factor(fit,args,names)? }
     if name == "summary.default" || (name == "summary" && (fit.is_numeric() || fit.kind == .Character)) {
         return describe_atomic(fit)?
@@ -67,6 +68,13 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     let q = decode_qr(model_field(fit,"qr")?)?
     let coef = model_field(fit,"coefficients")?
     let residuals = model_field(fit,"residuals")?
+    if name.starts_with("confint") && coef.dim.len()==2 && residuals.dim.len()==2 {
+        let vc = multivariate_covariance(q,coef,residuals,model_field(fit,"weights") ?? Value {},true)?
+        return coefficient_intervals(name,args,names,q,coef,vc,1.0)?
+    }
+    if (name is "vcov" | "vcov.lm") && coef.dim.len() == 2 && residuals.dim.len() == 2 {
+        return multivariate_covariance(q,coef,residuals,model_field(fit,"weights") ?? Value {},math_flag(args,names,"complete",true)?)?
+    }
     if (name is "summary" | "summary.lm" | "summary.mlm") &&
         coef.dim.len() == 2 && residuals.dim.len() == 2 &&
         coef.dim[0] == q.p && coef.dim[1] == residuals.dim[1] && coef.dim[1] > 0 {
@@ -200,7 +208,6 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
 priv fn coefficient_intervals(name: str, args: Vec<Value>, names: Vec<str>, q: Decomposition, coef: Value, covariance: Value, variance: f64) -> Value fails { Error } {
     let level = math_arg(args,names,"level",2,0.95)?
     if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
-    if argument(names,"parm",1).is_some() { fail Error { message: "coefficient selection is not implemented" } }
     let p = (1.0+level)/2.0
     let critical = if name == "confint.default" { normal_quantile(p) } else {
         let .Some(answer) = distribution("qt",[number(p),number((q.n-q.rank).to_f64())],["",""])? else {
@@ -208,14 +215,77 @@ priv fn coefficient_intervals(name: str, args: Vec<Value>, names: Vec<str>, q: D
         }
         answer.nums[0]
     }
-    let out = Value { kind: .Double, dim: [q.p,2], nums: Vec.filled(matrix_count([q.p,2])?,0.0) }
-    for i in 0..q.p {
-        let j = q.pivot[i]
-        if i >= q.rank { out.mark_na(j); out.mark_na(j+q.p); continue }
-        let half_width = critical * (variance * covariance.nums[i+i*q.rank]).sqrt()
-        out.nums[j] = coef.nums[j] - half_width
-        out.nums[j+q.p] = coef.nums[j] + half_width
+    // Multivariate vcov already contains the residual scale and is in
+    // original response-major coefficient order. For a single response,
+    // use the QR pivot to scatter estimates back to their original rows.
+    let multi = coef.dim.len()==2
+    let size = coef.len()
+    let out = Value { kind:.Double,dim:[size,2],nums:Vec.filled(matrix_count([size,2])?,0.0) }
+    for i in 0..size {
+        let j = if multi { i } else { q.pivot[i] }
+        let diagonal = if multi { i*(size+1) } else { i*(q.rank+1) }
+        if coef.is_na(j) || (!multi && i>=q.rank) || diagonal>=covariance.len() || covariance.is_na(diagonal) {
+            out.mark_na(j)
+            out.mark_na(j+size)
+            continue
+        }
+        let radius = critical * (variance*covariance.numeric_at(diagonal)).sqrt()
+        out.nums[j] = coef.numeric_at(j)-radius
+        out.nums[j+size] = coef.numeric_at(j)+radius
     }
-    label_matrix(mut out,coef.names.clone(),["${number((1.0-p)*100.0).text(0)} %","${number(p*100.0).text(0)} %"])
+    let labels = if multi { axis_labels(covariance,0) } else { coef.names.clone() }
+    let low = ((1.0-p)*1e8).round()/1e6
+    let high = (p*1e8).round()/1e6
+    label_matrix(mut out,labels,["${number(low).text(0)} %","${number(high).text(0)} %"])
+    if argument(names,"parm",1) is .Some(i) && args[i].kind!=.Missing {
+        return matrix_subset(out,args[i],Value { kind:.Missing },false)?
+    }
     out
+}
+
+// The covariance of vec(B) is the Kronecker product of the response
+// covariance and the unscaled covariance of the estimable predictors.
+priv fn multivariate_covariance(q: Decomposition, coef: Value, residuals: Value, weights: Value, complete: bool) -> Value fails { Error } {
+    let (n,m) = matrix_shape(residuals)?
+    if n != q.n || coef.dim[0] != q.p || coef.dim[1] != m || !residuals.is_numeric() {
+        fail Error { message: "invalid multivariate linear model" }
+    }
+    let w = model_vector(weights,n,1.0)?
+    let inv = inverse_triangle(q)?
+    let covariance = matrix_product("tcrossprod",inv,inv)?
+    let p = if complete { q.p } else { q.rank }
+    let size = matrix_count([m,p])?
+    let out = Value { kind:.Double,dim:[size,size],nums:Vec.filled(matrix_count([size,size])?,0.0) }
+    let idx = Vec.filled(p,q.rank)
+    for i in 0..q.rank { idx[if complete { q.pivot[i] } else { i }] = i }
+    let labels: Vec<str> = []
+    let responses = axis_labels(coef,1)
+    let terms = axis_labels(coef,0)
+    for a in 0..m {
+        let response = responses.get_cloned(a) ?? "Y${a+1}"
+        for j in 0..p {
+            let term = terms.get_cloned(if complete { j } else { q.pivot[j] }) ?? "x${j+1}"
+            labels.push("$response:$term")
+        }
+        for b in 0..m {
+            let sum = Accumulator {}
+            for i in 0..n { accumulate_number(mut sum,residuals.numeric_at(i+a*n)*residuals.numeric_at(i+b*n)*w.numeric_at(i)) }
+            let scale = accumulated_number(sum)/(n-q.rank).to_f64()
+            for j in 0..p {
+                for i in 0..p {
+                    let at = (a*p+j)*size+b*p+i
+                    if idx[i] == q.rank || idx[j] == q.rank { out.mark_na(at) }
+                    else { out.nums[at] = scale*covariance.nums[idx[i]+idx[j]*q.rank] }
+                }
+            }
+        }
+    }
+    label_matrix(mut out,labels.clone(),move labels)
+    out
+}
+
+test "multivariate intervals support name and index selection with matrix offsets" {
+    let s = Session.new()
+    let _ = s.run("dat <- data.frame(x=1:6, a=c(2,7,4,10,11,15), b=c(6,1,2,8,4,3),g=rep(c('a','b'),3)); fit <- lm(cbind(a,b) ~ x,dat); ci <- confint(fit); stopifnot(identical(dim(ci),c(4L,2L)),identical(ci[c(3,1),],confint(fit,parm=rownames(ci)[c(3,1)])),identical(ci[2,,drop=FALSE],confint(fit,parm=2)))")?
+    let _ = s.run("u <- lm(cbind(a,b) ~ 1,dat,offset=cbind(x,x*2));v <- lm(cbind(a,b) ~ offset(cbind(x,x*2)),dat);stopifnot(all.equal(coef(u),coef(v)),all.equal(kruskal.test(a ~ g,dat)[[1]],kruskal.test(dat[[2]],dat[[4]])[[1]]))")?
 }

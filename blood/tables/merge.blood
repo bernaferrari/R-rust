@@ -35,12 +35,14 @@ priv fn merge_tables(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     if args.len() < 2 {
         fail Error { message: "merge requires two data frames" }
     }
-    let x = if args[0].classes.contains("data.frame") { args[0].clone() } else {
+    let x = if args[0].classes.contains("data.frame") { args[0].clone() }
+        else if args[0].dim.len()==2 { data_frame_raw([args[0].clone()],[""],false)? } else {
         let df = Value { kind: .List, classes: ["data.frame"], names: ["x"], items: [args[0].clone()] }
         df.attrs.insert("row.names", row_numbers(args[0].len()))
         df
     }
-    let y = if args[1].classes.contains("data.frame") { args[1].clone() } else {
+    let y = if args[1].classes.contains("data.frame") { args[1].clone() }
+        else if args[1].dim.len()==2 { data_frame_raw([args[1].clone()],[""],false)? } else {
         let df = Value { kind: .List, classes: ["data.frame"], names: ["y"], items: [args[1].clone()] }
         df.attrs.insert("row.names", row_numbers(args[1].len()))
         df

@@ -41,6 +41,8 @@ pub struct Value {
     pub name_latin1: Vec<bool> = []
     pub name_raw: Vec<Vec<u8>> = []
     pub dim: Vec<u64> = []
+    // Names on the integer dimension vector are independent of dimnames().
+    pub axis_names: Vec<str> = []
     pub classes: Vec<str> = []
     pub levels: Vec<str> = []
     pub s4: bool = false
@@ -133,7 +135,10 @@ pub fn Value.is_nan(v: Value, i: u64) -> bool {
 pub fn Value.at(v: Value, i: u64) -> Value {
     if i >= v.len() { return Value {} }
     if v.custom is .Some(c) { return c.element(i) }
-    if v.is_na(i) { return missing(v.kind) }
+    if v.is_na(i) {
+        if v.kind==.Complex { return Value { kind:.Complex,nums:[v.nums[i]],imag:[v.imag[i]],na:[true] } }
+        return missing(v.kind)
+    }
     if v.kind == .Character && (v.sequence.is_some() || v.deferred.is_some()) { return string(v.text(i)) }
     if v.mapping.is_some() || v.sequence.is_some() { return Value { kind: v.kind,nums: [v.numeric_at(i)] } }
     match v.kind {

@@ -17,6 +17,9 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
     let x = args[0]
     let y = args[1]
     let compare = match op { "==" | "!=" | "<" | ">" | "<=" | ">=" => true, _ => false }
+    if compare && x.kind is .Language | .Symbol && y.kind is .Language | .Symbol {
+        return math_operator(op,[string(deparse_value(x)),string(deparse_value(y))])?
+    }
     let boolean = op == "&" || op == "|" || op == "xor"
     let df_matrix_op = (compare || (boolean && op != "xor")) &&
         (x.classes.contains("data.frame") || y.classes.contains("data.frame"))
@@ -34,10 +37,10 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
             fail Error { message: "non-conformable data frames" }
         }
         let out = Value { kind: .Logical, dim: [nr, nc], nums: Vec.filled(nr * nc, 0.0) }
-        if nc > 0 {
-            let rn = df.attrs.lookup("row.names") ?? Value {}
+        if nc > 0 || nr > 0 {
+            let rn = attribute(df,"row.names")
             let rl = if rn.kind == .Character { rn } else { coerce_vector(rn, .Character) }
-            let cl = Value { kind: .Character, strings: df.names.clone() }
+            let cl = if nc==0 { Value {} } else { Value { kind: .Character, strings: df.names.clone() } }
             out.attrs.insert("dimnames", Value { kind: .List, items: [rl, cl] })
         }
         for j in 0..nc {

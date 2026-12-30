@@ -120,7 +120,8 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         }
     }
     if cal_op(name) { return cal_operator(name,args,session,today)? }
-    let x = args[x_idx]
+    let x = if name=="strptime" && args[x_idx].kind!=.Character { coerce_vector(args[x_idx],.Character) }
+        else { args[x_idx].clone() }
     let default_zone = cal_attr(x,"tzone",session)
     if name == ".POSIXlt" {
         let out = x.clone()

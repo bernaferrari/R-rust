@@ -197,7 +197,7 @@ priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         if codec == "gzip" { encoded = std.compress.gzip.compress(encoded) }
         else if codec == "xz" { encoded = xz_store(encoded) }
         else if codec == "bzip2" { encoded = bzip2_store(encoded)? }
-        else if codec != "none" { fail Error { message: "unsupported compression format '$codec'" } }
+        else if codec != "none" { fail Error { message: "invalid 'compress' argument: $codec" } }
     }
     write_data(mut s.heap.files,args[j],encoded)?
     if text_connection { publish_text(mut s,args[j],false)? }

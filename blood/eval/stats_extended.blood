@@ -32,7 +32,7 @@ priv fn stats_extended_name(name: str) -> bool {
         "promax" | "loadings" | "oneway.test" | "drop1" | "drop1.default" | "add1" | "add1.default" | "step" | "factanal" |
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
-        "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" | "cut.dendrogram" | "reorder.dendrogram" |
+        "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" | "as.hclust.dendrogram" | "cut.dendrogram" | "reorder.dendrogram" |
         "dendrapply" | "read.ftable" | "estVar" | "SSD" |
         "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
         "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
@@ -42,8 +42,14 @@ priv fn stats_extended_name(name: str) -> bool {
         "rect.hclust" | "qqline" | "free1way" | "power.free1way.test" | "arima0.diag"
 }
 
-priv fn dft_power(x: Vec<f64>, detrend: bool, taper: f64) -> (Vec<f64>, Vec<f64>) {
+priv fn dft_power(x: Vec<f64>, args: Vec<Value>, names: Vec<str>) -> (Vec<f64>, Vec<f64>, u64) fails { Error } {
+    let detrend = io_flag(args,names,"detrend",6,true)
+    let taper = io_number(args,names,"taper",3,0.1)
+    let pad = io_number(args,names,"pad",4,0.0)
     let n = x.len()
+    if n<2 || !taper.is_finite() || taper<0.0 || taper>0.5 || pad<0.0 { fail Error { message:"invalid periodogram parameters" } }
+    let size = checked_count(n.to_f64()*(1.0+pad))?
+    let total = if io_flag(args,names,"fast",5,true) { checked_count(next_smooth([number(size.to_f64())],[""])?.numeric_at(0))? } else { size }
     let y = x.clone()
     if detrend && n > 1 {
         let sx: f64 = 0.0; let sy: f64 = 0.0
@@ -74,21 +80,62 @@ priv fn dft_power(x: Vec<f64>, detrend: bool, taper: f64) -> (Vec<f64>, Vec<f64>
         let scale_w = u2.sqrt()
         for i in 0..n { y[i] /= scale_w }
     }
-    let nf = n / 2
-    let freqs: Vec<f64> = Vec.with_capacity(nf)
-    let specs: Vec<f64> = Vec.with_capacity(nf)
-    for k in 1..=nf {
-        let omega = 2.0 * std.f64.PI * k.to_f64() / n.to_f64()
-        let re: f64 = 0.0; let im: f64 = 0.0
-        for t in 0..n {
-            let ang = omega * t.to_f64()
-            re += y[t] * ang.cos()
-            im -= y[t] * ang.sin()
+    let data = Vec.filled<Wave>(total,Wave {})
+    for i in 0..n { data[i].re = y[i] }
+    wave_transform(mut data,false)?
+    let freq = attribute(args[0],"tsp").nums.get_cloned(2) ?? 1.0
+    let power = Vec.from_fn<f64>(total) { i => (data[i].re*data[i].re+data[i].im*data[i].im)/(n.to_f64()*freq) }
+    power[0] = 0.5*(power[1]+power[total-1])
+    // Circular modified Daniell smoothers assign half weight at both ends.
+    if argument(names,"spans",1) is .Some(j) {
+        for span in args[j].nums {
+            let m = checked_count(span.floor()/2.0)?
+            if m==0 || m>=total { fail Error { message:"invalid smoothing span" } }
+            let next = Vec.filled<f64>(total,0.0)
+            let sum: f64 = 0.0
+            for i in 0..2*m { sum += power[(total-m+i)%total] }
+            for i in 0..total {
+                let delta = power[(i+m)%total]-power[(total+i-m)%total]
+                next[i] = (sum+0.5*delta)/(2*m).to_f64()
+                sum += delta
+            }
+            power = move next
         }
-        freqs.push(k.to_f64() / n.to_f64())
-        specs.push((re * re + im * im) / n.to_f64())
     }
-    (freqs, specs)
+    let freqs = Vec.from_fn<f64>(total/2) { i => (i+1).to_f64()*freq/total.to_f64() }
+    let specs = Vec.from_fn<f64>(total/2) { i => power[i+1] }
+    (freqs,specs,total)
+}
+
+priv fn fitted_ar_spectrum(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let ar = model_field(fit,"ar")?
+    let degree = model_field(fit,"order")?
+    if degree.len()!=1 || !degree.is_numeric() || degree.is_na(0) {
+        fail Error { message:"invalid autoregressive order" }
+    }
+    let order = checked_count(degree.numeric_at(0))?
+    let variance = model_field(fit,"var.pred")?
+    let frequency = (model_field(fit,"frequency") ?? number(1.0)).nums.get_cloned(0) ?? 1.0
+    if !finite_design(ar) || order>ar.len() || variance.len()!=1 || !finite_design(variance) || frequency<=0.0 {
+        fail Error { message:"invalid autoregressive fit" }
+    }
+    let n = checked_count(math_arg(args,names,"n.freq",1,500.0)?)?
+    let freq = Value { kind:.Double }
+    let power = Value { kind:.Double }
+    for i in 0..n {
+        let f = if n>1 { 0.5*i.to_f64()/(n-1).to_f64() } else { 0.0 }
+        let re: f64 = 1.0
+        let im: f64 = 0.0
+        for j in 0..order {
+            let angle = 2.0*std.f64.PI*f*(j+1).to_f64()
+            re -= ar.numeric_at(j)*angle.cos()
+            im += ar.numeric_at(j)*angle.sin()
+        }
+        freq.nums.push(f*frequency)
+        power.nums.push(variance.numeric_at(0)/(frequency*(re*re+im*im)))
+    }
+    Value { kind:.List,classes:["spec"],names:["freq","spec","coh","phase","method"],
+        items:[move freq,move power,Value {},Value {},string("AR ($order) spectrum ")] }
 }
 
 priv fn collect_dend_labels(node: Value, mut out: Vec<f64>) {
@@ -99,84 +146,92 @@ priv fn collect_dend_labels(node: Value, mut out: Vec<f64>) {
     }
 }
 
-priv fn build_dendrogram(merge: Value, height: Value, labels: Value, step: u64, mut seen: Set<u64>) -> Value fails { Error } {
+// hclust merge rows are in topological order. Consume each completed
+// subtree once, avoiding recursion even for a long single-linkage chain.
+priv fn build_dendrogram(merge: Value, height: Value, labels: Value) -> Value fails { Error } {
     let m = height.len()
-    if m == 0 || merge.len() != 2 * m || step >= m || !seen.insert(step) {
-        fail Error { message: "invalid 'merge' matrix" }
-    }
-    let a = merge.numeric_at(step).to_i64()
-    let b = merge.numeric_at(step + m).to_i64()
-    let limit = m.to_i64()
-    if a == 0 || a > limit || (a < 0 && (-a).to_u64() > m + 1) ||
-        b == 0 || b > limit || (b < 0 && (-b).to_u64() > m + 1) {
-        fail Error { message: "invalid 'merge' matrix" }
-    }
-    let left = if a < 0 {
-        let leaf = integer(-a)
-        leaf.classes = ["dendrogram"]
-        leaf.attrs.insert("members", integer(1))
-        leaf.attrs.insert("leaf", logical(true))
-        leaf.attrs.insert("height", number(0.0))
-        let li = (-a - 1).to_u64()
-        if labels.kind == .Character && li < labels.len() {
-            leaf.attrs.insert("label", string(labels.text(li)))
+    if m==0 || merge.len()!=2*m { fail Error { message:"invalid 'merge' matrix" } }
+    let groups: Vec<Vec<Value>> = []
+    let leaves: Set<u64> = Set.new()
+    for i in 0..m {
+        let node = Value { kind:.List,classes:["dendrogram"] }
+        let members: u64 = 0
+        for at in [i,i+m] {
+            let code = merge.numeric_at(at)
+            if !code.is_finite() || code.trunc()!=code || code==0.0 || code>i.to_f64() || code < -(m+1).to_f64() {
+                fail Error { message:"invalid 'merge' matrix" }
+            }
+            if code<0.0 {
+                let id = (-code).to_u64()
+                if !leaves.insert(id) { fail Error { message:"invalid 'merge' matrix" } }
+                let leaf = integer(id.to_i64())
+                leaf.classes = ["dendrogram"]
+                leaf.attrs.insert("members",integer(1))
+                leaf.attrs.insert("leaf",logical(true))
+                leaf.attrs.insert("height",number(0.0))
+                if labels.kind==.Character && id<=labels.len() { leaf.attrs.insert("label",string(labels.text(id-1))) }
+                else { leaf.attrs.insert("label",integer(id.to_i64())) }
+                node.items.push(move leaf)
+                members += 1
+            } else {
+                let child = groups[code.to_u64()-1].pop() ?? Value {}
+                if child.kind==.Null { fail Error { message:"invalid 'merge' matrix" } }
+                members += dend_members(child)
+                node.items.push(move child)
+            }
         }
-        leaf
-    } else {
-        build_dendrogram(merge, height, labels, (a - 1).to_u64(), mut seen)?
+        node.attrs.insert("members",integer(members.to_i64()))
+        node.attrs.insert("height",number(height.numeric_at(i)))
+        let group: Vec<Value> = []
+        group.push(move node)
+        groups.push(move group)
     }
-    let right = if b < 0 {
-        let leaf = integer(-b)
-        leaf.classes = ["dendrogram"]
-        leaf.attrs.insert("members", integer(1))
-        leaf.attrs.insert("leaf", logical(true))
-        leaf.attrs.insert("height", number(0.0))
-        let ri = (-b - 1).to_u64()
-        if labels.kind == .Character && ri < labels.len() {
-            leaf.attrs.insert("label", string(labels.text(ri)))
-        }
-        leaf
-    } else {
-        build_dendrogram(merge, height, labels, (b - 1).to_u64(), mut seen)?
-    }
-    let total_m = dend_members(left) + dend_members(right)
-    let node = Value { kind: .List, classes: ["dendrogram"], items: [left, right] }
-    node.attrs.insert("members", integer(total_m.to_i64()))
-    node.attrs.insert("height", number(height.numeric_at(step)))
-    node
+    if leaves.len()!=m+1 { fail Error { message:"invalid 'merge' matrix" } }
+    groups[m-1].pop() ?? Value {}
 }
 
 priv fn reorder_dendrogram(node: Value, wts: Value) -> Value {
-    if node.attrs.lookup("leaf") is .Some(lv) && lv.numeric_at(0) != 0.0 {
-        let out = node.clone()
-        let idx: u64 = if node.is_numeric() && node.len() > 0 && node.numeric_at(0) >= 1.0 {
-            node.numeric_at(0).to_u64() - 1
-        } else { 0 }
-        let val = if idx < wts.len() { wts.at(idx) } else { missing(.Double) }
-        out.attrs.insert("value", move val)
-        return out
-    }
-    if node.kind == .List {
-        let children: Vec<Value> = []
-        let vals: Vec<f64> = []
-        let sum: f64 = 0.0
-        for child in node.items {
-            let rc = reorder_dendrogram(child, wts)
-            let cv = if rc.attrs.lookup("value") is .Some(vv) && vv.len() > 0 { vv.numeric_at(0) } else { 0.0 }
-            vals.push(cv)
-            sum += cv
-            children.push(move rc)
+    let pending: Vec<Value> = [node.clone()]
+    let counts: Vec<u64> = [0]
+    let done: Vec<Value> = []
+    while !pending.is_empty() {
+        let child = pending.pop() ?? Value {}
+        let size = counts.pop() ?? 0
+        if size>0 {
+            let ordered: Vec<Value> = []
+            let sum: f64 = 0.0
+            for i in 0..size {
+                let item = done.pop() ?? Value {}
+                sum += attribute(item,"value").numeric_at(0)
+                ordered.push(move item)
+            }
+            ordered.reverse()
+            ordered.sort_by { a,b =>
+                let left = attribute(a,"value").numeric_at(0)
+                let right = attribute(b,"value").numeric_at(0)
+                if left<right { .Less } else if left>right { .Greater } else { .Equal }
+            }
+            child.items = move ordered
+            child.attrs.insert("value",number(sum))
+            done.push(move child)
+        } else if child.kind==.List && !child.items.is_empty() {
+            let size = child.items.len()
+            counts.push(size)
+            let base = pending.len()
+            pending.push(Value {})
+            while !child.items.is_empty() {
+                pending.push(child.items.pop() ?? Value {})
+                counts.push(0)
+            }
+            pending[base] = move child
+        } else {
+            let idx = if child.is_numeric() && child.len()>0 && child.numeric_at(0)>=1.0 { child.numeric_at(0).to_u64()-1 } else { 0u64 }
+            let weight = if idx<wts.len() { wts.at(idx) } else { missing(.Double) }
+            child.attrs.insert("value",move weight)
+            done.push(move child)
         }
-        let idxs = Vec.from_fn(children.len()) { i => i }
-        idxs.sort_by { i, j => if vals[i] < vals[j] { .Less } else if vals[i] > vals[j] { .Greater } else { .Equal } }
-        let ordered = idxs.map { i => children[i].clone() }
-        let out = node.clone()
-        out.items = move ordered
-        let mean_val = if vals.is_empty() { 0.0 } else { sum / vals.len().to_f64() }
-        out.attrs.insert("value", number(mean_val))
-        return out
     }
-    node.clone()
+    done.pop() ?? Value {}
 }
 
 priv fn dend_height(node: Value) -> f64 {
@@ -420,26 +475,27 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "princomp" => return principal_components(mut s,env,args,names)?
         "spec.pgram" | "spectrum" => {
             let method = io_string(args, names, "method", std.u64.MAX, "pgram")
+            if args.is_empty() || !args[0].is_numeric() { fail Error { message:"numeric time series required" } }
             let x = numeric_slice(args[0])
-            let (freqs, specs) = if method == "ar" {
-                ar_yule_walker_spec(x)
-            } else {
-                let detrend = io_flag(args, names, "detrend", std.u64.MAX, true)
-                let taper = io_number(args, names, "taper", std.u64.MAX, 0.1)
-                dft_power(x, detrend, taper)
-            }
+            let (freqs,specs,used) = if method == "ar" {
+                let (f,p) = ar_yule_walker_spec(x)
+                (f,p,x.len())
+            } else { dft_power(x,args,names)? }
             return Value {
                 kind: .List, classes: ["spec"],
                 names: ["freq", "spec", "coh", "phase", "kernel", "df", "bandwidth", "n.used", "orig.n", "series", "snames", "method"],
                 items: [
                     Value { kind: .Double, nums: freqs }, Value { kind: .Double, nums: specs },
                     Value {}, Value {}, Value {}, number(2.0), number(0.0),
-                    integer(x.len().to_i64()), integer(x.len().to_i64()), string("x"), Value {},
+                    integer(used.to_i64()), integer(x.len().to_i64()), string("x"), Value {},
                     string(if method == "ar" { "AR" } else { "Raw Periodogram" }),
                 ],
             }
         }
         "spec.ar" => {
+            if args.is_empty() { fail Error { message:"missing time series" } }
+            if args[0].kind==.List { return fitted_ar_spectrum(args[0],args,names)? }
+            if !args[0].is_numeric() { fail Error { message:"numeric time series required" } }
             let x = numeric_slice(args[0])
             let (freqs, specs) = ar_yule_walker_spec(x)
             return Value {
@@ -930,8 +986,11 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     }
                 }
             } else {
-                let x = args[0]
+                if args.is_empty() { fail Error { message:"no input data" } }
+                let x = as_data_matrix(args[0])?
+                if !x.is_numeric() { fail Error { message:"factor analysis requires numeric variables" } }
                 let (n, np) = matrix_shape(x)?
+                if n<2 || np<1 || k==0 || k>np { fail Error { message:"invalid factor analysis dimensions" } }
                 p = np
                 var_names = axis_labels(x, 1)
                 // Standardize columns and compute correlation matrix S
@@ -1222,7 +1281,9 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return Value { kind: .List, classes: ["infl"], names: ["infmat", "is.inf", "call"], items: [mat, is_inf, call_v] }
         }
         "proj" => {
+            if args.is_empty() { fail Error { message:"missing model" } }
             let fit = args[0]
+            if fit.classes.contains("aovlist") { return strata_projections(fit)? }
             let fitted = model_field(fit, "fitted.values")?
             let resid = model_field(fit, "residuals")?
             let n = fitted.len()
@@ -1237,6 +1298,10 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             label_matrix(mut out, Vec.from_fn(n) { i => "${i + 1}" }, ["(Intercept)", "x", "Residuals"])
             return out
         }
+        "as.hclust.dendrogram" => {
+            if args.is_empty() { fail Error { message:"missing dendrogram" } }
+            return dendrogram_hierarchy(args[0],args.get_cloned(1) ?? Value {})?
+        }
         "as.dendrogram" => {
             let h = args[0]
             if h.classes.contains("dendrogram") { return h.clone() }
@@ -1244,10 +1309,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let height = model_field(h, "height")?
             let labels = model_field(h, "labels") ?? Value {}
             if height.len() == 0 { fail Error { message: "invalid 'merge' matrix" } }
-            let seen: Set<u64> = Set.new()
-            let tree = build_dendrogram(merge, height, labels, height.len() - 1, mut seen)?
-            if seen.len() != height.len() { fail Error { message: "invalid 'merge' matrix" } }
-            return tree
+            return build_dendrogram(merge,height,labels)?
         }
         "reorder.dendrogram" => {
             let wts = if args.len() > 1 { args[1].clone() } else { Value {} }
@@ -1267,33 +1329,83 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return Value { kind: .Integer, nums: out }
         }
         "dendrapply" => {
+            if args.len()<2 || !args[0].classes.contains("dendrogram") { fail Error { message: "'X' is not a dendrogram" } }
             let node = args[0]
-            let fun = args[1]
-            if node.kind == .List {
-                let items: Vec<Value> = []
-                for child in node.items {
-                    items.push(stats_extended_builtin(mut s, env, "dendrapply", [child.clone(), fun.clone()], ["", ""])?)
-                }
-                let out = node.clone()
-                out.items = items
-                return out
+            let forwarded: Vec<Value> = [node.clone()]
+            let tags: Vec<str> = [""]
+            for i in 2..args.len() { forwarded.push(args[i].clone()); tags.push(names.get_cloned(i) ?? "") }
+            let out = invoke_values(mut s,env,args[1],forwarded,tags)?
+            if node.kind != .List { return out }
+            if out.kind != .List { out = list_from_vector(out) }
+            let items: Vec<Value> = []
+            for child in node.items {
+                let next = args.clone()
+                next[0] = child.clone()
+                items.push(stats_extended_builtin(mut s,env,"dendrapply",next,names)?)
             }
-            return invoke_values(mut s, env, fun, [node.clone()], [""])?
+            if !items.is_empty() {
+                let n = std.num.max(out.len(),items.len())
+                if n%items.len() != 0 { signal(mut s,"warning","number of items to replace is not a multiple of replacement length")? }
+                out.items = Vec.from_fn<Value>(n) { i => items[i%items.len()].clone() }
+            }
+            return out
         }
         "simulate" => {
+            if args.is_empty() { fail Error { message:"missing model" } }
             let fit = args[0]
-            let fitted = model_field(fit, "fitted.values")?
-            let resid = model_field(fit, "residuals")?
-            let df = model_field(fit, "df.residual")?.numeric_at(0)
-            let sd = (rss_of(resid) / df).sqrt()
+            let nsim = checked_count(math_arg(args,names,"nsim",1,1.0)?)?
+            if nsim == 0 { fail Error { message:"invalid 'nsim'" } }
+            let fitted = model_field(fit,"fitted.values")?
             let n = fitted.len()
-            let col = Value { kind: .Double, nums: Vec.with_capacity(n) }
+            let _ = matrix_count([n,nsim])?
+            let glm = fit.classes.contains("glm")
+            let family = if glm { model_field(model_field(fit,"family")?,"family")?.text(0) } else { "gaussian" }
+            let weights = model_field(fit,if glm { "prior.weights" } else { "weights" }) ?? Value {}
+            if weights.len()!=0 && weights.len()!=n { fail Error { message:"invalid model weights" } }
+            let sd = if family=="gaussian" {
+                // GLM working residuals are on the link scale. Gaussian
+                // deviance is the weighted sum of response residual squares.
+                let df = model_field(fit,"df.residual")?.numeric_at(0)
+                let rss = if glm { model_field(fit,"deviance")?.numeric_at(0) } else {
+                    let resid = model_field(fit,"residuals")?
+                    let sum:f64 = 0.0
+                    for i in 0..resid.len() {
+                        let w = if weights.len()==resid.len() { weights.numeric_at(i) } else { 1.0 }
+                        sum += w*resid.numeric_at(i)*resid.numeric_at(i)
+                    }
+                    sum
+                }
+                (rss / df).sqrt()
+            } else if family is "poisson" | "binomial" { 0.0 }
+            else { fail Error { message:"family '$family' not implemented" } }
             import_random(mut s)?
-            for i in 0..n {
-                col.nums.push(fitted.numeric_at(i) + sd * draw_normal(mut s.random))
+            let rng = s.random.clone()
+            let seed = argument(names,"seed",2)
+            let seeded = false
+            if seed is .Some(i) && args[i].kind!=.Null {
+                if !args[i].is_numeric() || args[i].len()==0 || args[i].is_na(0) || !fits_integer(args[i].numeric_at(0).trunc()) {
+                    fail Error { message:"supplied seed is not a valid integer" }
+                }
+                seed_random(mut rng,args[i].numeric_at(0).to_i64())
+                seeded=true
             }
-            export_random(mut s)
-            return Value { kind: .List, classes: ["data.frame"], names: ["sim_1"], items: [col] }
+            let df = Value { kind:.List,classes:["data.frame"] }
+            df.attrs.insert("row.names",if fitted.names.len()==n { vector_names(fitted) } else { row_numbers(n) })
+            for j in 0..nsim {
+                let col = Value { kind:.Double,nums:Vec.with_capacity(n) }
+                for i in 0..n {
+                    let mu = fitted.numeric_at(i)
+                    let w = if weights.len()==n { weights.numeric_at(i) } else { 1.0 }
+                    let draw = if family=="poisson" { draw_poisson(mut rng,mu) }
+                        else if family=="binomial" { draw_binomial(mut rng,w,mu)/w }
+                        else { mu+sd*draw_normal(mut rng)/w.sqrt() }
+                    if draw.is_nan() { append_na(mut col) } else { col.nums.push(draw) }
+                }
+                df.names.push("sim_${j+1}")
+                df.items.push(move col)
+            }
+            if !seeded { s.random=move rng; export_random(mut s) }
+            return df
         }
         "stat.anova" => {
             let tab = args[0].clone()
@@ -1472,11 +1584,14 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
         }
         "se.contrast" => {
+            if args.len()<2 { fail Error { message:"missing contrast" } }
             let fit = args[0]
+            if fit.classes.contains("aovlist") { return strata_standard_errors(fit,args,names)? }
             let resid = model_field(fit, "residuals")?
             let df = model_field(fit, "df.residual")?.numeric_at(0)
             let mse = rss_of(resid) / df
             let cs = args[1]
+            if cs.items.len()<2 { fail Error { message:"invalid contrast" } }
             let a = cs.items[0]; let b = cs.items[1]
             let na: f64 = 0.0; let nb: f64 = 0.0
             for i in 0..a.len() { if a.numeric_at(i) != 0.0 { na += 1.0 } }
@@ -1556,7 +1671,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "eff.aovlist" => {
             if args.is_empty() || args[0].kind != .List { fail Error { message: "$ operator is invalid for atomic vectors" } }
-            return Value {}
+            return strata_efficiencies(args[0])?
         }
         "plclust" => {
             emit_output(mut s, "'plclust' is defunct.\nUse 'plot' instead.\nSee help(\"Defunct\")\n")?
@@ -1596,20 +1711,7 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "arima0.diag" => {
             fail Error { message: "'arima0.diag' is defunct.\nSee help(\"Defunct\")" }
         }
-        "heatmap" => {
-            let x = args[0]
-            let r_dist = distances("dist", [x.clone()], ["x"])?
-            let r_hc = cluster_hierarchy([r_dist], ["d"])?
-            let r_ord = model_field(r_hc, "order")?
-            let xt = math_matrix("t", [x.clone()], ["x"])?
-            let c_dist = distances("dist", [xt], ["x"])?
-            let c_hc = cluster_hierarchy([c_dist], ["d"])?
-            let c_ord = model_field(c_hc, "order")?
-            return Value {
-                kind: .List, names: ["rowInd", "colInd"],
-                items: [r_ord, c_ord],
-            }
-        }
+        "heatmap" => return heat_chart(mut s,args,names)?
         "termplot" => {
             let fit = args[0]
             if !fit.names.contains("model") {
@@ -1630,4 +1732,9 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         _ => fail Error { message: "unknown extended stats function '$name'" }
     }
+}
+
+test "seeded Gaussian simulation uses response scale and restores the stream" {
+    let s = Session.new()
+    let _ = s.run("set.seed(11);y <- c(3,4,6,7,8,9);fit <- glm(y~1,family=gaussian(link='log'));before <- .Random.seed; draws <- simulate(fit,3,seed=42);stopifnot(identical(before,.Random.seed),identical(dim(draws),c(6L,3L)));set.seed(42);stopifnot(abs(draws[[1]]-rnorm(6,mean(y),sd(y)))<1e-6)")?
 }

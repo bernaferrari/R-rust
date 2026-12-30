@@ -1,0 +1,38 @@
+namespace rblood
+
+priv fn beta_warnings(mut s: Runtime, args: Vec<Value>, names: Vec<str>) fails { Error, Jump } {
+    let slots = distribution_slots(args,names,["q","shape1","shape2","ncp","lower.tail","log.p"])?
+    let .Some(q) = slots[0] else { return }
+    let .Some(a) = slots[1] else { return }
+    let .Some(b) = slots[2] else { return }
+    if slots[3].is_some() { return }
+    for i in [q,a,b] { if !args[i].is_numeric() || args[i].len() == 0 { return } }
+    let logged = distribution_flag(args,slots[5],false)
+    let n = std.num.max(args[q].len(),std.num.max(args[a].len(),args[b].len()))
+    for i in 0..n {
+        let qi = i%args[q].len()
+        let ai = i%args[a].len()
+        let bi = i%args[b].len()
+        if args[q].is_na(qi) || args[a].is_na(ai) || args[b].is_na(bi) { continue }
+        let qv = args[q].numeric_at(qi)
+        let av = args[a].numeric_at(ai)
+        let bv = args[b].numeric_at(bi)
+        if logged && beta_series_underflow(qv,av,bv) {
+            signal(mut s,"warning","pbeta(*, log.p=TRUE) -> bpser underflow to -Inf, using continued fraction")?
+        }
+        if qv > 0.0 && qv < 0.5 && av > 0.0 && av <= 1.0 && bv >= 1.0 {
+            let a_adj = bv + 20.0
+            let nu = a_adj + (av - 1.0) * 0.5
+            let lnx = (-qv).log1p()
+            let z = -nu * lnx
+            if z == 0.0 { continue }
+            if av * z == 0.0 {
+                let z_fmt = decimal(z, 6)
+                let y_fmt = decimal(qv, 6)
+                let a_fmt = decimal(a_adj, 6)
+                let b_fmt = decimal(av, 6)
+                signal(mut s, "warning", "bgrat(a=$a_fmt, b=$b_fmt, x=1, y=$y_fmt): z=$z_fmt, b*z == 0 underflow, hence inaccurate pbeta()")?
+            }
+        }
+    }
+}

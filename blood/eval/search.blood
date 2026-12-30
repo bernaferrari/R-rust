@@ -6,9 +6,10 @@ namespace rblood
 priv fn base_s3_methods() -> Vec<str> {
     [
         "print.default", "print.data.frame", "summary.data.frame", "as.data.frame",
+        "round.Date", "round.POSIXt", "trunc.Date", "trunc.POSIXt",
         "format.factor", "summary.Date", "summary.POSIXct", "as.character.POSIXt",
         "duplicated.POSIXlt", "unique.POSIXlt", "solve.qr", "t.data.frame",
-        "merge.default", "rep.difftime", "xtfrm.data.frame", "summary.warnings", "print.summary.warnings", "close.connection", "close.txtProgressBar", "close.winProgressBar"
+        "merge.default", "merge.data.frame", "rep.difftime", "xtfrm.data.frame", "summary.warnings", "print.summary.warnings", "close.connection", "close.txtProgressBar", "close.winProgressBar"
     ]
 }
 

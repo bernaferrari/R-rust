@@ -117,7 +117,7 @@ priv fn test_second(args: Vec<Value>, names: Vec<str>, key: str) -> Value {
 }
 
 priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = args[0]
+    let x = args[argument(names,"x",0) ?? 0]
     if name == "Box.test" { return serial_test(x,args,names)? }
     if name == "shapiro.test" { return shapiro_test(x)? }
     if name == "ks.test" { return smirnov_test(args,names)? }
@@ -178,7 +178,7 @@ priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         fail Error { message: "not enough observations" }
     }
     let df = m.count-1.0
-    let variance = m.ss/df/m.count
+    let variance = if pooled { 0.0 } else { m.ss/df/m.count }
     if pooled {
         df = m.count+n.count-2.0
         variance = (m.ss+n.ss)/df*(1.0/m.count+1.0/n.count)

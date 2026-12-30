@@ -2,7 +2,8 @@ namespace rblood
 
 priv fn statistical_test(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "chisq.test" {
-        if math_flag(args,names,"simulate.p.value",false)? {
+        let matched = match_evaluated(["x","y","correct","p","rescale.p","simulate.p.value","B"],args,names)?
+        if matched[5] is .Some(sim) && condition_true(args[sim])? {
             import_random(mut s)?
             defer { export_random(mut s) }
             if args.is_empty() { fail Error { message: "missing 'x'" } }

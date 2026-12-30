@@ -17,6 +17,20 @@ priv fn model_rss(fit: Value) -> (f64,f64,u64) fails { Error } {
 
 priv fn model_likelihood(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let fit = args[0]
+    if fit.classes.contains("Arima") || fit.classes.contains("arima0") {
+        if model_field(fit,"aic")?.is_na(0) { return missing(.Double) }
+        let ll = model_field(fit,"loglik")?
+        let mask = model_field(fit,"mask")?
+        let df: f64 = 1.0
+        for value in mask.nums { if value != 0.0 { df += 1.0 } }
+        let n = model_field(fit,"nobs")?
+        if name == "AIC" { return number(-2.0*ll.numeric_at(0)+numeric_arg(args,names,"k",std.u64.MAX,2.0)*df) }
+        if name == "BIC" { return number(-2.0*ll.numeric_at(0)+n.numeric_at(0).ln()*df) }
+        ll.classes = ["logLik"]
+        ll.attrs.insert("df",number(df))
+        ll.attrs.insert("nobs",move n)
+        return ll
+    }
     if fit.classes.contains("logLik") {
         if name == "logLik" { return fit.clone() }
         let ll = fit.numeric_at(0)
@@ -202,5 +216,48 @@ priv fn model_anova(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
     let out = Value { kind: .List,classes: ["anova","data.frame"],names: ["Df","Sum Sq","Mean Sq","F value","Pr(>F)"],
         items: [df,sums,means,ratios,probabilities] }
     out.attrs.insert("row.names",Value { kind: .Character,strings: labels })
+    out
+}
+
+// AIC and BIC compare each fit at its own observed sample size. The
+// penalty is a named argument after ..., so k must never count as a fit.
+priv fn information_criteria(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let penalty = if name == "AIC" { numeric_arg(args,names,"k",std.u64.MAX,2.0) } else { 0.0 }
+    let df = Value { kind:.Double }
+    let values = Value { kind:.Double }
+    let labels = Value { kind:.Character }
+    let first: f64 = -1.0
+    let different = false
+    let invocation: Option<u64> = if s.frames[env].invocation is .Some(inv) && s.current_call is .Some(cur) &&
+        cur < s.code.len() && s.code[cur].args.len()==2 && s.code[s.code[cur].args[1]].text=="..." {
+        .Some(inv)
+    } else { s.current_call }
+    for i in 0..args.len() {
+        if name == "AIC" && i < names.len() && names[i] == "k" { continue }
+        let ll = model_likelihood("logLik",[args[i].clone()],[""])?
+        let obs = attribute(ll,"nobs")
+        let degrees = attribute(ll,"df")
+        let label = if invocation is .Some(cid) && cid < s.code.len() && i+1 < s.code[cid].args.len() {
+            deparse_value(quoted(mut s,env,s.code[cid].args[i+1],"quote",0)?)
+        } else { "${i+1}" }
+        labels.strings.push(move label)
+        if degrees.len()==0 || ll.len()==0 || ll.is_na(0) {
+            append_na(mut df)
+            append_na(mut values)
+            continue
+        }
+        df.nums.push(degrees.numeric_at(0))
+        let k = penalty
+        if obs.len()>0 && !obs.is_na(0) {
+            let n = obs.numeric_at(0)
+            if first < 0.0 { first = n } else if first != n { different = true }
+            if name == "BIC" { k = n.ln() }
+        } else if name == "BIC" { append_na(mut values); continue }
+        values.nums.push(-2.0*ll.numeric_at(0)+k*degrees.numeric_at(0))
+    }
+    if values.len() == 1 { return values }
+    if different { signal(mut s,"warning","models are not all fitted to the same number of observations")? }
+    let out = Value { kind:.List,classes:["data.frame"],names:["df",name.clone()],items:[df,values] }
+    out.attrs.insert("row.names",move labels)
     out
 }

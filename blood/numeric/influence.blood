@@ -162,7 +162,8 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
                     "dffits" => e * h.sqrt() / ((1.0 - h) * s)
                     _ => e * e * h / (k.to_f64() * variance * (1.0 - h) * (1.0 - h))
                 }
-                output.nums.push(value)
+                // A saturated observation has no finite deletion diagnostic.
+                output.nums.push(if value.abs()==std.f64.INFINITY { std.f64.NAN } else { value })
             }
         }
         label_matrix(mut output, row_labels, resp_labels)
@@ -240,7 +241,7 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
             "dffits" => e * h.sqrt() / ((1.0-h)*s)
             _ => e*e*h / (q.rank.to_f64()*variance*(1.0-h)*(1.0-h))
         }
-        output.nums.push(value)
+        output.nums.push(if value.abs()==std.f64.INFINITY { std.f64.NAN } else { value })
     }
     restore_excluded(args[0], move output)?
 }

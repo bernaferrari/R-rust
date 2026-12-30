@@ -146,6 +146,7 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
             let kind: Type = if integer_args && fits_integer(start) && fits_integer(end) && fits_integer(delta) { .Integer } else { .Double }
             return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })?
         }
+        if !has_start && !has_end && by.is_none() { return range_value(range_kind(1.0,n.to_f64()),1.0,1.0,n)? }
         if !has_start && !has_end { integer_args = false }
         let delta = if by.is_some() { step } else { 1.0 }
         let from = if has_end { end - intervals * delta } else { start }

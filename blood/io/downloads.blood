@@ -106,8 +106,10 @@ priv fn download_operation(mut s: Runtime, name: str, args: Vec<Value>, names: V
     let paths = lookup_option(args,slots[1],Value {})
     let mode = lookup_option(args,slots[if public_call { 4 } else { 3 }],string("w"))
     if public_call {
-        let method = lookup_option(args,slots[2],string("auto"))
-        if !(method.text(0) is "auto" | "libcurl" | "internal" | "wininet") { fail Error { message: "unsupported download method" } }
+        let method = lookup_option(args,slots[2],s.options.lookup("download.file.method") ?? string("auto"))
+        if method.kind!=.Character || method.len()!=1 || !(method.text(0) is "auto" | "libcurl" | "internal" | "wget" | "curl" | "lynx" | "wininet") {
+            fail Error { message:"'arg' should be one of “auto”, “internal”, “libcurl”, “wget”, “curl”, “lynx”" }
+        }
         let headers = lookup_option(args,slots[7],Value {})
         if headers.len() != headers.names.len() || headers.names.contains("") {
             fail Error { message: "'headers' must have names and must not be NA" }

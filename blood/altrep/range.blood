@@ -110,6 +110,7 @@ priv fn compact_identical(a: Value, b: Value, options: IdentityOptions) -> bool 
 // Fallback operations receive a private dense copy. This keeps replacement
 // and coercion from modifying other names bound to the same compact range.
 priv fn expand_ranges(mut x: Value, mut budget: u64, depth: u64) fails { Error } {
+    if depth==LIST_STACK_DEPTH && !contains_range(x,depth) { return }
     if depth > 160 { fail Error { message: "vector nested too deeply" } }
     let saved_custom = x.custom.clone()
     x.custom = .None
@@ -172,7 +173,22 @@ pub fn Value.materialized(v: Value) -> Value fails { Error } {
 }
 
 priv fn contains_range(x: Value, depth: u64) -> bool {
-    if x.custom.is_some() || x.mapping.is_some() || x.sequence.is_some() || x.deferred.is_some() || depth > 160 { return true }
+    if x.custom.is_some() || x.mapping.is_some() || x.sequence.is_some() || x.deferred.is_some() { return true }
+    // A deep materialized tree does not need ALTREP expansion. Avoid
+    // treating its depth as evidence of a compact vector.
+    if depth>=LIST_STACK_DEPTH {
+        if x.items.is_empty() && x.attrs.is_empty() { return false }
+        let pending: Vec<Value> = [x.clone()]
+        while !pending.is_empty() {
+            let node = pending.pop() ?? Value {}
+            if node.custom.is_some() || node.mapping.is_some() || node.sequence.is_some() || node.deferred.is_some() { return true }
+            while !node.items.is_empty() { pending.push(node.items.pop() ?? Value {}) }
+            for key in node.attrs.keys_view() {
+                if node.attrs.lookup(key) is .Some(attr) { pending.push(move attr) }
+            }
+        }
+        return false
+    }
     for item in x.items { if contains_range(item,depth+1) { return true } }
     for key in x.attrs.keys_view() {
         if x.attrs.get_view(key) is .Some(attr) && contains_range(attr,depth+1) { return true }

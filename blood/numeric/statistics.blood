@@ -53,6 +53,9 @@ priv fn moments(name: str, x: Value, args: Vec<Value>, names: Vec<str>, remove: 
         fail Error { message: "'x' is NULL" }
     }
     let other: Option<u64> = if name == "sd" { .None } else { argument(names, "y", 1) }
+    if x.classes.contains("factor") || (other is .Some(k) && args[k].classes.contains("factor")) {
+        fail Error { message: "Calling var(x) on a factor x is defunct." }
+    }
     let use_arg = io_string(args, names, "use", std.u64.MAX, "everything")
     let method_arg = io_string(args, names, "method", std.u64.MAX, "pearson")
     let complete = use_arg.starts_with("c") || use_arg.starts_with("na")

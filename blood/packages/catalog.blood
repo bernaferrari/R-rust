@@ -191,7 +191,8 @@ priv fn package_version_text(version: Value) -> Value fails { Error } {
     if version.kind != .List { fail Error { message: "invalid package version" } }
     let result = Value { kind: .Character, names: version.names.clone() }
     for item in version.items {
-        if item.kind != .Integer || item.nums.is_empty() { fail Error { message: "invalid package version" } }
+        if item.kind != .Integer { fail Error { message: "invalid package version" } }
+        if item.len()==0 || item.na.contains(true) { append_na(mut result); continue }
         let text = ""
         for i in 0..item.len() {
             if i > 0 { text.push(".") }
@@ -246,7 +247,7 @@ priv fn package_versions(source: Value, kind: str) -> Value fails { Error } {
     let result = Value { kind: .List, classes, names: source.names.clone() }
     for i in 0..source.len() {
         if source.is_na(i) {
-            result.items.push(missing(.Integer))
+            result.items.push(Value {kind:.Integer})
             continue
         }
         let text = source.text(i)
@@ -255,4 +256,31 @@ priv fn package_versions(source: Value, kind: str) -> Value fails { Error } {
         result.items.push(Value { kind: .Integer,nums: parts.map { n => n.to_f64() } })
     }
     result
+}
+
+// Numeric versions are vectors of integer sequences. A second index
+// selects components within each sequence. Missing versions use integer(0).
+priv fn version_subset(name: str, x: Value, args: Vec<Value>, selectors: Vec<u64>) -> Value fails { Error } {
+    if selectors.len()>2 { fail Error { message:"incorrect number of dimensions" } }
+    let rows=subscripts(args[selectors[0]],x.len(),x.names)?
+    let single=name=="[["
+    if single && (rows.len()!=1 || rows[0]>=x.len()) { fail Error { message:"subscript out of bounds" } }
+    let out=Value {kind:.List,classes:x.classes.clone()}
+    for row in rows {
+        let item=x.items.get_cloned(row) ?? Value {kind:.Integer}
+        if selectors.len()==2 && args[selectors[1]].kind!=.Missing {
+            let indices=subscripts(args[selectors[1]],item.len(),item.names)?
+            item=gather(item,indices,false)
+            if single { return item }
+            if item.na.contains(true) { item=Value {kind:.Integer} }
+        }
+        out.items.push(move item)
+        if !single && !x.names.is_empty() { copy_selected_name(mut out,x,row) }
+    }
+    out
+}
+
+test "numeric version indexing normalizes missing components" {
+    let s=Session.new()
+    let _ = s.run("x <- numeric_version(c('1','2.0'));stopifnot(identical(format(x[,2]),c(NA_character_,'0')),identical(x[[2,2]],0L)); is.na(x)[1] <- TRUE; stopifnot(identical(is.na(x),c(TRUE,FALSE)),anyNA(x))")?
 }

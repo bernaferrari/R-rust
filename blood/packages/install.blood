@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn installation_name(name: str) -> bool {
-    name is "file_test" | "checkRdContents" | "tar" | "untar" | "install.packages" | "remove.packages"
+    name is "loadRdMacros" | "parse_Rd" | ".Rd_render" | "Rd2ex" | ".check_package_depends" | ".install_packages" | "codoc" | "undoc" | "available.packages" | "write_PACKAGES" | "update_PACKAGES" | ".example_source" | ".Rd_get_section" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" | "file_test" | "checkRdContents" | "tar" | "untar" | "install.packages" | "remove.packages"
 }
 
 priv struct SourcePackage {
@@ -17,6 +17,9 @@ priv fn inspect_source(fs: Files, root: str, installing: bool) -> SourcePackage 
     let _ = package_version_parts(version)?
     if installing && std.text.lower(fields.lookup("NeedsCompilation") ?? "no") == "yes" {
         fail Error { message: "package '$name' requires native compilation" }
+    }
+    if installing && fields.lookup("LazyData") is .Some(flag) && !(std.text.lower(flag) is "yes" | "no" | "true" | "false") {
+        fail Error { message:"invalid value of LazyData in DESCRIPTION" }
     }
     let _ = package_manifest(fs,root)?
     let desc = SourcePackage { name,version }
@@ -85,7 +88,7 @@ priv fn library_target(fs: Files, lib: str, pkg: str) -> str fails { Error } {
     root
 }
 
-priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str, local: bool) -> str fails { Error } {
+priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str, local: bool, options: Vec<str>) -> str fails { Error } {
     let desc = inspect_source(fs,source,true)?
     let target = library_target(staged,lib,desc.name)?
     if local && (source == target || target.starts_with("$source/") || source.starts_with("$target/")) {
@@ -101,6 +104,7 @@ priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str
         let rel = path[if source == "/" { 1 } else { source.len()+1 }..].clone()
         if rel == "inst" { continue }
         if rel.starts_with("inst/") { rel = rel[5..].clone() }
+        else if options.contains("--install-tests") && (rel=="tests" || rel.starts_with("tests/")) { }
         else if !rel.is_empty() && !(rel.split("/")[0] is "DESCRIPTION" | "NAMESPACE" | "R" | "man" | "data" | "demo" | "help" | "LICENSE" | "LICENCE" | "NEWS" | "INDEX") { continue }
         let dst = std.path.join(target,rel)
         let .Some(id) = entry_id(fs,path) else { fail Error { message: "missing source '$path'" } }
@@ -109,10 +113,14 @@ priv fn stage_source_package(mut staged: Files, fs: Files, source: str, lib: str
         }
         let _ = add_entry(mut staged,dst,fs.entries[id].clone())
     }
+    if options.contains("--with-keep.source") || options.contains("--with-keep.parse.data") {
+        let flags = if options.contains("--with-keep.parse.data") { "parse" } else { "source" }
+        file_cat(mut staged,"$target/.keep-source",flags,false)?
+    }
     desc.name
 }
 
-priv fn change_packages(mut fs: Files, sources: Vec<str>, lib: str, remove: bool) -> str fails { Error } {
+priv fn change_packages(mut fs: Files, sources: Vec<str>, lib: str, remove: bool, options: Vec<str>) -> str fails { Error } {
     if sources.is_empty() { fail Error { message: "no packages specified" } }
     let staged = fs.clone()
     let output = ""
@@ -124,11 +132,11 @@ priv fn change_packages(mut fs: Files, sources: Vec<str>, lib: str, remove: bool
         } else {
             let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open package '$path'" } }
             let pkg = if fs.entries[id].directory {
-                stage_source_package(mut staged,fs,canonical(fs,path),lib,true)?
+                stage_source_package(mut staged,fs,canonical(fs,path),lib,true,options)?
             } else {
                 let scratch = Files {}
                 let root = unpack_source(mut scratch,fs.entries[id].bytes)?
-                stage_source_package(mut staged,scratch,root,lib,false)?
+                stage_source_package(mut staged,scratch,root,lib,false,options)?
             }
             output.push("* DONE ($pkg)\n")
         }
@@ -150,7 +158,7 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
         } else if item.starts_with("--library=") { lib = item[10..].clone() }
         else if !item.starts_with("-") { files.push(item.clone()) }
         else if argv[2] == "check" && (item is "--no-examples" | "--run-donttest") { }
-        else if argv[2] == "INSTALL" && (item is "--no-help" | "--no-byte-compile") { }
+        else if argv[2] == "INSTALL" && (item is "--clean" | "--no-help" | "--no-byte-compile" | "--install-tests" | "--with-keep.source" | "--with-keep.parse.data") { }
         else if !(item is "--no-manual" | "--no-build-vignettes" | "--keep-empty-dirs" | "--no-resave-data" | "--no-multiarch" | "--no-test-load") {
             fail Error { message: "unsupported option '$item'" }
         }
@@ -164,7 +172,7 @@ priv fn guest_package_command(mut fs: Files, argv: Vec<str>) -> CommandResult fa
         return CommandResult { output: "* building '$archive'\n" }
     }
     if !(argv[2] is "INSTALL" | "REMOVE") { fail Error { message: "invalid package command" } }
-    CommandResult { output: change_packages(mut fs,files,lib,argv[2] == "REMOVE")? }
+    CommandResult { output: change_packages(mut fs,files,lib,argv[2] == "REMOVE",argv)? }
 }
 
 // tools:::run_Rcmd shares the guest shell, environment, timeout and
@@ -181,13 +189,29 @@ priv fn run_rcmd(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
         ["command","args","stdout","stderr","env","timeout"])?
 }
 
-priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name is ".check_package_depends" | "codoc" | "undoc" { return package_audit(s,name,args,names)? }
+    if name==".install_packages" {
+        if args.is_empty() { fail Error { message:"missing installation arguments" } }
+        let argv:Vec<str> = ["R","CMD","INSTALL"]
+        argv.append_cloned(args[0].strings)
+        let result = guest_package_command(mut s.heap.files,argv)?
+        emit_output(mut s,result.output)?
+        s.visible=false
+        return integer(result.status)
+    }
+    if name is "write_PACKAGES" | "update_PACKAGES" { return repository_index(mut s,name=="update_PACKAGES",args,names)? }
+    if name == "available.packages" { return available_packages(s,args,names)? }
+    if name == ".example_source" { return topic_examples(s,args)? }
+    if name is "parse_Rd" | "loadRdMacros" | ".Rd_render" { return rd_parse_input(mut s,name,args,names)? }
+    if name is "Rd2ex" | ".Rd_get_section" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" { return rd_tools(mut s,name,args,names)? }
     if name == "file_test" { return guest_file_test(s.heap.files,args,names)? }
     if name == "checkRdContents" { return check_rd_contents(s,args,names)? }
     if name is "tar" | "untar" { return tar_builtin(mut s,name,args,names)? }
     let .Some(i) = argument(names,"pkgs",0) else { fail Error { message: "missing 'pkgs'" } }
     let lib = io_string(args,names,"lib",1,s.lib_paths[0])
-    let _ = change_packages(mut s.heap.files,args[i].strings,lib,name == "remove.packages")?
+    let options = if argument(names,"INSTALL_opts",std.u64.MAX) is .Some(j) { args[j].strings.clone() } else { [] }
+    let _ = change_packages(mut s.heap.files,args[i].strings,lib,name == "remove.packages",options)?
     s.visible = false
     Value {}
 }

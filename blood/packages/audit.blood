@@ -1,0 +1,101 @@
+namespace rblood
+
+// Examine top-level assignments without sourcing scripts during a check.
+priv fn package_declarations(source: str, mut names: Vec<str>, mut signatures: Map<str,Vec<str>>) fails { Error } {
+    let parsed = rblood.syntax.parse(source) catch {
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
+    }
+    for root in parsed.roots {
+        let node = parsed.nodes[root]
+        if node.kind!=.Call || node.args.len()!=3 || !(parsed.nodes[node.args[0]].text is "<-" | "=") { continue }
+        let key = parsed.nodes[node.args[1]].text
+        if !key.is_empty() && !names.contains(key) { names.push(key.clone()) }
+        let rhs = parsed.nodes[node.args[2]]
+        if rhs.kind==.Function { signatures.insert(key.clone(),rhs.names.clone()) }
+    }
+}
+
+priv fn package_audit(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let root = if argument(names,"dir",if name==".check_package_depends" {0} else {1}) is .Some(i) { canonical(s.heap.files,args[i].text(0)) }
+        else { package_root(s,io_string(args,names,"package",0,""),package_paths(s,args,names,2)) ?? "" }
+    let fields = package_description(s.heap.files,root)?
+    let manifest = package_manifest(s.heap.files,root)?
+    if name==".check_package_depends" {
+        let allowed: Vec<str> = ["base","compiler","datasets","graphics","grDevices","grid","parallel","splines","stats","tools","utils"]
+        for field in ["Depends","Imports"] {
+            for dep in package_dependencies_field(fields.lookup(field) ?? "")? { allowed.push(dep.name.clone()) }
+        }
+        let missing:Vec<str> = []
+        for spec in manifest.imports {
+            if !allowed.contains(spec.provider) && !missing.contains(spec.provider) { missing.push(spec.provider.clone()) }
+        }
+        let result = Value { kind:.List,classes:["check_package_depends"] }
+        if !missing.is_empty() {
+            result.names.push("missing_namespace_depends")
+            result.items.push(Value { kind:.Character,strings:missing })
+        }
+        return result
+    }
+    let aliases:Vec<str> = []
+    let usages:Vec<str> = []
+    if directory_exists(s.heap.files,"$root/man") {
+        for path in tar_collect(s.heap.files,"$root/man")? {
+            if !std.text.lower(path).ends_with(".rd") { continue }
+            for section in parse_markup_tree(file_text(s.heap.files,path)?,"Rd","Rd_tag").items {
+                let tag=rd_section_tag(section)
+                if tag=="\\alias" { aliases.push(rd_content(section).trim()) }
+                if tag=="\\usage" { usages.push(rd_content(section).trim()) }
+            }
+        }
+    }
+    let signatures:Map<str,Vec<str>> = Map.new()
+    let declared:Vec<str> = []
+    for file in package_sources(s.heap.files,root,fields)? {
+        package_declarations(file_text(s.heap.files,"$root/R/$file")?,mut declared,mut signatures)?
+    }
+    let result = Value { kind:.List,classes:[name.clone()] }
+    if name=="codoc" {
+        for usage in usages {
+            let .Ok(parsed) = try rblood.syntax.parse(usage) else { continue }
+            for id in parsed.roots {
+                let node = parsed.nodes[id]
+                if node.kind!=.Call || node.args.is_empty() { continue }
+                let key = parsed.nodes[node.args[0]].text
+                let .Some(formals) = signatures.lookup(key) else { continue }
+                let shown:Vec<str> = []
+                for i in 1..node.args.len() {
+                    let label = node.names.get_cloned(i-1) ?? ""
+                    shown.push(if label.is_empty() { parsed.nodes[node.args[i]].text.clone() } else { label.clone() })
+                }
+                if shown==formals { continue }
+                result.names.push(key.clone())
+                result.items.push(Value { kind:.List,names:["code","docs"],items:[Value { kind:.Character,strings:formals },Value { kind:.Character,strings:shown }] })
+            }
+        }
+        return result
+    }
+    let code:Vec<str> = []
+    let data:Vec<str> = []
+    for key in manifest.exports { if !aliases.contains(key) { code.push(key.clone()) } }
+    if directory_exists(s.heap.files,"$root/data") {
+        for path in tar_collect(s.heap.files,"$root/data")? {
+            if directory_exists(s.heap.files,path) { continue }
+            let keys:Vec<str> = []
+            if path.ends_with(".R") || path.ends_with(".r") {
+                package_declarations(file_text(s.heap.files,path)?,mut keys,mut signatures)?
+            } else { keys.push(gnu_basename(path).split(".")[0].clone()) }
+            for key in keys { if !aliases.contains(key) && !data.contains(key) { data.push(key.clone()) } }
+        }
+    }
+    code.sort()
+    data.sort()
+    if !code.is_empty() { model_add(mut result,"code objects",Value { kind:.Character,strings:code }) }
+    if !data.is_empty() { model_add(mut result,"data sets",Value { kind:.Character,strings:data }) }
+    result
+}
+
+test "package audit separates undeclared namespace imports, code aliases and data" {
+    let s=Session.new()
+    let _ = s.run("dir.create('pkg/man',recursive=TRUE);dir.create('pkg/R');dir.create('pkg/data');writeLines(c('Package: auditTest','Version: 1.0','Imports: methods'),'pkg/DESCRIPTION');writeLines(c('import(methods)','importFrom(another,foo)','export(foo,bar)'),'pkg/NAMESPACE');writeLines('bar <- function(x) x','pkg/R/code.R');writeLines('sampleTable <- 1:3','pkg/data/sampleTable.R');writeLines(c('\\\\name{bar}','\\\\alias{bar}','\\\\usage{bar(y)}'),'pkg/man/bar.Rd')")?
+    let _ = s.run("u <- tools::undoc(dir='pkg'); stopifnot(identical(tools:::.check_package_depends(dir='pkg')$$missing_namespace_depends,'another'),identical(u[['code objects']],'foo'),identical(u[['data sets']],'sampleTable'),identical(names(tools::codoc(dir='pkg')),'bar'))")?
+}

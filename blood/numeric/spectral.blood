@@ -317,3 +317,29 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
     }
     result
 }
+
+priv fn component_summary(fit: Value) -> Value fails { Error } {
+    let sdev = model_field(fit,"sdev")?
+    let rotation = model_field(fit,"rotation")?
+    if !sdev.is_numeric() || rotation.dim.len()!=2 || rotation.dim[1]>sdev.len() {
+        fail Error { message:"invalid principal components" }
+    }
+    let total: f64 = 0.0
+    for d in sdev.nums { total+=d*d }
+    let cum: f64 = 0.0
+    let importance = Value { kind:.Double,dim:[3,sdev.len()] }
+    for d in sdev.nums {
+        let v = d*d/total
+        cum+=v
+        importance.nums.push(d)
+        importance.nums.push((v*1e5).round_ties_even()/1e5)
+        importance.nums.push((cum*1e5).round_ties_even()/1e5)
+    }
+    let labels = axis_labels(rotation,1)
+    while labels.len()<sdev.len() { labels.push("") }
+    label_matrix(mut importance,["Standard deviation","Proportion of Variance","Cumulative Proportion"],move labels)
+    let out = fit.clone()
+    model_add(mut out,"importance",move importance)
+    out.classes=["summary.prcomp"]
+    out
+}

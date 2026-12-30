@@ -1,0 +1,26 @@
+namespace rblood.upstream
+
+// The upstream build supplies an external command for system tests and
+// prepends a timed GC driver to the footer. Keep both outside the normal CLI.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, rblood.Error } {
+    let args = std.os.args()
+    if args.len()!=2 || !(args[0] is "--system" | "--gc") {
+        std.sys.Stdio.eprintln("usage: rblood-upstream (--system | --gc) FILE")
+        return 2
+    }
+    let session = rblood.Session.new()
+    session.set_time(std.time.wall_ns().to_f64()/1e9)
+    if args[0]=="--system" {
+        session.install_system_fixture()?
+    } else {
+        let _ = session.run(".ptime <- proc.time(); gctorture()")?
+    }
+    let source = std.sys.Fs.read_text(args[1])?
+    let result = try session.run(source)
+    std.sys.Stdio.write_out(session.output())?
+    if result is .Err(err) {
+        std.sys.Stdio.eprintln(rblood.error_text(err))
+        return 1
+    }
+    0
+}

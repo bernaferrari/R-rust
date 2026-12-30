@@ -150,7 +150,8 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                     let rank_e = model_field(er_fit, "rank")?.numeric_at(0).to_u64()
                     let asgn_e_raw = model_field(er_fit, "assign")?
                     let piv_e = model_field(qr_e, "pivot")?
-                    let nobs = model_field(er_fit, "residuals")?.len()
+                    let residuals = model_field(er_fit, "residuals")?
+                    let nobs = residuals.dim.get_cloned(0) ?? residuals.len()
                     let er_terms = model_field(er_fit, "terms")?
                     let nmstrata: Vec<str> = ["(Intercept)"]
                     if er_terms.attrs.lookup("term.labels") is .Some(tl) {
@@ -174,6 +175,9 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                     let qty = regression_builtin("qr.qty", [qr_e.clone(), resp], ["qr", "y"])?
                     let qtx = regression_builtin("qr.qty", [qr_e.clone(), qtx_raw], ["qr", "y"])?
                     let (qn, qp) = matrix_shape(qtx)?
+                    if qn != nobs || (qty.dim.get_cloned(0) ?? qty.len()) != nobs {
+                        fail Error { message: "incompatible dimensions in error strata" }
+                    }
                     let result = Value { kind: .List, classes: ["aovlist", "listof"] }
                     for si in 0..nmstrata.len() {
                         let sel: Vec<u64> = []
@@ -181,7 +185,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                             if asgn_e[r] == si { sel.push(r) }
                         }
                         if sel.is_empty() { continue }
-                        let yi = Value { kind: .Double, nums: sel.map { r => qty.numeric_at(r) } }
+                        let yi = frame_column_rows(qty,sel)?
                         let kept: Vec<u64> = []
                         for c in 0..qp {
                             let ss: f64 = 0.0
@@ -223,6 +227,11 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                         result.names.push(nmstrata[si].clone())
                         result.items.push(move fiti)
                     }
+                    // Store the pivoted stratum assignment next to the error
+                    // decomposition, including the pure-error complement.
+                    let strata = Value { kind:.Integer, nums:asgn_e.map { i => i.to_f64() } }
+                    result.attrs.insert("error.assign",move strata)
+                    result.attrs.insert("error.strata",Value { kind:.Character,strings:nmstrata })
                     result.attrs.insert("error.qr", qr_e)
                     return result
                 }
@@ -235,16 +244,28 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             if args.len() < 2 { fail Error { message: "missing arguments to lsfit" } }
             let x_raw = args[0]
             let y_raw = args[1]
+            let wt = if argument(names,"wt",2) is .Some(i) { args[i].clone() } else { Value {} }
             let intercept = io_flag(args, names, "intercept", 3, true)
-            let (n, p_orig) = if x_raw.dim.len() == 2 { (x_raw.dim[0], x_raw.dim[1]) } else { (x_raw.len(), 1u64) }
-            let p = if intercept { p_orig + 1 } else { p_orig }
-            let x_nums: Vec<f64> = Vec.with_capacity(n * p)
-            if intercept {
-                for _ in 0..n { x_nums.push(1.0) }
+            let (n, p_orig) = if x_raw.dim.len()==2 { matrix_shape(x_raw)? } else { (x_raw.len(),1u64) }
+            let (m,k) = if y_raw.dim.len()==2 { matrix_shape(y_raw)? } else { (y_raw.len(),1u64) }
+            if m!=n || !x_raw.is_numeric() || !y_raw.is_numeric() || (wt.kind!=.Null && (!wt.is_numeric() || wt.len()!=n)) {
+                fail Error { message:"incompatible dimensions" }
             }
-            for i in 0..(n * p_orig) { x_nums.push(x_raw.numeric_at(i)) }
-            let design = Value { kind: .Double, dim: [n, p], nums: x_nums }
-            let fit = regression_builtin("lm.fit", [design, y_raw.clone()], ["x", "y"])?
+            let rows: Vec<u64> = []
+            for i in 0..n {
+                let complete = wt.kind==.Null || !(wt.is_na(i) || wt.is_nan(i))
+                for j in 0..p_orig { if x_raw.is_na(i+j*n) || x_raw.is_nan(i+j*n) { complete=false } }
+                for j in 0..k { if y_raw.is_na(i+j*n) || y_raw.is_nan(i+j*n) { complete=false } }
+                if complete { rows.push(i) }
+            }
+            let p = if intercept { p_orig + 1 } else { p_orig }
+            let size = matrix_count([rows.len(),p])?
+            let design = Value { kind:.Double,dim:[rows.len(),p],nums:Vec.with_capacity(size) }
+            if intercept { for _ in rows { design.nums.push(1.0) } }
+            for j in 0..p_orig { for i in rows { design.nums.push(x_raw.numeric_at(i+j*n)) } }
+            let y = frame_column_rows(y_raw,rows)?
+            let weights = if wt.kind==.Null { Value {} } else { frame_column_rows(wt,rows)? }
+            let fit = weighted_lm_fit(design,y,weights,Value {})?
             let cnames: Vec<str> = []
             if intercept { cnames.push("Intercept") }
             for j in 0..p_orig { cnames.push("X${j + 1}") }
@@ -491,10 +512,38 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "printCoefmat" => {
             if args.is_empty() { fail Error { message: "missing coefficient matrix" } }
-            let text = render(args[0])
-            emit_output(mut s, text)?
+            let x=args[0]
+            let (nr,nc)=matrix_shape(x)?
+            let labels=axis_labels(x,1)
+            let has_p=nc>0 && labels.len()==nc && (labels[nc-1].starts_with("Pr(") || labels[nc-1].starts_with("p-v"))
+            let enabled=s.options.lookup("show.signif.stars") ?? logical(true)
+            let text=render(x)
+            if nc>0 && io_flag(args,names,"has.Pvalue",std.u64.MAX,has_p) &&
+               io_flag(args,names,"signif.stars",std.u64.MAX,condition_true(enabled)?) &&
+               io_flag(args,names,"P.values",std.u64.MAX,true) {
+                let lines=text.lines()
+                let any=false
+                for i in 0..nr {
+                    let index=i+nr*(nc-1)
+                    if x.is_na(index) || i+1>=lines.len() { continue }
+                    let p=x.numeric_at(index)
+                    let mark=if p<0.001 { "***" } else if p<0.01 { "**" } else if p<0.05 { "*" } else if p<0.1 { "." } else { "" }
+                    if !mark.is_empty() {
+                        lines[i+1].push(" $mark")
+                        any=true
+                    }
+                }
+                if any {
+                    text=std.text.join(lines,"\n")
+                    text.push("\n")
+                    if io_flag(args,names,"signif.legend",std.u64.MAX,true) {
+                        text.push("---\nSignif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1\n")
+                    }
+                }
+            }
+            emit_output(mut s,text)?
             s.visible = false
-            return args[0].clone()
+            return x.clone()
         }
         "symnum" => {
             let x = args[0]
@@ -646,41 +695,40 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "StructTS" => return struct_ts_fit(args, names)?
         "stl" => return stl_fit(args, names)?
-        "polym" => {
-            let deg = if argument(names, "degree", std.u64.MAX) is .Some(i) { internal_natural(args[i])? } else { 1 }
-            let raw = io_flag(args, names, "raw", std.u64.MAX, false)
-            let cols: Vec<f64> = []
-            let n: u64 = 0
-            let ncols: u64 = 0
-            for i in 0..args.len() {
-                let nm = names.get_cloned(i) ?? ""
-                if nm == "degree" || nm == "raw" || nm == "coefs" { continue }
-                if !args[i].is_numeric() { continue }
-                if n == 0 { n = args[i].len() }
-                if args[i].len() != n { fail Error { message: "arguments must have the same length" } }
-                if raw && deg == 1 {
-                    for j in 0..n { cols.push(args[i].numeric_at(j)) }
-                    ncols += 1
-                } else {
-                    for p in 1..=deg {
-                        for j in 0..n { cols.push(args[i].numeric_at(j).pow(p.to_f64())) }
-                        ncols += 1
-                    }
-                }
-            }
-            if n == 0 { fail Error { message: "empty input to polym" } }
-            return Value { kind: .Double, dim: [n, ncols], nums: cols, classes: ["poly", "matrix", "array"] }
-        }
+        "polym" => return polynomial_products(mut s,env,args,names)?
         "poly" => {
+            if args.is_empty() { fail Error { message:"missing input to poly" } }
+            let columns: Vec<u64> = []
+            for i in 1..args.len() {
+                let key = names.get_cloned(i) ?? ""
+                if !(key is "degree" | "raw" | "coefs" | "simple") { columns.push(i) }
+            }
+            let implicit_degree = columns.len()==1 && args[columns[0]].len()==1
+            if (!columns.is_empty() && !implicit_degree) || args[0].dim.len()==2 {
+                let fields = args.clone()
+                let tags = names.clone()
+                if implicit_degree { tags[columns[0]] = "degree" }
+                return polynomial_products(mut s,env,fields,tags)?
+            }
             let x = numeric_slice(args[0])
-            let degree = if args.len() >= 2 && args[1].is_numeric() { std.num.max(1, internal_natural(args[1])?) } else { 1 }
-            let raw = io_flag(args, names, "raw", 3, false)
-            let coefs_arg: Option<Value> = if argument(names, "coefs", 2) is .Some(ci) && args[ci].kind == .List {
+            let degree = if implicit_degree { internal_natural(args[columns[0]])? }
+                else if argument(names,"degree",std.u64.MAX) is .Some(i) { internal_natural(args[i])? } else { 1u64 }
+            if degree == 0 { fail Error { message:"'degree' must be at least 1" } }
+            let raw = io_flag(args, names, "raw", std.u64.MAX, false)
+            let coefs_arg: Option<Value> = if argument(names, "coefs", std.u64.MAX) is .Some(ci) && args[ci].kind == .List {
                 .Some(args[ci].clone())
             } else { .None }
+            if !raw && coefs_arg.is_none() {
+                let unique: Set<str> = Set.new()
+                for i in 0..x.len() {
+                    if args[0].is_na(i) || x[i].is_nan() { fail Error { message:"missing values are not allowed in 'poly'" } }
+                    let _ = unique.insert(std.text.show(x[i]))
+                }
+                if degree >= unique.len() { fail Error { message:"'degree' must be less than number of unique points" } }
+            }
             let n = x.len()
             if n == 0 { fail Error { message: "empty input to poly" } }
-            let cols: Vec<f64> = Vec.filled(n * degree, 0.0)
+            let cols: Vec<f64> = Vec.filled(matrix_count([n,degree])?, 0.0)
             let saved_coefs: Option<Value> = .None
             if raw {
                 for j in 0..degree {
@@ -749,6 +797,9 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 saved_coefs = .Some(move coef_list)
             }
             let out = Value { kind: .Double, dim: [n, degree], nums: cols, classes: ["poly", "matrix", "array"] }
+            for i in 0..n {
+                if args[0].is_na(i) { for j in 0..degree { out.mark_na(i+j*n) } }
+            }
             out.attrs.insert("degree", Value { kind: .Integer, nums: Vec.from_fn(degree) { j => (j + 1).to_f64() } })
             if saved_coefs is .Some(sc) { out.attrs.insert("coefs", move sc) }
             let cnames = Value { kind: .Character, strings: Vec.from_fn<str>(degree) { j => "${j + 1}" } }
@@ -897,7 +948,7 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "contrasts<-" => {
             let out = args[0].clone()
-            if args.len() >= 2 { out.attrs.insert("contrasts", args[1].clone()) }
+            if args.len() >= 2 { out.attrs.insert("contrasts", args[args.len()-1].clone()) }
             return out
         }
         "qr.Q" => {
@@ -979,4 +1030,72 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         ".checkMFClasses" => return Value {}
         _ => fail Error { message: "unknown extra builtin '$name'" }
     }
+}
+
+// Enumerate only non-constant monomials up to the requested total
+// degree, in expand.grid order. The first predictor varies fastest.
+priv fn polynomial_products(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let degree = if argument(names,"degree",std.u64.MAX) is .Some(i) { internal_natural(args[i])? } else { 1u64 }
+    let raw = io_flag(args,names,"raw",std.u64.MAX,false)
+    let supplied = if argument(names,"coefs",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
+    let variables: Vec<Value> = []
+    for i in 0..args.len() {
+        let key = names.get_cloned(i) ?? ""
+        if key is "degree" | "coefs" | "raw" | "simple" { continue }
+        if args[i].dim.len()==2 {
+            let (rows,cols) = matrix_shape(args[i])?
+            for j in 0..cols { variables.push(gather(args[i],Vec.from_fn<u64>(rows) { r => j*rows+r },false)) }
+        } else { variables.push(args[i].clone()) }
+    }
+    let m = variables.len()
+    if m == 0 { fail Error { message:"must supply one or more vectors" } }
+    let n = variables[0].len()
+    if supplied.kind != .Null && supplied.items.len()!=m { fail Error { message:"wrong number of columns in new data" } }
+    let bases: Vec<Value> = []
+    let saved = Value { kind:.List }
+    for j in 0..m {
+        if variables[j].len()!=n { fail Error { message:"arguments must have the same length" } }
+        let coefficients = supplied.items.get_cloned(j) ?? Value {}
+        let basis = models_extra_builtin(mut s,env,"poly",[variables[j].clone(),integer(degree.to_i64()),logical(raw),coefficients],["","degree","raw","coefs"])?
+        if m==1 { return basis }
+        if !raw { saved.items.push(attribute(basis,"coefs")) }
+        bases.push(move basis)
+    }
+    let powers = Vec.filled(m,0u64)
+    let total: u64 = 0
+    let out = Value { kind:.Double,classes:["poly","matrix"] }
+    let labels: Vec<str> = []
+    let orders = Value { kind:.Integer }
+    loop {
+        let j: u64 = 0
+        while j<m && total==degree {
+            total -= powers[j]
+            powers[j] = 0
+            j += 1
+        }
+        if j==m { break }
+        powers[j] += 1
+        total += 1
+        let _ = matrix_count([n,labels.len()+1])?
+        let digits: Vec<str> = []
+        for power in powers { digits.push("$power") }
+        labels.push(std.text.join(digits,"."))
+        orders.nums.push(total.to_f64())
+        for row in 0..n {
+            let value: f64 = 1.0
+            let na = false
+            for k in 0..m {
+                if powers[k]==0 { continue }
+                let i = row+n*(powers[k]-1)
+                na = na || bases[k].is_na(i)
+                value *= bases[k].numeric_at(i)
+            }
+            math_push(mut out,value,na)
+        }
+    }
+    out.dim = [n,labels.len()]
+    out.attrs.insert("dimnames",Value { kind:.List,items:[Value {},Value { kind:.Character,strings:labels }] })
+    out.attrs.insert("degree",move orders)
+    if !raw { out.attrs.insert("coefs",move saved) }
+    out
 }

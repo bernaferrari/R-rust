@@ -2,12 +2,12 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors` and both release builds.
-All 582 unit tests passed, with 478 executed and 104 cached. The CLI accepted
+Blood 0.0.25 passed `blood check --all-errors` and all three release builds.
+All 638 unit tests passed, with 599 executed and 39 cached. The CLI accepted
 commands at browser stops and showed the updated local variable after
-stepping. Lint reported 124 warnings and no errors. Of those warnings, 105
+stepping. Lint reported 126 warnings and no errors. Of those warnings, 104
 concern public embedding APIs without CLI
-callers, 12 concern cloning in loops and seven concern error handling.
+callers, 15 concern cloning in loops and seven concern error handling.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -20,7 +20,7 @@ Two fixtures still differ.
   The golden wraps the diagnostic and includes an extra `Execution halted`
   line that the other error fixtures omit.
 
-The standalone CLI completed 106 of 110 runtime fixture scripts and 48 of 69
+An earlier standalone CLI run completed 106 of 110 runtime fixture scripts and 48 of 69
 upstream scripts with exit status zero. Five of the latter exited early on
 offline checks, including the CRAN mirror probe. The CLI ran without a
 preloaded harness and with a 28-second timeout per script. These counts
@@ -28,16 +28,31 @@ measure exit status only. The local R checkout was at `d4cc5d9`.
 
 A separate run used all 68 top-level `.R` scripts from the repository’s
 [pinned corpus](../../tests/upstream-r/README.md) at GNU R revision
-`bac583951`. The CLI returned zero for 51 scripts. Each script had a
-fresh session with the fixture tree imported at `/`, graphics and stats
-demos in their guest libraries, and the license at `/rport/doc/COPYING`.
-The limits were 25 million steps and 50 seconds per script. This run
-checked exit status without comparing the output to an oracle. Both
-UTF-8 drivers, `structure.R`, `eval-etc.R` and `reg-IO2.R` completed.
-Three more pinned scripts now complete. `classes-methods.R` exercises
-class unions and inherited slots, `datetime3.R` covers week numbers and
-`reg-tests-2.R` checks parse-data parents for line directives. The next
-paragraphs describe the local checkout unless otherwise specified.
+`bac583951`. The runner recorded zero exits for 65 scripts. The [runner](upstream.sh)
+gives each script its own session and saves stdout and stderr separately.
+The CLI imports the pinned fixture tree, graphics and statistics demos,
+base package manuals, TeX support files and the license into guest storage. Two scripts need
+the [Blood driver](../upstream.blood). It supplies the timing and GC
+prelude for `gct-foot.R` and registers a guest command for `test-system.R`.
+The normal CLI uses a 25 million step budget. A zero exit status does not
+establish output parity or exercise every conditional branch.
+
+Three scripts exited with errors in this run. The base documentation
+example in `reg-examples1.R` expected ten numeric columns when converting
+a POSIXlt value to a matrix. The next assertion in `reg-tests-1d.R` concerned
+how `formalArgs` looks up a function by name. The error comparison in
+`reg-tests-1e.R` checked duplicate `na.rm` arguments.
+
+Run the pinned set from the Blood package with a local GNU R checkout
+at `../r-source` or set `R_SOURCE` to its location.
+
+```sh
+work=$(mktemp -d)
+blood build --release -o "$work/rblood"
+blood build rblood.upstream.main --release -o "$work/driver"
+RBLOOD="$work/rblood" RBLOOD_DRIVER="$work/driver" \
+  sh migration/upstream.sh "$work/results"
+```
 
 The upstream `utf8-regex.R` script completes, including named captures,
 matrix extraction and replacement. `utf8.R` exceeds the default five million
@@ -60,20 +75,14 @@ helical valley and Rosenbrock minimizations. A successful run exercises the
 plot commands without comparing rendered pages with GNU graphics devices.
 
 The upstream `primitives.R` script completes. It checks S3 dispatch, base
-primitive enumeration, S4 registration and argument names. The strict beta
-script passes the skewed quantile and F-distribution checks. It stops on
-one of two rounded log probabilities outside the script’s tolerance.
-For integer shapes, the beta CDF equals the binomial upper tail starting
-at `a` in `a + b - 1` trials. Summing the integer numerators for each
-of the 50 cases with denominator 512 and then taking the logarithm gave
-a maximum relative difference below 8e-16 from Blood. For example,
-`pbeta(370/512, 3700, 28, log.p=TRUE)` gives -1079.069498119318.
-The script compares it with -1079.069 at relative tolerance 2e-7.
+primitive enumeration, S4 registration and argument names. The pinned distribution tests exercise log
+probabilities, quantiles and limiting cases. The local checkout and the
+pinned revision can have different tolerances.
 
-`reg-large.R` expects the GNU LOESS workspace limit to reject a single standard error prediction on
-42,000 observations.
-Blood accumulates the influence of each vertex separately and completes
-that prediction without the large workspace.
+`reg-large.R` exercises long vector updates, lists, repeated raw matrices
+and ranks without allocating dense storage for billions of values. The
+LOESS prediction path checks the signed workspace limit before evaluating
+standard errors for large interpolation fits.
 
 Three additional runtime scripts completed in the CLI with their inputs
 provided. The bytecode copy-on-write contract needs `functions` loaded
@@ -90,7 +99,7 @@ compares all six outputs with `optim` on the same objective. Both paths
 share the search algorithm. This comparison checks the two callback
 interfaces and cannot independently establish numerical parity with GNU R.
 
-The [command harness](../io/programs_tests.blood) registers a Blood
+The [command harness](../io/upstream_command.blood) registers a Blood
 equivalent of the external command used by `test-system.R`. It uses
 virtual time for delays. The standard CLI session has no test commands.
 `reg-win.R` exercises headless graphics, shared progress handles, hexadecimal
@@ -103,17 +112,15 @@ checks replacement of a symlinked installation, verifies the parse
 locations of three intentionally broken packages, loads six valid packages
 and checks their installed paths. The guest `R CMD check` generates the
 example script and failure log for `PR17501.Rcheck`. The package script
-continues through the S3 export checks and stops at the missing
-`tools:::.check_package_parseRd` helper. The guest checker covers
+also checks S3 exports and package documentation parsing. The guest checker covers
 installation, loading and examples. Full documentation, dependency
 and package test checks remain open.
 
 With `--import ../r-source/tests/eval-fns.R /eval-fns.R`,
-`eval-etc.R` completes. The companion `eval-etc-2.R` needs the Matrix package.
+`eval-etc.R` completes. The companion `eval-etc-2.R` uses the built-in
+subset of Matrix. The evaluator supports sparse matrix construction and
+S4 dispatch for the covered operations.
 
-`reg-tests-1e.R` passes the checks for parser error classes, messages and
-locations, the large Fisher table diagnostic and named durations. It
-stops at `tools::Rd2txt` when converting a documentation fragment.
 `reg-tests-2.R` completes with both data files imported,
 including the identity-link Poisson fits with coefficient starts and step
 reduction.

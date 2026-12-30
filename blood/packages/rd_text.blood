@@ -1,0 +1,182 @@
+namespace rblood
+
+priv fn rd_plain(node: Value) -> str {
+    let tag = rd_section_tag(node)
+    match tag {
+        "COMMENT" | "OPT" => return ""
+        "\\LaTeX" => return "LaTeX"
+        "\\TeX" => return "TeX"
+        "\\R" => return "R"
+        "\\dots" | "\\ldots" => return "..."
+        "\\cr" => return "\n"
+        "\\Sexpr" => return "\\Sexpr"
+        _ => {}
+    }
+    if node.kind == .Character { return std.text.join(node.strings,"") }
+    let out = ""
+    let opts = ""
+    for child in node.items {
+        let key = rd_section_tag(child)
+        if key == "OPT" { let option = rd_content(child); opts = "[$option]"; continue }
+        if key == "\\Sexpr" {
+            let code = rd_content(child)
+            out.push("\\Sexpr$opts{$code}")
+        } else { out.push(rd_plain(child)) }
+        opts = ""
+    }
+    out
+}
+
+priv fn rd_text(node: Value, fragment: bool) -> str {
+    if fragment {
+        let text = rd_plain(node).trim()
+        if text.is_empty() { return "" }
+        return "\n$text\n"
+    }
+    let out = ""
+    for part in node.items {
+        let tag = rd_section_tag(part)
+        let body = rd_plain(part).trim()
+        if body.is_empty() { continue }
+        let heading = match tag {
+            "\\title" => ""
+            "\\description" => "Description"
+            "\\usage" => "Usage"
+            "\\arguments" => "Arguments"
+            "\\details" => "Details"
+            "\\value" => "Value"
+            "\\examples" => "Examples"
+            "\\author" => "Author(s)"
+            "\\references" => "References"
+            "\\seealso" => "See Also"
+            "\\note" => "Note"
+            "\\section" => body.clone()
+            "LIST" => ""
+            _ => continue
+        }
+        if !heading.is_empty() { out.push("$heading:\n\n") }
+        if tag == "\\section" { continue }
+        for line in body.lines() { out.push("     $line\n") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn rd_object(arg: Value) -> Value {
+    if arg.items.len() == 1 && arg.items[0].kind == .Character && rd_section_tag(arg.items[0]).is_empty() {
+        return parse_markup_tree(rd_content(arg),"Rd","Rd_tag")
+    }
+    arg.clone()
+}
+
+priv fn rd_tools(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"missing documentation input" } }
+    if name is "Rd_db" | ".check_package_parseRd" { return rd_pages(mut s,name,args,names)? }
+    let doc = rd_object(args[0])
+    if name == ".Rd_get_section" {
+        if args.len()<2 { fail Error { message:"missing section" } }
+        let key = args[1].text(0)
+        let out = Value { kind:.Character }
+        for node in doc.items {
+            if rd_section_tag(node) == "\\$key" { out.strings.push(rd_plain(node)) }
+        }
+        return out
+    }
+    let text = ""
+    if name=="Rd2ex" {
+        let run_tests=io_flag(args,names,"run.donttest",std.u64.MAX,false)
+        let run_all=io_flag(args,names,"run.dontrun",std.u64.MAX,false)
+        for node in mut doc.items {
+            if rd_section_tag(node)!="\\examples" { continue }
+            if run_all { expose_dontrun(mut node) }
+            text.push(example_text(node,run_tests))
+            text.push("\n")
+        }
+    } else if name=="Rd2HTML" { text=rd_html(doc,io_flag(args,names,"fragment",std.u64.MAX,false)) }
+    else { text=rd_text(doc,io_flag(args,names,"fragment",5,false)) }
+    if argument(names,"out",1) is .Some(i) {
+        if args[i].kind == .Character { file_cat(mut s.heap.files,args[i].text(0),text,false)? }
+        else { stream_write(mut s,args[i],text)? }
+    } else { emit_output(mut s,text)? }
+    s.visible = false
+    Value {}
+}
+
+test "Rd text handles multi-line macros and text connections" {
+    let session = Session.new()
+    let _ = session.run("doc <- tools::parse_Rd(textConnection('\\\\newcommand{\\\\tagtext}{\\n  \\\\LaTeX\\n}\\n\\\\tagtext'),fragment=TRUE); out <- textConnection(NULL,'w'); tools::Rd2txt(doc,out,fragment=TRUE);stopifnot(identical(textConnectionValue(out)[2],'LaTeX')); close(out)")?
+}
+
+test "installed Rd pages resolve OS conditionals without running inactive code" {
+    let session = Session.new()
+    let _ = session.run("dir.create('manual/man',recursive=TRUE);writeLines(c('Package: manual','Version: 1.0'),'manual/DESCRIPTION');writeLines(c('\\\\name{fun}','\\\\title{My title}','\\\\description{\\\\Sexpr[stage=install]{','#ifdef unix','1+2','#endif','#ifdef windows','stop(1)','#endif','}}'),'manual/man/fun.Rd');doc <- tools::Rd_db(dir='manual')[[1]];stopifnot(any(grepl(capture.output(tools::Rd2txt(doc)),pattern='3',fixed=TRUE)))")?
+}
+
+priv fn rd_escape_html(text:str) -> str {
+    text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
+}
+
+// Keep the author's line breaks, in particular around expanded inline
+// expressions. Escape text before wrapping it in structural markup.
+priv fn rd_inline_html(node:Value) -> str {
+    let tag=rd_section_tag(node)
+    if tag is "OPT" | "COMMENT" { return "" }
+    if tag=="\\cr" { return "<br>\n" }
+    if node.kind==.Character { return rd_escape_html(rd_plain(node)) }
+    let body=""
+    for part in node.items { body.push(rd_inline_html(part)) }
+    match tag {
+        "\\code" | "\\command" | "\\kbd" | "\\samp" | "\\env" | "\\option" => "<code>$body</code>"
+        "\\var" | "\\emph" => "<em>$body</em>"
+        "\\strong" => "<strong>$body</strong>"
+        "\\sQuote" => "&lsquo;$body&rsquo;"
+        "\\dQuote" => "&ldquo;$body&rdquo;"
+        "\\preformatted" => "<pre>$body</pre>"
+        "\\itemize" => "<ul>$body</ul>"
+        "\\enumerate" => "<ol>$body</ol>"
+        "\\item" => "<li>$body</li>"
+        _ => body
+    }
+}
+
+priv fn rd_html(doc:Value,fragment:bool) -> str {
+    if fragment { return rd_inline_html(doc) }
+    let title=""
+    for part in doc.items {
+        if rd_section_tag(part)=="\\title" { title=rd_escape_html(rd_plain(part).trim());break }
+    }
+    let out="<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"><title>$title</title></head>\n<body>\n"
+    for part in doc.items {
+        let tag=rd_section_tag(part)
+        let heading=match tag {
+            "\\title" => { out.push("<h1>$title</h1>\n");continue }
+            "\\description" => "Description"
+            "\\usage" => "Usage"
+            "\\arguments" => "Arguments"
+            "\\details" => "Details"
+            "\\value" => "Value"
+            "\\examples" => "Examples"
+            "\\author" => "Author(s)"
+            "\\references" => "References"
+            "\\seealso" => "See Also"
+            "\\note" => "Note"
+            "\\section" => { out.push("<h2>${rd_inline_html(part)}</h2>\n");continue }
+            "LIST" => ""
+            _ => continue
+        }
+        if !heading.is_empty() { out.push("<h2>$heading</h2>\n") }
+        let body=rd_inline_html(part).trim()
+        if tag is "\\usage" | "\\examples" { out.push("<pre>$body</pre>\n") }
+        else {
+            let paragraphs=body.replace("\n\n","</p>\n\n<p>")
+            out.push("<p>$paragraphs</p>\n")
+        }
+    }
+    out.push("</body></html>\n")
+    out
+}
+
+test "Rd HTML escapes text and retains source lines with Unicode and inline code" {
+    let s = Session.new()
+    let _ = s.run("x <- tools::parse_Rd(textConnection('\\\\title{Résumé}\\\\details{a & b\\n\\\\code{abc}}')); out <- capture.output(tools::Rd2HTML(x)); stopifnot(any(grepl('Résumé',out)),any(grepl('a &amp; b',out)),any(grepl('<code>abc</code>',out,fixed=TRUE)))")?
+}

@@ -39,6 +39,7 @@ priv fn is_descriptive(name: str) -> bool { sample_op(name).is_some() }
 priv fn descriptive_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let .Some(operation) = sample_op(name) else { fail Error { message: "unknown statistic '$name'" } }
     if args.is_empty() || args.len() != names.len() { fail Error { message: "missing argument to '$name'" } }
+    if name=="qqplot" { return qq_plot(mut s,args,names)? }
     match operation {
         .Bandwidth => bandwidth_builtin(name,args,names)?
         .Fourier => fourier_builtin(name,args,names)?

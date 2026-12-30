@@ -7,6 +7,7 @@ priv fn frame_column(frame: Value, label: str) -> u64 fails { Error } {
 }
 
 priv fn grouped_summary(fun: str, data: Value, remove_na: bool) -> Value fails { Error } {
+    if fun == "NROW" { return range_position(data.dim.get_cloned(0) ?? data.len()) }
     if fun == "length" { return integer(data.len().to_i64()) }
     if !(fun is "mean" | "sum" | "min" | "max" | "median" | "sd" | "var" | "prod" | "IQR") {
         fail Error { message: "unsupported aggregation function '$fun'" }
@@ -177,28 +178,78 @@ priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         key.reverse()
         rows.push_entry(move key, i)
     }
+    // drop=FALSE enumerates the product of levels. Empty groups
+    // participate in the result, but must never be passed to FUN.
     let keys = rows.keys()
-    keys.sort()
+    let drop=io_flag(args,names,"drop",std.u64.MAX,true)
+    if drop { keys.sort() }
+    else {
+        let size:u64=1
+        for f in factors {
+            if f.levels.len()>0 && size>MAX_LENGTH/f.levels.len() { fail Error { message:"too many groups" } }
+            size*=f.levels.len()
+        }
+        keys.clear()
+        for k in 0..size {
+            let rem=k
+            let key:Vec<u64> = []
+            for f in factors {
+                key.push(1+rem%f.levels.len())
+                rem/=f.levels.len()
+            }
+            key.reverse()
+            keys.push(move key)
+        }
+    }
     let first: Vec<u64> = []
     let buckets: Vec<Vec<u64>> = []
     for key in keys {
         let bucket = rows.remove(key) ?? []
-        if bucket.is_empty() { continue }
-        first.push(bucket[0])
+        first.push(bucket.get_cloned(0) ?? NA_INDEX)
         buckets.push(move bucket)
     }
     let result = Value { kind: .List, classes: ["data.frame"] }
     result.attrs.insert("row.names", row_numbers(first.len()))
     for j in 0..groups.len() {
-        result.items.push(gather(groups.items[j], first, false))
+        let group=groups.items[j]
+        if drop { result.items.push(gather(group,first,false)) }
+        else {
+            let f=factors[j]
+            let positions=Vec.filled<u64>(f.levels.len(),NA_INDEX)
+            for i in 0..f.len() {
+                if !f.is_na(i) {
+                    let code=f.numeric_at(i).to_u64()
+                    if code>0 && code<=positions.len() && positions[code-1]==NA_INDEX { positions[code-1]=i }
+                }
+            }
+            let ids:Vec<u64> = []
+            for key in keys { ids.push(positions[key[factors.len()-j-1]-1]) }
+            let col=gather(group,ids,false)
+            if group.classes.contains("factor") {
+                col.nums.clear()
+                col.na.clear()
+                for key in keys { col.nums.push(key[factors.len()-j-1].to_f64()) }
+            }
+            result.items.push(move col)
+        }
         let label = groups.names.get_cloned(j) ?? ""
         result.names.push(if label.is_empty() { "Group.${j+1}" } else { label.clone() })
     }
     for j in 0..columns.items.len() {
         let answers: Vec<Value> = []
+        let exemplar=Value {}
         for indices in buckets {
+            if indices.is_empty() { answers.push(Value {});continue }
             let sample = gather(columns.items[j], indices, false)
-            answers.push(grouped_summary(fun, sample, remove_na)?)
+            let value=grouped_summary(fun, sample, remove_na)?
+            if exemplar.kind==.Null { exemplar=value.clone() }
+            answers.push(move value)
+        }
+        if simplify && !drop {
+            for item in mut answers {
+                if item.kind!=.Null { continue }
+                item=if exemplar.kind==.Null { missing(.Logical) } else { gather(exemplar,[NA_INDEX],false) }
+            }
         }
         if !simplify {
             result.items.push(Value { kind: .List, items: answers })
@@ -302,4 +353,10 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
     let out = cross_counts(cols, labels, weights, remove_na)?
     out.classes = ["xtabs", "table"]
     out
+}
+
+test "empty groups retain the declared levels and the summary type" {
+    let s = Session.new()
+    let _ = s.run("x <- data.frame(v=1:2); by <- list(g=factor(c('a','c'),levels=letters[1:3])); a <- aggregate(x,by,length,drop=FALSE); b <- aggregate(x,by,mean,drop=FALSE);stopifnot(identical(a[,2],c(1L,NA_integer_,1L)),identical(b[2,2],NA_real_),identical(levels(a[,1]),letters[1:3]))")?
+    let _ = s.run("x <- data.frame(a=c(.3+.6,.9),b=1);stopifnot(identical(unique(x),x)); y <- x[,FALSE];stopifnot(identical(dimnames(0<y)[1],dimnames(y)[1]))")?
 }

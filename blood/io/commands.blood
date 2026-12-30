@@ -183,6 +183,29 @@ priv fn run_program(mut fs: Files, argv: Vec<str>, input: str, vars: Map<str,str
             child.exited = false
             child
         }
+        "ls" => {
+            let all = false
+            let paths: Vec<str> = []
+            let flags = true
+            for i in 1..argv.len() {
+                if flags && argv[i]=="--" { flags=false; continue }
+                if flags && argv[i].starts_with("-") {
+                    if argv[i] is "-a" | "-1a" | "-a1" { all=true }
+                    else if argv[i]!="-1" { return CommandResult { status:2,diagnostic:"ls: unsupported option '${argv[i]}'\n" } }
+                } else { paths.push(argv[i].clone()) }
+            }
+            if paths.is_empty() { paths.push(".") }
+            let result = CommandResult {}
+            for path in paths {
+                if directory_exists(fs,path) {
+                    let files = list_paths(fs,"list.files",[string(path),logical(all)],["path","all.files"])?
+                    if paths.len()>1 { result.output.push("$path:\n") }
+                    for file in files.strings { result.output.push("$file\n") }
+                } else if entry_id(fs,path).is_some() { result.output.push("$path\n") }
+                else { result.status=2;result.diagnostic.push("ls: $path: No such file or directory\n") }
+            }
+            result
+        }
         "pwd" => CommandResult { output: "${fs.cwd}\n" }
         "printenv" => {
             let result = CommandResult {}

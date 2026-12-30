@@ -78,6 +78,10 @@ priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
         if v.attrs.lookup("contrasts") is .Some(contr) {
             out.attrs.insert("contrasts", move contr)
         }
+    } else if v.classes.contains("roman") || v.classes.contains("hexmode") || v.classes.contains("octmode") ||
+        v.classes.contains("simple.list") || v.classes.contains("listof") || v.classes.contains("Dlist") ||
+        v.classes.contains("bibentry") || v.classes.contains("person") || v.classes.contains("noquote") {
+        out.classes = v.classes.clone()
     } else if v.classes.contains("Date") || v.classes.contains("POSIXct") || v.classes.contains("difftime") {
         out.classes = v.classes.clone()
         for key in ["tzone", "units"] {
@@ -108,6 +112,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     let v = args[0]
     if v.kind is .Null { return Value {} }
     if v.formal && v.s4 { fail Error { message: "this S4 class is not subsettable" } }
+    if v.formal { fail Error { message: "object of type 'object' is not subsettable" } }
     if v.is_reference() {
         let tname = if v.kind == .Builtin && primitive_special(v.strings.get_cloned(0) ?? "") {
             "special"
@@ -125,6 +130,9 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     for j in 1..args.len() {
         let label = names.get_cloned(j) ?? ""
         if label != "drop" && !(name == "[[" && label == "exact") { selectors.push(j) }
+    }
+    if v.kind==.List && v.classes.contains("numeric_version") && !selectors.is_empty() {
+        return version_subset(name,v,args,selectors)?
     }
     if selectors.is_empty() {
         if name == "[" { return v.clone() }
@@ -354,6 +362,14 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     let labels = if v.dim.len()==1 { axis_labels(v,0) } else { v.names.clone() }
     let single = name != "[<-"
     let idx = replacement_indices(v,args,mut labels,single)?
+    if v.classes.contains("ts") && v.attrs.contains("tsp") {
+        for i in idx {
+            if i!=NA_INDEX && i>=v.len() { fail Error { message:"only replacement of elements is allowed" } }
+        }
+        if args.len()==3 && args[1].kind==.Logical && args[1].len()>v.len() {
+            fail Error { message:"only replacement of elements is allowed" }
+        }
+    }
     if single && v.classes.contains("factor") && rhs.len() != 1 { fail Error { message: "invalid factor replacement" } }
     if single && idx.len() != 1 { fail Error { message: "subscript out of bounds" } }
     if recursive_value(v) && rhs.kind is .Null {

@@ -5,6 +5,7 @@ priv struct Canvas {
     width: u64
     height: u64
     pixels: Vec<u8>
+    clip: PixelClip = PixelClip {}
 }
 
 priv fn canvas_new(width: u64, height: u64, bg_hex: str) -> Canvas {
@@ -22,7 +23,8 @@ priv fn canvas_new(width: u64, height: u64, bg_hex: str) -> Canvas {
 }
 
 priv fn parse_color_rgba8(color: str) -> (u8, u8, u8, u8) {
-    let c = std.text.lower(color).trim()
+    let key = std.text.lower(color).trim()
+    let c = named_rgb(key) ?? key.clone()
     if c is "none" | "transparent" | "na" { return (0, 0, 0, 0) }
     if c == "black" { return (0, 0, 0, 255) }
     if c == "white" { return (255, 255, 255, 255) }
@@ -48,6 +50,7 @@ priv fn parse_color_rgba8(color: str) -> (u8, u8, u8, u8) {
 
 priv fn canvas_put(mut c: Canvas, x: i64, y: i64, color: (u8, u8, u8, u8)) {
     if x < 0 || y < 0 || x.to_u64() >= c.width || y.to_u64() >= c.height || color.3 == 0 { return }
+    if x < c.clip.left || y < c.clip.top || x >= c.clip.right || y >= c.clip.bottom { return }
     let idx = (y.to_u64() * c.width + x.to_u64()) * 4
     if color.3 == 255 {
         c.pixels[idx] = color.0
@@ -79,80 +82,6 @@ priv fn canvas_fill_rect(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, color: (
         }
         py += 1
     }
-}
-
-priv fn canvas_line(mut c: Canvas, x0: f64, y0: f64, x1: f64, y1: f64, color: (u8, u8, u8, u8)) {
-    if color.3 == 0 { return }
-    let ix0 = x0.round().to_i64()
-    let iy0 = y0.round().to_i64()
-    let ix1 = x1.round().to_i64()
-    let iy1 = y1.round().to_i64()
-    let dx = (ix1 - ix0).abs()
-    let dy = -(iy1 - iy0).abs()
-    let sx: i64 = if ix0 < ix1 { 1 } else { -1 }
-    let sy: i64 = if iy0 < iy1 { 1 } else { -1 }
-    let err = dx + dy
-    let cx = ix0
-    let cy = iy0
-    for _ in 0..8192 {
-        canvas_put(mut c, cx, cy, color)
-        if cx == ix1 && cy == iy1 { break }
-        let e2 = 2 * err
-        if e2 >= dy { err += dy; cx += sx }
-        if e2 <= dx { err += dx; cy += sy }
-    }
-}
-
-priv fn canvas_circle(mut c: Canvas, cx: f64, cy: f64, r: f64, fill: (u8, u8, u8, u8), stroke: (u8, u8, u8, u8)) {
-    let ri = r.ceil().to_i64()
-    let icx = cx.round().to_i64()
-    let icy = cy.round().to_i64()
-    let r2 = r * r
-    let py = -ri
-    while py <= ri {
-        let px = -ri
-        while px <= ri {
-            let d2 = (px * px + py * py).to_f64()
-            if fill.3 > 0 && d2 <= r2 { canvas_put(mut c, icx + px, icy + py, fill) }
-            else if stroke.3 > 0 && (d2.sqrt() - r).abs() <= 0.8 { canvas_put(mut c, icx + px, icy + py, stroke) }
-            px += 1
-        }
-        py += 1
-    }
-}
-
-priv fn rasterize_surface(d: PlotSurface, width: u64, height: u64) -> Canvas {
-    let c = canvas_new(width, height, d.background)
-    let sx = if d.width > 0.0 { width.to_f64() / d.width } else { 1.0 }
-    let sy = if d.height > 0.0 { height.to_f64() / d.height } else { 1.0 }
-    for line in d.body.lines() {
-        let t = line.trim()
-        if t.starts_with("<rect ") {
-            let x = mark_number(t, "x") * sx
-            let y = mark_number(t, "y") * sy
-            let w = mark_number(t, "width") * sx
-            let h = mark_number(t, "height") * sy
-            let fill = parse_color_rgba8(mark_field(t, "fill", "none"))
-            let stroke = parse_color_rgba8(mark_field(t, "stroke", "none"))
-            if fill.3 > 0 { canvas_fill_rect(mut c, x, y, w, h, fill) }
-            if stroke.3 > 0 {
-                canvas_line(mut c, x, y, x + w, y, stroke)
-                canvas_line(mut c, x + w, y, x + w, y + h, stroke)
-                canvas_line(mut c, x + w, y + h, x, y + h, stroke)
-                canvas_line(mut c, x, y + h, x, y, stroke)
-            }
-        } else if t.starts_with("<line ") {
-            let stroke = parse_color_rgba8(mark_field(t, "stroke", "black"))
-            canvas_line(mut c, mark_number(t, "x1") * sx, mark_number(t, "y1") * sy,
-                mark_number(t, "x2") * sx, mark_number(t, "y2") * sy, stroke)
-        } else if t.starts_with("<circle ") {
-            let fill = parse_color_rgba8(mark_field(t, "fill", "none"))
-            let stroke = parse_color_rgba8(mark_field(t, "stroke", "black"))
-            canvas_circle(mut c, mark_number(t, "cx") * sx, mark_number(t, "cy") * sy,
-                mark_number(t, "r") * std.num.min(sx, sy), fill, stroke)
-        }
-    }
-    c
 }
 
 priv fn png_push_u32_be(mut out: Vec<u8>, v: u32) {
@@ -244,10 +173,10 @@ priv fn encode_bmp_rgba(width: u64, height: u64, rgba_bytes: [u8]) -> Vec<u8> fa
     out
 }
 
-priv fn raster_capture_surface(d: PlotSurface) -> Value {
+priv fn raster_capture_surface(d: PlotSurface) -> Value fails { Error } {
     let w = std.num.max(1, std.num.min(d.width.round().to_u64(), 128))
     let h = std.num.max(1, std.num.min(d.height.round().to_u64(), 128))
-    let c = rasterize_surface(d, w, h)
+    let c = rasterize_surface(d, w, h)?
     let cols: Vec<str> = Vec.with_capacity(w * h)
     let hex = "0123456789ABCDEF"
     for x in 0..w {

@@ -113,7 +113,7 @@ priv fn public_order(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     for i in 0..args.len() {
         match names[i] {
             "na.last" => last = args[i].clone()
-            "decreasing" => reverse = args[i].clone()
+            "decreasing" => reverse = coerce_vector(args[i],.Logical)
             "method" => {
                 if !(args[i].text(0) is "auto" | "radix" | "shell") { fail Error { message: "invalid sorting method" } }
             }

@@ -1,0 +1,190 @@
+namespace rblood
+
+priv struct PixelClip {
+    left: i64 = 0
+    top: i64 = 0
+    right: i64 = 4096
+    bottom: i64 = 4096
+}
+
+priv struct PixelStyle {
+    stroke: str = "none"
+    width: f64 = 0.75
+    clip: PixelClip = PixelClip {}
+}
+
+// Bound the sweep by the visible pixels even for extreme user coordinates.
+// Distance to the segment controls coverage at a stroke's edges.
+priv fn pixel_line(mut c: Canvas, x: f64, y: f64, u: f64, v: f64, width: f64, color: (u8,u8,u8,u8)) {
+    if color.3 == 0 || width <= 0.0 { return }
+    let dx = u-x
+    let dy = v-y
+    let length = dx*dx+dy*dy
+    let r = (width*0.5).max(0.45)+0.5
+    let lo = (y.min(v)-r).max(0.0).min(c.height.to_f64()).floor().to_u64()
+    let hi = (y.max(v)+r).max(0.0).min(c.height.to_f64()).ceil().to_u64()
+    for j in lo..hi {
+        let py = j.to_f64()+0.5
+        let a = x.min(u)-r
+        let b = x.max(u)+r
+        if dy.abs()>0.0001 {
+            let center = x+(py-y)*dx/dy
+            let extent = r*(1.0+(dx/dy).abs())
+            a = a.max(center-extent)
+            b = b.min(center+extent)
+        }
+        let left = a.max(0.0).min(c.width.to_f64()).floor().to_u64()
+        let right = b.max(0.0).min(c.width.to_f64()).ceil().to_u64()
+        if right <= left { continue }
+        for i in left..right {
+            let px = i.to_f64()+0.5
+            let t = if length>0.0 { (((px-x)*dx+(py-y)*dy)/length).max(0.0).min(1.0) } else { 0.0 }
+            let coverage = (r-(px-x-t*dx).hypot(py-y-t*dy)).max(0.0).min(1.0)
+            let alpha = (coverage*color.3.to_f64()).round().to_u8()
+            canvas_put(mut c,i.to_i64(),j.to_i64(),(color.0,color.1,color.2,alpha))
+        }
+    }
+}
+
+priv fn pixel_polygon(mut c: Canvas, xs: Vec<f64>, ys: Vec<f64>, color: (u8,u8,u8,u8)) {
+    if color.3 == 0 || xs.len()<3 { return }
+    let top = c.height.to_f64()
+    let bottom: f64 = 0.0
+    for y in ys { top = top.min(y); bottom = bottom.max(y) }
+    if bottom<=top { return }
+    let first = top.max(0.0).floor().to_u64()
+    let last = bottom.min(c.height.to_f64()).ceil().to_u64()
+    for row in first..last {
+        let py = row.to_f64()+0.5
+        let cuts: Vec<f64> = []
+        let j = xs.len()-1
+        for i in 0..xs.len() {
+            if (ys[i]>py) != (ys[j]>py) {
+                cuts.push(xs[i]+(py-ys[i])*(xs[j]-xs[i])/(ys[j]-ys[i]))
+            }
+            j = i
+        }
+        sample_sort(mut cuts)
+        for pair in 0..(cuts.len()/2) {
+            let a = cuts[2*pair].round().max(0.0).min(c.width.to_f64()).to_u64()
+            let b = cuts[2*pair+1].round().max(0.0).min(c.width.to_f64()).to_u64()
+            for i in a..b { canvas_put(mut c,i.to_i64(),row.to_i64(),color) }
+        }
+    }
+}
+
+priv fn paint_contour(mut c: Canvas, xs: Vec<f64>, ys: Vec<f64>, closed: bool, width: f64, stroke: (u8,u8,u8,u8), fill: (u8,u8,u8,u8)) {
+    if xs.len()<2 { return }
+    pixel_polygon(mut c,xs,ys,fill)
+    let j = if closed { xs.len()-1 } else { 0 }
+    for i in 0..xs.len() {
+        if i!=j { pixel_line(mut c,xs[j],ys[j],xs[i],ys[i],width,stroke) }
+        j = i
+    }
+}
+
+priv fn pixel_text(mut c: Canvas, label: PlotLabel, scale: f64, color: (u8,u8,u8,u8)) {
+    let cell = label.size*scale/10.0
+    let advance = -label.anchor*plot_label_width(label.text,true)*label.size*scale
+    let a = label.angle.cos()
+    let b = label.angle.sin()
+    for ch in label.text.chars() {
+        let glyph = cell_bitmap(ch)
+        for j in 0..(glyph.len()/2) {
+            let mask = std.num.parse_u64_radix(glyph[2*j..2*j+2],16) ?? 0
+            for i in 0..5 {
+                if (mask & (16u64 >> i)) == 0 { continue }
+                let x = advance+(i.to_f64()+0.5)*cell
+                let y = (j.to_f64()-6.5)*cell
+                let px = label.x*scale+a*x-b*y
+                let py = label.y*scale+b*x+a*y
+                let r = cell*(if label.bold { 0.60 } else { 0.50 })
+                let left = (px-r).round()
+                let top = (py-r).round()
+                canvas_fill_rect(mut c,left,top,((px+r).round()-left).max(1.0),((py+r).round()-top).max(1.0),color)
+            }
+        }
+        advance += cell*6.0
+    }
+}
+
+priv fn rasterize_surface(d: PlotSurface, width: u64, height: u64) -> Canvas fails { Error } {
+    let c = canvas_new(width,height,d.background)
+    let sx = c.width.to_f64()/d.width.max(1.0)
+    let sy = c.height.to_f64()/d.height.max(1.0)
+    let scale = sx.min(sy)
+    let clips: Map<str,PixelClip> = Map.new()
+    let stack: Vec<PixelStyle> = [PixelStyle {}]
+    for line in d.body.lines() {
+        let t = line.trim()
+        if t.starts_with("<defs><clipPath ") {
+            let x = mark_number(t,"x")
+            let y = mark_number(t,"y")
+            clips.insert(mark_field(t,"id",""),PixelClip {
+                left:(x*sx).round().to_i64(),top:(y*sy).round().to_i64(),
+                right:((x+mark_number(t,"width"))*sx).round().to_i64(),
+                bottom:((y+mark_number(t,"height"))*sy).round().to_i64() })
+            continue
+        }
+        if t.starts_with("</g") {
+            if stack.len()>1 { let _ = stack.pop() ?? PixelStyle {} }
+            continue
+        }
+        let style = stack[stack.len()-1].clone()
+        style.stroke = mark_field(t,"stroke",style.stroke)
+        style.width = std.num.parse_f64(mark_field(t,"stroke-width","")) ?? style.width
+        if t.starts_with("<g ") || t=="<g>" {
+            let key = mark_field(t,"clip-path","").replace("url(#","").replace(")","")
+            if clips.lookup(key) is .Some(rect) { style.clip = rect }
+            stack.push(move style)
+            continue
+        }
+        c.clip = style.clip.clone()
+        if t.starts_with("<text ") {
+            pixel_text(mut c,read_label(t,d),scale,parse_color_rgba8(mark_field(t,"fill","black")))
+            continue
+        }
+        let stroke = parse_color_rgba8(if mark_field(t,"stroke-opacity","1")=="0" { "none" } else { style.stroke.clone() })
+        let fill = parse_color_rgba8(mark_field(t,"fill","none"))
+        let w = style.width*scale
+        let xs: Vec<f64> = []
+        let ys: Vec<f64> = []
+        if t.starts_with("<rect ") {
+            let x = mark_number(t,"x")*sx
+            let y = mark_number(t,"y")*sy
+            let u = x+mark_number(t,"width")*sx
+            let v = y+mark_number(t,"height")*sy
+            canvas_fill_rect(mut c,x,y,u-x,v-y,fill)
+            if stroke.3>0 { paint_contour(mut c,[x,u,u,x],[y,y,v,v],true,w,stroke,(0,0,0,0)) }
+        } else if t.starts_with("<line ") {
+            pixel_line(mut c,mark_number(t,"x1")*sx,mark_number(t,"y1")*sy,mark_number(t,"x2")*sx,mark_number(t,"y2")*sy,w,stroke)
+        } else if t.starts_with("<circle ") {
+            let x = mark_number(t,"cx")
+            let y = mark_number(t,"cy")
+            let radius = mark_number(t,"r")
+            for i in 0..32 {
+                let theta = i.to_f64()*std.f64.PI/16.0
+                xs.push((x+radius*theta.cos())*sx)
+                ys.push((y+radius*theta.sin())*sy)
+            }
+            paint_contour(mut c,xs,ys,true,w,stroke,fill)
+        } else if t.starts_with("<path ") {
+            for step in path_steps(mark_field(t,"d",""))? {
+                match step {
+                    .Start(x,y) => {
+                        paint_contour(mut c,xs,ys,false,w,stroke,fill)
+                        xs.clear(); ys.clear()
+                        xs.push(x*sx); ys.push(y*sy)
+                    }
+                    .Line(x,y) => { xs.push(x*sx); ys.push(y*sy) }
+                    .Close => {
+                        paint_contour(mut c,xs,ys,true,w,stroke,fill)
+                        xs.clear(); ys.clear()
+                    }
+                }
+            }
+            paint_contour(mut c,xs,ys,false,w,stroke,fill)
+        }
+    }
+    c
+}

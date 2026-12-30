@@ -1,7 +1,13 @@
 namespace rblood
 
+priv fn deprecated_frame_method(name: str) -> bool {
+    name is "as.data.frame.raw" | "as.data.frame.logical" | "as.data.frame.integer" | "as.data.frame.numeric" |
+        "as.data.frame.complex" | "as.data.frame.factor" | "as.data.frame.ordered" | "as.data.frame.Date" |
+        "as.data.frame.difftime" | "as.data.frame.POSIXct" | "as.data.frame.noquote" | "as.data.frame.numeric_version"
+}
+
 priv fn table_generic(name: str) -> bool {
-    name is "as.data.frame" | "as.data.frame.default" | "as.data.frame.matrix" | "as.data.frame.list" |
+    deprecated_frame_method(name) || name is "as.data.frame" | "as.data.frame.default" | "as.data.frame.matrix" | "as.data.frame.list" |
         "as.data.frame.vector" | "as.data.frame.data.frame" | "scale" | "scale.default" |
         "split<-" | "split<-.default" | "split<-.data.frame" | "anova" | "anova.lm" |
         "logLik" | "logLik.lm" | "logLik.glm" | "AIC" | "BIC"
@@ -20,11 +26,45 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
             let column = gather(x,Vec.from_fn<u64>(n) { i => i+j*n },false)
             model_add(mut out,labels.get_cloned(j) ?? "V${j+1}",move column)
         }
+        if x.attrs.get_view("dimnames") is .Some(d) && d.items.len() > 1 {
+            out.name_na = d.items[1].na.clone()
+        }
         let rows = axis_labels(x,0)
+        let seen: Set<str> = Set.new()
+        let duplicated = false
+        for label in rows { if !seen.insert(label.clone()) { duplicated=true; break } }
+        if duplicated && argument(names,"row.names",1).is_none() {
+            let make = if argument(names,"make.names",std.u64.MAX) is .Some(i) { args[i].clone() } else { logical(true) }
+            if make.len()==1 && make.is_na(0) { rows.clear() }
+            else if !condition_true(make)? { fail Error { message:"duplicate 'row.names' are not allowed" } }
+            else { rows=column_names(rows,true,true,true,".") }
+        }
         out.attrs.insert("row.names",if rows.is_empty() { row_numbers(n) } else { Value { kind: .Character,strings: rows } })
-    } else if x.kind == .List { out = data_frame_raw(x.items,x.names,false)? }
+    } else if x.kind == .List && !x.classes.contains("numeric_version") {
+        let labels = x.names.clone()
+        if argument(names,"col.names",std.u64.MAX) is .Some(i) { labels=coerce_vector(args[i],.Character).strings }
+        if argument(names,"cut.names",std.u64.MAX) is .Some(i) && condition_true(args[i])? {
+            let limit = if args[i].kind==.Logical { 256u64 } else { checked_count(args[i].numeric_at(0))? }
+            for label in mut labels {
+                if label.len()>limit {
+                    let last = if limit>6 { limit-6 } else { 0u64 }
+                    let shortened = substring_value("substr",[string(label),integer(1),integer(last.to_i64())])?
+                    label = "${shortened.text(0)} ..."
+                }
+            }
+        }
+        out = data_frame_raw(x.items,labels,false)?
+        if io_flag(args,names,"stringsAsFactors",std.u64.MAX,false) {
+            for col in mut out.items {
+                if col.kind==.Character && !col.classes.contains("AsIs") {
+                    let factor = grouped_factor(col,false)?
+                    col = move factor
+                }
+            }
+        }
+    }
     else {
-        let label = string_arg(args,names,"optional.name",std.u64.MAX,"x")
+        let label = string_arg(args,names,"nm",std.u64.MAX,string_arg(args,names,"optional.name",std.u64.MAX,"x"))
         let col = x.clone()
         col.names.clear()
         out = data_frame([col],[label])?
@@ -106,4 +146,40 @@ priv fn table_method(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     if name.starts_with("split") { return assign_groups(args,names)? }
     if name.starts_with("anova") { return model_anova(args,names)? }
     model_likelihood(name,args,names)?
+}
+
+// Once any input has explicit row names, preserve the labels contributed
+// by all the other frames as well. Number fully automatic results densely.
+priv fn bound_row_names(args: Vec<Value>, names: Vec<str>, count: u64) -> Value {
+    let explicit = false
+    for i in 0..args.len() {
+        let a = args[i]
+        if !a.classes.contains("data.frame") { continue }
+        let rn = attribute(a,"row.names")
+        if rn.kind==.Character || !(names.get_cloned(i) ?? "").is_empty() { explicit=true; break }
+        for j in 0..rn.len() { if rn.numeric_at(j)!=(j+1).to_f64() { explicit=true; break } }
+        if explicit { break }
+    }
+    if !explicit { return row_numbers(count) }
+    let labels: Vec<str> = []
+    for i in 0..args.len() {
+        let tag = names.get_cloned(i) ?? ""
+        let a = args[i]
+        if tag=="deparse.level" || a.kind==.Null { continue }
+        let frame = a.classes.contains("data.frame")
+        let rows = if frame { frame_rows(a) } else { a.dim.get_cloned(0) ?? 1 }
+        let rn = if frame { coerce_vector(attribute(a,"row.names"),.Character).strings } else { axis_labels(a,0) }
+        for j in 0..rows {
+            let label = rn.get_cloned(j) ?? "${j+1}"
+            labels.push(if tag.is_empty() { label.clone() } else if rows==1 { tag.clone() } else { "$tag.$label" })
+        }
+    }
+    if labels.len()!=count { return row_numbers(count) }
+    Value { kind:.Character,strings:column_names(labels,false,true,true,"") }
+}
+
+test "classed frame columns and automatic row labels survive selection" {
+    let s=Session.new()
+    let _ = s.run("for(x in list(as.roman(1:14),as.octmode(1:11),as.hexmode(1:19))) {d <- data.frame(x); b <- cbind(data.frame(i=seq_along(x)),x);stopifnot(identical(d,b[,'x',drop=FALSE]),identical(d,list2DF(list(x=x))))}")?
+    let _ = s.run("m <- rbind(a=1:3,a=2:4,b=3:5);d <- as.data.frame(m,make.names=NA);stopifnot(identical(.row_names_info(d,0),.set_row_names(3L)),identical(.row_names_info(d),-3L),identical(.row_names_info(d,2),3L),inherits(try(as.data.frame(m,make.names=FALSE),silent=TRUE),'try-error'))")?
 }

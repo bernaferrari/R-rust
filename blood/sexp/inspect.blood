@@ -146,10 +146,46 @@ priv fn inspected_argument(s: Runtime, env: u64, name: str) -> Option<Sexp> {
     stored_symbol(s,env,call.args[1])
 }
 
+priv fn vector_address(mut heap:SexpHeap,x:Sexp) -> u64 fails { Error } {
+    if !heap_valid(heap,x) { fail stale_sexp() }
+    if x.is_nil() { return 0 }
+    if heap.slots[x.slot-1].vector_identity==0 { heap.slots[x.slot-1].vector_identity=x.serial }
+    heap.slots[x.slot-1].vector_identity
+}
+
+// Replacements publish immutable snapshots. Preserve the guest allocation
+// identity when the old vector no longer has a binding and the replacement
+// still fits. Never recycle the serial used by the handle API.
+priv fn transfer_vector_identity(mut s:Runtime, old:Sexp, next:Sexp) fails { Error } {
+    if !heap_valid(s.heap,old) || !heap_valid(s.heap,next) || old.is_nil() || next.is_nil() || old==next { return }
+    let kind=heap_type(s.heap,old)?
+    if !(kind is .Integer | .Real | .Logical | .Complex | .String | .Raw) || kind!=heap_type(s.heap,next)? { return }
+    let length=heap_length(s.heap,old)?
+    let size=heap_length(s.heap,next)?
+    let capacity=std.num.max(length,s.heap.slots[old.slot-1].vector_capacity)
+    if size>capacity {
+        // Newly extended vectors reserve five percent for continued growth.
+        s.heap.slots[next.slot-1].vector_capacity=size+size/20
+        return
+    }
+    let identity=s.heap.slots[old.slot-1].vector_identity
+    if (identity==0 && capacity==length) || s.heap.preserved.contains(old.slot) { return }
+    for root in s.heap.protected { if root.object==old { return } }
+    for frame in s.frames {
+        for name in frame.locals.keys_view() {
+            if frame.locals.get_view(name) is .Some(.Stored(handle)) && handle==old { return }
+            if frame.locals.get_view(name) is .Some(.Lazy(id)) && id<s.promises.len() && s.promises[id].result==.Some(old) { return }
+        }
+    }
+    s.heap.slots[next.slot-1].vector_identity=identity
+    s.heap.slots[next.slot-1].vector_capacity=capacity
+}
+
 priv fn trace_replacement(mut s: Runtime, before: Option<Sexp>, scope: u64, key: str) fails { Error } {
     let .Some(old) = before else { return }
+    let .Some(.Stored(next)) = s.frames[scope].locals.lookup(key) else { return }
+    transfer_vector_identity(mut s,old,next)?
     if !s.heap.traced.contains(old.serial) { return }
-    let .Some(.Stored(next)) = s.frames[scope].locals.get_view(key) else { return }
     if next == old || next.is_nil() { return }
     let _ = s.heap.traced.insert(next.serial)
     emit_output(mut s,"tracemem[0x${plan_label(old.serial)} -> 0x${plan_label(next.serial)}]: \n")?
@@ -198,4 +234,10 @@ priv fn sexp_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
         s.visible = true
     }
     string("<$id>")
+}
+
+test "observable vector identity survives private edits and separates shared writes" {
+    let s = Session.new()
+    let _ = s.run("m <- matrix(1:6,2); p <- .Internal(address(m)); m[1,2] <- 7L;stopifnot(identical(p,.Internal(address(m))))")?
+    let _ = s.run("z <- m;stopifnot(identical(p,.Internal(address(z))));z[1,2] <- 3L;stopifnot(!identical(p,.Internal(address(z))),m[1,2]==7,z[1,2]==3)")?
 }

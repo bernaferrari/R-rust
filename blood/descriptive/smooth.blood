@@ -14,17 +14,6 @@ priv fn smooth_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
         y = x.clone()
         x = Vec.from_fn(y.len()) { i => (i+1).to_f64() }
     } else { fail Error { message: "'y' must be supplied" } }
-    if name == "qqplot" {
-        if io_flag(args,names,"plot.it",2,true) { fail Error { message: "qqplot requires plot.it = FALSE" } }
-        let size = std.num.min(x.len(),y.len())
-        if size == 0 { fail Error { message: "empty input" } }
-        sample_sort(mut x)
-        sample_sort(mut y)
-        let p = sample_grid(0.0,1.0,size)
-        let a = Vec.from_fn(size) { i => type_seven(x,p[i]) }
-        let b = Vec.from_fn(size) { i => type_seven(y,p[i]) }
-        return paired_fit(a,b)?
-    }
     if x.len() != y.len() { fail Error { message: "'x' and 'y' lengths differ" } }
     if name == "line" { return resistant_line(x,y,checked_count(math_arg(args,names,"iter",2,1.0)?)?)? }
     if name == "isoreg" { return isotonic_fit(x,y)? }

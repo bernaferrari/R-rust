@@ -110,7 +110,17 @@ priv fn multivariate(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     match name {
         "dist" | "as.dist" => return distances(name,args,names)?
         "as.matrix" | "as.matrix.dist" => return as_data_matrix(x)?
-        "labels" | "labels.dist" => return distance_labels(x)
+        "labels" | "labels.dist" => {
+            if x.classes.contains("lm") {
+                return attribute(model_field(x,"terms")?,"term.labels")
+            }
+            if x.classes.contains("dendrogram") {
+                let result = Value { kind:.Character }
+                dendrogram_leaves(x,mut result.strings,0)?
+                return result
+            }
+            return distance_labels(x)
+        }
         "cov.wt" => return weighted_covariance(args,names)?
         "cov2cor" => return covariance_cor(x)?
         "mahalanobis" => return mahalanobis_distance(args,names)?

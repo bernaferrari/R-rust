@@ -112,7 +112,7 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if name == "srcref" { return make_srcref(args,names)? }
     if name == "as.character.srcref" { return srcref_as_character(s,args,names)? }
     if args.is_empty() { fail Error { message: "missing argument to '$name'" } }
-    if name == "getSrcref" { return args[0].attrs.lookup("srcref") ?? Value {} }
+    if name == "getSrcref" { return if args[0].classes.contains("srcref") { args[0].clone() } else { args[0].attrs.lookup("srcref") ?? Value {} } }
     if name == "getSrcLines" { return source_lines(s,args,names)? }
     if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(s,name,args,names)? }
     if name.contains("Binding") {

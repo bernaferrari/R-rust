@@ -175,7 +175,7 @@ priv fn noncentral_beta(law: Law, x: f64, density: bool, lower: bool) -> f64 {
         return if x == 0.0 { law.b.ln()-lambda } else { (law.a+lambda).ln() }
     }
     let series = NoncentralSeries { shape: law.a, second: law.b, lambda, lx: x.ln(), ly: (-x).log1p(), beta: true }
-    mixture_value(series,density,lower)
+    if density { mixture_value(series,true,lower) } else { beta_cdf_series(series,lower) }
 }
 
 priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
@@ -218,8 +218,8 @@ priv fn fisher_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
         return prob_beta_logs(lx,ly,a/2.0,b/2.0,lower)
     }
     let series = NoncentralSeries { shape: a/2.0, second: b/2.0, lambda: law.ncp/2.0, lx, ly, beta: true }
-    let result = mixture_value(series,density,lower)
-    if density { result + a.ln() - b.ln() + 2.0 * ly } else { result }
+    if density { mixture_value(series,true,lower) + a.ln() - b.ln() + 2.0 * ly }
+    else { beta_cdf_series(series,lower) }
 }
 
 priv fn noncentral_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
@@ -230,4 +230,38 @@ priv fn noncentral_value(law: Law, x: f64, density: bool, lower: bool) -> f64 {
         .Student => noncentral_student(law,x,density,lower)
         _ => std.f64.NAN
     }
+}
+
+// Public pnbeta and pnf use AS 226 (revisions R84 and R95). Its
+// absolute stopping rule also determines the reported upper tail.
+// Revert to the centered log series when the tolerance would swamp the
+// requested probability or the recurrence loses its positive terms.
+priv fn beta_cdf_series(series: NoncentralSeries, lower: bool) -> f64 {
+    let c = series.lambda
+    if c > 1e5 { return mixture_value(series,false,lower) }
+    let first = (c-7.0*c.sqrt()).floor().max(0.0)
+    let a = series.shape+first
+    let b = series.second
+    let x = series.lx.exp()
+    let tail = prob_beta_logs(series.lx,series.ly,a,b,true).exp()
+    let delta = (prob_beta_scale(series.lx,series.ly,a,b)-a.ln()).exp()
+    let q = prob_log_poisson(first,c).exp()
+    let remaining = 1.0-q
+    let sum = q*tail
+    for j in 1..=10000 {
+        let k = j.to_f64()
+        tail -= delta
+        if tail < 0.0 { break }
+        delta *= x*(a+b+k-1.0)/(a+k)
+        q *= c/(first+k)
+        remaining -= q
+        sum += q*tail
+        if (tail-delta)*remaining <= 1.0e-9 {
+            if sum > 1.0e-9 && sum < 1.0-1.0e-9 {
+                return if lower { sum.ln() } else { (-sum).log1p() }
+            }
+            break
+        }
+    }
+    mixture_value(series,false,lower)
 }

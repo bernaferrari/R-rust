@@ -14,7 +14,8 @@ priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
     let actuals = collect_actuals(mut s,env,call)?
     let transform = name.starts_with("transform")
     let formals: Vec<str> = if transform { ["_data","..."] } else { ["x","subset","select","drop","..."] }
-    let slots = match_formals(s,formals,actuals)?
+    let matched = checked_arguments(s,formals,actuals)?
+    let slots = matched.slots
     let .Some(first) = slots[0] else { fail Error { message: "missing data argument" } }
     let x = force_promise(mut s,actuals[first].promise,formals[0],env)?
     if name is "transform" | "subset" {
@@ -39,6 +40,13 @@ priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
         s.visible = true
         return out
     }
+    if frame || x.dim.len()==2 {
+        let extra:Vec<str> = []
+        for i in 0..actuals.len() {
+            if !matched.consumed[i] { extra.push(actuals[i].name.clone()) }
+        }
+        warn_ignored_dots(mut s,env,extra)?
+    }
     let mask = if frame { data_mask(mut s,env,x)? } else { env }
     let rows = if slots[1] is .Some(i) { masked_actual(mut s,mask,actuals[i])? } else { Value { kind: .Missing } }
     if rows.kind != .Missing {
@@ -59,4 +67,22 @@ priv fn data_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
     s.visible = true
     if frame { return frame_subset([x,rows,cols],true,condition_true(drop)?)? }
     subset("[",[x,rows,cols,drop],["","","","drop"])?
+}
+
+priv fn warn_ignored_dots(mut s: Runtime, env: u64, keys: Vec<str>) fails { Error, Jump } {
+    if keys.is_empty() { return }
+    let labels:Vec<str> = []
+    for key in keys { if !key.is_empty() { labels.push("‘$key’") } }
+    let plural=if keys.len()==1 { "" } else { "s" }
+    let text="extra argument$plural ${std.text.join(labels,", ")} will be disregarded"
+    let site=s.current_call
+    let loc=condition_origin(mut s,env,site)?
+    let cond=Value {kind:.List,classes:["chkDotsWarning","simpleWarning","warning","condition"],
+        names:["message","call"],items:[string(text),loc.clone()]}
+    signal_resumable(mut s,cond,true,text,loc,false)?
+}
+
+test "unused subset arguments and long sequence endpoints signal before evaluation" {
+    let s=Session.new()
+    let _ = s.run("tools::assertWarning(subset(data.frame(y=1), y=stop('not evaluated')));tools::assertWarning(x <- (2:4):1);stopifnot(identical(x,2:1));Sys.setenv('_R_CHECK_LENGTH_COLON_'='true');tools::assertError(1:(2:4))")?
 }

@@ -88,3 +88,38 @@ test "an old class ending in function preserves later callable S4 classes" {
     let s = Session.new()
     let _ = s.run("setOldClass(c('older','function'));setClass('Callable',contains='function',slots=c(label='character'));f <- new('Callable',function(x)x+1,label='kept');trace('f',quote(x<-x+2),print=FALSE);stopifnot(f@label=='kept',f(2)==5);untrace('f');stopifnot(is(f,'Callable'),f(2)==3)")?
 }
+
+test "missing arguments select explicit methods and removal restores dispatch" {
+    let s=Session.new()
+    let _=s.run("setMethod('summary','missing',function() 'empty');stopifnot(identical(summary(),'empty'));removeMethods('summary');stopifnot(!isGeneric('summary'))")?
+    let _=s.run("setClass('Indexed',slots=c(index='integer'));setMethod('length','Indexed',function(x) length(x@index));setMethod('[','Indexed',function(x,i,j,...) new('Indexed',index=x@index[i]));a <- new('Indexed',index=1:4);stopifnot(identical(rev(a)@index,4:1))")?
+}
+
+test "subclass instances retain matrix and S3 data independently of new slots" {
+    let s=Session.new()
+    let _=s.run("setClass('Measured',contains='matrix',representation(unit='character'));a <- new('Measured',.Data=diag(2),unit='m');stopifnot(identical(a@.Data,diag(2)),identical(as(a,'matrix'),diag(2)))")?
+    let _=s.run("z <- data.frame(v=I(matrix(1:6,3,2)));stopifnot(nrow(z)==3,identical(z[-1,],z[2:3,]))")?
+}
+
+test "method selection intercepts errors before an outer handler and forgets removed signatures" {
+    let s = Session.new()
+    let _ = s.run("f <- function(x) x;setGeneric('f');setMethod('f','NULL',function(x) NULL);msg <- tryCatch(f(stop('failed promise')),error=conditionMessage);stopifnot(grepl('selecting a method',msg),grepl('failed promise',msg))")?
+    let _ = s.run("setClass('Versioned',slots=c(value='numeric'));setMethod('initialize','Versioned',function(.Object,x){ .Object@value <- x; .Object });removeClass('Versioned');setClass('Versioned',slots=c(flag='logical'));stopifnot(new('Versioned',flag=TRUE)@flag)")?
+}
+
+test "built-in double and numeric metadata distinguish storage from inheritance" {
+    let s = Session.new()
+    let _ = s.run("d <- getClass('double'); n <- getClass('numeric'); stopifnot(validObject(d),validObject(n),'integer' %in% names(d@subclasses),'double' %in% names(n@subclasses),identical(as(1L,'numeric'),1L),identical(as(1L,'double'),1.0))")?
+    let _ = s.run("a <- 1L; b <- 1L; as(a,'numeric') <- pi; as(b,'double') <- pi; stopifnot(identical(a,b))")?
+}
+
+test "object mode and S4 mode remain distinct after toggling the formal bit" {
+    let s = Session.new()
+    let _ = s.run("p <- getClass('S4')@prototype; x <- asS3(p,complete=FALSE); stopifnot(inherits(x,'object'),!inherits(x,'S4'),identical(asS4(x),p),identical(get('x',mode='object'),x))")?
+    let _ = s.run("attributes(x) <- list(label='ok');stopifnot(identical(attr(x,'label'),'ok'),inherits(try(x[1],silent=TRUE),'try-error'),inherits(try(x[[1]],silent=TRUE),'try-error'))")?
+}
+
+test "method lists expose namespace signatures and reject missing slots" {
+    let s = Session.new()
+    let _ = s.run("requireNamespace('Matrix'); methods <- findMethods('isSymmetric');stopifnot(validObject(methods)); attr(methods,'arguments') <- NULL; stopifnot(is.character(validObject(methods,test=TRUE)),inherits(try(capture.output(methods),silent=TRUE),'try-error'))")?
+}

@@ -588,6 +588,9 @@ priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
     let comment_char = io_string(args, names, "comment.char", std.u64.MAX, "#")
     let lines = source.split("\n")
     let rows: u64 = 0
+    let header = io_flag(args,names,"header",2,false)
+    let fields: Vec<str> = []
+    let sep = io_string(args,names,"sep",3,"\t")
     for i in skip..lines.len() {
         if limit >= 0.0 && rows.to_f64() >= limit { break }
         let line = lines[i].clone()
@@ -598,6 +601,11 @@ priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
             if cp < line.len() { line = line[0..cp].clone() }
         }
         if line.trim().is_empty() { continue }
+        if header && fields.is_empty() {
+            if sep.is_empty() { fail Error { message:"empty header separator" } }
+            fields=line.split(sep)
+            continue
+        }
         if rows >= MAX_LENGTH / columns.len() { fail Error { message: "table is too large" } }
         let cursor: u64 = 0
         let col: u64 = 0
@@ -616,6 +624,7 @@ priv fn read_fixed_width(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
         rows += 1
     }
     let labels = if argument(names, "col.names", std.u64.MAX) is .Some(j) { args[j].strings.clone() }
+        else if header { fields.clone() }
         else { Vec.from_fn(columns.len()) { j => "V${j+1}" } }
     if labels.len() != columns.len() { fail Error { message: "invalid column names" } }
     let frame = Value { kind: .List, classes: ["data.frame"], names: move labels }

@@ -53,7 +53,17 @@ priv fn resolve_frame(mut s: Runtime, scope: u64, formula: Value, terms: Terms, 
     // The frame has dense row labels, even when every column is compact.
     if n > MAX_LENGTH { fail Error { message: "model frame too large" } }
     let rn = data.attrs.lookup("row.names")
-    let use_rn = if rn is .Some(r) && r.len() == n { r.clone() } else { row_numbers(n) }
+    let use_rn = if rn is .Some(r) && r.len() == n { r.clone() } else {
+        let rows = row_numbers(n)
+        for column in frame.items {
+            let labels = if column.dim.len()==2 { axis_labels(column,0) } else { column.names.clone() }
+            if !labels.is_empty() && labels.len()==n {
+                rows = Value { kind:.Character,strings:labels.clone() }
+                break
+            }
+        }
+        rows
+    }
     frame.attrs.insert("row.names", use_rn)
     frame
 }
@@ -83,6 +93,38 @@ priv fn predictor_columns(x: Value, name: str, full: bool, n: u64) -> Vec<ModelC
     if x.classes.contains("factor") || x.kind is .Logical {
         let labels: Vec<str> = if x.kind is .Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
         if labels.len() < 2 { fail Error { message: "contrasts can be applied only to factors with 2 or more levels" } }
+        let contrast = attribute(x,"contrasts")
+        if !full && contrast.is_numeric() && contrast.dim.len()==2 {
+            let (levels,count) = matrix_shape(contrast)?
+            if levels!=labels.len() { fail Error { message:"wrong number of contrast matrix rows" } }
+            let _ = matrix_count([n,count])?
+            let suffixes = axis_labels(contrast,1)
+            for j in 0..count {
+                let data = Value { kind:.Double }
+                for i in 0..n {
+                    if x.is_na(i) { math_push(mut data,0.0,true); continue }
+                    let level = x.numeric_at(i).to_u64() + (if x.kind==.Logical { 1 } else { 0 })
+                    if level==0 || level>levels { fail Error { message:"invalid factor level" } }
+                    let k = level-1+j*levels
+                    math_push(mut data,contrast.numeric_at(k),contrast.is_na(k))
+                }
+                let suffix = suffixes.get_cloned(j) ?? "${j+1}"
+                columns.push(ModelColumn { name:"$name$suffix",data })
+            }
+            return columns
+        }
+        if !full && contrast.strings.get_cloned(0)==.Some("contr.sum") {
+            let _ = matrix_count([n,labels.len()-1])?
+            for k in 1..labels.len() {
+                let data = Value { kind:.Double }
+                for i in 0..n {
+                    let level = x.numeric_at(i)
+                    math_push(mut data,if level==labels.len().to_f64() { -1.0 } else { math_truth(level==k.to_f64()) },x.is_na(i))
+                }
+                columns.push(ModelColumn { name:"$name$k",data })
+            }
+            return columns
+        }
         let start: u64 = if full { 0 } else { 1 }
         let _ = matrix_count([n,labels.len()-start])?
         for k in start..labels.len() {

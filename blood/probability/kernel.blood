@@ -423,3 +423,27 @@ priv fn prob_gamma_small(x: f64, a: f64, lower: bool) -> f64 {
     }
     log_tail(a*x.ln()-gamma+(a*sum).log1p(),lower)
 }
+
+// TOMS 708 uses an alternating power series on this part of the log
+// beta tail. Keep its cancellation diagnostic even when the continued
+// fraction can recover a finite answer. Detect cancellation by evaluating
+// the correction itself, without exponentiating the log probability.
+priv fn beta_series_underflow(x: f64, a: f64, b: f64) -> bool {
+    if !(a > 1.0 && b > 1.0 && x > 0.0 && x < 1.0 && a.is_finite() && b.is_finite()) { return false }
+    let far = a*(1.0-x)-b*x
+    let u = if far < 0.0 { 1.0-x } else { x }
+    let first = if far < 0.0 { b } else { a }
+    let second = if far < 0.0 { a } else { b }
+    if second >= 40.0 || far.abs() <= 650.0 { return false }
+    let tolerance = 1.0e-15/first
+    let c = 1.0
+    let sum = 0.0
+    for k in 1..=4096 {
+        let n = k.to_f64()
+        c *= (0.5-second/n+0.5)*u
+        let w = c/(first+n)
+        sum += w
+        if w.abs() <= tolerance { return first*sum <= -1.0 }
+    }
+    false
+}

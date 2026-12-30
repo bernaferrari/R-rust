@@ -39,6 +39,13 @@ priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         }
         fail Error { message: "invalid operation on a standard connection" }
     }
+    if name=="readChar" {
+        let nul=false
+        let value=read_text_report(mut s.heap.files,false,args,names,mut nul)?
+        if nul { signal(mut s,"warning","truncating string with embedded nuls")? }
+        s.visible=true
+        return value
+    }
     if name == "readLines" {
         let .Some(index) = argument(names,"con",0) else { fail Error { message: "invalid connection" } }
         let con = args[index]
@@ -137,6 +144,14 @@ priv fn connection_cursor(mut fs: Files, id: u64, name: str, args: Vec<Value>, n
     if name == "isSeekable" { return logical(seekable) }
     if !seekable { fail Error { message: "seek not enabled for this connection" } }
     let .Some(entry) = fs.connections[id].entry else { fail Error { message: "connection is not open" } }
+    if name=="seek" {
+        let rw = io_string(args,names,"rw",3,"")
+        if rw=="read" || rw=="write" {
+            if rw=="read" && !connection_can_read(fs.connections[id].mode) { fail Error { message:"connection is not open for reading" } }
+            if rw=="write" && !connection_can_write(fs.connections[id].mode) { fail Error { message:"connection is not open for writing" } }
+            select_file_cursor(mut fs.connections[id],rw=="write")
+        }
+    }
     let previous = fs.connections[id].position
     let size = fs.entries[entry].bytes.len()
     if name == "truncate" {
@@ -144,6 +159,8 @@ priv fn connection_cursor(mut fs: Files, id: u64, name: str, args: Vec<Value>, n
             fail Error { message: "can only truncate connections open for writing" }
         }
         fs.entries[entry].bytes = fs.entries[entry].bytes.slice(0,previous)
+        select_file_cursor(mut fs.connections[id],true)
+        fs.connections[id].position = previous
         return Value {}
     }
     if argument(names,"where",1) is .Some(i) && !args[i].is_na(0) {

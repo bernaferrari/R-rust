@@ -392,10 +392,13 @@ priv fn parse_text_at(data: Value, file: Value, i: u64, mut budget: u64) -> str 
 }
 
 priv fn parse_information(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let file = args[0].attrs.lookup("srcfile") ?? args[0].clone()
+    let source = args[0].attrs.lookup("srcref") ?? args[0].clone()
+    let file = args[0].attrs.lookup("srcfile") ?? (source.attrs.lookup("srcfile") ?? source.clone())
     if name == "getSrcFilename" {
         let fn_val = srcfile_value(s, file, "filename")?
-        return if fn_val.kind == .Null { string("") } else { fn_val }
+        if fn_val.kind == .Null { return Value { kind:.Character } }
+        if io_flag(args,names,"full.names",1,false) { return fn_val }
+        return string(gnu_basename(fn_val.text(0)))
     }
     let data = if args[0].classes.contains("data.frame") { args[0].clone() } else { srcfile_value(s, file, "parseData")? }
     let file_lines = srcfile_value(s, file, "lines")?

@@ -10,7 +10,8 @@ priv fn dimensions(v: Value) -> Value {
         return Value { kind: .Integer, nums: [frame_rows(v).to_f64(), v.len().to_f64()] }
     }
     if v.dim.is_empty() { return Value {} }
-    Value { kind: .Integer, nums: v.dim.map { n => n.to_f64() } }
+    Value { kind: .Integer, nums: v.dim.map { n => n.to_f64() },
+        names: if v.axis_names.len()==v.dim.len() { v.axis_names.clone() } else { [] } }
 }
 
 priv fn attribute(v: Value, key: str) -> Value {
@@ -93,6 +94,7 @@ priv fn set_dim(mut v: Value, data: Value, clear_names: bool) fails { Error } {
     }
     if clear_names && !v.pairlist { reset_vector_names(mut v) }
     let _ = v.attrs.shift_remove("dimnames")
+    v.axis_names = if data.names.len()==dims.len() { data.names.clone() } else { [] }
     v.dim = move dims
 }
 
@@ -266,6 +268,13 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
 priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
     if name == "is.na<-" && args.len() >= 2 {
+        if x.classes.contains("numeric_version") && x.kind==.List {
+            let result=x.clone()
+            for i in subscripts(args[1],x.len(),x.names)? {
+                if i<result.items.len() { result.items[i]=Value {kind:.Integer} }
+            }
+            return result
+        }
         return replace_subset("[<-", [x.clone(), args[1].clone(), missing(.Logical)])?
     }
     if name.ends_with("<-") || name == "setNames" {
@@ -288,6 +297,15 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             fail Error { message: "cannot set an attribute on a '$tname'" }
         }
         if name=="attr<-" && x.kind==.Null { fail Error { message:"attempt to set an attribute on NULL" } }
+        if name=="class<-" && args[1].kind==.Character {
+            let classes=args[1].strings
+            if classes==["matrix"] || classes==["matrix","array"] {
+                if x.dim.len()!=2 { fail Error { message:"attempt to set 'matrix' class to an object with fewer than two dimensions" } }
+                result.classes.clear()
+                return result
+            }
+            if classes==["array"] && !x.dim.is_empty() { result.classes.clear(); return result }
+        }
         if name=="names<-" || name=="setNames" {
             set_vector_names(mut result,args[args.len()-1],true)?
         } else if name=="levels<-" {
@@ -400,6 +418,13 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
                 }
                 set_attribute(mut out,translated,args[i])?
             }
+            // A compact row.names field can precede the class field in
+            // structure(). Apply its data-frame interpretation once known.
+            if out.classes.contains("data.frame") && out.attrs.lookup("row.names") is .Some(rn) &&
+               rn.kind==.Integer && rn.len()==2 && rn.is_na(0) && !rn.is_na(1) && rn.numeric_at(1)<0.0 {
+                let count=checked_length(-rn.numeric_at(1))?
+                out.attrs.insert("row.names",row_numbers(count))
+            }
             out
         }
         "unclass" | "unname" => {
@@ -419,8 +444,20 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             out
         }
         _ => {
+            if name == "dimnames" && x.classes.contains("data.frame") {
+                return Value { kind:.List, items:[attribute(x,"rownames"),vector_names(x)] }
+            }
             if name == "row.names" && x.classes.contains("data.frame") {
                 return coerce_vector(attribute(x, name), .Character)
+            }
+            if (name is "rownames" | "colnames") && !io_flag(args,names,"do.NULL",1,true) {
+                let existing = attribute(x,name)
+                if existing.kind!=.Null { return existing }
+                let axis: u64 = if name=="rownames" { 0 } else { 1 }
+                if axis<x.dim.len() {
+                    let prefix = string_arg(args,names,"prefix",2,if axis==0 { "row" } else { "col" })
+                    return Value { kind:.Character,strings:Vec.from_fn<str>(x.dim[axis]) { i => "${prefix}${i+1}" } }
+                }
             }
             attribute(x, name)
         }

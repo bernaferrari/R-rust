@@ -4,22 +4,28 @@ namespace rblood
 // (plus the nearest candidate above it). This avoids unbounded scanning
 // through long gaps for sparse sets of factors.
 priv fn next_smooth(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = coerce_vector(args[0], .Integer)
+    let x = coerce_vector(args[0], .Double)
     let factors = if argument(names, "factors", 1) is .Some(i) { coerce_vector(args[i], .Integer) }
         else { Value { kind: .Integer, nums: [2.0, 3.0, 5.0] } }
     if factors.len() == 0 { fail Error { message: "no factors" } }
     let max: u64 = 1
-    for v in x.nums { if v > max.to_f64() { max = v.to_u64() } }
+    for i in 0..x.len() {
+        if x.is_na(i) { continue }
+        let v = x.nums[i]
+        if !v.is_finite() || v>XLEN_LIMIT.to_f64() { fail Error { message:"invalid transform length" } }
+        if v > max.to_f64() { max = v.ceil().to_u64() }
+    }
     let values: Vec<u64> = [1]
     let seen: Set<u64> = Set.new()
     let next = std.u64.MAX
     for f in factors.nums {
-        if f < 2.0 { fail Error { message: "invalid factors" } }
+        if !f.is_finite() || f < 2.0 { fail Error { message: "invalid factors" } }
         let k = f.to_u64()
         let n = values.len()
         for j in 0..n {
             let product = values[j]
             while product < max {
+                if product > XLEN_LIMIT/k { break }
                 product *= k
                 if product > max { next = std.num.min(next,product); break }
                 if !seen.insert(product) { break }
@@ -28,7 +34,7 @@ priv fn next_smooth(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
             }
         }
     }
-    if next <= 2147483647 { values.push(next) }
+    if next <= XLEN_LIMIT { values.push(next) }
     values.sort()
     let out = Value { kind: .Integer }
     for i in 0..x.len() {
@@ -40,7 +46,10 @@ priv fn next_smooth(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
             if values[m].to_f64() < key { lo=m+1 } else { hi=m }
         }
         if x.is_na(i) || lo == values.len() { append_na(mut out) }
-        else { out.nums.push(values[lo].to_f64()) }
+        else {
+            if values[lo]>2147483647 { out.kind = .Double }
+            out.nums.push(values[lo].to_f64())
+        }
     }
     out
 }

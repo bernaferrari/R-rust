@@ -71,7 +71,8 @@ priv fn plot_y(v: Viewport, y: f64) -> f64 {
 
 priv fn svg_num(x: f64) -> str {
     if !x.is_finite() { return "0" }
-    trim_fraction(std.text.fmt_f64_fixed_ties_even(x, 3))
+    let formatted = trim_fraction(std.text.fmt_f64_fixed_ties_even(x, 3))
+    if formatted=="-0" { "0" } else { formatted }
 }
 
 priv fn xml_text(text: str) -> str {
@@ -131,7 +132,7 @@ priv fn finish_page(device: PlotSurface, mut files: Files) fails { Error } {
     if device.kind is "png" | "bmp" {
         let w = std.num.max(1, device.width.round().to_u64())
         let h = std.num.max(1, device.height.round().to_u64())
-        let canvas = rasterize_surface(device, w, h)
+        let canvas = rasterize_surface(device, w, h)?
         let bytes = if device.kind == "png" {
             encode_png_rgba(canvas.width, canvas.height, canvas.pixels.view_of())?
         } else {

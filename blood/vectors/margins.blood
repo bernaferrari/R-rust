@@ -77,8 +77,8 @@ priv fn expand_margin(x: Value, axis: u64) -> Value fails { Error } {
     }
     let labels = x.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(x.dim.len(), Value {}) }
     if labels.items.len() == x.dim.len() {
-        for j in 0..x.dim.len() {
-            if labels.items[j].len() == 0 { labels.items[j] = coerce_vector(row_numbers(x.dim[j]), .Character) }
+        if labels.items[axis].len() == 0 {
+            labels.items[axis] = Value { kind:.Character,strings:Vec.filled(x.dim[axis],"") }
         }
         labels.items[axis].strings.push("Sum")
         out.attrs.insert("dimnames", move labels)

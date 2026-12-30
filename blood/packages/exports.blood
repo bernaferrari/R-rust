@@ -86,7 +86,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "getGenerics","getGroup","getGroupMembers","getMethod","getPackageName","getSlots",
             "getValidity","hasMethod","hasMethods","initialize","isClass","isClassDef","isClassUnion",
             "isGeneric","isGroup","isSealedClass","isVirtualClass","kronecker","matrixOps","packageSlot","packageSlot<-",
-            "prototype","removeClass","removeGeneric","removeMethod","representation","sealClass","selectMethod",
+            "S3Part","cbind2","rbind2","prototype","removeClass","removeGeneric","removeMethod","removeMethods","representation","sealClass","selectMethod",
             "selectSuperClasses","setAs","setClassUnion","setDataPart","setGeneric","setGroupGeneric",
             "setIs","setMethod","setOldClass","setReplaceMethod","setValidity","show",
             "showClass","showMethods","signature","slot<-",
@@ -115,7 +115,7 @@ priv fn additional_exports(package: str) -> Vec<str> {
             ".S3methods","?","adist","aregexec","assignInNamespace","capture.output",
             "compareVersion","find","getParseData","getParseText","getS3method","getSrcFilename",
             "getSrcref","glob2rx","help","isS3method","isS3stdGeneric","methods","modifyList",
-            "packageDate","packageName","page","prompt","read.csv2","read.delim2",
+            "as.roman","available.packages","contrib.url","packageDate","packageName","page","prompt","read.csv2","read.delim2",
             "read.fwf","removeSource","stack","unstack","write.csv2",
             "str","strcapture","ls.str","lsf.str","flush.console","hashtab","is.hashtab","gethash","sethash",
             "remhash","clrhash","numhash","maphash","typhash","unzip","type.convert",
@@ -123,11 +123,11 @@ priv fn additional_exports(package: str) -> Vec<str> {
             "relist","as.relistable","is.relistable","example","getAnywhere","print.getAnywhere",
         ]
         "tools" => [
-            "checkRdContents",
+            "codoc","undoc","write_PACKAGES","update_PACKAGES","checkRdContents","Rd2txt","Rd2HTML","Rd_db",
             "pkgVignettes","getVignetteInfo","CRAN_package_db","CRAN_check_results","CRAN_check_details","CRAN_check_issues",
             "CRAN_aliases_db","CRAN_archive_db","CRAN_authors_db","CRAN_current_db","CRAN_rdxrefs_db",
             "R","file_ext","file_path_sans_ext","md5sum","sha256sum",
-            "assertCondition","assertError","assertWarning","toTitleCase",".print.via.format","showNonASCII","delimMatch","parse_Rd",
+            "assertCondition","assertError","assertWarning","toTitleCase",".print.via.format","showNonASCII","delimMatch","parse_Rd","loadRdMacros","Rd2ex",
         ]
         "base" => [
             "summary.warnings","print.summary.warnings","close.connection",

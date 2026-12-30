@@ -41,6 +41,27 @@ priv fn selected_rows(x: Value, rows: Vec<u64>, labels: Vec<str>) -> Value fails
     reduced
 }
 
+// A multivariate fit can have a common offset or one per response.
+// Add them before selecting rows so missing values omit whole observations.
+priv fn combine_model_offsets(left:Value,right:Value,response:Value,n:u64,linear:bool) -> Value fails { Error } {
+    if right.kind==.Null { return left.clone() }
+    if !right.is_numeric() { fail Error { message:"invalid offset" } }
+    if right.len()!=n && !(linear && response.dim.len()==2 && response.dim[1]>0 && response.dim==right.dim) {
+        fail Error { message:"variable lengths differ" }
+    }
+    if left.kind==.Null { return right.clone() }
+    let count=std.num.max(left.len(),right.len())
+    let out=Value { kind:.Double }
+    if count!=n { out.dim=response.dim.clone() }
+    for i in 0..count {
+        let a=i%left.len()
+        let b=i%right.len()
+        if left.is_na(a) || right.is_na(b) { append_na(mut out) }
+        else { out.nums.push(left.numeric_at(a)+right.numeric_at(b)) }
+    }
+    out
+}
+
 /// Model variables are resolved in the data mask, then subset together.
 /// Missing row numbers are relative to the subset, not the original frame.
 priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, response: Value, data: Value,
@@ -57,24 +78,19 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         }
     }
     let arg_offset = model_option(mut s, scope, args, names, "offset")?
-    if arg_offset.kind != .Null && arg_offset.len() != n {
-        fail Error { message: "variable lengths differ" }
-    }
-    let offset = if formula_offset.kind != .Null && arg_offset.kind != .Null {
-        let sum = Value { kind: .Double, nums: Vec.filled(n, 0.0), na: Vec.filled(n, false) }
-        for i in 0..n {
-            if formula_offset.is_na(i) || arg_offset.is_na(i) { sum.na[i] = true }
-            else { sum.nums[i] = formula_offset.numeric_at(i) + arg_offset.numeric_at(i) }
-        }
-        sum
-    } else if formula_offset.kind != .Null { formula_offset } else { arg_offset }
+    let offset = combine_model_offsets(formula_offset,arg_offset,response,n,name=="lm")?
     let selection = model_option(mut s, scope, args, names, "subset")?
     if weights.kind != .Null && weights.len() != n {
         fail Error { message: "variable lengths differ" }
     }
     let labels = if data.classes.contains("data.frame") { coerce_vector(attribute(data, "row.names"), .Character).strings } else { axis_labels(design, 0) }
     let indices = if selection.kind is .Null { positions(n) } else { subscripts(selection, n, labels)? }
-    let action = if argument(names, "na.action", std.u64.MAX) is .Some(j) { args[j].text(0) } else { "na.omit" }
+    let action = if argument(names, "na.action", std.u64.MAX) is .Some(j) {
+        let method = args[j].strings.get_cloned(0) ?? ""
+        if method.contains("na.exclude") { "na.exclude" }
+        else if method.contains("na.omit") { "na.omit" }
+        else { method.clone() }
+    } else { "na.omit" }
     let omitted = Value { kind: .Integer }
     let selected: Vec<u64> = []
     let row_labels: Vec<str> = []
@@ -94,6 +110,13 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     }
     let x = selected_rows(design, selected, row_labels)?
     let y = selected_rows(response, selected, row_labels)?
+    if name!="glm" && y.kind==.Complex {
+        for im in y.imag {
+            if im!=0.0 { signal(mut s,"warning","imaginary parts discarded in coercion")?; break }
+        }
+        y.kind = .Double
+        y.imag.clear()
+    }
     let w = selected_rows(weights, selected, row_labels)?
     let off = selected_rows(offset, selected, row_labels)?
     let fit = if name == "glm" {
@@ -108,10 +131,16 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         initial.mu = selected_rows(initial.mu,selected,row_labels)?
         let control = if argument(names,"control",10) is .Some(i) { args[i].clone() } else { glm_call_control(args,names)? }
         let model = glm_iterations(x,y,family_arg,w,off,initial,control)?
+        let family = if family_arg.kind == .List { family_arg.clone() } else { model_field(model,"family")? }
+        if !family.names.contains("linkfun") { attach_family_closures(mut s,mut family,true)? }
+        set_named_slot(mut model,"family",move family)
         if condition_true(model_field(model,"boundary")?)? { signal(mut s,"warning","glm.fit: algorithm stopped at boundary value")? }
         if !condition_true(model_field(model,"converged")?)? { signal(mut s,"warning","glm.fit: algorithm did not converge")? }
         model
     } else { weighted_lm_fit(x, y, w, off)? }
+    if !io_flag(args,names,"singular.ok",std.u64.MAX,true) && model_field(fit,"rank")?.numeric_at(0)<x.dim[1].to_f64() {
+        fail Error { message:"singular fit encountered" }
+    }
     if omitted.len() > 0 {
         omitted.classes = [if action == "na.exclude" { "exclude" } else { "omit" }]
         model_add(mut fit, "na.action", move omitted)
@@ -122,6 +151,7 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
 }
 
 priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="formula" && (args.is_empty() || args[0].kind==.Null) { return Value {} }
     if args.is_empty() { fail Error { message: "argument \"formula\" is missing, with no default" } }
     let fi: u64 = 0
     if argument(names, "formula", std.u64.MAX) is .Some(explicit_fi) {
@@ -181,6 +211,17 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         if name == "expand.model.frame" { return expand_frame(mut s,env,args,names)? }
         if name is "formula" | "as.formula" {
+            if formula.classes.contains("data.frame") {
+                if formula.attrs.lookup("terms") is .Some(terms) {
+                    let result=terms.clone()
+                    let parent=result.attrs.lookup(".Environment") ?? Value { kind:.Environment,id:env }
+                    result.attrs=Map.new()
+                    result.attrs.insert(".Environment",move parent)
+                    result.classes=["formula"]
+                    return result
+                }
+                return stats_helper_builtin(mut s,env,"DF2formula",[formula.clone()],["df"])?
+            }
             if formula.names.contains("formula") { return model_field(formula,"formula")? }
             let result = model_field(formula,"terms")?
             result.classes = ["formula"]
@@ -209,7 +250,9 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     defer release_call(mut s,mark)
     let data_index: u64 = if name == "glm" && !names.contains("family") { 2 } else if fi == 0 { 1 } else { 0 }
     let data = if argument(names,"data",data_index) is .Some(i) { args[i].clone() } else { Value {} }
-    if data.dim.len() == 2 && !(data.classes.contains("data.frame")) {
+    if data.classes.contains("table") {
+        data = table_to_data_frame(data)?
+    } else if data.dim.len() == 2 && !(data.classes.contains("data.frame")) {
         data = matrix_to_list(data)
     }
     let terms = parse_terms(formula,data.names)?
@@ -286,18 +329,10 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     let formula_offset = Value {}
     if !terms.offsets.is_empty() {
         let n_rows = design.dim[0]
-        let acc: Vec<f64> = Vec.filled(n_rows, 0.0)
-        let na_flags: Vec<bool> = Vec.filled(n_rows, false)
         for off_expr in terms.offsets {
-            let v = predictor(mut s, scope, off_expr)?
-            if !v.is_numeric() { fail Error { message: "invalid offset" } }
-            if v.len() != n_rows { fail Error { message: "variable lengths differ" } }
-            for i in 0..n_rows {
-                if v.is_na(i) { na_flags[i] = true }
-                else { acc[i] += v.numeric_at(i) }
-            }
+            let v = predictor(mut s,scope,off_expr)?
+            formula_offset=combine_model_offsets(formula_offset,v,frame.items[0],n_rows,name=="lm")?
         }
-        formula_offset = Value { kind: .Double, nums: acc, na: na_flags }
     }
     let fit = fit_selected(mut s,scope,name,design,frame.items[0],data,formula_offset,args,names)?
     model_add(mut fit,"terms",move metadata)
@@ -319,7 +354,7 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         if fit.names.contains("na.action") {
             let na_act = model_field(fit, "na.action")?
-            if na_act.len() > 0 && na_act.classes.contains("omit") {
+            if na_act.len() > 0 && (na_act.classes.contains("omit") || na_act.classes.contains("exclude")) {
                 let nrows = frame_rows(model_out)
                 let drop_set: Set<u64> = Set.new()
                 for k in 0..na_act.len() {
@@ -345,4 +380,10 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     }
     s.visible = true
     fit
+}
+
+test "model frame formulas keep interactions and ordinary frames use the caller" {
+    let s = Session.new()
+    let _ = s.run("dat <- data.frame(y=1:5,a=2:6,b=3:7); m <- model.frame(y ~ a*b,dat);stopifnot(formula(m)==(y~a*b),DF2formula(m)==(y~a+b))")?
+    let _ = s.run("f <- function(df){localName <- 7;eval(quote(localName),environment(formula(df)))};stopifnot(f(dat)==7)")?
 }

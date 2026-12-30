@@ -323,8 +323,9 @@ priv fn parse_markup_group(text: str, mut pos: u64, stop_brace: bool, tag_attr: 
             nodes.items.push(move inner)
             continue
         }
-        buf.push(text[pos..pos + 1])
-        pos += 1
+        let width=std.text.decode_char(text,pos).len
+        buf.push(text[pos..pos+width])
+        pos+=width
     }
     if !buf.is_empty() {
         let t = string(buf)

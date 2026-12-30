@@ -20,7 +20,9 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         let operation = if args.len() > 1 && names.get_cloned(1) == .Some("") { "listgreater" } else { "orderVector1" }
         fail Error { message: "unimplemented type '${storage_name(x.kind)}' in '$operation'\n" }
     }
-    let reverse = numeric_arg(args, names, "decreasing", 1, 0.0) != 0.0
+    let reverse = if argument(names,"decreasing",1) is .Some(i) && args[i].kind==.Character {
+        condition_true(coerce_vector(args[i],.Logical))?
+    } else { numeric_arg(args, names, "decreasing", 1, 0.0) != 0.0 }
     let strict = numeric_arg(args, names, "strictly", 2, 0.0) != 0.0
     let na_rm = numeric_arg(args, names, "na.rm", std.u64.MAX, 0.0) != 0.0
     let na_last = numeric_arg(args, names, "na.last", std.u64.MAX, if name == "sort" { std.f64.NAN } else { 1.0 })
@@ -53,6 +55,17 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     }
     if name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
     let sorted = gather(x, idx, true)
+    if x.dim.len()==1 && x.attrs.get_view("dimnames") is .Some(dn) && dn.kind==.List && !dn.items.is_empty() &&
+       dn.items[0].kind==.Character && dn.items[0].len()==x.len() {
+        let labels=gather(dn.items[0],idx,false)
+        sorted.names=labels.strings.clone()
+        sorted.name_na=labels.na.clone()
+    }
+    if argument(names,"partial",std.u64.MAX) is .Some(k) && args[k].kind!=.Null {
+        sorted.names.clear()
+        sorted.name_na.clear()
+        sorted.empty_names=false
+    }
     if name == "sort" && io_flag(args, names, "index.return", std.u64.MAX, false) {
         let ix = Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } }
         return Value { kind: .List, names: ["x", "ix"], items: [move sorted, move ix] }
@@ -140,6 +153,11 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     if name == "charmatch" || name == "pmatch" { return partial_match(name, args, names)? }
     if name == "rev" {
         if x.is_reference() { fail Error { message: "object of type '${storage_name(x.kind)}' is not subsettable" } }
+        if x.classes.contains("dendrogram") {
+            let root = x.clone()
+            reverse_branches(mut root)
+            return root
+        }
         let idx = positions(x.len())
         idx.reverse()
         return gather(x, idx, true)
@@ -184,10 +202,9 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
                 let i = if from_last { nrows - 1 - step } else { step }
                 let key = ""
                 for c in 0..x.items.len() {
-                    if c > 0 { key.push("\x1f") }
                     let col = x.items[c]
-                    if i >= col.len() || col.is_na(i) { key.push("\x00NA") }
-                    else { key.push(col.text(i)) }
+                    let token = if i>=col.len() { "N" } else { match_key(col,i,col.kind) }
+                    key.push("${token.len()}:$token")
                 }
                 if !seen.insert(move key) {
                     dup.nums[i] = 1.0
@@ -206,6 +223,7 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             }
             if name == "duplicated" { return dup }
             if from_last { keep.reverse() }
+            if keep.len()==nrows { return x.clone() }
             let out = Value { kind: .List, classes: ["data.frame"], names: x.names.clone() }
             for c in 0..x.items.len() { out.items.push(gather(x.items[c], keep, false)) }
             let labels = x.attrs.lookup("row.names") ?? row_numbers(nrows)
@@ -602,4 +620,11 @@ priv fn partial_match(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         } else { out.nums.push(i.to_f64()) }
     }
     out
+}
+
+priv fn reverse_branches(mut node: Value) {
+    if node.kind!=.List { return }
+    node.items.reverse()
+    node.names.reverse()
+    for child in mut node.items { reverse_branches(mut child) }
 }

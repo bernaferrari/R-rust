@@ -83,6 +83,10 @@ priv fn dispatch_subset_actuals(mut s: Runtime, env: u64, node: u64, name: str, 
             }
         }
     }
+    if x.s4 && name is "[" | "[[" | "[<-" | "[[<-" && x.attrs.contains("Dim") && x.attrs.contains("Dimnames") && class_accepts(s,x,"Matrix") {
+        let (args,labels)=force_method_values(mut s,env,actuals)?
+        return matrix_method(mut s,name,args,labels)?
+    }
     let classes = dispatch_classes(s,x)
     if s3_primitive(name) && !classes.is_empty() && s3_select(mut s,env,name,"",classes,0,true)? is .Some(selected) {
         let state = Dispatch { generic: name.clone(),classes,actuals: actuals.clone(),call_env: env,invocation: .Some(node),primitive: true }

@@ -117,7 +117,9 @@ priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, 
             if p > 0.0 { q = -q } else { p = -p }
             if p < 0.75*width*q-(eps*q).abs()*0.5 && p < (previous*q*0.5).abs() { step = p/q }
         }
-        if step.abs() < eps { step = if step > 0.0 { eps } else { -eps } }
+        // The secant ratio can underflow at a pole. Keep a zero-sized
+        // interpolation step directed toward the other bracket endpoint.
+        if step.abs() < eps { step = if width > 0.0 { eps } else { -eps } }
         if b.x+step == b.x { break }
         a = b
         b = opt_trial(mut s,f,b.x+step,1.0)?
@@ -149,10 +151,18 @@ priv fn opt_interval(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
         if right.is_nan() { fail Error { message: "f.upper = f(upper) is NA" } }
         let limit = opt_count(opt_number(call,"maxiter",1000.0),"maxiter")?
         if limit == 0 { fail Error { message: "'maxiter' must be positive" } }
+        let largest=1.7976931348623157e308
+        left=left.min(largest).max(-largest)
+        right=right.min(largest).max(-largest)
         return opt_zero(mut s,f,OptPoint { x: lo, y: left },OptPoint { x: hi, y: right },tol,limit,call)?
     }
     let maximum = opt_number(call,"maximum",0.0) != 0.0
     let best = opt_brent(mut s,f,lo,hi,tol,if maximum { -1.0 } else { 1.0 })?
     let result = opt_scalar(mut s,f,number(best.x))?
     Value { kind: .List, names: [if maximum { "maximum" } else { "minimum" },"objective"], items: [number(best.x),number(result)] }
+}
+
+test "root search at a singular endpoint stays in the bracket" {
+    let s=Session.new()
+    let _ = s.run("r <- uniroot(function(x) 3/x-2/(1-x),c(1e-6,1));stopifnot(abs(r$$root-.6)<1e-4)")?
 }

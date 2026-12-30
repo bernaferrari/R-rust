@@ -1,0 +1,122 @@
+namespace rblood
+
+// Resolve one clustering independently of the colour transform. This
+// allows supplied dendrograms and symmetric matrices to share a tree.
+priv fn heat_axis(x: Value, control: Value) -> Value fails { Error } {
+    if control.kind==.Logical && control.len()>0 && control.is_na(0) { return Value {} }
+    if control.classes.contains("dendrogram") { return control.clone() }
+    let dist = distances("dist",[x.clone()],["x"])?
+    let hc = cluster_hierarchy([dist],["d"])?
+    let tree = build_dendrogram(model_field(hc,"merge")?,model_field(hc,"height")?,model_field(hc,"labels")?)?
+    if control.kind==.Logical && !condition_true(control)? { return tree }
+    let weights = if control.kind==.Null { matrix_axis("rowMeans",x,[x.clone(),logical(true)],["x","na.rm"])? }
+        else { control.clone() }
+    reorder_dendrogram(tree,weights)
+}
+
+priv fn heat_order(tree: Value,n: u64) -> Value fails { Error } {
+    if tree.kind==.Null { return row_numbers(n) }
+    let hc = dendrogram_hierarchy(tree,Value {})?
+    let order = model_field(hc,"order")?
+    if order.len()!=n { fail Error { message:"dendrogram ordering gave index of wrong length" } }
+    order
+}
+
+// Draw three segments per merge, from child heights up to their shared
+// parent. Use plot coordinates so the display list can replay at any size.
+priv fn heat_branches(mut s: Runtime,tree: Value,rows: bool,span: f64,reverse: bool) fails { Error } {
+    if tree.kind==.Null { return }
+    let hc = dendrogram_hierarchy(tree,Value {})?
+    let merge = model_field(hc,"merge")?
+    let heights = model_field(hc,"height")?
+    let order = model_field(hc,"order")?
+    let n = order.len()
+    let position = Vec.filled<f64>(2*n,0.0)
+    let level = Vec.filled<f64>(2*n,0.0)
+    for i in 0..n { position[order.numeric_at(i).to_u64()] = if reverse { (n-i).to_f64() } else { (i+1).to_f64() } }
+    let bound = heights.numeric_at(n-2)
+    let a = Value { kind:.Double }
+    let b = Value { kind:.Double }
+    let c = Value { kind:.Double }
+    let d = Value { kind:.Double }
+    for i in 0..(n-1) {
+        let left = merge.numeric_at(i)
+        let right = merge.numeric_at(i+n-1)
+        let l = if left<0.0 { (-left).to_u64() } else { n+left.to_u64() }
+        let r = if right<0.0 { (-right).to_u64() } else { n+right.to_u64() }
+        let height = if bound>0.0 { heights.numeric_at(i)/bound } else { (i+1).to_f64()/(n-1).to_f64() }
+        position[n+i+1] = (position[l]+position[r])/2.0
+        level[n+i+1] = height
+        let base = if rows { 0.5 } else { span+0.5 }
+        let scale = if rows { -0.2*span } else { 0.2*span }
+        let peak = base+scale*height
+        for child in [l,r] {
+            a.nums.push(position[child])
+            b.nums.push(base+scale*level[child])
+            c.nums.push(position[child])
+            d.nums.push(peak)
+        }
+        a.nums.push(position[l])
+        b.nums.push(peak)
+        c.nums.push(position[r])
+        d.nums.push(peak)
+    }
+    let coords: Vec<Value> = if rows { [move b,move a,move d,move c] } else { [move a,move b,move c,move d] }
+    let _ = graphics_builtin(mut s.device,mut s.heap.files,"segments",coords,["x0","y0","x1","y1"])?
+}
+
+priv fn heat_chart(mut s: Runtime,args: Vec<Value>,names: Vec<str>) -> Value fails { Error } {
+    let x = args[argument(names,"x",0) ?? 0]
+    if !x.is_numeric() || x.dim.len()!=2 { fail Error { message:"'x' must be a numeric matrix" } }
+    let (nr,nc) = matrix_shape(x)?
+    if nr<2 || nc<2 { fail Error { message:"'x' must have at least 2 rows and 2 columns" } }
+    let symmetric = io_flag(args,names,"symm",7,false)
+    let row = if argument(names,"Rowv",1) is .Some(i) { args[i].clone() } else { Value {} }
+    let col = if argument(names,"Colv",2) is .Some(i) { args[i].clone() } else if symmetric { string("Rowv") } else { Value {} }
+    let mirror = col.kind==.Character && col.strings.get_cloned(0)==.Some("Rowv")
+    if mirror && nr!=nc { fail Error { message:"shared dendrogram requires a square matrix" } }
+    let reverse = io_flag(args,names,"revC",8,mirror)
+    let scale = string_arg(args,names,"scale",9,if symmetric { "none" } else { "row" })
+    let rd = heat_axis(x,row)?
+    let cd = if mirror { rd.clone() } else { heat_axis(transpose_matrix(x)?,col)? }
+    let ri = heat_order(rd,nr)?
+    let ci = heat_order(cd,nc)?
+    let matrix = matrix_subset(x,ri,ci,false)?
+    if scale=="row" { matrix = transpose_matrix(scale_columns(transpose_matrix(matrix)?,[],[])?)? }
+    else if scale=="column" { matrix = scale_columns(matrix,[],[])? }
+    else if scale!="none" { fail Error { message:"invalid heatmap scale" } }
+    let image = Value { kind:.Double,dim:[nc,nr] }
+    for i in 0..nr {
+        let r = if reverse { nr-1-i } else { i }
+        for j in 0..nc { append_element(mut image,matrix,r+j*nr) }
+    }
+    let w = nc.to_f64()
+    let h = nr.to_f64()
+    let xl = Value { kind:.Double,nums:[if rd.kind==.Null { 0.5 } else { 0.5-0.2*w },w+0.5] }
+    let yl = Value { kind:.Double,nums:[0.5,if cd.kind==.Null { h+0.5 } else { h*1.2+0.5 }] }
+    let fields: Vec<Value> = [row_numbers(nc),row_numbers(nr),image,xl,yl,logical(false),string(""),string("")]
+    let keys: Vec<str> = ["x","y","z","xlim","ylim","axes","xlab","ylab"]
+    for key in ["main","col","breaks","zlim"] {
+        if argument(names,key,std.u64.MAX) is .Some(i) { keys.push(key.clone()); fields.push(args[i].clone()) }
+    }
+    let _ = graphics_builtin(mut s.device,mut s.heap.files,"image",fields,keys)?
+    heat_branches(mut s,rd,true,w,reverse)?
+    heat_branches(mut s,cd,false,h,false)?
+    for axis in 0..2 {
+        let order = if axis==0 { ri.clone() } else { ci.clone() }
+        let key = if axis==0 { "labRow" } else { "labCol" }
+        let labels = if argument(names,key,std.u64.MAX) is .Some(i) { args[i].clone() } else { attribute(x,if axis==0 { "rownames" } else { "colnames" }) }
+        let at = row_numbers(order.len())
+        if axis==0 && reverse { at.nums.reverse() }
+        let text = Value { kind:.Character }
+        for i in 0..order.len() {
+            let j = order.numeric_at(i).to_u64()-1
+            text.strings.push(if j<labels.len() { labels.text(j) } else { order.text(i) })
+        }
+        let ticks: Vec<Value> = [integer(if axis==0 { 4 } else { 1 }),at,text,logical(false),integer(2)]
+        let _ = graphics_builtin(mut s.device,mut s.heap.files,"axis",ticks,["side","at","labels","tick","las"])?
+    }
+    let out = Value { kind:.List,names:["rowInd","colInd","Rowv","Colv"],items:[ri,ci,Value {},Value {}] }
+    if io_flag(args,names,"keep.dendro",21,false) { out.items[2]=move rd; out.items[3]=move cd }
+    out
+}

@@ -95,6 +95,7 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
 
 priv fn checked_altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>, mut overflow: bool) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
+    if long_vector_operation(name,args,names)? is .Some(out) { return .Some(out.clone()) }
     // Plain metadata can live on the descriptor without expanding the
     // payload. Coercion, class changes and structural edits use the
     // regular paths because they may require dense storage.
@@ -105,7 +106,13 @@ priv fn checked_altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>, mut
         if !(key is "class" | "oldClass" | "dim" | "dimnames" | "row.names" | "levels" | "attributes" |
             "mode" | "storage.mode" | "length" | "rownames" | "colnames") {
             if key == "names" && args[0].len() > MAX_LENGTH && args[args.len()-1].kind != .Null {
-                fail Error { message: "names vector too large" }
+                let supplied = args[args.len()-1]
+                if supplied.kind!=.Character || supplied.len()!=args[0].len() {
+                    fail Error { message: "names vector too large" }
+                }
+                let named = args[0].clone()
+                named.attrs.insert("names",supplied.clone())
+                return .Some(move named)
             }
             if key == "names" && contains_range(args[args.len()-1],0) {
                 let fields = args.clone()

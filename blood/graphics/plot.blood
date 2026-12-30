@@ -196,7 +196,10 @@ priv fn plot_series(mut d: PlotSurface, mut files: Files, name: str, args: Vec<V
     let indexed = if yarg is .Some(k) { args[k].kind == .Null } else { true }
     let x = args[i].clone()
     let y = args[if indexed { i } else { yarg ?? i }].clone()
-    if indexed && x.kind == .List && x.items.len() >= 2 {
+    if indexed && x.classes.contains("data.frame") && x.items.len()==1 {
+        y=x.items[0].clone()
+        x=y.clone()
+    } else if indexed && x.kind == .List && x.items.len() >= 2 {
         let mut_x: u64 = 0
         let mut_y: u64 = 1
         for k in 0..std.num.min(x.names.len(),x.items.len()) {

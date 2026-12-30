@@ -1,0 +1,95 @@
+namespace rblood
+
+// Ordinary short lists use the recursive fast path. Long spines, common
+// in single-linkage dendrograms, use postorder stacks instead. Attribute
+// and pairlist recursion still has its separate depth limit.
+priv const LIST_STACK_DEPTH: u64 = 16
+
+priv fn heap_store_list(mut heap: SexpHeap,move root: Value,depth: u64) -> Sexp fails { Error } {
+    let pending: Vec<Value> = []
+    pending.push(move root)
+    let counts: Vec<u64> = [0]
+    let done: Vec<Sexp> = []
+    while !pending.is_empty() {
+        let x = pending.pop() ?? Value {}
+        let n = counts.pop() ?? 0
+        if n>0 {
+            let children: Vec<Sexp> = []
+            for i in 0..n { children.push(done.pop() ?? Sexp {}) }
+            children.reverse()
+            let handle = heap_alloc(mut heap,.Vector,.Children(move children),n)
+            let plain = simple_shape(x)
+            done.push(finish_heap_node(mut heap,move x,.Vector,handle,plain,depth)?)
+        } else if x.sexptype()==.Vector && x.custom.is_none() && !x.items.is_empty() {
+            counts.push(x.items.len())
+            let base = pending.len()
+            pending.push(Value {})
+            while !x.items.is_empty() {
+                pending.push(x.items.pop() ?? Value {})
+                counts.push(0)
+            }
+            pending[base] = move x
+        } else {
+            done.push(heap_store(mut heap,move x,depth+1)?)
+        }
+    }
+    done.pop() ?? Sexp {}
+}
+
+priv fn heap_read_list(heap: SexpHeap,root: Sexp,depth: u64) -> Value fails { Error } {
+    let pending: Vec<Sexp> = [root]
+    let counts: Vec<u64> = [0]
+    let done: Vec<Value> = []
+    while !pending.is_empty() {
+        let x = pending.pop() ?? Sexp {}
+        let n = counts.pop() ?? 0
+        if n>0 {
+            let out = heap_read_shape(heap,x,depth)?
+            out.kind = .List
+            for i in 0..n { out.items.push(done.pop() ?? Value {}) }
+            out.items.reverse()
+            done.push(move out)
+        } else if heap_type(heap,x)? == .Vector && heap.slots[x.slot-1].payload is .Children(children) && !children.is_empty() {
+            counts.push(children.len())
+            pending.push(x)
+            for i in 0..children.len() {
+                pending.push(children[children.len()-i-1])
+                counts.push(0)
+            }
+        } else {
+            done.push(heap_read(heap,x,depth+1)?)
+        }
+    }
+    done.pop() ?? Value {}
+}
+
+// Keep the same DAG memoization and cycle checks as snapshot_cost. A
+// completed child contributes its expansion cost on every incoming edge.
+priv fn snapshot_list_cost(heap: SexpHeap,root: Sexp,depth: u64,mut known: Map<u64,u64>) -> u64 fails { Error } {
+    let pending: Vec<Sexp> = [root]
+    let counts: Vec<u64> = [0]
+    let headers: Vec<u64> = []
+    let done: Vec<u64> = []
+    while !pending.is_empty() {
+        let x = pending.pop() ?? Sexp {}
+        let n = counts.pop() ?? 0
+        if n>0 {
+            let words = headers.pop() ?? 0
+            for i in 0..n { expansion_add(mut words,done.pop() ?? 0)? }
+            known.insert(x.slot,words)
+            done.push(words)
+        } else if heap_type(heap,x)? == .Vector && heap.slots[x.slot-1].payload is .Children(children) && !children.is_empty() && !known.contains(x.slot) {
+            known.insert(x.slot,std.u64.MAX)
+            headers.push(snapshot_header(heap,x,depth,mut known)?)
+            counts.push(children.len())
+            pending.push(x)
+            for child in children {
+                pending.push(child)
+                counts.push(0)
+            }
+        } else {
+            done.push(snapshot_cost(heap,x,depth+1,mut known)?)
+        }
+    }
+    done.pop() ?? VALUE_WORDS
+}

@@ -1,0 +1,174 @@
+namespace rblood
+
+// In a split-plot fit the columns of the error QR select independent
+// strata. Each stratum then has its own pivoted QR for the fixed effects.
+priv fn stratum_labels(fit: Value, q: Decomposition) -> Vec<str> fails { Error } {
+    let assign = model_field(fit,"assign")?
+    let labels = attribute(model_field(fit,"terms")?,"term.labels")
+    let out: Vec<str> = []
+    for i in 0..q.rank {
+        let j = q.pivot[i]
+        if j>=assign.len() || !assign.is_numeric() { fail Error { message:"invalid term assignment" } }
+        let term = checked_count(assign.numeric_at(j))?
+        if term>labels.len() { fail Error { message:"invalid term index" } }
+        out.push(if term==0 { "(Intercept)" } else { labels.text(term-1) })
+    }
+    out
+}
+
+priv fn strata_efficiencies(object: Value) -> Value fails { Error } {
+    let rows: Vec<str> = []
+    let cols: Vec<str> = []
+    let information: Vec<Vec<f64>> = []
+    if object.names.len()!=object.items.len() { fail Error { message:"invalid strata names" } }
+    for i in 0..object.items.len() {
+        let fit = object.items[i]
+        if object.names[i]=="(Intercept)" || !fit.names.contains("qr") { continue }
+        let q = decode_qr(model_field(fit,"qr")?)?
+        let labels = stratum_labels(fit,q)?
+        let row = Vec.filled<f64>(cols.len(),0.0)
+        for j in 0..q.rank {
+            if labels[j]=="(Intercept)" { continue }
+            if !cols.contains(labels[j]) { cols.push(labels[j].clone());row.push(0.0) }
+            let .Ok(k) = try cols.index_of(labels[j]) else { fail Error { message:"missing term" } }
+            let r = q.packed.numeric_at(j*(q.n+1))
+            row[k]+=r*r
+        }
+        rows.push(object.names[i].clone())
+        information.push(move row)
+    }
+    let _ = matrix_count([rows.len(),cols.len()])?
+    let out = Value { kind:.Double,dim:[rows.len(),cols.len()] }
+    for j in 0..cols.len() {
+        let total: f64 = 0.0
+        for row in information { if j<row.len() { total+=row[j] } }
+        for row in information {
+            out.nums.push(if j<row.len() && total>0.0 { row[j]/total } else { 0.0 })
+        }
+    }
+    label_matrix(mut out,rows,cols)
+    out
+}
+
+priv fn contrast_weights(groups: Value, coef: Value, n: u64) -> Value fails { Error } {
+    if groups.dim.len()==2 && finite_design(groups) && groups.dim[0]==n {
+        let _ = matrix_shape(groups)?
+        return groups.clone()
+    }
+    if groups.kind!=.List || groups.items.len()<2 { fail Error { message:"invalid contrast" } }
+    let k = groups.items.len()
+    if coef.kind!=.Null && (!finite_design(coef) || coef.len()!=k) {
+        fail Error { message:"'coef' must have same length as 'contrast.obj'" }
+    }
+    let weights = Value { kind:.Double,dim:[n,1],nums:Vec.filled(n,0.0) }
+    let total: f64 = 0.0
+    for j in 0..k {
+        let selected = groups.items[j]
+        if selected.kind!=.Logical || selected.len()!=n || !finite_design(selected) {
+            fail Error { message:"invalid contrast group" }
+        }
+        let c = if coef.kind!=.Null { coef.numeric_at(j) } else if j==0 { -1.0 } else if j==1 { 1.0 } else { 0.0 }
+        total+=c
+        let count: f64 = 0.0
+        for i in 0..n { count+=selected.numeric_at(i) }
+        if count==0.0 { fail Error { message:"empty contrast group" } }
+        for i in 0..n { weights.nums[i]+=selected.numeric_at(i)*c/count }
+    }
+    if total.abs()>1e-12 { fail Error { message:"'coef' must define a contrast, i.e., sum to 0" } }
+    weights
+}
+
+priv fn strata_standard_errors(fit: Value,args: Vec<Value>,names: Vec<str>) -> Value fails { Error } {
+    let error_qr = decode_qr(attribute(fit,"error.qr"))?
+    let assignment = attribute(fit,"error.assign")
+    let levels = attribute(fit,"error.strata")
+    if assignment.len()!=error_qr.n || !assignment.is_numeric() { fail Error { message:"invalid error strata" } }
+    let coef = if argument(names,"coef",2) is .Some(k) { args[k].clone() } else { Value {} }
+    let weights = contrast_weights(args[1],coef,error_qr.n)?
+    let efficiency = strata_efficiencies(fit)?
+    let rows = axis_labels(efficiency,0)
+    let terms = axis_labels(efficiency,1)
+    let out = Value { kind:.Double,names:axis_labels(weights,1) }
+    for c in 0..weights.dim[1] {
+        reflect(error_qr,mut weights.nums,c*error_qr.n,std.num.min(error_qr.n,error_qr.p),true)
+        let variance: f64 = 0.0
+        let missing = false
+        for i in 0..rows.len() {
+            let .Ok(level) = try levels.strings.index_of(rows[i]) else { fail Error { message:"unknown error stratum" } }
+            let part = model_field(fit,rows[i])?
+            let q = decode_qr(model_field(part,"qr")?)?
+            let labels = stratum_labels(part,q)?
+            let effects: Vec<f64> = []
+            for j in 0..error_qr.n {
+                if assignment.numeric_at(j)==level.to_f64() { effects.push(weights.nums[c*error_qr.n+j]) }
+            }
+            if effects.len()!=q.n { fail Error { message:"incompatible error stratum" } }
+            reflect(q,mut effects,0,std.num.min(q.n,q.p),true)
+            let df = model_field(part,"df.residual")?
+            if !df.is_numeric() || df.len()!=1 { fail Error { message:"invalid residual degrees of freedom" } }
+            let ss = rss_of(model_field(part,"residuals")?)
+            for j in 0..q.rank {
+                let .Ok(k) = try terms.index_of(labels[j]) else { continue }
+                let eff = efficiency.nums[i+k*rows.len()]
+                if eff<=0.0 { continue }
+                // The lowest stratum containing a term supplies its variance.
+                let lowest = true
+                for r in i+1..rows.len() { if efficiency.nums[r+k*rows.len()]>0.0 { lowest=false; break } }
+                if !lowest { continue }
+                if df.numeric_at(0)<=0.0 { missing=true; continue }
+                variance+=ss/df.numeric_at(0)*effects[j]*effects[j]/(eff*eff)
+            }
+        }
+        math_push(mut out,variance.sqrt(),missing)
+    }
+    out
+}
+
+// Transform the individual fixed-effect projections back to observation
+// coordinates. Pure-error strata have only a residual column.
+priv fn strata_projections(fit: Value) -> Value fails { Error } {
+    let error_qr = decode_qr(attribute(fit,"error.qr"))?
+    let assignment = attribute(fit,"error.assign")
+    let levels = attribute(fit,"error.strata")
+    if assignment.len()!=error_qr.n || !assignment.is_numeric() || fit.names.len()!=fit.items.len() {
+        fail Error { message:"invalid error strata" }
+    }
+    let out = Value { kind:.List,names:fit.names.clone(),classes:["listof"] }
+    for i in 0..fit.items.len() {
+        let part = fit.items[i]
+        let .Ok(level) = try levels.strings.index_of(fit.names[i]) else { fail Error { message:"unknown stratum" } }
+        let rows: Vec<u64> = []
+        for j in 0..error_qr.n { if assignment.numeric_at(j)==level.to_f64() { rows.push(j) } }
+        let resid = model_field(part,"residuals")?
+        if resid.len()!=rows.len() || !resid.is_numeric() { fail Error { message:"invalid residuals" } }
+        let columns: Vec<str> = []
+        let projection = Value { kind:.Double }
+        if part.names.contains("qr") {
+            let q = decode_qr(model_field(part,"qr")?)?
+            let effects = model_field(part,"effects")?
+            if effects.len()!=q.n || rows.len()!=q.n || !effects.is_numeric() { fail Error { message:"invalid effects" } }
+            let labels = stratum_labels(part,q)?
+            for label in labels { if !columns.contains(label) { columns.push(label.clone()) } }
+            let _ = matrix_count([error_qr.n,columns.len()+1])?
+            for label in columns {
+                let local = Vec.filled<f64>(q.n,0.0)
+                for j in 0..q.rank { if labels[j]==label { local[j]=effects.numeric_at(j) } }
+                reflect(q,mut local,0,q.rank,false)
+                let at = projection.nums.len()
+                for _ in 0..error_qr.n { projection.nums.push(0.0) }
+                for j in 0..rows.len() { projection.nums[at+rows[j]]=local[j] }
+            }
+        }
+        if columns.len()==0 || model_field(part,"df.residual")?.nums.get_cloned(0)!=.Some(0.0) {
+            columns.push("Residuals")
+            let at = projection.nums.len()
+            for _ in 0..error_qr.n { projection.nums.push(0.0) }
+            for j in 0..rows.len() { projection.nums[at+rows[j]]=resid.numeric_at(j) }
+        }
+        projection.dim=[error_qr.n,columns.len()]
+        for j in 0..columns.len() { reflect(error_qr,mut projection.nums,j*error_qr.n,error_qr.rank,false) }
+        label_matrix(mut projection,axis_labels(error_qr.packed,0),columns)
+        out.items.push(move projection)
+    }
+    out
+}

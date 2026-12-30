@@ -74,8 +74,8 @@ priv fn lagged_products(a: Vec<f64>, b: Vec<f64>, lag: u64) -> f64 {
 
 priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name is "ARMAacf" | "ARMAtoMA" { return theoretical_acf(name,args,names)? }
-    let x = args[0]
-    if !x.is_numeric() || x.len() < 2 { fail Error { message: "finite numeric series required" } }
+    let x = args[argument(names,"x",0) ?? 0].clone()
+    if !x.is_numeric() || x.len()==0 || (name!="acf" && name!="ccf" && x.len()<2) { fail Error { message: "finite numeric series required" } }
     let na_pass = argument(names, "na.action", std.u64.MAX) is .Some(_)
     if !na_pass && !finite_design(x) { fail Error { message: "finite numeric series required" } }
     if name == "acf2AR" { return series_levinson(x.nums,true)? }
@@ -143,16 +143,21 @@ priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
     }
     if axis.rows != x.len() { fail Error { message: "only a univariate series is supported" } }
     let y = if pair { series_arg(args,names,"y",1) } else { x.clone() }
-    if !y.is_numeric() || x.len() != y.len() { fail Error { message: "incompatible time series" } }
+    if !y.is_numeric() || y.len()==0 { fail Error { message: "incompatible time series" } }
     if !na_pass && !finite_design(y) { fail Error { message: "incompatible time series" } }
     if pair {
         let other = series_axis(y)?
-        if (axis.first-other.first).abs() > 1e-5 || (axis.rate-other.rate).abs() > 1e-5 {
-            fail Error { message: "series must have matching time axes" }
+        if other.rows!=y.len() { fail Error { message:"only univariate series are supported" } }
+        // ccf uses ts.intersect before demeaning or computing the lag bound.
+        if axis.first!=other.first || axis.rate!=other.rate || axis.rows!=other.rows {
+            let joined = join_series([x.clone(),y.clone()],["x","y"],true)?
+            let rows = joined.dim[0]
+            x = gather(joined,positions(rows),false)
+            y = gather(joined,Vec.from_fn<u64>(rows) { i => i+rows },false)
         }
     }
     let n = x.len()
-    let default_lag = (10.0*(n.to_f64()/if pair { 2.0 } else { 1.0 }).log10()).floor()
+    let default_lag = (10.0*(n.to_f64()/if pair { 2.0 } else { 1.0 }).log10()).floor().max(0.0)
     let requested = checked_count(math_arg(args,names,"lag.max",if pair { 2 } else { 1 },default_lag)?)?
     let lagmax = std.num.min(n-1,requested)
     let kind = if name == "pacf" { "partial" } else { string_arg(args,names,"type",if pair { 3 } else { 2 },"correlation") }
@@ -192,7 +197,7 @@ priv fn autocorrelation(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
         }
     }
     for i in 0..=lagmax {
-        data.nums.push(if i == 0 && !pair && kind != "covariance" && divisor != 0.0 { 1.0 } else { lagged_products(a,b,i)/divisor })
+        data.nums.push(if i == 0 && !pair && kind != "covariance" && (n==1 || divisor != 0.0) { 1.0 } else { lagged_products(a,b,i)/divisor })
         if i != 0 || kind != "partial" { lags.nums.push(i.to_f64()/axis.rate) }
     }
     if kind == "partial" { data = series_levinson(data.nums,false)? }

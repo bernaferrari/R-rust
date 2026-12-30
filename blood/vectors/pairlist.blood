@@ -98,6 +98,7 @@ priv fn recursive_value(v: Value) -> bool { v.kind is .List | .Language | .Expre
 // Name metadata is separate from element metadata. A missing name and a
 // literal "NA" are distinct on vectors, but pairlist tags are symbols.
 priv fn vector_names(x: Value) -> Value {
+    if x.len()>MAX_LENGTH && x.attrs.lookup("names") is .Some(labels) { return labels.clone() }
     if x.dim.len()==1 && x.attrs.get_view("dimnames") is .Some(labels) && !labels.items.is_empty() {
         return labels.items[0].clone()
     }
@@ -106,6 +107,7 @@ priv fn vector_names(x: Value) -> Value {
 }
 
 priv fn reset_vector_names(mut x: Value) {
+    if x.len()>MAX_LENGTH { let _ = x.attrs.remove("names") }
     x.names.clear()
     x.empty_names = false
     x.name_na.clear()

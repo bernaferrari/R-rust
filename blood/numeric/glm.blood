@@ -173,9 +173,10 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
     let grouped = binomial && y.dim == [n,2] && y.len() == n*2
     if !grouped && y.len() != n { fail Error { message: "incompatible dimensions" } }
     let prior = model_vector(weights,n,1.0)?
-    let response = Value { kind: .Double, names: y.names.clone() }
-    let mu = Value { kind: .Double, names: y.names.clone() }
-    let eta = Value { kind: .Double, names: y.names.clone() }
+    let labels = if y.dim.len()==2 { axis_labels(y,0) } else { y.names.clone() }
+    let response = Value { kind: .Double, names: labels.clone() }
+    let mu = Value { kind: .Double, names: labels.clone() }
+    let eta = Value { kind: .Double, names: labels.clone() }
     let deviance: f64 = 0.0
     for i in 0..n {
         let v = y.nums[i]
@@ -206,7 +207,7 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
     let boundary = false
     let iterations: u64 = 0
     for step in 0..maxit {
-        let working = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(n) }
+        let working = Value { kind: .Double, names: labels.clone(), nums: Vec.with_capacity(n) }
         let precision = Value { kind: .Double, nums: Vec.with_capacity(n) }
         for i in 0..n {
             let m = mu.nums[i]
@@ -255,7 +256,7 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
         deviance = next_deviance
         if converged { break }
     }
-    let residuals = Value { kind: .Double, names: y.names.clone(), nums: Vec.with_capacity(n) }
+    let residuals = Value { kind: .Double, names: labels.clone(), nums: Vec.with_capacity(n) }
     for i in 0..n {
         residuals.nums.push((response.nums[i]-mu.nums[i])/glm_slope(link,eta.nums[i],mu.nums[i]))
     }

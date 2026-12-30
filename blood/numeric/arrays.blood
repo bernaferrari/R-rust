@@ -113,10 +113,15 @@ priv fn permute_array(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
     let order: Vec<u64> = []
     if argument(names, "perm", 1) is .Some(k) && args[k].len() > 0 {
         let p = args[k]
-        if !p.is_numeric() || p.len() != rank { fail Error { message: "invalid permutation length" } }
+        if (!p.is_numeric() && p.kind!=.Character) || p.len()!=rank { fail Error { message:"invalid permutation length" } }
+        let labels = attribute(x,"dimnames")
         let seen = Vec.filled<bool>(rank, false)
         for i in 0..p.len() {
-            let j = p.nums[i].to_u64()
+            let j = if p.kind==.Character {
+                let index = name_index(labels.names,p.text(i),false)
+                if index>=rank { fail Error { message:"invalid dimension name" } }
+                index+1
+            } else { p.numeric_at(i).to_u64() }
             if p.is_na(i) || j == 0 || j > rank || seen[j-1] { fail Error { message: "invalid permutation" } }
             order.push(j-1)
             seen[j-1] = true
@@ -127,6 +132,7 @@ priv fn permute_array(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
     let out = reordered_array(x, order)?
     if math_arg(args, names, "resize", 2, 1.0)? == 0.0 {
         out.dim = x.dim.clone()
+        out.axis_names = x.axis_names.clone()
         let _ = out.attrs.remove("dimnames")
     }
     out
@@ -144,7 +150,10 @@ priv fn reordered_array(x: Value, order: Vec<u64>) -> Value fails { Error } {
         stride *= d
     }
     if stride != x.len() { fail Error { message: "invalid array dimensions" } }
-    for j in order { out.dim.push(x.dim[j]) }
+    for j in order {
+        out.dim.push(x.dim[j])
+        if x.axis_names.len()==x.dim.len() { out.axis_names.push(x.axis_names[j].clone()) }
+    }
     if x.attrs.get_view("dimnames") is .Some(old) {
         let labels = Value { kind: .List }
         for j in order { labels.items.push(old.items.get_cloned(j) ?? Value {}) }

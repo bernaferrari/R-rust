@@ -56,7 +56,7 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
     let left_count = a.attrs.len() - (if skip_ref && a.attrs.contains("srcref") { 1u64 } else { 0u64 })
     let right_count = b.attrs.len() - (if skip_ref && b.attrs.contains("srcref") { 1u64 } else { 0u64 })
     if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
-        a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || a.levels != b.levels ||
+        a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || (!a.dim.is_empty() && a.axis_names != b.axis_names) || a.levels != b.levels ||
         a.missing_level != b.missing_level || left_count != right_count { return false }
     if a.kind == .Closure {
         if !same_function(a,b) { return false }
@@ -181,7 +181,7 @@ priv fn missing_predicate(name: str, x: Value) -> Value fails { Error } {
     let out = Value { kind: .Logical, names: x.names.clone(), dim: x.dim.clone() }
     if x.attrs.lookup("dimnames") is .Some(labels) { out.attrs.insert("dimnames", move labels) }
     for i in 0..x.len() {
-        let absent = x.is_na(i) || x.is_nan(i)
+        let absent = x.is_na(i) || x.is_nan(i) || (x.classes.contains("numeric_version") && i<x.items.len() && x.items[i].len()==0)
         let infinite = !absent && ((i < x.nums.len() && x.nums[i].is_infinite()) ||
             (i < x.imag.len() && x.imag[i].is_infinite()))
         let yes = match name {
@@ -220,6 +220,11 @@ priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     if name is "as.null" | "as.null.default" { return Value {} }
     let x = args[0]
     if name == "as.character" && x.kind == .Symbol { return string(x.text(0)) }
+    if name is "as.single" | "as.single.default" {
+        let out = convert_vector("as.double",args,names)?
+        out.attrs.insert("Csingle",logical(true))
+        return out
+    }
     if name=="as.list" { return list_from_vector(x) }
     if name=="as.expression" && x.kind==.Expression { return x.clone() }
     if name=="as.pairlist" { return pairs_from_vector(x)? }

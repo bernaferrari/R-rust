@@ -354,6 +354,21 @@ priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
 priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
     let sub = name == "sub" || name == "gsub"
     let input: u64 = if sub { 2 } else { 1 }
+    if names.contains("pattern") || names.contains("x") || (sub && names.contains("replacement")) {
+        let formals:Vec<str> = if sub { ["pattern","replacement","x","ignore.case","perl","fixed","useBytes"] }
+            else if name=="grepl" { ["pattern","x","ignore.case","perl","fixed","useBytes"] }
+            else { ["pattern","x","ignore.case","perl","value","fixed","useBytes","invert"] }
+        let slots = match_evaluated(formals,args,names)?
+        let ordered:Vec<Value> = []
+        let labels:Vec<str> = []
+        for i in 0..slots.len() {
+            if slots[i] is .Some(k) {
+                ordered.push(args[k].clone())
+                labels.push(if i<=input { "" } else { formals[i].clone() })
+            } else if i<=input { fail Error { message:"missing text argument" } }
+        }
+        return find_text_w(name,ordered,labels,mut warnings)?
+    }
     if args.len() <= input || args[0].len() == 0 { fail Error { message: "missing text argument" } }
     let x = args[input]
     let fold_pos: u64 = if sub { 3 } else { 2 }
@@ -369,6 +384,7 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     if !sub && args[0].is_na(0) {
         let out = Value { kind: if name == "grep" && values { .Character } else if name == "grepl" { .Logical } else { .Integer } }
         for _ in 0..x.len() { append_na(mut out) }
+        if values && (!x.names.is_empty() || x.empty_names) { set_attribute(mut out,"names",vector_names(x))? }
         return out
     }
     if sub && fixed && !args[0].is_na(0) && args[0].text(0).is_empty() {

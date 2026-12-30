@@ -1,0 +1,99 @@
+namespace rblood
+
+// A recursive call counts once per sample in the inclusive column.
+// The first entry of a stack is the currently executing function.
+priv fn profile_table(labels: Vec<str>, direct: Vec<f64>, totals: Vec<f64>, memory: Vec<f64>, interval: f64, count: f64, by_self: bool) -> Value {
+    let a = if by_self { direct.clone() } else { totals.clone() }
+    let b = if by_self { totals.clone() } else { direct.clone() }
+    let order: Vec<u64> = []
+    for i in 0..labels.len() { if !by_self || a[i]>0.0 { order.push(i) } }
+    order.sort_by { i,j =>
+        if a[i] > a[j] || (a[i]==a[j] && b[i]>b[j]) { .Less }
+        else if a[i]<a[j] || (a[i]==a[j] && b[i]<b[j]) { .Greater }
+        else { .Equal }
+    }
+    let out = Value { kind:.List,classes:["data.frame"] }
+    let rows = Value { kind:.Character }
+    for i in order { rows.strings.push(labels[i].clone()) }
+    out.attrs.insert("row.names",move rows)
+    let fields: Vec<str> = if by_self { ["self.time","self.pct","total.time","total.pct","mem.total"] }
+        else { ["total.time","total.pct","mem.total","self.time","self.pct"] }
+    for field in fields {
+        if field=="mem.total" && memory.is_empty() { continue }
+        let col = Value { kind:.Double }
+        for i in order {
+            let n = if field.starts_with("self") { direct[i] } else { totals[i] }
+            if field == "mem.total" { col.nums.push((memory[i]*10.0/1048576.0).round_ties_even()/10.0) }
+            else if field.ends_with("pct") { col.nums.push((n*10000.0/count).round_ties_even()/100.0) }
+            else { col.nums.push(n*interval) }
+        }
+        model_add(mut out,field,move col)
+    }
+    out
+}
+
+priv fn profile_summary(mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let path = if argument(names,"filename",0) is .Some(i) { args[i].clone() } else { string("Rprof.out") }
+    let lines = read_text_data(mut files,true,[path],["con"])?
+    if lines.len()==0 { fail Error { message:"empty profile" } }
+    let header = lines.text(0)
+    let point = header.find("sample.interval=") ?? header.len()
+    if point == header.len() { fail Error { message:"invalid profile header" } }
+    let interval = (std.num.parse_f64(header[point+16..]) ?? 0.0)/1.0e6
+    if interval <= 0.0 { fail Error { message:"invalid sampling interval" } }
+    let tracked = header.starts_with("memory")
+    let mode = string_arg(args,names,"memory",2,"none")
+    if mode!="none" && !tracked { fail Error { message:"profile does not contain memory information" } }
+    if !(mode is "none" | "both") { fail Error { message:"unsupported memory summary mode" } }
+    let labels: Vec<str> = []
+    let ids: Map<str,u64> = Map.new()
+    let direct: Vec<f64> = []
+    let totals: Vec<f64> = []
+    let memory: Vec<f64> = []
+    let prev: Vec<f64> = []
+    let count: f64 = 0.0
+    for i in 1..lines.len() {
+        let row = lines.text(i)
+        if row.is_empty() || row.starts_with("#") { continue }
+        let stack = row.clone()
+        let bytes: f64 = 0.0
+        if tracked {
+            let values = row.split(":")
+            if values.len()<6 { continue }
+            let current: Vec<f64> = []
+            let start: u64 = 1
+            for j in 1..=4 {
+                start += values[j].len()+1
+                let v = std.num.parse_f64(values[j]) ?? 0.0
+                if j<=3 && !prev.is_empty() { bytes += (v-prev[j-1]).max(0.0)*(if j==3 { 1.0 } else { 8.0 }) }
+                current.push(v)
+            }
+            prev = move current
+            stack = row[start..].clone()
+        }
+        let seen: Set<u64> = Set.new()
+        for token in stack.split(" ") {
+            if token.is_empty() || !token.starts_with("\"") { continue }
+            let j = if ids.lookup(token) is .Some(k) { k } else {
+                let k = labels.len()
+                ids.insert(token.clone(),k)
+                labels.push(token.clone())
+                direct.push(0.0)
+                totals.push(0.0)
+                if mode=="both" { memory.push(0.0) }
+                k
+            }
+            if seen.is_empty() { direct[j] += 1.0; count += 1.0 }
+            if seen.insert(j) {
+                totals[j] += 1.0
+                if mode=="both" { memory[j] += bytes }
+            }
+        }
+    }
+    let out = Value { kind:.List }
+    model_add(mut out,"by.self",profile_table(labels,direct,totals,memory,interval,count,true))
+    model_add(mut out,"by.total",profile_table(labels,direct,totals,memory,interval,count,false))
+    model_add(mut out,"sample.interval",number(interval))
+    model_add(mut out,"sampling.time",number(interval*count))
+    out
+}

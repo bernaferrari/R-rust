@@ -16,6 +16,27 @@ priv fn accumulate_number(mut s: Accumulator, x: f64) {
 priv fn accumulated_number(s: Accumulator) -> f64 { s.total + s.correction }
 
 priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let seen_remove=false
+    for key in names {
+        if key!="na.rm" { continue }
+        if seen_remove { fail Error { message:"formal argument \"na.rm\" matched by multiple actual arguments" } }
+        seen_remove=true
+    }
+    let has_frame = false
+    for arg in args {
+        if arg.classes.contains("data.frame") { has_frame=true; break }
+    }
+    if has_frame && (name is "sum" | "prod" | "min" | "max" | "range" | "all" | "any" | "cov" | "cor" | "var") {
+        let values: Vec<Value> = []
+        for i in 0..args.len() {
+            let x = if args[i].classes.contains("data.frame") { as_data_matrix(args[i])? } else { args[i].clone() }
+            if args[i].classes.contains("data.frame") && !x.is_numeric() && x.kind!=.Complex {
+                fail Error { message:"only defined on a data frame with all numeric-alike variables" }
+            }
+            values.push(move x)
+        }
+        return math_summary(name,values,names)?
+    }
     let na_position: u64 = match name {
         "sd" | "median" | "median.default" | "IQR" => 1
         "mean" | "mean.default" | "quantile" | "quantile.default" | "weighted.mean" | "var" => 2
@@ -73,6 +94,8 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
     let real_product: f64 = 1.0
     let imag_product: f64 = 0.0
     let unknown = false
+    let partial_re = false
+    let partial_im = false
     for i in 0..args.len() {
         if names[i] == "na.rm" { continue }
         if boolean && args[i].kind == .Environment { continue }
@@ -89,6 +112,17 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
                 lv
             } else { args[i].clone() }
         for j in 0..x.len() {
+            if x.kind==.Complex && x.is_na(j) && !remove && name=="sum" {
+                let real_na = is_na_real(x.nums[j])
+                let imag_na = is_na_real(x.imag[j])
+                if real_na || imag_na {
+                    partial_re = partial_re || real_na
+                    partial_im = partial_im || imag_na
+                    if !real_na { accumulate_number(mut sum,x.nums[j]) }
+                    if !imag_na { accumulate_number(mut imag,x.imag[j]) }
+                    continue
+                }
+            }
             if x.is_na(j) || (x.is_nan(j) && (boolean || remove)) {
                 if !remove { unknown = true }
                 continue
@@ -110,6 +144,11 @@ priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) 
         }
     }
     if unknown { return missing(kind) }
+    if partial_re || partial_im {
+        let na = std.f64.from_bits(NA_REAL_BITS)
+        return Value { kind:.Complex,na:[true],nums:[if partial_re { na } else { accumulated_number(sum) }],
+            imag:[if partial_im { na } else { accumulated_number(imag) }] }
+    }
     if boolean { return logical(!decisive) }
     let result = if name == "sum" { accumulated_number(sum) } else { real_product }
     if kind == .Complex {
@@ -428,7 +467,7 @@ priv fn cumulative(name: str, x: Value) -> Value {
         let im: f64 = 0.0
         let na = false
         for i in 0..x.len() {
-            if x.is_na(i) { na = true }
+            if x.is_na(i) && (name=="cumprod" || !(is_na_real(x.nums[i]) || is_na_real(x.imag[i]))) { na = true }
             if na { append_na(mut out); continue }
             let xr = x.nums[i]
             let xi = x.imag[i]
@@ -437,7 +476,9 @@ priv fn cumulative(name: str, x: Value) -> Value {
                 let ni = re * xi + im * xr
                 re = nr; im = ni
             } else {
-                re += xr; im += xi
+                if !is_na_real(re) { re = if is_na_real(xr) { xr } else { re+xr } }
+                if !is_na_real(im) { im = if is_na_real(xi) { xi } else { im+xi } }
+                if is_na_real(re) || is_na_real(im) { out.mark_na(i) }
             }
             out.nums.push(re)
             out.imag.push(im)

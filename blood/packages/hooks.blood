@@ -45,6 +45,8 @@ priv fn package_caller(s: Runtime, env: u64) -> Option<str> {
     while scope > 2 && scope < s.frames.len() {
         let label = s.frames[scope].label
         if s.packages.loaded.get_view(label) is .Some(ns) && ns.scope == scope { return .Some(label.clone()) }
+        // During source evaluation the namespace is not yet published.
+        if s.packages.loading.contains(label) && s.frames[scope].locals.contains(".packageName") { return .Some(label.clone()) }
         let .Some(parent) = s.frames[scope].parent else { break }
         scope = parent
     }

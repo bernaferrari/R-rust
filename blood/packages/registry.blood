@@ -11,6 +11,7 @@ priv struct PackageNamespace {
     dependencies: Vec<str> = []
     depends: Vec<str> = []
     methods: Map<str,Value> = Map.new()
+    formal_generics: Map<str,Value> = Map.new()
     standard: bool = false
     imported: Map<str,Value> = Map.new()
     import_order: Vec<str> = []
@@ -96,14 +97,33 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "graphics" => ["rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
         "grDevices" => ["chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","colorRamp","colorRampPalette","palette","palette.colors","colors","colours","rainbow","heat.colors","terrain.colors","topo.colors","cm.colors","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list","ps.options","pdf.options"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
-        "utils" => ["object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
+        "utils" => ["maintainer","object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
         "tools" => ["package_dependencies"]
         _ => []
     }
 }
 
 priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error, Jump } {
-    if ns.name == "datasets" {
+    if ns.name == "Matrix" {
+        register_matrix_classes(mut s)
+        publish_class(mut s,ns.scope,"atomicVector",ClassDef { package:"Matrix",abstract_class:true,is_union:true,
+            union_members:["logical","integer","numeric","complex","raw","character"] })?
+        for key in ["isDiagonal","isSymmetric","dim","diag<-","crossprod","t","mean","colMeans","rowMeans","colSums","rowSums"] {
+            let entry=if key=="isDiagonal" { ".isDiagonal" } else { key.clone() }
+            let generic=Value { kind:.Builtin,strings:[move entry],classes:["standardGeneric"],s4:true }
+            generic.attrs.insert("generic",string(key))
+            generic.attrs.insert("package",string(ns.name))
+            generic.attrs.insert("signature",Value { kind:.Character,strings:primitive_signature(key) })
+            ns.formal_generics.insert(key.clone(),generic.clone())
+            store_local(mut s,ns.scope,key,move generic)?
+            ns.symbols.push(key.clone())
+        }
+        for key in ["Matrix","Diagonal","sparseMatrix","forceSymmetric"] {
+            let value=Value { kind:.Builtin,strings:[".$key"] }
+            store_local(mut s,ns.scope,key,move value)?
+            ns.symbols.push(key.clone())
+        }
+    } else if ns.name == "datasets" {
         let _ = dataset(mut s,"")?
         let scope = package_frame(mut s,"lazydata:datasets",1)
         for i in 0..s.datasets.names.len() {
@@ -214,6 +234,12 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 store_local(mut s,ns.scope,key,move x)?
             }
             if !ns.symbols.contains(key) { ns.symbols.push(key.clone()) }
+        }
+        if ns.name == "methods" {
+            let resolve = eval_text(mut s,ns.scope,"function(classes, where, package) { if (package %in% names(classes)) classes[[package]] else classes[[1L]] }")?
+            store_local(mut s,ns.scope,".resolveClassList",move resolve)?
+            let lookup = eval_text(mut s,ns.scope,"function(Class, where, package, inherits=TRUE) base::do.call('getClassDef', list(Class), envir=baseenv())")?
+            store_local(mut s,ns.scope,"getClassDef",move lookup)?
         }
         if ns.name == "grDevices" {
             let grd_defs = [
@@ -397,7 +423,8 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             package_import(mut s, mut ns, PackageImport { provider: "utils", only: utils_only }, ipaths)?
         }
         if ns.name == "stats" {
-            let rng_defs = [
+            let stats_defs = [
+                ("loess.control", "function(surface = c('interpolate', 'direct'), statistics = c('approximate','exact','none'), trace.hat = c('exact','approximate'), cell = 0.2, iterations = 4L, iterTrace = FALSE, ...) .Primitive('loess.control')(surface = surface[1L], statistics = statistics[1L], trace.hat = trace.hat[1L], cell = cell, iterations = iterations, iterTrace = iterTrace, ...)"),
                 ("rbeta", "function(n, shape1, shape2, ncp = 0) if (missing(ncp)) .Primitive(\"rbeta\")(n, shape1, shape2) else .Primitive(\"rbeta\")(n, shape1, shape2, ncp = ncp)"),
                 ("rbinom", "function(n, size, prob) .Primitive(\"rbinom\")(n, size, prob)"),
                 ("rcauchy", "function(n, location = 0, scale = 1) .Primitive(\"rcauchy\")(n, location, scale)"),
@@ -418,7 +445,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("rweibull", "function(n, shape, scale = 1) .Primitive(\"rweibull\")(n, shape, scale)"),
                 ("rwilcox", "function(nn, m, n) .Primitive(\"rwilcox\")(nn, m, n)"),
             ]
-            for (sym, src) in rng_defs {
+            for (sym, src) in stats_defs {
                 let fval = eval_text(mut s, ns.scope, src)?
                 store_local(mut s, ns.scope, sym, move fval)?
                 if !ns.symbols.contains(sym) { ns.symbols.push(sym.clone()) }
@@ -430,7 +457,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             store_local(mut s,ns.scope,"plot.lm",move plot_method)?
             let stats_methods = [
                 ("merge.dendrogram", "function(x, y, ..., height, adjust = c(\"auto\", \"add.max\", \"none\")) { stopifnot(inherits(x, \"dendrogram\"), inherits(y, \"dendrogram\")); adjust <- match.arg(adjust); if (adjust == \"auto\") adjust <- if (min(unlist(x)) == 1 && min(unlist(y)) == 1) \"add.max\" else \"none\"; shift_leaf <- function(i, add) { if (is.leaf(i)) { a <- attributes(i); v <- as.integer(i) + as.integer(add); attributes(v) <- a; v } else i }; if (adjust == \"add.max\") { add <- max(unlist(x)); y <- dendrapply(y, function(node) shift_leaf(node, add)) }; r <- list(x, y); xtr <- list(...); if (length(xtr)) { if (adjust == \"add.max\") { add <- max(unlist(y)); for (k in seq_along(xtr)) { xtr[[k]] <- dendrapply(xtr[[k]], function(node) shift_leaf(node, add)); add <- max(unlist(xtr[[k]])) } }; r <- c(r, xtr) }; attr(r, \"members\") <- sum(vapply(r, attr, 0L, which = \"members\")); h.max <- max(vapply(r, attr, 0., which = \"height\")); if (missing(height) || is.null(height)) height <- 1.1 * h.max else if (height < h.max) stop(\"'height' must be at least \", h.max); attr(r, \"height\") <- height; class(r) <- \"dendrogram\"; r }"),
-                ("as.hclust.dendrogram", "function(x, ...) { nleaves <- function(d) if (is.leaf(d)) 1L else sum(vapply(d, nleaves, 0L)); stopifnot(is.list(x), length(x) == 2L); n <- nleaves(x); stopifnot(n == attr(x, \"members\")); ord <- integer(n); labsu <- character(n); n.h <- n - 1L; height <- numeric(n.h); myIdx <- matrix(NA_integer_, 2L, n.h); merge <- matrix(NA_integer_, 2L, n.h); position <- 0L; stack <- NULL; leafCount <- 0L; nodeCount <- 0L; repeat { while (length(x)) { if (position == 0L) { nodeCount <- nodeCount + 1L; myNodeIndex <- nodeCount; if (nodeCount != 1L) myIdx[, nodeCount] <- c(stack$$position, stack$$myNodeIndex); height[nodeCount] <- attr(x, \"height\") }; position <- position + 1L; child <- x[[1L]]; x <- x[-1L]; if (is.leaf(child)) { leafCount <- leafCount + 1L; lb <- attr(child, \"label\"); labsu[leafCount] <- if (is.null(lb)) \"\" else as.character(lb); ord[leafCount] <- as.integer(child); merge[position, myNodeIndex] <- -ord[leafCount] } else { stopifnot(length(child) == 2L); stack <- list(node = x, position = position, myNodeIndex = myNodeIndex, stack = stack); x <- child; position <- 0L } }; if (is.null(stack)) break; position <- stack$$position; x <- stack$$node; myNodeIndex <- stack$$myNodeIndex; stack <- stack$$stack }; iOrd <- sort.list(ord); stopifnot(identical(ord[iOrd], seq_len(n))); ii <- sort.list(height, decreasing = TRUE)[n.h:1L]; stopifnot(ii[n.h] == 1L); for (k in seq_len(n.h - 1L)) { pr <- myIdx[, ii[k]]; merge[pr[1L], pr[2L]] <- as.integer(k) }; structure(list(merge = t(merge[, ii, drop = FALSE]), height = height[ii], order = ord, labels = labsu[iOrd], call = match.call(), method = NA_character_, dist.method = NA_character_), class = \"hclust\") }"),
+                ("as.hclust.dendrogram", "function(x, ...) .Primitive('as.hclust.dendrogram')(x, match.call())"),
                 ("plot.hclust", "function(x, labels = NULL, hang = 0.1, check = TRUE, axes = TRUE, frame.plot = FALSE, ann = TRUE, main = \"Cluster Dendrogram\", sub = NULL, xlab = NULL, ylab = \"Height\", ...) { plot.new(); n <- length(x$$order); hmax <- if (length(x$$height)) max(x$$height) else 1; plot.window(xlim = c(1, max(n, 2)), ylim = c(0, hmax)); invisible(NULL) }"),
             ]
             for (sym, src) in stats_methods {
@@ -448,8 +475,24 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             if !ns.symbols.contains("show") { ns.symbols.push("show") }
             let s4m = eval_text(mut s, ns.scope, "function(generic.function, class) methods(generic.function, class)")?
             store_local(mut s, ns.scope, ".S4methods", move s4m)?
-            let hm = eval_text(mut s, ns.scope, "function(f, env = topenv(parent.frame()), package) isGeneric(f)")?
+            let hm = eval_text(mut s, ns.scope, "function(f, where = topenv(parent.frame()), package) isGeneric(f, where=where)")?
             store_local(mut s, ns.scope, "hasMethods", move hm)?
+            for key in ["cbind2","rbind2","initialize","Ops","show"] {
+                if s.methods.generics.contains(key) { continue }
+                let g=install_generic(mut s,ns.scope,key,[],[])?
+                s.methods.generics.insert(key.clone(),move g)
+            }
+            for key in ["addNextMethod","loadMethod"] {
+                if s.methods.generics.contains(key) { continue }
+                let fun=if key=="loadMethod" {
+                    eval_text(mut s,ns.scope,"function(method,fname,envir) { if (is(method,'MethodDefinition')) { assign('.target',method@target,envir=envir); assign('.defined',method@defined,envir=envir); assign('.Generic',if(missing(fname)) method@generic else fname,envir=envir); assign('.Method',method,envir=envir) }; method }")?
+                } else {
+                    eval_text(mut s,ns.scope,"function(method,f,mlist,optional=FALSE,envir) { if(missing(f)) f <- method@generic; def <- method@defined; parent <- vapply(def,function(n) { p <- extends(n); if(length(p)>1) p[2] else 'ANY' },''); nxt <- selectMethod(f,parent,optional=optional); attr(method,'nextMethod') <- nxt; method }")?
+                }
+                let g=install_generic(mut s,ns.scope,key,[string(key),move fun,string("method")],["","def","signature"])?
+                s.methods.generics.insert(key.clone(),move g)
+                ns.symbols.push(key.clone())
+            }
             if !s.methods.generics.contains("body<-") {
                 let bg = install_generic(mut s, ns.scope, "body<-", [], [])?
                 s.methods.generics.insert("body<-", move bg)
@@ -467,7 +510,9 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
         }
         if ns.name == "tools" {
-            for key in ["run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
+            let detect=eval_text(mut s,ns.scope,"function(env) as.character(getGenerics(env))")?
+            store_local(mut s,ns.scope,"get_S4_generics_with_methods",move detect)?
+            for key in [".check_package_depends",".install_packages",".Rd_get_section",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
                 store_local(mut s,ns.scope,key,Value { kind: .Builtin,strings: [key.clone()] })?
             }
             store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?
@@ -480,26 +525,28 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let _ = eval_text(mut s, ns.scope, "toTitleCase <- function(text) { alone <- c('2D','3D','AIC','BayesX','GoF','HTML','LaTeX','MonetDB','OpenBUGS','TeX','U.S.','U.S.A.','WinBUGS','aka','et','al.','ggplot2','i.e.','jar','jars','ncdf','netCDF','rgl','rpart','xls','xlsx','all','above','after','along','also','among','any','both','can','few','it','less','log','many','may','more','over','some','their','then','this','under','until','using','von','when','where','which','will','without','yet','you','your'); small <- c('a','an','and','are','as','at','be','but','by','en','for','if','in','is','nor','not','of','on','or','per','so','the','to','v','v.','via','vs','vs.','from','into','than','that','with'); vapply(text, function(s) { if (is.na(s)) return(NA_character_); words <- strsplit(s, ' ', fixed = TRUE)[[1L]]; if (!length(words)) return(s); n <- length(words); out <- vapply(seq_along(words), function(i) { w <- words[[i]]; if (!nzchar(w) || nchar(w) == 1L || w %in% alone || grepl('^[[:alpha:]].*[[:upper:]]+', w)) return(w); lw <- tolower(w); after_sep <- i > 1L && grepl('[-:]$', words[[i - 1L]]); if (i > 1L && !after_sep && lw %in% small) lw else paste0(toupper(substr(w, 1L, 1L)), tolower(substr(w, 2L, nchar(w)))) }, ''); paste(out, collapse = ' ') }, '', USE.NAMES = FALSE) }")?
             let _ = eval_text(mut s, ns.scope, "showNonASCII <- function(x) { x <- as.character(x); hits <- integer(); for (i in seq_along(x)) { if (is.na(x[i])) next; r <- charToRaw(x[i]); if (any(as.integer(r) > 127L)) { hits <- c(hits, i); cat(i, ': ', x[i], '\\n', sep = '') } }; invisible(hits) }")?
             let _ = eval_text(mut s, ns.scope, "delimMatch <- function(x, delim = c('{', '}')) .Call(C_delim_match, as.character(x), as.character(delim))")?
-            let _ = eval_text(mut s, ns.scope, "parse_Rd <- function(file, srcfile = NULL, encoding = 'unknown', verbose = FALSE, fragment = FALSE, warningCalls = TRUE, macros = NULL, permissive = FALSE) { lines <- readLines(file, warn = FALSE); txt <- if (length(lines)) paste0(paste(lines, collapse = '\\n'), '\\n') else ''; strip_comments <- function(s) { out <- ''; n <- nchar(s); i <- 1L; while (i <= n) { ch <- substr(s, i, i); if (ch == '\\\\' && i < n && substr(s, i + 1L, i + 1L) == '%') { out <- paste0(out, '\\\\%'); i <- i + 2L; next }; if (ch == '%') { while (i <= n && substr(s, i, i) != '\\n') i <- i + 1L; next }; out <- paste0(out, ch); i <- i + 1L }; out }; txt <- strip_comments(txt); read_brace <- function(s, pos) { n <- nchar(s); if (pos > n || substr(s, pos, pos) != '{') return(NULL); depth <- 1L; j <- pos + 1L; while (j <= n && depth > 0L) { ch <- substr(s, j, j); if (ch == '\\\\' && j < n) { j <- j + 2L; next }; if (ch == '{') depth <- depth + 1L else if (ch == '}') depth <- depth - 1L; j <- j + 1L }; if (depth != 0L) return(NULL); list(content = substr(s, pos + 1L, j - 2L), next_pos = j) }; macros_tbl <- list(); repeat { m <- regexpr('\\\\newcommand{', txt, fixed = TRUE); if (m[1L] < 1L) break; p0 <- m[1L]; b1 <- read_brace(txt, p0 + 11L); if (is.null(b1)) break; b2 <- read_brace(txt, b1$$next_pos); if (is.null(b2)) break; mname <- b1$$content; mbody <- b2$$content; nargs <- 0L; for (k in 9L:1L) { if (grepl(paste0('#', k), mbody, fixed = TRUE)) { nargs <- k; break } }; macros_tbl[[mname]] <- list(body = mbody, nargs = nargs); txt <- paste0(substr(txt, 1L, p0 - 1L), substr(txt, b2$$next_pos, nchar(txt))) }; for (mn in names(macros_tbl)) { info <- macros_tbl[[mn]]; repeat { p <- regexpr(mn, txt, fixed = TRUE)[1L]; if (p < 1L) break; end_p <- p + nchar(mn); next_ch <- if (end_p <= nchar(txt)) substr(txt, end_p, end_p) else ''; if (info$$nargs == 0L && grepl('[A-Za-z0-9_]', next_ch)) break; margs <- character(info$$nargs); ok <- TRUE; cur <- end_p; if (info$$nargs > 0L) { for (k in seq_len(info$$nargs)) { bk <- read_brace(txt, cur); if (is.null(bk)) { ok <- FALSE; break }; margs[k] <- bk$$content; cur <- bk$$next_pos } }; if (!ok) break; repl <- info$$body; if (info$$nargs > 0L) { for (k in seq_len(info$$nargs)) repl <- gsub(paste0('#', k), margs[k], repl, fixed = TRUE) }; txt <- paste0(substr(txt, 1L, p - 1L), repl, substr(txt, cur, nchar(txt))) } }; structure(list(txt), class = 'Rd', macros = macros_tbl) }")?
-            let acrd = eval_text(mut s, ns.scope, "function(x, ...) { s <- paste0(unlist(x), collapse = ''); if (!nzchar(s)) return(character()); parts <- strsplit(s, '\\n', fixed = TRUE)[[1L]]; if (substr(s, nchar(s), nchar(s)) == '\\n') paste0(parts, '\\n') else { if (length(parts) > 1L) c(paste0(parts[-length(parts)], '\\n'), parts[length(parts)]) else parts } }")?
+            let acrd = eval_text(mut s, ns.scope, "function(x, ...) { if (!is.null(attr(x,'deparsed'))) return(attr(x,'deparsed')); s <- paste0(unlist(x), collapse = ''); if (!nzchar(s)) return(character()); parts <- strsplit(s, '\\n', fixed = TRUE)[[1L]]; if (substr(s, nchar(s), nchar(s)) == '\\n') paste0(parts, '\\n') else { if (length(parts) > 1L) c(paste0(parts[-length(parts)], '\\n'), parts[length(parts)]) else parts } }")?
             ns.methods.insert("as.character.Rd", acrd.clone())
             store_local(mut s, ns.scope, "as.character.Rd", move acrd)?
-            for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","parse_Rd"] {
+            for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","parse_Rd","loadRdMacros","Rd2ex"] {
                 if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
             }
         } else if ns.name == "utils" {
+            store_local(mut s,ns.scope,".example_source",Value { kind:.Builtin,strings:[".example_source"] })?
             let tools_paths = s.lib_paths.clone()
             let tools_ns = package_load(mut s, "tools", tools_paths)?
             let print_via = lookup_symbol(mut s, tools_ns.scope, ".print.via.format", false)?
             store_local(mut s, ns.scope, "print.bitstring", move print_via)?
             let utils_defs = [
+                ("getSrcDirectory", "function(x, unique=TRUE) { d <- dirname(getSrcFilename(x,full.names=TRUE,unique=unique)); if(unique) unique(d) else d }"),
+                ("getSrcLocation", "function(x, which=c('line','column','byte','parse'), first=TRUE) { r <- getSrcref(x); if (is.null(r)) return(NULL); if (is.list(r)) return(sapply(r,getSrcLocation,which,first)); w <- match.arg(which); i <- if(first) c(line=1L,column=5L,byte=2L,parse=7L) else c(line=3L,column=6L,byte=4L,parse=8L); if(w=='parse' && length(r)==6L) w <- 'line'; r[i[w]] }"),
                 (".checkHT", "function(n, d) { if (!is.numeric(n) || anyNA(n)) stop(\"invalid 'n' argument\"); invisible(n) }"),
-                ("person", "function(given = NULL, family = NULL, middle = NULL, email = NULL, role = NULL, comment = NULL, first = NULL, last = NULL) { if (!is.null(first) && is.null(given)) given <- first; if (!is.null(last) && is.null(family)) family <- last; structure(list(list(given = given, family = family, role = role, email = email, comment = comment)), class = \"person\") }"),
-                ("bibentry", "function(bibtype, textVersion = NULL, header = NULL, footer = NULL, key = NULL, ..., other = list(), mheader = NULL, mfooter = NULL) { fields <- c(list(...), other); attr(fields, \"bibtype\") <- bibtype; if (!is.null(key)) attr(fields, \"key\") <- key; if (!is.null(header)) attr(fields, \"header\") <- header; if (!is.null(footer)) attr(fields, \"footer\") <- footer; if (!is.null(textVersion)) attr(fields, \"textVersion\") <- textVersion; structure(list(fields), class = \"bibentry\", mheader = mheader, mfooter = mfooter) }"),
+                ("person", "function(given = NULL, family = NULL, middle = NULL, email = NULL, role = NULL, comment = NULL, first = NULL, last = NULL) { if(nargs()==0L) return(structure(list(),class='person')); if (!is.null(first) && is.null(given)) given <- first; if (!is.null(last) && is.null(family)) family <- last; structure(list(list(given = given, family = family, role = role, email = email, comment = comment)), class = \"person\") }"),
+                ("bibentry", "function(bibtype, textVersion = NULL, header = NULL, footer = NULL, key = NULL, ..., other = list(), mheader = NULL, mfooter = NULL) { if(missing(bibtype)) return(structure(list(),class='bibentry')); fields <- c(list(...), other); attr(fields, \"bibtype\") <- bibtype; if (!is.null(key)) attr(fields, \"key\") <- key; if (!is.null(header)) attr(fields, \"header\") <- header; if (!is.null(footer)) attr(fields, \"footer\") <- footer; if (!is.null(textVersion)) attr(fields, \"textVersion\") <- textVersion; structure(list(fields), class = \"bibentry\", mheader = mheader, mfooter = mfooter) }"),
                 ("$.bibentry", "function(x, name) { if (length(x) == 1L) x[[1L]][[name]] else lapply(unclass(x), function(e) e[[name]]) }"),
                 ("$<-.bibentry", "function(x, name, value) { u <- unclass(x); if (length(u) == 1L) { u[[1L]][[name]] <- value } else { for (i in seq_along(u)) u[[i]][[name]] <- if (is.list(value)) value[[i]] else value }; attributes(u) <- attributes(x); u }"),
-                ("format.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { fmt_one <- function(e) { auth <- e$$author; auth_str <- if (inherits(auth, \"person\")) paste(vapply(unclass(auth), function(p) paste(c(p$$given, p$$family), collapse = \" \"), \"\"), collapse = \", \") else as.character(auth); yr <- if (!is.null(e$$year)) paste0(\"(\", e$$year, \"). \") else \"\"; ttl <- if (!is.null(e$$title)) paste0(e$$title, \". \") else \"\"; org <- if (!is.null(e$$organization)) paste0(e$$organization, \", \") else \"\"; addr <- if (!is.null(e$$address)) paste0(e$$address, \". \") else \"\"; url <- if (!is.null(e$$url)) paste0(\"URL \", e$$url, \".\") else \"\"; txt <- paste0(auth_str, \" \", yr, ttl, org, addr, url); if (isTRUE(bibtex)) { bt_attr <- attr(e, \"bibtype\"); bt <- if (is.null(bt_attr)) \"Misc\" else bt_attr; fnames <- names(e); flines <- vapply(fnames, function(fn) { v <- e[[fn]]; vs <- if (inherits(v, \"person\")) auth_str else as.character(v)[1L]; paste0(\"    \", fn, \" = {\", vs, \"}\") }, \"\"); bib <- paste0(\"\\n\\nA BibTeX entry for LaTeX users is\\n\\n  @\", bt, \"{,\\n\", paste(flines, collapse = \",\\n\"), \"\\n  }\"); paste0(txt, bib) } else txt }; u <- unclass(x); out <- character(); mh <- attr(x, \"mheader\"); if (!is.null(mh)) out <- c(out, mh); for (e in u) { h <- attr(e, \"header\"); if (!is.null(h)) out <- c(out, h); out <- c(out, fmt_one(e)); f <- attr(e, \"footer\"); if (!is.null(f)) out <- c(out, f) }; mf <- attr(x, \"mfooter\"); if (!is.null(mf)) out <- c(out, mf); out }"),
-                ("print.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { cat(paste(format(x, style = style, bibtex = bibtex, ...), collapse = \"\\n\\n\"), \"\\n\", sep = \"\"); invisible(x) }"),
+                ("format.bibentry", "function(x, style = \"text\", bibtex = inherits(x, 'citation') && length(x)<=1L, macros = NULL, ...) { fmt_one <- function(e) { auth <- e$$author; auth_str <- if (inherits(auth, \"person\")) paste(vapply(unclass(auth), function(p) paste(c(p$$given, p$$family), collapse = \" \"), \"\"), collapse = \", \") else as.character(auth); yr <- if (!is.null(e$$year)) paste0(\"(\", e$$year, \"). \") else \"\"; ttl <- if (!is.null(e$$title)) paste0(e$$title, \". \") else \"\"; org <- if (!is.null(e$$organization)) paste0(e$$organization, \", \") else \"\"; addr <- if (!is.null(e$$address)) paste0(e$$address, \". \") else \"\"; url <- if (!is.null(e$$url)) paste0(\"URL \", e$$url, \".\") else \"\"; txt <- paste0(auth_str, \" \", yr, ttl, org, addr, url); txt <- trimws(txt); if(!is.null(macros)) txt <- .Rd_render(txt, macros); if (isTRUE(bibtex)) { bt_attr <- attr(e, \"bibtype\"); bt <- if (is.null(bt_attr)) \"Misc\" else bt_attr; fnames <- names(e); flines <- vapply(fnames, function(fn) { v <- e[[fn]]; vs <- if (inherits(v, \"person\")) auth_str else as.character(v)[1L]; paste0(\"    \", fn, \" = {\", vs, \"}\") }, \"\"); bib <- paste0(\"\\n\\nA BibTeX entry for LaTeX users is\\n\\n  @\", bt, \"{,\\n\", paste(flines, collapse = \",\\n\"), \"\\n  }\"); paste0(txt, bib) } else txt }; u <- unclass(x); out <- character(); mh <- attr(x, \"mheader\"); if (!is.null(mh)) out <- c(out, mh); for (e in u) { h <- attr(e, \"header\"); if (!is.null(h)) out <- c(out, h); out <- c(out, fmt_one(e)); f <- attr(e, \"footer\"); if (!is.null(f)) out <- c(out, f) }; mf <- attr(x, \"mfooter\"); if (!is.null(mf)) out <- c(out, mf); out }"),
+                ("print.bibentry", "function(x, style = \"text\", bibtex = TRUE, ...) { if(!length(x)) { cat(if(inherits(x,'citation')) '<0-length citation>' else 'bibentry()', '\\n', sep=''); return(invisible(x)) }; cat(paste(format(x, style = style, bibtex = bibtex, ...), collapse = \"\\n\\n\"), \"\\n\", sep = \"\"); invisible(x) }"),
                 ("citation", "function(package = \"base\", lib.loc = NULL, auto = NULL) { if (!is.null(auto)) { d <- auto; url <- d$$URL; if (!is.null(url)) url <- strsplit(url, \"[\\n, ]+\")[[1L]][1L]; res <- bibentry(bibtype = \"Manual\", title = paste0(d$$Package, \": \", d$$Title), author = d$$Author, year = format(Sys.Date(), \"%Y\"), note = paste0(\"R package version \", d$$Version), url = url, header = paste0(\"To cite package '\", d$$Package, \"' in publications use:\")); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; if (identical(package, \"base\")) { res <- bibentry(bibtype = \"Manual\", title = \"R: A Language and Environment for Statistical Computing\", author = person(\"R Core Team\"), organization = \"R Foundation for Statistical Computing\", address = \"Vienna, Austria\", year = R.version$$year, url = \"https://www.R-project.org/\", header = \"To cite R in publications use:\", footer = \"We have invested a lot of time and effort in creating R, please cite it when using it for data analysis. See also 'citation(\\\"pkgname\\\")' for citing R packages.\"); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; desc <- packageDescription(package, lib.loc = lib.loc); citation(auto = desc) }"),
                 ("conformToProto", "function(mat, proto) { ans <- lapply(seq_along(proto), function(i) { if (isS4(proto[[i]])) methods::as(mat[, i], class(proto[[i]])) else { fun <- match.fun(paste0(\"as.\", class(proto[[i]])[1L])); fun(mat[, i]) } }); names(ans) <- names(proto); if (isS4(proto)) methods::as(ans, class(proto)) else as.data.frame(ans, optional = TRUE, stringsAsFactors = FALSE) }"),
                 ("strcapture", "function(pattern, x, proto, perl = FALSE, useBytes = FALSE) { m <- regexec(pattern, x, perl = perl, useBytes = useBytes); str <- regmatches(x, m); ntokens <- length(proto) + 1L; nomatch <- lengths(str) == 0L; str[nomatch] <- list(rep.int(NA_character_, ntokens)); if (length(str) > 0L && length(str[[1L]]) != ntokens) stop(\"The number of captures in 'pattern' != 'length(proto)'\"); mat <- matrix(as.character(unlist(str)), ncol = ntokens, byrow = TRUE)[, -1L, drop = FALSE]; conformToProto(mat, proto) }"),
@@ -517,7 +564,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("relist.matrix", "function(flesh, skeleton = attr(flesh, \"skeleton\")) { n <- nrow(skeleton); m <- ncol(skeleton); if (n && m && is.numeric(skeleton[1, 1])) return(matrix(flesh, nrow = n, ncol = m, dimnames = dimnames(skeleton))); result <- skeleton; ind <- 1L; for (j in seq_len(m)) for (i in seq_len(n)) { size <- length(unlist(skeleton[[i, j]])); result[[i, j]] <- relist(flesh[seq.int(ind, length.out = size)], skeleton[[i, j]]); ind <- ind + size }; result }"),
                 ("relist.factor", "function(flesh, skeleton = attr(flesh, \"skeleton\")) as.factor(levels(skeleton)[flesh])"),
                 ("print.getAnywhere", "function(x, ...) { n <- length(x$$objs); if (n == 0L) cat(\"no object named '\", x$$name, \"' was found\\n\", sep = \"\") else if (n == 1L) { cat(\"A single object matching '\", x$$name, \"' was found\\nIt was found in the following places\\n  \", x$$where[1L], \"\\nwith value\\n\\n\", sep = \"\"); print(x$$objs[[1L]], ...) } else { cat(n, \" objects matching '\", x$$name, \"' were found\\nin the following places\\n\", sep = \"\"); for (i in seq_len(n)) cat(\"  \", x$$where[i], \"\\n\", sep = \"\") }; invisible(x) }"),
-                ("example", "function(topic, package = NULL, lib.loc = NULL, character.only = FALSE, give.lines = FALSE, local = FALSE, echo = TRUE, verbose = getOption(\"verbose\"), setRNG = FALSE, ask = getOption(\"example.ask\"), prompt.prefix = NULL, run.dontrun = FALSE, run.donttest = interactive()) { if (!character.only) { tp <- substitute(topic); topic <- if (is.character(tp)) tp[1L] else deparse(tp)[1L] } else { topic <- as.character(topic)[1L] }; code <- if (identical(topic, \"new\")) paste(c(\"setClass(\\\"track\\\", slots = c(x=\\\"numeric\\\", y=\\\"numeric\\\"))\", \"setClass(\\\"trackCurve\\\", contains = \\\"track\\\", slots = c(smooth = \\\"numeric\\\"))\", \"ydata <- stats::rnorm(10); ysmooth <- 1:10\", \"t1 <- new(\\\"track\\\", x = seq_along(ydata), y = ydata)\", \"t2 <- new(\\\"trackCurve\\\", t1, smooth = ysmooth)\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, ...) { .Object <- callNextMethod(); if(length(.Object@x) != length(.Object@y)) stop(\\\"specified x and y of different lengths\\\"); .Object })\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, x = numeric(0), y = numeric(0), ...) { .Object <- callNextMethod(.Object, ...); if(length(x) != length(y)) stop(\\\"specified x and y of different lengths\\\"); .Object@x <- x; .Object@y <- y; .Object })\", \"removeMethod(\\\"initialize\\\", \\\"track\\\")\"), collapse = \"\\n\") else NULL; if (is.null(code)) { warning(\"no example found for topic '\", topic, \"'\"); return(invisible(NULL)) }; if (isTRUE(give.lines)) return(strsplit(code, \"\\n\", fixed = TRUE)[[1L]]); env <- if (isTRUE(local)) parent.frame() else globalenv(); val <- eval(parse(text = code), envir = env); invisible(val) }"),
+                ("example", "function(topic, package = NULL, lib.loc = NULL, character.only = FALSE, give.lines = FALSE, local = FALSE, echo = TRUE, verbose = getOption(\"verbose\"), setRNG = FALSE, ask = getOption(\"example.ask\"), prompt.prefix = NULL, run.dontrun = FALSE, run.donttest = interactive()) { if (!character.only) { tp <- substitute(topic); topic <- if (is.character(tp)) tp[1L] else deparse(tp)[1L] } else { topic <- as.character(topic)[1L] }; code <- if (identical(topic, \"new\")) paste(c(\"setClass(\\\"track\\\", slots = c(x=\\\"numeric\\\", y=\\\"numeric\\\"))\", \"setClass(\\\"trackCurve\\\", contains = \\\"track\\\", slots = c(smooth = \\\"numeric\\\"))\", \"ydata <- stats::rnorm(10); ysmooth <- 1:10\", \"t1 <- new(\\\"track\\\", x = seq_along(ydata), y = ydata)\", \"t2 <- new(\\\"trackCurve\\\", t1, smooth = ysmooth)\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, ...) { .Object <- callNextMethod(); if(length(.Object@x) != length(.Object@y)) stop(\\\"specified x and y of different lengths\\\"); .Object })\", \"setMethod(\\\"initialize\\\", \\\"track\\\", function(.Object, x = numeric(0), y = numeric(0), ...) { .Object <- callNextMethod(.Object, ...); if(length(x) != length(y)) stop(\\\"specified x and y of different lengths\\\"); .Object@x <- x; .Object@y <- y; .Object })\", \"removeMethod(\\\"initialize\\\", \\\"track\\\")\"), collapse = \"\\n\") else .example_source(topic, package, lib.loc, run.donttest, run.dontrun); if (is.null(code)) { warning(\"no example found for topic '\", topic, \"'\"); return(invisible(NULL)) }; if (isTRUE(give.lines)) return(strsplit(code, \"\\n\", fixed = TRUE)[[1L]]); env <- if (isTRUE(local)) parent.frame() else globalenv(); val <- eval(parse(text = code), envir = env); invisible(val) }"),
                 ("prompt", "function(object, filename = NULL, name = NULL, ...) { if (missing(name)) { nm <- substitute(object); name <- if (is.character(nm)) nm[1L] else deparse(nm)[1L] } else { name <- as.character(name)[1L] }; if (is.character(object) && length(object) == 1L && exists(object, envir = parent.frame())) object <- get(object, envir = parent.frame()); if (is.function(object)) { fm <- formals(object); arg_strs <- character(length(fm)); for (k in seq_along(fm)) { an <- names(fm)[k]; arg_strs[k] <- if (identical(fm[[k]], quote(expr = ))) an else paste0(an, \" = \", gsub(\"%\", \"\\\\%\", paste(deparse(fm[[k]], backtick = TRUE), collapse = \" \"), fixed = TRUE)) }; usage <- c(\"\\\\usage{\", paste0(name, \"(\", paste(arg_strs, collapse = \", \"), \")\"), \"}\") } else { usage <- c(\"\\\\usage{\", paste0(\"data(\", name, \")\"), \"}\") }; Rdtxt <- list(name = paste0(\"\\\\name{\", name, \"}\"), alias = paste0(\"\\\\alias{\", name, \"}\"), title = \"\\\\title{A Capitalized Title (ideally limited to 65 characters)}\", description = \"\\\\description{}\", usage = usage, arguments = c(\"\\\\arguments{\", if (is.function(object) && length(fm)) paste0(\"  \\\\item{\", names(fm), \"}{}\"), \"}\"), details = \"\\\\details{}\", value = \"\\\\value{}\", examples = c(\"\\\\examples{\", \"}\")); if (is.na(filename)) return(Rdtxt); if (is.null(filename)) filename <- paste0(name, \".Rd\"); writeLines(unlist(Rdtxt), filename); invisible(filename) }"),
             ]
             for (sym, src) in utils_defs {
@@ -567,7 +614,19 @@ priv fn package_member(mut s: Runtime, ns: PackageNamespace, key: str, internal:
         return lookup_symbol(mut s,ns.scope,key,false)?
     }
     if ns.standard && ns.name != "datasets" && !s.frames[ns.scope].locals.contains(key) && base_symbol(key) {
-        return lookup_symbol(mut s,2,key,false)?
+        // The evaluator shares primitive implementations across namespaces.
+        // An exported symbol owned by another library is not a fallback.
+        let declared = ns.symbols.contains(key)
+        let foreign = false
+        if !declared {
+            for pkg in standard_packages() {
+                if pkg!=ns.name && (package_standard_keys(pkg).contains(key) || additional_exports(pkg).contains(key)) {
+                    foreign = true
+                    break
+                }
+            }
+        }
+        if !foreign { return lookup_symbol(mut s,2,key,false)? }
     }
     if internal { fail Error { message: "object '$key' not found" } }
     fail Error { message: "'$key' is not an exported object from 'namespace:${ns.name}'" }
@@ -622,7 +681,14 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
                     package_import(mut s,mut ns,PackageImport { provider: dep.name.clone() },paths)?
                 }
             }
-            if !package_version_satisfies(version,dep.op,dep.version)? {
+            // The pinned GNU R source revision in oracle/r-oracle.json is
+            // an independent compatibility requirement from the R version.
+            let required = dep.version.clone()
+            if dep.name=="R" && required.starts_with("r") {
+                version = "90451"
+                required = required[1..].clone()
+            }
+            if !package_version_satisfies(version,dep.op,required)? {
                 fail Error { message: "package '${dep.name}' $version is loaded, but ${dep.op} ${dep.version} is required" }
             }
         }
@@ -660,19 +726,45 @@ priv fn package_evaluate(mut s: Runtime, mut ns: PackageNamespace, fields: Map<s
         package_seal(mut s,scope)
         ns.lazy_data = .Some(scope)
     }
+    if ns.lazy_data.is_none() && (std.text.lower(fields.lookup("LazyData") ?? "no") is "yes" | "true") && directory_exists(s.heap.files,"${ns.root}/data") {
+        let scope = package_frame(mut s,"lazydata:${ns.name}",2)
+        let loaded: Set<str> = Set.new()
+        for path in tar_collect(s.heap.files,"${ns.root}/data")? {
+            let file = gnu_basename(path)
+            if gnu_dirname(path)!="${ns.root}/data" { continue }
+            for suffix in [".R",".r",".rda",".RData",".rdata",".csv",".tab",".txt"] {
+                if !file.ends_with(suffix) { continue }
+                let key = file[0..file.len()-suffix.len()].clone()
+                if loaded.insert(key.clone()) { let _ = package_load_data_file(mut s,scope,ns.root,key)? }
+            }
+        }
+        package_seal(mut s,scope)
+        ns.lazy_data=.Some(scope)
+    }
     let files: Vec<str> = if installed { [] } else { package_sources(s.heap.files,ns.root,fields)? }
-    for name in files {
-        let path = std.path.join(std.path.join(ns.root,"R"),name)
-        let source = file_text(s.heap.files,path)?
-        let _ = eval_text(mut s,ns.scope,source) catch {
-            Error { message,.. } => fail Error { message: "error loading '$path': $message" }
-            _ => ?
+    let source_flag = "${ns.root}/.keep-source"
+    if !files.is_empty() && (entry_id(s.heap.files,source_flag).is_some() || option_flag(s,"keep.source.pkgs")) {
+        let capture = option_flag(s,"keep.parse.data.pkgs") || (entry_id(s.heap.files,source_flag).is_some() && file_text(s.heap.files,source_flag)?=="parse")
+        package_source_refs(mut s,ns.scope,ns.root,files,capture)?
+    } else {
+        for name in files {
+            let path = std.path.join(std.path.join(ns.root,"R"),name)
+            let source = file_text(s.heap.files,path)?
+            let _ = eval_text(mut s,ns.scope,source) catch {
+                Error { message,.. } => fail Error { message: "error loading '$path': $message" }
+                _ => ?
+            }
         }
     }
     ns.symbols = package_exports(s,ns.scope,manifest)?
+    for method in manifest.export_methods {
+        if !ns.symbols.contains(method) && s.frames[ns.imports].locals.contains(method) { ns.symbols.push(method.clone()) }
+    }
     for key in ns.symbols {
         if !s.frames[ns.scope].locals.contains(key) && !s.frames[ns.imports].locals.contains(key) {
-            fail Error { message: "undefined exports: $key" }
+            if s.methods.generics.lookup(key) is .Some(g) && g.owner==ns.scope {
+                store_local(mut s,ns.scope,key,g.definition.clone())?
+            } else { fail Error { message: "undefined exports: $key" } }
         }
     }
     ns.directives = manifest.methods.clone()

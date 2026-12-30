@@ -20,7 +20,23 @@ priv fn end_rows(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
     let size = std.f64.min(n.to_f64(), count.abs()).to_u64()
     let keep = if count < 0.0 { n - size } else { size }
     let start = if name == "head" { 0 } else { n - keep }
-    gather_rows(args[0], Vec.from_fn(keep) { i => start + i })?
+    let out = gather_rows(args[0], Vec.from_fn(keep) { i => start + i })?
+    if name=="tail" && keep>0 && out.dim.len()==2 && axis_labels(args[0],0).is_empty() &&
+        io_flag(args,names,"keepnums",2,true) {
+        let labels = out.attrs.lookup("dimnames") ?? Value { kind:.List,items:[Value {},Value {}] }
+        if labels.items.len()==2 {
+            let width = std.text.decimal_len(n)+3
+            let rows = Value { kind:.Character }
+            for i in 0..keep {
+                let row = ""
+                pad_field(mut row,"[${start+i+1},]",width,false)
+                rows.strings.push(move row)
+            }
+            labels.items[0] = move rows
+            out.attrs.insert("dimnames",move labels)
+        }
+    }
+    out
 }
 
 priv fn check_rows(mut flags: Vec<f64>, x: Value) fails { Error } {

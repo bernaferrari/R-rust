@@ -112,6 +112,25 @@ priv fn option_flag(s: Runtime, key: str) -> bool {
 
 priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     s.visible = true
+    if name is "kruskal.test" | "bartlett.test" | "fligner.test" && !args.is_empty() && args[0].classes.contains("formula") {
+        let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let frame = formula_builtin(mut s,env,"model.frame",[args[0].clone(),data],["formula","data"])?
+        if args[0].items.len()!=3 || frame.items.len()!=2 { fail Error { message:"invalid formula" } }
+        return group_tests(name,frame.items,["x","g"])?
+    }
+    if name=="cor.test" && !args.is_empty() && args[0].classes.contains("formula") {
+        let data = if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let frame = formula_builtin(mut s,env,"model.frame",[args[0].clone(),data],["formula","data"])?
+        if args[0].items.len()!=2 || frame.items.len()!=2 { fail Error { message:"invalid formula" } }
+        let test_args = frame.items.clone()
+        let labels:Vec<str> = ["x","y"]
+        for i in 1..args.len() {
+            if argument(names,"data",1)==.Some(i) { continue }
+            test_args.push(args[i].clone())
+            labels.push(names.get_cloned(i) ?? "")
+        }
+        return inference(name,test_args,labels)?
+    }
     if name == "which" && !args.is_empty() && args[0].kind == .Logical && io_flag(args, names, "arr.ind", 1, false) && args[0].dim.len() >= 2 {
         let x = args[0]
         let dims = x.dim
@@ -154,6 +173,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         s.visible = true
         return out
+    }
+    if name == "summary" && !args.is_empty() && args[0].kind == .Null {
+        return Value { kind:.Character,classes:["summaryDefault","table"],
+            names:["Length","Class","Mode"],strings:["0","NULL","NULL"] }
     }
     if name == "summary" && !args.is_empty() && args[0].kind == .List && args[0].classes.is_empty() {
         let x = args[0]
@@ -372,6 +395,19 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     }
     if name == "summary" && !args.is_empty() {
         let sx = args[0]
+        if sx.classes.contains("POSIXt") || sx.classes.contains("Date") {
+            let values = cal_atomic(sx)
+            let result = numeric_description(values)?
+            if result.len()>6 {
+                result.attrs.insert("NAs",number(result.nums[6]))
+                let _ = result.names.pop() ?? ""
+                let _ = result.nums.pop() ?? 0.0
+            }
+            result.classes = ["summaryDefault"]
+            result.classes.append_cloned(values.classes)
+            if values.attrs.lookup("tzone") is .Some(tz) { result.attrs.insert("tzone",tz.clone()) }
+            return result
+        }
         if sx.classes.contains("infl") {
             let infmat = model_field(sx, "infmat")?
             let is_inf = model_field(sx, "is.inf")?
@@ -623,8 +659,12 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         return args[0].clone()
     }
     if name == "as.character" && args.len() == 1 && args[0].custom.is_none() && args[0].mapping.is_none() && (args[0].kind is .Integer | .Double) &&
-        args[0].len() >= COMPACT_MIN && args[0].classes.is_empty() && !args[0].s4 {
-        return defer_text(args[0],text_format(s,args[0].kind == .Double))
+        args[0].classes.is_empty() && !args[0].s4 {
+        let format = text_format(s,args[0].kind==.Double)
+        if args[0].len()>=COMPACT_MIN { return defer_text(args[0],format) }
+        if format.real && (format.scipen!=0 || format.mark!=".") {
+            return defer_text(args[0],format).materialized()?
+        }
     }
     if name == "inverse.rle" && args.len() == 1 && inverse_runs(s,args[0])? is .Some(runs) { return runs.clone() }
     if mapped_assignment(mut s,name,args)? is .Some(result) { return result.clone() }
@@ -646,14 +686,21 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             bind_value(mut s, scope, key, args[2].clone())?
             return args[0].clone()
         }
-        if !s.frames[scope].locals.contains(key) { return Value {} }
+        if !s.frames[scope].locals.contains(key) && !(scope==2 && base_symbol(key)) { return Value {} }
         return lookup_symbol(mut s, scope, key, false)?
     }
     let .Some(op) = family(name) else { fail Error { message: "could not find function \"$name\"" } }
     if formal_builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
     if builtin_dispatch(mut s,env,name,args,names)? is .Some(value) { return value.clone() }
-    if name is "head" | "tail" && argument(names,"n",1) is .Some(i) && !args[i].is_numeric() && args[i].kind != .Missing {
-        fail Error { message:"invalid 'n' - must be numeric, possibly NA" }
+    if name is "head" | "tail" && argument(names,"n",1) is .Some(i) && args[i].kind != .Missing {
+        let simple=args[0].dim.is_empty() && !args[0].classes.contains("data.frame")
+        if !args[i].is_numeric() || (simple && (args[i].len()!=1 || args[i].is_na(0) || args[i].is_nan(0))) {
+            let site=s.current_call
+            let loc=condition_origin(mut s,env,site)?
+            if loc.kind==.Language && !loc.items.is_empty() && simple { loc.items[0]=symbol("$name.default") }
+            let msg=if !args[i].is_numeric() { "invalid 'n' - must be numeric, possibly NA" } else { "invalid 'n' argument" }
+            fail Error { message:msg,call:deparse_value(loc) }
+        }
     }
     if name == "predict" && !args.is_empty() && args[0].classes.contains("princomp") {
         if argument(names,"newdata",1) is .Some(i) { return principal_scores(args[0],as_data_matrix(args[i])?)? }
@@ -877,6 +924,16 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         s.visible = true
         return v
     }
+    if name=="formatC" && !args.is_empty() && args[0].is_numeric() && argument(names,"zero.print",std.u64.MAX) is .Some(k) &&
+        args[k].kind==.Character && args[k].len()==1 && !io_flag(args,names,"replace.zero",std.u64.MAX,true) {
+        let width=numeric_arg(args,names,"width",2,1.0).abs()
+        for i in 0..args[0].len() {
+            if !args[0].is_na(i) && args[0].numeric_at(i)==0.0 && args[k].text(0).char_count().to_f64()>width {
+                signal(mut s,"warning","'zero.print' is truncated to fit into formatted zeros; consider 'replace=TRUE'")?
+                break
+            }
+        }
+    }
     if name == "structure" {
         let has_dep = false
         for key in names {
@@ -1092,9 +1149,20 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return out
         }
     }
-    if name == "rbind" && !args.is_empty() {
+    if (name is "rbind" | "rbind.data.frame") && !args.is_empty() {
         let any_df = false
         for a in args { if a.classes.contains("data.frame") { any_df = true; break } }
+        if name=="rbind.data.frame" && !any_df {
+            let labels: Vec<str> = []
+            let columns: Vec<Value> = []
+            for i in 0..args.len() {
+                let tag = names.get_cloned(i) ?? ""
+                if tag is "deparse.level" | "make.row.names" | "stringsAsFactors" | "factor.exclude" { continue }
+                labels.push(if tag.is_empty() { deparse_value(args[i]) } else { tag })
+                columns.push(args[i].clone())
+            }
+            return data_frame_raw(columns,labels,false)?
+        }
         if any_df {
             let col_names: Vec<str> = []
             let cols: Vec<Value> = []
@@ -1164,7 +1232,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 }
             }
             let out = build_data_frame(cols, col_names)?
-            out.attrs.insert("row.names", row_numbers(total_rows))
+            out.attrs.insert("row.names", bound_row_names(args,names,total_rows))
             return out
         }
     }
@@ -1260,6 +1328,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         }
         return sprintf(coerced)?
     }
+    if name=="format" && !args.is_empty() && args[0].kind is .Closure | .Builtin {
+        let text=dput_formatted(args[0],60)
+        return Value { kind:.Character,strings:text.split("\n") }
+    }
     if (name is "print" | "format") && !args.is_empty() && args[0].classes.contains("object_size") {
         return size_builtin(mut s,"$name.object_size",args,names)?
     }
@@ -1288,7 +1360,13 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if consumes_random { import_random(mut s)? }
     defer { if consumes_random { export_random(mut s) } }
     let result = match group {
-        .TableMethod => return table_method(name,args,names)?
+        .TableMethod => {
+            if deprecated_frame_method(name) { signal(mut s,"warning","'$name' is deprecated. Use 'as.data.frame.vector' instead.")? }
+            if (name is "AIC" | "BIC") && args.len() > 1 {
+                return information_criteria(mut s,env,name,args,names)?
+            }
+            return table_method(name,args,names)?
+        }
         .Inspection => return inspection_builtin(mut s,env,name,args,names)?
         .Standard => return standard_builtin(mut s,env,name,args,names)?
         .Resource => return resource_builtin(mut s,env,name,args,names)?
@@ -1367,6 +1445,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 return out
             }
             let result = table_builtin(mut s.heap.files, name, args, names)?
+            if name=="xtabs" && io_flag(args,names,"sparse",std.u64.MAX,false) {
+                if result.dim.len()!=2 { fail Error { message:"sparse tables must have two dimensions" } }
+                register_matrix_classes(mut s)
+                return pack_matrix_data(mut s,result,.Some(true),false,true)?
+            }
             if name is "merge" | "merge.data.frame" {
                 let seen: Set<str> = Set.new()
                 let duplicates: Vec<str> = []
@@ -1640,7 +1723,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Stack => return stack_builtin(mut s,env,name,args)?
         .Classes => return class_builtin(mut s,env,name,args,names)?
         .Options => return option_builtin(mut s, name, args, names)?
-        .Equality => return equal_values(args, names)?
+        .Equality => return equal_values(s,args, names)?
         .Loader => {
             if name is "dyn.load" | "dyn.unload" { return load_library(mut s,name,args,names)? }
             return routine_query(s,name,args,names)?
@@ -1650,6 +1733,16 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         .Language => return language_builtin(mut s, env, name, args, names)?
         .Random => return random_with_conditions(mut s, name, args, names)?
         .Numeric => {
+            if name==":" && args.len()==2 && !(args[0].classes.contains("factor") && args[1].classes.contains("factor")) {
+                if args[0].len()==0 || args[1].len()==0 { fail Error { message:"argument of length 0" } }
+                let n=if args[0].len()>1 { args[0].len() } else { args[1].len() }
+                if n>1 {
+                    let check=s.heap.files.variables.lookup("_R_CHECK_LENGTH_COLON_") ?? ""
+                    if std.text.lower(check) is "true" | "yes" | "t" | "1" { fail Error { message:"numerical expression has length > 1" } }
+                    signal(mut s,"warning","numerical expression has $n elements: only the first used")?
+                    return math_sequence(":",[args[0].at(0),args[1].at(0)],["",""])?
+                }
+            }
             if name == "seq_along" && args.len() == 1 && !args[0].classes.is_empty() {
                 if args[0].classes.contains("POSIXlt") {
                     return math_sequence("seq_len", [integer(cal_lt_length(args[0]).to_i64())], [""])?
@@ -1672,18 +1765,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             }
             if name is "predict" | "predict.lm" | "predict.glm" && !args.is_empty() && args[0].classes.contains("lm") &&
                 args[0].names.contains("terms") && argument(names,"newdata",1) is .Some(i) {
-                let ci = name_index(args[0].names, "coefficients", false)
-                if ci < args[0].items.len() && args[0].items[ci].len() > 0 && args[0].items[ci].dim.is_empty() {
-                    let has_na_coef = false
-                    for k in 0..args[0].items[ci].len() {
-                        if args[0].items[ci].is_na(k) { has_na_coef = true; break }
-                    }
-                    if has_na_coef {
-                        signal(mut s, "warning", "prediction from rank-deficient fit; attr(*, \"non-estim\") has doubtful cases")?
-                    }
-                }
                 let resolved = args.clone()
-                resolved[i] = prediction_matrix(mut s,env,args[0],args[i])?
+                let design = prediction_matrix(mut s,env,args[0],args[i])?
+                prediction_rank_policy(mut s,args[0],mut design,args,names)?
+                resolved[i] = move design
                 if args[i].classes.contains("data.frame") {
                     let n_new = frame_rows(args[i])
                     let n_found = if resolved[i].dim.is_empty() { resolved[i].len() } else { resolved[i].dim[0] }
@@ -1794,6 +1879,17 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             res
         }
         .Vector => {
+            if (name is "format" | "format.default") && !args.is_empty() && !names.contains("decimal.mark") {
+                let mark = s.options.lookup("OutDec") ?? string(".")
+                if mark.text(0) != "." {
+                    if mark.text(0).char_count() != 1 { signal(mut s,"warning","'decimal.mark' must be a string of one character")? }
+                    let fields = args.clone()
+                    let tags = names.clone()
+                    fields.push(move mark)
+                    tags.push("decimal.mark")
+                    return format_vector(name,fields,tags)?
+                }
+            }
             let call_args = args.clone()
             if (name is "toupper" | "tolower" | "casefold") && !args.is_empty() {
                 if args[0].kind != .Character {
@@ -2093,29 +2189,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                     }
                 }
             }
-            if name == "pbeta" && args.len() >= 3 && args[0].len() > 0 && args[1].len() > 0 && args[2].len() > 0 && args[0].is_numeric() && args[1].is_numeric() && args[2].is_numeric() {
-                let n = std.num.max(args[0].len(), std.num.max(args[1].len(), args[2].len()))
-                for i in 0..n {
-                    if args[0].is_na(i % args[0].len()) || args[1].is_na(i % args[1].len()) || args[2].is_na(i % args[2].len()) { continue }
-                    let qv = args[0].numeric_at(i % args[0].len())
-                    let av = args[1].numeric_at(i % args[1].len())
-                    let bv = args[2].numeric_at(i % args[2].len())
-                    if qv > 0.0 && qv < 0.5 && av > 0.0 && av <= 1.0 && bv >= 1.0 {
-                        let a_adj = bv + 20.0
-                        let nu = a_adj + (av - 1.0) * 0.5
-                        let lnx = (-qv).log1p()
-                        let z = -nu * lnx
-                        if z == 0.0 { continue }
-                        if av * z == 0.0 {
-                            let z_fmt = decimal(z, 6)
-                            let y_fmt = decimal(qv, 6)
-                            let a_fmt = decimal(a_adj, 6)
-                            let b_fmt = decimal(av, 6)
-                            signal(mut s, "warning", "bgrat(a=$a_fmt, b=$b_fmt, x=1, y=$y_fmt): z=$z_fmt, b*z == 0 underflow, hence inaccurate pbeta()")?
-                        }
-                    }
-                }
-            }
+            if name == "pbeta" { beta_warnings(mut s,args,names)? }
             let res = distribution(name, args, names)?
             if res is .Some(v) && !name.starts_with("r") {
                 let any_nan = false
@@ -2199,7 +2273,9 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
             let key = "${args[0].text(0)}.${args[1].text(0)}"
             if locate_binding(s,env,key).is_none() {
                 if registered_s3_method(mut s,key)? is .Some(fun) { return fun.clone() }
+                if base_symbol(key) { return lookup_symbol(mut s,2,key,true)? }
                 if io_flag(args,names,"optional",2,false) { return Value {} }
+                fail Error { message:"S3 method '$key' not found" }
             }
             return lookup_symbol(mut s,env,key,true)?
         }
@@ -2285,6 +2361,11 @@ priv fn environment_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value
 }
 
 priv fn rbind_column(a: Value, b: Value) -> Value fails { Error } {
+    if a.dim.len()==2 && b.dim.len()==2 {
+        let joined = bind_arrays([a.clone(),b.clone()],["",""],true)?
+        joined.classes = a.classes.clone()
+        return joined
+    }
     if a.classes.contains("factor") {
         let ordered = a.classes.contains("ordered") && b.classes.contains("ordered")
         let levels = a.levels.clone()

@@ -222,3 +222,25 @@ priv fn distances(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     }
     result
 }
+
+// data.matrix stores factor codes, unlike the display-oriented as.matrix.
+priv fn frame_number_matrix(x: Value) -> Value fails { Error } {
+    if !x.classes.contains("data.frame") { return as_data_matrix(x)? }
+    let rows = frame_rows(x)
+    let cols = x.items.len()
+    let _ = matrix_count([rows,cols])?
+    let result = Value { kind:.Integer,dim:[rows,cols] }
+    for src in x.items {
+        let col = if src.kind==.Character { grouped_factor(src,false)? } else { src.clone() }
+        if col.len()!=rows { fail Error { message:"invalid column length" } }
+        if !(col.kind is .Integer | .Logical) { result.kind = .Double }
+        let values = if col.is_numeric() { col.clone() } else { coerce_vector(col,.Double) }
+        for i in 0..rows {
+            if values.is_na(i) { append_na(mut result) } else { result.nums.push(values.numeric_at(i)) }
+        }
+    }
+    let labels = attribute(x,"row.names")
+    let rn = if labels.kind==.Character { labels.clone() } else { Value {} }
+    result.attrs.insert("dimnames",Value { kind:.List,items:[rn,vector_names(x)] })
+    result
+}

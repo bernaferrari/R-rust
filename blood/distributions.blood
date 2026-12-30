@@ -558,6 +558,8 @@ pub fn Law.invert_tol(law: Law, target: f64, lower: bool, discrete_tol: f64) -> 
         let center = lo + 0.5 * (hi - lo)
         let mid = if discrete { center.floor() } else { center }
         if mid == lo || mid == hi { break }
+        // qnchisq uses a relative tolerance on the quantile interval.
+        if law.family == .ChiSquare && law.ncp > 0.0 && hi-lo <= 1e-13*mid { return mid }
         let p = law.probability(mid, lower)
         if p.is_nan() { return p }
         if (lower && p >= target - tolerance) || (!lower && p <= target + tolerance) {

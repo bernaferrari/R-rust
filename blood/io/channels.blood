@@ -63,7 +63,7 @@ priv fn close_pipe(mut fs: Files, id: u64, entry: u64) -> Value fails { Error } 
         status = job.status
     }
     fs.entries[entry].bytes.clear()
-    if status == 0 { Value {} } else { integer(status) }
+    integer(status)
 }
 
 priv fn flush_pipe_streams(mut s: Runtime) fails { Error } {

@@ -113,7 +113,8 @@ priv fn linear_algebra(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     }
     let ans = pivoted_solve(a, move rhs, n, false)?
     if name == "solve" && argument(names, "b", 1).is_none() {
-        if a.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() == 2 {
+        if a.attrs.get_view("dimnames") is .Some(dn) && dn.items.len() == 2 &&
+            (dn.items[0].kind != .Null || dn.items[1].kind != .Null) {
             ans.attrs.insert("dimnames", Value { kind: .List, items: [dn.items[1].clone(), dn.items[0].clone()] })
         }
     }

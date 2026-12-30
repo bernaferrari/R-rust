@@ -3,8 +3,8 @@ namespace rblood
 // High-frequency base, utils, grDevices, and methods functions referenced
 // across standard R packages and conformance scripts.
 priv fn standard_extra_name(name: str) -> bool {
-    name is "demo" | "package.skeleton" | "pkgVignettes" | "getVignetteInfo" || cran_name(name) || progress_name(name) || name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
-        ".row_names_info" | ".set_row_names" | "list2DF" | "data.matrix" |
+    name is "demo" | "summaryRprof" | "package.skeleton" | "pkgVignettes" | "getVignetteInfo" || cran_name(name) || progress_name(name) || name is ".Deprecated" | ".Defunct" | ".NotYetUsed" | "chkDots" | "sweep" |
+        ".row_names_info" | ".set_row_names" | "list2DF" | "data.matrix" | "as.single" | "as.single.default" | "as.person" | "as.personList" |
         "sort.int" | "simplify2array" | "as.array" | "lower.tri" | "upper.tri" |
         "noquote" | "qr.solve" | "qr.X" | "is.qr" | "is.table" | "as.table" | "as.table.default" | "provideDimnames" | "data.class" |
         "determinant" | "provideDimnames" | "pmax.int" | "pmin.int" | "shQuote" |
@@ -36,6 +36,7 @@ priv fn standard_extra_name(name: str) -> bool {
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name == "summaryRprof" { return profile_summary(mut s.heap.files,args,names)? }
     if name == "demo" { return run_demo(mut s,env,args,names)? }
     if name == "package.skeleton" { return package_skeleton(mut s,args,names)? }
     if name == "pkgVignettes" { return package_vignettes(mut s,args,names)? }
@@ -321,7 +322,16 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             s.visible = false
             return Value {}
         }
-        "chkDots" => return Value {}
+        "chkDots" => {
+            let allowed = if argument(names,"allowed",std.u64.MAX) is .Some(i) { args[i].strings.clone() } else { [] }
+            let extra:Vec<str> = []
+            for key in names {
+                if !(key is "allowed" | "which.call") && !allowed.contains(key) { extra.push(key.clone()) }
+            }
+            warn_ignored_dots(mut s,env,extra)?
+            s.visible=false
+            return Value {}
+        }
         "noquote" => {
             if args.is_empty() { fail Error { message: "missing object" } }
             let out = args[0].clone()
@@ -399,24 +409,46 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         "as.numeric_version" => return package_versions(args[0], "numeric_version")?
         ".set_row_names" => {
             let n = internal_natural(args[0])?
-            let out = Value { kind: .Integer, nums: [std.f64.NAN, -(n.to_f64())] }
-            out.mark_na(0)
-            return out
+            return automatic_row_names(n)
         }
         ".row_names_info" => {
             let mode = if args.len() >= 2 { internal_natural(args[1])? } else { 1 }
             let rows = args[0].attrs.lookup("row.names") ?? Value {}
-            if mode == 0 { return rows }
-            let n = if rows.kind == .Integer && rows.len() == 2 && rows.is_na(0) { rows.numeric_at(1) } else { rows.len().to_f64() }
+            if mode > 2 { fail Error { message:"invalid 'type' argument" } }
+            // Tables store materialized 1:n indices for selection. The internal
+            // API reports the compact representation and a signed row count.
+            let automatic = rows.kind == .Integer
+            if automatic {
+                for i in 0..rows.len() {
+                    if rows.is_na(i) || rows.numeric_at(i) != (i+1).to_f64() { automatic=false; break }
+                }
+            }
+            if mode == 0 { return if automatic { automatic_row_names(rows.len()) } else { rows } }
+            let n = if automatic { -(rows.len().to_f64()) } else if rows.kind == .Integer && rows.len() == 2 && rows.is_na(0) { rows.numeric_at(1) } else { rows.len().to_f64() }
             return integer(if mode == 1 { n.to_i64() } else { n.abs().to_i64() })
         }
         "list2DF" => {
             if args.is_empty() || args[0].kind != .List { return build_data_frame([], [])? }
-            return build_data_frame(args[0].items.clone(), args[0].names.clone())?
+            let columns = args[0].items
+            let rows = if columns.is_empty() { 0u64 } else { columns[0].len() }
+            for column in columns { if column.len()!=rows { fail Error { message:"all variables should have the same length" } } }
+            let frame = Value { kind:.List,classes:["data.frame"],items:columns.clone(),names:args[0].names.clone() }
+            frame.attrs.insert("row.names",row_numbers(rows))
+            return frame
+        }
+        "as.person" | "as.personList" => {
+            if args.is_empty() { fail Error { message:"missing person" } }
+            return as_person_list(args[0])?
+        }
+        "as.single" | "as.single.default" => {
+            if args.is_empty() { fail Error { message:"missing vector" } }
+            let out = coerce_vector(args[0],.Double)
+            out.attrs.insert("Csingle",logical(true))
+            return out
         }
         "data.matrix" => {
             if args.is_empty() { fail Error { message: "missing frame" } }
-            return as_data_matrix(args[0])?
+            return frame_number_matrix(args[0])?
         }
         "lower.tri" | "upper.tri" => {
             let (nr, nc) = matrix_shape(args[0])?
@@ -482,17 +514,26 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             return out
         }
         "simplify2array" => {
-            if args.is_empty() || args[0].kind != .List { return args[0].clone() }
-            let x = args[0].clone()
-            if x.items.is_empty() { return Value { kind: .List } }
-            let len0 = x.items[0].len()
-            let uniform = true
-            for item in x.items { if item.len() != len0 { uniform = false; break } }
-            if !uniform || len0 == 0 { return x.clone() }
-            let flat = concatenate(x.items.clone(), [])?
-            if len0 > 1 { flat.dim = [len0, x.items.len()] }
-            else { flat.names = x.names.clone() }
-            return flat
+            if args.is_empty() { fail Error { message:"missing argument 'x'" } }
+            let x=args[0]
+            if x.kind!=.List || x.items.is_empty() { return x.clone() }
+            let higher=io_flag(args,names,"higher",1,true)
+            let width=x.items[0].len()
+            for item in x.items { if item.len()!=width { return x.clone() } }
+            if width<=1 && argument(names,"except",2) is .Some(i) {
+                let special=false
+                for j in 0..args[i].len() {
+                    if !args[i].is_na(j) && args[i].numeric_at(j)==width.to_f64() { special=true; break }
+                }
+                if !special {
+                    let flat=concatenate(x.items,[])?
+                    if flat.kind==.Null { return x.clone() }
+                    let dims=if higher { x.items[0].dim.clone() } else { [] }
+                    mapping_shape(mut flat,x.len(),width,dims,mapping_row_names(x.items[0],higher),vector_names(x))?
+                    return flat
+                }
+            }
+            return simplify_list(x,higher)?
         }
         "sweep" => {
             if args.len() < 3 { fail Error { message: "missing arguments to sweep" } }

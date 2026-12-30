@@ -1,0 +1,115 @@
+namespace rblood
+
+// Build a deterministic index from the archive contents. update_PACKAGES
+// uses the same full scan so deletions and replaced archives are visible
+// even when mtimes have the same resolution.
+priv fn repository_index(mut s: Runtime, update: bool, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let dir = canonical(s.heap.files,io_string(args,names,"dir",0,"."))
+    let kind = io_string(args,names,"type",2,"source")
+    if kind != "source" { fail Error { message:"unsupported repository type '$kind'" } }
+    let latest = io_flag(args,names,"latestOnly",if update {4} else {6},true)
+    let filenames = io_flag(args,names,"addFiles",if update {5} else {7},false)
+    let dry = update && io_flag(args,names,"dryrun",8,false)
+    let unpacked = !update && io_flag(args,names,"unpacked",4,false)
+    let keys: Vec<str> = ["Package","Version","Priority","Depends","Imports","LinkingTo","Suggests","Enhances","License",
+        "License_is_FOSS","License_restricts_use","OS_type","Archs","MD5sum","NeedsCompilation"]
+    if argument(names,"fields",1) is .Some(i) {
+        for key in args[i].strings { if !keys.contains(key) { keys.push(key.clone()) } }
+    }
+    if filenames && !keys.contains("File") { keys.push("File") }
+    let versions: Map<str,str> = Map.new()
+    let records: Vec<Map<str,str>> = []
+    for path in tar_collect(s.heap.files,dir)? {
+        if path == dir || std.path.join(dir,gnu_basename(path))!=path { continue }
+        let .Some(id) = entry_id(s.heap.files,path) else { continue }
+        let row: Map<str,str> = Map.new()
+        if unpacked {
+            if !directory_exists(s.heap.files,path) || entry_id(s.heap.files,"$path/DESCRIPTION").is_none() { continue }
+            row = package_description(s.heap.files,path)?
+        } else {
+            if !path.ends_with(".tar.gz") || s.heap.files.entries[id].directory { continue }
+            let scratch = Files {}
+            let root = unpack_source(mut scratch,s.heap.files.entries[id].bytes)?
+            row = package_description(scratch,root)?
+            row.insert("MD5sum",md5_hex(s.heap.files.entries[id].bytes))
+        }
+        let .Some(pkg) = row.lookup("Package") else { fail Error { message:"missing package name in '$path'" } }
+        let .Some(version) = row.lookup("Version") else { fail Error { message:"missing version in '$path'" } }
+        if !versions.contains(pkg) || package_version_satisfies(version,">",versions.lookup(pkg) ?? "")? {
+            versions.insert(pkg.clone(),version.clone())
+        }
+        if filenames { row.insert("File",gnu_basename(path)) }
+        records.push(move row)
+    }
+    let text = ""
+    let n:i64 = 0
+    for row in records {
+        if latest && versions.lookup(row.lookup("Package") ?? "")!=row.lookup("Version") { continue }
+        if n>0 { text.push("\n") }
+        for key in keys {
+            if row.lookup(key) is .Some(value) { write_dcf_field(mut text,key,value,"    ",72,false)? }
+        }
+        n+=1
+    }
+    if !dry {
+        let table = read_package_dcf(text,[],[])?
+        let staged = s.heap.files.clone()
+        file_cat(mut staged,"$dir/PACKAGES",text,false)?
+        let gzip = write_target(mut staged,"$dir/PACKAGES.gz",false)?
+        staged.entries[gzip].bytes=std.compress.gzip.compress(std.bytes.of_str(text))
+        let rds = write_target(mut staged,"$dir/PACKAGES.rds",false)?
+        staged.entries[rds].bytes=encode_r(table,3,false,true,false)?
+        s.heap.files = move staged
+    }
+    s.visible=false
+    integer(n)
+}
+
+priv fn available_packages(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let paths = if argument(names,"contriburl",0) is .Some(i) { args[i].strings.clone() }
+        else if argument(names,"repos",5) is .Some(j) { args[j].strings.clone() }
+        else { fail Error { message:"a local repository URL is required" } }
+    let text = ""
+    for url in paths {
+        if url.contains("://") && !url.starts_with("file://") { fail Error { message:"only file repositories are supported" } }
+        let root = if url.starts_with("file://") { url[7..].clone() } else { url.clone() }
+        let suffix = if argument(names,"contriburl",0).is_some() { "" } else { "/src/contrib" }
+        let path = "$root$suffix/PACKAGES"
+        for record in file_text(s.heap.files,path)?.split("\n\n") {
+            if record.trim().is_empty() { continue }
+            text.push("${record.trim()}\nRepository: $url$suffix\n\n")
+        }
+    }
+    let out = read_package_dcf(text,[],[])?
+    if out.dim[0]==0 { return out }
+    let fields = axis_labels(out,1)
+    let pi = name_index(fields,"Package",false)
+    let vi = name_index(fields,"Version",false)
+    if pi>=out.dim[1] || vi>=out.dim[1] { fail Error { message:"invalid PACKAGES index" } }
+    let rows = Value { kind:.Character }
+    let best:Map<str,str> = Map.new()
+    let filter = if argument(names,"filters",4) is .Some(i) { args[i].kind==.Null || args[i].strings.contains("duplicates") } else { true }
+    for i in 0..out.dim[0] {
+        let key = out.text(pi*out.dim[0]+i)
+        let ver = out.text(vi*out.dim[0]+i)
+        if !best.contains(key) || package_version_satisfies(ver,">",best.lookup(key) ?? "")? { best.insert(key.clone(),ver) }
+        rows.strings.push(move key)
+    }
+    out.attrs.insert("dimnames",Value { kind:.List,items:[rows.clone(),Value { kind:.Character,strings:fields.clone() }] })
+    if !filter { return out }
+    let keep:Vec<u64> = []
+    for i in 0..out.dim[0] {
+        if best.lookup(rows.text(i))==.Some(out.text(vi*out.dim[0]+i)) {
+            let _ = best.remove(rows.text(i))
+            keep.push(i)
+        }
+    }
+    frame_column_rows(out,keep)?
+}
+
+test "local source repository refresh preserves all versions on request and drops deleted archives" {
+    let s = Session.new()
+    let _ = s.run("dir.create('src');for(v in c('1.9','1.10')) {writeLines(c('Package: idxTest',paste('Version:',v)),'src/DESCRIPTION');stopifnot(system('R CMD build src')==0)}")?
+    let _ = s.run("stopifnot(tools::write_PACKAGES('.',addFiles=TRUE)==1,available.packages('.')['idxTest','Version']=='1.10',file.exists('PACKAGES.rds'),file.exists('PACKAGES.gz'));tools::update_PACKAGES('.',latestOnly=FALSE);stopifnot(nrow(available.packages('.',filters=list()))==2)")?
+    let _ = s.run("unlink('idxTest_1.10.tar.gz');tools::update_PACKAGES('.');stopifnot(available.packages('.')['idxTest','Version']=='1.9')")?
+}

@@ -1,0 +1,127 @@
+namespace rblood
+
+// Store a repeated value as a run, including a null-filled list. The
+// descriptor is validated by the same registry used during deserialization.
+priv fn constant_runs(data: Value, n: u64) -> Value fails { Error } {
+    let .Some(key) = run_class_name(data.kind) else { fail Error { message:"unsupported long vector type" } }
+    let .Some(cls) = run_classes().lookup(alt_class_key("rblood",key)) else { fail Error { message:"missing run class" } }
+    custom_vector(cls,Value { kind:.List,items:[number(n.to_f64()),data.clone()] })?
+}
+
+priv fn list_run_count(x: Value) -> Result<u64,Error> { checked_runs(x,.List) }
+priv fn list_run(x: Value, i: u64) -> Value { x.items[1].at(run_index(x,i)) }
+
+// Splice one replacement into immutable runs. O(number of runs) storage
+// keeps aliases independent even when the subscript exceeds INT_MAX.
+priv fn replace_run(x: Value, sub: Value, value: Value) -> Option<Value> fails { Error } {
+    let .Some(v) = x.custom else { return .None }
+    if v.cls.package!="rblood" || x.kind==.List || value.kind!=x.kind || value.len()!=1 ||
+        sub.len()!=1 || !(sub.kind is .Double | .Integer) || sub.is_na(0) { return .None }
+    let pos = sub.numeric_at(0).trunc()
+    if !pos.is_finite() || pos<1.0 || pos>v.count.to_f64() { return .None }
+    let state = v.data[0]
+    let at = run_index(state,pos.to_u64()-1)
+    let ends = Value { kind:.Double }
+    let values = Value { kind:x.kind }
+    for j in 0..state.items[0].len() {
+        let end = state.items[0].numeric_at(j)
+        if j==at {
+            let start = if j==0 { 0.0 } else { state.items[0].numeric_at(j-1) }
+            if pos-1.0>start {
+                ends.nums.push(pos-1.0)
+                append_element(mut values,state.items[1],j)
+            }
+            ends.nums.push(pos)
+            append_element(mut values,value,0)
+            if pos==end { continue }
+        }
+        ends.nums.push(end)
+        append_element(mut values,state.items[1],j)
+    }
+    let fresh = custom_vector(v.cls,Value { kind:.List,items:[move ends,move values] })?
+    let out = x.clone()
+    out.custom = fresh.custom
+    .Some(move out)
+}
+
+priv fn join_runs(args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    if args.is_empty() { return .None }
+    let kind = args[0].kind
+    let .Some(key) = run_class_name(kind) else { return .None }
+    let total: u64 = 0
+    let pieces: u64 = 0
+    for i in 0..args.len() {
+        let x = args[i]
+        if !names[i].is_empty() || kind!=x.kind || !x.classes.is_empty() || x.s4 || !x.names.is_empty() || x.attrs.contains("names") || x.len()>XLEN_LIMIT-total { return .None }
+        total += x.len()
+        if x.custom is .Some(v) {
+            if v.cls.package!="rblood" { return .None }
+            pieces += v.data[0].items[0].len()
+        } else { pieces += x.len() }
+        if pieces>MAX_LENGTH { return .None }
+    }
+    if total<=MAX_LENGTH { return .None }
+    let ends = Value { kind:.Double }
+    let items = Value { kind }
+    let offset = 0u64
+    for x in args {
+        if x.custom is .Some(v) {
+            let state = v.data[0]
+            for j in 0..state.items[0].len() {
+                ends.nums.push(offset.to_f64()+state.items[0].numeric_at(j))
+                append_element(mut items,state.items[1],j)
+            }
+        } else {
+            for j in 0..x.len() {
+                ends.nums.push((offset+j+1).to_f64())
+                append_element(mut items,x,j)
+            }
+        }
+        offset += x.len()
+    }
+    let .Some(cls) = run_classes().lookup(alt_class_key("rblood",key)) else { return .None }
+    .Some(custom_vector(cls,Value { kind:.List,items:[move ends,move items] })?)
+}
+
+priv fn repeated_raw_length(x: Value) -> Result<u64,Error> {
+    if x.kind!=.List || x.items.len()!=2 || x.items[0].kind!=.Raw || x.items[0].len()==0 ||
+        x.items[1].kind!=.Double || x.items[1].len()!=1 || x.items[1].is_na(0) {
+        return .Err(Error { message:"invalid raw pattern" })
+    }
+    let n = x.items[1].numeric_at(0)
+    if !n.is_finite() || n<0.0 || n>XLEN_LIMIT.to_f64() || n!=n.trunc() { return .Err(Error { message:"invalid raw pattern length" }) }
+    .Ok(n.to_u64())
+}
+
+priv fn repeated_raw(x: Value, i: u64) -> u8 { x.items[0].numeric_at(i%x.items[0].len()).to_u8() }
+
+priv fn long_vector_operation(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fails { Error } {
+    if args.is_empty() { return .None }
+    let x = args[0]
+    if name=="c" { return join_runs(args,names)? }
+    if (name is "rep" | "rep.int" | "rep_len") && args.len()==2 && x.len()==1 && x.classes.is_empty() &&
+        x.names.is_empty() && !x.s4 && !x.is_reference() && x.custom.is_none() && args[1].is_numeric() &&
+        args[1].len()==1 && !args[1].is_na(0) && args[1].numeric_at(0)>MAX_LENGTH.to_f64() && run_class_name(x.kind).is_some() {
+        let n = compact_count(args[1].numeric_at(0))?
+        let data = Value { kind:x.kind }
+        append_element(mut data,x,0)
+        return .Some(constant_runs(data,n)?)
+    }
+    if x.custom.is_none() { return .None }
+    if (name is "[<-" | "[[<-") && args.len()==3 { return replace_run(x,args[1],args[2])? }
+    if (name is "[" | ".subset") && args.len()==2 && coordinate_matrix(x,args[1]) {
+        let out = Value { kind:x.kind }
+        for i in coordinate_indices(x,args[1])? {
+            if i==NA_INDEX { append_na(mut out) }
+            else { append_element(mut out,x,i) }
+        }
+        return .Some(move out)
+    }
+    .None
+}
+
+test "long vectors use runs for reductions and copy only changed runs on assignment" {
+    let s = Session.new()
+    let _ = s.run("x <- rep.int(2147483647L,2^24);stopifnot(is.integer(x),sum(x)==2^55-2^24);a <- raw(2^31);b <- a;b[[2^31]] <- as.raw(7);b[10] <- as.raw(1);stopifnot(b[10]==as.raw(1),b[2^31]==as.raw(7),a[2^31]==as.raw(0))")?
+    let _ = s.run("n <- 2^31+1;z <- integer(n);names(z) <- c(letters,rep('xx',n-26));stopifnot(length(names(z))==n,tail(names(z),1)=='xx');m <- matrix(as.raw(1:2),2,2^30);stopifnot(m[cbind(2.5,2^30)]==as.raw(2))")?
+}

@@ -293,6 +293,10 @@ priv fn count_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails 
         let method = if corrected { "McNemar's Chi-squared test with continuity correction" } else { "McNemar's Chi-squared test" }
         return chi_test(method,"McNemar's chi-squared",value,(n*(n-1)).to_f64()/2.0)
     }
+    if x.dim.len()==3 && x.dim[0]>=2 && x.dim[1]>=2 && x.dim[2]>0 &&
+       (x.dim[0]>2 || x.dim[1]>2) && matrix_count(x.dim)?==x.len() {
+        return generalized_cmh(x)?
+    }
     if x.dim.len() != 3 || x.dim[0] != 2 || x.dim[1] != 2 || x.dim[2] == 0 || matrix_count(x.dim)? != x.len() {
         fail Error { message: "a 2 by 2 by K table is required" }
     }
@@ -452,4 +456,54 @@ priv fn two_rate_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fail
     add_interval(mut fit,options,factor*lo/(1.0-lo),factor*hi/(1.0-hi))
     add_alternative(mut fit,options.side,named_stat("rate ratio",ratio))
     fit
+}
+
+// Generalized Cochran-Mantel-Haenszel statistic. Keep one row and
+// column out of the system because the margins are fixed. The product
+// of the two margin covariance terms can overflow even for small tables,
+// so all counts enter the computation as doubles.
+priv fn generalized_cmh(x: Value) -> Value fails { Error } {
+    let nr = x.dim[0]
+    let nc = x.dim[1]
+    let df = (nr-1)*(nc-1)
+    let covariance = empty_vector(.Double,matrix_count([df,df])?)
+    let delta = empty_vector(.Double,df)
+    for k in 0..x.dim[2] {
+        let rows: Vec<f64> = Vec.filled(nr,0.0)
+        let cols: Vec<f64> = Vec.filled(nc,0.0)
+        let total: f64 = 0.0
+        let start = nr*nc*k
+        for j in 0..nc {
+            for i in 0..nr {
+                let v = x.numeric_at(start+i+nr*j)
+                rows[i] += v
+                cols[j] += v
+                total += v
+            }
+        }
+        if total<=1.0 { fail Error { message:"sample size in each stratum must be > 1" } }
+        let normalizer = total*total*(total-1.0)
+        for p in 0..df {
+            let i = p%(nr-1)
+            let j = p/(nr-1)
+            delta.nums[p] += x.numeric_at(start+i+nr*j)-rows[i]*cols[j]/total
+            for q in 0..df {
+                let r = q%(nr-1)
+                let c = q/(nr-1)
+                let a = rows[i]*((if i==r { total } else { 0.0 })-rows[r])
+                let b = cols[j]*((if j==c { total } else { 0.0 })-cols[c])
+                covariance.nums[p+df*q] += a*b/normalizer
+            }
+        }
+    }
+    let solution = pivoted_solve(covariance,delta.clone(),df,false)?
+    let value: f64 = 0.0
+    for p in 0..df { value += delta.nums[p]*solution.nums[p] }
+    chi_test("Cochran-Mantel-Haenszel test","Cochran-Mantel-Haenszel M^2",value,df.to_f64())
+}
+
+test "generalized CMH uses full precision margins and multivariate strata preserve response columns" {
+    let s = Session.new()
+    let _ = s.run("t <- mantelhaen.test(array(c(2,3,4,2,3,4),c(2,3,1))); stopifnot(abs(t[[1]] - .9534392)<1e-7, t[[2]]==2)")?
+    let _ = s.run("z <- data.frame(first=rep(3,10),second=rep(5,10));cf <- coef(aov(cbind(first,second) ~ 1 + Error(1),data=z))[[1]];stopifnot(identical(colnames(cf),names(z)),abs(cf-c(3,5))<1e-10)")?
 }

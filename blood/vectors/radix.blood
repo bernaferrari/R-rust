@@ -16,6 +16,7 @@ priv fn parse_radix(s: str, base: u64) -> f64 fails { Error } {
 
 priv fn radix_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if name.ends_with("roman") || x.classes.contains("roman") { return roman_vector(x,name=="as.roman")? }
     let hex = name.ends_with("hexmode") || x.classes.contains("hexmode")
     let base: u64 = if hex { 16 } else { 8 }
     if name == "as.hexmode" || name == "as.octmode" {
@@ -92,7 +93,7 @@ priv fn drop_trailing_zeros_text(s: str) -> str {
 }
 
 priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let x = args[0]
+    let x = args[argument(names,"x",0) ?? 0]
     let result = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
     if name == "prettyNum" {
         let options = vector_format_options(args, names)?
@@ -110,7 +111,8 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
     if !(mode is "s" | "e" | "f" | "E" | "g" | "G" | "fg" | "d" | "i") { fail Error { message: "'format' must be one of {\"f\",\"e\",\"E\",\"g\",\"G\", \"fg\", \"s\"}" } }
     let digits = checked_length(numeric_arg(args, names, "digits", 1, if mode == "d" { 0.0 } else { 4.0 }))?
     let flags = string_arg(args, names, "flag", 4, "")
-    let w = numeric_arg(args, names, "width", 2, (digits+1).to_f64())
+    let w = numeric_arg(args,names,"width",2,if argument(names,"digits",1).is_none() { 1.0 } else { (digits+1).to_f64() })
+    if w==0.0 { w=digits.to_f64() }
     let width = checked_length(w.abs())?
     if width > 8192 || digits > 18 { fail Error { message: "invalid field width or precision" } }
     if mode == "fg" {
@@ -182,7 +184,7 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         let big_iv = std.num.max(1u64, checked_length(numeric_arg(args, names, "big.interval", std.u64.MAX, 3.0))?)
         for i in 0..result.strings.len() {
             if x.is_na(i) { continue }
-            let raw = result.strings[i]
+            let raw = result.strings[i].trim().clone()
             let pt = raw.find(".") ?? raw.len()
             let start: u64 = if raw.starts_with("-") || raw.starts_with("+") { 1 } else { 0 }
             let out = if start == 1 { raw[0..1].clone() } else { "" }
@@ -194,8 +196,84 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
                 out.push(dec)
                 out.push(raw[pt + 1..raw.len()])
             }
+            if out.char_count()<width {
+                let pad = " ".repeat(width-out.char_count())
+                if w<0.0 || flags.contains("-") { out.push(pad) } else { out="${pad}${out}" }
+            }
             result.strings[i] = move out
         }
     }
+    if argument(names,"zero.print",std.u64.MAX) is .Some(k) && args[k].kind!=.Null && x.is_numeric() {
+        if args[k].len()!=1 || !(args[k].kind is .Character | .Logical) { fail Error { message:"invalid 'zero.print'" } }
+        let label=if args[k].kind==.Logical { if condition_true(args[k])? { "0" } else { " " } } else { args[k].text(0) }
+        let replace=io_flag(args,names,"replace.zero",std.u64.MAX,true)
+        for i in 0..x.len() {
+            if x.is_na(i) || x.numeric_at(i)!=0.0 { continue }
+            let available=result.strings[i].char_count()
+            let mark=label.clone()
+            if !replace && mark.char_count()>available {
+                mark=""
+                for ch in label.chars() { if mark.char_count()>=available { break }; mark.push(std.text.from_scalar(ch)) }
+            }
+            let pad=if available>mark.char_count() { " ".repeat(available-mark.char_count()) } else { "" }
+            result.strings[i]=if w<0.0 { "$mark$pad" } else { "$pad$mark" }
+        }
+    }
     result
+}
+
+priv fn roman_string(number: u64) -> str {
+    let n = number
+    let out = ""
+    for part in [(1000u64,"M"),(900,"CM"),(500,"D"),(400,"CD"),(100,"C"),(90,"XC"),(50,"L"),
+                 (40,"XL"),(10,"X"),(9,"IX"),(5,"V"),(4,"IV"),(1,"I")] {
+        while n>=part.0 { out.push(part.1); n-=part.0 }
+    }
+    out
+}
+
+priv fn roman_integer(text: str) -> u64 {
+    let decimal = std.num.parse_u64_radix(text,10) ?? 0
+    if decimal>0 { return decimal }
+    let upper = std.text.upper(text)
+    let value:u64 = 0
+    let prev:u64 = 0
+    for ch in upper.chars() {
+        let unit:u64 = match ch {
+            'M' => 1000
+            'D' => 500
+            'C' => 100
+            'L' => 50
+            'X' => 10
+            'V' => 5
+            'I' => 1
+            _ => return 0
+        }
+        value+=unit
+        if prev<unit { value-=2*prev }
+        prev=unit
+        if value>4999 { return 0 }
+    }
+    if roman_string(value)==upper { value } else { 0 }
+}
+
+priv fn roman_vector(x: Value, convert: bool) -> Value fails { Error } {
+    if !(x.kind is .Character | .Double | .Logical | .Integer) { fail Error { message:"cannot coerce 'x' to roman" } }
+    let out = Value { kind:if convert {.Integer} else {.Character}, names:x.names.clone(), dim:x.dim.clone() }
+    if convert { out.classes=["roman"] }
+    for i in 0..x.len() {
+        if x.is_na(i) { append_na(mut out); continue }
+        let n = if x.kind==.Character { roman_integer(x.text(i)) }
+            else if x.numeric_at(i)>=1.0 && x.numeric_at(i)<5000.0 { x.numeric_at(i).to_u64() } else { 0 }
+        if n==0 || n>4999 { append_na(mut out) }
+        else if convert { out.nums.push(n.to_f64()) }
+        else { out.strings.push(roman_string(n)) }
+    }
+    out
+}
+
+test "short coercions respect decimal options and formatting respects individual widths" {
+    let s = Session.new()
+    let _ = s.run("op <- options(scipen=-5,OutDec=','); x <- as.character(123.456);options(op); stopifnot(identical(x,'1,23456e+02'),identical(formatC(c(0,1,.01),zero.print='<tol'),c('<tol','1','0.01')))")?
+    let _ = s.run("a <- array(c(3,1),2,dimnames=list(c('x','y')));stopifnot(identical(names(sort.int(a)),c('y','x')),identical(sort.int(1:3,decreasing='TRUE'),3:1))")?
 }

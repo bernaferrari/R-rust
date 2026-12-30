@@ -153,6 +153,10 @@ priv enum Payload {
 
 priv struct HeapCell {
     serial: u64
+    // Guest vector identity may survive a replacement. The physical
+    // allocation serial always remains unique for stale-handle checks.
+    vector_identity: u64 = 0
+    vector_capacity: u64 = 0
     kind: Sexptype
     payload: Payload
     cells: u64

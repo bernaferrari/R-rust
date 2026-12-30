@@ -25,21 +25,11 @@ priv fn snapshot_cost(heap: SexpHeap, x: Sexp, depth: u64, mut known: Map<u64,u6
         if size == std.u64.MAX { fail Error { message: "cyclic object requires the SEXP graph API" } }
         return size
     }
-    let words = VALUE_WORDS
-    let recursive = false
-    if heap.metadata.get_view(x.slot) is .Some(meta) {
-        recursive = true
-        known.insert(x.slot,std.u64.MAX)
-        snapshot_text(mut words,meta.shape.names)?
-        snapshot_text(mut words,meta.shape.classes)?
-        snapshot_text(mut words,meta.shape.levels)?
-        snapshot_text(mut words,meta.shape.strings)?
-        for key in meta.attrs.keys_view() {
-            if meta.attrs.lookup(key) is .Some(child) {
-                expansion_add(mut words,snapshot_cost(heap,child,depth+1,mut known)?)?
-            }
-        }
+    if depth>=LIST_STACK_DEPTH && heap.slots[x.slot-1].kind==.Vector && heap.slots[x.slot-1].payload is .Children(nodes) && !nodes.is_empty() {
+        return snapshot_list_cost(heap,x,depth,mut known)?
     }
+    let words = snapshot_header(heap,x,depth,mut known)?
+    let recursive = heap.metadata.contains(x.slot)
     let cell = heap.slots[x.slot-1]
     match cell.payload {
         .Children(children) => {
@@ -72,5 +62,22 @@ priv fn snapshot_cost(heap: SexpHeap, x: Sexp, depth: u64, mut known: Map<u64,u6
         _ => expansion_add(mut words,cell.cells)?
     }
     if recursive { known.insert(x.slot,words) }
+    words
+}
+
+priv fn snapshot_header(heap: SexpHeap,x: Sexp,depth: u64,mut known: Map<u64,u64>) -> u64 fails { Error } {
+    let words = VALUE_WORDS
+    if heap.metadata.get_view(x.slot) is .Some(meta) {
+        known.insert(x.slot,std.u64.MAX)
+        snapshot_text(mut words,meta.shape.names)?
+        snapshot_text(mut words,meta.shape.classes)?
+        snapshot_text(mut words,meta.shape.levels)?
+        snapshot_text(mut words,meta.shape.strings)?
+        for key in meta.attrs.keys_view() {
+            if meta.attrs.lookup(key) is .Some(child) {
+                expansion_add(mut words,snapshot_cost(heap,child,depth+1,mut known)?)?
+            }
+        }
+    }
     words
 }

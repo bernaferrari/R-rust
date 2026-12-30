@@ -5,6 +5,8 @@ priv struct Connection {
     mode: str
     entry: Option<u64> = .None
     position: u64 = 0
+    inactive_position: u64 = 0
+    writing: bool = false
     closed: bool = false
     text: bool = false
     raw: bool = false
@@ -19,6 +21,16 @@ priv struct Connection {
     encoding: str = "UTF-8"
     compressed: bool = false
     backing: Option<u64> = .None
+}
+
+// A file opened for update has independent read and write positions.
+// Raw and queued connections keep their own, single stream semantics.
+priv fn select_file_cursor(mut con: Connection, writing: bool) {
+    if con.codec!="file" || !con.mode.contains("+") || con.writing==writing { return }
+    let position = con.position
+    con.position = con.inactive_position
+    con.inactive_position = position
+    con.writing = writing
 }
 
 priv fn handle(fs: Files, v: Value) -> u64 fails { Error } {
@@ -83,7 +95,10 @@ priv fn open_connection(mut fs: Files, id: u64, mode: str) fails { Error } {
         fs.entries.push(FileEntry { bytes })
     }
     fs.connections[id].mode = mode.clone()
-    fs.connections[id].position = if append { fs.entries[target].bytes.len() } else { 0 }
+    let end = if append { fs.entries[target].bytes.len() } else { 0u64 }
+    fs.connections[id].writing = !connection_can_read(mode)
+    fs.connections[id].position = if fs.connections[id].writing { end } else { 0 }
+    fs.connections[id].inactive_position = if fs.connections[id].writing { 0 } else { end }
     fs.connections[id].entry = .Some(target)
 }
 
@@ -178,8 +193,12 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
     Value {}
 }
 
+// Guest file storage is byte-addressed. Its bound includes terminators,
+// independently of the maximum number of elements in a dense R vector.
+priv const MAX_CONNECTION_BYTES: u64 = 64 * 1024 * 1024
+
 priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
-    if data.len() > MAX_LENGTH { fail Error { message: "connection output too large" } }
+    if data.len() > MAX_CONNECTION_BYTES { fail Error { message: "connection output too large" } }
     let offset: u64 = 0
     let handle_id: Option<u64> = .None
     let target = if con.kind == .Character {
@@ -198,6 +217,7 @@ priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
         if fs.connections[id].outgoing is .Some(outgoing) {
             return queued_write(mut fs,outgoing,data)?
         }
+        select_file_cursor(mut fs.connections[id],true)
         offset = if mode.starts_with("a") || fs.connections[id].text {
             fs.entries[index].bytes.len()
         } else { fs.connections[id].position }
@@ -205,7 +225,7 @@ priv fn write_data(mut fs: Files, con: Value, data: Vec<u8>) fails { Error } {
         index
     }
     if fs.entries[target].queue { return queued_write(mut fs,target,data)? }
-    if offset > MAX_LENGTH || data.len() > MAX_LENGTH-offset { fail Error { message: "connection output too large" } }
+    if offset > MAX_CONNECTION_BYTES || data.len() > MAX_CONNECTION_BYTES-offset { fail Error { message: "connection output too large" } }
     let size = fs.entries[target].bytes.len()
     if offset + data.len() > size { fs.entries[target].bytes.reserve(offset + data.len() - size) }
     while fs.entries[target].bytes.len() < offset { fs.entries[target].bytes.push(0) }
@@ -237,6 +257,7 @@ priv fn read_cursor(mut fs: Files, con: Value) -> ReadCursor fails { Error } {
     let mode = fs.connections[id].mode
     if !mode.starts_with("r") && !mode.contains("+") { fail Error { message: "cannot read from this connection" } }
     let .Some(entry) = fs.connections[id].entry else { fail Error { message: "invalid connection" } }
+    select_file_cursor(mut fs.connections[id],false)
     let position = if fs.entries[entry].queue { fs.entries[entry].head } else { fs.connections[id].position }
     ReadCursor { entry, handle_id: .Some(id), offset: std.num.min(position,fs.entries[entry].bytes.len()) }
 }

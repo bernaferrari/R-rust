@@ -169,7 +169,14 @@ priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
             let fields = args.clone()
             for i in 0..x.items.len() {
                 fields[0] = x.items[i].clone()
-                frame.items[i] = format_vector("format",fields,names)?
+                if fields[0].kind==.Character && fields[0].classes.contains("AsIs") {
+                    let col = fields[0].clone()
+                    for j in 0..col.len() { if col.is_na(j) { col.strings[j]="NA" } }
+                    col.na.clear()
+                    frame.items[i] = move col
+                } else {
+                    frame.items[i] = format_vector("format",fields,names)?
+                }
             }
             frame.attrs.insert("row.names",coerce_vector(attribute(x,"row.names"),.Character))
             frame.classes = ["data.frame"]

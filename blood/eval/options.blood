@@ -64,6 +64,12 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
                     (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
                 value = integer(n)
             }
+            if key == "OutDec" {
+                if value.kind != .Character || value.len() != 1 || value.is_na(0) {
+                    fail Error { message: "invalid 'OutDec' parameter" }
+                }
+                if value.text(0).char_count() != 1 { signal(mut s,"warning","'OutDec' must be a string of one character")? }
+            }
             if key == "catch.script.errors" {
                 if value.kind != .Logical || value.len() != 1 || value.is_na(0) {
                     fail Error { message: "invalid 'catch.script.errors' parameter" }
@@ -93,7 +99,7 @@ priv fn equal_mode_name(v: Value) -> str {
     }
 }
 
-priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let idx_a: Option<u64> = .None
     let idx_b: Option<u64> = .None
     for i in 0..names.len() {
@@ -125,7 +131,7 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         let sub_args = args.clone()
         sub_args[ia] = move ca
         sub_args[ib] = move cb
-        return equal_values(sub_args, names)?
+        return equal_values(s,sub_args, names)?
     }
     if (a.kind == .List) != (b.kind == .List) || ((a.kind is .Closure | .Builtin) != (b.kind is .Closure | .Builtin)) {
         let msgs: Vec<str> = []
@@ -146,6 +152,13 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     }
     let check = math_flag(args, names, "check.attributes", true)?
     if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    if check && a.attrs.lookup("srcfile") is .Some(left) && b.attrs.lookup("srcfile") is .Some(right) && !same_value(left,right) {
+        let from = srcfile_value(s,left,"filename")?
+        let to = srcfile_value(s,right,"filename")?
+        if !same_value(from,to) {
+            return string("Attributes: < Component \"srcfile\": Component \"filename\": 1 string mismatch >")
+        }
+    }
     if check && (a.s4 || b.s4) {
         let keys_a: Vec<str> = []
         for k in a.attrs.keys_view() { keys_a.push(k.clone()) }
@@ -159,7 +172,7 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
             let sub_args = args.clone()
             sub_args[ia] = a.attrs.lookup(k) ?? Value {}
             sub_args[ib] = b.attrs.lookup(k) ?? Value {}
-            let res = equal_values(sub_args, names)?
+            let res = equal_values(s,sub_args, names)?
             if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
                 for m in 0..res.len() { attr_msgs.push("Attributes: < Component \"$k\": ${res.text(m)} >") }
             }
@@ -172,7 +185,7 @@ priv fn equal_values(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
             let sub_args = args.clone()
             sub_args[ia] = a.items[i].clone()
             sub_args[ib] = b.items[i].clone()
-            let res = equal_values(sub_args, names)?
+            let res = equal_values(s,sub_args, names)?
             if !(res.kind == .Logical && res.len() == 1 && !res.is_na(0) && res.nums[0] != 0.0) {
                 let nm = a.names.get_cloned(i) ?? ""
                 let prefix = if nm.is_empty() { "Component ${i + 1}: " } else { "Component \"$nm\": " }

@@ -11,6 +11,15 @@ priv fn grouped_factor(x: Value, drop: bool) -> Value fails { Error } {
 priv fn factor_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if name == "factor" || name == "ordered" { return make_factor(args, names, name == "ordered")? }
     if args.is_empty() { fail Error { message: "missing factor argument" } }
+    if name == ".valid.factor" {
+        let lev = attribute(args[0],"levels")
+        if lev.kind != .Character { return string("factor levels must be \"character\"") }
+        let seen: Set<str> = Set.new()
+        for i in 0..lev.len() {
+            if !seen.insert(match_key(lev,i,.Character)) { return string("duplicated level [${i+1}] in factor") }
+        }
+        return logical(true)
+    }
     if name == "addNA" {
         let f = grouped_factor(args[0], false)?
         if io_flag(args, names, "ifany", 1, false) && !f.na.contains(true) { return f }

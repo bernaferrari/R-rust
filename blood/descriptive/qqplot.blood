@@ -1,0 +1,161 @@
+namespace rblood
+
+// Compute the critical value on the support of the two-sample statistic.
+// Tied observations must advance both empirical distributions together.
+priv fn qq_critical(mut rng: Random, x: Vec<f64>, y: Vec<f64>, level: f64, options: Value) -> f64 fails { Error } {
+    let n=x.len()
+    let m=y.len()
+    let exact=io_flag(options.items,options.names,"exact",std.u64.MAX,n*m<10000)
+    let simulate=io_flag(options.items,options.names,"simulate.p.value",std.u64.MAX,false)
+    let ends=Vec.filled<bool>(n+m+1,false)
+    let blocks:Vec<u64> = []
+    if exact || simulate {
+        let i:u64=0
+        let j:u64=0
+        while i<n || j<m {
+            let start=i+j
+            let v=if j==m || (i<n && x[i]<y[j]) { x[i] } else { y[j] }
+            while i<n && x[i]==v { i+=1 }
+            while j<m && y[j]==v { j+=1 }
+            ends[i+j]=true
+            blocks.push(i+j-start)
+        }
+    }
+    if simulate {
+        let draws=checked_count(math_arg(options.items,options.names,"B",std.u64.MAX,2000.0)?)?
+        if draws==0 { fail Error { message:"'B' must be positive" } }
+        let values=smirnov_draws(mut rng,draws,move blocks,n,m,.Both)?
+        sample_sort(mut values.nums)
+        let k=std.num.max(1u64,(draws.to_f64()*level).ceil().to_u64())
+        return values.nums[std.num.min(draws,k)-1]
+    }
+    let scale=(n*m).to_f64()
+    let grid:Vec<f64> = []
+    if n*m<10000 {
+        let support:Set<u64> = Set.new()
+        for i in 0..=n {
+            for j in 0..=m {
+                let delta=if i*m>=j*n { i*m-j*n } else { j*n-i*m }
+                if support.insert(delta) { grid.push(delta.to_f64()/scale) }
+            }
+        }
+        sample_sort(mut grid)
+    } else { grid=Vec.from_fn<f64>(10001) { k => k.to_f64()/10001.0 } }
+    let lo:u64=0
+    let hi=grid.len()-1
+    while lo<hi {
+        let mid=(lo+hi)/2
+        let d=grid[mid]
+        let tail=if exact { smirnov_two_exact(n,m,ends,(d*scale-1e-8).ceil(),.Both)? }
+            else { smirnov_asymptotic(d*(scale/(n+m).to_f64()).sqrt(),true) }
+        if 1.0-tail<level { lo=mid+1 } else { hi=mid }
+    }
+    grid[lo]
+}
+
+priv fn qq_reduce(x: Vec<f64>, limits: Value, query: Value) -> Value fails { Error } {
+    if x.len()==query.len() { return limits.clone() }
+    let (knots,values,_)=opt_knots(Value {kind:.Double,nums:x.clone()},limits)?
+    if knots.len()<2 { fail Error { message:"need at least two non-NA values to interpolate" } }
+    let slopes=Value {kind:.Double,nums:Vec.filled(knots.len(),0.0)}
+    let data=Value {kind:.List,items:[knots,values,slopes,string("linear"),missing(.Double),missing(.Double),number(0.0)]}
+    opt_interp_values(data,query,0)?
+}
+
+priv fn qq_plot(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i)=argument(names,"x",0) else { fail Error { message:"missing 'x'" } }
+    let .Some(j)=argument(names,"y",1) else { fail Error { message:"missing 'y'" } }
+    let x=sample_data(args[i],true)?
+    let y=sample_data(args[j],true)?
+    let size=std.num.min(x.len(),y.len())
+    if size==0 { fail Error { message:"empty input" } }
+    sample_sort(mut x)
+    sample_sort(mut y)
+    let p=sample_grid(0.0,1.0,size)
+    let a=Vec.from_fn<f64>(size) { k => type_seven(x,p[k]) }
+    let b=Vec.from_fn<f64>(size) { k => type_seven(y,p[k]) }
+    let out=paired_fit(a,b)?
+    let options=if argument(names,"conf.args",std.u64.MAX) is .Some(k) { args[k].clone() } else { Value {} }
+    if argument(names,"conf.level",std.u64.MAX) is .Some(k) && args[k].kind!=.Null {
+        let level=math_arg(args,names,"conf.level",std.u64.MAX,0.0)?
+        if !level.is_finite() || level<0.0 || level>1.0 { fail Error { message:"'conf.level' is not a probability" } }
+        let critical=qq_critical(mut s.random,x,y,level,options)?
+        let nx=x.len().to_f64()
+        let ny=y.len().to_f64()
+        // Switzer's order statistic indices are defined on the original
+        // samples. Interpolate only after building both confidence limits.
+        for label in ["lwr","upr"] {
+            let limits=Value {kind:.Double}
+            for row in 1..=x.len() {
+                let r=row.to_f64()
+                let pos=r*(nx+ny)/nx
+                let idx=if label=="lwr" { (pos-critical*ny).ceil()-r }
+                    else { (pos-ny/nx+critical*ny).floor()-r+1.0 }
+                if idx<1.0 || idx>ny { append_na(mut limits) }
+                else { limits.nums.push(y[idx.to_u64()-1]) }
+            }
+            let band=qq_reduce(x,limits,out.items[0])?
+            model_add(mut out,label,move band)
+        }
+    }
+    if io_flag(args,names,"plot.it",2,true) {
+        let fields:Vec<str> = ["x","y","plot.it","xlab","ylab","...","conf.level","conf.args"]
+        let slots=match_evaluated(fields,args,names)?
+        let params:Vec<Value> = [out.items[0].clone(),out.items[1].clone()]
+        let tags:Vec<str> = ["x","y"]
+        for k in 0..args.len() {
+            if slots[0]==.Some(k) || slots[1]==.Some(k) || slots[2]==.Some(k) || names[k] is "conf.level" | "conf.args" { continue }
+            params.push(args[k].clone())
+            tags.push(names[k].clone())
+        }
+        let initial=params.clone()
+        let labels=tags.clone()
+        if out.items.len()==4 {
+            if argument(tags,"type",std.u64.MAX) is .Some(t) { initial[t]=string("n") }
+            else { initial.push(string("n")); labels.push("type") }
+        }
+        let _=graphics_builtin(mut s.device,mut s.heap.files,"plot",initial,labels)?
+        if out.items.len()==4 {
+            let px=Value {kind:.Double}
+            let py=Value {kind:.Double}
+            // Extend the staircase beyond the plotting area, so clipping
+            // leaves the open ends of a confidence band unbounded.
+            let dx=(a[size-1]-a[0])*0.5
+            let dy=(b[size-1]-b[0])*0.5
+            let count=size+2
+            for k in 0..(2*count) {
+                let pos=if k<count { k } else { 2*count-k-1 }
+                let band=if k<count { 2u64 } else { 3u64 }
+                let xx=a[0]-dx
+                let yy=b[0]-dy
+                if pos==count-1 { xx=a[size-1]+dx; yy=b[size-1]+dy }
+                else if pos>0 {
+                    if out.items[band].is_na(pos-1) { continue }
+                    xx=a[pos-1]
+                    yy=out.items[band].nums[pos-1]
+                }
+                if !py.nums.is_empty() {
+                    let prev=py.nums[py.nums.len()-1]
+                    px.nums.push(xx)
+                    py.nums.push(prev)
+                }
+                px.nums.push(xx)
+                py.nums.push(yy)
+            }
+            if px.len()>=3 {
+                let fill=if (try model_field(options,"col")) is .Ok(col) { col } else { missing(.Character) }
+                let border=if (try model_field(options,"border")) is .Ok(edge) { edge } else { string("black") }
+                let _=graphics_builtin(mut s.device,mut s.heap.files,"polygon",[px,py,fill,border],["x","y","col","border"])?
+                let _=graphics_builtin(mut s.device,mut s.heap.files,"points",params,tags)?
+            }
+        }
+    }
+    s.visible=false
+    out
+}
+
+test "unequal sample quantile bands use the original order statistics" {
+    let s=Session.new()
+    let _ = s.run("x <- (7:1)/8; y <- (1:63)/64; r <- qqplot(x,y,plot.it=FALSE,conf.level=.9);stopifnot(identical(64*r$$lwr,c(NA,NA,NA,6,15,24,33)),identical(64*r$$upr,c(31,40,49,58,NA,NA,NA)))")?
+    let _ = s.run("q <- qqplot(y,x,plot.it=FALSE,conf.level=.9);stopifnot(identical(8*q$$lwr,c(NA,NA,NA,1:4+0)),identical(8*q$$upr,c(4:7+0,NA,NA,NA)))")?
+}

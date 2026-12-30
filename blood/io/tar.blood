@@ -90,7 +90,7 @@ priv fn tar_collect(fs: Files, path: str) -> Vec<str> fails { Error } {
 priv fn tar_tree(fs: Files, mut bytes: Vec<u8>, path: str, prefix: str, exclude: str, package: bool) fails { Error } {
     let base = canonical(fs,path)
     for file in tar_collect(fs,base)? {
-        if file == exclude { continue }
+        if file == exclude || (file == base && prefix == "." && !package) { continue }
         let relative = if file == base { "" } else { file[if base == "/" { 1 } else { base.len()+1 }..].clone() }
         if package && !relative.is_empty() {
             let first = relative.split("/")[0]
@@ -206,7 +206,7 @@ priv fn tar_input(bytes: Vec<u8>) -> Vec<u8> fails { Error } {
     bytes.clone()
 }
 
-priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let fs = s.heap.files.clone()
     let file = io_string(args,names,"tarfile",0,"")
     if file.is_empty() { fail Error { message: "missing tarfile" } }
@@ -217,6 +217,10 @@ priv fn tar_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
         let bytes: Vec<u8> = []
         let source: Vec<str> = if files.is_empty() { ["."] } else { files.clone() }
         for path in source {
+            if entry_id(fs,path).is_none() {
+                signal(mut s,"warning","file '$path' not found")?
+                continue
+            }
             let prefix = if path.starts_with("/") { gnu_basename(path) } else { archive_name(path)? }
             tar_tree(fs,mut bytes,path,prefix,canonical(fs,file),false)?
         }

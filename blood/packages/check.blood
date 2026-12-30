@@ -116,7 +116,7 @@ priv fn check_source(mut fs: Files, path: str, run_tests: bool, skip_examples: b
     session.runtime.heap.files.checking_package = true
     let log = "* using log directory '$dir'\n* checking source package '$pkg'\n* version ${desc.version}\n* package source: $path\n* checking DESCRIPTION ... OK\n* checking package name ... OK\n* checking package version ... OK\n* checking namespace ... OK\n"
     let status: i64 = 0
-    let installed = try stage_source_package(mut session.runtime.heap.files,scratch,root,PACKAGE_LIBRARY,false)
+    let installed = try stage_source_package(mut session.runtime.heap.files,scratch,root,PACKAGE_LIBRARY,false,[])
     if installed is .Err(err) {
         status = 1
         log.push("* checking package installation ... ERROR\n${err.message}\n")

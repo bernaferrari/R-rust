@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn cran_name(name: str) -> bool {
-    name is "findCRANmirror" | "CRAN_package_db" | "CRAN_check_results" | "CRAN_check_details" |
+    name is "contrib.url" | "findCRANmirror" | "CRAN_package_db" | "CRAN_check_results" | "CRAN_check_details" |
         "CRAN_check_issues" | "CRAN_aliases_db" | "CRAN_archive_db" | "CRAN_authors_db" | "CRAN_current_db" |
         "CRAN_rdxrefs_db" | "CRAN_baseurl_for_src_area" | "CRAN_baseurl_for_web_area" | ".get_CRAN_repository_URL"
 }
@@ -34,6 +34,11 @@ priv fn cran_mirror(s: Runtime, area: str) -> str fails { Error } {
 }
 
 priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="contrib.url" {
+        let .Some(i)=argument(names,"repos",0) else { fail Error { message:"missing 'repos'" } }
+        let kind=if argument(names,"type",1) is .Some(j) { args[j].clone() } else { s.options.lookup("pkgType") ?? string("source") }
+        return contribution_urls(args[i],kind)?
+    }
     if name == "findCRANmirror" {
         let slots = match_evaluated(["type"],args,names)?
         let types = lookup_option(args,slots[0],Value { kind: .Character,strings: ["src","web"] })
@@ -84,4 +89,28 @@ test "CRAN metadata uses session mirrors and reads compressed snapshots" {
     let s = Session.new()
     let _ = s.run("options(repos=c(CRAN='file:///tmp/cran')); dir.create('/tmp/cran/web/packages', recursive=TRUE); d <- data.frame(Package=c('a','b')); saveRDS(d, '/tmp/cran/web/packages/packages.rds'); stopifnot(identical(tools::CRAN_package_db(),d))")?
     let _ = s.run("Sys.setenv(R_CRAN_WEB='file:///tmp/m'); dir.create('/tmp/m/web/checks',recursive=TRUE); d[['Flavor']] <- c('linux','win'); saveRDS(d,'/tmp/m/web/checks/check_results.rds'); stopifnot(identical(tools::CRAN_check_results('linux')[['Package']], 'a'), identical(tools:::CRAN_baseurl_for_web_area(), 'file:///tmp/m'), identical(utils::findCRANmirror('src'), 'file:///tmp/cran'))")?
+}
+
+priv fn contribution_urls(repos: Value, kind: Value) -> Value fails { Error } {
+    if kind.kind!=.Character || kind.len()!=1 { fail Error { message:"'type' must be a character string" } }
+    if repos.kind==.Null { return Value {} }
+    let result=Value {kind:.Character}
+    if repos.len()==0 { return result }
+    let tag=kind.text(0)
+    let path="src/contrib"
+    if !(tag is "source" | "both") {
+        let fields=tag.split(".")
+        if fields.len()<2 || fields.len()>3 || fields[1]!="binary" || fields[0].is_empty() { fail Error { message:"invalid 'type'" } }
+        let os=match fields[0] { "win" => "windows", "mac" => "macosx", _ => fields[0].clone() }
+        let build=if fields.len()==3 { "/${fields[2]}" } else { "" }
+        if os.contains("/") || (!build.is_empty() && build[1..].contains("/")) { fail Error { message:"invalid 'type'" } }
+        let version=PACKAGE_COMPAT_VERSION.split(".")
+        path="bin/$os$build/contrib/${version[0]}.${version[1]}"
+    }
+    for url in repos.strings {
+        if url=="@CRAN@" { fail Error { message:"trying to use CRAN without setting a mirror" } }
+        let root=if url.ends_with("/") { url[0..url.len()-1].clone() } else { url.clone() }
+        result.strings.push("$root/$path")
+    }
+    result
 }

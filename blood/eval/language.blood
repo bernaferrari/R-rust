@@ -406,6 +406,9 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             if target.kind == .Builtin && (target.strings.get_cloned(0) ?? "") is "identity" | "force" {
                 return if name == "formals" { builtin_formals(target.strings[0]) ?? Value {} } else { Value { kind: .Symbol,strings: ["x"] } }
             }
+            if name=="formals" && target.kind==.Builtin && target.strings.get_cloned(0) is .Some(key) && key is "as.vector" | "unlist" {
+                return basic_parameters(key) ?? Value {}
+            }
             if name == "formals" && target.kind == .Builtin && ((target.strings.get_cloned(0) ?? "") is "ls" | "objects") {
                 return eval_text(mut s, 2, "as.pairlist(alist(name = , pos = -1L, envir = as.environment(pos), all.names = FALSE, pattern = , sorted = TRUE))")?
             }
@@ -1042,6 +1045,7 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
 }
 
 priv fn dput_formatted_bt_d17(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool, digits17: bool) -> str {
+    if x.formal && !x.s4 { return "<object>" }
     if x.s4 {
         if x.kind == .Closure { return wrap_dump(deparse_s4_closure(x)) }
         return wrap_dump(deparse_instance_d17(x, digits17))

@@ -42,6 +42,7 @@ priv fn alt_target(name: str) -> Option<Type> {
 
 priv fn run_class_name(kind: Type) -> Option<str> {
     match kind {
+        .List => .Some("runs_list")
         .Raw => .Some("runs_raw")
         .Character => .Some("runs_string")
         .Logical => .Some("runs_logical")

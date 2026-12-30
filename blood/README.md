@@ -509,12 +509,26 @@ Time zone support uses a limited set of civil rules and lacks a full
 historical database. Some functions accept only common argument combinations.
 
 File operations are in memory. Multiple graphics devices can retain separate
-plot state. File output supports SVG, PDF and PostScript. `pdf(NULL)` discards
-output. Recorded plots replay evaluated drawing commands at the target
+plot state. File output supports SVG, PDF, PostScript,
+PNG and BMP. The raster devices draw paths, filled polygons and rotated
+labels with a built-in bitmap font. Printable ASCII, the degree sign and
+the Unicode minus sign are supported. Other glyphs use a fallback box.
+`pdf(NULL)` discards output. Recorded plots replay evaluated drawing commands at the target
 device size. Font metrics, transparency and shape rendering can differ
 between devices. `windows()`, `X11()` and `quartz()` create headless devices.
 `winProgressBar()` stores shared state in a session handle. Closing the bar
 invalidates every alias. No native window or desktop widget appears.
+
+To save the [line graph](examples/graphs.R) in three formats and render a
+[clustered heatmap](examples/heatmap.R), run these commands from the Blood
+package. The heatmap example also checks the tree classes and the row and
+column permutations.
+
+```sh
+./rblood --export graphs.png graphs.png --export graphs.pdf graphs.pdf \
+  --export graphs.svg graphs.svg examples/graphs.R
+./rblood --export heatmap.png heatmap.png examples/heatmap.R
+```
 
 The evaluator limits nesting to 160 and steps to five million per submission.
 Many vector operations cap dense lengths at ten million. Conversion from a

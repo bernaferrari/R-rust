@@ -65,3 +65,24 @@ test "grid raster paints and multipage document devices flush on close" {
     let ps = std.text.from_utf8(s.read_file("p.ps")?)?
     assert ps.starts_with("%!PS-Adobe") && ps.contains("showpage")
 }
+
+test "bitmap devices draw colored paths inside the clip and rotated plot text outside it" {
+    let d = PlotSurface { width:100.0,height:100.0,background:"white" }
+    d.body = "<defs><clipPath id=\"area\"><rect x=\"20\" y=\"20\" width=\"60\" height=\"60\"/></clipPath></defs>\n<g clip-path=\"url(#area)\" stroke-width=\"3\" stroke=\"tomato\">\n<path d=\"M0 50H100\"/>\n</g>\n<text x=\"13\" y=\"50\" text-anchor=\"middle\" transform=\"rotate(-90 13 50)\">Axis</text>\n"
+    let pixels = rasterize_surface(d,100,100)?.pixels
+    let i = (50*100+50)*4
+    assert pixels[i]==255 && pixels[i+1]==99 && pixels[i+2]==71
+    assert pixels[(50*100+90)*4+1]==255
+    let ink = 0u64
+    for y in 35..65 {
+        for x in 0..16 { if pixels[(y*100+x)*4]<128 { ink+=1 } }
+    }
+    assert ink>15
+    let pdf = document_page(d,false)?
+    assert pdf.contains("0 -1 -1 0 ") && pdf.contains("(Axis) Tj")
+}
+
+test "label measurements are device relative and respect text expansion" {
+    let s = Session.new()
+    let _ = s.run("png('a.png');plot(1:4);w <- strwidth(c('a','aa'),units='inches');stopifnot(w[2]==2*w[1],strheight('a',cex=2)>strheight('a'));dev.off()")?
+}

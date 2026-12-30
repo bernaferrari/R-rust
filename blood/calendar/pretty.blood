@@ -1,0 +1,125 @@
+namespace rblood
+
+// Candidate widths are used for choosing a unit only. Month and local-day
+// ticks are evaluated in the civil calendar so DST and leap days survive.
+priv fn time_ticks(lo: f64, hi: f64, zone: str, size: f64) -> Vec<f64> fails { Error } {
+    let day = 86400.0
+    let month = 2629800.0
+    let anchor = if size <= 60.0 { "mins" } else if size <= 3600.0 { "hours" }
+        else if size <= 2.0*day { "days" } else if size == 7.0*day { "weeks" }
+        else if size <= month { "months" } else { "years" }
+    let start = cal_boundary(lo,anchor,zone,true)?
+    if size >= month*24.0 {
+        let year = civil_day(((start+cal_zone(zone,start).offset.to_f64())/day).floor().to_i64()).year
+        let period = if size < month*240.0 { 10i64 } else { 100i64 }
+        start = cal_local_to_utc(days_from_ymd(cal_div(year,period)*period,1,1).to_f64()*day,zone)
+    }
+    let half = size == month/2.0
+    let step = if size >= month { CalStep { months:(size/month).round().to_i64(), local:true } }
+        else if half { CalStep { months:1,local:true } }
+        else { CalStep { seconds:size,local:size==day || size==day*2.0 } }
+    let points: Vec<f64> = []
+    for k in 0..MAX_LENGTH {
+        let t = cal_advance(start,step,if half { (k/2).to_i64() } else { k.to_i64() },zone)
+        if half && k%2==1 { t = cal_advance(t,CalStep { seconds:day,local:true },14,zone) }
+        if !points.is_empty() && t<=points[points.len()-1] { fail Error { message:"invalid time increment" } }
+        if t<=lo { points.clear() }
+        points.push(t)
+        if t>=hi { return points }
+    }
+    fail Error { message:"too many calendar ticks" }
+}
+
+priv fn pretty_time(args: Vec<Value>, names: Vec<str>, index: u64) -> Value fails { Error } {
+    let input = args[index]
+    let date = input.classes.contains("Date")
+    let zone = if date { "UTC" } else { cal_attr(input,"tzone","UTC") }
+    let stamps = cal_atomic(input)
+    let limits = AxisRange {}
+    let factor = if date { 86400.0 } else { 1.0 }
+    for i in 0..stamps.len() {
+        if !stamps.is_na(i) && cal_finite(stamps.numeric_at(i)*factor) { wider(mut limits,stamps.numeric_at(i)*factor) }
+    }
+    let out = Value { kind:.Double,classes:if date { ["Date"] } else { ["POSIXct","POSIXt"] } }
+    if !date && input.attrs.lookup("tzone") is .Some(tz) { out.attrs.insert("tzone",tz) }
+    if !limits.low.is_finite() || !limits.high.is_finite() { return out }
+    let slots = match_evaluated(["x","n","min.n","sep","..."],args,names)?
+    let n = std.num.max(1u64,checked_count(if slots[1] is .Some(i) { args[i].numeric_at(0) } else { 5.0 })?)
+    let minimum = checked_count(if slots[2] is .Some(i) { args[i].numeric_at(0) } else { (n/2).to_f64() })?
+    if minimum>n || n>=MAX_LENGTH { fail Error { message:"invalid number of intervals" } }
+    let sep = if slots[3] is .Some(i) { args[i].text(0) } else { " " }
+    let span = limits.high-limits.low
+    let fmt = "%b$sep%d"
+    if date && span <= n.to_f64()*86400.0 {
+        let low = limits.low/86400.0-((n.to_f64()-span/86400.0).round()/2.0).floor()
+        out.nums = Vec.from_fn<f64>(n+1) { i => low+i.to_f64() }
+    } else {
+        let low = limits.low
+        let high = limits.high
+        if span<1.0 {
+            let extra = (n.to_f64()/2.0).max(if span==0.0 { 1.0 } else { 0.0 }).min(30.0)
+            low = (low-extra).floor()
+            high = (high+extra).ceil()
+        }
+        let widths: Vec<f64> = [1.0,2.0,5.0,10.0,15.0,30.0,60.0,120.0,300.0,600.0,900.0,1800.0,
+            3600.0,10800.0,21600.0,43200.0,86400.0,172800.0,604800.0,1314900.0,2629800.0,7889400.0,
+            15778800.0,31557600.0,63115200.0,157788000.0,315576000.0,631152000.0,1577880000.0,
+            3155760000.0,6311520000.0,15778800000.0,31557600000.0]
+        let best: u64 = 0
+        let distance = std.f64.INFINITY
+        for i in 0..widths.len() {
+            let delta = ((high-low)/widths[i]-n.to_f64()).abs()
+            if delta < distance { best=i; distance=delta }
+        }
+        let original = best
+        let points = time_ticks(low,high,zone,widths[best])?
+        while best>0 && points.len()<=minimum { best-=1; points=time_ticks(low,high,zone,widths[best])? }
+        if points.len()<=minimum {
+            let first = points[0]-((minimum+1-points.len())/2).to_f64()
+            points = Vec.from_fn<f64>(minimum+1) { i => first+i.to_f64() }
+        }
+        if points.len()>n+1 {
+            let left: u64 = 0
+            let right: u64 = 0
+            for v in points {
+                if v<=limits.low { left+=1 }
+                if v>=limits.high { right+=1 }
+            }
+            if left>0 { left-=1 }
+            if right>0 { right-=1 }
+            let excess = points.len()-n-1
+            if left+right>excess {
+                left = (excess.to_f64()*left.to_f64()/(left+right).to_f64()).round_ties_even().to_u64()
+                right = excess-left
+            }
+            points = points.slice(left,points.len()-right)
+        }
+        let diff = points.len().to_f64()-1.0-n.to_f64()
+        if (diff>0.0 && best==original && best+1<widths.len()) || (diff<0.0 && best>0) {
+            let other = if diff>0.0 { best+1 } else { best-1 }
+            let alt = time_ticks(low,high,zone,widths[other])?
+            if alt.len()>minimum && (alt.len().to_f64()-1.0-n.to_f64()).abs()<diff.abs() {
+                points = move alt
+                best=other
+            }
+        }
+        let size = widths[best]
+        fmt = if size<30.0 { "%S" } else if size<60.0 { "%H:%M:%S" }
+            else if size<21600.0 && (size<3600.0 || high-low<=86400.0) { "%H:%M" }
+            else if size<86400.0 { "%b %d$sep%H:%M" }
+            else if size<2629800.0 { "%b$sep%d" }
+            else if size<15778800.0 { if high-low<31557600.0 { "%b" } else { "%b$sep%Y" } }
+            else if size<31557600.0 { "%Y-%m" } else { "%Y" }
+        for t in points { out.nums.push(if date { (t/86400.0).round() } else { t }) }
+    }
+    // seq.Date and seq.POSIXct preserve integer storage for a unit step
+    // whenever every endpoint is representable as an R integer.
+    if out.len()>1 && out.nums[1]-out.nums[0]==1.0 && out.nums[0]==out.nums[0].trunc() &&
+        out.nums[0]>= -2147483647.0 && out.nums[out.len()-1]<=2147483647.0 {
+        out.kind = .Integer
+    }
+    let labels = cal_strings(out,fmt,zone,false,.None)
+    out.attrs.insert("labels",move labels)
+    out.attrs.insert("format",string(fmt))
+    out
+}

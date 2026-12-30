@@ -102,7 +102,7 @@ priv fn grdevices_extra_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Val
         }
         "devUp" => return logical(s.device.active)
         "devcap" => return Value { kind: .List, names: ["locator", "rasterImage", "capture", "events"], items: [logical(false), logical(true), logical(true), logical(false)] }
-        "devcapture" => return raster_capture_surface(s.device.current)
+        "devcapture" => return raster_capture_surface(s.device.current)?
         "devholdflush" => return integer(0)
         "PDF" => {
             let file = if a.len() >= 1 && a[0].kind == .Character && a[0].len() > 0 { a[0].text(0) } else { "Rplots.pdf" }

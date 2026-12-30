@@ -21,12 +21,12 @@ priv fn dataset(mut s: Runtime, key: str) -> Option<Value> fails { Error } {
 
 priv fn is_package_builtin(name: str) -> bool {
     name == "run_Rcmd" || installation_name(name) || is_lazy_builtin(name) || is_package_extra(name) || name is "setHook" | "getHook" | "packageEvent" |
-        "registerS3method" | "registerS3methods" | ".libPaths" | "find.package" | "path.package" | "system.file" | "library" | "require" |
+        ".S3method" | "registerS3method" | "registerS3methods" | ".libPaths" | "find.package" | "path.package" | "system.file" | "library" | "require" |
         "loadNamespace" | "unloadNamespace" | "requireNamespace" | "attachNamespace" | "loadedNamespaces" |
         "isNamespaceLoaded" | "isNamespace" | "asNamespace" | "getNamespace" | "getRegisteredNamespace" |
         "getNamespaceName" | "getNamespaceVersion" | "getNamespaceExports" | "getNamespaceImports" |
         "getNamespaceUsers" | "getNamespaceInfo" | "getExportedValue" | "getFromNamespace" |
-        "packageDescription" | "packageVersion" | "packageName" | "packageStartupMessage" | ".packages" |
+        "maintainer" | "packageDescription" | "packageVersion" | "packageName" | "packageStartupMessage" | ".packages" |
         "installed.packages" | "package_version" | "numeric_version" | "R_system_version" | "getRversion" | "R.Version" |
         "package_dependencies" | "data" | ".Call" | ".External" | ".External2" | ".C" | ".Fortran" | ".Call.graphics" | ".External.graphics"
 }
@@ -67,6 +67,14 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     if is_lazy_builtin(name) { return lazy_builtin(mut s,env,name,args,names)? }
     if is_package_extra(name) { return package_extra(mut s,env,name,args,names)? }
     match name {
+        ".S3method" => {
+            let generic=io_string(args,names,"generic",0,"")
+            let class=io_string(args,names,"class",1,"")
+            let method=if argument(names,"method",2) is .Some(i) { args[i].clone() } else { string("$generic.$class") }
+            package_register_method(mut s,env,generic,class,method,env)?
+            s.visible=false
+            return Value {}
+        }
         "setHook" | "getHook" | "packageEvent" | "registerS3method" | "registerS3methods" =>
             return package_hooks(mut s,env,name,args,names)?
         ".libPaths" => {
@@ -81,6 +89,17 @@ priv fn package_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
                 s.visible = false
             }
             return Value { kind: .Character, strings: s.lib_paths.clone() }
+        }
+        "maintainer" => {
+            if args.is_empty() { fail Error { message:"argument \"pkg\" is missing, with no default" } }
+            let desc = package_files(s,"packageDescription",[args[0].clone()],["package"])?
+            if desc.kind!=.List {
+                signal(mut s,"warning","no package '${args[0].text(0)}' was found")?
+                return missing(.Character)
+            }
+            let i = name_index(desc.names,"Maintainer",false)
+            if i>=desc.items.len() { return Value { kind:.Character } }
+            return string(desc.items[i].text(0).replace("\n"," "))
         }
         "find.package" | "system.file" | "path.package" | ".packages" | "packageDescription" | "packageVersion" =>
             return package_files(s,name,args,names)?

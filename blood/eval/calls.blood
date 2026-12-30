@@ -261,6 +261,12 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
     }
     let fun = if symbol { lookup_symbol(mut s, env, head.text, true)? } else { eval(mut s, env, call.args[0])? }
     if fun.kind is .Closure {
+        // A binding generic with no methods still needs the original
+        // argument syntax for deparse.level and pairwise S4 dispatch.
+        if head.text is "cbind" | "rbind" && fun.s4 && s.methods.generics.get_view(head.text) is .Some(g) &&
+            g.entries.is_empty() && g.fallback.kind==.Builtin && g.signature==["..."] && g.definition.id==fun.id {
+            return eval_primitive_call(mut s,env,call,head.text)?
+        }
         let mark = checkpoint(s)
         defer release_call(mut s, mark)
         let actuals = collect_actuals(mut s, env, call)?
@@ -272,6 +278,15 @@ priv fn eval_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value f
 
 priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -> Value fails { Error, Jump } {
     debug_primitive(mut s,env,name)?
+    if name=="getOption" && call.args.len()==3 && call.names[0].is_empty() && (call.names[1] is "" | "default") {
+        let key=eval(mut s,env,call.args[1])?
+        if key.kind!=.Character || key.len()!=1 { fail Error { message:"'x' must be a character string" } }
+        if s.options.lookup(key.text(0)) is .Some(value) { return value }
+        let default=s.code[call.args[2]]
+        if default.kind==.Missing { return Value {} }
+        if default.kind==.Symbol && s.frames[env].locals.get_view(default.text) is .Some(.Lazy(id)) && promise_missing(s,id,false)? { return Value {} }
+        return eval(mut s,env,call.args[2])?
+    }
     if lookup_syntax_name(name) { return lookup_call(mut s,env,call,name)? }
     if mapping_name(name) { return mapping_call(mut s,env,call,name)? }
     if name is "callNextMethod" | "callGeneric" { return formal_continuation(mut s,env,call,name)? }
@@ -472,7 +487,12 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             args.push(string(child.text))
         } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" | "etastart" | "mustart" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)
-        } else if field || (name is "rm" | "save" | "data" && child.kind is .Symbol && label.is_empty()) {
+        } else if (name is "rm" | "remove") && label.is_empty() {
+            if !(child.kind is .Symbol | .Quoted | .String) {
+                fail Error { message:"... must contain names or character strings" }
+            }
+            args.push(string(child.text))
+        } else if field || (name is "save" | "data" && child.kind is .Symbol && label.is_empty()) {
             args.push(string(child.text))
         } else if i > 1 && (name is "[" | "[[") && (child.kind is .Symbol | .Quoted) && named_constant(child).is_none() {
             args.push(eval_variable(mut s,env,child.text,true,false)?)

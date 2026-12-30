@@ -91,6 +91,23 @@ priv fn package_unload(mut s: Runtime, pkg: str) fails { Error, Jump } {
         let _ = search_builtin(mut s,"detach",[string(label)],[""])?
     }
     package_hook(mut s,ns,".onUnload")?
+    // Generics are registered globally for dispatch. A subsequent load
+    // must see the same definitions it would find in a fresh namespace.
+    for key in generic_names(s) {
+        let .Some(g) = s.methods.generics.lookup(key) else { continue }
+        if g.owner == ns.scope { let _ = s.methods.generics.remove(key); continue }
+        let i=g.entries.len()
+        let changed=false
+        while i>0 {
+            i-=1
+            let method=g.entries[i].definition
+            if method.kind==.Closure && method.id<s.closures.len() && package_caller(s,s.closures[method.id].env)==.Some(pkg.clone()) {
+                let _=g.entries.remove(i) ?? FormalMethod { classes:[],definition:Value {} }
+                changed=true
+            }
+        }
+        if changed { s.methods.generics.insert(key.clone(),move g) }
+    }
     withdraw_namespace(mut s,pkg)
 }
 
@@ -123,6 +140,19 @@ priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: 
             let cond = simple_condition("message", string(msg_text), Value {})
             cond.classes = ["packageStartupMessage", "simpleMessage", "message", "condition"]
             signal_resumable(mut s, cond, false, msg_text, Value {}, false)?
+        }
+        if !ns.standard && !silent && !already_attached && io_flag(args,names,"warn.conflicts",std.u64.MAX,true) {
+            let conflicts:Vec<str> = []
+            for key in ns.symbols {
+                if base_symbol(key) && s.frames[ns.scope].locals.contains(key) { conflicts.push(key.clone()) }
+            }
+            if !conflicts.is_empty() {
+                let noun = if conflicts.len()==1 { "object is" } else { "objects are" }
+                let message = "\nAttaching package: '$pkg'\n\nThe following $noun masked from 'package:base':\n\n    ${std.text.join(conflicts,", ")}\n\n"
+                let cond = simple_condition("message",string(message),Value {})
+                cond.classes=["packageStartupMessage","simpleMessage","message","condition"]
+                signal_resumable(mut s,cond,false,message,Value {},false)?
+            }
         }
         let pos = package_position(s,args,names,3)?
         let _ = package_attach(mut s,ns,pos) catch {

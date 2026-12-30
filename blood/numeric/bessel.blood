@@ -53,8 +53,11 @@ priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
     let phase = std.f64.PI*nu
     let circular: f64 = 0.0
     let tail: f64 = 0.0
+    // Composite Boole weights combine the Simpson sums on this mesh
+    // and its even submesh, cancelling the leading fourth-order error.
+    // n is a multiple of four, so both sums share their endpoints.
     for i in 0..(n+1) {
-        let w = if i == 0 || i == n { 1.0 } else if i%2 == 0 { 2.0 } else { 4.0 }
+        let w = if i==0 || i==n { 7.0 } else if i%4==0 { 14.0 } else if i%2==0 { 12.0 } else { 32.0 }
         let u = i.to_f64()/n.to_f64()
         let t = u*end
         if name == "besselK" {
@@ -73,7 +76,7 @@ priv fn bessel_positive(name: str, x: f64, nu: f64, scaled: bool) -> f64 {
             }
         }
     }
-    let res = (circular+tail*end)/(3.0*n.to_f64())
+    let res = 2.0*(circular+tail*end)/(45.0*n.to_f64())
     if name == "besselK" && !scaled { res * (-x).exp() } else { res }
 }
 
@@ -111,6 +114,14 @@ priv fn bessel_vector(name: str, args: Vec<Value>, names: Vec<str>, internal: bo
         let v = order.abs()
         if z < 0.0 || z.is_nan() || !v.is_finite() { out.nums.push(std.f64.NAN); continue }
         if !z.is_finite() { out.nums.push(if name == "besselI" && !scaled { std.f64.INFINITY } else { 0.0 }); continue }
+        // At half-integer orders the divergent component of the
+        // reflection formula has coefficient zero. Omit it altogether.
+        if order < 0.0 && v-v.trunc() == 0.5 && (name is "besselJ" | "besselY") {
+            let sine = trig_pi("sinpi",v)
+            if name == "besselY" { out.nums.push(sine*bessel_positive("besselJ",z,v,false)) }
+            else { out.nums.push(-sine*bessel_positive("besselY",z,v,false)) }
+            continue
+        }
         let answer = bessel_positive(name,z,v,scaled)
         if order < 0.0 && name != "besselK" {
             let s_pi = trig_pi("sinpi", v)

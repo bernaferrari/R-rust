@@ -19,8 +19,14 @@ priv fn step_closure(mut s: Runtime, move knots: Value, move levels: Value, righ
     s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args: [k+2,k+8,k+7], names: ["",""] })
     s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args: [k,k+1,k+9], names: ["",""] })
     s.code.push(rblood.syntax.Node { offset: 0, kind: .Missing })
-    s.code.push(rblood.syntax.Node { offset: 0, kind: .Function, args: [k+11,k+10], names: ["v"] })
-    let out = eval(mut s, scope, k+12)?
+    // Interval indices are integers and lose the NA versus NaN distinction.
+    // Copy missing query values through before returning the numeric step.
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Symbol, text:"is.na" })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Symbol, text:"ifelse" })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args:[k+12,k+4],names:[""] })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Call, args:[k+13,k+14,k+4,k+10],names:["","",""] })
+    s.code.push(rblood.syntax.Node { offset: 0, kind: .Function, args: [k+11,k+15], names: ["v"] })
+    let out = eval(mut s, scope, k+16)?
     out.classes = if empirical { ["ecdf","stepfun","function"] } else { ["stepfun","function"] }
     out
 }

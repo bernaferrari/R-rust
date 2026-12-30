@@ -20,7 +20,9 @@ priv fn document_color(color: str) -> str fails { Error } {
     "${svg_num(c[0])} ${svg_num(c[1])} ${svg_num(c[2])}"
 }
 
-priv fn document_path(path: str) -> str fails { Error } {
+priv enum PathStep { Start(f64,f64), Line(f64,f64), Close }
+
+priv fn path_steps(path: str) -> Vec<PathStep> fails { Error } {
     let source = path.clone()
     for code in ["M","L","H","V","v","h","Z","A"] { source = source.replace(code," $code ") }
     let tokens: Vec<str> = []
@@ -28,11 +30,11 @@ priv fn document_path(path: str) -> str fails { Error } {
     let i: u64 = 0
     let x = 0.0
     let y = 0.0
-    let out = ""
+    let out: Vec<PathStep> = []
     while i < tokens.len() {
         let op = tokens[i]
         i += 1
-        if op == "Z" { out.push("h\n"); continue }
+        if op == "Z" { out.push(.Close); continue }
         let count: u64 = if op is "M" | "L" { 2 } else if op == "A" { 7 } else { 1 }
         if count > tokens.len()-i { fail Error { message: "incomplete graphics path" } }
         let values: Vec<f64> = []
@@ -55,7 +57,7 @@ priv fn document_path(path: str) -> str fails { Error } {
                 let t = start+span*k.to_f64()/32.0
                 x = cx+r*t.cos()
                 y = cy+r*t.sin()
-                out.push("${svg_num(x)} ${svg_num(y)} l\n")
+                out.push(.Line(x,y))
             }
             continue
         }
@@ -67,8 +69,19 @@ priv fn document_path(path: str) -> str fails { Error } {
             "v" => y += values[0]
             _ => fail Error { message: "unknown graphics path command" }
         }
-        let command = if op == "M" { "m" } else { "l" }
-        out.push("${svg_num(x)} ${svg_num(y)} $command\n")
+        if op == "M" { out.push(.Start(x,y)) } else { out.push(.Line(x,y)) }
+    }
+    out
+}
+
+priv fn document_path(path: str) -> str fails { Error } {
+    let out = ""
+    for step in path_steps(path)? {
+        match step {
+            .Start(x,y) => out.push("${svg_num(x)} ${svg_num(y)} m\n")
+            .Line(x,y) => out.push("${svg_num(x)} ${svg_num(y)} l\n")
+            .Close => out.push("h\n")
+        }
     }
     out
 }
@@ -127,16 +140,15 @@ priv fn document_page(d: PlotSurface, postscript: bool) -> str fails { Error } {
             continue
         }
         if line.starts_with("<text ") {
-            let start = line.find(">") ?? line.len()
-            let end = line.find("</text>") ?? line.len()
-            if start >= end { continue }
-            let label = line[start+1..end].clone().replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&apos;","'").replace("&amp;","&")
-            let size = graph_scale(d,"ps",12.0)
-            let x = mark_number(line,"x")-size*0.25*label.len().to_f64()
-            let y = mark_number(line,"y")
-            let text = label.replace("\\","\\\\").replace("(","\\(").replace(")","\\)")
+            let label = read_label(line,d)
+            let dx = label.anchor*label.size*plot_label_width(label.text,false)
+            let a = label.angle.cos()
+            let b = label.angle.sin()
+            let x = label.x-a*dx
+            let y = label.y-b*dx
+            let text = label.text.replace("\\","\\\\").replace("(","\\(").replace(")","\\)")
             let paint = document_color(mark_field(line,"fill","black"))?
-            out.push("q $paint rg BT /F1 ${svg_num(size)} Tf 1 0 0 -1 ${svg_num(x)} ${svg_num(y)} Tm ($text) Tj ET Q\n")
+            out.push("q $paint rg BT /F1 ${svg_num(label.size)} Tf ${svg_num(a)} ${svg_num(b)} ${svg_num(b)} ${svg_num(-a)} ${svg_num(x)} ${svg_num(y)} Tm ($text) Tj ET Q\n")
             continue
         }
         let shape = document_shape(line)?

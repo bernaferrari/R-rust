@@ -320,6 +320,16 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
             else if !fitted.is_na(i) { fitted.nums[i] += off.numeric_at(i) }
         }
     }
+    if design.attrs.get_view(".pred_na") is .Some(bad) {
+        for row in bad.nums {
+            if row>=1.0 && row<=n.to_f64() {
+                let k=row.to_u64()-1
+                fitted.mark_na(k)
+                fitted.nums[k]=std.f64.NAN
+            }
+        }
+    }
+    if design.attrs.lookup(".pred_nonestim") is .Some(bad) { fitted.attrs.insert("non-estim",bad) }
     if !standard && interval == "none" { return fitted }
     let level = math_arg(args,names,"level",std.u64.MAX,0.95)?
     if level <= 0.0 || level >= 1.0 { fail Error { message: "invalid confidence level" } }
@@ -362,4 +372,66 @@ priv fn predict_model(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
     }
     if !standard { return fitted }
     Value { kind: .List, names: ["fit","se.fit","df","residual.scale"], items: [fitted,se,number(df),number(variance.sqrt())] }
+}
+
+// If X was rank deficient, only rows perpendicular to its null space
+// are estimable. The first rank columns of transpose(R) span its row
+// space. Apply their Householder reflectors directly to each new row,
+// avoiding a full square basis matrix for a wide model.
+priv fn prediction_nonestimable(q: Decomposition, design: Value, tol: f64) -> Value fails { Error } {
+    let (n,p)=matrix_shape(design)?
+    if p!=q.p || q.rank>p { fail Error { message:"invalid model QR" } }
+    if !(tol>0.0) { fail Error { message:"'tol' must be positive" } }
+    let bad=Value { kind:.Integer }
+    if q.rank==p { return bad }
+    let basis=Value {kind:.Double,dim:[p,q.rank],nums:Vec.filled(matrix_count([p,q.rank])?,0.0)}
+    for j in 0..q.rank {
+        for k in j..p { basis.nums[k+j*p]=q.packed.nums[j+k*q.n] }
+    }
+    let rowspace=decompose(basis,0.0)?
+    let row:Vec<f64> = Vec.filled(p,0.0)
+    for i in 0..n {
+        let missing=false
+        for j in 0..p {
+            let k=i+n*q.pivot[j]
+            if design.is_na(k) || !design.nums[k].is_finite() { missing=true; break }
+            row[j]=design.nums[k]
+        }
+        if missing { continue }
+        let norm=qr_norm(row,0,p)
+        reflect(rowspace,mut row,0,q.rank,true)
+        if tol*norm<=qr_norm(row,q.rank,p) { bad.nums.push((i+1).to_f64()) }
+    }
+    bad
+}
+
+priv fn prediction_rank_policy(mut s: Runtime, fit: Value, mut design: Value, args: Vec<Value>, names: Vec<str>) fails { Error, Jump } {
+    let raw=io_string(args,names,"rankdeficient",std.u64.MAX,"warnif")
+    let policy=""
+    for option in ["warnif","simple","non-estim","NA","NAwarn"] {
+        if option==raw { policy=option.clone(); break }
+        if option.starts_with(raw) { if !policy.is_empty() { policy=""; break }; policy=option.clone() }
+    }
+    if policy.is_empty() { fail Error { message:"invalid 'rankdeficient' argument" } }
+    let coef=model_field(fit,"coefficients")?
+    if !coef.dim.is_empty() || !coef.na.contains(true) { return }
+    let q=decode_qr(model_field(fit,"qr")?)?
+    if q.rank>=q.p { return }
+    if policy=="simple" {
+        signal(mut s,"warning","prediction from rank-deficient fit; consider predict(., rankdeficient=\"NA\")")?
+        return
+    }
+    let bad=prediction_nonestimable(q,design,math_arg(args,names,"tol",std.u64.MAX,1e-6)?)?
+    if bad.len()>0 {
+        if policy=="warnif" { signal(mut s,"warning","prediction from rank-deficient fit; attr(*, \"non-estim\") has doubtful cases")? }
+        if policy=="NAwarn" { signal(mut s,"warning","prediction from rank-deficient fit: NAs produced for non-estimable cases")? }
+    }
+    if policy.starts_with("NA") { design.attrs.insert(".pred_na",bad) }
+    else if policy=="non-estim" || bad.len()>0 { design.attrs.insert(".pred_nonestim",bad) }
+}
+
+test "rank-deficient prediction checks estimability per new row in pivot order" {
+    let s=Session.new()
+    let _ = s.run("x <- 1:6;z <- x*3;y <- x+2;m <- lm(y~x+z);nd <- data.frame(x=c(1,3,7),z=c(3,8,21));a <- predict(m,nd,rankdeficient='non-estim');stopifnot(identical(attr(a,'non-estim'),2L),identical(is.na(unname(predict(m,nd,rankdeficient='NA'))),c(FALSE,TRUE,FALSE)))")?
+    let _ = s.run("options(warn=2); b <- predict(m,nd[c(1,3),]);stopifnot(is.null(attr(b,'non-estim')),max(abs(b-c(3,9)))<1e-10)")?
 }

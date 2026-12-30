@@ -106,8 +106,9 @@ priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, l
         }
         "address" => {
             if a.len() != 1 { fail Error { message: "${a.len()} arguments passed to .Internal(address) which requires 1" } }
-            let id = if a[0].kind is .Environment | .Closure | .ExternalPtr | .WeakRef { a[0].id }
-                else { value_hash(a[0], "identical", 0) }
+            let handle=if inspected_argument(s,env,name) is .Some(object) { object }
+                else { heap_store(mut s.heap,a[0].clone(),0)? }
+            let id=vector_address(mut s.heap,handle)?
             return string("0x${std.text.fmt_hex_u64(id, 12)}")
         }
         "named" => return integer(if a.is_empty() || a[0].kind == .Null { 0 } else { 1 })
@@ -313,13 +314,15 @@ priv fn internal_dump(mut s: Runtime, env: u64, a: Vec<Value>) -> Value fails { 
     let lines = ""
     let dumped = Value { kind: .Character }
     for key in a[0].strings {
-        if !s.frames[target].locals.contains(key) { continue }
+        if locate_binding(s,target,key).is_none() && !is_builtin(key) { continue }
         let val = lookup_symbol(mut s, target, key, false)?
-        lines.push("$key <-\n${deparse_value(val)}\n")
+        lines.push("${quote_name(key)} <-\n${dput_formatted(val,60)}\n")
         dumped.strings.push(key.clone())
     }
     let path = if a[1].kind == .Character && a[1].len() > 0 { a[1].text(0) } else { "" }
-    if path.is_empty() || path == "-" {
+    if a[1].classes.contains("connection") {
+        stream_write(mut s,a[1],lines)?
+    } else if path.is_empty() || path == "-" {
         emit_output(mut s, lines)?
     } else {
         file_cat(mut s.heap.files, path, lines, append)?

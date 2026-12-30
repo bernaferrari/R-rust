@@ -126,15 +126,20 @@ priv fn standard_dispatch(mut s: Runtime, env: u64, key: str) -> Value fails { E
         let binding = s.frames[env].locals.lookup(formal)
         if binding.is_none() { target.push("missing"); continue }
         if binding is .Some(.Lazy(id)) && s.promises[id].absent { target.push("missing"); continue }
-        let saved_h = s.handlers.clone()
-        let saved_gh = s.global_handlers.clone()
-        defer {
-            s.handlers = saved_h.clone()
-            s.global_handlers = saved_gh.clone()
-        }
-        s.handlers.clear()
-        s.global_handlers.clear()
+        // Intercept error conditions at the dispatch boundary before an
+        // enclosing tryCatch sees the raw promise error. Warnings and
+        // restarts still reach their original handlers.
+        let boundary = next_target(mut s)?
+        let base = s.handlers.len()
+        defer { s.handlers.truncate(base) }
+        s.handlers.push(Handler { name:"error",env,invocation:s.frames[env].invocation,mode:.Exiting,id:boundary })
         let x = lookup_symbol(mut s,env,formal,false) catch {
+            Jump.Resume { id,args,.. } if id==boundary => {
+                s.handlers.truncate(base)
+                let msg = condition_access(mut s,env,args[0],"conditionMessage")?
+                let message = msg.text(0)
+                fail Error { message: "error in evaluating the argument '$field' in selecting a method for function '$key': $message" }
+            }
             Error { message, call } => fail Error { message: "error in evaluating the argument '$field' in selecting a method for function '$key': $message", call }
             Jump.Reported(Error { message, call }) => fail Error { message: "error in evaluating the argument '$field' in selecting a method for function '$key': $message", call }
             _ => ?
@@ -152,13 +157,65 @@ priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<V
         s.methods.bypass=""
         return .None
     }
-    if args.is_empty() || s.methods.generics.is_empty() { return .None }
+    if name is "isSymmetric" | "cbind" | "rbind" | "cbind2" | "rbind2" | "as.vector" | "median" | "median.default" | "scale" | "t" | "mean" | "colMeans" | "rowMeans" | "colSums" | "rowSums" | "pmin" | "pmax" | "+" | "-" | "*" | "/" | "^" | "%*%" | "crossprod" | "tcrossprod" | "==" | "!=" | "<" | ">" | "<=" | ">=" {
+        if matrix_arithmetic(mut s,env,name,args,names)? is .Some(out) { return .Some(out) }
+    }
+    if !args.is_empty() && args[0].s4 {
+        if args[0].attrs.contains("Dim") && args[0].attrs.contains("Dimnames") && class_accepts(s,args[0],"Matrix") {
+            if matrix_method(mut s,name,args,names)? is .Some(out) { return .Some(out) }
+        }
+        if name=="inherits" && args.len()>1 && args[1].kind==.Character {
+            let actual=args.clone()
+            actual[0].classes=s3_classes(s,args[0])
+            return .Some(vector_predicate("inherits",actual,names))
+        }
+        if name=="class" && !args[0].classes.is_empty() {
+            let key=args[0].classes[0]
+            let out=optional_strings(args[0].classes)
+            if key=="signature" { out.attrs.insert("package",string("methods")) }
+            else if s.classes.get_view(key) is .Some(def) { out.attrs.insert("package",string(def.package)) }
+            return .Some(move out)
+        }
+    }
+    if !args.is_empty() && args[0].s4 && !s.methods.generics.contains(name) {
+        let x=args[0]
+        if name=="rev" && s.methods.generics.contains("[") {
+            let len=builtin(mut s,env,"length",[x.clone()],[""])?
+            let n=checked_length(len.numeric_at(0))?
+            let reversed=Value { kind:.Integer,nums:Vec.from_fn(n) { i => (n-i).to_f64() } }
+            return .Some(builtin(mut s,env,"[",[x.clone(),move reversed],["",""])?)
+        }
+        if name is "median" | "median.default" && x.kind==.List && s.methods.generics.contains("xtfrm") {
+            let order_key=builtin(mut s,env,"xtfrm",[x.clone()],[""])?
+            if order_key.is_numeric() {
+                let remove=io_flag(args,names,"na.rm",1,false)
+                if !remove {
+                    for i in 0..order_key.len() { if order_key.is_na(i) { return .Some(missing(.Double)) } }
+                }
+                let sorted=public_order([order_key,missing(.Logical)],["","na.last"])?
+                let n=sorted.len()
+                if n==0 { return .Some(missing(.Double)) }
+                let idx=if n%2==1 { sorted.at(n/2) } else { gather(sorted,[n/2-1,n/2],false) }
+                let selected=builtin(mut s,env,"[",[x.clone(),move idx],["",""])?
+                if n%2==1 { return .Some(selected) }
+                return .Some(builtin(mut s,env,"mean",[selected],[""])?)
+            }
+        }
+    }
+    if s.methods.generics.is_empty() { return .None }
     // Primitive dispatch is activated by a formal argument. In particular
     // a catch-all Ops method must not intercept arithmetic on plain scalars
     // inside the body of the method.
     let formal = false
     for value in args { if value.s4 { formal=true; break } }
-    if !formal && !(name is "show" | "initialize") { return .None }
+    if !formal && !args.is_empty() && !(name is "show" | "initialize") { return .None }
+    if formal && name is "cbind" | "rbind" && args.len()<=2 && !names.contains("deparse.level") {
+        let key = if name=="cbind" { "cbind2" } else { "rbind2" }
+        if s.methods.generics.contains(key) {
+            let labels = Vec.filled<str>(args.len(),"")
+            if formal_builtin_dispatch(mut s,env,key,args,labels)? is .Some(out) { return .Some(out) }
+        }
+    }
     if formal_group(name).is_empty() && !s.methods.generics.contains(name) { return .None }
     let g = effective_primitive(s,name)
     if !g.primitive { return .None }
@@ -167,7 +224,7 @@ priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<V
     let replace = name.ends_with("<-")
     let labels = names.clone()
     while labels.len()<args.len() { labels.push("") }
-    if replace && !labels.contains("value") { labels[args.len()-1]="value" }
+    if replace && !args.is_empty() && !labels.contains("value") { labels[args.len()-1]="value" }
     for i in 0..g.signature.len() {
         let field = g.signature[i]
         let index = argument(labels,field,i)
@@ -187,6 +244,12 @@ priv fn formal_builtin_dispatch(mut s: Runtime, env: u64, name: str, args: Vec<V
     let mark = checkpoint(s)
     defer release_call(mut s,mark)
     let actuals = primitive_actuals(mut s,env,args,labels,s3_group_name(name)=="Ops")?
+    if name=="is.unsorted" {
+        for field in ["na.rm","strictly"] {
+            let pos:u64=if field=="na.rm" { 1 } else { 2 }
+            if argument(labels,field,pos).is_none() { actuals.push(value_actual(mut s,field,logical(false))?) }
+        }
+    }
     if summary && !labels.contains("na.rm") { actuals.push(value_actual(mut s,"na.rm",logical(false))?) }
     .Some(invoke_formal_method(mut s,env,name,target,actuals,move methods)?)
 }

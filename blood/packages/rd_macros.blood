@@ -1,0 +1,112 @@
+namespace rblood
+
+// Strip comments once, before collecting macro arguments. Keep escaped
+// percent signs and newlines so multiline arguments retain their shape.
+priv fn rd_strip_comments(source: str) -> str {
+    let out = ""
+    let start:u64=0
+    let i:u64=0
+    while i<source.len() {
+        let ch=source.byte(i)
+        if ch=='\\' && i+1<source.len() { i+=2; continue }
+        if ch!='%' { i+=1; continue }
+        out.push(source[start..i])
+        while i<source.len() && source.byte(i)!='\n' { i+=1 }
+        start=i
+    }
+    out.push(source[start..])
+    out
+}
+
+priv fn rd_argument(source: str, mut i: u64) -> str fails { Error } {
+    if i>=source.len() || source.byte(i)!='{' { fail Error { message:"expected a braced Rd macro argument" } }
+    let start=i+1
+    let end=rd_macro_end(source,i)?
+    i=end+1
+    source[start..end].clone()
+}
+
+priv fn rd_expand(mut s: Runtime, scope: u64, src: str, depth: u64) -> str fails { Error } {
+    if depth>50 { fail Error { message:"Rd macro expansion nested too deeply" } }
+    let i:u64=0
+    let start:u64=0
+    let out=""
+    while i<src.len() {
+        if src.byte(i)!='\\' { i+=1; continue }
+        let pos=i
+        i+=1
+        while i<src.len() && (std.text.is_ascii_alnum(src.byte(i)) || src.byte(i)=='_') { i+=1 }
+        if i==pos+1 { if i<src.len() { i+=1 }; continue }
+        let key=src[pos..i].clone()
+        if key is "\\newcommand" | "\\renewcommand" {
+            out.push(src[start..pos])
+            let label=rd_argument(src,mut i)?
+            let body=rd_argument(src,mut i)?
+            if !label.starts_with("\\") { fail Error { message:"invalid Rd command '$label'" } }
+            store_local(mut s,scope,label,string(body))?
+            start=i
+            continue
+        }
+        let .Some(env)=locate_binding(s,scope,key) else { continue }
+        let .Some(binding)=s.frames[env].locals.get_view(key) else { continue }
+        let definition=method_binding(s,binding)?
+        if definition.kind!=.Character || definition.len()!=1 { continue }
+        let body=definition.text(0)
+        let arity:u64=0
+        for n in 1..10 { if body.contains("#$n") { arity=n } }
+        let params:Vec<str> = []
+        for n in 0..arity { params.push(rd_argument(src,mut i)?) }
+        let repl=""
+        let j:u64=0
+        let last:u64=0
+        while j+1<body.len() {
+            let digit=body.byte(j+1)
+            if body.byte(j)=='#' && digit>='1' && digit<='9' {
+                repl.push(body[last..j])
+                repl.push(params[(digit-'1').to_u64()])
+                j+=2
+                last=j
+            } else { j+=1 }
+            if repl.len()>MAX_LENGTH { fail Error { message:"Rd expansion too large" } }
+        }
+        repl.push(body[last..])
+        out.push(src[start..pos])
+        out.push(rd_expand(mut s,scope,repl,depth+1)?)
+        if out.len()>MAX_LENGTH { fail Error { message:"Rd expansion too large" } }
+        start=i
+    }
+    out.push(src[start..])
+    out
+}
+
+priv fn rd_parse_input(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(j)=argument(names,"file",0) else { fail Error { message:"missing file" } }
+    let parent=1u64
+    if argument(names,"macros",if name=="parse_Rd" { 6 } else { 1 }) is .Some(i) {
+        if args[i].kind==.Environment { parent=args[i].id }
+        else if name=="loadRdMacros" && !condition_true(args[i])? { fail Error { message:"'macros' must be TRUE or must specify existing macros" } }
+    }
+    let scope=package_frame(mut s,"",parent)
+    let macros=Value {kind:.Environment,id:scope}
+    if name==".Rd_render" {
+        let text=rd_expand(mut s,scope,args[j].text(0),0)?
+        return string(rd_plain(parse_markup_tree(text,"Rd","Rd_tag")).trim())
+    }
+    let lines=read_text_data(mut s.heap.files,true,[args[j].clone()],[""] )?
+    let source=std.text.join(lines.strings,"\n")
+    if !lines.strings.is_empty() { source.push("\n") }
+    let text=rd_expand(mut s,scope,rd_strip_comments(source),0)?
+    if name=="loadRdMacros" { return macros }
+    let doc=parse_markup_tree(text,"Rd","Rd_tag")
+    let deparsed=Value {kind:.Character}
+    for line in text.lines() { deparsed.strings.push("$line\n") }
+    doc.attrs.insert("deparsed",move deparsed)
+    doc.attrs.insert("macros",macros)
+    doc
+}
+
+test "preloaded Rd commands expand nested arguments and reject recursion" {
+    let s = Session.new()
+    let _ = s.run("mac <- tools::loadRdMacros(textConnection('\\\\newcommand{\\\\who}{\\\\R}\\\\newcommand{\\\\swap}{#2#1}'));d <- tools::parse_Rd(textConnection('\\\\swap{A}{B}'),macros=mac);stopifnot(is.environment(mac),identical(as.character(d),'BA\\n'));stopifnot(identical(format(bibentry('misc',author='\\\\who',year=2023),macros=mac),'R (2023).'))")?
+    let _ = s.run("bad <- textConnection('\\\\newcommand{\\\\again}{\\\\again}\\\\again');stopifnot(inherits(try(tools::parse_Rd(bad),silent=TRUE),'try-error'))")?
+}

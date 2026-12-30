@@ -181,10 +181,13 @@ priv fn print_vector(mut out: str, v: Value, labels: Vec<str>, options: PrintOpt
             n = MAX_LENGTH
         }
         let fields = print_fields(v, 0, n, false, options)
-        let named = !labels.is_empty()
+        let visible = if v.len()>MAX_LENGTH && v.attrs.lookup("names") is .Some(text) {
+            Vec.from_fn<str>(n) { i => text.text(i) }
+        } else { labels.clone() }
+        let named = !visible.is_empty()
         let prefix = if named { 0 } else { std.text.decimal_len(n) + 2 }
         let width = fields.width
-        for label in labels { width = std.num.max(width, std.text.str_width(label)) }
+        for label in visible { width = std.num.max(width, std.text.str_width(label)) }
         let per_line = std.num.max(1, (std.num.max(options.width,prefix) - prefix) / std.num.max(1, width + options.gap.len()))
         if n == 0 { out.push(" [1]\n") }
         let first: u64 = 0
@@ -192,7 +195,7 @@ priv fn print_vector(mut out: str, v: Value, labels: Vec<str>, options: PrintOpt
             let end = std.num.min(first + per_line, n)
             if named {
                 for i in first..end {
-                    pad_field(mut out, labels.get_cloned(i) ?? "", width, false)
+                    pad_field(mut out, visible.get_cloned(i) ?? "", width, false)
                     out.push(options.gap)
                 }
                 out.push("\n")
@@ -382,6 +385,31 @@ priv fn list_tag(name: str, i: u64) -> str {
 }
 
 priv fn print_body(mut out: str, v: Value, path: str, options: PrintOptions) {
+    if v.classes.contains("check_package_depends") && !v.items.is_empty() {
+        let missing = v.items[0]
+        let noun = if missing.len()==1 { "dependency" } else { "dependencies" }
+        out.push("Namespace $noun not required in DESCRIPTION:\n  ${std.text.join(missing.strings,", ")}\n")
+        return
+    }
+    if v.len()==0 && !v.classes.is_empty() {
+        let key = v.classes[0]
+        if key is "person" | "bibentry" { out.push("$key()\n"); return }
+        if key is "octmode" | "hexmode" | "roman" | "citation" { out.push("<0-length $key>\n"); return }
+    }
+    if v.classes.contains("roman") && v.kind == .Integer {
+        let text = roman_vector(v,false) ?? Value {}
+        let opts = options.clone()
+        opts.quote = false
+        print_vector(mut out,text,v.names,opts)
+        return
+    }
+    if v.classes.contains("loadings") && v.dim.len()==2 {
+        out.push("Loadings:\n")
+        let opts = options.clone()
+        opts.digits=3
+        print_matrix(mut out,v,0,opts)
+        return
+    }
     if v.classes.contains("object_size") && !v.nums.is_empty() {
         out.push("${v.text(0)} bytes\n")
         return
@@ -479,12 +507,15 @@ priv fn print_class_attributes(mut out: str, v: Value, options: PrintOptions) {
 }
 
 priv fn self_formatted(v: Value) -> bool {
-    is_calendar(v) || v.classes.contains("data.frame") || v.classes.contains("object_size") ||
+    v.classes.contains("check_package_depends") || (v.len()==0 && !v.classes.is_empty() && (v.classes[0] is "octmode" | "hexmode" | "roman" | "citation" | "bibentry" | "person")) ||
+        v.classes.contains("roman") || v.classes.contains("loadings") ||
+        is_calendar(v) || v.classes.contains("data.frame") || v.classes.contains("object_size") ||
         (v.classes.contains("summaryDefault") && v.dim.len() < 2)
 }
 
 priv fn print_value(mut out: str, v: Value, path: str, options: PrintOptions) {
-    print_body(mut out,v,path,options)
+    if v.formal && !v.s4 { out.push("<object>\n") }
+    else { print_body(mut out,v,path,options) }
     if self_formatted(v) { return }
     print_class_attributes(mut out,v,options)
     for key in v.attrs.keys_view() {

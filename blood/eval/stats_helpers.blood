@@ -105,6 +105,15 @@ priv fn attach_family_closures(mut s: Runtime, mut fam: Value, is_family: bool) 
                 "function(mu) TRUE"
             ),
         }
+        let aic = match fname {
+            "poisson" => "function(y,n,mu,wt,dev) -2*sum(wt*dpois(y,mu,log=TRUE))"
+            "gaussian" => "function(y,n,mu,wt,dev) { k <- length(y); k*(log(dev/k*2*pi)+1)+2-sum(log(wt)) }"
+            "binomial" => "function(y,n,mu,wt,dev) { m <- if(any(n>1)) n else wt; -2*sum(ifelse(m>0,wt/m,0)*dbinom(round(m*y),round(m),mu,log=TRUE)) }"
+            "Gamma" => "function(y,n,mu,wt,dev) { d <- dev/sum(wt); -2*sum(wt*dgamma(y,1/d,scale=mu*d,log=TRUE))+2 }"
+            "inverse.gaussian" => "function(y,n,mu,wt,dev) { k <- sum(wt); k*(1+log(dev/k*2*pi))+3*sum(wt*log(y))+2 }"
+            _ => "function(y,n,mu,wt,dev) NA_real_"
+        }
+        set_named_slot(mut fam, "aic", eval_text(mut s,2,aic)?)
         set_named_slot(mut fam, "variance", eval_text(mut s, 2, var_src)?)
         set_named_slot(mut fam, "dev.resids", eval_text(mut s, 2, dev_src)?)
         set_named_slot(mut fam, "validmu", eval_text(mut s, 2, validmu_src)?)
@@ -134,24 +143,35 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "na.contiguous" => {
             let x = args[0]
-            let n = x.len()
+            if x.len()==0 { return x.clone() }
+            let (n,width)=series_shape(x)?
             let best_start: u64 = 0
             let best_len: u64 = 0
             let cur_start: u64 = 0
             let cur_len: u64 = 0
             for i in 0..n {
-                if !x.is_na(i) && !x.is_nan(i) {
+                let complete=true
+                for j in 0..width {
+                    let k=i+n*j
+                    if x.is_na(k) || x.is_nan(k) { complete=false; break }
+                }
+                if complete {
                     if cur_len == 0 { cur_start = i }
                     cur_len += 1
                     if cur_len > best_len { best_start = cur_start; best_len = cur_len }
                 } else { cur_len = 0 }
             }
             if best_len == 0 { fail Error { message: "all times contain an NA" } }
-            let out = Value { kind: x.kind }
+            if best_len==n { return x.clone() }
+            let out=gather_rows(x,Vec.from_fn<u64>(best_len) { i => best_start+i })?
+            if io_flag(args,names,"doTsp",1,x.attrs.contains("tsp")) {
+                let axis=series_axis(x)?
+                series_stamp(mut out,TimeAxis {first:axis.first+best_start.to_f64()/axis.rate,rate:axis.rate,rows:best_len},false)
+            }
+            out.classes=x.classes.clone()
             let omitted: Vec<f64> = []
             for i in 0..n {
-                if i >= best_start && i < best_start + best_len { append_element(mut out, x, i) }
-                else { omitted.push((i + 1).to_f64()) }
+                if i < best_start || i >= best_start + best_len { omitted.push((i+1).to_f64()) }
             }
             if !omitted.is_empty() {
                 let act = Value { kind: .Integer, classes: ["omit"], nums: omitted }
@@ -263,42 +283,7 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 items: [model],
             }
         }
-        "dummy.coef" => {
-            let fit = args[0]
-            let coef = model_field(fit, "coefficients")?
-            let out = Value { kind: .List, classes: ["dummy_coef"] }
-            let grouped_names: Vec<str> = []
-            let grouped_items: Vec<Value> = []
-            let factor_seen = false
-            for i in 0..coef.len() {
-                let nm = coef.names.get_cloned(i) ?? "x${i + 1}"
-                if nm == "(Intercept)" || !fit.names.contains("xlevels") {
-                    grouped_names.push(nm)
-                    grouped_items.push(number(coef.numeric_at(i)))
-                } else {
-                    factor_seen = true
-                    grouped_names.push(nm)
-                    grouped_items.push(number(coef.numeric_at(i)))
-                }
-            }
-            if fit.names.contains("xlevels") && coef.len() == 2 && fit.items.len() > 0 {
-                let xlevels = model_field(fit, "xlevels")?
-                if xlevels.kind == .List && !xlevels.items.is_empty() && xlevels.items[0].len() == 2 {
-                    let v0 = coef.numeric_at(0)
-                    let v1 = coef.numeric_at(1)
-                    let lvls = xlevels.items[0]
-                    let gname = xlevels.names.get_cloned(0) ?? "f"
-                    let fvals = Value { kind: .Double, names: lvls.strings.clone(), nums: [0.0, v1] }
-                    out.names = ["(Intercept)", gname]
-                    out.items = [number(v0), fvals]
-                    return out
-                }
-            }
-            let _ = factor_seen
-            out.names = grouped_names
-            out.items = grouped_items
-            return out
-        }
+        "dummy.coef" => return dummy_coefficients(args[0],io_flag(args,names,"use.na",1,false))?
         "update" | "update.default" => {
             let fit = args[0]
             if fit.kind == .Language && fit.items.len() >= 2 && fit.items[0].text(0) == "~" && args.len() >= 2 {
@@ -311,6 +296,21 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 let new_f = update_formula_pair(old_f, args[1])?
                 if target_call.items.len() >= 2 { target_call.items[1] = new_f }
             }
+            let evaluate = true
+            for i in 1..args.len() {
+                let key = names.get_cloned(i) ?? ""
+                if key=="evaluate" { evaluate=condition_true(args[i])?; continue }
+                if key=="formula." || (key.is_empty() && i==1 && args[i].kind==.Language && !args[i].items.is_empty() && args[i].items[0].text(0)=="~") { continue }
+                let pos = if key.is_empty() { NA_INDEX } else { name_index(target_call.names,key,false) }
+                if pos<target_call.items.len() { target_call.items[pos]=args[i].clone() }
+                else {
+                    while target_call.names.len()<target_call.items.len() { target_call.names.push("") }
+                    target_call.names.push(key.clone())
+                    target_call.items.push(args[i].clone())
+                }
+            }
+            refresh_syntax(mut target_call)
+            if !evaluate { return target_call }
             let node = install_language(mut s, target_call, 0)?
             let updated = eval(mut s, env, node)?
             if fit.classes.contains("aov") { updated.classes = ["aov", "lm"] }
@@ -323,47 +323,23 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             let resid = model_field(fit, "residuals")?
             let df = model_field(fit, "df.residual")?.numeric_at(0)
             let mse = rss_of(resid) / df
-            let coef = model_field(fit, "coefficients")?
-            let fitted = model_field(fit, "fitted.values")?
-            let model = model_field(fit, "model")?
-            let gname = model.names.get_cloned(1) ?? "g"
-            let g = model.items[1]
-            let lvls = g.levels.clone()
-            let k = lvls.len()
-            let counts: Vec<f64> = Vec.filled(k, 0.0)
-            let sums: Vec<f64> = Vec.filled(k, 0.0)
-            let y = model.items[0]
-            for i in 0..y.len() {
-                let idx = (g.numeric_at(i) - 1.0).to_u64()
-                counts[idx] += 1.0
-                sums[idx] += y.numeric_at(i)
+            let model = model_field(fit,"model")?
+            if model.items.len()<2 { fail Error { message:"no factors in the fitted model" } }
+            let which = if argument(names,"which",1) is .Some(j) { args[j].clone() } else { Value {} }
+            let ordered = io_flag(args,names,"ordered",2,false)
+            let result = Value { kind:.List,classes:["TukeyHSD","multicomp"] }
+            for col in 1..model.items.len() {
+                let key = model.names.get_cloned(col) ?? "V$col"
+                let g = model.items[col]
+                if !g.classes.contains("factor") { continue }
+                if which.kind==.Character && !which.strings.contains(key) { continue }
+                if which.is_numeric() && !which.nums.contains(col.to_f64()) { continue }
+                let table = tukey_contrasts(g,model.items[0],mse,df,conf,ordered)?
+                result.names.push(key.clone())
+                result.items.push(move table)
             }
-            let qcrit = tukey_quantile(conf, k.to_f64(), df, 1.0)
-            let nrows = k * (k - 1) / 2
-            let tbl = Value { kind: .Double, dim: [nrows, 4], nums: Vec.filled(nrows * 4, 0.0) }
-            let rnames: Vec<str> = []
-            let row: u64 = 0
-            for i in 0..k {
-                for j in (i + 1)..k {
-                    let diff = (sums[j] / counts[j]) - (sums[i] / counts[i])
-                    let se = (mse * 0.5 * (1.0 / counts[i] + 1.0 / counts[j])).sqrt()
-                    let hw = qcrit * se
-                    let qobs = diff.abs() / se
-                    let pval = 1.0 - tukey_probability(qobs, k.to_f64(), df, 1.0)
-                    tbl.nums[row] = diff
-                    tbl.nums[row + nrows] = diff - hw
-                    tbl.nums[row + 2 * nrows] = diff + hw
-                    tbl.nums[row + 3 * nrows] = pval
-                    rnames.push("${lvls[j]}-${lvls[i]}")
-                    row += 1
-                }
-            }
-            let _ = coef; let _ = fitted
-            label_matrix(mut tbl, rnames, ["diff", "lwr", "upr", "p adj"])
-            return Value {
-                kind: .List, classes: ["TukeyHSD", "multicomp"],
-                names: [gname], items: [tbl],
-            }
+            if result.items.is_empty() { fail Error { message:"no factors in the fitted model" } }
+            return result
         }
         "pbirthday" => {
             let n = if args.is_empty() { 1.0 } else { args[0].numeric_at(0) }
@@ -377,7 +353,13 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
                 for i in 0..k { log_p += ((classes - i.to_f64()) / classes).ln() }
                 return number(1.0 - log_p.exp())
             }
-            return number(1.0 - (-n.pow(coinc) / (log_gamma(coinc + 1.0).exp() * classes.pow(coinc - 1.0))).exp())
+            if coinc<2.0 { return number(1.0) }
+            if coinc>n { return number(0.0) }
+            if n>classes*(coinc-1.0) { return number(1.0) }
+            // Diaconis and Mosteller (7.5), in logs to avoid overflowing factorials.
+            let log_lambda = coinc*n.ln()-n/classes-(-n/(classes*(coinc+1.0))).log1p()-
+                (coinc-1.0)*classes.ln()-log_gamma(coinc+1.0)
+            return number(-(-log_lambda.exp()).expm1())
         }
         "qbirthday" => {
             let prob = if args.is_empty() { 0.5 } else { args[0].numeric_at(0) }
@@ -407,9 +389,10 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "DF2formula" => {
             let df = args[0]
-            let lhs = df.names.get_cloned(0) ?? "y"
+            if df.names.is_empty() { fail Error { message:"cannot construct a formula from an empty data frame" } }
+            let lhs = quote_name(df.names[0])
             let rhs_parts: Vec<str> = []
-            for i in 1..df.names.len() { rhs_parts.push(df.names[i].clone()) }
+            for i in 1..df.names.len() { rhs_parts.push(quote_name(df.names[i])) }
             let rhs = if rhs_parts.is_empty() { "1" } else { std.text.join(rhs_parts, " + ") }
             let src = "$lhs ~ $rhs"
             let parsed = rblood.syntax.parse(src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }

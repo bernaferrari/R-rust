@@ -1,0 +1,90 @@
+namespace rblood
+
+// Evaluate each term on its own factor grid. Excluded levels contribute
+// zero, even when a coefficient in another cell is aliased.
+priv fn dummy_coefficients(fit: Value, use_na: bool) -> Value fails { Error } {
+    let coef = model_field(fit,"coefficients")?
+    let metadata = model_field(fit,"terms")?
+    let frame = model_field(fit,"model") ?? Value {}
+    let terms = parse_terms(metadata,frame.names)?
+    let levels = model_field(fit,"xlevels") ?? Value {}
+    let out = Value { kind:.List }
+    let multiple = coef.dim.len()==2
+    let rows = coef.dim.get_cloned(0) ?? coef.len()
+    let responses = coef.dim.get_cloned(1) ?? 1
+    let response_names = axis_labels(coef,1)
+    let mut_index: u64 = 0
+    if terms.intercept {
+        let intercept = Value { kind:.Double,names:response_names.clone() }
+        for j in 0..responses { append_element(mut intercept,coef,j*rows) }
+        model_add(mut out,"(Intercept)",move intercept)
+        mut_index = 1
+    }
+    let first = terms.labels.len()
+    for j in 0..terms.labels.len() {
+        if levels.names.contains(terms.labels[j]) { first=j; break }
+    }
+    for group in terms.groups {
+        let cells: u64 = 1
+        let labels: Vec<str> = [""]
+        let bases: Vec<Vec<ModelColumn>> = []
+        let sizes: Vec<u64> = []
+        let count: u64 = 1
+        for j in group {
+            let key = terms.labels[j]
+            let lv = model_field(levels,key) ?? Value {}
+            if lv.len()==0 { continue }
+            cells = matrix_count([cells,lv.len()])?
+            let next: Vec<str> = []
+            for label in lv.strings {
+                for prefix in labels { next.push(if prefix.is_empty() { label.clone() } else { "$prefix:$label" }) }
+            }
+            labels = move next
+            let factor = row_numbers(lv.len())
+            factor.classes = ["factor"]
+            factor.levels = lv.strings.clone()
+            if (try model_field(frame,key)) is .Ok(col) && col.attrs.lookup("contrasts") is .Some(contr) {
+                factor.attrs.insert("contrasts",move contr)
+            }
+            let full = (!terms.intercept && first==j) || factor_code(terms,group,j)==2
+            let columns = predictor_columns(factor,key,full,lv.len())?
+            count = matrix_count([count,columns.len()])?
+            sizes.push(lv.len())
+            bases.push(move columns)
+        }
+        if count+mut_index>rows { fail Error { message:"invalid model coefficients" } }
+        let values = Value { kind:.Double }
+        let _ = matrix_count([cells,responses])?
+        for i in 0..cells {
+            for r in 0..responses {
+                let total: f64 = 0.0
+                let absent = false
+                for k in 0..count {
+                    let col = k
+                    let cell = i
+                    let weight: f64 = 1.0
+                    for j in 0..bases.len() {
+                        weight *= bases[j][col%bases[j].len()].data.numeric_at(cell%sizes[j])
+                        cell /= sizes[j]
+                        col /= bases[j].len()
+                    }
+                    if weight==0.0 { continue }
+                    let at = r*rows+mut_index+k
+                    if coef.is_na(at) { absent = use_na }
+                    else { total += weight*coef.numeric_at(at) }
+                }
+                math_push(mut values,total,absent)
+            }
+        }
+        if multiple {
+            if cells==1 { values.names = response_names.clone() }
+            else {
+                values.dim = [responses,cells]
+                label_matrix(mut values,response_names.clone(),move labels)
+            }
+        } else if cells>1 { values.names = move labels }
+        model_add(mut out,term_name(terms,group),move values)
+        mut_index += count
+    }
+    out
+}

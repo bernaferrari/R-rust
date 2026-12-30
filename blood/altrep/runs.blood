@@ -6,6 +6,8 @@ namespace rblood
 priv fn run_classes() -> Map<str,AltClass> {
     let registry: Map<str,AltClass> = Map.new()
     for cls in [
+        AltClass { package:"rblood.pattern",name:"raw",length:repeated_raw_length,read:.Raw(repeated_raw) },
+        AltClass { package:"rblood",name:"runs_list",length:list_run_count,read:.List(list_run),read_region:.Some(run_region),slice_state:.Some(slice_runs) },
         AltClass { package: "rblood",name: "runs_integer",length: integer_run_count,read: .Integer(integer_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
         AltClass { package: "rblood",name: "runs_real",length: real_run_count,read: .Real(real_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },
         AltClass { package: "rblood",name: "runs_logical",length: logical_run_count,read: .Logical(logical_run),read_region: .Some(run_region),slice_state: .Some(slice_runs) },

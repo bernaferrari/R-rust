@@ -1,0 +1,363 @@
+namespace rblood
+
+// Matrix uses column-major storage for dense values and zero-based
+// compressed columns for sparse values. The R constructors accept one-based
+// coordinates, including repeated pairs and unsorted pointer segments.
+priv struct MatrixEntry {
+    i: u64
+    j: u64
+    order: u64
+    number: f64
+    missing: bool
+}
+
+priv fn matrix_package_class(mut s: Runtime, key: str, shape: str, sparse: bool, slots: Value) {
+    if s.classes.contains(key) { return }
+    let def = ClassDef { package:"Matrix",parents:["Matrix"] }
+    def.parents.push(if key.starts_with("d") { "dMatrix" } else if key.starts_with("l") { "lMatrix" } else { "nMatrix" })
+    if sparse { def.parents.append_cloned(["sparseMatrix","CsparseMatrix"]) }
+    else if shape!="di" { def.parents.push("denseMatrix") }
+    if shape=="di" { def.parents.append_cloned(["diagonalMatrix","sparseMatrix"]) }
+    else if shape.starts_with("s") { def.parents.push("symmetricMatrix") }
+    else if shape.starts_with("t") { def.parents.push("triangularMatrix") }
+    else { def.parents.push("generalMatrix") }
+    for field in ["i","p","Dim","Dimnames","x","uplo","diag","factors"] {
+        if slots.attrs.get_view(field) is .Some(x) {
+            def.slots.push(field.clone())
+            def.types.push(class_names(x).get_cloned(0) ?? "ANY")
+        }
+    }
+    s.classes.insert(key.clone(),move def)
+}
+
+priv fn packed_matrix(mut s: Runtime, nr: u64, nc: u64, labels: Value, shape: str,
+        upper: bool, unit: bool, move data: Value, move rows: Value, move pointers: Value) -> Value fails { Error } {
+    let sparse = pointers.kind!=.Null
+    let prefix = if data.kind==.Logical { "l" } else if data.kind==.Null { "n" } else { "d" }
+    let key = "$prefix${shape}Matrix"
+    let out = Value { kind:.List,s4:true,formal:true,classes:[key.clone()] }
+    out.attrs.insert("Dim",Value { kind:.Integer,nums:[nr.to_f64(),nc.to_f64()] })
+    let dn = if labels.kind==.Null { Value { kind:.List,items:[Value {},Value {}] } } else { labels.clone() }
+    if dn.kind!=.List || dn.len()!=2 { fail Error { message:"invalid dimnames" } }
+    for j in 0..2 {
+        if dn.items[j].kind!=.Null && dn.items[j].len()!= (if j==0 { nr } else { nc }) { fail Error { message:"invalid dimnames length" } }
+    }
+    out.attrs.insert("Dimnames",move dn)
+    if data.kind!=.Null { out.attrs.insert("x",move data) }
+    if sparse { out.attrs.insert("i",move rows);out.attrs.insert("p",move pointers) }
+    if shape.starts_with("s") || shape.starts_with("t") { out.attrs.insert("uplo",string(if upper { "U" } else { "L" })) }
+    if shape=="di" || shape.starts_with("t") { out.attrs.insert("diag",string(if unit { "U" } else { "N" })) }
+    else { out.attrs.insert("factors",Value { kind:.List }) }
+    matrix_package_class(mut s,key,shape,sparse,out)
+    out
+}
+
+priv fn compressed_matrix(mut s: Runtime, nr:u64, nc:u64, labels:Value, shape:str, upper:bool,
+        kind:Type, move entries:Vec<MatrixEntry>, last:bool) -> Value fails { Error } {
+    if nc>=MAX_LENGTH { fail Error { message:"too many columns" } }
+    entries.sort_by { a,b =>
+        if a.j<b.j { .Less } else if a.j>b.j { .Greater }
+        else if a.i<b.i { .Less } else if a.i>b.i { .Greater }
+        else if a.order<b.order { .Less } else if a.order>b.order { .Greater } else { .Equal }
+    }
+    let rows=Value { kind:.Integer }
+    let pointers=Value { kind:.Integer,nums:[0.0] }
+    let data=Value { kind }
+    let k:u64 = 0
+    for col in 0..nc {
+        while k<entries.len() && entries[k].j==col {
+            let e=entries[k].clone()
+            k+=1
+            while k<entries.len() && entries[k].j==col && entries[k].i==e.i {
+                let other=entries[k]
+                if last { e.number=other.number; e.missing=other.missing }
+                else if kind==.Logical {
+                    e.number=if e.number!=0.0 || other.number!=0.0 { 1.0 } else { 0.0 }
+                    e.missing=e.number==0.0 && (e.missing || other.missing)
+                } else { e.number+=other.number; e.missing=e.missing || other.missing }
+                k+=1
+            }
+            rows.nums.push(e.i.to_f64())
+            if kind!=.Null {
+                if e.missing { append_na(mut data) } else { data.nums.push(e.number) }
+            }
+        }
+        pointers.nums.push(rows.len().to_f64())
+    }
+    packed_matrix(mut s,nr,nc,labels,shape,upper,false,move data,move rows,move pointers)?
+}
+
+priv fn sparse_coordinate(x:Value, k:u64) -> u64 fails { Error } {
+    if !x.is_numeric() || k>=x.len() || x.is_na(k) || x.numeric_at(k).trunc()!=x.numeric_at(k) { fail Error { message:"invalid matrix index" } }
+    checked_length(x.numeric_at(k))?
+}
+
+priv fn sparse_constructor(mut s: Runtime, args:Vec<Value>, names:Vec<str>) -> Value fails { Error } {
+    let slots=match_evaluated(["i","j","p","x","dims","dimnames","symmetric","triangular","index1","repr","giveCsparse","check","use.last.ij"],args,names)?
+    let rows=if slots[0] is .Some(k) { args[k].clone() } else { Value {} }
+    let cols=if slots[1] is .Some(k) { args[k].clone() } else { Value {} }
+    let x=if slots[3] is .Some(k) { args[k].clone() } else { Value {} }
+    let labels=if slots[5] is .Some(k) { args[k].clone() } else { Value {} }
+    let sym=if slots[6] is .Some(k) { condition_true(args[k])? } else { false }
+    let tri=if slots[7] is .Some(k) { condition_true(args[k])? } else { false }
+    if sym && tri { fail Error { message:"matrix cannot be both symmetric and triangular" } }
+    let base:u64=if slots[8] is .Some(k) && !condition_true(args[k])? { 0 } else { 1 }
+    let last=if slots[12] is .Some(k) { condition_true(args[k])? } else { false }
+    if slots[9] is .Some(k) && args[k].text(0)!="C" { fail Error { message:"only compressed column output is supported" } }
+    let nr:u64=0
+    let nc:u64=0
+    if slots[2] is .Some(k) {
+        let p=args[k]
+        if slots[0].is_some()==slots[1].is_some() || sparse_coordinate(p,0)?!=0 { fail Error { message:"invalid sparse pointer specification" } }
+        let expanded=Value { kind:.Integer }
+        let n=if slots[0].is_some() { rows.len() } else { cols.len() }
+        for j in 1..p.len() {
+            let stop=sparse_coordinate(p,j)?
+            if stop<expanded.len() || stop>n { fail Error { message:"invalid sparse pointer" } }
+            while expanded.len()<stop { expanded.nums.push((j-1+base).to_f64()) }
+        }
+        if slots[0].is_some() { cols=move expanded; nc=p.len()-1 }
+        else { rows=move expanded; nr=p.len()-1 }
+    } else if slots[0].is_none() || slots[1].is_none() { fail Error { message:"supply two of i, j, and p" } }
+    if rows.len()!=cols.len() || (x.kind!=.Null && (!x.is_numeric() || (x.len()==0 && rows.len()>0))) { fail Error { message:"invalid sparse matrix arguments" } }
+    let kind:Type=if x.kind==.Integer { .Double } else { x.kind }
+    let entries:Vec<MatrixEntry> = []
+    let upper=true
+    let lower=true
+    for k in 0..rows.len() {
+        let r=sparse_coordinate(rows,k)?
+        let c=sparse_coordinate(cols,k)?
+        if r<base || c<base { fail Error { message:"negative matrix index" } }
+        let i=r-base
+        let j=c-base
+        nr=std.num.max(nr,i+1)
+        nc=std.num.max(nc,j+1)
+        if i>j { upper=false }
+        if i<j { lower=false }
+        let missing=x.len()>0 && x.is_na(k%x.len())
+        let number=if x.len()==0 { 1.0 } else if missing { 0.0 } else { x.numeric_at(k%x.len()) }
+        entries.push(MatrixEntry { i,j,order:k,number,missing })
+    }
+    if sym || tri {
+        if !upper && !lower { fail Error { message:"entries must lie in one triangle" } }
+        nr=std.num.max(nr,nc)
+        nc=nr
+    }
+    if slots[4] is .Some(k) && args[k].kind!=.Null {
+        let r=sparse_coordinate(args[k],0)?
+        let c=sparse_coordinate(args[k],1)?
+        if args[k].len()!=2 || r<nr || c<nc || ((sym || tri) && r!=c) { fail Error { message:"invalid matrix dimensions" } }
+        nr=r
+        nc=c
+    }
+    compressed_matrix(mut s,nr,nc,labels,if sym { "sC" } else if tri { "tC" } else { "gC" },upper,kind,move entries,last)?
+}
+
+priv fn diagonal_storage(mut s:Runtime,n:u64,labels:Value,x:Value) -> Value fails { Error } {
+    if !x.is_numeric() || (x.len()!=1 && x.len()!=n) { fail Error { message:"invalid diagonal" } }
+    let data=Value { kind:if x.kind==.Logical { .Logical } else { .Double } }
+    let unit=true
+    for i in 0..n {
+        let k=i%x.len()
+        if x.is_na(k) || x.numeric_at(k)!=1.0 { unit=false }
+        append_element(mut data,x,k)
+    }
+    if unit { data=Value { kind:data.kind } }
+    packed_matrix(mut s,n,n,labels,"di",true,unit,move data,Value {},Value {})?
+}
+
+priv fn pack_matrix_data(mut s:Runtime,m:Value,sparse:Option<bool>,diag:bool,general:bool) -> Value fails { Error } {
+    let (nr,nc)=matrix_shape(m)?
+    if !m.is_numeric() { fail Error { message:"unsupported matrix type" } }
+    let dn=m.attrs.lookup("dimnames") ?? Value {}
+    let kind:Type=if m.kind==.Logical { .Logical } else { .Double }
+    let sym=nr==nc && !general
+    let upper=sym
+    let lower=sym
+    let nnz:u64=0
+    for k in 0..m.len() {
+        let i=k%nr
+        let j=k/nr
+        if m.is_na(k) || m.numeric_at(k)!=0.0 {
+            nnz+=1
+            if i<j { lower=false }
+            if i>j { upper=false }
+        }
+        if sym && i<j {
+            let a=j+i*nr
+            if m.is_na(k)!=m.is_na(a) || (!m.is_na(k) && m.numeric_at(k)!=m.numeric_at(a)) { sym=false }
+        }
+    }
+    if upper && lower && diag {
+        let x=Value { kind }
+        for i in 0..nr { append_element(mut x,m,i*(nr+1)) }
+        return diagonal_storage(mut s,nr,dn,x)?
+    }
+    let tri=!sym && (upper || lower)
+    if sparse ?? (2*nnz<m.len()) {
+        let entries:Vec<MatrixEntry> = []
+        for k in 0..m.len() {
+            let i=k%nr
+            let j=k/nr
+            if sym && i>j { continue }
+            if m.is_na(k) || m.numeric_at(k)!=0.0 {
+                entries.push(MatrixEntry { i,j,order:k,number:m.numeric_at(k),missing:m.is_na(k) })
+            }
+        }
+        return compressed_matrix(mut s,nr,nc,dn,if sym { "sC" } else if tri { "tC" } else { "gC" },sym || upper,kind,move entries,false)?
+    }
+    packed_matrix(mut s,nr,nc,dn,if sym { "sy" } else if tri { "tr" } else { "ge" },sym || upper,false,coerce_vector(m,kind),Value {},Value {})?
+}
+
+priv fn matrix_constructor(mut s:Runtime, name:str, args:Vec<Value>, names:Vec<str>) -> Value fails { Error } {
+    if name==".sparseMatrix" { return sparse_constructor(mut s,args,names)? }
+    if name==".Diagonal" {
+        let slots=match_evaluated(["n","x","names"],args,names)?
+        let x=if slots[1] is .Some(i) { args[i].clone() } else { number(1.0) }
+        let n=if slots[0] is .Some(i) { sparse_coordinate(args[i],0)? } else { x.len() }
+        let labs=if slots[2] is .Some(i) { Value { kind:.List,items:[args[i].clone(),args[i].clone()] } } else { Value {} }
+        return diagonal_storage(mut s,n,labs,x)?
+    }
+    if name==".forceSymmetric" {
+        if args.is_empty() { fail Error { message:"missing matrix" } }
+        let m=if args[0].s4 { unpack_matrix(args[0])? } else { args[0].clone() }
+        let (nr,nc)=matrix_shape(m)?
+        if nr!=nc { fail Error { message:"non-square matrix" } }
+        let upper=string_arg(args,names,"uplo",1,"U")=="U"
+        let dn=m.attrs.lookup("dimnames") ?? Value {}
+        if dn.kind==.List && dn.len()==2 {
+            let one=if dn.items[0].kind==.Null { dn.items[1].clone() } else { dn.items[0].clone() }
+            dn.items=[one.clone(),move one]
+        }
+        let kind:Type=if m.kind==.Logical { .Logical } else { .Double }
+        return packed_matrix(mut s,nr,nc,dn,"sy",upper,false,coerce_vector(m,kind),Value {},Value {})?
+    }
+    let slots=match_evaluated(["data","nrow","ncol","byrow","dimnames","sparse","doDiag","forceCheck"],args,names)?
+    let sparse:Option<bool> = if slots[5] is .Some(i) && !args[i].is_na(0) { .Some(condition_true(args[i])?) } else { .None }
+    let diag=if slots[6] is .Some(i) { condition_true(args[i])? } else { true }
+    let v=if slots[0] is .Some(i) { args[i].clone() } else { missing(.Logical) }
+    let m=if v.s4 { unpack_matrix(v)? } else { v.clone() }
+    if m.dim.len()!=2 || slots[1].is_some() || slots[2].is_some() {
+        let vals:Vec<Value> = [m.clone()]
+        let labels:Vec<str> = ["data"]
+        let fields=["data","nrow","ncol","byrow"]
+        for k in 1..4 {
+            if slots[k] is .Some(i) { vals.push(args[i].clone()); labels.push(fields[k].clone()) }
+        }
+        m=math_matrix("matrix",vals,labels)?
+    }
+    if slots[4] is .Some(i) { m.attrs.insert("dimnames",args[i].clone()) }
+    pack_matrix_data(mut s,m,sparse,diag,false)?
+}
+
+priv fn unpack_matrix(obj:Value) -> Value fails { Error } {
+    let dim=obj.attrs.lookup("Dim") ?? Value {}
+    let nr=sparse_coordinate(dim,0)?
+    let nc=sparse_coordinate(dim,1)?
+    let n=matrix_count([nr,nc])?
+    let x=obj.attrs.lookup("x") ?? Value {}
+    if x.kind!=.Null && !x.is_numeric() { fail Error { message:"invalid matrix data" } }
+    let out=empty_vector(if x.kind==.Null { .Logical } else { x.kind },n)
+    out.dim=[nr,nc]
+    if obj.attrs.lookup("Dimnames") is .Some(dn) && dn.kind==.List && dn.len()==2 && (dn.items[0].kind!=.Null || dn.items[1].kind!=.Null) { out.attrs.insert("dimnames",move dn) }
+    let key=obj.classes.get_cloned(0) ?? ""
+    let symmetric=key.ends_with("syMatrix") || key.ends_with("sCMatrix")
+    let triangular=key.ends_with("trMatrix") || key.ends_with("tCMatrix")
+    let diagonal=key.ends_with("diMatrix")
+    if (symmetric || triangular || diagonal) && nr!=nc { fail Error { message:"invalid square matrix" } }
+    let upper=(obj.attrs.lookup("uplo") ?? string("U")).text(0)=="U"
+    let unit=(diagonal || triangular) && (obj.attrs.lookup("diag") ?? string("N")).text(0)=="U"
+    let p=obj.attrs.lookup("p") ?? Value {}
+    let rows=obj.attrs.lookup("i") ?? Value {}
+    for j in 0..nc {
+        let from=if p.kind!=.Null { sparse_coordinate(p,j)? } else if diagonal { j } else { j*nr }
+        let stop=if p.kind!=.Null { sparse_coordinate(p,j+1)? } else if diagonal { j+1 } else { (j+1)*nr }
+        if unit { out.nums[j*nr+j]=1.0 }
+        for k in from..stop {
+            let i=if p.kind!=.Null { sparse_coordinate(rows,k)? } else if diagonal { j } else { k%nr }
+            if i>=nr { fail Error { message:"matrix index out of bounds" } }
+            if unit && i==j { continue }
+            if (symmetric || triangular) && (if upper { i>j } else { i<j }) { continue }
+            if x.kind!=.Null && k>=x.len() { fail Error { message:"invalid matrix data length" } }
+            let value=if x.kind==.Null { 1.0 } else { x.numeric_at(k) }
+            out.nums[i+nr*j]=value
+            if x.is_na(k) { out.mark_na(i+nr*j) }
+            if symmetric && i!=j {
+                out.nums[j+nr*i]=value
+                if x.is_na(k) { out.mark_na(j+nr*i) }
+            }
+        }
+    }
+    out
+}
+
+priv fn matrix_method(mut s:Runtime,name:str,args:Vec<Value>,names:Vec<str>) -> Option<Value> fails { Error } {
+    let obj=args[0]
+    if name=="dim" { return obj.attrs.lookup("Dim") }
+    if name=="dimnames" { return obj.attrs.lookup("Dimnames") }
+    if !(name is "as.matrix" | "[" | "[[" | "[<-" | "[[<-") { return .None }
+    let vals=args.clone()
+    vals[0]=unpack_matrix(obj)?
+    if name=="as.matrix" { return .Some(vals[0].clone()) }
+    if name is "[" | "[[" { return .Some(subset(name,vals,names)?) }
+    let m=replace_subset(name,vals)?
+    .Some(pack_matrix_data(mut s,m,.Some(obj.attrs.contains("p")),true,false)?)
+}
+
+test "compressed columns combine duplicate indices and preserve empty columns" {
+    let s=Session.new()
+    let _=s.run("library(Matrix);i <- c(2,1,2);j <- c(1,3,1);x <- c(1,3,4);a <- sparseMatrix(i,j,x=x);b <- sparseMatrix(i,j,x=x,use.last.ij=TRUE)")?
+    let _=s.run("stopifnot(is(a,'CsparseMatrix'),identical(a@p,c(0L,1L,1L,2L)),identical(a@i,c(1L,0L)),a[2,1]==5,b[2,1]==4,identical(as.matrix(a),matrix(c(0,5,0,0,3,0),2)))")?
+    let _=s.run("a <- sparseMatrix(i=c(3,1,2),p=c(0L,2L,2L,3L),x=1:3);stopifnot(identical(a@i,c(0L,2L,1L)),a[1,1]==2,identical(a,eval(parse(text=deparse(a,control='all')))))")?
+    assert (try s.run("sparseMatrix(i=c(1,2),p=c(0,2,1))")).is_err()
+}
+
+test "symmetric and diagonal Matrix objects restore storage and missing values" {
+    let s=Session.new()
+    let _=s.run("library(Matrix);a <- sparseMatrix(i=c(1,2),j=c(2,3),x=4:5,symmetric=TRUE);stopifnot(a[2,1]==4,a[3,2]==5,is(a,'symmetricMatrix'))")?
+    let _=s.run("z <- Diagonal(x=4:1);b <- z;b[4,4] <- NA;stopifnot(is.na(b[4,4]),z[4,4]==1,is(b,'diagonalMatrix'),all(as.matrix(Matrix(diag(4)))==diag(4)))")?
+}
+
+priv fn register_matrix_classes(mut s:Runtime) {
+    for key in ["Matrix","dMatrix","lMatrix","nMatrix","sparseMatrix","CsparseMatrix","denseMatrix","symmetricMatrix","generalMatrix","triangularMatrix","diagonalMatrix"] {
+        if s.classes.contains(key) { continue }
+        let def=ClassDef { package:"Matrix",abstract_class:true }
+        if key!="Matrix" { def.parents.push("Matrix") }
+        if key=="CsparseMatrix" { def.parents.push("sparseMatrix") }
+        s.classes.insert(key.clone(),move def)
+    }
+    let slots=Value { kind:.List }
+    for label in ["Dim","i","p"] { slots.attrs.insert(label.clone(),Value { kind:.Integer }) }
+    for label in ["Dimnames","factors"] { slots.attrs.insert(label.clone(),Value { kind:.List }) }
+    slots.attrs.insert("x",Value { kind:.Double })
+    matrix_package_class(mut s,"dgCMatrix","gC",true,slots)
+}
+
+priv fn matrix_arithmetic(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Option<Value> fails { Error,Jump } {
+    let first:Option<u64> = .None
+    for i in 0..args.len() {
+        if args[i].s4 && args[i].attrs.contains("Dim") && class_accepts(s,args[i],"Matrix") { first=.Some(i); break }
+    }
+    let .Some(index)=first else { return .None }
+    if args.len()==1 && name is "pmin" | "pmax" { return .Some(args[0].clone()) }
+    let values=args.clone()
+    for item in mut values {
+        if item.s4 && item.attrs.contains("Dim") && class_accepts(s,item,"Matrix") { item=unpack_matrix(item)? }
+    }
+    if name is "cbind" | "rbind" | "cbind2" | "rbind2" {
+        let bound=bind_arrays(values,names,name is "rbind" | "rbind2")?
+        let sparse=args[index].attrs.contains("p")
+        return .Some(pack_matrix_data(mut s,bound,.Some(sparse),false,true)?)
+    }
+    let result=builtin(mut s,env,name,values,names)?
+    if name=="scale" { return .Some(result) }
+    if index>0 && name is "pmin" | "pmax" { return .Some(result) }
+    if result.dim.len()!=2 { return .Some(result) }
+    .Some(pack_matrix_data(mut s,result,.None,true,false)?)
+}
+
+test "binding and coercion preserve Matrix entries and axis labels" {
+    let s = Session.new()
+    let _ = s.run("library(Matrix);m <- matrix(1:6,2L,dimnames=list(NULL,letters[1:3])); a <- Matrix(m); b <- cbind2(a,a); stopifnot(identical(cbind(a,a),b),identical(colnames(as.matrix(b)),rep(letters[1:3],2)),all(as.matrix(b)==cbind(m,m)))")?
+    let _ = s.run("stopifnot(identical(median(as(m,'denseMatrix')),median(m)),identical(as.vector(as(m,'dgCMatrix')),as.numeric(m)))")?
+}

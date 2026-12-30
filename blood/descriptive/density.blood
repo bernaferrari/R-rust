@@ -39,7 +39,14 @@ priv fn kernel_density(args: Vec<Value>, names: Vec<str>) -> Value fails { Error
     let input = args[0]
     if !input.is_numeric() { fail Error { message: "argument 'x' must be numeric" } }
     let omit = io_flag(args,names,"na.rm",16,false)
-    let kernel = string_arg(args,names,"kernel",3,"gaussian")
+    let kernel = string_arg(args,names,"kernel",3,string_arg(args,names,"kern",std.u64.MAX,"gaussian"))
+    if !kernel.is_empty() {
+        let matches: Vec<str> = []
+        for candidate in ["gaussian","rectangular","triangular","epanechnikov","biweight","cosine","optcosine"] {
+            if candidate.starts_with(kernel) { matches.push(candidate.clone()) }
+        }
+        if matches.len()==1 { kernel=matches[0].clone() }
+    }
     if !(kernel is "gaussian" | "rectangular" | "triangular" | "epanechnikov" | "biweight" | "cosine" | "optcosine") {
         fail Error { message: "unknown kernel" }
     }

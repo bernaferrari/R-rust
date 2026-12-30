@@ -251,6 +251,19 @@ priv fn predict_loess(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str
         values = loess_evaluate(tree,coefficients,compact,rows,d)
     } else if rows > 0 {
         let span = math_arg(pars.items,pars.names,"span",0,0.75)?
+        if se && !direct {
+            // Interpolated standard errors have a signed 32-bit workspace
+            // contract in predLoess. Check the full size before narrowing.
+            let nv = n.to_f64().max(200.0)
+            let nf = (n.to_f64()*span+0.00001).floor().min(n.to_f64())
+            let terms = if degree>1 { (d+2)*(d+1)/2 } else { d+1 }
+            let lv = 50.0+(3*d+3).to_f64()*nv+n.to_f64()+(terms+2).to_f64()*nf+(d+1).to_f64()*nf*nv
+            let liv = 50.0+((1u64<<d)+4).to_f64()*nv+2.0*n.to_f64()+nf*nv
+            if lv.max(liv)>=2147483647.0 {
+                let size = std.text.fmt_f64_fixed_ties_even(lv.max(liv),0)
+                fail Error { message:"workspace required ($size) is too large probably because of setting 'se = TRUE'." }
+            }
+        }
         let model = loess_design(x,model_field(fit,"y")?,divisor,layout,degree,span)?
         weights = loess_weights(model_field(fit,"weights")?,n)?
         if direct {

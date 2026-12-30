@@ -41,7 +41,7 @@ priv struct FormalInvocation {
 }
 
 priv fn is_formal_operation(name: str) -> bool {
-    name is "signature" | "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" | "getGenerics" |
+    name is "signature" | "setGeneric" | "removeMethods" | "removeGeneric" | "getGeneric" | "isGeneric" | "getGenerics" |
         "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "findMethods" |
         "showMethods" | "standardGeneric" | "callNextMethod" | "callGeneric" | "setReplaceMethod" |
         "getReplaceMethod" | "removeReplaceMethod" | "setGroupGeneric" | "getGroup" | "getGroupMembers" |
@@ -54,6 +54,7 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "&" | "|" | "Ops" | "Compare" | "Arith" | "Logic" => ["e1","e2"]
         "Re" | "Im" | "Mod" | "Arg" | "Conj" => ["z"]
         "seq.int" => ["from"]
+        "sample" => ["x","size"]
         "crossprod" | "tcrossprod" => ["x","y"]
         "show" | "summary" => ["object"]
         "predict" | "coef" | "coefficients" | "residuals" | "resid" | "fitted" | "fitted.values" |
@@ -67,7 +68,7 @@ priv fn primitive_signature(name: str) -> Vec<str> {
         "signif" | "round" | "Math2" => ["x","digits"]
         "norm" => ["x","type"]
         "rcond" => ["x","norm"]
-        "plot" | "lines" | "points" | "text" | "merge" | "cor" | "cov" | "identical" |
+        "cbind2" | "rbind2" | "plot" | "lines" | "points" | "text" | "merge" | "cor" | "cov" | "identical" |
         "setequal" | "union" | "intersect" | "setdiff" => ["x","y"]
         "image" | "contour" | "persp" => ["x","y","z"]
         "arrows" | "segments" => ["x0","y0","x1","y1"]
@@ -195,7 +196,7 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
             if !parent.is_empty() && !g.groups.contains(parent) { g.groups.push(parent.clone()) }
         }
     }
-    if implicit && found.kind!=.Closure {
+    if implicit && (found.kind!=.Closure || (argument(names,"def",1).is_none() && key is "cbind2" | "rbind2" | "initialize" | "show")) {
         g.formals = primitive_signature(key)
         g.signature = g.formals.clone()
         g.definition = Value { kind:.Builtin,strings:[key.clone()] }
@@ -237,7 +238,10 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
     }
     if g.signature.is_empty() { fail Error { message:"a generic must have at least one formal dispatch argument" } }
     let already = has_dispatch_call(s,found.id,"standardGeneric")
-    if already { g.definition=found.clone() }
+    if already {
+        g.definition=found.clone()
+        if implicit { g.fallback=Value { kind:.Builtin,strings:[key.clone()] } }
+    }
     else {
         g.fallback=found.clone()
         let enclosing = s.closures[found.id].env
@@ -333,6 +337,14 @@ priv fn register_method(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         }
     }
     g.entries.push(move entry)
+    if g.primitive && key=="sample" {
+        g.definition.s4=true
+        g.definition.classes=["standardGeneric"]
+        g.definition.attrs.insert("signature",Value { kind:.Character,strings:g.signature.clone() })
+        g.definition.attrs.insert("generic",string(key))
+        g.definition.attrs.insert("package",string("base"))
+        bind_value(mut s,env,key,g.definition.clone())?
+    }
     s.methods.generics.insert(key.clone(),move g)
     s.visible=false
     string(key)

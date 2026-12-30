@@ -40,6 +40,9 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
     if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
     let visible = s.visible
     defer { s.visible = visible }
+    if x.s4 && x.classes.contains("listOfMethods") && method_list_invalid(x) is .Some(message) {
+        fail Error { message }
+    }
     if factor_has_dup_levels(x) {
         signal(mut s, "warning", "duplicated levels in factors are deprecated")?
     }

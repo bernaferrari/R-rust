@@ -10,7 +10,7 @@ priv fn is_graphics_builtin(name: str) -> bool {
         "plot" | "plot.default" | "plot.lm" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" | "image" | "image.default" |
-        "pretty" | "pretty.default" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
+        "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
         "matplot" | "matlines" | "matpoints" | "symbols"
 }
 
@@ -33,7 +33,7 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
         return !io_flag(args,names,"plot",std.u64.MAX,true)
     }
     name is "dev.cur" | "dev.list" | "dev.size" | "dev.off" | "dev.next" | "dev.prev" | "dev.set" |
-        "axTicks" | "grconvertX" | "grconvertY" | "pretty" | "pretty.default"
+        "axTicks" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "pretty" | "pretty.default"
 }
 
 priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -129,6 +129,7 @@ priv fn surface_operation(mut d: PlotSurface, mut files: Files, name: str, args:
         "symbols" => return draw_symbols(mut d,mut files,args,names)?
         _ => {}
     }
+    if name is "strwidth" | "strheight" { return label_metric(d,name=="strwidth",args,names)? }
     if d.page == 0 { fail Error { message: "plot.new has not been called yet" } }
     match name {
         "lines" | "points" | "text" => plot_series(mut d,mut files,name,args,names)?

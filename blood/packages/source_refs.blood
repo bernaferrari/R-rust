@@ -1,0 +1,41 @@
+namespace rblood
+
+// A package retains one parse table for all collated files. Each closure
+// refers to its own file alias, which shares the original lines and tokens.
+priv fn package_source_refs(mut s: Runtime, env: u64, root: str, files: Vec<str>, capture: bool) fails { Error, Jump } {
+    // GNU R prepends this assignment before appending each #line section.
+    let source = ".packageName <- ${quote_string(gnu_basename(root))}\n"
+    for file in files {
+        let path = "$root/R/$file"
+        let body = file_text(s.heap.files,path)?
+        source.push("#line 1 ${quote_string(path)}\n$body")
+        if !body.ends_with("\n") { source.push("\n") }
+        if source.len()>MAX_LENGTH { fail Error { message:"package source too large" } }
+    }
+    let (parsed,_) = rblood.syntax.parse_recorded(source,std.u64.MAX,capture) catch {
+        rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
+    }
+    let original = make_srcfilecopy(mut s,[string(""),string(source)],["filename","lines"])?
+    if capture {
+        let table = parse_table(source,parsed.tokens,parsed.reductions)?
+        store_local(mut s,original.id,"parseData",move table)?
+    }
+    let aliases:Vec<Value> = []
+    for directive in parsed.directives {
+        if directive.filename is .Some(file) { aliases.push(make_srcfile_alias(mut s,original,file)?) }
+    }
+    for node in mut parsed.nodes {
+        if node.kind!=.Function { continue }
+        let reference = span_srcref(s,source,node.offset,node.end,parsed.directives,original,aliases)
+        node.source_ref=.Some(s.literals.len())
+        s.literals.push(move reference)
+    }
+    let roots = install_program(mut s,move parsed)
+    for id in roots { let _ = eval(mut s,env,id)? }
+}
+
+test "installed closures retain their own source aliases and shared package parse data" {
+    let s = Session.new()
+    let _ = s.run("dir.create('src/R',recursive=TRUE);dir.create('lib');writeLines(c('Package: srcTest','Version: 1.0'),'src/DESCRIPTION');writeLines('export(plus,twice)','src/NAMESPACE');writeLines('plus <- function(x) x+1','src/R/a.R');writeLines('twice <- function(x) x*2','src/R/b.R')")?
+    let _ = s.run("install.packages('src',lib='lib',repos=NULL,INSTALL_opts=c('--with-keep.source','--with-keep.parse.data'));library(srcTest,lib.loc='lib');stopifnot(basename(getSrcFilename(plus))=='a.R',basename(getSrcFilename(twice))=='b.R',nrow(getParseData(plus))>0,identical(attr(getParseData(plus),'srcfile')$$original,attr(getParseData(twice),'srcfile')$$original),identical(getParseData(plus)$$text,getParseData(twice)$$text))")?
+}

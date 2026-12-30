@@ -8,7 +8,7 @@ priv enum MathGroup { Operator, Math, Sequence, Summary, Matrix, Regression, Glm
 priv fn math_group(name: str) -> MathGroup {
     match name {
         "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "!" | "&" | "|" | "xor" => .Operator
-        ":" | "seq" | "seq.int" | "seq_len" | "seq_along" | "sequence" => .Sequence
+        ":" | "seq" | "seq.default" | "seq.int" | "seq_len" | "seq_along" | "sequence" => .Sequence
         "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "round" | "signif" |
         "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
         "asin" | "acos" | "atan" | "atan2" | "sinpi" | "cospi" | "tanpi" |
@@ -22,7 +22,7 @@ priv fn math_group(name: str) -> MathGroup {
         "any" | "all" | "which" | "which.min" | "which.max" | "pmin" | "pmax" => .Summary
         "matrix" | "array" | "diag" | "diag<-" | "row" | "col" | "t" | "rowMeans" | "colMeans" |
         "rowSums" | "colSums" | "%*%" | "crossprod" | "tcrossprod" |
-        "aperm" | "asplit" | "rbind" | "cbind" | "drop" |
+        "aperm" | "asplit" | "rbind" | "rbind.data.frame" | "cbind" | "drop" |
         "solve" | "det" | "backsolve" | "forwardsolve" | "chol" => .Matrix
         "gaussian" | "poisson" | "binomial" | "quasibinomial" | "quasipoisson" | "Gamma" |
         "glm.control" | "glm.fit" | "lm.wfit" => .Glm
@@ -58,6 +58,7 @@ pub fn numeric(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
     if group is .Unknown { return .None }
     if altrep_builtin(name,args,names)? is .Some(value) { return .Some(value.clone()) }
     if altrep_needs_dense(name,args) { return numeric(name,dense_arguments(args)?,names)? }
+    if name == "!" && args.len() != 1 { fail Error { message: "${args.len()} arguments passed to '!' which requires 1" } }
     if args.is_empty() && !(group is .Summary | .Matrix | .Glm) {
         fail Error { message: "argument \"x\" is missing, with no default" }
     }

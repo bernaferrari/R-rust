@@ -142,3 +142,45 @@ priv fn tukey_quantile(p: f64, means: f64, df: f64, ranges: f64) -> f64 {
     }
     x
 }
+
+priv fn tukey_contrasts(g: Value, y: Value, mse: f64, df: f64, conf: f64, ordered: bool) -> Value fails { Error } {
+    if g.len()!=y.len() || !y.is_numeric() { fail Error { message:"incompatible model columns" } }
+    let levels = g.levels.len()
+    let counts = Vec.filled<f64>(levels,0.0)
+    let means = Vec.filled<f64>(levels,0.0)
+    for i in 0..y.len() {
+        if g.is_na(i) || y.is_na(i) { continue }
+        let code = g.numeric_at(i)
+        if !(code>=1.0 && code<=levels.to_f64()) { fail Error { message:"invalid factor code" } }
+        let j = code.to_u64()-1
+        counts[j] += 1.0
+        means[j] += y.numeric_at(i)
+    }
+    let keep: Vec<u64> = []
+    for i in 0..levels {
+        if counts[i]>0.0 { means[i] /= counts[i]; keep.push(i) }
+    }
+    if ordered { keep.sort_by { a,b => if means[a]<means[b] { .Less } else if means[a]>means[b] { .Greater } else { .Equal } } }
+    let k = keep.len()
+    if k<2 || k>MAX_LENGTH/k { fail Error { message:"invalid number of factor levels" } }
+    let qcrit = tukey_quantile(conf,k.to_f64(),df,1.0)
+    let n = k*(k-1)/2
+    let table = Value { kind:.Double,dim:[n,4],nums:Vec.filled(4*n,0.0) }
+    let rows: Vec<str> = []
+    for a in 0..k {
+        for b in a+1..k {
+            let i = keep[a]
+            let j = keep[b]
+            let row = rows.len()
+            let diff = means[j]-means[i]
+            let se = (mse*0.5*(1.0/counts[i]+1.0/counts[j])).sqrt()
+            table.nums[row] = diff
+            table.nums[row+n] = diff-qcrit*se
+            table.nums[row+2*n] = diff+qcrit*se
+            table.nums[row+3*n] = 1.0-tukey_probability(diff.abs()/se,k.to_f64(),df,1.0)
+            rows.push("${g.levels[j]}-${g.levels[i]}")
+        }
+    }
+    label_matrix(mut table,rows,["diff","lwr","upr","p adj"])
+    table
+}

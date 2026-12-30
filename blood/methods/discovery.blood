@@ -11,6 +11,16 @@ priv fn method_binding(s: Runtime, item: Binding) -> Value fails { Error } {
 
 priv fn method_name(s: Runtime, env: u64, fun: Value) -> str fails { Error } {
     if fun.kind==.Closure && !fun.attrs.contains("generic") {
+        if fun.id<s.closures.len() {
+            let owner = s.closures[fun.id].env
+            if owner<s.frames.len() && s.packages.loaded.contains(s.frames[owner].label) {
+                for label in s.frames[owner].locals.keys_view() {
+                    let .Some(item) = s.frames[owner].locals.get_view(label) else { continue }
+                    let candidate = method_binding(s,item)?
+                    if candidate.kind==.Closure && candidate.id==fun.id { return label.clone() }
+                }
+            }
+        }
         let scope=env
         while scope<s.frames.len() {
             let frame=s.frames[scope]
@@ -37,6 +47,20 @@ priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: V
     let class = if argument(names,"class",1) is .Some(i) && args[i].kind!=.Null { class_key(args[i]) } else { "" }
     if key.is_empty() && class.is_empty() { fail Error { message:"must supply 'generic.function' or 'class'" } }
     let result = Value { kind:.Character,classes:["MethodsFunction"] }
+    let private:Map<str,str> = Map.new()
+    if argument(names,"generic.function",0) is .Some(i) && args[i].kind==.Closure && args[i].id<s.closures.len() {
+        let owner = s.closures[args[i].id].env
+        if owner<s.frames.len() && s.packages.loaded.get_view(s.frames[owner].label) is .Some(ns) && ns.scope==owner {
+            for label in s.frames[owner].locals.keys_view() {
+                if !matches_s3_name(label,key,class) { continue }
+                let .Some(item) = s.frames[owner].locals.get_view(label) else { continue }
+                if method_binding(s,item)?.kind is .Closure | .Builtin {
+                    result.strings.push(label.clone())
+                    private.insert(label.clone(),ns.name.clone())
+                }
+            }
+        }
+    }
     let scope=env
     while scope<s.frames.len() {
         let frame=s.frames[scope]
@@ -59,6 +83,7 @@ priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: V
         for label in ns.methods.keys_view() {
             if matches_s3_name(label,key,class) && !result.strings.contains(label) && package_method(s,label).is_some() {
                 result.strings.push(label.clone())
+                private.insert(label.clone(),package.clone())
             }
         }
     }
@@ -73,5 +98,30 @@ priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: V
         }
     }
     result.strings.sort()
+    if !result.strings.is_empty() {
+        let visible = Value { kind:.Logical }
+        let from = Value { kind:.Character }
+        for label in result.strings {
+            let pkg = private.lookup(label) ?? ""
+            let origin=if pkg.is_empty() { "registered S3method for $key" } else { "namespace:$pkg" }
+            let found=false
+            if locate_binding(s,env,label) is .Some(id) {
+                found=true
+                let frame=s.frames[id].label
+                origin=if id==0 { ".GlobalEnv" } else if id==2 { "base" }
+                    else if frame.starts_with("package:") { frame[8..].clone() } else { frame.clone() }
+            } else if base_s3_methods().contains(label) { origin="base"; found=true }
+            visible.nums.push(math_truth(found))
+            from.strings.push(move origin)
+        }
+        let info = Value { kind:.List,classes:["data.frame"],names:["visible","from"],items:[visible,from] }
+        info.attrs.insert("row.names",Value { kind:.Character,strings:result.strings.clone() })
+        result.attrs.insert("info",move info)
+    }
     result
+}
+
+test "method discovery tracks base, global and registered visibility" {
+    let s=Session.new()
+    let _ = s.run("m <- attr(methods(merge),'info');stopifnot(m['merge.data.frame','visible'],m['merge.default','from']=='base');coef.foo <- function(x,...) 42;.S3method('coef','foo',coef.foo); r <- attr(methods(coef),'info');stopifnot(r['coef.foo','visible'],r['coef.foo','from']=='.GlobalEnv');rm(coef.foo);stopifnot(!attr(methods(coef),'info')['coef.foo','visible'])")?
 }

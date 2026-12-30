@@ -21,7 +21,7 @@ priv struct ClassDef {
 priv fn builtin_class(key: str) -> bool {
     key is "ANY" | "NULL" | "logical" | "integer" | "numeric" | "double" | "complex" | "character" | "raw" |
         "list" | "matrix" | "array" | "vector" | "function" | "environment" | "expression" | "language" |
-        "formula" | "name" | "call" | "missing" | "factor" | "ordered" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
+        "formula" | "name" | "call" | "missing" | "factor" | "ordered" | "lm" | "mlm" | "ts" | "signature" | "table" | "summary.table" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
         "POSIXlt" | "pairlist" | "externalptr" | "weakref" | "S4" | "classGeneratorFunction" |
         "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition" | "ObjectsWithPackage" | "envRefClass" | "functionWithTrace" | "MethodDefinitionWithTrace"
 }
@@ -33,6 +33,9 @@ priv fn basic_parents(key: str) -> Vec<str> {
         "matrix" => ["array"]
         "data.frame" => ["list"]
         "ordered" => ["factor"]
+        "mlm" => ["lm"]
+        "lm" => ["list"]
+        "signature" => ["character"]
         "POSIXct" | "POSIXlt" => ["POSIXt"]
         "formula" => ["call"]
         "call" | "name" => ["language"]
@@ -118,6 +121,10 @@ priv fn class_metadata(key: str, def: ClassDef) -> Value {
     let result = Value { kind:.List,classes:["classRepresentation"],s4:true,formal:true }
     result.attrs.insert("className",string(key))
     result.attrs.insert("slots",move slots)
+    if def.is_union {
+        let member = def.union_members.get_cloned(0) ?? "NULL"
+        proto = if def.union_members.contains("NULL") { Value {} } else { Value { kind:vector_type(member) ?? .Null } }
+    }
     result.attrs.insert("prototype",move proto)
     result.attrs.insert("validity",def.validity.clone())
     result.attrs.insert("virtual",logical(def.abstract_class))
@@ -140,6 +147,8 @@ priv fn resolved_class_metadata(s: Runtime, key: str, def: ClassDef) -> Value {
     let parents = path.keys.slice(1,path.keys.len())
     result.attrs.insert("contains",Value { kind:.Character,strings:parents.clone(),names:move parents })
     let children = def.union_members.clone()
+    if key is "numeric" | "double" { children.push("integer") }
+    if key=="numeric" { children.push("double") }
     let frontier = children.clone()
     frontier.push(key.clone())
     let i: u64 = 0
@@ -190,7 +199,7 @@ priv fn add_superclass(s: Runtime, mut def: ClassDef, key: str, parent: str) fai
     if extends_class(s,parent,key) { fail Error { message:"circular class inheritance involving '$key'" } }
     if s.classes.get_view(parent) is .Some(base) { inherited_slots(s,mut def,base)? }
     else if builtin_class(parent) {
-        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" | "matrix" | "array" | "function" {
+        if parent is "integer" | "raw" | "logical" | "numeric" | "double" | "character" | "list" | "complex" | "expression" | "formula" | "call" | "name" | "matrix" | "array" | "function" | "signature" | "vector" | "ts" | "lm" | "mlm" | "data.frame" | "factor" {
             if !def.data_class.is_empty() && def.data_class != parent { fail Error { message:"conflicting data parts" } }
             def.data_class = parent.clone()
         }
@@ -204,6 +213,7 @@ priv fn declare_slots(mut def: ClassDef, values: Value, allow_parents: bool) fai
         let field = values.names.get_cloned(i) ?? ""
         if values.kind==.List && (values.items[i].kind!=.Character || values.items[i].len()!=1) { fail Error { message:"invalid slot class" } }
         let ty = if values.kind==.List { values.items[i].text(0) } else { values.text(i) }
+        if field=="class" { fail Error { message:"class is reserved and cannot be used as a slot name" } }
         if field.is_empty() {
             if allow_parents { def.parents.push(ty.clone()); continue }
             fail Error { message:"slots must be named" }
@@ -241,17 +251,19 @@ priv fn register_class(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<st
     if key.is_empty() || args[0].kind!=.Character || args[0].len()!=1 { fail Error { message:"invalid class name" } }
     if s.classes.get_view(key) is .Some(previous) && previous.sealed { fail Error { message:"class '$key' is sealed" } }
     let def = ClassDef {}
-    if argument(names,"representation",1) is .Some(k) { declare_slots(mut def,args[k],true)? }
+    let slots = match_evaluated(["Class","representation","prototype","contains","validity","access","where","version","sealed","package","S3methods","slots"],args,names)?
+    if slots[1] is .Some(k) { declare_slots(mut def,args[k],true)? }
     if argument(names,"slots",std.u64.MAX) is .Some(k) { declare_slots(mut def,args[k],false)? }
-    if argument(names,"validity",4) is .Some(k) { def.validity = args[k].clone() }
+    if slots[4] is .Some(k) { def.validity = args[k].clone() }
     def.sealed = io_flag(args,names,"sealed",std.u64.MAX,false)
-    def.package = io_string(args,names,"package",std.u64.MAX,package_caller(s,env) ?? ".GlobalEnv")
+    let package=if env<s.frames.len() && s.packages.loading.contains(s.frames[env].label) { s.frames[env].label.clone() } else { package_caller(s,env) ?? ".GlobalEnv" }
+    def.package = io_string(args,names,"package",std.u64.MAX,package)
     if !(def.validity.kind is .Null | .Closure | .Builtin) { fail Error { message:"invalid validity method" } }
     let inherited = def.parents.clone()
     def.parents.clear()
-    if argument(names,"contains",3) is .Some(k) { inherited.append_cloned(args[k].strings) }
+    if slots[3] is .Some(k) { inherited.append_cloned(args[k].strings) }
     for parent in inherited { add_superclass(s,mut def,key,parent)? }
-    if argument(names,"prototype",2) is .Some(k) { declare_prototype(mut def,args[k])? }
+    if slots[2] is .Some(k) { declare_prototype(mut def,args[k])? }
     if def.data_class == "function" && !def.prototype.contains(".Data") {
         let empty = build_function(mut s,2,Value { kind:.List,pairlist:true },Value {})?
         def.prototype.insert(".Data",move empty)

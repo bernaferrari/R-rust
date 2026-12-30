@@ -46,7 +46,7 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "agrep" | "agrepl" | "aregexec" | "adist" => .Some(.Approximate)
         "ave" | "rowsum" | "reorder" => .Some(.GroupSummary)
         "expand.grid" | "stack" | "unstack" => .Some(.Reshape)
-        "as.hexmode" | "as.octmode" | "format.hexmode" | "format.octmode" | "as.character.hexmode" | "as.character.octmode" => .Some(.Radix)
+        "as.roman" | "format.roman" | "as.character.roman" | "as.hexmode" | "as.octmode" | "format.hexmode" | "format.octmode" | "as.character.hexmode" | "as.character.octmode" => .Some(.Radix)
         "formatC" | "prettyNum" => .Some(.FormatC)
         "addmargins" | "margin.table" | "marginSums" => .Some(.Margins)
         "iconv" | "iconvlist" => .Some(.Transcode)
@@ -64,14 +64,14 @@ priv fn vector_op(name: str) -> Option<VectorOp> {
         "is.primitive" | "is.factor" | "is.ordered" | "is.matrix" | "is.array" | "is.data.frame" | "is.object" |
         "isTRUE" | "isFALSE" | "identical" | "inherits" => .Some(.Predicate)
         "is.na" | "is.nan" | "is.finite" | "is.infinite" | "anyNA" => .Some(.Missing)
-        "as.numeric" | "as.double" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
+        "as.numeric" | "as.double" | "as.single" | "as.single.default" | "as.integer" | "as.logical" | "as.character" | "as.raw" | "as.complex" |
         "as.vector" | "as.expression" | "as.pairlist" | "as.list" | "as.null" | "as.null.default" | "unlist" => .Some(.Convert)
         "ifelse" => .Some(.Choose)
         "match" | "pmatch" | "charmatch" | "%in%" | "%notin%" | "union" | "intersect" | "setdiff" | "setequal" | "unique" | "duplicated" |
         "anyDuplicated" | "rev" => .Some(.Sets)
         "sort" | "sort.list" | "order" | "rank" | "is.unsorted" => .Some(.Order)
         "rep" | "rep.int" | "rep_len" => .Some(.Repeat)
-        "addNA" | "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
+        ".valid.factor" | "addNA" | "factor" | "ordered" | "as.factor" | "as.ordered" | "relevel" | "droplevels" | "gl" | "interaction" => .Some(.Factor)
         ".bincode" | "cut" | "cut.default" => .Some(.Cut)
         "split" | "unsplit" => .Some(.Split)
         "prop.table" | "proportions" => .Some(.Proportions)
@@ -106,7 +106,7 @@ pub fn vectors(name: str, args: Vec<Value>, names: Vec<str>) -> Option<Value> fa
             _ => fail Error { message: "argument \"x\" is missing, with no default" }
         }
     }
-    if (name == "format" || name == "as.character") && (args[0].classes.contains("hexmode") || args[0].classes.contains("octmode")) {
+    if (name == "format" || name == "as.character") && (args[0].classes.contains("hexmode") || args[0].classes.contains("octmode") || args[0].classes.contains("roman")) {
         return .Some(radix_vector(name, args, names)?)
     }
     let result = match op {

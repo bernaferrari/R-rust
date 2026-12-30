@@ -1,0 +1,25 @@
+namespace rblood
+
+// Blood equivalent of the small command used by upstream's test-system.R.
+// Model blocking in virtual time so the tests never launch a child process.
+priv fn io_probe_program(input: ProgramInput) -> Result<ProgramOutput,Error> {
+    let out = ProgramOutput { writes: [ProgramWrite { text: "stdout 1\n" },ProgramWrite { stderr: true,text: "stderr 1\n" }] }
+    let mode = input.argv.get_cloned(1) ?? ""
+    if mode == "1" {
+        for line in input.stdin.lines() { out.writes.push(ProgramWrite { text: "stdin: $line\n" }) }
+    } else if mode == "sleep" {
+        let sec = std.num.parse_u64(input.argv.get_cloned(2) ?? "") ?? 0
+        out.writes.push(ProgramWrite { text: "Sleeping for $sec seconds...\n" })
+        out.writes.push(ProgramWrite { delay: sec,text: "Done sleeping for $sec seconds.\n" })
+    } else if mode == "infinite_loop" {
+        out.writes.push(ProgramWrite { text: "Going to infinite loop...\n" })
+        out.writes.push(ProgramWrite { delay: std.u64.MAX })
+    } else {
+        out.status = ((std.num.parse_u64(mode) ?? 0) & 255).to_u8()
+    }
+    .Ok(move out)
+}
+
+pub fn Session.install_system_fixture(mut session: Session) fails { Error } {
+    session.register_program("test-system2",io_probe_program)?
+}

@@ -121,15 +121,26 @@ priv fn heap_store(mut heap: SexpHeap, move x: Value, depth: u64) -> Sexp fails 
         x.compact = false
     }
     let kind = x.sexptype()
-    let plain = x.wrapper.is_none() && x.classes.is_empty() && x.names.is_empty() && !x.empty_names && x.name_na.is_empty() &&
-        x.name_bytes.is_empty() && x.name_latin1.is_empty() && x.name_raw.is_empty() &&
-        x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
-        !x.s4 && !x.formal && !x.compact && x.missing_level.is_none() &&
-        x.plan.is_none() && x.bytecode.is_none()
+    if depth>=LIST_STACK_DEPTH && kind==.Vector && !x.items.is_empty() && x.custom.is_none() {
+        return heap_store_list(mut heap,move x,depth)?
+    }
+    let plain = simple_shape(x)
     if plain && (kind is .Environment | .ExternalPtr | .WeakRef) && x.strings.is_empty() {
         return heap_reference(mut heap,kind,x.id)
     }
     let handle = heap_payload(mut heap,mut x,kind,depth)?
+    finish_heap_node(mut heap,move x,kind,handle,plain,depth)?
+}
+
+priv fn simple_shape(x: Value) -> bool {
+    x.wrapper.is_none() && x.classes.is_empty() && x.names.is_empty() && !x.empty_names && x.name_na.is_empty() &&
+        x.name_bytes.is_empty() && x.name_latin1.is_empty() && x.name_raw.is_empty() &&
+        x.dim.is_empty() && x.levels.is_empty() && x.attrs.is_empty() &&
+        !x.s4 && !x.formal && !x.compact && x.missing_level.is_none() &&
+        x.plan.is_none() && x.bytecode.is_none()
+}
+
+priv fn finish_heap_node(mut heap: SexpHeap,move x: Value,kind: Sexptype,handle: Sexp,plain: bool,depth: u64) -> Sexp fails { Error } {
     if handle.is_nil() || kind == .Symbol { return handle }
     let syntax = kind is .Language | .Closure | .Expression | .Bytecode
     if !syntax && plain && x.id == 0 && (x.strings.is_empty() || kind is .String | .Special | .Builtin) { return handle }

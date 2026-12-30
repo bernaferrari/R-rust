@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_class_builtin(name: str) -> bool {
-    is_formal_operation(name) || name is ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
+    is_formal_operation(name) || name is ".isDiagonal" | ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".forceSymmetric" | "S3Part" | ".selectSuperClasses" | "cbind2" | "rbind2" | ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "sealClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
@@ -23,15 +23,24 @@ priv fn data_part_type(mode: str) -> Type fails { Error } {
         "expression" => .Expression
         "formula" | "call" | "language" => .Language
         "name" | "symbol" => .Symbol
-        "matrix" | "array" => .Double
+        "matrix" | "array" | "ts" => .Double
+        "lm" | "mlm" | "data.frame" | "vector" => .List
+        "signature" => .Character
+        "factor" => .Integer
         _ => vector_type(mode)?
     }
 }
 
 priv fn assign_data(mut obj: Value, value: Value, def: ClassDef) fails { Error } {
     if def.data_class.is_empty() { fail Error { message:"class has no data part" } }
-    if def.data_class is "matrix" | "array" {
+    if def.data_class is "matrix" | "array" | "lm" | "mlm" | "ts" | "data.frame" | "factor" | "vector" {
+        if !value.s4 && def.data_class is "lm" | "mlm" | "ts" | "data.frame" | "factor" && !value.classes.contains(def.data_class) {
+            fail Error { message:"invalid data part for class '${def.data_class}'" }
+        }
         let copy = value.clone()
+        if !value.s4 && !value.classes.is_empty() {
+            copy.attrs.insert(".S3Class",Value { kind:.Character,strings:value.classes.clone() })
+        }
         copy.classes = obj.classes.clone()
         copy.s4 = true
         copy.formal = false
@@ -42,10 +51,15 @@ priv fn assign_data(mut obj: Value, value: Value, def: ClassDef) fails { Error }
         return
     }
     let expected = data_part_type(def.data_class)?
+    if expected==.List && value.kind != .List {
+        let data = coerce_vector(value,.List)
+        assign_data(mut obj,data,def)?
+        return
+    }
     if value.kind != expected && !(expected == .Double && value.kind==.Integer) {
         fail Error { message:"invalid object for the data part of class '${def.data_class}'" }
     }
-    let copy = if value.kind==expected { value.clone() } else { coerce_vector(value,expected) }
+    let copy = value.clone()
     copy.classes = obj.classes.clone()
     copy.s4 = true
     copy.formal = false
@@ -116,7 +130,22 @@ priv fn build_prototype(s: Runtime, key: str, def: ClassDef, depth: u64, mut rem
 
 priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: ClassDef, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = obj.classes.get_cloned(0) ?? ""
-    if def.data_class == "matrix" && (args.len() > 2 || (args.len() == 2 && args[1].dim.len() != 2 && !args[1].s4)) {
+    if def.data_class == "matrix" && args.len()>1 {
+        let supplied: Option<u64> = .None
+        for j in 1..args.len() {
+            if names.get_cloned(j) == .Some(".Data") || (args[j].dim.len()==2 && (names.get_cloned(j) ?? "").is_empty()) { supplied=.Some(j) }
+        }
+        if supplied is .Some(j) {
+            assign_data(mut obj,args[j],def)?
+            for i in 1..args.len() {
+                if i==j { continue }
+                let slot = names.get_cloned(i) ?? ""
+                if !def.slots.contains(slot) { fail Error { message:"invalid slot '$slot' for class '$key'" } }
+                obj.attrs.insert(slot,args[i].clone())
+            }
+            validate_class(mut s,env,obj,def)?
+            return obj
+        }
         let mat_args: Vec<Value> = []
         let mat_names: Vec<str> = []
         for i in 1..args.len() {
@@ -146,7 +175,9 @@ priv fn initialize_instance(mut s: Runtime, env: u64, move obj: Value, def: Clas
             for field in def.slots {
                 if args[i].attrs.lookup(field) is .Some(value) { obj.attrs.insert(field.clone(),move value) }
             }
-            if !def.data_class.is_empty() && args[i].kind == obj.kind { assign_data(mut obj,args[i],def)? }
+            if !def.data_class.is_empty() && (args[i].kind == obj.kind || def.data_class=="vector" || def.data_class=="ts" || args[i].attrs.contains(".S3Class")) {
+                assign_data(mut obj,args[i],def)?
+            }
         } else if (label.is_empty() || label==".Data") && !def.data_class.is_empty() {
             assign_data(mut obj,args[i],def)?
         } else {
@@ -172,6 +203,15 @@ priv fn validate_instance_tree(mut s: Runtime, env: u64, obj: Value, def: ClassD
 }
 
 priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name==".isDiagonal" {
+        if args.is_empty() { fail Error { message:"missing matrix" } }
+        let m=if args[0].s4 { unpack_matrix(args[0])? } else { args[0].clone() }
+        let (nr,nc)=matrix_shape(m)?
+        if nr!=nc { return logical(false) }
+        for i in 0..m.len() { if i%nr!=i/nr && (m.is_na(i) || m.numeric_at(i)!=0.0) { return logical(false) } }
+        return logical(true)
+    }
+    if name is ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".forceSymmetric" { return matrix_constructor(mut s,name,args,names)? }
     if name == ".isMethodsDispatchOn" { return logical(s.methods.enabled) }
     if is_formal_operation(name) { return formal_operation(mut s,env,name,args,names)? }
     if name is "representation" | "prototype" {
@@ -181,12 +221,22 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
     }
     if name=="getClasses" {
         let result = Value { kind:.Character }
-        for key in s.classes.keys_view() { result.strings.push(key.clone()) }
+        for key in s.classes.keys_view() {
+            if !args.is_empty() && args[0].kind==.Environment && args[0].id==0 && s.classes.get_view(key) is .Some(def) && def.package!=".GlobalEnv" { continue }
+            result.strings.push(key.clone())
+        }
         result.strings.sort()
         return result
     }
     if args.is_empty() { fail Error { message:"missing class or object" } }
     let x = args[0]
+    if name is "validObject" | "show" && x.s4 && x.classes.contains("listOfMethods") {
+        if method_list_invalid(x) is .Some(message) {
+            if name=="validObject" && io_flag(args,names,"test",1,false) { return string(message) }
+            fail Error { message }
+        }
+        if name=="validObject" { return logical(true) }
+    }
     if name == "packageSlot" { return attribute(x, "package") }
     if name == "packageSlot<-" {
         let obj = x.clone()
@@ -196,11 +246,33 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         return obj
     }
     match name {
+        ".selectSuperClasses" => {
+            let result = Value { kind:.Character }
+            let direct = io_flag(args,names,"directOnly",1,true)
+            let drop_virtual = io_flag(args,names,"dropVirtual",2,false)
+            for parent in x.names {
+                if drop_virtual && s.classes.get_view(parent) is .Some(def) && def.abstract_class { continue }
+                let inherited = false
+                if direct {
+                    for other in x.names {
+                        if other != parent && extends_class(s,other,parent) { inherited=true; break }
+                    }
+                }
+                if !inherited { result.strings.push(parent.clone()) }
+            }
+            return result
+        }
+        "cbind2" | "rbind2" => {
+            let kind = if name=="cbind2" { "cbind" } else { "rbind" }
+            return default_primitive(mut s,env,kind,args,names)?
+        }
         "setClass" => return register_class(mut s,env,args,names)?
         "isS4" => return logical(x.s4)
         "asS3" | "asS4" => {
             let value = x.clone()
             value.s4 = name=="asS4"
+            if value.formal && !value.s4 && value.classes==["S4"] { value.classes.clear() }
+            if value.formal && value.s4 && value.classes.is_empty() { value.classes=["S4"] }
             return value
         }
         "is" => {
@@ -216,6 +288,16 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             if x.attrs.get_view("generic") is .Some(gv) && gv.kind == .Character && gv.len() == 1 {
                 let gname = gv.text(0)
                 let shown = quote_name(gname)
+                if x.attrs.get_view("package") is .Some(owner) && owner.len()==1 && s.packages.loaded.get_view(owner.text(0)) is .Some(ns) {
+                    if !ns.symbols.contains(gname) { shown="${owner.text(0)}:::$shown" }
+                    else if !package_attached(s).contains(owner.text(0)) { shown="${owner.text(0)}::$shown" }
+                }
+                if s.current_call is .Some(cid) && cid<s.code.len() && s.code[cid].args.len()>1 {
+                    let ref = s.code[s.code[cid].args[1]]
+                    if ref.kind==.Call && ref.args.len()==3 && s.code[ref.args[0]].text==":::" && s.code[ref.args[2]].text==gname {
+                        shown="${s.code[ref.args[1]].text}:::${quote_name(gname)}"
+                    }
+                }
                 output.push("standardGeneric for \"$gname\" defined from package \".GlobalEnv\"\n\n")
                 output.push("Methods may be defined for arguments: ${std.text.join(attribute(x, "signature").strings, ", ")}\n")
                 output.push("Use  showMethods($shown)  for currently available ones.\n")
@@ -274,8 +356,21 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         "extends" | "showClass" => return class_query(mut s,env,name,args,names)?
         _ => {}
     }
-    let key = if name=="new" || (name=="slotNames" && x.kind==.Character) { class_key(x) }
+    let key = if name=="new" || (name=="slotNames" && x.kind==.Character && !x.s4) { class_key(x) }
         else { class_names(x).get_cloned(0) ?? "" }
+    if name=="slotNames" && key=="signature" { return Value { kind:.Character,strings:[".Data","names","package"] } }
+    if name=="new" && key=="signature" {
+        let result = formal_signature(args.slice(1,args.len()),names.slice(1,names.len()))?
+        result.classes=["signature"]
+        result.s4=true
+        result.attrs.insert("names",Value { kind:.Character,strings:result.names.clone() })
+        result.attrs.insert("package",Value { kind:.Character,strings:Vec.filled(result.len(),".GlobalEnv") })
+        return result
+    }
+    if name=="new" && args.len()==1 && key is "formula" | "table" | "ordered" | "summary.table" {
+        if key=="ordered" { return Value { kind:.Integer,classes:["ordered","factor"] } }
+        return Value { kind:if key=="formula" { .List } else { .Integer },classes:[key.clone()] }
+    }
     if name=="new" && key=="externalptr" { return resource_shell(mut s,.ExternalPtr)? }
     if name=="new" && key=="weakref" { return resource_shell(mut s,.WeakRef)? }
     if name=="@" && !x.s4 { fail Error { message:"no applicable method for `@` applied to an object of class \"$key\"" } }
@@ -323,7 +418,14 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         fail Error { message: "invalid type or length for slot name" }
     }
     if name==".hasSlot" && !x.s4 { return logical(false) }
-    if name=="validObject" && !x.s4 {
+    if name=="validObject" && key=="classRepresentation" {
+        let formal=class_key(x)
+        let slots=x.attrs.lookup("slots") ?? Value {}
+        if !formal.is_empty() && slots.kind==.List && slots.names.len()==slots.len() { return logical(true) }
+        if io_flag(args,names,"test",1,false) { return string("invalid class representation") }
+        fail Error { message:"invalid class representation" }
+    }
+    if name=="validObject" && (!x.s4 || key=="signature") {
         if factor_has_dup_levels(x) {
             let msg = "duplicated levels in factors are deprecated"
             if io_flag(args, names, "test", 1, false) { return string(msg) }
@@ -354,6 +456,11 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         return Value { kind:.Character,strings:move fields }
     }
     if name=="validObject" {
+        if def.data_class=="factor" {
+            let base=x.clone()
+            base.classes=["factor"]
+            if factor_has_dup_levels(base) { fail Error { message:"duplicated levels in factors are deprecated" } }
+        }
         let testing = io_flag(args,names,"test",1,false)
         let complete = io_flag(args,names,"complete",2,false)
         validate_instance_tree(mut s,env,x,def,complete,0) catch {
@@ -376,6 +483,20 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         return initialize_instance(mut s,env,move obj,def,args,names)?
     }
     if name=="initialize" { return initialize_instance(mut s,env,x.clone(),def,args,names)? }
+    if name=="S3Part" {
+        let out = instance_data(x,def)
+        if def.old_class {
+            out.classes=[key.clone()]
+            for field in def.slots {
+                if x.attrs.lookup(field) is .Some(value) { out.attrs.insert(field.clone(),move value) }
+            }
+        }
+        if x.attrs.lookup(".S3Class") is .Some(base) {
+            out.classes = base.strings.clone()
+            let _ = out.attrs.remove(".S3Class")
+        }
+        return out
+    }
     if name=="getDataPart" {
         if def.data_class.is_empty() { fail Error { message:"class '$key' has no data part" } }
         return instance_data(x,def)

@@ -205,11 +205,25 @@ priv fn regression_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
         "hatvalues" | "covratio" | "dfbeta" | "dfbetas" | "rstudent" | "rstandard" | "dffits" |
         "cooks.distance" | "lm.influence" | "influence" | "qr.influence" => regression_influence(name,args,names)?
         "summary" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" => regression_summary(name, args, names)?
-        "coef" | "coefficients" => model_field(x,"coefficients")?
+        "coef" | "coefficients" => {
+            if x.classes.contains("aovlist") {
+                let result = Value { kind:.List }
+                for j in 0..x.items.len() {
+                    let cf = model_field(x.items[j],"coefficients")?
+                    if cf.len() > 0 {
+                        result.names.push(x.names.get_cloned(j) ?? "")
+                        result.items.push(move cf)
+                    }
+                }
+                return result
+            }
+            model_field(x,"coefficients")?
+        }
         "fitted" | "fitted.values" => restore_excluded(x,model_field(x,"fitted.values")?)?
         "df.residual" => model_field(x,"df.residual")?
         "effects" => model_field(x,"effects")?
         "nobs" => {
+            if x.classes.contains("dendrogram") { return attribute(x,"members") }
             if x.kind == .List && x.names.contains("nobs") { return model_field(x,"nobs")? }
             if x.kind == .List && x.names.contains("n.obs") { return model_field(x,"n.obs")? }
             model_count(x)?

@@ -1,0 +1,15 @@
+namespace rblood
+
+test "clustered heatmaps preserve tree order and paint the active device" {
+    let s = Session.new()
+    let _ = s.run(std.text.join([
+        "m <- matrix(c(1,4,2,3,1,2,5,4,6),3,dimnames=list(letters[1:3],letters[4:6]))\n",
+        "svg(\"cluster.svg\")\n",
+        "h <- heatmap(m,keep.dendro=TRUE,col=c(\"blue\",\"red\"),main=\"Heat\")\n",
+        "stopifnot(inherits(h$$Rowv,\"dendrogram\"),inherits(h$$Colv,\"dendrogram\"),\n",
+        "          identical(h$$rowInd,order.dendrogram(h$$Rowv)),identical(h$$colInd,order.dendrogram(h$$Colv)))\n",
+        "dev.off()\n",
+        "stopifnot(file.exists(\"cluster.svg\"),any(grepl(\"<rect\",readLines(\"cluster.svg\"),fixed=TRUE)))\n",
+        "h <- heatmap(m,Rowv=NA,Colv=NA)\n",
+        "stopifnot(identical(h$$rowInd,1:3),identical(h$$colInd,1:3),is.null(h$$Rowv))\n"],""))?
+}

@@ -1,0 +1,22 @@
+namespace rblood
+
+priv fn as_person_list(x: Value) -> Value fails { Error } {
+    if x.classes.contains("person") { return x.clone() }
+    if x.kind!=.Character { fail Error { message:"expected a character vector or a person" } }
+    let out = Value { kind:.List,classes:["person"] }
+    for line in x.strings {
+        for part in line.split(" and ") {
+            let start = part.find("<") ?? part.len()
+            let end = part.find(">") ?? part.len()
+            let email = if start<end && end<part.len() { string(part[start+1..end].trim()) } else { Value {} }
+            let words: Vec<str> = []
+            let label = part[0..start].clone()
+            for word in label.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+            if words.is_empty() && email.kind==.Null { continue }
+            let family = if words.len()>1 { string(words.pop() ?? "") } else { Value {} }
+            let given = if words.is_empty() { Value {} } else { string(std.text.join(words," ")) }
+            out.items.push(Value { kind:.List,names:["given","family","role","email","comment"],items:[given,family,Value {},email,Value {}] })
+        }
+    }
+    out
+}

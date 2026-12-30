@@ -1,0 +1,25 @@
+namespace rblood
+
+test "postorder list snapshots retain metadata, empty lists and sibling order" {
+    let s = Session.new()
+    let node = Value { kind:.List }
+    for i in 0..320 {
+        let parent = Value { kind:.List,names:["value","next"] }
+        parent.items.push(integer(i.to_i64()))
+        parent.items.push(move node)
+        parent.attrs.insert("index",integer(i.to_i64()))
+        node = move parent
+    }
+    let root = heap_store(mut s.runtime.heap,move node,0)?
+    let copy = s.value(root)?
+    assert !contains_range(copy,0)
+    for i in 0..320 {
+        assert copy.items.len()==2
+        assert copy.names==["value","next"]
+        assert copy.items[0].numeric_at(0)==(319-i).to_f64()
+        assert attribute(copy,"index").numeric_at(0)==(319-i).to_f64()
+        let rest = copy.items.pop() ?? Value {}
+        copy = move rest
+    }
+    assert copy.kind==.List && copy.items.is_empty()
+}

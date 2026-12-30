@@ -24,6 +24,7 @@ pub fn storage_name(kind: Type) -> str {
 pub fn class_names(v: Value) -> Vec<str> {
     if !v.classes.is_empty() { return v.classes.clone() }
     if v.formal && v.s4 { return ["S4"] }
+    if v.formal { return ["object"] }
     if v.pairlist { return ["pairlist"] }
     if v.dim.len() == 2 { return ["matrix", "array"] }
     if !v.dim.is_empty() { return ["array"] }
@@ -126,7 +127,11 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
     if out.kind is .List | .Language | .Expression { out.items.push(v.at(i)); return }
     if v.custom.is_some() { append_element(mut out,v.at(i),0); return }
     if v.is_na(i) {
-        if out.kind is .Complex && v.kind != .Complex {
+        if out.kind==.Complex && v.kind==.Complex {
+            out.mark_na(out.len())
+            out.nums.push(v.nums[i])
+            out.imag.push(v.imag[i])
+        } else if out.kind is .Complex && v.kind != .Complex {
             out.mark_na(out.len())
             out.nums.push(std.f64.from_bits(NA_REAL_BITS))
             out.imag.push(0.0)
@@ -330,7 +335,12 @@ priv fn make_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
     if name == "complex" { return complex_vector(args, names)? }
     let mode = if name == "vector" { string_arg(args, names, "mode", 0, "logical") } else { name.clone() }
     let pos: u64 = if name == "vector" { 1 } else { 0 }
-    let n = checked_length(numeric_arg(args, names, "length", pos, 0.0))?
+    let requested = numeric_arg(args, names, "length", pos, 0.0)
+    if requested>MAX_LENGTH.to_f64() && !(mode is "pairlist" | "expression") {
+        let kind = vector_type(mode)?
+        return constant_runs(empty_vector(kind,1),compact_count(requested)?)?
+    }
+    let n = checked_length(requested)?
     if mode=="pairlist" {
         if n==0 { return Value {} }
         return Value { kind:.List,items:Vec.filled(n,Value {}),pairlist:true }

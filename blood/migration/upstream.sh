@@ -1,0 +1,42 @@
+#!/bin/sh
+# Run the pinned scripts from the Blood package. Check exit status only.
+# Keep output and guest state isolated from the repository and other runs.
+set -eu
+cli=${RBLOOD:-./rblood}
+helper=${RBLOOD_DRIVER:-./rblood-upstream}
+vendor=../tests/upstream-r/vendor
+source_tree=${R_SOURCE:-../r-source}
+output=${1:-$(mktemp -d)}
+mkdir -p "$output"
+test -x "$cli"
+test -x "$helper"
+test -d "$vendor"
+test -d "$source_tree/share/texmf"
+run_script() {
+    case "$1" in
+        */gct-foot.R) "$helper" --gc "$1" ;;
+        */test-system.R) "$helper" --system "$1" ;;
+        *) "$cli" --max-steps 25000000 \
+            --import-dir "$vendor" / \
+            --import-dir "$source_tree/src/library/graphics/demo" /rport/builtin-library/graphics/demo \
+            --import-dir "$source_tree/src/library/stats/demo" /rport/builtin-library/stats/demo \
+            --import-dir "$source_tree/src/library/base/man" /rport/builtin-library/base/man \
+            --import-dir "$source_tree/share/texmf" /rport/share/texmf \
+            --import "$source_tree/doc/COPYING" /rport/doc/COPYING "$1" ;;
+    esac
+}
+failed=0
+total=0
+for script in "$vendor"/*.R; do
+    file=$(basename "$script")
+    total=$((total+1))
+    if run_script "$script" >"$output/$file.out" 2>"$output/$file.err"; then
+        printf 'ok\t%s\n' "$file"
+    else
+        failed=$((failed+1))
+        printf 'failed\t%s\n' "$file"
+        tail -n 1 "$output/$file.err"
+    fi
+done
+printf '%s/%s exited successfully. Logs in %s\n' "$((total-failed))" "$total" "$output"
+test "$failed" = 0

@@ -3,6 +3,30 @@ namespace rblood
 priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let key = class_key(args[0])
     if key == ".NULL" && name is "getClass" | "isClass" | "getClassDef" | "extends" { key = "NULL" }
+    if name=="getClass" && !s.packages.order.is_empty() {
+        // Registered class names need not be unique across namespaces.
+        // Resolve an explicit package first, then the actual search path.
+        let label = ".__C__$key"
+        let owners: Vec<str> = []
+        for pkg in s.packages.order {
+            if s.packages.loaded.get_view(pkg) is .Some(ns) && s.frames[ns.scope].locals.contains(label) {
+                owners.push(pkg.clone())
+            }
+        }
+        if owners.len()>1 {
+            let selected = string_arg(args,names,"package",std.u64.MAX,"")
+            if selected.is_empty() { selected = package_caller(s,env) ?? "" }
+            if !owners.contains(selected) {
+                for pkg in package_attached(s) {
+                    if owners.contains(pkg) { selected=pkg.clone(); break }
+                }
+            }
+            if !owners.contains(selected) { fail Error { message:"Found more than one class \"$key\" in cache" } }
+            if s.packages.loaded.get_view(selected) is .Some(ns) && s.frames[ns.scope].locals.get_view(label) is .Some(binding) {
+                return method_binding(s,binding)?
+            }
+        }
+    }
     let known = s.classes.contains(key) || builtin_class(key)
     if name=="isClass" { return logical(known) }
     if name=="isClassDef" { return logical(args[0].s4 && args[0].classes.contains("classRepresentation")) }
@@ -59,6 +83,24 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
         }
         s.methods.extensions = Map.new()
         let removed = s.classes.remove(key).is_some()
+        // A later class with the same name may have entirely different
+        // slots. Discard methods that required the removed definition.
+        if removed {
+            for generic in generic_names(s) {
+                if s.methods.generics.lookup(generic) is .Some(g) {
+                    let changed=false
+                    let j=g.entries.len()
+                    while j>0 {
+                        j-=1
+                        if g.entries[j].classes.contains(key) {
+                            let _=g.entries.remove(j) ?? FormalMethod { classes:[],definition:Value {} }
+                            changed=true
+                        }
+                    }
+                    if changed { s.methods.generics.insert(generic.clone(),move g) }
+                }
+            }
+        }
         s.visible = false
         return logical(removed)
     }
@@ -129,7 +171,24 @@ priv fn class_query(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names
             s.visible=false
             Value {}
         }
-        _ => resolved_class_metadata(s,key,def)
+        _ => {
+            let meta=resolved_class_metadata(s,key,def)
+            let parents=meta.attrs.lookup("contains") ?? Value {}
+            let links=Value { kind:.List,names:parents.names.clone() }
+            for parent in parents.names {
+                let relation=Value { kind:.List,s4:true,formal:true,classes:["SClassExtension"] }
+                relation.attrs.insert("subClass",string(key))
+                relation.attrs.insert("superClass",string(parent))
+                let ty=string(parent)
+                let assign=as_call([symbol("<-"),symbol("value"),as_call([symbol("new"),ty.clone()],[])?],[])?
+                let body=as_call([symbol("{"),move assign,as_call([symbol("as"),symbol("from"),move ty],[])?],[])?
+                let fun=build_function(mut s,2,Value { kind:.List,pairlist:true,names:["from"],items:[Value { kind:.Missing }] },body)?
+                relation.attrs.insert("coerce",move fun)
+                links.items.push(move relation)
+            }
+            meta.attrs.insert("contains",move links)
+            meta
+        }
     }
 }
 
@@ -159,7 +218,14 @@ priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         let value = args[argument(names,"value",std.u64.MAX) ?? (args.len()-1)]
         return replace_coercion(mut s,env,x,key,to,value)?
     }
-    if key==to || to=="ANY" { return x.clone() }
+    if to is "denseMatrix" | "dgeMatrix" && x.dim.len()==2 && s.packages.loaded.contains("Matrix") {
+        return pack_matrix_data(mut s,x,.Some(false),false,true)?
+    }
+    if to is "CsparseMatrix" | "dgCMatrix" && x.dim.len()==2 && s.packages.loaded.contains("Matrix") {
+        return pack_matrix_data(mut s,x,.Some(true),false,true)?
+    }
+    if to=="matrix" && x.s4 && extends_class(s,key,"Matrix") { return unpack_matrix(x)? }
+    if key==to || to=="ANY" || (to=="numeric" && key=="integer") { return x.clone() }
     for parent in class_path(s,key).keys {
         if s.methods.coercions.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
             let needs_target = fun.kind==.Closure && fun.id<s.closures.len() && s.code[s.closures[fun.id].node].names.len()>=2
@@ -168,6 +234,10 @@ priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
     }
     let data = if x.s4 && s.classes.get_view(key) is .Some(def) { instance_data(x,def) } else { x.clone() }
+    if to=="matrix" && data.dim.len()==2 { return data }
+    if to=="array" && !data.dim.is_empty() { return data }
+    if to=="vector" { data.classes.clear(); return data }
+    if to=="signature" && extends_class(s,key,to) { data.s4=true;data.classes=["signature"];return data }
     if s.classes.lookup(to) is .Some(target) {
         if extends_class(s,key,to) {
             if !io_flag(args,names,"strict",2,true) || target.abstract_class { return x.clone() }
@@ -178,6 +248,10 @@ priv fn formal_coercion(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             }
             validate_class(mut s,env,value,target)?
             return value
+        }
+        if x.s4 && extends_class(s,to,key) {
+            let value=object_prototype(s,to,target,0)?
+            return initialize_instance(mut s,env,move value,target,[string(to),x.clone()],["",""])?
         }
         if !target.data_class.is_empty() && class_accepts(s,data,target.data_class) {
             let value = object_prototype(s,to,target,0)?
@@ -197,6 +271,9 @@ priv fn replace_coercion(mut s: Runtime, env: u64, x: Value, key: str, to: str, 
         if s.methods.replacements.get_view(parent) is .Some(table) && table.lookup(to) is .Some(fun) {
             return invoke_values(mut s,env,fun,[x.clone(),value.clone()],["",""])?
         }
+    }
+    if !x.s4 && x.kind==.Integer && x.classes.is_empty() && to is "numeric" | "double" && value.kind is .Integer | .Double {
+        return coerce_vector(value,.Integer)
     }
     if !class_accepts(s,value,to) { fail Error { message:"replacement is not of class '$to'" } }
     if key==to || to=="ANY" { return value.clone() }
