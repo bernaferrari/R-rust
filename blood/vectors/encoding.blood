@@ -82,7 +82,10 @@ priv fn set_encoding(args: Vec<Value>) -> Value fails { Error } {
         if encoding == "bytes" { mark_bytes(mut result, i) }
         else if encoding == "latin1" {
             mark_latin1(mut result, i)
-            if has_raw_bytes(result, i) && result.strings[i].is_empty() {
+            // A raw literal can carry a printable preview of invalid UTF-8.
+            // Once the encoding is declared, all vector operations must see
+            // its decoded label, including list comparison and hashing.
+            if has_raw_bytes(result, i) {
                 result.strings[i] = declared_latin1(result.raw_strings[i]).0
             }
         }

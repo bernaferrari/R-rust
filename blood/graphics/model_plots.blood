@@ -14,6 +14,17 @@ priv fn plot_model_diagnostics(mut device: Device, mut files: Files, args: Vec<V
     let residuals = if model.classes.contains("glm") { glm_residuals(model,[model.clone()],[""])? } else { model_field(model,"residuals")? }
     let standardized = regression_influence("rstandard",[model.clone()],[""])?
     let leverage = regression_influence("hatvalues",[model.clone()],[""])?
+    // lm.wfit retains full-length residuals and predictions, but its QR
+    // (and all derived influence statistics) excludes zero-weight rows.
+    if residuals.len()!=leverage.len() && model.names.contains("weights") {
+        let weights=model_field(model,"weights")?
+        if weights.len()==residuals.len() && fitted.len()==weights.len() && residuals.dim.is_empty() {
+            let rows: Vec<u64>=[]
+            for i in 0..weights.len() { if weights.numeric_at(i)>0.0 { rows.push(i) } }
+            fitted=selected_rows(fitted,rows,leverage.names)?
+            residuals=selected_rows(residuals,rows,leverage.names)?
+        }
+    }
     let n = residuals.len()
     if n != fitted.len() || standardized.len() != n || leverage.len() != n || !residuals.dim.is_empty() {
         fail Error { message: "incompatible model diagnostics" }
@@ -64,4 +75,9 @@ test "model diagnostics render six panels without retaining model objects" {
     let s = Session.new()
     let _ = s.run("x <- 1:8; y <- x+c(1,0,1,-1,0,2,0,1); z <- lm(y~x); pdf(NULL); plot(z,which=1:6); dev.off()")?
     let _ = s.run("pdf(NULL); g <- glm(y~x,family=poisson(log)); plot(g); dev.off()")?
+}
+
+test "diagnostic plots exclude observations with zero weight" {
+    let s=Session.new()
+    let _=s.run("x <- 1:8; y <- x+c(1,0,1,-1,0,2,0,1); z <- lm(y~x,weights=c(0,1,1,1,0,1,1,1)); pdf(NULL); plot(z,which=1:6); dev.off()")?
 }

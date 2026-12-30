@@ -151,3 +151,13 @@ test "date and timestamp subsetting keeps semantic attributes and drops unrelate
     assert subset.classes == x.classes && attribute(subset, "tzone").text(0) == "UTC"
     assert !subset.attrs.contains("unrelated")
 }
+
+test "factor comparison uses converted scalar labels before checking level sets" {
+    let s=Session.new()
+    let _=s.run("a <- factor('a'); b <- factor(c('b','a',NA)); stopifnot(identical(a==b,c(FALSE,TRUE,NA)),a!=factor('b'));tools::assertError(b==a);tools::assertError(a==factor(c('b',NA),exclude=NULL))")?
+}
+
+test "an explicit encoding replaces a raw display preview before list matching" {
+    let s=Session.new()
+    let _=s.run("x<-'\\xe4'; Encoding(x)<-'latin1'; y<-enc2utf8(x); stopifnot(identical(x,y),duplicated(list(x,y))[2L])")?
+}

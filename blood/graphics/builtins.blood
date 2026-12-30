@@ -6,7 +6,7 @@ priv fn device_operation(name: str) -> bool {
 }
 
 priv fn is_graphics_builtin(name: str) -> bool {
-    (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "ps.options" | "pdf.options") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
+    (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "ps.options" | "pdf.options") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "densCols" | "smoothScatter" | ".scatterPairs" | ".labRamp" | "par" | "layout" | "plot.new" | "frame" | "plot.window" |
         ".drawContours" | "plot" | "plot.default" | "plot.lm" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
         "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "bxp" | "boxplot" | "boxplot.default" | "image" | "image.default" |

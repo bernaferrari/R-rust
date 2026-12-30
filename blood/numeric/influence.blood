@@ -219,6 +219,9 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
                 norm += z*z
             }
             for i in 0..q.n {
+                // Saturated rows are exactly fitted. Residual roundoff
+                // must not turn the zero change into a signed infinity.
+                if hat.nums[i]==1.0 { changes.nums[i+j*q.n]=0.0; continue }
                 let scale = if name == "dfbetas" { sigma.nums[i] * norm.sqrt() } else { 1.0 }
                 changes.nums[i+j*q.n] *= residuals.nums[i] / ((1.0-hat.nums[i])*scale)
             }
@@ -244,4 +247,9 @@ priv fn regression_influence(name: str, args: Vec<Value>, names: Vec<str>) -> Va
         output.nums.push(if value.abs()==std.f64.INFINITY { std.f64.NAN } else { value })
     }
     restore_excluded(args[0], move output)?
+}
+
+test "deleting a unit-leverage case gives zero coefficient changes" {
+    let s=Session.new()
+    let _=s.run("x <- c(0,0,0,1); y <- c(2,3,4,8); m <- lm(y~x); stopifnot(hatvalues(m)[4] == 1, all(dfbeta(m)[4,]==0), all(dfbetas(m)[4,]==0))")?
 }

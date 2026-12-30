@@ -40,7 +40,7 @@ priv enum VectorOp {
 priv fn vector_op(name: str) -> Option<VectorOp> {
     match name {
         "rle" | "inverse.rle" | "findInterval" | "tabulate" => .Some(.Sequence)
-        "casefold" | "gettext" | "ngettext" | "make.names" | "make.unique" | "glob2rx" | "encodeString" |
+        "casefold" | "make.names" | "make.unique" | "glob2rx" | "encodeString" |
         "file_ext" | "file_path_sans_ext" => .Some(.Strings)
         "bitwNot" | "bitwAnd" | "bitwOr" | "bitwXor" | "bitwShiftL" | "bitwShiftR" | "rawToBits" | "intToBits" | "numToInts" | "numToBits" | "rawShift" | "packBits" => .Some(.Bits)
         "agrep" | "agrepl" | "aregexec" | "adist" => .Some(.Approximate)

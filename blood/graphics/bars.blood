@@ -256,8 +256,12 @@ priv fn image_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, name
     }
     let v = d.viewport
     d.body.push("<g clip-path=\"url(#${d.clip})\">\n")
+    // Carry a sentinel at the end of each row so adjacent cells with
+    // identical colours can share one rectangle, including the last run.
+    let row = Vec.filled(nx+1,nc)
     for j in 0..ny {
         for i in 0..nx {
+            row[i] = nc
             let zv = plot_number(z, i + j * nx)
             if !zv.is_finite() { continue }
             let bin: u64 = 0
@@ -273,7 +277,16 @@ priv fn image_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, name
                 let idx_f = (frac * nc.to_f64()).floor()
                 bin = if idx_f >= nc.to_f64() { nc - 1 } else if idx_f < 0.0 { 0 } else { idx_f.to_u64() }
             }
-            plot_rect(mut d.body, v, xe[i], ye[j], xe[i + 1], ye[j + 1], palette[bin], "none")
+            row[i] = bin
+        }
+        let start: u64 = 0
+        for i in 1..(nx+1) {
+            let bin = row[start]
+            if bin == row[i] { continue }
+            if bin < nc {
+                plot_rect(mut d.body,v,xe[start],ye[j],xe[i],ye[j+1],palette[bin],"none")
+            }
+            start = i
         }
     }
     d.body.push("</g>\n")

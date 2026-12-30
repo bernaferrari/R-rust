@@ -26,10 +26,16 @@ priv fn message_quote(s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) 
     out
 }
 
-priv fn translated_format(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn translated_format(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let slots = match_evaluated(["fmt","...","domain","trim"],args,names)?
     let .Some(fmt) = slots[0] else { fail Error { message: "missing format" } }
-    let values: Vec<Value> = [args[fmt].clone()]
+    let domain=message_domain(s,env,lookup_option(args,slots[2],Value {}))?
+    let trim=io_flag(args,names,"trim",std.u64.MAX,true)
+    let format=args[fmt].clone()
+    for i in 0..format.strings.len() {
+        if !format.is_na(i) { format.strings[i]=translate_message(mut s,domain,args[fmt].text(i),"",1.0,trim) }
+    }
+    let values: Vec<Value> = [format]
     for i in 0..args.len() {
         if i != fmt && slots[2] != .Some(i) && slots[3] != .Some(i) { values.push(args[i].clone()) }
     }

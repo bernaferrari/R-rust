@@ -188,6 +188,11 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
     let aliased = Value { kind: .Logical, names: coef.names.clone() }
     for i in 0..q.p { aliased.nums.push(math_truth(coef.is_na(i))) }
     let degrees = Value { kind: .Integer, nums: [r.to_f64(),df,q.p.to_f64()] }
+    if fit.classes.contains("nls") {
+        return Value {kind:.List,classes:["summary.nls"],
+            names:["formula","residuals","sigma","df","coefficients","cov.unscaled","convInfo"],
+            items:[model_field(fit,"terms")?,residuals,number(variance.sqrt()),degrees,table,covariance,model_field(fit,"convInfo")?]}
+    }
     if generalized {
         let scaled = covariance.clone()
         for v in mut scaled.nums { v *= variance }

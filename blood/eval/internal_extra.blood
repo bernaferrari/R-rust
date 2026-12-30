@@ -205,7 +205,7 @@ priv fn internal_extra(mut s: Runtime, env: u64, name: str, input: Vec<Value>, l
             return Value {}
         }
         "vhash" => return internal_vhash(a)?
-        "abbreviate" => return internal_abbreviate(a[0], a[1], a[2])?
+        "abbreviate" => return internal_abbreviate(a[0], a[1], a[2], s.ctype_locale!="C")?
         "prmatrix" => return internal_prmatrix(mut s, a)?
         "dump" => return internal_dump(mut s, env, a)?
         "file.show" => return internal_file_show(mut s, a)?

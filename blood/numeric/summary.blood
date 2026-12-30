@@ -465,6 +465,19 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
             out.nums.push(best)
         }
     }
+    if !parallel && !slots.is_empty() && args[slots[0]].classes.contains("ordered") {
+        let first=args[slots[0]]
+        for j in slots {
+            if !args[j].classes.contains("ordered") || first.levels!=args[j].levels {
+                fail Error {message:"'ordered' factors must have the same levels"}
+            }
+        }
+        if out.kind==.Integer {
+            out.classes=first.classes.clone()
+            out.levels=first.levels.clone()
+            out.level_raw=first.level_raw.clone()
+        }
+    }
     out
 }
 

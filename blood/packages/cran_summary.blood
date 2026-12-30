@@ -1,0 +1,132 @@
+namespace rblood
+
+priv fn standard_priority(pkg:str) -> str {
+    if pkg is "MASS" | "Matrix" | "nlme" | "survival" { "recommended" } else { "base" }
+}
+
+// Keep row indices only for requested packages. CRAN's check tables can
+// contain hundreds of thousands of rows and large repeated diagnostics.
+priv fn cran_rows(db:Value, packages:Value, issues:bool) -> Vec<Vec<u64>> fails { Error } {
+    let rows: Vec<Vec<u64>> = Vec.from_fn(packages.len()) { _ => [] }
+    if db.items.is_empty() { return rows }
+    let key=if issues { 0u64 } else { frame_column(db,"Package")? }
+    let pkgs=db.items[key]
+    for col in db.items {
+        if col.len()!=pkgs.len() { fail Error {message:"inconsistent CRAN check table"} }
+    }
+    let index: Map<str,u64>=Map.new()
+    for i in 0..packages.len() { index.insert(packages.text(i),i) }
+    for i in 0..pkgs.len() {
+        if index.lookup(pkgs.text(i)) is .Some(j) { rows[j].push(i) }
+    }
+    rows
+}
+
+priv fn cran_details(db:Value, rows:Vec<u64>, pkg:str) -> str fails { Error } {
+    if rows.is_empty() {return ""}
+    let check=frame_column(db,"Check")?
+    let flavor=frame_column(db,"Flavor")?
+    let output=frame_column(db,"Output")?
+    let version=frame_column(db,"Version")?
+    let status=frame_column(db,"Status")?
+    let flags=package_field(db,"Flags")
+    let keys:Vec<str>=[]
+    let descriptions:Vec<str>=[]
+    let links:Vec<Vec<str>>=[]
+    for row in rows {
+        let label=db.items[check].text(row)
+        if label=="*" {continue}
+        let text=db.items[output].text(row)
+        while !text.is_empty() && text.byte(text.len()-1) is 9 | 10 | 13 | 32 { text=text[0..text.len()-1].clone() }
+        if label=="whether package can be installed" && text.ends_with("for details.") {
+            let lines=text.split("\n")
+            if lines.len()>1 && lines[lines.len()-1].starts_with("See") { text=text[0..text.len()-lines[lines.len()-1].len()-1].clone() }
+        }
+        let flag=if row<flags.len() {flags.text(row)} else {""}
+        let desc="Version: ${db.items[version].text(row)}\n"
+        if !flag.is_empty() {desc.push("Flags: $flag\n")}
+        desc.push("Check: $label, Result: ${db.items[status].text(row)}")
+        let key=desc.clone()
+        if label!="installed package size" {key.push("\r$text")}
+        key=key.replace("‘","'").replace("’","'").replace("“","\"").replace("”","\"")
+        let j=name_index(keys,key,false)
+        if j>=keys.len() {
+            j=keys.len()
+            keys.push(key)
+            descriptions.push("$desc\n  ${text.replace("\n","\n  ")}")
+            links.push([])
+        }
+        let platform=db.items[flavor].text(row)
+        links[j].push("<https://www.r-project.org/nosvn/R.check/$platform/$pkg-00check.html>")
+    }
+    for j in 0..links.len() {descriptions[j].push("\nSee: ${std.text.join(links[j],",\n     ")}")}
+    std.text.join(descriptions,"\n\n")
+}
+
+priv fn cran_summary(mut s:Runtime, env:u64, args:Vec<Value>, names:Vec<str>) -> Value fails {Error,Jump} {
+    let slots=match_evaluated(["packages","results","details","issues"],args,names)?
+    let .Some(k)=slots[0] else {fail Error {message:"missing 'packages' argument"}}
+    let packages=args[k]
+    if packages.kind!=.Character {fail Error {message:"invalid 'packages' argument"}}
+    let results=lookup_option(args,slots[1],Value {})
+    if results.kind==.Null {results=cran_builtin(mut s,env,"CRAN_check_results",[],[])?}
+    let status=frame_column(results,"Status")?
+    let groups=cran_rows(results,packages,false)?
+    let any=false
+    let need_details=false
+    for group in groups {
+        for j in group {
+            if results.items[status].is_na(j) { continue }
+            any=true
+            if results.items[status].text(j)!="OK" {need_details=true}
+        }
+    }
+    let result=Value {kind:.Character,names:packages.strings.clone()}
+    if !any {result.strings=Vec.filled<str>(packages.len(),"");return result}
+    result.classes.push("summarize_CRAN_check_status")
+    let details=Value {}
+    if need_details {
+        details=lookup_option(args,slots[2],Value {})
+        if details.kind==.Null {details=cran_builtin(mut s,env,"CRAN_check_details",[],[])?}
+    }
+    let issues=lookup_option(args,slots[3],Value {})
+    if issues.kind==.Null {issues=cran_builtin(mut s,env,"CRAN_check_issues",[],[])?}
+    let checks=cran_rows(details,packages,false)?
+    let problems=cran_rows(issues,packages,true)?
+    for i in 0..packages.len() {
+        let pkg=packages.text(i)
+        let sections:Vec<str>=[]
+        let counts:Vec<str>=[]
+        for category in ["OK","NOTE","WARNING","ERROR","FAILURE"] {
+            let count:u64=0
+            for j in groups[i] {if results.items[status].text(j)==category {count+=1}}
+            if count>0 {counts.push("$category: $count")}
+        }
+        if !counts.is_empty() {
+            sections.push("Current CRAN status: ${std.text.join(counts,", ")}\nSee: <https://CRAN.R-project.org/web/checks/check_results_${pkg}.html>")
+        }
+        if !problems[i].is_empty() {
+            let kind=frame_column(issues,"kind")?
+            let href=frame_column(issues,"href")?
+            let text="Additional issues:"
+            for j in problems[i] {text.push("\n  ${issues.items[kind].text(j)} <${issues.items[href].text(j)}>")}
+            sections.push(text)
+        }
+        let detail=cran_details(details,checks[i],pkg)?
+        if !detail.is_empty() {sections.push(detail)}
+        result.strings.push(std.text.join(sections,"\n\n"))
+    }
+    result
+}
+
+test "CRAN summaries preserve order, group flavors and distinguish empty results" {
+    let s=Session.new()
+    let _=s.run("r<-data.frame(Package=c('a','a','b'),Status=c('NOTE','NOTE','OK')); d<-data.frame(Package=c('a','a'),Version=c('1','1'),Flavor=c('linux','mac'),Check=c('size','size'),Status=c('NOTE','NOTE'),Output=c('msg','msg')); i<-data.frame(Package='a',kind='test',href='link')")?
+    let x=s.run("tools::summarize_CRAN_check_status(c('b','a','c'),r,d,i)")?
+    assert x.names==["b","a","c"]
+    assert x.strings[0].starts_with("Current CRAN status: OK: 1\n")
+    assert x.strings[1].contains("NOTE: 2") && x.strings[1].contains("test <link>")
+    assert x.strings[1].contains("linux/a-00check.html>") && x.strings[1].contains("mac/a-00check.html>")
+    assert x.strings[1].split("Version:").len()==2
+    assert x.strings[2]==""
+}

@@ -1,0 +1,49 @@
+namespace rblood
+
+// For X P = Q R, columns after rank are combinations of the independent
+// columns with coefficients R11^-1 R12. The packed QR stores labels in
+// pivot order, and its subdiagonal elements are Householder tails.
+priv fn model_aliases(mut result: Value, q: Decomposition, complete: bool, partial: bool) fails { Error } {
+    let rank = q.rank
+    let columns = axis_labels(q.packed,1)
+    let estimable: Vec<str> = []
+    let dependent: Vec<str> = []
+    if columns.len() == q.p {
+        for j in 0..rank { estimable.push(columns[j].clone()) }
+        for j in rank..q.p { dependent.push(columns[j].clone()) }
+    }
+    if complete && rank < q.p {
+        let n = q.p-rank
+        let out = Value { kind: .Double, dim: [n,rank], nums: Vec.filled(matrix_count([n,rank])?,0.0) }
+        if rank > 0 {
+            let rhs = Value { kind: .Double, dim: [rank,n] }
+            for j in rank..q.p { for i in 0..rank { rhs.nums.push(q.packed.nums[i+j*q.n]) } }
+            let beta = triangular_solve(q.packed.nums,move rhs,rank,q.n,true,false)?
+            for i in 0..n { for j in 0..rank {
+                let x = beta.nums[j+i*rank]
+                if x.abs() >= 1e-6 { out.nums[i+j*n] = x }
+            } }
+        }
+        label_matrix(mut out, move dependent, estimable.clone())
+        model_add(mut result,"Complete",move out)
+    }
+    if partial && rank > 1 {
+        let inv = inverse_triangle(q)?
+        let covariance = matrix_product("tcrossprod",inv,inv)?
+        let out = Value { kind: .Double, dim: [rank,rank], nums: Vec.filled(matrix_count([rank,rank])?,0.0) }
+        let any = false
+        for j in 1..rank { for i in 0..j {
+            let x = covariance.nums[i+j*rank] / (covariance.nums[i+i*rank].sqrt() * covariance.nums[j+j*rank].sqrt())
+            if x.abs() >= 1e-6 { out.nums[i+j*rank] = x; any = true }
+        } }
+        if any {
+            label_matrix(mut out,estimable.clone(),move estimable)
+            model_add(mut result,"Partial",move out)
+        }
+    }
+}
+
+test "model aliasing uses pivot order for dependent columns and partial correlations" {
+    let s = Session.new()
+    let _ = s.run("x <- 1:8; y <- x^2; z <- 2*x; w <- x^3; a <- alias(lm(y~x+z+w),partial=TRUE); stopifnot(identical(dim(a$$Complete),c(1L,3L)),abs(a$$Complete[1,2]-2)<1e-7, a$$Partial[2,1]==0,a$$Partial[2,3]<0)")?
+}

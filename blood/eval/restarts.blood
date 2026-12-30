@@ -14,6 +14,42 @@ priv struct Restart {
     owner: Option<u64> = .None
 }
 
+// The default error action reports through the current message sink before
+// unwinding to an explicit abort restart. Exiting condition handlers have
+// already had the opportunity to intercept the condition.
+priv fn abort_default_error(mut s: Runtime, error: Error) fails { Error, Jump } {
+    let i=s.restarts.len()
+    while i>0 {
+        i-=1
+        if s.restarts[i].name!="abort" || s.restarts[i].owner.is_some() { continue }
+        let id=s.restarts[i].id
+        let prefix=if error.call.is_empty() { "Error: " } else { "Error in ${error.call} : " }
+        let used=if error.call.is_empty() { 7u64 } else { 9u64 }
+        let n=std.num.min(error.message.len(),diagnostic_limit(s)+1-used)
+        while n>0 && !error.message.is_char_boundary(n) { n-=1 }
+        if !error.call.is_empty() && prefix.len()+n>75 { prefix.push("\n  ") }
+        let line="$prefix${error.message[0..n]}"
+        if line.len()>8186 {
+            let end=std.num.min(line.len(),8188u64)
+            while end>0 && !line.is_char_boundary(end) { end-=1 }
+            line="${line[0..end]}...\n"
+        } else if !line.ends_with("\n") { line.push("\n") }
+        s.last_error=string(line)
+        emit_diagnostic(mut s,line)?
+        if s.options.lookup("error") is .Some(handler) && handler.kind!=.Null {
+            let frames=s.restarts.clone()
+            s.restarts.truncate(i)
+            defer { s.restarts=move frames }
+            if handler.kind is .Closure | .Builtin {
+                let _: Option<Value> = try invoke_values(mut s,0,handler,[],[])
+            } else if handler.kind is .Expression | .Language | .Symbol {
+                let _: Option<Value> = try eval_expression_value(mut s,0,handler)
+            }
+        }
+        fail Jump.Resume {id,args:[],names:[]}
+    }
+}
+
 priv fn restart_text(x: Value) -> str {
     if x.items.is_empty() { return "<restart: >\n" }
     "<restart: ${x.items[0].text(0)} >\n"

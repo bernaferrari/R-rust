@@ -1,6 +1,6 @@
 namespace rblood
 
-priv const USAGE: str = "Usage: rblood [--datasets FILE] [--max-steps N] [--debug | --debug-bytecode] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -] [--args ...]"
+priv const USAGE: str = "Usage: rblood [--datasets FILE] [--max-steps N] [--debug | --debug-bytecode] [--http-cache DIR] [--import HOST GUEST] [--import-dir HOST GUEST] [--export GUEST HOST] [-e EXPR | FILE | -] [--args ...]"
 
 // Copy a directory into the virtual filesystem before guest code runs.
 // A package's symlinks and special files do not grant extra host access.
@@ -33,6 +33,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         return 0
     }
     let session = Session.new()
+    // Only known data assets enter the guest library. Other files in a
+    // checkout beside them are outside the session's capabilities.
+    let assets: Vec<str> = ["nlme/CITATION"]
+    for pkg in ["MASS","nlme","survival"] {
+        for key in recommended_data(pkg) { assets.push("$pkg/data/$key.rda") }
+    }
+    for item in assets {
+        for prefix in ["assets/recommended","blood/assets/recommended"] {
+            let host="$prefix/$item"
+            if !std.sys.Fs.exists(host)? { continue }
+            let payload = std.sys.Fs.read(host)?
+            session.write_file("$PACKAGE_LIBRARY/$item", move payload) catch {
+                Error { message, .. } => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }
+            }
+            break
+        }
+    }
     let exports: Vec<u64> = []
     let i: u64 = 0
     if !args.is_empty() && args[0] == "--datasets" {
@@ -48,7 +65,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
             }
         }
     }
-    while i < args.len() && args[i] is "--max-steps" | "--import" | "--import-dir" | "--export" | "--debug" | "--debug-bytecode" {
+    while i < args.len() && args[i] is "--max-steps" | "--http-cache" | "--import" | "--import-dir" | "--export" | "--debug" | "--debug-bytecode" {
+        if args[i]=="--http-cache" {
+            if i+1>=args.len() { std.sys.Stdio.eprintln(USAGE); return 2 }
+            import_http_cache(mut session,args[i+1]) catch {
+                Error {message,..} => { std.sys.Stdio.eprintln("rblood: $message"); return 1 }
+                _ => ?
+            }
+            i+=2
+            continue
+        }
         if args[i] == "--max-steps" {
             if i+1 >= args.len() { std.sys.Stdio.eprintln(USAGE); return 2 }
             let limit = std.num.parse_u64_radix(args[i+1],10) ?? 0

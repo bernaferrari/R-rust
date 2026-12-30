@@ -1,0 +1,55 @@
+namespace rblood
+
+// Piecewise-linear CIELAB ramps with D65 reference white. Transform the
+// control colours once, then clip to the display gamut after interpolation.
+priv fn lab_decode(c: f64) -> f64 {
+    if c<=0.04045 { c/12.92 } else { ((c+0.055)/1.055).pow(2.4) }
+}
+
+priv fn lab_root(c: f64) -> f64 {
+    if c>216.0/24389.0 { c.pow(1.0/3.0) } else { (24389.0/27.0*c+16.0)/116.0 }
+}
+
+priv fn lab_cube(c: f64) -> f64 {
+    if c>6.0/29.0 { c*c*c } else { (116.0*c-16.0)*27.0/24389.0 }
+}
+
+priv fn lab_ramp(args: Vec<Value>) -> Value fails { Error } {
+    if args.len()!=3 || args[0].len()==0 || !args[2].is_numeric() { fail Error {message:"invalid colour ramp"} }
+    let knots:Vec<Vec<f64>> = []
+    for i in 0..args[0].len() {
+        let rgb=rgba(args[0].text(i))?
+        let r=lab_decode(rgb[0])
+        let g=lab_decode(rgb[1])
+        let b=lab_decode(rgb[2])
+        let x=lab_root((0.4124564*r+0.3575761*g+0.1804375*b)/0.95047)
+        let y=lab_root(0.2126729*r+0.7151522*g+0.072175*b)
+        let z=lab_root((0.0193339*r+0.119192*g+0.9503041*b)/1.08883)
+        knots.push([116.0*y-16.0,500.0*(x-y),200.0*(y-z)])
+    }
+    if knots.len()==1 { let first=knots[0].clone();knots.push(move first) }
+    let bias=args[1].numeric_at(0)
+    if !bias.is_finite() || bias<=0.0 { fail Error {message:"invalid colour ramp bias"} }
+    let size=(knots.len()-1).to_f64()
+    let at=Vec.from_fn<f64>(knots.len()) { i => (i.to_f64()/size).pow(bias) }
+    let n=args[2].len()
+    let out=Value {kind:.Double,dim:[n,3],nums:Vec.filled(matrix_count([n,3])?,0.0)}
+    for i in 0..n {
+        let t=plot_number(args[2],i)
+        if !(t>=0.0 && t<=1.0) {
+            for k in 0..3 { out.mark_na(i+k*n) }
+            continue
+        }
+        let j=std.num.min((t.pow(1.0/bias)*size).floor().to_u64(),knots.len()-2)
+        let f=(t-at[j])/(at[j+1]-at[j])
+        let lab=Vec.from_fn<f64>(3) { k => knots[j][k]*(1.0-f)+knots[j+1][k]*f }
+        let fy=(lab[0]+16.0)/116.0
+        let x=0.95047*lab_cube(fy+lab[1]/500.0)
+        let y=lab_cube(fy)
+        let z=1.08883*lab_cube(fy-lab[2]/200.0)
+        let rgb:Vec<f64> = [3.2404542*x-1.5371385*y-0.4985314*z,
+            -0.969266*x+1.8760108*y+0.041556*z,0.0556434*x-0.2040259*y+1.0572252*z]
+        for k in 0..3 { out.nums[i+k*n]=255.0*hcl_channel(rgb[k]).clamp(0.0,1.0) }
+    }
+    out
+}

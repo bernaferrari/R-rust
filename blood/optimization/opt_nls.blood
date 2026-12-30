@@ -15,15 +15,54 @@ priv struct NlsModel {
     y: Value
     weights: Vec<f64>
     names: Vec<str>
+    widths: Vec<u64>
+    partial: bool
+}
+
+// The plinear algorithm profiles out the linear coefficients by solving
+// the weighted conditional least squares problem at every nonlinear trial.
+// The Jacobian thus differentiates the fitted projection, including changes
+// to the optimal linear coefficients.
+priv fn nls_rhs(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails { Error, Jump } {
+    let pos: u64 = 0
+    for i in 0..model.names.len() {
+        let end = pos+model.widths[i]
+        let parameter = Value { kind:.Double, nums:par.slice(pos,end) }
+        bind_value(mut s,model.scope,model.names[i],move parameter)?
+        pos = end
+    }
+    let result = eval(mut s,model.scope,model.rhs)?.materialized()?
+    if !opt_finite(result) { fail Error { message:"invalid model evaluation" } }
+    result
+}
+
+priv fn nls_project(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> (Value,Value) fails { Error, Jump } {
+    let result = nls_rhs(mut s,model,par)?
+    let n = model.y.len()
+    if !model.partial {
+        if result.len()!=n { fail Error {message:"invalid model evaluation"} }
+        return (result,Value {})
+    }
+    if result.dim.is_empty() { result.dim = [result.len(),1] }
+    let (rows,cols) = matrix_shape(result)?
+    if rows!=n || cols==0 || cols+par.len()>n { fail Error {message:"invalid plinear design matrix"} }
+    let design = result.clone()
+    let response = model.y.clone()
+    for i in 0..n {
+        response.nums[i] *= model.weights[i]
+        for j in 0..cols { design.nums[i+j*n] *= model.weights[i] }
+    }
+    let fit = regression_fit(design,response,1e-10,false,false)?
+    let beta = model_field(fit,"coefficients")?
+    let fitted = matrix_product("%*%",result,beta)?
+    fitted.dim.clear()
+    fitted.attrs = Map.new()
+    (fitted,beta)
 }
 
 priv fn nls_predict(mut s: Runtime, model: NlsModel, par: Vec<f64>) -> Value fails { Error, Jump } {
-    for i in 0..par.len() { bind_value(mut s,model.scope,model.names[i],number(par[i]))? }
-    let result = eval(mut s,model.scope,model.rhs)?
-    if !opt_finite(result) || result.len() != model.y.len() {
-        fail Error { message: "invalid model evaluation" }
-    }
-    result
+    let (fit,_) = nls_project(mut s,model,par)?
+    fit
 }
 
 priv fn nls_residual(model: NlsModel, fitted: Value) -> Value {
@@ -34,23 +73,41 @@ priv fn nls_residual(model: NlsModel, fitted: Value) -> Value {
 
 // A central-difference Jacobian and the shared rank-revealing QR solver
 // give the Gauss-Newton step. Halve the step until the residual norm falls.
-priv fn nls_increment(mut s: Runtime, model: NlsModel, par: Vec<f64>, residual: Value) -> Value fails { Error, Jump } {
+priv fn nls_partial_prediction(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Value fails { Error, Jump } {
+    if beta.kind==.Null { return nls_predict(mut s,model,par)? }
+    let design=nls_rhs(mut s,model,par)?
+    if design.dim.is_empty() { design.dim=[design.len(),1] }
+    matrix_product("%*%",design,beta)?
+}
+
+priv fn nls_gradient(mut s: Runtime, model: NlsModel, par: Vec<f64>, beta: Value) -> Decomposition fails { Error, Jump } {
     let n = model.y.len()
     let p = par.len()
-    let _ = matrix_count([n,p])?
-    let jacobian = Value { kind: .Double, dim: [n,p] }
+    let _ = matrix_count([n,p+beta.len()])?
+    let jacobian = Value { kind: .Double, dim: [n,p+beta.len()] }
     let trial = par.clone()
     for j in 0..p {
         let h = 6.055454452393343e-6*par[j].abs().max(1.0)
         trial[j] = par[j]+h
-        let plus = nls_predict(mut s,model,trial)?
+        let plus = nls_partial_prediction(mut s,model,trial,beta)?
         trial[j] = par[j]-h
-        let minus = nls_predict(mut s,model,trial)?
+        let minus = nls_partial_prediction(mut s,model,trial,beta)?
         trial[j] = par[j]
         for i in 0..n { jacobian.nums.push(model.weights[i]*(plus.nums[i]-minus.nums[i])/(2.0*h)) }
     }
-    let qr = decompose(jacobian,1e-10)?
-    if qr.rank != p { fail Error { message: "singular gradient matrix at initial parameter estimates" } }
+    if beta.kind!=.Null {
+        // Report the joint gradient at fixed linear coefficients for
+        // standard errors and covariance, including all design columns.
+        let design=nls_rhs(mut s,model,par)?
+        if design.len()!=n*beta.len() { fail Error {message:"inconsistent linear design"} }
+        for i in 0..design.len() { jacobian.nums.push(model.weights[i%n]*design.nums[i]) }
+    }
+    decompose(jacobian,1e-10)?
+}
+
+priv fn nls_increment(mut s: Runtime, model: NlsModel, par: Vec<f64>, residual: Value) -> Value fails { Error, Jump } {
+    let qr=nls_gradient(mut s,model,par,Value {})?
+    if qr.rank != par.len() { fail Error { message: "singular gradient matrix at initial parameter estimates" } }
     model_field(project_response(qr,residual,false)?,"coefficients")?
 }
 
@@ -61,17 +118,24 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if formula.kind != .Language || formula.items.len() != 3 || formula.items[0].text(0) != "~" {
         fail Error { message: "invalid nonlinear model formula" }
     }
-    if opt_string(call,"algorithm","default") != "default" || call.params.contains("subset") {
-        fail Error { message: "only the default nonlinear least squares algorithm on complete data is supported" }
+    let algorithm = opt_string(call,"algorithm","default")
+    if !(algorithm is "default" | "plinear") || call.params.contains("subset") {
+        fail Error { message: "only default and plinear nonlinear least squares on complete data are supported" }
     }
     let data = call.params.lookup("data") ?? Value {}
     let start = opt_require(call,"start")?
     if start.len() == 0 || start.names.len() != start.len() { fail Error { message: "invalid starting values" } }
     let par: Vec<f64> = []
+    let widths: Vec<u64> = []
+    let labels: Vec<str> = []
     for i in 0..start.len() {
-        let item = start.at(i)
-        if !opt_finite(item) || item.len() != 1 || start.names[i].is_empty() { fail Error { message: "invalid starting values" } }
-        par.push(item.nums[0])
+        let item = start.at(i).materialized()?
+        if !opt_finite(item) || item.len() == 0 || start.names[i].is_empty() { fail Error { message: "invalid starting values" } }
+        widths.push(item.len())
+        for j in 0..item.len() {
+            labels.push(if item.len()==1 { start.names[i].clone() } else { "${start.names[i]}${j+1}" })
+            par.push(item.nums[j])
+        }
     }
     let parent = if formula.attrs.lookup(".Environment") is .Some(e) && e.kind == .Environment { e.id } else { env }
     let mark = checkpoint(s)
@@ -79,7 +143,7 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     let mask = data_mask(mut s,parent,data)?
     let scope = s.frames.len()
     s.frames.push(Frame { parent: .Some(mask) })
-    let y = predictor(mut s,scope,formula.items[1])?
+    let y = predictor(mut s,scope,formula.items[1])?.materialized()?
     if !opt_finite(y) || y.len() < par.len() { fail Error { message: "invalid response" } }
     let rhs = install_language(mut s,formula.items[2],0)?
     let raw_w = call.params.lookup("weights") ?? Value {}
@@ -90,7 +154,7 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if !w.is_finite() || w < 0.0 { fail Error { message: "invalid weights" } }
         weights[i] = w.sqrt()
     }
-    let model = NlsModel { scope, rhs, y, weights, names: start.names.clone() }
+    let model = NlsModel { scope, rhs, y, weights, widths, partial: algorithm=="plinear", names: start.names.clone() }
     let control = call.params.lookup("control") ?? Value {}
     let limit = opt_count(opt_control(control,"maxiter",50.0)?,"maxiter")?
     let tol = opt_control(control,"tol",1e-5)?
@@ -129,8 +193,20 @@ priv fn opt_nls(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
         if opt_control(control,"warnOnly",0.0)? == 0.0 { fail Error { message: "nonlinear least squares did not converge" } }
         signal(mut s,"warning","nonlinear least squares did not converge")?
     }
-    let coefficients = Value { kind: .Double, names: start.names.clone(), nums: par }
+    let beta = if model.partial {
+        let (_,linear) = nls_project(mut s,model,par)?
+        linear
+    } else { Value {} }
+    let qr = encode_qr(nls_gradient(mut s,model,par,beta)?,true)
+    if model.partial {
+        for j in 0..beta.len() {
+            labels.push(if beta.len()==1 { ".lin" } else { ".lin${j+1}" })
+            par.push(beta.nums[j])
+        }
+    }
+    let df = model.y.len()-par.len()
+    let coefficients = Value { kind: .Double, names: labels, nums: par }
     let info = Value { kind: .List, names: ["isConv","finIter","finTol"], items: [logical(converged),integer(iterations.to_i64()),number(criterion)] }
-    Value { kind: .List, classes: ["nls"], names: ["coefficients","residuals","fitted.values","convInfo","terms","df.residual"],
-        items: [coefficients,residual,fitted,info,formula.clone(),integer((model.y.len()-start.len()).to_i64())] }
+    Value { kind: .List, classes: ["nls"], names: ["coefficients","residuals","fitted.values","convInfo","terms","df.residual","qr"],
+        items: [coefficients,residual,fitted,info,formula.clone(),integer(df.to_i64()),qr] }
 }

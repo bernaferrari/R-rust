@@ -250,6 +250,12 @@ priv struct ReadCursor {
 priv fn read_cursor(mut fs: Files, con: Value) -> ReadCursor fails { Error } {
     if con.kind == .Character {
         if con.len() != 1 || con.is_na(0) { fail Error { message: "invalid connection" } }
+        if web_url(con.strings[0]) {
+            let entry=fs.entries.len()
+            let bytes=download_body(fs,con.strings[0])?
+            fs.entries.push(FileEntry {bytes})
+            return ReadCursor {entry,offset:0}
+        }
         let path = connection_path(con.strings[0],false)?
         let .Some(id) = entry_id(fs,path) else { fail Error { message: "cannot open the connection" } }
         if fs.entries[id].directory { fail Error { message: "cannot open the connection" } }
@@ -273,11 +279,14 @@ priv fn write_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec
     let sep = io_string(args,names,"sep",2,"\n")
     let count = argument(names,"nchars",2)
     let eos = argument(names,"eos",3)
-    let by_bytes = io_flag(args,names,"useBytes",4,false)
+    let by_bytes = io_flag(args,names,"useBytes",if lines { 3 } else { 4 },false)
     for k in 0..args[i].len() {
         let s = args[i].text(k)
         if lines {
-            data.push_str(s)
+            if by_bytes && has_raw_bytes(args[i],k) {
+                let raw=value_raw_bytes(args[i],k)
+                data.push_bytes(raw[0..raw.len()])
+            } else { data.push_str(s) }
             data.push_str(sep)
         } else {
             let available = if by_bytes { s.len() } else { s.char_count() }
@@ -316,7 +325,7 @@ priv fn write_text_data(mut fs: Files, lines: bool, args: Vec<Value>, names: Vec
     if !lines && args[j].kind == .Raw {
         return Value { kind: .Raw, nums: bytes.map { b => b.to_f64() } }
     }
-    if lines && !io_flag(args,names,"useBytes",3,false) {
+    if lines && !by_bytes {
         let text = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail Error { message: "invalid text" } }
         write_encoded(mut fs,args[j],text)?
     } else { write_data(mut fs,args[j],bytes)? }

@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_class_builtin(name: str) -> bool {
-    is_formal_operation(name) || name is ".isDiagonal" | ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".forceSymmetric" | "S3Part" | ".selectSuperClasses" | "cbind2" | "rbind2" | ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
+    is_formal_operation(name) || name is ".isDiagonal" | ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".drop0" | ".forceSymmetric" | "S3Part" | ".selectSuperClasses" | "cbind2" | "rbind2" | ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "sealClass" | "extends" | "showClass" | "representation" | "prototype" |
         "new" | "initialize" | "is" | "isa" | ".OBJSXP" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
@@ -215,7 +215,7 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         for i in 0..m.len() { if i%nr!=i/nr && (m.is_na(i) || m.numeric_at(i)!=0.0) { return logical(false) } }
         return logical(true)
     }
-    if name is ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".forceSymmetric" { return matrix_constructor(mut s,name,args,names)? }
+    if name is ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".drop0" | ".forceSymmetric" { return matrix_constructor(mut s,name,args,names)? }
     if name == ".isMethodsDispatchOn" { return logical(s.methods.enabled) }
     if is_formal_operation(name) { return formal_operation(mut s,env,name,args,names)? }
     if name is "representation" | "prototype" {

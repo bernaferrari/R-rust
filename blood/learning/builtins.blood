@@ -33,7 +33,7 @@ priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         if argument(names,"newx",1) is .Some(i) { return fitted_basis(args[0],args[i])? }
         return args[0].clone()
     }
-    if name is "splineDesign" | "spline.des" { return spline_design(name,args,names)? }
+    if name is "splineDesign" | "spline.des" { return spline_design(mut s,name,args,names)? }
     if name == "loess.control" { return loess_control(args,names)? }
     if args.is_empty() { fail Error { message: "missing argument" } }
     let object = args[0]

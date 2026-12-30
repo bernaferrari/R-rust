@@ -14,7 +14,7 @@ priv fn base_s3_methods() -> Vec<str> {
 }
 
 priv fn base_symbol(key: str) -> bool {
-    is_builtin(key) || is_special(key) || base_s3_methods().contains(key) || key is "%||%" | ".handleSimpleError" | "mean.default" | "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "pi" | ".Machine" | ".Platform" | ".Library" | ".Device" | ".Devices" | ".BaseNamespaceEnv" | ".AutoloadEnv" | ".Options" | ".GenericArgsEnv" | ".ArgsEnv" | ".S3PrimitiveGenerics" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods" | ".leap.seconds"
+    is_builtin(key) || is_special(key) || base_s3_methods().contains(key) || key is "%||%" | ".handleSimpleError" | "mean.default" | "callCC" | "difftime" | "R.version" | "version" | "R.version.string" | "osVersion" | "pi" | ".Machine" | ".Platform" | ".popath" | ".Library" | ".Device" | ".Devices" | ".BaseNamespaceEnv" | ".AutoloadEnv" | ".Options" | ".GenericArgsEnv" | ".ArgsEnv" | ".S3PrimitiveGenerics" | "T" | "F" | ".GlobalEnv" | "letters" | "LETTERS" | "month.abb" | "month.name" | "p.adjust.methods" | ".leap.seconds"
 }
 
 priv fn reaches_frame(s: Runtime, start: u64, target: u64) -> bool {

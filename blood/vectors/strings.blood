@@ -74,19 +74,6 @@ priv fn character_utility(name: str, args: Vec<Value>, names: Vec<str>) -> Value
         let upper = if argument(names,"upper",1) is .Some(i) { condition_true(args[i])? } else { false }
         return text_transform(if upper { "toupper" } else { "tolower" },args)?
     }
-    if name == "ngettext" {
-        if args.len() < 3 || args[0].nums.len() != 1 || args[0].is_na(0) { fail Error { message: "invalid plural count" } }
-        let k: u64 = if args[0].nums[0] == 1.0 { 1 } else { 2 }
-        return args[k].clone()
-    }
-    if name == "gettext" {
-        let messages = Value { kind: .Character }
-        for j in 0..args.len() {
-            if names[j] is "domain" | "trim" { continue }
-            for i in 0..args[j].len() { append_element(mut messages, args[j], i) }
-        }
-        return messages
-    }
     let out = Value { kind: .Character }
     let head = io_flag(args, names, "trim.head", 1, false)
     let tail = io_flag(args, names, "trim.tail", 2, true)

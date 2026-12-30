@@ -1,0 +1,27 @@
+namespace rblood
+
+// These two callbacks port the objective and gradient of the accompanying
+// native fixture. All six returned values come from the optimizer.
+priv fn rosenbrock_objective(x: Vec<f64>) -> Result<f64,Error> {
+    let residual = x[1]-x[0]*x[0]
+    let distance = 1.0-x[0]
+    .Ok(100.0*(residual*residual)+distance*distance)
+}
+
+priv fn rosenbrock_gradient(x: Vec<f64>) -> Result<Vec<f64>,Error> {
+    let residual = x[1]-x[0]*x[0]
+    .Ok([-400.0*x[0]*residual-2.0*(1.0-x[0]),200.0*residual])
+}
+
+priv fn rosenbrock_routine(args: Vec<Value>, names: Vec<str>) -> Result<Value,Error> {
+    let fit = minimize_bfgs([-1.2,1.0],BfgsControl { reltol: 1e-8 },rosenbrock_objective,rosenbrock_gradient) catch {
+        Error { message,call } => { return .Err(Error { message,call }) }
+    }
+    .Ok(Value { kind: .Double, nums: [fit.par[0],fit.par[1],fit.value,fit.evaluations.to_f64(),fit.gradients.to_f64(),if fit.converged { 0.0 } else { 1.0 }] })
+}
+
+/// Install the Rosenbrock callbacks used by the shared BFGS fixture.
+pub fn Session.install_bfgs_fixture(mut s: Session) fails { Error } {
+    s.set_command_args(["rblood","--args","lib/rosenbrock"])
+    s.register_library("lib/rosenbrock",[BloodRoutine { package: "rosenbrock",symbol: "rport_native_bfgs_oracle",interface: .Call,arity: 0,invoke: rosenbrock_routine }])?
+}

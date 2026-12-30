@@ -168,7 +168,13 @@ priv fn gzcon_connection(mut fs: Files, con: Value) -> Value fails { Error } {
     }
     let id = handle(fs, con)?
     let c = fs.connections[id].clone()
-    let .Some(entry) = c.entry else { fail Error { message: "gzcon requires an open connection" } }
+    let .Some(entry) = c.entry else {
+        // An unopened file can be wrapped before its path exists. The normal
+        // open_connection path installs the backing entry on first open.
+        fs.connections[id].compressed=true
+        fs.connections[id].codec="gzcon"
+        return Value { kind:.Integer, nums:[(id+3).to_f64()], classes:["gzcon","connection"], id }
+    }
     let bytes = fs.entries[entry].bytes.clone()
     let data = if bytes.len() >= 2 && bytes[0] == 31 && bytes[1] == 139 {
         decompress_input(bytes)?

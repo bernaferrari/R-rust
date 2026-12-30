@@ -1,0 +1,306 @@
+namespace rblood
+
+// Bilinear binning and a separable, truncated Gaussian convolution.
+// The same surface supplies point colours and smoothScatter's image.
+priv struct ScatterAxis {
+    low: f64
+    step: f64
+    count: u64
+    kernel: Vec<f64>
+}
+
+priv fn scatter_axis(data: Vec<f64>, bins: Value, bw: Value, axis: u64) -> ScatterAxis fails { Error } {
+    if !bins.is_numeric() || bins.len()==0 || bins.len()>2 { fail Error {message:"'nbin' must be numeric of length 1 or 2"} }
+    let n = plot_number(bins,axis)
+    if !(n>=2.0 && n<=1024.0) { fail Error {message:"invalid density grid size"} }
+    let count = n.to_u64()
+    let sorted = data.clone()
+    sample_sort(mut sorted)
+    let width = (type_seven(sorted,0.95)-type_seven(sorted,0.05))/25.0
+    if width==0.0 { width=1.0 }
+    if bw.kind!=.Null {
+        if !bw.is_numeric() || bw.len()==0 || bw.len()>2 { fail Error {message:"invalid 'bandwidth'"} }
+        width=plot_number(bw,axis)
+    }
+    if !width.is_finite() || width<=0.0 { fail Error {message:"'bandwidth' must be positive"} }
+    let low = sorted[0]-1.5*width
+    let high = sorted[sorted.len()-1]+1.5*width
+    let step = (high-low)/(count-1).to_f64()
+    if !step.is_finite() || step<=0.0 { fail Error {message:"invalid density range"} }
+    let kernel:Vec<f64> = []
+    let sum=0.0
+    for i in 0..count {
+        let u = i.to_f64()*step/width
+        if u>4.0 { break }
+        let weight = (-0.5*u*u).exp()
+        kernel.push(weight)
+        sum += if i==0 { weight } else { 2.0*weight }
+    }
+    for k in mut kernel { k /= sum*step }
+    ScatterAxis { low,step,count,kernel }
+}
+
+priv fn scatter_pass(data: Vec<f64>, axis: ScatterAxis, stride: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(data.len(),0.0)
+    for j in 0..data.len() {
+        if data[j]==0.0 { continue }
+        let at = (j/stride)%axis.count
+        out[j] += data[j]*axis.kernel[0]
+        for k in 1..axis.kernel.len() {
+            let part = data[j]*axis.kernel[k]
+            if k<=at { out[j-k*stride] += part }
+            if at+k<axis.count { out[j+k*stride] += part }
+        }
+    }
+    out
+}
+
+priv fn scatter_cells(x: Vec<f64>, y: Vec<f64>, a: ScatterAxis, b: ScatterAxis, nearest: bool) -> (Value,Vec<u64>) {
+    let bins:Vec<f64> = Vec.filled(a.count*b.count,0.0)
+    let indexes:Vec<u64> = []
+    for k in 0..x.len() {
+        let u = ((x[k]-a.low)/a.step).clamp(0.0,(a.count-1).to_f64())
+        let v = ((y[k]-b.low)/b.step).clamp(0.0,(b.count-1).to_f64())
+        let i = std.num.min(u.floor().to_u64(),a.count-2)
+        let j = std.num.min(v.floor().to_u64(),b.count-2)
+        let f = u-i.to_f64()
+        let g = v-j.to_f64()
+        let index = j*a.count+i
+        let mass = 1.0/x.len().to_f64()
+        bins[index] += (1.0-f)*(1.0-g)*mass
+        bins[index+1] += f*(1.0-g)*mass
+        bins[index+a.count] += (1.0-f)*g*mass
+        bins[index+a.count+1] += f*g*mass
+        indexes.push(if nearest { u.round().to_u64()+a.count*v.round().to_u64() } else { index })
+    }
+    let horizontal = scatter_pass(bins,a,1)
+    let surface = Value { kind:.Double,dim:[a.count,b.count],nums:scatter_pass(horizontal,b,a.count) }
+    (surface,indexes)
+}
+
+priv fn scatter_palette(mut s: Runtime, env: u64, ramp: Value, count: u64, point: bool) -> Value fails { Error, Jump } {
+    if ramp.kind!=.Null {
+        let palette = invoke_values(mut s,env,ramp,[integer(count.to_i64())],[""])?
+        if palette.kind!=.Character || palette.len()==0 { fail Error {message:"invalid 'colramp' result"} }
+        return palette
+    }
+    let colors:Vec<str> = ["#FFFFFF","#F7FBFF","#DEEBF7","#C6DBEF","#9ECAE1","#6BAED6","#4292C6","#2171B5","#08519C","#08306B"]
+    let knots:Vec<Vec<f64>> = []
+    let start:u64 = if point { 4 } else { 0 }
+    for i in start..colors.len() { knots.push(rgba(colors[i])?) }
+    let result=Value { kind:.Character }
+    for k in 0..count {
+        let u = k.to_f64()*(knots.len()-1).to_f64()/std.num.max(count-1,1).to_f64()
+        let i = std.num.min(u.floor().to_u64(),knots.len()-2)
+        let f = u-i.to_f64()
+        let rgb = Vec.from_fn<f64>(3) { j => (1.0-f)*knots[i][j]+f*knots[i+1][j] }
+        result.strings.push(color_hex(rgb[0],rgb[1],rgb[2],1.0,false)?)
+    }
+    result
+}
+
+priv fn density_scatter(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let point = name=="densCols"
+    let .Some(xi)=argument(names,"x",0) else { fail Error {message:"missing 'x'"} }
+    let x = args[xi].clone()
+    let y = if argument(names,"y",1) is .Some(yi) { args[yi].clone() } else { Value {} }
+    if y.kind==.Null {
+        if x.kind==.List && x.items.len()>=2 {
+            y=x.items[1].clone()
+            let first=x.items[0].clone()
+            x=move first
+        } else if x.dim.len()==2 && x.dim[1]>=2 && x.dim[0]<=x.len()/2 {
+            let n=x.dim[0]
+            y=gather(x,Vec.from_fn(n) { j => j+n },false)
+            let first=gather(x,Vec.from_fn(n) { j => j },false)
+            x=move first
+        } else {
+            y=x.clone()
+            x=Value {kind:.Double,nums:Vec.from_fn<f64>(y.len()) { j => (j+1).to_f64() }}
+        }
+    }
+    if !x.is_numeric() || !y.is_numeric() || x.len()!=y.len() { fail Error {message:"invalid coordinates"} }
+    let limits: Vec<AxisRange> = []
+    for key in ["xlim","ylim"] {
+        let r=AxisRange {low:std.f64.NEG_INFINITY,high:std.f64.INFINITY}
+        if argument(names,key,std.u64.MAX) is .Some(j) {
+            if !args[j].is_numeric() || args[j].len()!=2 { fail Error {message:"invalid '$key'"} }
+            let lo=plot_number(args[j],0)
+            let hi=plot_number(args[j],1)
+            if !lo.is_finite() || !hi.is_finite() { fail Error {message:"invalid '$key'"} }
+            r=AxisRange {low:lo.min(hi),high:lo.max(hi)}
+        }
+        limits.push(r)
+    }
+    let xs:Vec<f64> = []
+    let ys:Vec<f64> = []
+    let valid:Vec<u64> = []
+    let xr=AxisRange {}
+    let yr=AxisRange {}
+    for k in 0..x.len() {
+        let u=plot_number(x,k)
+        let v=plot_number(y,k)
+        if !u.is_finite() || !v.is_finite() || u<limits[0].low || u>limits[0].high || v<limits[1].low || v>limits[1].high { continue }
+        xs.push(u)
+        ys.push(v)
+        valid.push(k)
+        wider(mut xr,u)
+        wider(mut yr,v)
+    }
+    if xs.is_empty() { fail Error {message:"no finite observations"} }
+    let nbin=if argument(names,"nbin",2) is .Some(i) { args[i].clone() } else { integer(128) }
+    let bandwidth=if argument(names,"bandwidth",3) is .Some(i) { args[i].clone() } else { Value {} }
+    let ramp=if argument(names,"colramp",4) is .Some(i) { args[i].clone() } else { Value {} }
+    let a=scatter_axis(xs,nbin,bandwidth,0)?
+    let b=scatter_axis(ys,nbin,bandwidth,1)?
+    let (z,indexes)=scatter_cells(xs,ys,a,b,point)
+    if point {
+        let palette=scatter_palette(mut s,env,ramp,xs.len(),true)?
+        let r=AxisRange {}
+        for k in indexes { wider(mut r,z.nums[k]) }
+        let colors=Value {kind:.Character,strings:Vec.filled(x.len(),""),na:Vec.filled(x.len(),true)}
+        for j in 0..valid.len() {
+            let f=if r.low==r.high { 0.5 } else { (z.nums[indexes[j]]-r.low)/(r.high-r.low) }
+            let code=(f*xs.len().to_f64()).ceil().max(1.0).to_u64()-1
+            if code<palette.len() && !palette.is_na(code) {
+                colors.na[valid[j]]=false
+                colors.strings[valid[j]]=palette.text(code)
+            }
+        }
+        s.visible=true
+        return colors
+    }
+    let n=100.0
+    if argument(names,"nrpoints",5) is .Some(i) {
+        if !args[i].is_numeric() || args[i].len()!=1 { fail Error {message:"invalid 'nrpoints'"} }
+        n=plot_number(args[i],0)
+        if !n.is_finite() || n<0.0 { fail Error {message:"invalid 'nrpoints'"} }
+    }
+    let count=std.num.min(xs.len(),n.min(xs.len().to_f64()).round().to_u64())
+    if argument(names,"transformation",10) is .Some(i) {
+        let transformed=invoke_values(mut s,env,args[i],[z.clone()],[""])?
+        if !transformed.is_numeric() || transformed.len()!=z.len() { fail Error {message:"invalid 'transformation' result"} }
+        z.nums=transformed.nums.clone()
+    } else {
+        for value in mut z.nums { value=value.sqrt().sqrt() }
+    }
+    let palette=scatter_palette(mut s,env,ramp,256,false)?
+    let xv=Value {kind:.Double,nums:Vec.from_fn<f64>(a.count) { i => a.low+a.step*i.to_f64() }}
+    let yv=Value {kind:.Double,nums:Vec.from_fn<f64>(b.count) { i => b.low+b.step*i.to_f64() }}
+    let values: Vec<Value> = [xv,yv,z.clone(),palette]
+    let fields:Vec<str> = ["x","y","z","col"]
+    for i in 0..names.len() {
+        if names[i] is "xlim" | "ylim" | "main" | "xlab" | "ylab" | "add" | "axes" | "xaxs" | "yaxs" | "ann" {
+            values.push(args[i].clone())
+            fields.push(names[i].clone())
+        }
+    }
+    if !fields.contains("xlim") { fields.push("xlim"); values.push(Value {kind:.Double,nums:[xr.low,xr.high]}) }
+    if !fields.contains("ylim") { fields.push("ylim"); values.push(Value {kind:.Double,nums:[yr.low,yr.high]}) }
+    let _=graphics_builtin(mut s.device,mut s.heap.files,"image",values,fields)?
+    if argument(names,"postPlotHook",11) is .Some(i) {
+        if args[i].kind!=.Null { let _=invoke_values(mut s,env,args[i],[],[])? }
+    } else {
+        let _=graphics_builtin(mut s.device,mut s.heap.files,"box",[],[])?
+    }
+    let ids=Value {kind:.Integer}
+    if count>0 {
+        let densities=Vec.from_fn<f64>(indexes.len()) { i => z.nums[indexes[i]] }
+        let order=sample_order(densities)
+        let xx=Value {kind:.Double}
+        let yy=Value {kind:.Double}
+        for k in 0..count {
+            xx.nums.push(xs[order[k]])
+            yy.nums.push(ys[order[k]])
+            ids.nums.push((valid[order[k]]+1).to_f64())
+        }
+        let pts: Vec<Value> = [xx,yy]
+        let labels:Vec<str> = ["x","y"]
+        for key in ["pch","cex","col"] {
+            if argument(names,key,labels.len()+5) is .Some(i) {
+                pts.push(args[i].clone())
+            } else {
+                pts.push(if key=="pch" { string(".") } else if key=="cex" { number(1.0) } else { string("black") })
+            }
+            labels.push(key.clone())
+        }
+        let _=graphics_builtin(mut s.device,mut s.heap.files,"points",pts,labels)?
+    }
+    s.visible=count>0 && io_flag(args,names,"ret.selection",6,false)
+    if s.visible { ids } else { Value {} }
+}
+
+// Start each panel before invoking its callback so add=TRUE and low-level
+// drawing operations inherit that panel's clipping and coordinate system.
+priv fn scatter_pairs(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() { fail Error {message:"missing data matrix"} }
+    // pairs.default uses numeric level codes for factors. Converting
+    // the entire frame first would promote every column to character.
+    let input=args[0].clone()
+    if input.classes.contains("data.frame") {
+        for j in 0..input.items.len() {
+            if input.items[j].classes.contains("factor") {
+                input.items[j].classes.clear()
+                input.items[j].levels.clear()
+            }
+        }
+    }
+    let data = as_data_matrix(input)?
+    let (rows,cols) = matrix_shape(data)?
+    if cols<2 || rows==0 { fail Error {message:"only one column in the argument to 'pairs'"} }
+    let layout=panel_grid(cols,cols,false)?
+    let old=s.device.current.layout.clone()
+    let params=s.device.current.parameters.clone()
+    defer {
+        s.device.current.layout=move old
+        s.device.current.parameters=move params
+    }
+    install_layout(mut s.device.current,move layout)
+    s.device.current.parameters.insert("mar",Value {kind:.Double,nums:[0.4,0.4,0.4,0.4]})
+    let mut_labels=if argument(names,"labels",1) is .Some(i) { args[i].strings.clone() } else { axis_labels(data,1) }
+    let columns:Vec<Value> = []
+    for k in 0..cols {
+        columns.push(gather(data,Vec.from_fn(rows) { j => j+k*rows },false))
+    }
+    let default_panel=if argument(names,"panel",2) is .Some(i) { args[i].clone() } else { Value {} }
+    for row in 0..cols {
+        for col in 0..cols {
+            let x=columns[col]
+            let y=columns[row]
+            let _=graphics_builtin(mut s.device,mut s.heap.files,"plot",
+                [x.clone(),y.clone(),string("n"),logical(false),logical(false),logical(true)],
+                ["x","y","type","axes","ann","frame.plot"])?
+            if row==col {
+                if argument(names,"diag.panel",std.u64.MAX) is .Some(i) && args[i].kind!=.Null {
+                    let _=invoke_values(mut s,env,args[i],[x.clone()],[""])?
+                } else {
+                    let v=s.device.current.viewport
+                    let label=mut_labels.get_cloned(row) ?? "var ${row+1}"
+                    svg_label(mut s.device.current.body,0.5*(v.left+v.right),0.5*(v.top+v.bottom),label,"text-anchor=\"middle\"")
+                }
+                continue
+            }
+            let key=if row<col { "upper.panel" } else { "lower.panel" }
+            let panel=default_panel.clone()
+            if argument(names,key,std.u64.MAX) is .Some(i) {
+                if args[i].kind==.Null { continue }
+                panel=args[i].clone()
+            }
+            let fields:Vec<str> = ["",""]
+            let coords:Vec<Value> = [x.clone(),y.clone()]
+            for i in 0..names.len() {
+                if names[i] is "pch" | "col" | "bg" | "cex" | "lwd" {
+                    fields.push(names[i].clone())
+                    coords.push(args[i].clone())
+                }
+            }
+            if panel.kind==.Null {
+                let _=graphics_builtin(mut s.device,mut s.heap.files,"points",coords,fields)?
+            } else {
+                let _=invoke_values(mut s,env,panel,coords,fields)?
+            }
+        }
+    }
+    s.visible=false
+    Value {}
+}

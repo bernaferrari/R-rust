@@ -124,7 +124,10 @@ priv fn stream_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
     s.visible = false
     let file = if argument(names,"file",0) is .Some(i) { args[i].clone() } else { Value {} }
     if channel == "message" {
-        if file.kind == .Null { s.streams.messages = .None; return Value {} }
+        if file.kind == .Null || (file.classes.contains("terminal") && (file.nums.get_cloned(0) ?? -1.0) == 2.0) {
+            s.streams.messages = .None
+            return Value {}
+        }
         let id = handle(s.heap.files,file)?
         if s.heap.files.connections[id].entry.is_none() { fail Error { message: "'file' must be an open connection" } }
         s.streams.messages = .Some(move file)

@@ -33,6 +33,16 @@ priv fn topic_examples(s: Runtime, args: Vec<Value>) -> Value fails { Error } {
     }
     if !packages.contains("stats") { return Value {} }
     match topic {
+        "free1way" | "power.free1way.test" | "ppplot" => {
+            if !tests { return Value {} }
+            if topic=="free1way" {
+                return string("trial <- data.frame(score=c(2,4,4,5,6,8,5,7,8,9,9,10),arm=gl(2,6))\nrank.fit <- free1way(score ~ arm,data=trial)\nrank.fit$$coefficients\nrank.fit$$p.value\n")
+            }
+            if topic=="power.free1way.test" {
+                return string("pilot <- power.free1way.test(n=15,delta=log(3),alloc_ratio=2)\nlarger <- power.free1way.test(n=30,delta=log(3),alloc_ratio=2)\nc(pilot$$power,larger$$power)\n")
+            }
+            string("sample.a <- c(1,2,3,3,6,8)\nsample.b <- c(2,3,4,5,5,9)\nprob.curve <- ppplot(sample.a,sample.b)\nabline(a=0,b=1,col='grey')\nprob.curve(c(.25,.5,.75))\n")
+        }
         "SSasympOrig" => string("time <- 0:10; response <- SSasympOrig(time,10,-1); plot(time,response,type=\"b\")\n")
         "SSlogis" => string("dose <- seq(-3,3,by=0.2); response <- SSlogis(dose,1,0,0.5); plot(dose,response,type=\"l\")\n")
         "constrOptim" => string("loss <- function(x) sum((x-c(2,-1))^2); minimum <- constrOptim(c(1,1),loss,NULL,diag(2),c(0,0)); minimum$$par\n")
@@ -81,4 +91,9 @@ test "installed examples resolve through the guest help index and obey controls"
 test "poisson fit retains callable likelihood and update forwards rank control" {
     let session = Session.new()
     let _ = session.run("x <- 1:5;y <- c(4,3,3,6,8);fit <- glm(y~x,family=poisson());stopifnot(abs(fit$$family$$aic(y,mu=fitted(fit),wt=1)+2*fit$$rank-AIC(fit))<1e-8);xs <- x; f <- lm(y~x+xs);stopifnot(inherits(try(update(f,singular.ok=FALSE),silent=TRUE),'try-error'))")?
+}
+
+test "rank and probability examples compare groups and plot empirical probabilities" {
+    let s=Session.new()
+    let _=s.run("example(free1way,run.donttest=TRUE); example(power.free1way.test,run.donttest=TRUE); pdf(NULL); example(ppplot,run.donttest=TRUE); dev.off(); stopifnot(rank.fit$$converged,rank.fit$$p.value<.05, larger$$power>pilot$$power,abs(power.free1way.test(n=10,delta=0)$$power-.05)<1e-6,prob.curve(.5)>=0)")?
 }

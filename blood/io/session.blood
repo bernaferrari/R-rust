@@ -11,6 +11,13 @@ priv fn runtime_file_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
 priv fn file_operation(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     initialize_files(mut s.heap.files)
     if socket_name(name) || name == "sockSelect" { return socket_operation(mut s.heap.files,name,args,names)? }
+    if name=="open" && !args.is_empty() && args[0].classes.contains("url") {
+        let id=handle(s.heap.files,args[0])?
+        let path=s.heap.files.connections[id].path.clone()
+        if (try response_for(s.heap.files,path,true)) is .Ok(res) && res.status>=400 {
+            signal(mut s,"warning","cannot open URL '$path': HTTP status was '${http_status(res.status)}'")?
+        }
+    }
     if name == "getConnection" && !args.is_empty() && args[0].is_numeric() {
         let number = internal_natural(args[0])?
         if number < 3 { return terminal_connection(number) }

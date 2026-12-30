@@ -97,7 +97,7 @@ priv fn bspline_evaluate(knots: Value, order: u64, x: Value, derivs: Value, coef
     out
 }
 
-priv fn spline_design(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn spline_design(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let slots = match_evaluated(["knots","x","ord","derivs","outer.ok","sparse"],args,names)?
     let .Some(k) = slots[0] else { fail Error { message: "missing knots" } }
     let .Some(j) = slots[1] else { fail Error { message: "missing x" } }
@@ -108,8 +108,28 @@ priv fn spline_design(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     let derivs = if slots[3] is .Some(i) { args[i].clone() }
         else if name == "spline.des" { empty_vector(.Integer,args[j].len()) } else { integer(0) }
     let outer = if slots[4] is .Some(i) { condition_true(args[i])? } else { false }
-    if slots[5] is .Some(i) && condition_true(args[i])? { fail Error { message: "sparse spline designs require Matrix" } }
-    let matrix = bspline_evaluate(knots,order,args[j],derivs,Value {},"design",outer)?
+    let matrix = if slots[5] is .Some(i) && condition_true(args[i])? {
+        // A B-spline has at most order non-zero entries per row. Build
+        // compressed columns from local support without a dense matrix.
+        let local = bspline_evaluate(knots,order,args[j],derivs,Value {},"spline_basis",outer)?
+        let offsets = local.attrs.lookup("Offsets") ?? Value {}
+        let columns = knots.len()-order
+        let padding = if outer { order-1 } else { 0 }
+        let entries: Vec<MatrixEntry> = []
+        for row in 0..args[j].len() {
+            if offsets.nums[row]<0.0 {
+                if !outer { fail Error {message:"x values fall outside the inner knots"} }
+                continue
+            }
+            let first = offsets.nums[row].to_u64()
+            for k in 0..order {
+                if first+k<padding || first+k-padding>=columns { continue }
+                let value = local.nums[row*order+k]
+                if value!=0.0 { entries.push(MatrixEntry {i:row,j:first+k-padding,order:k,number:value,missing:false}) }
+            }
+        }
+        compressed_matrix(mut s,args[j].len(),columns,Value {},"gC",false,.Double,move entries,false)?
+    } else { bspline_evaluate(knots,order,args[j],derivs,Value {},"design",outer)? }
     if name == "splineDesign" { return matrix }
     Value { kind: .List, names: ["knots","order","derivs","design"], items: [knots,integer(order.to_i64()),derivs,matrix] }
 }

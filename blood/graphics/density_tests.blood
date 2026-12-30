@@ -1,0 +1,26 @@
+namespace rblood
+
+test "density colours preserve missing positions and sparse point selection" {
+    let s=Session.new()
+    let _=s.run("x <- cbind(c(0,0,NA,0,9),c(1,1,2,1,7)); d <- densCols(x,nbin=c(16,20),bandwidth=.8); stopifnot(length(d)==5L,is.na(d[3]),d[1]==d[2],d[1]!=d[5]); pdf(NULL); i <- smoothScatter(x,nbin=20,bandwidth=.8,nrpoints=1,ret.selection=TRUE); stopifnot(identical(i,5L));dev.off()")?
+}
+
+test "Lab interpolation and matrix panels use callback results" {
+    let s=Session.new()
+    let _=s.run("cc <- colorRampPalette(c('black','white'),space='Lab')(3); stopifnot(cc[2] != '#808080',length(cc)==3L);pdf(NULL);calls <- 0L; pairs(matrix(1:9,3),panel=function(x,y) { calls <<- calls + 1L; smoothScatter(x,y,nbin=8,nrpoints=0,add=TRUE) }); stopifnot(calls==6L);dev.off()")?
+}
+
+test "ordered reductions return factors with the original levels" {
+    let s=Session.new()
+    let _=s.run("z <- ordered(c('a','c','b'));stopifnot(identical(range(z,rev(z)),z[1:2]),identical(max(z),z[2]))")?
+}
+
+test "density images contain the callback palette and draw hooks after the image" {
+    let s=Session.new()
+    let _=s.run("svg('density.svg'); smoothScatter(c(1,1,2,3),c(1,1,3,4),nbin=12,nrpoints=0,colramp=function(n) rep('#A12345',n),postPlotHook=function() box(col='red')); dev.off(); body <- readLines('density.svg'); stopifnot(any(grepl('#A12345',body,fixed=TRUE)),any(grepl('red',body,fixed=TRUE)))")?
+}
+
+test "pairs plots level codes without changing the original data frame" {
+    let s=Session.new()
+    let _=s.run("d<-data.frame(y=1:3,g=factor(c('b','a','a'))); pdf(NULL);pairs(d,panel=function(x,y) stopifnot(is.numeric(x),is.numeric(y)));dev.off();stopifnot(is.factor(d[[2]]))")?
+}

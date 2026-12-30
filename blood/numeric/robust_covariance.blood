@@ -1,0 +1,139 @@
+namespace rblood
+
+// Minimum volume ellipsoid and minimum covariance determinant, following
+// MASS::cov.rob. Work with the QR of centered rows instead of explicitly
+// inverting their covariance. Squared distances use the unscaled scatter
+// so the determinant and distance scale cancel in the volume criterion.
+priv fn scatter_distances(x: Value, subset: Vec<u64>) -> (f64,Vec<f64>) fails { Error } {
+    let n=x.dim[0]
+    let p=x.dim[1]
+    let m=subset.len()
+    let means=Vec.filled<f64>(p,0.0)
+    let selected=Value {kind:.Double,dim:[m,p]}
+    for j in 0..p {
+        for i in subset { means[j]+=x.nums[i+j*n] }
+        means[j]/=m.to_f64()
+        for i in subset { selected.nums.push(x.nums[i+j*n]-means[j]) }
+    }
+    let qr=decompose(selected,1e-7)?
+    if qr.rank<p { return (std.f64.INFINITY,[]) }
+    let dist=Vec.filled<f64>(n,0.0)
+    let solved=Vec.filled<f64>(p,0.0)
+    let logdet=0.0f64
+    for j in 0..p { logdet+=2.0*qr.packed.nums[j*(m+1)].abs().ln() }
+    for i in 0..n {
+        for j in 0..p {
+            let d=x.nums[i+qr.pivot[j]*n]-means[qr.pivot[j]]
+            for k in 0..j { d-=solved[k]*qr.packed.nums[k+j*m] }
+            solved[j]=d/qr.packed.nums[j*(m+1)]
+            dist[i]+=solved[j]*solved[j]
+        }
+    }
+    (logdet,dist)
+}
+
+priv fn covariance_candidate(x: Value, subset: Vec<u64>, h: u64, mcd: bool) -> (f64,Vec<u64>) fails { Error } {
+    let chosen=subset.clone()
+    let score=std.f64.INFINITY
+    for pass in 0..5 {
+        let (logdet,d)=scatter_distances(x,chosen)?
+        if d.is_empty() { return (std.f64.INFINITY,[]) }
+        if mcd && pass==4 { return (logdet,chosen) }
+        let order=sample_order(d)
+        let limit=d[order[h-1]]
+        let next:Vec<u64>=[]
+        for i in 0..d.len() { if d[i]<=limit { next.push(i) } }
+        if !mcd { return (logdet+x.dim[1].to_f64()*limit.ln(),next) }
+        if pass>0 && (chosen==next || logdet>=score) { return (logdet,chosen) }
+        score=logdet
+        chosen=move next
+    }
+    (score,chosen)
+}
+
+priv fn robust_covariance(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(i)=argument(names,"x",0) else { fail Error {message:"missing data matrix"} }
+    let x=as_data_matrix(args[i])?
+    let (n,p)=matrix_shape(x)?
+    if p==0 || n<=p || !finite_design(x) { fail Error {message:"need more finite observations than variables"} }
+    let method=string_arg(args,names,"method",3,"mve")
+    let cor=io_flag(args,names,"cor",1,false)
+    if method=="classical" { return weighted_covariance([x,logical(cor)],["x","cor"])? }
+    if !(method is "mve" | "mcd") { fail Error {message:"invalid covariance estimator"} }
+    let h=checked_count(numeric_arg(args,names,"quantile.used",2,((n+p+1)/2).to_f64()))?
+    let k=p+1
+    if h<k || h>=n { fail Error {message:"invalid 'quantile.used'"} }
+    let scaled=x.clone()
+    let correction=0.0f64
+    for j in 0..p {
+        let sample=x.nums.slice(j*n,(j+1)*n)
+        sample_sort(mut sample)
+        let scale=type_seven(sample,0.75)-type_seven(sample,0.25)
+        if scale<=0.0 { fail Error {message:"at least one column has IQR 0"} }
+        correction+=2.0*scale.ln()
+        for r in 0..n { scaled.nums[r+j*n]/=scale }
+    }
+    let combinations=1.0f64
+    for j in 0..k { combinations*=(n-j).to_f64()/(j+1).to_f64() }
+    let total=combinations.round()
+    let mode=string_arg(args,names,"nsamp",4,"best")
+    let trials=std.num.min(500*k,3000)
+    let exact=mode=="exact" || (mode=="best" && total<5000.0)
+    if argument(names,"nsamp",4) is .Some(a) && args[a].is_numeric() {
+        trials=checked_count(args[a].numeric_at(0))?
+        exact=trials.to_f64()>=total
+    } else if !(mode is "best" | "sample" | "exact") { fail Error {message:"invalid 'nsamp'"} }
+    if exact { trials=checked_count(total)? }
+    if !exact { import_random(mut s)? }
+    defer { if !exact { export_random(mut s) } }
+    let best:Vec<u64>=[]
+    let smallest=std.f64.INFINITY
+    let singular:u64=0
+    let subset=positions(k)
+    for trial in 0..trials {
+        if !exact {
+            let pool=positions(n)
+            for j in 0..k {
+                let ix=(uniform(mut s.random)*(n-j).to_f64()).floor().to_u64()
+                subset[j]=pool[ix]
+                pool[ix]=pool[n-j-1]
+            }
+        } else if trial>0 {
+            let j=k-1
+            while j>0 && subset[j]==(n-k)+j { j-=1 }
+            subset[j]+=1
+            for l in (j+1)..k { subset[l]=subset[l-1]+1 }
+        }
+        let (score,selected)=covariance_candidate(scaled,subset,h,method=="mcd")?
+        if selected.is_empty() { singular+=1; continue }
+        if score<smallest { smallest=score; best=move selected }
+    }
+    if best.is_empty() { fail Error {message:"'x' is probably collinear"} }
+    // The finite sample correction is common to the distances and the
+    // cutoff and therefore cancels when reweighting the observations.
+    let (_,d)=scatter_distances(scaled,best)?
+    if d.is_empty() { fail Error {message:"singular covariance estimate"} }
+    let sorted=d.clone()
+    sample_sort(mut sorted)
+    let prob=h.to_f64()/n.to_f64()
+    let law=Law {family:.Gamma,a:p.to_f64()*0.5}
+    let threshold=critical_value(law,0.975,true)*type_seven(sorted,prob)/critical_value(law,prob,true)
+    let keep:Vec<u64>=[]
+    for j in 0..n { if d[j]<threshold { keep.push(j) } }
+    let fit=weighted_covariance([selected_rows(x,keep,[])?,logical(cor)],["x","cor"])?
+    let out=Value {kind:.List}
+    model_add(mut out,"center",model_field(fit,"center")?)
+    model_add(mut out,"cov",model_field(fit,"cov")?)
+    model_add(mut out,"msg",string("$singular singular samples of size $k out of $trials"))
+    if method=="mcd" { correction-=p.to_f64()*(h-1).to_f64().ln() }
+    model_add(mut out,"crit",number(smallest+correction))
+    model_add(mut out,"best",Value {kind:.Integer,nums:best.map { v => (v+1).to_f64() }})
+    if cor { model_add(mut out,"cor",model_field(fit,"cor")?) }
+    model_add(mut out,"n.obs",integer(n.to_i64()))
+    out
+}
+
+test "MASS covariance reweights rows using robust scatter" {
+    let s=Session.new()
+    let _=s.run("m <- cbind(1:9,c(3,7,1,4,7,2,6,5,90)); fit<-MASS::cov.rob(m,nsamp='exact',cor=TRUE); stopifnot(length(fit$$best)>=6, identical(dim(fit$$cov),c(2L,2L)), all(abs(diag(fit$$cor)-1)<1e-10), fit$$n.obs==9, fit$$center[2]<10)")?
+}

@@ -191,18 +191,17 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             return f
         }
         "bindtextdomain" => {
-            if args.is_empty() || args[0].kind == .Null { return logical(true) }
-            let dom = args[0].text(0)
-            let key = "__textdomain__:$dom"
-            if args.len() >= 2 && args[1].kind == .Character {
-                let dir = args[1].text(0)
-                s.heap.files.variables.insert(key, dir.clone())
-                return string(dir)
+            if args.is_empty() || args[0].kind == .Null { s.catalogs=Map.new(); return logical(true) }
+            let dom=args[0].text(0)
+            if args.len()>=2 && args[1].kind==.Character {
+                let path=canonical(s.heap.files,args[1].text(0))
+                s.domains.insert(dom.clone(),path.clone())
+                return string(path)
             }
-            return string(s.heap.files.variables.lookup(key) ?? "")
+            return string(s.domains.lookup(dom) ?? "")
         }
         "localeToCharset" => {
-            let loc = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { "C" }
+            let loc = if !args.is_empty() && args[0].kind == .Character { args[0].text(0) } else { s.ctype_locale.clone() }
             if loc == "C" || loc == "POSIX" || loc.is_empty() { return string("ASCII") }
             return string("UTF-8")
         }
@@ -300,11 +299,16 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
             if model.kind == .Language && model.items.len() >= 2 && model.items[0].text(0) == "lm" {
                 model = model.items[1].clone()
             }
-            return Value {
+            let result = Value {
                 kind: .List, classes: ["listof"],
                 names: ["Model"],
                 items: [model],
             }
+            if fit.names.contains("qr") {
+                let q = decode_qr(model_field(fit,"qr")?)?
+                model_aliases(mut result,q,io_flag(args,names,"complete",1,true),io_flag(args,names,"partial",2,false))?
+            }
+            return result
         }
         "dummy.coef" => return dummy_coefficients(args[0],io_flag(args,names,"use.na",1,false))?
         "update" | "update.default" => {

@@ -53,7 +53,7 @@ priv fn first_line_abbrev(text: str) -> str {
     text.clone()
 }
 
-priv fn assert_call_logical(s: Runtime, x: Value, label: str, id: Option<u64>, source: str) fails { Error } {
+priv fn assert_call_logical(mut s: Runtime, x: Value, label: str, id: Option<u64>, source: str) fails { Error } {
     let ok = x.kind == .Logical
     if ok {
         for i in 0..x.len() {
@@ -90,10 +90,10 @@ priv fn assert_call_logical(s: Runtime, x: Value, label: str, id: Option<u64>, s
             }
         }
     }
-    assert_logical(x, label, source)?
+    assert_logical(mut s,x, label, source)?
 }
 
-priv fn assert_logical(x: Value, label: str, source: str) fails { Error } {
+priv fn assert_logical(mut s: Runtime,x: Value, label: str, source: str) fails { Error } {
     let ok = x.kind == .Logical
     if ok {
         for i in 0..x.len() {
@@ -102,7 +102,10 @@ priv fn assert_logical(x: Value, label: str, source: str) fails { Error } {
     }
     if ok { return }
     let message = if !label.is_empty() { label.clone() }
-        else if x.len() == 1 { "$source is not TRUE" } else { "$source are not all TRUE" }
+        else {
+            let template=translate_message(mut s,"R-base","%s is not TRUE","%s are not all TRUE",x.len().to_f64(),false)
+            template.replace("%s",source)
+        }
     fail Error { message }
 }
 
@@ -132,18 +135,24 @@ priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value
             if node.kind == .Call && !node.args.is_empty() && s.code[node.args[0]].text == "{" {
                 for j in 1..node.args.len() {
                     let x = eval(mut s,scope,node.args[j])?
-                    assert_call_logical(s,x,"",.Some(node.args[j]),syntax_text(s,node.args[j],0))?
+                    let source=syntax_text(s,node.args[j],0)
+                    assert_call_logical(mut s,x,"",.Some(node.args[j]),source)?
                 }
             } else {
                 let x = eval(mut s,scope,id)?
-                assert_call_logical(s,x,"",.Some(id),syntax_text(s,id,0))?
+                let source=syntax_text(s,id,0)
+                assert_call_logical(mut s,x,"",.Some(id),source)?
             }
         } else if object is .Some(i) {
             let x = eval(mut s,env,call.args[i+1])?
             if x.kind is .Expression | .List {
-                for part in x.items { assert_logical(eval_language(mut s,scope,part)?,"",deparse_value(part))? }
+                for part in x.items {
+                    let value=eval_language(mut s,scope,part)?
+                    assert_logical(mut s,value,"",deparse_value(part))?
+                }
             } else {
-                assert_logical(eval_language(mut s,scope,x)?,"",deparse_value(x))?
+                let value=eval_language(mut s,scope,x)?
+                assert_logical(mut s,value,"",deparse_value(x))?
             }
         }
     } else {
@@ -159,11 +168,12 @@ priv fn stop_if_not(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value
                     let pid: Option<u64> = if p.result.is_none() && p.node < s.code.len() { .Some(p.node) } else { .None }
                     let source = if pid is .Some(pn) { syntax_text(s,pn,0) } else { "..." }
                     let x = force_promise(mut s,item.promise,item.name,env)?
-                    assert_call_logical(s,x,item.name,pid,source)?
+                    assert_call_logical(mut s,x,item.name,pid,source)?
                 }
             } else {
                 let x = eval(mut s,env,id)?
-                assert_call_logical(s,x,label,.Some(id),syntax_text(s,id,0))?
+                let source=syntax_text(s,id,0)
+                assert_call_logical(mut s,x,label,.Some(id),source)?
             }
         }
     }
@@ -484,7 +494,7 @@ priv fn output_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, na
         "invisible" => if !args.is_empty() { return args[0].clone() }
         "stop" | "message" | "warning" => return signal_output(mut s,env,name,args,names)?
         "stopifnot" => {
-            for i in 0..args.len() { assert_logical(args[i],names.get_cloned(i) ?? "",deparse_value(args[i]))? }
+            for i in 0..args.len() { assert_logical(mut s,args[i],names.get_cloned(i) ?? "",deparse_value(args[i]))? }
         }
         _ => fail Error { message: "unknown output primitive '$name'" }
     }

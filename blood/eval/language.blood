@@ -582,8 +582,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                 return Value { kind: .List, names: ["value", "visible"], items: [last, logical(last_vis)] }
             }
             let path = if x.kind == .Character { canonical(s.heap.files,x.text(0)) } else { "" }
-            let encoding = io_string(args,names,"encoding",std.u64.MAX,"")
-            let input = read_line_report(mut s.heap.files,[x.clone(),string(encoding)],["con","encoding"],0)?
+            let input = read_source_lines(mut s.heap.files,x,name,args,names)?
             let text = std.text.join(input.value.strings,"\n")
             if name == "dget" { return eval_text(mut s, env, text)? }
             let scope: u64 = 0
@@ -1153,4 +1152,20 @@ priv fn wrap_dump(text: str) -> str {
     }
     out.push(text[start..])
     out
+}
+
+
+// A path can be reopened when source() is given several candidate encodings.
+// Never retry a live connection whose cursor might already have advanced.
+priv fn read_source_lines(mut fs: Files, x: Value, name: str, args: Vec<Value>, names: Vec<str>) -> LineReport fails { Error } {
+    let encoding=io_string(args,names,"encoding",std.u64.MAX,"")
+    if name=="source" && x.kind==.Character && argument(names,"encoding",std.u64.MAX) is .Some(ei) && args[ei].len()>1 {
+        let last=args[ei].len()-1
+        for j in 0..last {
+            let label=args[ei].text(j)
+            if (try read_line_report(mut fs,[x.clone(),string(label)],["con","encoding"],0)) is .Ok(report) { return report }
+        }
+        encoding=args[ei].text(last)
+    }
+    read_line_report(mut fs,[x.clone(),string(encoding)],["con","encoding"],0)?
 }

@@ -1,0 +1,104 @@
+namespace rblood
+
+// Keep all external reads in the CLI, before guest execution. The index
+// supplies no file paths: sibling response files are addressed by ordinal.
+priv fn import_http_cache(mut session: Session, dir: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let data = std.sys.Fs.read(std.path.join(dir,"index.tsv"))?
+    let text = std.text.from_utf8(data) catch {
+        std.Malformed { .. } => fail Error {message:"invalid HTTP cache index"}
+    }
+    let i: u64 = 0
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        i+=1
+        let fields=line.split("\t")
+        if fields.len()!=3 || !web_url(fields[0]) { fail Error {message:"invalid HTTP cache entry $i"} }
+        let status=std.num.parse_i64(fields[1]) ?? 0
+        let bytes=std.sys.Fs.read(std.path.join(dir,"$i.headers"))?
+        let raw=std.text.from_utf8(bytes) catch {
+            std.Malformed { .. } => fail Error {message:"invalid HTTP headers at entry $i"}
+        }
+        let headers:Vec<str>=[]
+        for header in raw.lines() { headers.push("${header.trim()}\r\n") }
+        let body=std.sys.Fs.read(std.path.join(dir,"$i.body"))?
+        session.register_url(fields[0],status,move headers,move body)?
+        let host=http_host(fields[0])
+        if !fields[2].is_empty() { session.runtime.heap.files.addresses.insert(host,fields[2].clone()) }
+    }
+}
+
+priv fn http_host(url:str) -> str {
+    let start:u64=if url.starts_with("https://") { 8 } else { 7 }
+    let end=start
+    while end<url.len() && url.byte(end)!='/' { end+=1 }
+    std.text.lower(url[start..end])
+}
+
+priv fn http_key(url:str) -> str {
+    if !web_url(url) { return url.clone() }
+    let host=http_host(url)
+    let protocol=if url.starts_with("https://") { "https://" } else { "http://" }
+    let rest=protocol.len()
+    while rest<url.len() && url.byte(rest)!='/' { rest+=1 }
+    let path=if rest==url.len() { "/" } else { url[rest..].clone() }
+    "$protocol$host$path"
+}
+
+priv fn http_status(status:i64) -> str {
+    match status {
+        200 => "200 OK"
+        301 => "301 Moved Permanently"
+        302 => "302 Found"
+        400 => "400 Bad Request"
+        403 => "403 Forbidden"
+        404 => "404 Not Found"
+        500 => "500 Internal Server Error"
+        _ => "$status"
+    }
+}
+
+// HTTP/1.0 requests over the legacy utils socket API. HEAD and GET
+// share the same captured entity. No host socket is accessible here.
+priv fn socket_http(mut fs:Files, name:str, args:Vec<Value>, names:Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error {message:"missing socket argument"} }
+    if name=="make.socket" {
+        let host=std.text.lower(args[0].text(0))
+        let port=if argument(names,"port",1) is .Some(k) { socket_port(args[k])? } else { 0u64 }
+        if port!=80 || !fs.addresses.contains(host) { fail Error {message:"cannot connect to host '$host'"} }
+        let id=fs.connections.len()
+        let entry=fs.entries.len()
+        fs.entries.push(FileEntry {queue:true})
+        fs.connections.push(Connection {path:host,codec:"sockconn",mode:"a+",entry:.Some(entry),port})
+        return Value {kind:.Integer,nums:[(id+3).to_f64()],classes:["socket"],id}
+    }
+    let x=args[0]
+    if !x.classes.contains("socket") || x.id>=fs.connections.len() || fs.connections[x.id].closed ||
+        fs.connections[x.id].codec!="sockconn" { fail Error {message:"invalid socket"} }
+    let fd=integer((x.id+3).to_i64())
+    if name=="close.socket" { return socket_routine(mut fs,"sockclose",[fd])? }
+    if name=="read.socket" {
+        let n=if argument(names,"maxlen",1) is .Some(k) { args[k].clone() } else { integer(256) }
+        return socket_routine(mut fs,"sockread",[fd,n])?
+    }
+    if args.len()<2 || args[1].kind!=.Character { fail Error {message:"invalid socket request"} }
+    let request=args[1].text(0)
+    let first=request.split("\n")[0].trim()
+    let fields=first.split(" ")
+    if fields.len()!=3 || !(fields[0] is "HEAD" | "GET") || !fields[1].starts_with("/") {
+        fail Error {message:"unsupported HTTP request"}
+    }
+    let host=fs.connections[x.id].path
+    let response=response_for(fs,"http://$host${fields[1]}",false)?
+    let data=std.bytes.Bytes.new()
+    data.push_str("HTTP/1.0 ${http_status(response.status)}\r\n")
+    for header in response.headers {
+        let lower=std.text.lower(header)
+        if lower.starts_with("content-length:") || lower.starts_with("transfer-encoding:") || !header.contains(":") { continue }
+        data.push_str("${header.trim()}\r\n")
+    }
+    data.push_str("Content-Length: ${response.body.len()}\r\n\r\n")
+    if fields[0]=="GET" { data.push_bytes(response.body) }
+    let .Some(entry)=fs.connections[x.id].entry else { fail Error {message:"closed socket"} }
+    queued_write(mut fs,entry,std.bytes.Bytes.into_vec(move data))?
+    integer(request.len().to_i64())
+}

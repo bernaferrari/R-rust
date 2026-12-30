@@ -1,0 +1,172 @@
+namespace rblood
+
+// Within each matched set the sufficient statistic is the sum of rows
+// selected as cases. Condition on the number of cases to remove the
+// nuisance intercept. Recursing on subset size handles tied cases without
+// enumerating combinations. Track the mean and covariance of that sum
+// alongside the log partition function, yielding score and information.
+priv struct ConditionalFit {
+    loglik: f64
+    score: Value
+    information: Value
+}
+
+priv fn conditional_likelihood(x: Value, y: Value, sets: Vec<Vec<u64>>, beta: Value) -> ConditionalFit fails { Error } {
+    let n = x.dim[0]
+    let p = x.dim[1]
+    let gradient = empty_vector(.Double,p)
+    let info = empty_vector(.Double,matrix_count([p,p])?)
+    info.dim = [p,p]
+    let likelihood: f64 = 0.0
+    for rows in sets {
+        let cases: u64 = 0
+        for i in rows { if y.numeric_at(i)==1.0 { cases+=1 } }
+        if cases==0 || cases==rows.len() { continue }
+        let logz = Vec.filled<f64>(cases+1,-std.f64.INFINITY)
+        let mean = Vec.filled<f64>(matrix_count([cases+1,p])?,0.0)
+        let cov = Vec.filled<f64>(matrix_count([cases+1,p,p])?,0.0)
+        let delta = Vec.filled<f64>(p,0.0)
+        logz[0] = 0.0
+        for r in 0..rows.len() {
+            let i=rows[r]
+            let eta:f64=0.0
+            for j in 0..p {
+                eta+=beta.nums[j]*x.nums[i+j*n]
+                if y.numeric_at(i)==1.0 { gradient.nums[j]+=x.nums[i+j*n] }
+            }
+            if y.numeric_at(i)==1.0 { likelihood+=eta }
+            // Descend so k-1 is still the distribution before this row.
+            let k=std.num.min(r+1,cases)
+            while k>0 {
+                let added=logz[k-1]+eta
+                let peak=added.max(logz[k])
+                let a=(added-peak).exp()
+                let b=(logz[k]-peak).exp()
+                let f=a/(a+b)
+                logz[k]=peak+(a+b).ln()
+                for j in 0..p {
+                    delta[j]=mean[(k-1)*p+j]+x.nums[i+j*n]-mean[k*p+j]
+                    mean[k*p+j]+=f*delta[j]
+                }
+                for j in 0..p { for l in 0..p {
+                    let pos=k*p*p+l+j*p
+                    let prior=cov[pos-p*p]
+                    cov[pos]=(1.0-f)*cov[pos]+f*prior+f*(1.0-f)*delta[j]*delta[l]
+                } }
+                k-=1
+            }
+        }
+        likelihood-=logz[cases]
+        for j in 0..p { gradient.nums[j]-=mean[cases*p+j] }
+        for j in 0..(p*p) { info.nums[j]+=cov[cases*p*p+j] }
+    }
+    ConditionalFit {loglik:likelihood,score:gradient,information:info}
+}
+
+priv fn conditional_logit(mut s: Runtime,env: u64,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots=match_evaluated(["formula","data","method"],args,names)?
+    let .Some(j)=slots[0] else { fail Error {message:"missing model formula"} }
+    let formula=args[j]
+    if formula.kind!=.Language || formula.items.len()!=3 { fail Error {message:"invalid model formula"} }
+    if slots[2] is .Some(m) && args[m].text(0)!="exact" { fail Error {message:"only exact conditional likelihood is supported"} }
+    let data=if slots[1] is .Some(d) { args[d].clone() } else { Value {} }
+    let parent=if formula.attrs.lookup(".Environment") is .Some(e) && e.kind==.Environment { e.id } else { env }
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let scope=data_mask(mut s,parent,data)?
+    let terms=parse_terms(formula,data.names)?
+    if !terms.offsets.is_empty() { fail Error {message:"offsets in conditional likelihood are unsupported"} }
+    let strata:Vec<u64> = []
+    for i in 0..terms.predictors.len() {
+        let term=terms.predictors[i]
+        if term.kind==.Language && term.items.len()==2 && term.items[0].text(0)=="strata" {
+            strata.push(i)
+            terms.predictors[i]=term.items[1].clone()
+        }
+    }
+    let groups:Vec<Vec<u64>> = []
+    for group in terms.groups {
+        if group.len()==1 && strata.contains(group[0]) { continue }
+        groups.push(group.clone())
+    }
+    terms.groups=move groups
+    terms.intercept=true
+    let frame=resolve_frame(mut s,scope,formula,terms,data,true,Value {})?
+    let y=frame.items[0]
+    let design=model_design(terms,frame)?
+    let n=design.dim[0]
+    let p=design.dim[1]-1
+    if !y.is_numeric() || n==0 || p==0 || !finite_design(design) { fail Error {message:"invalid conditional model matrix"} }
+    let labels=axis_labels(design,1)
+    let columns=labels.slice(1,labels.len())
+    let x=Value {kind:.Double,dim:[n,p],nums:design.nums.slice(n,design.len())}
+    let index:Map<str,u64> = Map.new()
+    let sets:Vec<Vec<u64>> = []
+    let events:u64=0
+    for i in 0..n {
+        if y.is_na(i) || (y.numeric_at(i)!=0.0 && y.numeric_at(i)!=1.0) { fail Error {message:"expected a binary case indicator"} }
+        if y.numeric_at(i)==1.0 { events+=1 }
+        let key=""
+        for id in strata {
+            let field=frame.items[id+1]
+            if field.is_na(i) { fail Error {message:"missing stratum"} }
+            let text=field.text(i)
+            key.push("${text.len()}:$text")
+        }
+        if !index.contains(key) { index.insert(key.clone(),sets.len()); sets.push([]) }
+        let which=index.lookup(key) ?? 0
+        sets[which].push(i)
+    }
+    let beta=empty_vector(.Double,p)
+    beta.names=columns.clone()
+    let state=conditional_likelihood(x,y,sets,beta)?
+    let initial=state.loglik
+    let iterations:u64=0
+    while iterations<30 {
+        let step=pivoted_solve(state.information,state.score.clone(),p,false)?
+        if qr_norm(step.nums,0,p)<1e-8 { break }
+        let scale=1.0f64
+        let trial=beta.clone()
+        loop {
+            for i in 0..p { trial.nums[i]=beta.nums[i]+scale*step.nums[i] }
+            let candidate=conditional_likelihood(x,y,sets,trial)?
+            if candidate.loglik>=state.loglik-1e-12 {
+                beta=move trial
+                state=move candidate
+                break
+            }
+            scale*=0.5
+            if scale<1e-8 { fail Error {message:"conditional likelihood step failed"} }
+        }
+        iterations+=1
+    }
+    if iterations==30 { signal(mut s,"warning","conditional likelihood did not converge")? }
+    let eye=empty_vector(.Double,p*p)
+    eye.dim=[p,p]
+    for i in 0..p { eye.nums[i*(p+1)]=1.0 }
+    let variance=pivoted_solve(state.information,move eye,p,false)?
+    label_matrix(mut variance,columns.clone(),columns.clone())
+    let result=Value {kind:.List,classes:["clogit","coxph"]}
+    model_add(mut result,"coefficients",beta)
+    model_add(mut result,"var",variance)
+    model_add(mut result,"loglik",Value {kind:.Double,nums:[initial,state.loglik]})
+    model_add(mut result,"iter",integer(iterations.to_i64()))
+    model_add(mut result,"n",integer(n.to_i64()))
+    model_add(mut result,"nevent",integer(events.to_i64()))
+    model_add(mut result,"formula",formula.clone())
+    model_add(mut result,"method",string("exact"))
+    result
+}
+
+test "conditional likelihood estimates matched-pair odds and tied strata" {
+    let s=Session.new()
+    let _=s.run("library(survival); g <- rep(1:4,each=2); y <- rep(c(1,0),4); x <- c(1,0,1,0,1,0,0,1); m <- clogit(y~x+strata(g)); stopifnot(abs(coef(m)[1]-log(3))<1e-7,abs(vcov(m)[1,1]-4/3)<1e-7)")?
+    let _=s.run("y <- c(1,0,1,0); x <- c(1,1,0,0); m <- clogit(y~x); stopifnot(abs(coef(m)[1])<1e-7, abs(vcov(m)[1,1]-3)<1e-7, abs(m$$loglik[2]+log(6))<1e-7)")?
+    let _=s.run("s <- Surv(1:3,c(1,2,1)); stopifnot(all(s[,2]==c(0,1,0)),inherits(s,'Surv')); z <- Surv(1:3,2:4,c(0,1,1)); stopifnot(identical(attr(z,'type'),'counting'),ncol(z)==3)")?
+}
+
+test "Surv row selection preserves censoring metadata and aligns input names" {
+    let s=Session.new()
+    let _=s.run("library(survival); a <- Surv(1:4,2:5,c(0,1,1,0)); rownames(a) <- letters[1:4]; attr(a,'inputAttributes') <- list(time=list(names=LETTERS[1:4])); k <- c(3,1,3); z <- a[k]; stopifnot(inherits(z,'Surv'),identical(dim(z),c(3L,3L)),identical(attr(z,'type'),'counting'),identical(rownames(z),letters[k]),identical(attr(z,'inputAttributes')$$time$$names,LETTERS[k]),all(z[,1]==k),nrow(a[0])==0L,nrow(a[2,,drop=TRUE])==1L,identical(dim(a[,2,drop=FALSE]),c(4L,1L)),!inherits(a[,2],'Surv'))")?
+    let _=s.run("r <- Surv(1:4,c(1,0,0,1)); u <- r[c(TRUE,FALSE)]; stopifnot(inherits(u,'Surv'),identical(attr(u,'type'),'right'),identical(dim(u),c(2L,2L)),all(u[,1]==c(1,3)),all(u[,2]==c(1,0)))")?
+}

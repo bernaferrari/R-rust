@@ -80,7 +80,7 @@ priv fn flush_pipe_streams(mut s: Runtime) fails { Error } {
 }
 
 priv fn socket_name(name: str) -> bool {
-    name is "socketAccept" | "serverSocket" | "socketConnection" | "socketTimeout" | "socketSelect"
+    name is "make.socket" | "read.socket" | "write.socket" | "close.socket" | "socketAccept" | "serverSocket" | "socketConnection" | "socketTimeout" | "socketSelect"
 }
 
 priv fn socket_value(fs: Files, id: u64) -> Value {
@@ -136,6 +136,7 @@ priv fn socket_select(fs: Files, args: Vec<Value>, names: Vec<str>, internal: bo
 }
 
 priv fn socket_operation(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name.ends_with(".socket") { return socket_http(mut fs,name,args,names)? }
     if name is "socketSelect" | "sockSelect" { return socket_select(fs,args,names,name == "sockSelect")? }
     if name == "socketTimeout" {
         let slots = match_evaluated(["socket","timeout"],args,names)?
@@ -195,8 +196,9 @@ priv fn socket_operation(mut fs: Files, name: str, args: Vec<Value>, names: Vec<
     socket_value(fs,id)
 }
 
-priv fn guest_nsl(x: Value) -> Value fails { Error } {
+priv fn guest_nsl(fs: Files, x: Value) -> Value fails { Error } {
     if x.kind != .Character || x.len() != 1 || x.is_na(0) { fail Error { message: "invalid 'hostname' argument" } }
+    if fs.addresses.lookup(std.text.lower(x.text(0))) is .Some(ip) { return string(ip) }
     match x.text(0) {
         "localhost" | "127.0.0.1" => string("127.0.0.1")
         "::1" => string("::1")
@@ -207,7 +209,7 @@ priv fn guest_nsl(x: Value) -> Value fails { Error } {
 // The older utils API uses integer descriptors rather than R connections.
 // Resolve them through the same session table and check the connection kind.
 priv fn socket_routine(mut fs: Files, key: str, args: Vec<Value>) -> Value fails { Error } {
-    if key == "nsl" { return guest_nsl(args[0])? }
+    if key == "nsl" { return guest_nsl(fs,args[0])? }
     if key == "sockopen" || key == "sockconnect" {
         let con = if key == "sockopen" { socket_operation(mut fs,"serverSocket",args,["port"])? }
             else { socket_operation(mut fs,"socketConnection",args,["port","host"])? }

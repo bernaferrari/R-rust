@@ -54,6 +54,9 @@ priv struct Runtime {
     options: Map<str, Value> = option_defaults()
     memory: Memory = Memory {}
     domains: Map<str, str> = Map.new()
+    catalogs: Map<str, MessageCatalog> = Map.new()
+    ctype_locale: str = "C.UTF-8"
+    messages_locale: str = ""
     pending_trace: Vec<str> = []
     pending_signal_call: str = ""
     traceback_signal_call: str = ""
@@ -467,7 +470,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         return lookup_symbol(mut s, utils_ns.scope, name, false)?
     }
     if name is "persp" | "pairs" | "pairs.default" | "contour" | "contour.default" | "filled.contour" |
-        "stripchart" | "dotchart" | "stars" | "sunflowerplot" | "smoothScatter" | "mosaicplot" |
+        "stripchart" | "dotchart" | "stars" | "sunflowerplot" | "mosaicplot" |
         "spineplot" | "cdplot" | "assocplot" | "fourfoldplot" | "coplot" | "polypath" | "xspline" |
         "axis.Date" | "axis.POSIXct" {
         package_library_setup(mut s)?
@@ -505,6 +508,8 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         ".Devices" => Value { kind: .List, items: [string("null device")] }
         ".BaseNamespaceEnv" => Value { kind: .Environment, id: 2 }
         ".AutoloadEnv" => autoload_env(mut s)
+        "osVersion" => string("Blood (unix)")
+        ".popath" => if directory_exists(s.heap.files,LOCALE_ROOT) { string(LOCALE_ROOT) } else { missing(.Character) }
         ".Library" => string(PACKAGE_LIBRARY)
         ".Platform" => Value {
             kind: .List,
@@ -551,6 +556,13 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
             v.items[12].clone()
         }
         _ => {
+            // The namespace chain continues from the base namespace
+            // into the global search path. The base package itself still
+            // has emptyenv() as its parent.
+            if env>2 && !reaches_frame(s,env,0) && !lexical_domain(s,env).is_empty() &&
+                s.frames[0].locals.contains(name) {
+                return lookup_symbol(mut s,0,name,false)?
+            }
             if dataset(mut s,name)? is .Some(x) { return x.clone() }
             return lookup_failure(mut s,env,name,.Variable)?
         }
@@ -572,7 +584,7 @@ priv fn literal_value(node: rblood.syntax.Node) -> Value fails { Error } {
         }
         .String => {
             if !node.raw_bytes.is_empty() {
-                Value { kind: .Character, strings: [""], raw_strings: [node.raw_bytes.clone()] }
+                Value { kind: .Character, strings: [invalid_utf8_preview(node.raw_bytes)], raw_strings: [node.raw_bytes.clone()] }
             } else {
                 string(text)
             }

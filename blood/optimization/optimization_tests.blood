@@ -98,3 +98,9 @@ test "optimization nonlinear least squares uses formula scope and QR steps" {
     assert (linear.nums[0]-1.0).abs() < 1.0e-6 && (linear.nums[1]-3.0).abs() < 1.0e-6
     assert (try s.run("nls(y ~ a+b,start=list(a=1,b=2))")).is_err()
 }
+
+test "nls profiles linear terms and retains indexed parameters" {
+    let s=Session.new()
+    let _=s.run("x <- 1:8; y <- 4+2*exp(-x/3); f <- nls(y~cbind(1,exp(-x/th)),start=list(th=2),algorithm='plinear'); stopifnot(max(abs(unname(coef(f))-c(3,4,2)))<1e-4, identical(dim(summary(f)$$coefficients),c(3L,4L)))")?
+    let _=s.run("j <- rep(1:2,4); y <- c(3,7)[j]+x/2; fit <- nls(y~a[j]+b*x,start=list(a=c(1,1),b=1)); stopifnot(max(abs(coef(fit)-c(3,7,.5)))<1e-5)")?
+}

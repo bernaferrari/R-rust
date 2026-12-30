@@ -1,0 +1,91 @@
+namespace rblood
+
+// Evaluate only the integer predicates used in gettext Plural-Forms.
+// Catalog contents are data and never enter the R parser or evaluator.
+priv struct PluralPredicate {
+    text: str
+    n: u64
+    index: u64 = 0
+    valid: bool = true
+}
+
+priv fn plural_match(mut p: PluralPredicate, token: str) -> bool {
+    if !p.text[p.index..].starts_with(token) { return false }
+    p.index+=token.len()
+    true
+}
+
+priv fn plural_expr(mut p: PluralPredicate, precedence: u64, depth: u64) -> u64 {
+    if depth>32 { p.valid=false; return 0 }
+    let lhs: u64=0
+    if plural_match(mut p,"(") {
+        lhs=plural_expr(mut p,0,depth+1)
+        if !plural_match(mut p,")") { p.valid=false; return 0 }
+    } else if plural_match(mut p,"n") {
+        lhs=p.n
+    } else {
+        let start=p.index
+        while p.index<p.text.len() && std.text.is_ascii_digit(p.text.byte(p.index)) { p.index+=1 }
+        if p.index==start { p.valid=false; return 0 }
+        lhs=std.num.parse_u64(p.text[start..p.index]) ?? std.u64.MAX
+    }
+    while p.valid && p.index<p.text.len() {
+        let op=p.text.byte(p.index)
+        let rank: u64=match op {
+            '?' => 1
+            '|' => 2
+            '&' => 3
+            '=' | '!' => 4
+            '<' | '>' => 5
+            '%' => 6
+            _ => 0
+        }
+        if rank<=precedence { break }
+        p.index+=1
+        if op=='?' {
+            let yes=plural_expr(mut p,0,depth+1)
+            if !plural_match(mut p,":") { p.valid=false; return 0 }
+            let no=plural_expr(mut p,0,depth+1)
+            return if lhs!=0 { yes } else { no }
+        }
+        if (op=='|' && !plural_match(mut p,"|")) || (op=='&' && !plural_match(mut p,"&")) { p.valid=false; return 0 }
+        let equals=(rank==4 || rank==5) && plural_match(mut p,"=")
+        if rank==4 && !equals { p.valid=false; return 0 }
+        let rhs=plural_expr(mut p,rank,depth+1)
+        if op=='%' {
+            if rhs==0 { p.valid=false; return 0 }
+            lhs=lhs%rhs
+            continue
+        }
+        let ok=match op {
+            '|' => lhs!=0 || rhs!=0
+            '&' => lhs!=0 && rhs!=0
+            '=' => lhs==rhs
+            '!' => lhs!=rhs
+            '<' => lhs<rhs || (equals && lhs==rhs)
+            _ => lhs>rhs || (equals && lhs==rhs)
+        }
+        lhs=if ok { 1 } else { 0 }
+    }
+    lhs
+}
+
+priv fn plural_index(rule: str, n: u64) -> u64 {
+    let fallback: u64=if n==1 { 0 } else { 1 }
+    if rule.is_empty() || rule.len()>512 { return fallback }
+    for i in 0..rule.len() { if rule.byte(i)>127 { return fallback } }
+    let parser=PluralPredicate {text:rule.clone(),n}
+    let form=plural_expr(mut parser,0,0)
+    if !parser.valid || parser.index!=rule.len() || form>=16 { return fallback }
+    form
+}
+
+test "catalog plural expressions respect operator precedence and conditionals" {
+    let polish="(n==1?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2)"
+    assert plural_index(polish,1)==0
+    assert plural_index(polish,22)==1
+    assert plural_index(polish,12)==2
+    assert plural_index("n==0?0:n==1?1:n==2?2:n%100>=3&&n%100<=10?3:n%100>=11?4:5",100)==5
+    assert plural_index("n%0",3)==1
+    assert plural_index("(n>1)",0)==0
+}

@@ -219,6 +219,13 @@ priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) 
     let terms = parse_terms(formula,columns)?
     let levels = model_field(fit,"xlevels") ?? Value {}
     let frame = resolve_frame(mut s,scope,formula,terms,newdata,false,levels)?
+    if (try model_field(fit,"contrasts")) is .Ok(matrices) {
+        for j in 0..matrices.names.len() {
+            if (try frame.names.index_of(matrices.names[j])) is .Ok(k) && j<matrices.items.len() {
+                frame.items[k].attrs.insert("contrasts",matrices.items[j].clone())
+            }
+        }
+    }
     let design = model_design(terms,frame)?
     let n = design.dim[0]
     let offset_exprs: Vec<Value> = terms.offsets.clone()
@@ -247,4 +254,33 @@ priv fn prediction_matrix(mut s: Runtime, env: u64, fit: Value, newdata: Value) 
         design.attrs.insert(".pred_offset", move off_vec)
     }
     design
+}
+
+priv fn factor_contrast(mut s: Runtime, env: u64, x: Value) -> Value fails { Error, Jump } {
+    let labels: Vec<str> = if x.kind==.Logical { ["FALSE","TRUE"] } else { x.levels.clone() }
+    let n = labels.len()
+    if n<2 { return Value { kind:.Double,dim:[n,0] } }
+    let ordered = x.classes.contains("ordered")
+    let option = s.options.lookup("contrasts") ?? Value {}
+    let spec = x.attrs.lookup("contrasts") ?? Value {}
+    if spec.kind==.Null {
+        let key = option.strings.get_cloned(if ordered { 1 } else { 0 }) ?? (if ordered { "contr.poly" } else { "contr.treatment" })
+        spec = string(key)
+    }
+    if spec.kind==.Character { spec=lookup_symbol(mut s,env,spec.text(0),true)? }
+    if spec.kind is .Builtin | .Closure {
+        let _ = matrix_count([n,n-1])?
+        return invoke_values(mut s,env,spec,[Value {kind:.Character,strings:labels}],[""])?
+    }
+    spec
+}
+
+test "factor contrasts from options survive changes before prediction" {
+    let s=Session.new()
+    let _=s.run("old <- options(contrasts=c('contr.helmert','contr.poly')); g <- factor(c('a','b','c','b')); y <- c(1,2,4,2); m <- model.matrix(~g); f <- lm(y~g); options(old); stopifnot(all(m[,2]==c(-1,1,0,1)),all(m[,3]==c(-1,-1,2,-1)),max(abs(predict(f,data.frame(g=g))-y))<1e-8)")?
+}
+
+test "contrast function names resolve in the caller even through the namespace wrapper" {
+    let s=Session.new()
+    let _=s.run("f<-factor(1:3); contrasts(f)<-'ctr'; test<-function(x){ctr<-contr.sum;contrasts(x)};stopifnot(identical(test(f),contr.sum(levels(f))))")?
 }

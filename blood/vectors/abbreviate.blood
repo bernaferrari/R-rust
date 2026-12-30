@@ -3,8 +3,17 @@ namespace rblood
 // Pure Blood port of GNU R's do_abbrev / stripchars (src/main/character.c)
 // and base::abbreviate (src/library/base/R/character.R).
 
-priv fn is_ascii_vowel(c: u32) -> bool {
-    c == 97 || c == 101 || c == 105 || c == 111 || c == 117
+// The wide-character pass uses an explicit vowel table, independent of
+// the LC_CTYPE-dependent lowercase test in the two later passes.
+priv fn abbreviation_vowel(c: u32) -> bool {
+    if c<128 { return c is 97 | 101 | 105 | 111 | 117 }
+    "àáâãäåèéêëìíîïòóôõöøùúûüýāăąēĕėęěĩīĭįıōŏőũūŭůűų".contains(std.text.from_scalar(c))
+}
+
+priv fn abbreviation_lower(c: u32, utf8: bool) -> bool {
+    if c<128 || !utf8 { return is_ascii_lower_u32(c) }
+    let ch=std.text.from_scalar(c)
+    std.text.upper(ch)!=ch
 }
 
 priv fn is_ascii_space(b: u8) -> bool {
@@ -41,7 +50,7 @@ priv fn abbrev_remove_at(mut s: Vec<u32>, idx: u64) {
     let _ = try s.remove(idx)
 }
 
-priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
+priv fn strip_string(input: str, minlen: u64, use_classes: bool, utf8: bool) -> str {
     let s: Vec<u32> = []
     for c in input.trim().chars() { s.push(c.to_u64().to_u32()) }
     if s.len() <= minlen {
@@ -60,7 +69,7 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
                 let c = s[i]
                 let prev_sp = is_ascii_space_u32(s[i - 1])
                 let is_last = i + 1 == s.len() || is_ascii_space_u32(s[i + 1])
-                if is_last && !prev_sp && is_ascii_lower_u32(c) && is_ascii_vowel(c) {
+                if is_last && !prev_sp && abbreviation_vowel(c) {
                     abbrev_remove_at(mut s, i)
                 }
             }
@@ -70,7 +79,7 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
                 i -= 1
                 let c = s[i]
                 let prev_sp = is_ascii_space_u32(s[i - 1])
-                if !prev_sp && is_ascii_lower_u32(c) && is_ascii_vowel(c) {
+                if !prev_sp && abbreviation_vowel(c) {
                     abbrev_remove_at(mut s, i)
                 }
             }
@@ -81,7 +90,7 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
                 let c = s[i]
                 let prev_sp = is_ascii_space_u32(s[i - 1])
                 let is_last = i + 1 == s.len() || is_ascii_space_u32(s[i + 1])
-                if is_last && !prev_sp && is_ascii_lower_u32(c) {
+                if is_last && !prev_sp && abbreviation_lower(c,utf8) {
                     abbrev_remove_at(mut s, i)
                 }
             }
@@ -91,7 +100,7 @@ priv fn strip_string(input: str, minlen: u64, use_classes: bool) -> str {
                 i -= 1
                 let c = s[i]
                 let prev_sp = is_ascii_space_u32(s[i - 1])
-                if !prev_sp && is_ascii_lower_u32(c) {
+                if !prev_sp && abbreviation_lower(c,utf8) {
                     abbrev_remove_at(mut s, i)
                 }
             }
@@ -135,7 +144,7 @@ priv fn rev_string(s: str) -> str {
     out
 }
 
-priv fn internal_abbreviate(x: Value, minlen_val: Value, use_classes_val: Value) -> Value fails { Error } {
+priv fn internal_abbreviate(x: Value, minlen_val: Value, use_classes_val: Value, utf8: bool) -> Value fails { Error } {
     if x.kind != .Character { fail Error { message: "the first argument must be a character vector" } }
     let minlen_f = if minlen_val.len() == 0 || minlen_val.is_na(0) {
         fail Error { message: "invalid 'minlength' argument" }
@@ -151,7 +160,7 @@ priv fn internal_abbreviate(x: Value, minlen_val: Value, use_classes_val: Value)
     let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
     for i in 0..x.len() {
         if x.is_na(i) { append_na(mut out); continue }
-        out.strings.push(strip_string(x.text(i), minlen, use_classes))
+        out.strings.push(strip_string(x.text(i), minlen, use_classes, utf8))
     }
     out
 }
@@ -164,7 +173,7 @@ priv fn abbrev_has_dups(vals: Vec<str>) -> bool {
     false
 }
 
-priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>, utf8: bool) -> Value fails { Error } {
     if args.is_empty() { fail Error { message: "argument \"names.arg\" is missing, with no default" } }
     let x = coerce_vector(args[0], .Character)
     let minlen_f = if argument(names, "minlength", 1) is .Some(i) { args[i].numeric_at(0) } else { 4.0 }
@@ -206,7 +215,7 @@ priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     // Abbreviate unique entries
     let abbr: Vec<str> = []
     if strict {
-        for u in uniq { abbr.push(strip_string(u, minlen, use_classes)) }
+        for u in uniq { abbr.push(strip_string(u, minlen, use_classes, utf8)) }
     } else {
         let rev_u: Vec<str> = if method == "both.sides" { uniq.map { u => rev_string(u) } } else { [] }
         let cur: Vec<str> = Vec.filled(uniq.len(), "")
@@ -216,7 +225,7 @@ priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         for u in uniq { if u.len() > max_len { max_len = u.len() } }
         loop {
             for j in 0..uniq.len() {
-                if dup2[j] { cur[j] = strip_string(uniq[j], ml, use_classes) }
+                if dup2[j] { cur[j] = strip_string(uniq[j], ml, use_classes, utf8) }
             }
             let seen: Map<str, bool> = Map.new()
             let any_dup = false
@@ -228,7 +237,7 @@ priv fn public_abbreviate(args: Vec<Value>, names: Vec<str>) -> Value fails { Er
             if !any_dup { break }
             if method == "both.sides" {
                 for j in 0..uniq.len() {
-                    if dup2[j] { cur[j] = rev_string(strip_string(rev_u[j], ml, use_classes)) }
+                    if dup2[j] { cur[j] = rev_string(strip_string(rev_u[j], ml, use_classes, utf8)) }
                 }
                 let seen2: Map<str, bool> = Map.new()
                 let any_dup2 = false

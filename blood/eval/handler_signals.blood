@@ -35,11 +35,15 @@ priv fn diagnostic_limit(s: Runtime) -> u64 {
 // Reported. Ordinary errors may still acquire a call from the enclosing
 // syntax node if no matching handler has seen them yet.
 priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails { Error, Jump } {
-    let end = std.num.min(diagnostic_limit(s),error.message.len())
-    while end > 0 && !error.message.is_char_boundary(end) { end -= 1 }
-    let e = Error { message: error.message[0..end].clone(),call: error.call.clone() }
+    let translated=translate_message(mut s,"R",error.message,"",1.0,false)
+    let end = std.num.min(diagnostic_limit(s),translated.len())
+    while end > 0 && !translated.is_char_boundary(end) { end -= 1 }
+    let e = Error { message: translated[0..end].clone(),call: error.call.clone() }
     s.last_error = string(e.message)
-    if s.handlers.is_empty() && s.global_handlers.is_empty() { fail e.clone() }
+    if s.handlers.is_empty() && s.global_handlers.is_empty() {
+        if !s.restarts.is_empty() { abort_default_error(mut s,e)? }
+        fail e.clone()
+    }
     // Evaluating a callback must never recurse indefinitely while handling
     // the evaluator's own resource limit.
     if s.depth >= 160 || s.steps >= s.max_steps { fail e.clone() }
@@ -55,7 +59,9 @@ priv fn raise_eval_error(mut s: Runtime, env: u64, error: Error) -> Value fails 
 
 priv fn report_error(mut s: Runtime, move message: Value, move location: Value, move error: Error) -> Value fails { Error, Jump } {
     let cond = simple_condition("error",move message,move location)
-    if dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)? { fail Jump.Reported(move error) }
+    let reported=dispatch_condition_at(mut s,cond,condition_field(cond,"call"),true)?
+    if !s.restarts.is_empty() { abort_default_error(mut s,error)? }
+    if reported { fail Jump.Reported(move error) }
     fail error
 }
 
@@ -131,6 +137,10 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             let x = coerce_vector(args[i],.Character)
             for j in 0..x.len() { text.push(x.text(j)) }
         }
+        if s.heap.files.variables.contains("LANGUAGE") || !s.messages_locale.is_empty() {
+            let domain=message_domain(s,env,lookup_option(args,argument(names,"domain",std.u64.MAX),Value {}))?
+            text=translate_message(mut s,domain,text,"",1.0,true)
+        }
         if message && io_flag(args,names,"appendLF",std.u64.MAX,true) { text.push("\n") }
         let with_call = message || io_flag(args,names,"call.",std.u64.MAX,true)
         let site = if message { s.current_call } else { s.frames[env].invocation }
@@ -154,6 +164,7 @@ priv fn signal_output(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         if !custom { s.last_error = string(text) }
         let origin = if location.kind == .Null { "" } else { deparse_value(location) }
         let reported = dispatch_condition_at(mut s,cond,location,!custom)?
+        if !s.restarts.is_empty() { abort_default_error(mut s,Error {message:text.clone(),call:origin.clone()})? }
         if s.current_call is .Some(id) && id < s.code.len() { s.pending_signal_call = syntax_text(s,id,0) }
         if reported || custom { fail Jump.Reported(Error { message: text,call: origin }) }
         fail Error { message: text,call: origin }

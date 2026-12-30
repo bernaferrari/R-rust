@@ -461,6 +461,14 @@ priv fn opt_roots(args: Vec<Value>) -> Value fails { Error } {
 }
 
 priv fn opt_zapsmall(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !args.is_empty() && args[0].s4 && args[0].attrs.contains("Dim") && args[0].attrs.lookup("x") is .Some(data) {
+        let out = args[0].clone()
+        let values = args.clone()
+        values[0] = move data
+        out.attrs.insert("x",opt_zapsmall(values,names)?)
+        if out.attrs.contains("factors") { out.attrs.insert("factors",Value {kind:.List}) }
+        return out
+    }
     if args.is_empty() || !(args[0].is_numeric() || args[0].kind == .Complex) { fail Error { message: "non-numeric argument" } }
     let x = args[0]
     let digits = numeric_arg(args,names,"digits",1,7.0)

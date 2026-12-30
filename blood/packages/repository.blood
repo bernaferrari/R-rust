@@ -65,17 +65,31 @@ priv fn repository_index(mut s: Runtime, update: bool, args: Vec<Value>, names: 
     integer(n)
 }
 
-priv fn available_packages(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn available_packages(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     let paths = if argument(names,"contriburl",0) is .Some(i) { args[i].strings.clone() }
         else if argument(names,"repos",5) is .Some(j) { args[j].strings.clone() }
         else { fail Error { message:"a local repository URL is required" } }
     let text = ""
     for url in paths {
-        if url.contains("://") && !url.starts_with("file://") { fail Error { message:"only file repositories are supported" } }
         let root = if url.starts_with("file://") { url[7..].clone() } else { url.clone() }
         let suffix = if argument(names,"contriburl",0).is_some() { "" } else { "/src/contrib" }
         let path = "$root$suffix/PACKAGES"
-        for record in file_text(s.heap.files,path)?.split("\n\n") {
+        let index = if web_url(path) {
+            let bytes = if s.heap.files.responses.contains(http_key("$path.gz")) {
+                decompress_input(download_body(s.heap.files,"$path.gz")?)?
+            } else {
+                download_body(s.heap.files,path) catch {
+                    Error { .. } => {
+                        signal(mut s,"warning","unable to access index for repository $url$suffix")?
+                        continue
+                    }
+                }
+            }
+            std.text.from_utf8(bytes) catch {
+                std.Malformed { .. } => fail Error {message:"invalid PACKAGES encoding"}
+            }
+        } else { file_text(s.heap.files,path)? }
+        for record in index.split("\n\n") {
             if record.trim().is_empty() { continue }
             text.push("${record.trim()}\nRepository: $url$suffix\n\n")
         }

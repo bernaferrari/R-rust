@@ -202,7 +202,7 @@ priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
         return integer(result.status)
     }
     if name is "write_PACKAGES" | "update_PACKAGES" { return repository_index(mut s,name=="update_PACKAGES",args,names)? }
-    if name == "available.packages" { return available_packages(s,args,names)? }
+    if name == "available.packages" { return available_packages(mut s,args,names)? }
     if name == ".example_source" { return topic_examples(s,args)? }
     if name is "toRd.bibentry" | "citeNatbib" | "cleanupLatex" | "latexToUtf8" | "deparseLatex" { return latex_builtin(name,args,names)? }
     if name=="checkAPI" { check_native_inventory(s)?; s.visible=false; return Value {} }

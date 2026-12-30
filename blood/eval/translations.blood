@@ -1,0 +1,302 @@
+namespace rblood
+
+priv const LOCALE_ROOT: str = "/rport/share/locale"
+
+// Locale selection is local to the guest. Character conversion and message
+// lookup support UTF-8, while calendar and numeric formats remain in C.
+priv fn session_locale(mut s: Runtime, name: str, key: str, args: Vec<Value>, names: Vec<str>) -> Value {
+    if name=="Sys.setlocale" {
+        let locale=io_string(args,names,"locale",1,"")
+        if locale.is_empty() {
+            locale=s.heap.files.variables.lookup("LC_ALL") ?? s.heap.files.variables.lookup(key) ?? s.heap.files.variables.lookup("LANG") ?? "C.UTF-8"
+        }
+        if locale=="POSIX" || locale.is_empty() { locale="C" }
+        let norm=std.text.lower(locale).replace("-","")
+        if locale!="C" && norm!="utf8" && !norm.ends_with(".utf8") { return string("") }
+        if key!="LC_MESSAGES" { s.ctype_locale=locale.clone() }
+        if key!="LC_CTYPE" { s.messages_locale=locale.clone() }
+        return string(locale)
+    }
+    if key=="LC_MESSAGES" {
+        if !s.messages_locale.is_empty() { return string(s.messages_locale) }
+        if directory_exists(s.heap.files,LOCALE_ROOT) { return string(s.heap.files.variables.lookup(key) ?? "en_US.UTF-8") }
+        return string("C")
+    }
+    string(s.ctype_locale)
+}
+
+priv struct MessageCatalog {
+    messages: Map<str,Vec<str>> = Map.new()
+    plural_rule: str = ""
+}
+
+priv fn catalog_header(mut catalog: MessageCatalog, header: str) {
+    for line in header.split("\n") {
+        if !line.starts_with("Plural-Forms:") { continue }
+        for part in line.replace(" ","").replace("\t","").split(";") {
+            if part.starts_with("plural=") { catalog.plural_rule=part[7..].clone() }
+        }
+    }
+}
+
+// Offsets and lengths are 32-bit words promoted to u64 before arithmetic.
+// Bound decoded bytes independently of file size because descriptors can
+// alias the same range. Each string must have its final NUL outside length.
+priv fn mo_fields(bytes: Vec<u8>, descriptor: u64, big: bool, limit: u64, mut budget: u64) -> Option<Vec<str>> {
+    let size=get_word(bytes,descriptor,4,big)
+    let start=get_word(bytes,descriptor+4,4,big)
+    let end=start+size
+    if size>budget || size>4194304 || end>=bytes.len() || bytes[end]!=0 { return .None }
+    budget-=size
+    let fields: Vec<str> = []
+    let pos=start
+    for i in start..(end+1) {
+        if bytes[i]!=0 { continue }
+        if fields.len()>=limit { return .None }
+        let .Ok(text)=try std.text.from_utf8_slice(bytes[pos..i]) else { return .None }
+        fields.push(move text)
+        pos=i+1
+    }
+    .Some(move fields)
+}
+
+// GNU MO base tables are independent of the optional lookup hash. Reject
+// unknown major revisions and malformed catalogs as a unit, so a corrupt
+// compiled catalog cannot shadow a valid source catalog.
+priv fn compiled_catalog(bytes: Vec<u8>) -> Option<MessageCatalog> {
+    if bytes.len()<28 || bytes.len()>67108864 { return .None }
+    let magic=get_word(bytes,0,4,false)
+    if magic!=0x950412de && magic!=0xde120495 { return .None }
+    let big=magic==0xde120495
+    if (get_word(bytes,4,4,big)>>16)>1 { return .None }
+    let count=get_word(bytes,8,4,big)
+    let originals=get_word(bytes,12,4,big)
+    let translated=get_word(bytes,16,4,big)
+    if count>262144 || originals<28 || translated<28 ||
+        originals+count*8>bytes.len() || translated+count*8>bytes.len() { return .None }
+    let catalog=MessageCatalog {}
+    let budget: u64=67108864
+    for i in 0..count {
+        let .Some(ids)=mo_fields(bytes,originals+i*8,big,2,mut budget) else { return .None }
+        let .Some(forms)=mo_fields(bytes,translated+i*8,big,16,mut budget) else { return .None }
+        if ids[0].is_empty() {
+            if forms[0].len()>65536 { return .None }
+            catalog_header(mut catalog,forms[0])
+        } else {
+            catalog.messages.insert(ids[0].clone(),move forms)
+        }
+    }
+    .Some(move catalog)
+}
+
+// R distributes UTF-8 PO source files. Read the text directly in the guest,
+// without invoking msgfmt or relying on a process-wide locale.
+priv fn parse_catalog(source: str) -> MessageCatalog {
+    let catalog = MessageCatalog {}
+    for block in source.split("\n\n") {
+        let key = ""
+        let forms: Vec<str> = []
+        let field: u64 = 0
+        let usable = true
+        for raw in block.split("\n") {
+            let line = raw.trim()
+            if line.is_empty() { continue }
+            if line.starts_with("#") {
+                if line.starts_with("#,") && line.contains("fuzzy") { usable = false }
+                continue
+            }
+            if line.starts_with("msgctxt ") { usable = false; break }
+            if line.starts_with("msgid ") { field = 1 }
+            else if line.starts_with("msgstr ") { field = 2 }
+            else if line.starts_with("msgstr[") {
+                let end=line.find("]") ?? 0
+                if end<=7 { usable=false; break }
+                let index=std.num.parse_u64(line[7..end]) ?? 16
+                if index>=16 { usable=false; break }
+                field=2+index
+            }
+            else if !line.starts_with("\"") { field = 0; continue }
+            let start = line.find("\"") ?? line.len()
+            let .Some(part) = rblood.syntax.quoted_field(line[start..]) else { usable=false; break }
+            if field==1 { key.push(part) }
+            if field>=2 {
+                while forms.len()<=field-2 { forms.push("") }
+                forms[field-2].push(part)
+            }
+        }
+        if !usable || forms.is_empty() { continue }
+        if key.is_empty() {
+            catalog_header(mut catalog,forms[0])
+            continue
+        }
+        catalog.messages.insert(move key,move forms)
+    }
+    catalog
+}
+
+// A domain is inherited lexically. Top-level code does not implicitly
+// select R-base just because the search path eventually reaches base.
+priv fn lexical_domain(s: Runtime, env: u64) -> str {
+    let frame = env
+    for _ in 0..s.frames.len() {
+        if frame==0 || frame==1 || frame>=s.frames.len() { break }
+        if frame==2 { return "R-base" }
+        let label=s.frames[frame].label
+        if !label.is_empty() && s.packages.loaded.get_view(label) is .Some(ns) && ns.scope==frame {
+            return "R-$label"
+        }
+        let .Some(parent)=s.frames[frame].parent else { break }
+        frame=parent
+    }
+    ""
+}
+
+priv fn message_domain(s: Runtime, env: u64, domain: Value) -> str fails { Error } {
+    if domain.kind==.Null { return lexical_domain(s,env) }
+    if domain.len()==1 && domain.is_na(0) { return "" }
+    if domain.kind!=.Character || domain.len()==0 { fail Error {message:"invalid 'domain' value"} }
+    domain.text(0)
+}
+
+priv fn catalog_message(mut s: Runtime, domain: str, key: str, n: Option<u64>) -> Option<str> {
+    if domain.is_empty() || domain.contains("/") { return .None }
+    if s.messages_locale=="C" { return .None }
+    let lang = s.heap.files.variables.lookup("LANGUAGE") ?? s.messages_locale.clone()
+    if lang.is_empty() || lang=="C" || lang=="en" { return .None }
+    let root=s.domains.lookup(domain) ?? LOCALE_ROOT.clone()
+    for choice in lang.split(":") {
+        if choice=="C" { break }
+        if choice.is_empty() || choice.contains("/") || choice.contains("..") { continue }
+        let territory=choice.split(".").get_cloned(0) ?? ""
+        let base=territory.split("_").get_cloned(0) ?? ""
+        for locale in [territory,base] {
+            for ext in ["mo","po"] {
+                let path="$root/$locale/LC_MESSAGES/$domain.$ext"
+                if !s.catalogs.contains(path) {
+                    let .Some(id)=entry_id(s.heap.files,path) else { continue }
+                    let catalog=if ext=="mo" {
+                        compiled_catalog(s.heap.files.entries[id].bytes) ?? MessageCatalog {}
+                    } else {
+                        let .Ok(contents)=try file_text(s.heap.files,path) else { continue }
+                        parse_catalog(contents.replace("\r\n","\n"))
+                    }
+                    s.catalogs.insert(path.clone(),move catalog)
+                }
+                let .Some(catalog)=s.catalogs.get_view(path) else { continue }
+                let .Some(forms)=catalog.messages.get_view(key) else { continue }
+                let index=if n is .Some(count) { plural_index(catalog.plural_rule,count) } else { 0u64 }
+                let .Some(result)=forms.get_cloned(index) else { continue }
+                if !result.is_empty() { return .Some(result) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn translate_message(mut s: Runtime, domain: str, text: str, plural: str, count: f64, trim: bool) -> str {
+    let fallback=if count==1.0 { text.clone() } else { plural.clone() }
+    let key=if trim { text.trim() } else { text.clone() }
+    if key.is_empty() { return fallback }
+    let n: Option<u64> = if plural.is_empty() && count==1.0 { .None } else { .Some(count.to_u64()) }
+    let .Some(result)=catalog_message(mut s,domain,key,n) else { return fallback }
+    if key==text { return result }
+    let left=text.find(key) ?? 0
+    let right=left+key.len()
+    "${text[0..left]}$result${text[right..]}"
+}
+
+priv fn guest_gettext(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name=="ngettext" {
+        let slots=match_evaluated(["n","msg1","msg2","domain"],args,names)?
+        let n=lookup_option(args,slots[0],Value {})
+        if n.nums.len()!=1 || n.is_na(0) || !n.nums[0].is_finite() || n.nums[0]<0.0 || n.nums[0]>2147483647.0 { fail Error {message:"invalid 'n' argument"} }
+        let a=lookup_option(args,slots[1],Value {})
+        let b=lookup_option(args,slots[2],Value {})
+        if a.kind!=.Character || a.len()!=1 || b.kind!=.Character || b.len()!=1 { fail Error {message:"invalid plural message"} }
+        let domain=message_domain(s,env,lookup_option(args,slots[3],Value {}))?
+        return string(translate_message(mut s,domain,a.text(0),b.text(0),n.nums[0].trunc(),false))
+    }
+    let d=argument(names,"domain",std.u64.MAX)
+    let domain=message_domain(s,env,lookup_option(args,d,Value {}))?
+    let trim=io_flag(args,names,"trim",std.u64.MAX,true)
+    let result=Value {kind:.Character}
+    for j in 0..args.len() {
+        if names[j] is "domain" | "trim" { continue }
+        let vector=coerce_vector(args[j],.Character)
+        for i in 0..vector.len() {
+            if vector.is_na(i) { append_na(mut result) }
+            else { result.strings.push(translate_message(mut s,domain,vector.text(i),"",1.0,trim)) }
+        }
+    }
+    result
+}
+
+test "gettext reads guest catalogs, resolves namespaces and preserves surrounding whitespace" {
+    let s=Session.new()
+    s.write_file("/rport/share/locale/de/LC_MESSAGES/R-stats.po",std.bytes.of_str("msgid \"first \"\n\"line\"\nmsgstr \"erste Zeile\"\n\n#, fuzzy\nmsgid \"test\"\nmsgstr \"Probe\"\n"))?
+    let _=s.run("old <- Sys.setLanguage('de'); x <- 'first line'; ns <- asNamespace('stats'); f <- evalq(function() gettext(x),ns); stopifnot(attr(old,'ok'),identical(f(),'erste Zeile'),identical(gettext(x),x),identical(gettext(' first line ',domain='R-stats'),' erste Zeile '),identical(gettext('test',domain='R-stats'),'test'))")?
+    let _=s.run("Sys.setLanguage(old); stopifnot(identical(f(),x))")?
+}
+
+test "gettext formats and pluralizes catalog entries in a session-local domain" {
+    let s=Session.new()
+    s.write_file("/po/fr/LC_MESSAGES/example.po",std.bytes.of_str("msgid \"\"\nmsgstr \"Plural-Forms: nplurals=2; plural=n > 1;\\n\"\n\nmsgid \"%d pet\"\nmsgid_plural \"%d pets\"\nmsgstr[0] \"%d animal\"\nmsgstr[1] \"%d animaux\"\n"))?
+    let _=s.run("bindtextdomain('example','/po'); Sys.setenv(LANGUAGE='fr_CA'); stopifnot(identical(gettextf('%d pet',1L,domain='example'),'1 animal'),identical(ngettext(0,'%d pet','%d pets',domain='example'),'%d animal'),identical(ngettext(2,'%d pet','%d pets',domain='example'),'%d animaux'))")?
+}
+
+test "guest locale selection controls character reporting and abbreviation" {
+    let s=Session.new()
+    let _=s.run("stopifnot(l10n_info()[['UTF-8']], localeToCharset()=='UTF-8'); word <- 'přístřešek'; Sys.setlocale('LC_CTYPE','C'); stopifnot(!l10n_info()[['UTF-8']], localeToCharset()=='ASCII', abbreviate(word)=='přřš'); Sys.setlocale('LC_CTYPE','C.UTF-8'); stopifnot(abbreviate(word)=='přst', localeToCharset()=='UTF-8')")?
+}
+
+test "source retries explicit encodings after a failed UTF-8 decode" {
+    let s=Session.new()
+    let _=s.run("f <- tempfile(); txt <- rawToChar(as.raw(c(120,61,39,233,39))); writeLines(txt,f,useBytes=TRUE); stopifnot(inherits(try(source(f,encoding='UTF-8'),silent=TRUE),'try-error')); source(f,encoding=c('UTF-8','latin1')); stopifnot(identical(x,'é'))")?
+}
+
+test "abort restart receives unhandled errors after the message diversion" {
+    let s=Session.new()
+    let _=s.run("old <- getConnection(sink.number(type='message')); tf <- tempfile(); con <- file(tf, 'w'); sink(con,type='message'); options(warning.length=100); result <- withRestarts(stop(strrep('é',70L),call.=FALSE),abort=function() { sink(old,type='message'); 5L }); close(con); err <- readLines(tf); stopifnot(identical(result,5L), nchar(err,type='bytes')==99L, validUTF8(err), sink.number(type='message')==2L)")?
+}
+
+test "compiled message tables support either byte order and prefer MO to PO" {
+    for big in [false,true] {
+        let s=Session.new()
+        let header="Plural-Forms: nplurals=2; plural=n > 1;\n"
+        let bytes: Vec<u8> = []
+        let words: Vec<u64> = [
+            0x950412de,0,2,28,44,0,0,
+            0,60,8,61,
+            header.len(),70,12,71+header.len()
+        ]
+        for word in words { put_word(mut bytes,word,4,big) }
+        for text in ["","pet","pets",header,"bête","bêtes"] {
+            bytes.append_copy(std.bytes.of_str(text))
+            bytes.push(0)
+        }
+        s.write_file("/po/fr/LC_MESSAGES/pets.mo",bytes.clone())?
+        s.write_file("/po/fr/LC_MESSAGES/pets.po",std.bytes.of_str("msgid \"pet\"\nmsgstr \"animal\"\n"))?
+        let _=s.run("bindtextdomain('pets','/po'); Sys.setenv(LANGUAGE='fr'); stopifnot(gettext('pet',domain='pets')=='bête', ngettext(0,'pet','pets',domain='pets')=='bête', ngettext(2,'pet','pets',domain='pets')=='bêtes')")?
+        bytes[61]=255
+        assert compiled_catalog(bytes).is_none()
+        bytes[61]='p'
+        bytes.truncate(bytes.len()-1)
+        assert compiled_catalog(bytes).is_none()
+        s.write_file("/po/fr/LC_MESSAGES/pets.mo",move bytes)?
+        let _=s.run("bindtextdomain(NULL); stopifnot(gettext('pet',domain='pets')=='animal')")?
+    }
+}
+
+test "compiled catalogs reject invalid offsets and lengths before decoding" {
+    let bytes: Vec<u8> = []
+    assert compiled_catalog(bytes).is_none()
+    let words: Vec<u64> = [0x950412de,0,1,28,36,0,0,0,44,0,44]
+    for word in words { put_word(mut bytes,word,4,false) }
+    bytes.push(0)
+    assert compiled_catalog(bytes).is_some()
+    for pos in [8u64,12,16,28,32,36,40] {
+        let bad=bytes.clone()
+        for j in 0..4 { bad[pos+j]=255 }
+        assert compiled_catalog(bad).is_none()
+    }
+}

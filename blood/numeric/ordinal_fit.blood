@@ -1,0 +1,186 @@
+namespace rblood
+
+// Counts are stored by ordered response category, with the first group
+// providing the reference distribution.
+priv struct OrdinalTable {
+    control: Vec<f64>
+    treated: Vec<f64>
+    cuts: Vec<f64>
+    statistic: f64
+}
+
+priv fn ordinal_table(groups: Value) -> OrdinalTable fails { Error } {
+    if groups.items.len()!=2 { fail Error {message:"expected two groups"} }
+    let n0=groups.items[0].len()
+    let n1=groups.items[1].len()
+    let y=groups.items[0].nums.clone()
+    y.append_cloned(groups.items[1].nums)
+    let order=sample_order(y)
+    let n=y.len().to_f64()
+    let out=OrdinalTable {control:[],treated:[],cuts:[],statistic:0.0}
+    let score:f64=0.0
+    let ss:f64=0.0
+    let i:u64=0
+    while i<order.len() {
+        let j=i
+        let treated:f64=0.0
+        while j<order.len() && y[order[j]]==y[order[i]] {
+            if order[j]>=n0 { treated+=1.0 }
+            j+=1
+        }
+        let size=(j-i).to_f64()
+        out.control.push(size-treated)
+        out.treated.push(treated)
+        if j<order.len() { out.cuts.push((j.to_f64()/(n-j.to_f64())).ln()) }
+        // Centered midranks yield the permutation score, including ties.
+        let rank=(i.to_f64()+j.to_f64()-n)*0.5
+        score+=rank*treated
+        ss+=size*rank*rank
+        i=j
+    }
+    if ss<=0.0 { fail Error {message:"constant response"} }
+    out.statistic=score/(ss*n0.to_f64()*n1.to_f64()/(n*(n-1.0))).sqrt()
+    out
+}
+
+priv struct OrdinalStep {
+    direction: Vec<f64>
+    change: f64
+    information: f64
+    loglik: f64
+}
+
+// For cutpoints l < h the cell probability factors as
+// F(h-shift) * (1-F(l-shift)) * (1-exp(l-h)). This gives an exact
+// observed Hessian with a tridiagonal threshold block and one border.
+priv fn ordinal_step(tab: OrdinalTable, cuts: Vec<f64>, shift: f64) -> OrdinalStep fails { Error } {
+    let m=cuts.len()
+    let diag=Vec.filled(m,0.0f64)
+    let lower=Vec.filled(m,0.0f64)
+    let cross=Vec.filled(m,0.0f64)
+    let score=Vec.filled(m,0.0f64)
+    let out=OrdinalStep {direction:[],change:0.0,information:0.0,loglik:0.0}
+    for j in 0..(m+1) {
+        let gap=if j==0 || j==m { 0.0 } else { (cuts[j-1]-cuts[j]).exp() }
+        if gap>=1.0 { fail Error {message:"invalid ordinal cutpoints"} }
+        let r=gap/(1.0-gap)
+        let curvature=r*(1.0+r)
+        for treated in [false,true] {
+            let count=if treated { tab.treated[j] } else { tab.control[j] }
+            if count==0.0 { continue }
+            let offset=if treated { shift } else { 0.0 }
+            let lo=if j==0 { 0.0 } else { 1.0/(1.0+(offset-cuts[j-1]).exp()) }
+            let hi=if j==m { 1.0 } else { 1.0/(1.0+(offset-cuts[j]).exp()) }
+            let a=lo*(1.0-lo)
+            let b=hi*(1.0-hi)
+            out.loglik+=count*((1.0-gap)*hi*(1.0-lo)).ln()
+            if treated {
+                out.change+=count*(lo+hi-1.0)
+                out.information+=count*(a+b)
+            }
+            if j>0 {
+                score[j-1]-=count*(lo+r)
+                diag[j-1]+=count*(a+curvature)
+                if treated { cross[j-1]-=count*a }
+            }
+            if j<m {
+                score[j]+=count*(1.0-hi+r)
+                diag[j]+=count*(b+curvature)
+                lower[j]-=count*curvature
+                if treated { cross[j]-=count*b }
+            }
+        }
+    }
+    for j in 0..m {
+        if !(diag[j]>0.0) { fail Error {message:"singular ordinal fit"} }
+        out.information-=cross[j]*cross[j]/diag[j]
+        out.change-=score[j]*cross[j]/diag[j]
+        if j+1<m {
+            let ratio=lower[j+1]/diag[j]
+            diag[j+1]-=ratio*lower[j+1]
+            cross[j+1]-=ratio*cross[j]
+            score[j+1]-=ratio*score[j]
+        }
+    }
+    if out.information>1e-12 { out.change/=out.information } else { out.change=0.0 }
+    out.direction=Vec.filled(m,0.0)
+    for k in 0..m {
+        let j=m-1-k
+        let tail=if j+1<m { lower[j+1]*out.direction[j+1] } else { 0.0 }
+        out.direction[j]=(score[j]-tail-cross[j]*out.change)/diag[j]
+    }
+    out
+}
+
+priv fn ordinal_fit(mut s: Runtime, env: u64, args:Vec<Value>, names:Vec<str>) -> Value fails { Error, Jump } {
+    if args.is_empty() || args[0].kind==.Null {
+        fail Error {message:"no applicable method for 'free1way' applied to an object of class \"NULL\""}
+    }
+    if io_string(args,names,"link",std.u64.MAX,"logit")!="logit" {
+        fail Error {message:"expected a logit link"}
+    }
+    for key in ["blocks","weights","event"] {
+        if argument(names,key,std.u64.MAX) is .Some(i) && args[i].kind!=.Null {
+            fail Error {message:"expected unblocked, unweighted observations"}
+        }
+    }
+    let groups=Value {}
+    if args[0].classes.contains("formula") {
+        let data=if argument(names,"data",1) is .Some(i) { args[i].clone() } else { Value {} }
+        let frame=formula_builtin(mut s,env,"model.frame",[args[0].clone(),data],["formula","data"])?
+        if frame.items.len()!=2 || args[0].items.len()!=3 { fail Error {message:"expected a response and one grouping variable"} }
+        groups=sample_groups(frame.items[0],frame.items[1])?
+    } else {
+        let .Some(i)=argument(names,"groups",1) else { fail Error {message:"missing 'groups'"} }
+        groups=sample_groups(args[0],args[i])?
+    }
+    let tab=ordinal_table(groups)?
+    let cuts=tab.cuts.clone()
+    let shift:f64=0.0
+    let state=ordinal_step(tab,cuts,shift)?
+    let converged=false
+    for _ in 0..60 {
+        if state.information<=1e-12 { break }
+        let norm=state.change.abs()
+        for x in state.direction { norm=norm.max(x.abs()) }
+        if norm<1e-8 { converged=true; break }
+        let scale=(2.0/norm).min(1.0)
+        for j in 1..cuts.len() {
+            let closing=state.direction[j-1]-state.direction[j]
+            if closing>0.0 { scale=scale.min(0.9*(cuts[j]-cuts[j-1])/closing) }
+        }
+        let accepted=false
+        for _ in 0..28 {
+            let next=Vec.from_fn<f64>(cuts.len()) { i => cuts[i]+scale*state.direction[i] }
+            let beta=shift+scale*state.change
+            let trial=ordinal_step(tab,next,beta)?
+            if trial.loglik+1e-12>=state.loglik {
+                cuts=move next
+                shift=beta
+                state=move trial
+                accepted=true
+                break
+            }
+            scale*=0.5
+        }
+        if !accepted { break }
+    }
+    let coef=number(shift)
+    coef.names=[groups.names[1].clone()]
+    let variance=if state.information>1e-12 { 1.0/state.information } else { std.f64.INFINITY }
+    let vcov=Value {kind:.Double,dim:[1,1],nums:[variance]}
+    label_matrix(mut vcov,coef.names.clone(),coef.names.clone())
+    let p=2.0*normal_log_tail(-tab.statistic.abs()).exp()
+    Value {kind:.List,classes:["free1way"],names:["coefficients","vcov","value","cutpoints","statistic","p.value","converged","method"],
+        items:[coef,vcov,number(-state.loglik),Value {kind:.Double,nums:cuts},number(tab.statistic),number(p),logical(converged),string("Two-sample proportional odds model")]}
+}
+
+test "binary proportional odds agrees with a two by two table" {
+    let s=Session.new()
+    let _=s.run("y <- c(0,0,0,1,0,1,1,1); arm <- gl(2,4); fit <- free1way(y,arm); stopifnot(fit$$converged,abs(fit$$coefficients-log(9))<1e-7,abs(fit$$vcov[1,1]-8/3)<1e-7,abs(free1way(y~arm)$$coefficients-fit$$coefficients)<1e-8)")?
+}
+
+test "ordinal test inversion recovers sample size effect and significance" {
+    let s=Session.new()
+    let _=s.run("p <- power.free1way.test(n=29,delta=.8)$$power; stopifnot(power.free1way.test(delta=.8,power=p)$$n==29,abs(power.free1way.test(n=29,power=p)$$delta-.8)<1e-6,abs(power.free1way.test(n=29,delta=.8,power=p,sig.level=NULL)$$sig.level-.05)<1e-6)")?
+}

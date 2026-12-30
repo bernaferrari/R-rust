@@ -215,3 +215,13 @@ priv fn quoted_raw(source: str, mut i: u64, allow_raw: bool) -> (str, Vec<u8>) f
     }
     fail Error { offset, message: "unterminated string" }
 }
+
+// Gettext PO entries use the same quoted UTF-8 and escape forms as
+// ordinary string literals. Only accept an entire quoted field.
+pub fn quoted_field(source: str) -> Option<str> {
+    if !source.starts_with("\"") { return .None }
+    let index: u64 = 0
+    let .Ok(text) = try quoted(source,mut index) else { return .None }
+    if index!=source.len() { return .None }
+    .Some(text)
+}

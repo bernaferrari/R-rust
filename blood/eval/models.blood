@@ -414,6 +414,20 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
             }
         }
     }
+    // Resolve explicit contrasts once. Retain the resulting matrices so
+    // prediction does not depend on subsequent global option changes.
+    let configured = s.options.contains("contrasts")
+    for key in terms.labels {
+        let .Ok(j) = try frame.names.index_of(key) else { continue }
+        let col = frame.items[j].clone()
+        if !configured && !col.attrs.contains("contrasts") { continue }
+        if col.kind==.Character { col=make_factor([col.clone()],[""],false)? }
+        if col.kind!=.Logical && !col.classes.contains("factor") { continue }
+        let contrast = factor_contrast(mut s,env,col)?
+        col.attrs.insert("contrasts",contrast.clone())
+        frame.items[j]=move col
+        if !overrides.names.contains(key) { model_add(mut overrides,key,move contrast) }
+    }
     let design = model_design(terms,frame)?
     if overrides.len() > 0 { design.attrs.insert("contrasts",move overrides) }
     if matrix { return design }
@@ -436,6 +450,7 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
     }
     model_add(mut fit,"call",move call_obj)
     model_add(mut fit,"xlevels",frame_levels(terms,frame)?)
+    if design.attrs.lookup("contrasts") is .Some(matrices) { model_add(mut fit,"contrasts",move matrices) }
     if io_flag(args,names,"x",std.u64.MAX,false) { model_add(mut fit,"x",design.clone()) }
     if io_flag(args,names,"y",std.u64.MAX,false) { model_add(mut fit,"y",frame.items[0].clone()) }
     if io_flag(args,names,"model",std.u64.MAX,true) {

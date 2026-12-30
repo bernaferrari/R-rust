@@ -1,0 +1,129 @@
+namespace rblood
+
+// Expected Fisher information of a two-group proportional odds model.
+// A category probability depends on its two adjacent cutpoints. Eliminate
+// the tridiagonal nuisance block directly, without sampling contingency
+// tables or forming an inverse.
+priv fn ordinal_power(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let vals: Vec<f64> = [std.f64.NAN,std.f64.NAN,0.05,std.f64.NAN]
+    let keys:Vec<str> = ["n","delta","sig.level","power"]
+    let positions:Vec<u64> = [0,5,7,8]
+    let missing:u64=4
+    for j in 0..4 {
+        if argument(names,keys[j],positions[j]) is .Some(i) {
+            if args[i].kind==.Null { vals[j]=std.f64.NAN }
+            else {
+                if !args[i].is_numeric() || args[i].len()!=1 || !plot_number(args[i],0).is_finite() {
+                    fail Error {message:"invalid '${keys[j]}'"}
+                }
+                vals[j]=args[i].numeric_at(0)
+            }
+        }
+        if vals[j].is_nan() {
+            if missing<4 { fail Error {message:"exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL"} }
+            missing=j
+        }
+    }
+    if missing==4 { fail Error {message:"exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL"} }
+    let n=vals[0]
+    let delta=vals[1]
+    let alpha=vals[2]
+    let target=vals[3]
+    let ratio=io_number(args,names,"alloc_ratio",2,1.0)
+    let mu=io_number(args,names,"mu",6,0.0)
+    let alt=io_string(args,names,"alternative",10,"two.sided")
+    if !(ratio>0.0 && ratio.is_finite()) || (missing!=2 && !(alpha>0.0 && alpha<1.0)) || (missing!=3 && !(target>0.0 && target<1.0)) { fail Error {message:"invalid allocation or significance level"} }
+    if io_string(args,names,"link",9,"logit")!="logit" || io_number(args,names,"blocks",3,1.0)!=1.0 ||
+       !(alt is "two.sided" | "less" | "greater") {
+        fail Error {message:"expected a two-sample logit design"}
+    }
+    if argument(names,"alloc_ratio",2) is .Some(i) && args[i].len()!=1 { fail Error {message:"expected a two-sample design"} }
+    let prob = Value {}
+    if argument(names,"prob",1) is .Some(i) { prob=args[i].clone() }
+    if missing!=0 && n<2.0 { fail Error {message:"invalid 'n'"} }
+    if missing!=3 {
+        if missing==1 && target<alpha { fail Error {message:"target power below significance level"} }
+        // Select the first crossing, since Wald power for a fixed number
+        // of categories can decrease at very large shifts.
+        let low: f64 = 0.0
+        let high: f64 = if missing==0 { 2.0 } else if missing==1 { 0.125 } else { 1.0-1e-12 }
+        let searching=true
+        let sign: f64 = if alt=="less" { -1.0 } else { 1.0 }
+        for _ in 0..90 {
+            let mid=if searching { high } else if missing==0 { ((low+high)/2.0).floor() } else { (low+high)/2.0 }
+            if missing==0 { n=mid }
+            if missing==1 { delta=mu+mid*sign }
+            if missing==2 { alpha=mid }
+            let p=ordinal_probability(n,delta,alpha,mu,ratio,alt,prob)?
+            if p>=target { high=mid; searching=false }
+            else {
+                low=mid
+                if searching {
+                    if missing==2 || (missing==0 && high>=1048576.0) || (missing==1 && high>=20.0) {
+                        fail Error {message:"power target cannot be reached"}
+                    }
+                    high *= if missing==0 { 2.0 } else { 1.25 }
+                }
+            }
+            if !searching && high-low <= (if missing==0 { 1.0 } else { 1e-9 }) { break }
+            if !searching && missing==0 && high==2.0 { break }
+        }
+        if missing==0 { n=high }
+        if missing==1 { delta=mu+high*sign }
+        if missing==2 { alpha=high }
+    }
+    let power=if missing==3 { ordinal_probability(n,delta,alpha,mu,ratio,alt,prob)? } else { target }
+    Value {kind:.List,classes:["power.htest"],names:["n","delta","sig.level","power","alternative","method"],
+        items:[number(n),number(delta),number(alpha),number(power),string(alt),string("Two-sample proportional odds test")]}
+}
+
+priv fn ordinal_probability(n:f64,delta:f64,alpha:f64,mu:f64,ratio:f64,alt:str,distribution:Value) -> f64 fails { Error } {
+    let prob=if distribution.kind==.Null { Vec.filled(checked_count(n)?,1.0) } else { distribution.nums.clone() }
+    let cells=prob.len()
+    let total: f64 = 0.0
+    for p in prob {
+        if !(p>0.0 && p.is_finite()) { fail Error {message:"invalid 'prob'"} }
+        total+=p
+    }
+    if cells<2 || !total.is_finite() { fail Error {message:"invalid 'prob'"} }
+    let diag=Vec.filled(cells,0.0f64)
+    let lower=Vec.filled(cells,0.0f64)
+    let cross=Vec.filled(cells,0.0f64)
+    let info: f64 = 0.0
+    for treated in [false,true] {
+        let mass=if treated { ratio*n } else { n }
+        let odds=if treated { delta.exp() } else { 1.0 }
+        let sum: f64 = 0.0
+        let prev: f64 = 0.0
+        for j in 0..cells {
+            sum+=prob[j]
+            let next=if j+1==cells { 1.0 } else { sum/(sum+odds*(total-sum)) }
+            if !(next>prev) { fail Error {message:"singular ordinal model"} }
+            let a=prev*(1.0-prev)
+            let b=next*(1.0-next)
+            let d=if treated { a-b } else { 0.0 }
+            let w=mass/(next-prev)
+            info+=w*d*d
+            diag[j]+=w*b*b
+            cross[j]+=w*d*b
+            if j>0 {
+                diag[j-1]+=w*a*a
+                lower[j]-=w*a*b
+                cross[j-1]-=w*d*a
+            }
+            prev=next
+        }
+    }
+    for j in 0..(cells-1) {
+        if diag[j]<=0.0 { fail Error {message:"singular ordinal model"} }
+        info-=cross[j]*cross[j]/diag[j]
+        let f=lower[j+1]/diag[j]
+        diag[j+1]-=f*lower[j+1]
+        cross[j+1]-=f*cross[j]
+    }
+    let shift=(delta-mu)*info.max(0.0).sqrt()
+    let z=normal_quantile(if alt=="two.sided" { alpha/2.0 } else { alpha })
+    let power=if alt=="less" { normal_log_tail(z-shift).exp() } else if alt=="greater" { normal_log_tail(z+shift).exp() }
+        else { normal_log_tail(z+shift).exp()+normal_log_tail(z-shift).exp() }
+    power
+}

@@ -18,6 +18,34 @@ priv fn normalize(text: str) -> str {
     out
 }
 
+// Match normalize_error_output in scripts/conformance_parity.sh.
+// Keep the call and message intact. Rscript can wrap a long diagnostic,
+// append the call stack and report termination outside the R condition.
+priv fn normalize_diagnostic(text: str) -> str {
+    let result = ""
+    let pending = ""
+    for line in normalize(text).split("\n") {
+        if !pending.is_empty() && (line.starts_with(" ") || line.starts_with("\t")) {
+            pending.push(" ")
+            pending.push(line.trim())
+            continue
+        }
+        if !pending.is_empty() { result.push("$pending\n"); pending = "" }
+        if line.starts_with("Error in ") && line.ends_with(" :") { pending = line.clone(); continue }
+        if line.starts_with("Calls:") || line=="Execution halted" { continue }
+        result.push("$line\n")
+    }
+    result.push(pending)
+    normalize(result)
+}
+
+test "diagnostic normalization preserves attribution and message differences" {
+    let wrapped = "Error in f(x) : \n  invalid x\nCalls: main -> f\nExecution halted\n"
+    assert normalize_diagnostic(wrapped)==normalize_diagnostic("Error in f(x) : invalid x\n")
+    assert normalize_diagnostic(wrapped)!=normalize_diagnostic("Error in g(x) : invalid x\n")
+    assert normalize_diagnostic(wrapped)!=normalize_diagnostic("Error in f(x) : invalid y\n")
+}
+
 @derive(Copy)
 priv struct Totals {
     passed: u64 = 0
@@ -52,9 +80,10 @@ priv fn suite(mut totals: Totals, errors: bool, prefix: str) needs { std.sys.Fs,
         let outcome = if result.is_err() != errors { "status" }
             else if actual == expected { "exact" }
             else if normalize(actual) == normalize(expected) { "normalized" }
+            else if errors && normalize_diagnostic(actual)==normalize_diagnostic(expected) { "diagnostic" }
             else { "different" }
         if outcome == "exact" { totals.exact += 1 }
-        if outcome is "normalized" | "exact" { totals.passed += 1 }
+        if outcome is "normalized" | "diagnostic" | "exact" { totals.passed += 1 }
         else { totals.failed += 1 }
         std.sys.Stdio.write_out("$outcome\t$path\n")?
     }

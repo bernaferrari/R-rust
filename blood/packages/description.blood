@@ -7,7 +7,7 @@ priv const PACKAGE_LIBRARY: str = "/rport/builtin-library"
 priv const PACKAGE_COMPAT_VERSION: str = "4.7.0"
 
 priv fn standard_packages() -> Vec<str> {
-    ["base","compiler","datasets","grDevices","graphics","grid","Matrix","methods","parallel","splines","stats","stats4","tcltk","tools","utils"]
+    ["base","compiler","datasets","grDevices","graphics","grid","MASS","Matrix","methods","nlme","parallel","splines","stats","stats4","survival","tcltk","tools","utils"]
 }
 
 priv fn package_identifier(pkg: str) -> bool {
@@ -32,7 +32,17 @@ priv fn package_library_setup(mut s: Runtime) fails { Error } {
         if entry_id(s.heap.files,root).is_some() {
             if !directory_exists(s.heap.files,root) || entry_id(s.heap.files,"$root/DESCRIPTION").is_some() { continue }
         } else { let _ = add_entry(mut s.heap.files,root,FileEntry { directory: true, mode: 493 }) }
-        let description = "Package: $pkg\nVersion: $PACKAGE_COMPAT_VERSION\nTitle: $pkg functions provided by the Blood interpreter\n"
+        let version = match pkg {
+            "MASS" => "7.3-66"
+            "nlme" => "3.1-173"
+            "survival" => "3.8-13"
+            _ => PACKAGE_COMPAT_VERSION.clone()
+        }
+        let description = "Package: $pkg\nVersion: $version\nTitle: $pkg functions provided by the Blood interpreter\n"
+        if pkg=="nlme" {
+            description="Package: $pkg\nVersion: $version\nTitle: Linear and Nonlinear Mixed Effects Models\nAuthor: José Pinheiro, Douglas Bates, R Core Team\nURL: https://svn.r-project.org/R-packages/trunk/nlme/\nDate: 2026-12-07\nLicense: GPL (>= 2)\n"
+        }
+        description.push("Priority: ${standard_priority(pkg)}\n")
         file_cat(mut s.heap.files,std.path.join(root,"DESCRIPTION"),description,false)?
         if pkg == "datasets" {
             let data_dir = std.path.join(root,"data")

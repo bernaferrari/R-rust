@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn cran_name(name: str) -> bool {
-    name is "contrib.url" | "findCRANmirror" | "CRAN_package_db" | "CRAN_check_results" | "CRAN_check_details" |
+    name is "standard_package_names" | "summarize_CRAN_check_status" | "contrib.url" | "findCRANmirror" | "CRAN_package_db" | "CRAN_check_results" | "CRAN_check_details" |
         "CRAN_check_issues" | "CRAN_aliases_db" | "CRAN_archive_db" | "CRAN_authors_db" | "CRAN_current_db" |
         "CRAN_rdxrefs_db" | "CRAN_baseurl_for_src_area" | "CRAN_baseurl_for_web_area" | ".get_CRAN_repository_URL"
 }
@@ -34,6 +34,17 @@ priv fn cran_mirror(s: Runtime, area: str) -> str fails { Error } {
 }
 
 priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="standard_package_names" {
+        let _=match_evaluated([],args,names)?
+        let base=Value {kind:.Character}
+        let recommended=Value {kind:.Character}
+        for pkg in standard_packages() {
+            if standard_priority(pkg)=="base" { base.strings.push(pkg.clone()) }
+            else { recommended.strings.push(pkg.clone()) }
+        }
+        return Value {kind:.List,names:["base","recommended"],items:[base,recommended]}
+    }
+    if name=="summarize_CRAN_check_status" { return cran_summary(mut s,env,args,names)? }
     if name=="contrib.url" {
         let .Some(i)=argument(names,"repos",0) else { fail Error { message:"missing 'repos'" } }
         let kind=if argument(names,"type",1) is .Some(j) { args[j].clone() } else { s.options.lookup("pkgType") ?? string("source") }
@@ -69,6 +80,13 @@ priv fn cran_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, name
     }
     let url = cran_mirror(s,if path.starts_with("src/") { "SRC" } else { "WEB" })?
     let bytes = download_body(s.heap.files,if url.ends_with("/") { "$url$path" } else { "$url/$path" })?
+    // The compressed catalog can exceed the guest vector limit. Bound the
+    // backing stream separately, leaving all R object allocation limits intact.
+    if bytes.len()>=2 && bytes[0]==31 && bytes[1]==139 {
+        bytes=std.compress.gzip.decompress(bytes,128*1024*1024) catch {
+            err => fail Error {message:"invalid CRAN database: $err"}
+        }
+    }
     let db = package_decode_rds(mut s,move bytes)?
     if name == "CRAN_package_db" && !db.classes.contains("data.frame") {
         return invoke_values(mut s,env,Value { kind: .Builtin,strings: ["as.data.frame"] },[db,logical(false)],["","stringsAsFactors"])?

@@ -210,6 +210,7 @@ priv fn pack_matrix_data(mut s:Runtime,m:Value,sparse:Option<bool>,diag:bool,gen
 }
 
 priv fn matrix_constructor(mut s:Runtime, name:str, args:Vec<Value>, names:Vec<str>) -> Value fails { Error } {
+    if name==".drop0" { return drop_matrix_zeros(mut s,args,names)? }
     if name==".sparseMatrix" { return sparse_constructor(mut s,args,names)? }
     if name==".Diagonal" {
         let slots=match_evaluated(["n","x","names"],args,names)?
@@ -360,4 +361,51 @@ test "binding and coercion preserve Matrix entries and axis labels" {
     let s = Session.new()
     let _ = s.run("library(Matrix);m <- matrix(1:6,2L,dimnames=list(NULL,letters[1:3])); a <- Matrix(m); b <- cbind2(a,a); stopifnot(identical(cbind(a,a),b),identical(colnames(as.matrix(b)),rep(letters[1:3],2)),all(as.matrix(b)==cbind(m,m)))")?
     let _ = s.run("stopifnot(identical(median(as(m,'denseMatrix')),median(m)),identical(as.vector(as(m,'dgCMatrix')),as.numeric(m)))")?
+}
+
+// Remove explicit zeros from the stored triangle or general compressed
+// columns. Keep missing entries and update the pointers after every column.
+priv fn drop_matrix_zeros(mut s: Runtime,args:Vec<Value>,names:Vec<str>) -> Value fails { Error } {
+    let slots=match_evaluated(["x","tol","is.Csparse","give.Csparse"],args,names)?
+    let .Some(index)=slots[0] else { fail Error {message:"missing matrix"} }
+    let tol=if slots[1] is .Some(i) { args[i].numeric_at(0) } else { 0.0 }
+    if !(tol>=0.0) { fail Error {message:"invalid tolerance"} }
+    let obj=args[index].clone()
+    if !obj.s4 || !obj.attrs.contains("p") {
+        let data=if obj.s4 { unpack_matrix(obj)? } else { obj.clone() }
+        obj=pack_matrix_data(mut s,data,.Some(true),false,true)?
+    }
+    let .Some(x)=obj.attrs.lookup("x") else { return obj }
+    let p=obj.attrs.lookup("p") ?? Value {}
+    let rows=obj.attrs.lookup("i") ?? Value {}
+    if p.len()==0 || x.len()!=rows.len() || sparse_coordinate(p,0)?!=0 || sparse_coordinate(p,p.len()-1)?!=x.len() {
+        fail Error {message:"invalid compressed matrix"}
+    }
+    let kept=Value {kind:x.kind}
+    let indices=Value {kind:.Integer}
+    let pointers=Value {kind:.Integer,nums:[0.0]}
+    let start:u64=0
+    for j in 1..p.len() {
+        let end=sparse_coordinate(p,j)?
+        if end<start || end>x.len() { fail Error {message:"invalid matrix column pointer"} }
+        for k in start..end {
+            if x.is_na(k) { append_na(mut kept) }
+            else if x.numeric_at(k).abs()<=tol { continue }
+            else { kept.nums.push(x.numeric_at(k)) }
+            indices.nums.push(rows.numeric_at(k))
+        }
+        pointers.nums.push(kept.len().to_f64())
+        start=end
+    }
+    obj.attrs.insert("x",move kept)
+    obj.attrs.insert("i",move indices)
+    obj.attrs.insert("p",move pointers)
+    if obj.attrs.contains("factors") { obj.attrs.insert("factors",Value {kind:.List}) }
+    obj
+}
+
+test "sparse spline designs and drop0 preserve values, missing observations and shape" {
+    let s=Session.new()
+    let _=s.run("library(splines); library(Matrix); A <- splineDesign(1:15,4:12,sparse=TRUE); stopifnot(all(as.matrix(A)==splineDesign(1:15,4:12))); B <- drop0(zapsmall(6*A)); stopifnot(all(as.matrix(B)==round(6*as.matrix(A))))")?
+    let _=s.run("x <- sparseMatrix(i=1:4,j=c(1L,1L,2L,3L),x=c(0,2,0.01,NA)); y <- drop0(x,tol=0.1); stopifnot(identical(y@p,c(0L,1L,1L,2L)), identical(y@i,c(1L,3L)), is.na(y@x[2]))")?
 }

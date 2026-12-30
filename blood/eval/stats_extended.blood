@@ -1600,7 +1600,18 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                     prev_px = px; prev_py = py
                 }
             }
-            return step_closure(mut s, Value { kind: .Double, nums: kx }, Value { kind: .Double, nums: ky }, false, true)?
+            let draw=io_flag(args,names,"plot.it",2,true)
+            if draw {
+                let yy=Vec.from_fn<f64>(kx.len()) { i => ky[i+1] }
+                let bounds=Value {kind:.Double,nums:[0.0,1.0]}
+                let chart: Vec<Value> = [Value {kind:.Double,nums:kx.clone()},Value {kind:.Double,nums:yy},bounds.clone(),bounds,
+                    string(io_string(args,names,"xlab",3,"Cumulative probabilities for x")),
+                    string(io_string(args,names,"ylab",4,"Cumulative probabilities for y")),
+                    string(io_string(args,names,"main",5,"P-P plot"))]
+                let _=graphics_builtin(mut s.device,mut s.heap.files,"plot",chart,["x","y","xlim","ylim","xlab","ylab","main"])?
+            }
+            s.visible=!draw
+            return step_closure(mut s,Value {kind:.Double,nums:kx},Value {kind:.Double,nums:ky},false,false)?
         }
         "rfree1way" => {
             let n = internal_natural(args[0])?
@@ -1706,8 +1717,8 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             s.visible=false
             return graphics_builtin(mut s.device,mut s.heap.files,"abline",line,labels)?
         }
-        "free1way" => fail Error { message: "no applicable method for 'free1way' applied to an object of class \"NULL\"" }
-        "power.free1way.test" => fail Error { message: "exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL" }
+        "free1way" => return ordinal_fit(mut s,env,args,names)?
+        "power.free1way.test" => return ordinal_power(args,names)?
         "arima0.diag" => {
             fail Error { message: "'arima0.diag' is defunct.\nSee help(\"Defunct\")" }
         }

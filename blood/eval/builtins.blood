@@ -115,6 +115,10 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
     if args.is_empty() && name is "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "ceiling" | "abs" {
         fail Error {message:"0 arguments passed to '$name' which requires 1"}
     }
+    if name is "Sys.getlocale" | "Sys.setlocale" {
+        let key=io_string(args,names,"category",0,"LC_ALL")
+        if key is "LC_CTYPE" | "LC_MESSAGES" | "LC_ALL" { return session_locale(mut s,name,key,args,names) }
+    }
     if name is "summary" | "summary.lm" | "summary.aov" | "summary.mlm" &&
         !args.is_empty() && args[0].classes.contains("lm") && !args[0].classes.contains("glm") && perfect_linear_fit(args[0]) {
         signal(mut s,"warning","essentially perfect fit: summary may be unreliable")?
@@ -1080,7 +1084,11 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             else if args[0].len() == 0 || args[1].len() == 0 { 0u64 }
             else { std.num.max(args[0].len(), args[1].len()) }
         if !ordered && args.len() == 2 && (name is "==" | "!=") {
-            if args[0].classes.contains("factor") && args[1].classes.contains("factor") {
+            // Ops.factor converts its left factor to labels first. For
+            // a scalar this enables the right factor's character fast path
+            // unless one of its levels represents NA.
+            if args[0].classes.contains("factor") && args[1].classes.contains("factor") &&
+                !(args[0].len()==1 && args[1].missing_level.is_none()) {
                 let l1 = args[0].levels.clone()
                 let l2 = args[1].levels.clone()
                 let same = l1.len() == l2.len()
@@ -1620,6 +1628,9 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
             return result
         }
         .Graphics => {
+            if name is "densCols" | "smoothScatter" { return density_scatter(mut s,env,name,args,names)? }
+            if name==".scatterPairs" { return scatter_pairs(mut s,env,args,names)? }
+            if name==".labRamp" { return lab_ramp(args)? }
             if name=="par" && !(args.len()==1 && args[0].kind==.List) {
                 let filtered: Vec<Value> = []
                 let tags: Vec<str> = []

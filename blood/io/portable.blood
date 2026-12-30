@@ -60,7 +60,7 @@ priv fn connection_summary(fs: Files, x: Value) -> Value fails { Error } {
         let id = handle(fs,x)?
         let c = fs.connections[id]
         desc = c.path.clone()
-        class = x.classes.get_cloned(0) ?? "file"
+        class = if c.codec=="url" { "url-libcurl" } else { x.classes.get_cloned(0) ?? "file" }
         mode = c.mode.clone()
         open = c.entry.is_some()
         text = !c.raw && !mode.contains("b")
@@ -98,7 +98,7 @@ priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec
     if name is "download.file" | "curlGetHeaders" { return download_operation(mut s,name,args,names)? }
     if name == "nsl" {
         let slot = match_evaluated(["hostname"],args,names)?
-        return guest_nsl(lookup_option(args,slot[0],Value {}))?
+        return guest_nsl(s.heap.files,lookup_option(args,slot[0],Value {}))?
     }
     if name is "system" | "system2" { return system_command(mut s,name,args,names)? }
     if name == "file.choose" { return choose_file(mut s,args,names)? }
@@ -106,7 +106,9 @@ priv fn portable_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec
     if name == "capabilities" { return guest_capabilities(args) }
     if name == "Sys.localeconv" { return guest_locale() }
     if name == "l10n_info" {
-        return Value { kind: .List,names: ["MBCS","UTF-8","Latin-1","codeset"],items: [logical(true),logical(true),logical(false),string("UTF-8")] }
+        let utf8=s.ctype_locale!="C"
+        return Value { kind: .List,names: ["MBCS","UTF-8","Latin-1","codeset"],
+            items: [logical(utf8),logical(utf8),logical(false),string(if utf8 { "UTF-8" } else { "ASCII" })] }
     }
     if name == "R.home" {
         package_library_setup(mut s)?

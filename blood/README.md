@@ -400,6 +400,22 @@ header lines as strings and the body as bytes. `url`, `curlGetHeaders` and
 `download.file` resolve the same registered responses. Redirects can target
 another registered URL. Live HTTP, TLS and request negotiation are unavailable.
 
+Use `--http-cache DIR` to preload captured responses. Each nonempty line in
+`DIR/index.tsv` contains a URL, HTTP status and optional server address
+separated by tabs. Entries start at one and read sibling files named
+`1.headers`, `1.body`, and so on. Header files are UTF-8 and bodies are
+binary. The index cannot specify host file paths. The guest resolves only
+registered addresses and can exchange HTTP/1.0 HEAD and GET requests for
+captured HTTP resources through the legacy socket API. The optional
+[capture script](migration/capture-http.sh) fetches public test inputs
+outside the evaluator. Use a fresh directory and keep it to repeat a run.
+
+The guest starts with UTF-8 character handling. To enable message lookup,
+import a catalog into `/rport/share/locale/LANG/LC_MESSAGES/DOMAIN.mo`
+or the corresponding `.po` path. For example, GNU R's French base catalog
+uses `fr/LC_MESSAGES/R-base.po`. The reader supports both byte orders for
+compiled catalogs, language preferences and plural expressions.
+
 `tools::CRAN_package_db()` and the CRAN check and source metadata readers
 accept a guest `file://` mirror or registered responses. Set `R_CRAN_WEB` and
 `R_CRAN_SRC` to override the CRAN repository in `options(repos = ...)`.
@@ -464,13 +480,25 @@ golden when present. Each line reports the outcome and fixture path. The last
 line reports the totals. A wrong success or failure status always fails.
 `exact` requires identical bytes after joining output, diagnostics and the
 formatted error. `normalized` permits carriage returns, trailing ASCII
-whitespace and trailing blank lines. The verifier exits 1 if any case
+whitespace and trailing blank lines. For expected errors only, `diagnostic`
+also applies the shared conformance script’s rules for wrapped error text,
+call stacks and the Rscript termination line. The error call and message
+must still agree. The verifier exits 1 if any case
 fails. A prefix that matches nothing exits 2.
 
 Keep raw output, exit status, diagnostics and the toolchain version when
 comparing implementations. Compare the same fixtures and explicit seeds
 before interpreting timing measurements. The verifier includes parsing,
 fixture reads and comparison overhead.
+
+## Recommended packages and data
+
+The CLI mounts the [bundled data](assets/recommended/SOURCES.md) from
+`assets/recommended` when run in this directory or from the repository
+root. Selected routines and datasets from MASS, Matrix, nlme and survival
+are available. These packages have partial coverage. For example, the
+conditional logistic fit handles stratified binary outcomes, and the
+ordinal model and power calculations cover two unblocked groups.
 
 ## Known limits
 

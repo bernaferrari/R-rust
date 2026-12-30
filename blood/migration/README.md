@@ -2,63 +2,83 @@
 
 ## Current validation
 
-Blood 0.0.25 passed `blood check --all-errors` and all three release builds.
-All 718 unit tests passed, with 617 executed and 101 cached. The CLI accepted
-commands at browser stops and showed the updated local variable after
-stepping. Lint reported 126 warnings and no errors. Of those warnings, 104
-concern public embedding APIs without CLI callers, 15 concern cloning in loops and seven concern error handling.
+Blood 0.0.25 passed `blood check --all-errors` and built the CLI,
+upstream driver and verifier in release mode. All 749 tests passed, with
+632 executed and 117 cached. Lint reported 123 warnings
+and no errors. Of those warnings, 101 concern public APIs without CLI
+callers, 15 concern cloning in loops and seven concern error handling.
+The interactive debugger stopped, accepted a local assignment, stepped and
+returned the updated result. Line chart and heatmap PNGs were byte-identical
+to the prior render. The [density plot](../examples/density.R) exercises
+the new scatter smoother and Lab palette.
 
-The verifier matched **1,307 of 1,309** unmodified conformance cases.
-1,211 matched byte for byte and 96 matched after whitespace normalization.
-Two fixtures still differ.
+The verifier matched **1,309 of 1,309** unchanged conformance cases.
 
-- `532_factor_group_generic_ops` expects a comparison between factors with
-  different level sets to return FALSE. Like GNU R's `Ops.factor`, Blood raises
-  an error for that comparison.
-- `error_cases/089_constr_optim_infeasible` has the expected error and call.
-  The golden wraps the diagnostic and includes an extra `Execution halted`
-  line that the other error fixtures omit.
+- 1,212 matched byte for byte, including `532_factor_group_generic_ops`.
+  R compares a scalar left factor as a character label against the right
+  factor when its levels contain no missing value. Longer factors still
+  require compatible level sets.
+- 96 matched after whitespace normalization.
+- One expected error, `089_constr_optim_infeasible`, matched after the
+  [shared diagnostic normalization](../../scripts/conformance_parity.sh)
+  joined a wrapped message and removed the Rscript termination line.
+  The verifier reports this separately and checks the call and message.
 
-An earlier standalone CLI run completed 106 of 110 runtime fixture scripts and 48 of 69
-upstream scripts with exit status zero. Five of the latter exited early on
-offline checks, including the CRAN mirror probe. The CLI ran without a
-preloaded harness and with a 28-second timeout per script. These counts
-measure exit status only. The local R checkout was at `d4cc5d9`.
+The [runtime runner](runtime.sh) supplied the bytecode, LOESS and BFGS
+inputs for all **110 runtime fixtures**. Each exited with status zero.
 
-All **68 of 68** top-level R scripts in the [pinned corpus](../../tests/upstream-r/README.md)
-at GNU R revision `bac583951` returned status zero. Both `reg-tests-1d.R` and
-`reg-tests-1e.R` reached their final timing summaries. The [runner](upstream.sh)
-starts a separate session for each unmodified script and saves stdout and
-stderr. It imports the pinned fixtures, graphics and statistics demos,
-base manuals, TeX files and license into the guest filesystem. The
-[Blood driver](../upstream.blood) supplies the timing and GC prelude for
-`gct-foot.R` and registers a guest command for `test-system.R`. The CLI
-allows 25 million evaluator steps per script.
+All **68 top-level scripts** in the [pinned corpus](../../tests/upstream-r/README.md)
+at revision `bac583951` returned zero in isolated sessions. This checks
+exit status. It does not compare complete output or guarantee that every
+optional block ran. In particular, `tools:::checkAPI()` checks the guest
+routine registry and arities, without auditing C headers or manuals.
 
-This count measures exit status. Nine scripts take their own early exits
-when features or prerequisites are unavailable.
+Eight of the nine previously observed early exits now reach the end with
+their prerequisites supplied.
 
-- The offline guest exits `CRANtools.R`, `internet.R`, `internet2.R`,
-  `libcurl.R` and `sockets.R` at their network checks.
-- `reg-examples3.R` requires MASS. `PCRE.R` stops before the JIT cases.
-- `reg-translation.R` and `reg-encodings.R` require translation support
-  or specific locale settings.
+- `internet.R`, `internet2.R`, `sockets.R`, `libcurl.R` and `CRANtools.R`
+  use captured public HTTP responses, including a compressed package
+  index, a real 404 and CRAN check databases. These tests exercise the
+  guest URL, download and socket APIs. Transport, DNS and TLS remain
+  outside the interpreter.
+- `reg-examples3.R` loads MASS, survival and Matrix. Selected recommended
+  package routines, datasets and examples are available. The bundled
+  introductory examples differ from the complete GNU R package manuals.
+- `reg-translation.R` uses French and German source catalogs. The UTF-8
+  guest also reaches the last assertions of `reg-encodings.R`.
 
-Other scripts also have conditional sections. A zero exit does not establish
-output equivalence. In particular, `tools:::checkAPI()` checks the guest's
-registered routines and arities. GNU R's C header and manual audit remains
-outside that check.
+`PCRE.R` exits at its native JIT check. Blood's portable regex engine
+reports that capability as unavailable. [Portable regex checks](regex.R)
+exercise the guarded patterns on large inputs and check match positions
+and replacements. They do not measure JIT performance.
 
-Run the pinned set from the Blood package with a local GNU R checkout
-at `../r-source` or set `R_SOURCE` to its location.
+### Reproducing the runs
+
+Run from the Blood package with a local GNU R source tree at `../r-source`
+or set `R_SOURCE`. The [capture step](capture-http.sh) uses curl to fetch
+public fixtures into a new directory. Keep that directory to repeat the
+same run offline. Omit `R_HTTP_CACHE` to run without those responses.
+The five network scripts will then take their offline exits.
 
 ```sh
 work=$(mktemp -d)
 blood build --release -o "$work/rblood"
 blood build rblood.upstream.main --release -o "$work/driver"
-RBLOOD="$work/rblood" RBLOOD_DRIVER="$work/driver" \
-  sh migration/upstream.sh "$work/results"
+blood build rblood.verify.main --release -o "$work/verify"
+"$work/verify" > "$work/conformance.tsv"
+export RBLOOD="$work/rblood" RBLOOD_DRIVER="$work/driver"
+sh migration/runtime.sh "$work/runtime"
+sh migration/capture-http.sh "$work/http"
+R_HTTP_CACHE="$work/http" sh migration/upstream.sh "$work/results"
+"$RBLOOD" migration/regex.R
 ```
+
+The [upstream runner](upstream.sh) imports the pinned fixtures, graphics
+and statistics demos, base manuals, selected tools pages, translations,
+TeX files and license into the guest filesystem. It saves stdout and
+stderr separately. The [Blood driver](../upstream.blood) supplies the GC
+prelude for `gct-foot.R` and the guest command for `test-system.R`.
+The CLI allows 25 million evaluator steps per upstream script.
 
 The upstream `utf8-regex.R` script completes, including named captures,
 matrix extraction and replacement. `utf8.R` exceeds the default five million
@@ -90,8 +110,7 @@ and ranks without allocating dense storage for billions of values. The
 LOESS prediction path checks the signed workspace limit before evaluating
 standard errors for large interpolation fits.
 
-Three additional runtime scripts completed in the CLI with their inputs
-provided. The bytecode copy-on-write contract needs `functions` loaded
+The bytecode copy-on-write contract needs `functions` loaded
 from `gnu-bytecode-string-literals.rds`. The compiled closure and LOESS
 generators need the guest directory `/home/r/crates/r-runtime/tests/fixtures`,
 with `loess-native-outputs-input.R` imported for LOESS. These runs only

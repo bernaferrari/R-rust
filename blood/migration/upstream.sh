@@ -16,13 +16,29 @@ run_script() {
     case "$1" in
         */gct-foot.R) "$helper" --gc "$1" ;;
         */test-system.R) "$helper" --system "$1" ;;
-        *) "$cli" --max-steps 25000000 \
+        *)
+            input=$1
+            set --
+            if [ -n "${R_HTTP_CACHE:-}" ]; then set -- --http-cache "$R_HTTP_CACHE"; fi
+            case "$input" in
+                */CRANtools.R)
+                    set -- "$@" --import "$source_tree/src/library/tools/man/CRANtools.Rd" /rport/builtin-library/tools/man/CRANtools.Rd
+                    if [ -n "${R_HTTP_CACHE:-}" ] && [ -f "$R_HTTP_CACHE/db/index.tsv" ]; then
+                        set -- "$@" --http-cache "$R_HTTP_CACHE/db"
+                    fi ;;
+            esac
+            "$cli" "$@" --max-steps 25000000 \
             --import-dir "$vendor" / \
             --import-dir "$source_tree/src/library/graphics/demo" /rport/builtin-library/graphics/demo \
             --import-dir "$source_tree/src/library/stats/demo" /rport/builtin-library/stats/demo \
             --import-dir "$source_tree/src/library/base/man" /rport/builtin-library/base/man \
+            --import "$source_tree/src/library/tools/man/testInstalledPackage.Rd" /rport/builtin-library/tools/man/testInstalledPackage.Rd \
             --import-dir "$source_tree/share/texmf" /rport/share/texmf \
-            --import "$source_tree/doc/COPYING" /rport/doc/COPYING "$1" ;;
+            --import "$source_tree/src/library/base/po/R-fr.po" /rport/share/locale/fr/LC_MESSAGES/R-base.po \
+            --import "$source_tree/src/library/base/po/fr.po" /rport/share/locale/fr/LC_MESSAGES/R.po \
+            --import "$source_tree/src/library/base/po/R-de.po" /rport/share/locale/de/LC_MESSAGES/R-base.po \
+            --import "$source_tree/src/library/stats/po/R-de.po" /rport/share/locale/de/LC_MESSAGES/R-stats.po \
+            --import "$source_tree/doc/COPYING" /rport/doc/COPYING "$input" ;;
     esac
 }
 failed=0

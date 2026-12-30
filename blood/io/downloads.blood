@@ -9,10 +9,10 @@ priv struct GuestResponse {
 }
 
 pub fn Session.register_url(mut session: Session, url: str, status: i64, move headers: Vec<str>, move body: Vec<u8>) fails { Error } {
-    if !web_url(url) || status < 100 || status > 599 || body.len() > MAX_LENGTH {
+    if !web_url(url) || status < 100 || status > 599 || http_host(url).is_empty() || body.len() > 32*1024*1024 {
         fail Error { message: "invalid URL response" }
     }
-    session.runtime.heap.files.responses.insert(url.clone(),GuestResponse { status,headers,body })
+    session.runtime.heap.files.responses.insert(http_key(url),GuestResponse { status,headers,body })
 }
 
 priv fn web_url(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
@@ -28,7 +28,7 @@ priv fn response_for(fs: Files, url: str, follow: bool) -> GuestResponse fails {
     let current = url.clone()
     let headers: Vec<str> = []
     for _ in 0..21 {
-        let .Some(response) = fs.responses.lookup(current) else { fail Error { message: "cannot open URL '$current'" } }
+        let .Some(response) = fs.responses.lookup(http_key(current)) else { fail Error { message: "cannot open URL '$current'" } }
         let location = ""
         for line in response.headers {
             if std.text.lower(line).starts_with("location:") { location = line[9..].trim().clone() }
@@ -50,7 +50,7 @@ priv fn response_for(fs: Files, url: str, follow: bool) -> GuestResponse fails {
 
 priv fn download_body(fs: Files, url: str) -> Vec<u8> fails { Error } {
     let response = response_for(fs,url,true)?
-    if response.status >= 400 { fail Error { message: "cannot open URL '$url': HTTP status ${response.status}" } }
+    if response.status >= 400 { fail Error { message: "cannot open URL '$url'" } }
     response.body
 }
 

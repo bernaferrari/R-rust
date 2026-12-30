@@ -10,6 +10,7 @@ priv struct Files {
     links: Map<str, str> = Map.new()
     connections: Vec<Connection> = []
     programs: Map<str,GuestProgram> = Map.new()
+    addresses: Map<str,str> = Map.new()
     responses: Map<str,GuestResponse> = Map.new()
     variables: Map<str, str> = Map.new()
     pipe_output: str = ""
