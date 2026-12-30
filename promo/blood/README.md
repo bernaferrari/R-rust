@@ -1,8 +1,8 @@
 # R in Blood
 
-[Watch the 42-second film](R-in-Blood.mp4) · [English captions](R-in-Blood.vtt) · [Raw measurements](results.json)
+[Render the 42-second film locally](#render-the-film) · [English captions](R-in-Blood.vtt) · [Raw measurements](results.json)
 
-[![R in Blood, an R interpreter written in Blood](Cover.png)](R-in-Blood.mp4)
+![R in Blood, an R interpreter written in Blood](Cover.png)
 
 How much CPU time does it take to start R and fit a line? The film runs the same R code with the [Blood interpreter](../../blood/README.md) and GNU R. It uses all 32 cars in `mtcars`. Both programs printed the same intercept and slope to four decimal places, `37.2851` and `-5.3445`. In this model, an extra 1,000 pounds corresponds to about 5.34 fewer miles per gallon.
 
@@ -31,6 +31,8 @@ python3 promo/blood/measure.py target/blood-film/rblood "$(command -v Rscript)" 
 ```
 
 ## Render the film
+
+The full render writes `promo/blood/R-in-Blood.mp4`. Git ignores this local output.
 
 The renderer reads the checked-in measurements and uses the [project's film dependencies](../README.md#reproduce-the-film), Menlo on macOS and FFmpeg with libx264 and AAC. The animated knot is a projected 3D surface. [Pulse](pulse.py) synthesizes the original stereo score locally. The MP4 includes optional English subtitles.
 
