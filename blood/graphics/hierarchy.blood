@@ -1,0 +1,87 @@
+namespace rblood
+
+// Negative entries name leaves and positive entries refer to previous
+// merge rows. Validate references before opening the new graphics page.
+priv fn draw_hierarchy(mut d:PlotSurface, mut files:Files, args:Vec<Value>, names:Vec<str>) -> Value fails {Error} {
+    if args.is_empty() {fail Error {message:"missing cluster tree"}}
+    let tree=args[0]
+    let order=model_field(tree,"order")?
+    let merge=model_field(tree,"merge")?
+    let heights=model_field(tree,"height")?
+    let n=order.len()
+    if n<2 || n>MAX_LENGTH/2 || !order.is_numeric() || !heights.is_numeric() || !merge.is_numeric() ||
+        heights.len()!=n-1 || merge.dim!=[n-1,2] || merge.len()!=2*(n-1) {
+        fail Error {message:"invalid clustering tree"}
+    }
+    let labels=if argument(names,"labels",1) is .Some(i) {args[i].clone()} else {Value {}}
+    if labels.kind==.Null {labels=package_field(tree,"labels")}
+    let show_labels=labels.kind!=.Logical || condition_true(labels)?
+    if labels.kind==.Logical {labels=Value {}}
+    if labels.len()!=0 && labels.len()!=n {fail Error {message:"invalid dendrogram labels"}}
+    let hang=io_number(args,names,"hang",2,0.1)
+    let scale=io_number(args,names,"cex",std.u64.MAX,1.0)
+    if !hang.is_finite() || !scale.is_finite() || scale<=0.0 {fail Error {message:"invalid dendrogram scale"}}
+    let positions=Vec.filled(2*n-1,0.0f64)
+    let level=Vec.filled(2*n-1,0.0f64)
+    let used=Vec.filled(2*n-1,false)
+    let children:Vec<u64>=[]
+    let bounds=AxisRange {low:0.0,high:0.0}
+    for i in 0..n {
+        let leaf=order.numeric_at(i)
+        if order.is_na(i) || !leaf.is_finite() || leaf!=leaf.trunc() || leaf<1.0 || leaf>n.to_f64() || positions[leaf.to_u64()-1]!=0.0 {
+            fail Error {message:"invalid leaf order"}
+        }
+        positions[leaf.to_u64()-1]=(i+1).to_f64()
+    }
+    for i in 0..(n-1) {
+        let h=heights.numeric_at(i)
+        if heights.is_na(i) || !h.is_finite() {fail Error {message:"invalid merge height"}}
+        wider(mut bounds,h)
+        for row in [i,i+n-1] {
+            if merge.is_na(row) {fail Error {message:"missing child in merge matrix"}}
+            let j=cut_node(merge.numeric_at(row),n,i)?
+            if used[j] {fail Error {message:"duplicate child in merge matrix"}}
+            used[j]=true
+            children.push(j)
+            positions[n+i]+=positions[j]*0.5
+        }
+        level[n+i]=h
+    }
+    let span=if bounds.high>bounds.low {bounds.high-bounds.low} else {1.0}
+    if hang>=0.0 {
+        for k in 0..children.len() {
+            let j=children[k]
+            if j<n {
+                level[j]=level[n+k/2]-span*hang
+                wider(mut bounds,level[j])
+            }
+        }
+    }
+    if show_labels {bounds.low-=0.09*span}
+    let color=plot_color(args,names,"col",0,"black")?
+    let line=plot_width(args,names)?
+    start_plot(mut d,mut files,AxisRange {low:0.5,high:n.to_f64()+0.5},bounds,args,names,"","Height",false)?
+    let v=d.viewport
+    d.body.push("<g clip-path=\"url(#${d.clip})\"$line>\n")
+    for i in 0..(n-1) {
+        let l=children[2*i]
+        let r=children[2*i+1]
+        let h=level[n+i]
+        plot_segment(mut d.body,v,positions[l],level[l],positions[l],h,color)
+        plot_segment(mut d.body,v,positions[r],level[r],positions[r],h,color)
+        plot_segment(mut d.body,v,positions[l],h,positions[r],h,color)
+    }
+    d.body.push("</g>\n")
+    if show_labels {
+        for i in 0..n {
+            let label=if labels.len()==0 {std.text.show(i+1)} else {labels.text(i)}
+            svg_label(mut d.body,plot_x(v,positions[i]),plot_y(v,level[i])+13.0*scale,label," font-size=\"${svg_num(11.0*scale)}\"")
+        }
+    }
+    Value {}
+}
+
+test "hclust draws all merges and rejects repeated children before plotting" {
+    let s=Session.new()
+    let _=s.run("library(graphics);library(stats);hc<-hclust(dist(c(1,2,6,8)));svg('tree.svg');plot(hc,labels=c('AA','BB','CC','DD'),axes=FALSE,frame.plot=FALSE);dev.off();z<-readLines('tree.svg');stopifnot(any(grepl('>AA<',z)),sum(grepl('<line ',z))==9L);hc$$merge[1,2]<-hc$$merge[1,1];stopifnot(inherits(try(plot(hc),silent=TRUE),'try-error'))")?
+}

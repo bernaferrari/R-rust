@@ -72,6 +72,19 @@ priv fn rd_object(arg: Value) -> Value {
 priv fn rd_tools(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.is_empty() { fail Error { message:"missing documentation input" } }
     if name is "Rd_db" | ".check_package_parseRd" { return rd_pages(mut s,name,args,names)? }
+    if name==".Rd_get_metadata" {
+        let slots=match_evaluated(["x","kind"],args,names)?
+        let .Some(index)=slots[0] else { fail Error {message:"missing Rd object"} }
+        let .Some(i)=slots[1] else { fail Error {message:"missing metadata kind"} }
+        let tag="\\${args[i].text(0)}"
+        let out=Value {kind:.Character}
+        for part in rd_object(args[index]).items {
+            if rd_section_tag(part)!=tag { continue }
+            let item=rd_plain(part).trim()
+            if !out.strings.contains(item) { out.strings.push(move item) }
+        }
+        return out
+    }
     let doc = rd_object(args[0])
     if name == ".Rd_get_section" {
         if args.len()<2 { fail Error { message:"missing section" } }
@@ -179,4 +192,9 @@ priv fn rd_html(doc:Value,fragment:bool) -> str {
 test "Rd HTML escapes text and retains source lines with Unicode and inline code" {
     let s = Session.new()
     let _ = s.run("x <- tools::parse_Rd(textConnection('\\\\title{Résumé}\\\\details{a & b\\n\\\\code{abc}}')); out <- capture.output(tools::Rd2HTML(x)); stopifnot(any(grepl('Résumé',out)),any(grepl('a &amp; b',out)),any(grepl('<code>abc</code>',out,fixed=TRUE)))")?
+}
+
+test "Rd metadata removes whitespace and duplicates while retaining distinct concepts" {
+    let s=Session.new()
+    let _=s.run("x <- tools::parse_Rd(textConnection(c('\\\\name{x}','\\\\title{Title}','\\\\keyword{ one }','\\\\keyword{one}','\\\\concept{sample term}'))); stopifnot(identical(tools:::.Rd_get_metadata(x,'keyword'),'one'), identical(tools:::.Rd_get_metadata(x,'concept'),'sample term'), identical(tools:::.Rd_get_metadata(x,'alias'),character()))")?
 }

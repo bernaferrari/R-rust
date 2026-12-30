@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn installation_name(name: str) -> bool {
-    name is "checkAPI" | "checkRdaFiles" | "toRd.bibentry" | "citeNatbib" | "cleanupLatex" | "latexToUtf8" | "deparseLatex" | "parseLatex" | "loadRdMacros" | "parse_Rd" | ".Rd_render" | "Rd2ex" | ".check_package_depends" | ".install_packages" | "codoc" | "undoc" | "available.packages" | "write_PACKAGES" | "update_PACKAGES" | ".example_source" | ".Rd_get_section" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" | "file_test" | "checkRdContents" | "tar" | "untar" | "install.packages" | "remove.packages"
+    name is "list_files_with_exts" | "list_files_with_type" | "checkAPI" | "checkRdaFiles" | "toRd.bibentry" | "citeNatbib" | "cleanupLatex" | "latexToUtf8" | "deparseLatex" | "parseLatex" | "loadRdMacros" | "parse_Rd" | ".Rd_render" | "Rd2ex" | ".check_package_depends" | ".install_packages" | "codoc" | "undoc" | "available.packages" | "write_PACKAGES" | "update_PACKAGES" | ".example_source" | ".Rd_get_section" | ".Rd_get_metadata" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" | "file_test" | "checkRdContents" | "tar" | "untar" | "install.packages" | "remove.packages"
 }
 
 priv struct SourcePackage {
@@ -215,7 +215,8 @@ priv fn installation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names:
         return latex_document(std.text.join(args[0].strings,"\n"))?
     }
     if name is "parse_Rd" | "loadRdMacros" | ".Rd_render" { return rd_parse_input(mut s,name,args,names)? }
-    if name is "Rd2ex" | ".Rd_get_section" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" { return rd_tools(mut s,name,args,names)? }
+    if name is "Rd2ex" | ".Rd_get_section" | ".Rd_get_metadata" | ".check_package_parseRd" | "Rd2txt" | "Rd2HTML" | "Rd_db" { return rd_tools(mut s,name,args,names)? }
+    if name is "list_files_with_exts" | "list_files_with_type" { return tools_list_files(s.heap.files,name,args,names)? }
     if name == "file_test" { return guest_file_test(s.heap.files,args,names)? }
     if name == "checkRdContents" { return check_rd_contents(s,args,names)? }
     if name is "tar" | "untar" { return tar_builtin(mut s,name,args,names)? }

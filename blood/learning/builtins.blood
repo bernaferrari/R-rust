@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_learning_builtin(name: str) -> bool {
-    name is "ns" | "bs" | "predict.ns" | "predict.bs" | "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
+    name is ".cluster.agnes" | ".cluster.coef" | ".cluster.as.hclust" | "ns" | "bs" | "predict.ns" | "predict.bs" | "splineDesign" | "spline.des" | "kmeans" | "fitted.kmeans" | "hclust" | "as.hclust" | "cutree" |
         "supsmu" | "ppr" | "predict.ppr" | "loess" | "loess.control" | "loess.smooth" | "predict.loess" |
         "smooth.spline" | "predict.smooth.spline" | "predict.smooth.spline.fit" |
         "fitted.smooth.spline" | "residuals.smooth.spline" | "hatvalues.smooth.spline" | ".nknots.smspl"
@@ -45,9 +45,20 @@ priv fn learning_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
             if random { export_random(mut s) }
             return fitted
         }
+        ".cluster.agnes" => {
+            let call=if s.current_call is .Some(cid) && cid<s.code.len() { quoted(mut s,env,cid,"quote",0)? }
+                else { as_call([symbol("agnes"),object.clone()],["","x"])? }
+            return agnes_cluster(args,names,move call)?
+        }
+        ".cluster.coef" => {
+            if object.classes.contains("twins") { return banner_coefficient(model_field(object,"height")?)? }
+            return banner_coefficient(cluster_banner(object)?)?
+        }
+        ".cluster.as.hclust" => return twins_hierarchy(object)?
         "hclust" => return cluster_hierarchy(args,names)?
         "cutree" => return cut_hierarchy(args,names)?
         "as.hclust" => {
+            if object.classes.contains("twins") { return twins_hierarchy(object)? }
             if !object.classes.contains("hclust") { fail Error { message: "no as.hclust method for this class" } }
             return object.clone()
         }

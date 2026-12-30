@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_special(name: str) -> bool {
-    name is "debugcall" | "undebugcall" | "getAnywhere" | "function" | "?" | "help" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+    name is "debugcall" | "undebugcall" | "getAnywhere" | "function" | "?" | "help" | "news" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
         "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" | "system.time" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
@@ -79,7 +79,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     let ids = call.args
     let n = ids.len() - 1
     let required: u64 = match name {
-        "~" | "help" | "Exec" | "Tailcall" | "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
+        "~" | "help" | "news" | "Exec" | "Tailcall" | "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
         "function" | "forceAndCall" | "if" | "::" | ":::" | "replicate" => 2
         _ => 1
     }
@@ -191,6 +191,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
         }
         "&&" | "||" => lazy_logic(mut s, env, ids, name == "||")?
         "on.exit" => register_exit(mut s, env, call)?
+        "news" => news_call(mut s,env,call)?
         "?" | "help" => help_call(mut s,env,call,name)?
         "withCallingHandlers" => calling_handlers(mut s, env, call)?
         "quote" | "expression" | "bquote" | "substitute" | "~" => language_special(mut s, env, call, name)?

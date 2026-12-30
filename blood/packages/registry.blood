@@ -158,6 +158,23 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ns.symbols.push(key.clone())
             }
         }
+    } else if ns.name=="cluster" {
+        // The hclust coefficient is exported as well as registered. A
+        // detached namespace retains its S3 methods but loses visibility
+        // on the search path. coef.twins is intentionally private.
+        store_local(mut s,ns.scope,"agnes",Value {kind:.Builtin,strings:[".cluster.agnes"]})?
+        for (key,source) in [
+            ("coef.hclust","function(object,...) .Primitive('.cluster.coef')(object)"),
+            ("coef.twins","function(object,...) { if(inherits(object,'agnes')) object$$ac else if(inherits(object,'diana')) object$$dc else stop('invalid twins object') }"),
+            // Banner heights lie between adjacent leaves. Endpoints
+            // have only one neighbour and use that height twice.
+            ("coefHier","function(object) { h <- object$$height; n <- length(h); if(!n || !is.numeric(h)) stop('invalid clustering heights'); mean(1-pmin(c(h[1L],h),c(h,h[n]))/max(h)) }")
+        ] {
+            let entry=eval_text(mut s,ns.scope,source)?
+            if key.starts_with("coef.") { ns.methods.insert(key.clone(),entry.clone()) }
+            store_local(mut s,ns.scope,key,move entry)?
+        }
+        ns.symbols=additional_exports(ns.name)
     } else if ns.name=="tcltk" {
         for key in tcl_exports() {
             let entry=Value { kind:.Builtin,strings:[".tcltk.$key"] }
@@ -251,6 +268,19 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             // The explicit wrapper below passes the calling environment
             // for contrast functions defined outside the stats namespace.
             if ns.name == "stats" && key == "contrasts" { continue }
+            if ns.name=="stats" && (key is "se.contrast" | "factanal") {
+                // Retain the caller's expressions before the primitive forces
+                // its arguments. Contrast selectors are evaluated in data.
+                let src=if key=="se.contrast" {
+                    "function(object, contrast.obj, ..., data=NULL) { if (!is.null(data)) contrast.obj <- eval(substitute(contrast.obj),data,parent.frame()); .Primitive('se.contrast')(object,contrast.obj,...,data=data) }"
+                } else {
+                    "function(...) { fit <- .Primitive('factanal')(...); fit$$call <- match.call(); fit }"
+                }
+                let method=eval_text(mut s,ns.scope,src)?
+                store_local(mut s,ns.scope,key,move method)?
+                if !ns.symbols.contains(key) { ns.symbols.push(key.clone()) }
+                continue
+            }
             if ns.name == "stats" && key == "setNames" {
                 let sn_src = "function(object = nm, nm) { names(object) <- nm; object }"
                 let snfun = eval_text(mut s, ns.scope, sn_src)?
@@ -522,7 +552,8 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let stats_methods = [
                 ("merge.dendrogram", "function(x, y, ..., height, adjust = c(\"auto\", \"add.max\", \"none\")) { stopifnot(inherits(x, \"dendrogram\"), inherits(y, \"dendrogram\")); adjust <- match.arg(adjust); if (adjust == \"auto\") adjust <- if (min(unlist(x)) == 1 && min(unlist(y)) == 1) \"add.max\" else \"none\"; shift_leaf <- function(i, add) { if (is.leaf(i)) { a <- attributes(i); v <- as.integer(i) + as.integer(add); attributes(v) <- a; v } else i }; if (adjust == \"add.max\") { add <- max(unlist(x)); y <- dendrapply(y, function(node) shift_leaf(node, add)) }; r <- list(x, y); xtr <- list(...); if (length(xtr)) { if (adjust == \"add.max\") { add <- max(unlist(y)); for (k in seq_along(xtr)) { xtr[[k]] <- dendrapply(xtr[[k]], function(node) shift_leaf(node, add)); add <- max(unlist(xtr[[k]])) } }; r <- c(r, xtr) }; attr(r, \"members\") <- sum(vapply(r, attr, 0L, which = \"members\")); h.max <- max(vapply(r, attr, 0., which = \"height\")); if (missing(height) || is.null(height)) height <- 1.1 * h.max else if (height < h.max) stop(\"'height' must be at least \", h.max); attr(r, \"height\") <- height; class(r) <- \"dendrogram\"; r }"),
                 ("as.hclust.dendrogram", "function(x, ...) .Primitive('as.hclust.dendrogram')(x, match.call())"),
-                ("plot.hclust", "function(x, labels = NULL, hang = 0.1, check = TRUE, axes = TRUE, frame.plot = FALSE, ann = TRUE, main = \"Cluster Dendrogram\", sub = NULL, xlab = NULL, ylab = \"Height\", ...) { plot.new(); n <- length(x$$order); hmax <- if (length(x$$height)) max(x$$height) else 1; plot.window(xlim = c(1, max(n, 2)), ylim = c(0, hmax)); invisible(NULL) }"),
+                ("as.hclust.twins", "function(x, ...) .Primitive('.cluster.as.hclust')(x)"),
+                ("plot.hclust", "function(x, labels = NULL, hang = 0.1, check = TRUE, axes = TRUE, frame.plot = FALSE, ann = TRUE, main = \"Cluster Dendrogram\", sub = NULL, xlab = NULL, ylab = \"Height\", ...) invisible(.Primitive('.plotHierarchy')(x,labels=labels,hang=hang,check=check,axes=axes,frame.plot=frame.plot,ann=ann,main=main,sub=sub,xlab=xlab,ylab=ylab,...))"),
             ]
             for (sym, src) in stats_methods {
                 let fval = eval_text(mut s, ns.scope, src)?
@@ -574,9 +605,12 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
         }
         if ns.name == "tools" {
+            let absolute=eval_text(mut s,ns.scope,"function(x) { if(!is.character(x) || length(x)!=1L) stop('expected one file path'); path <- path.expand(x); if (!file.exists(path)) stop(sprintf(\"file '%s' does not exist\",x)); normalizePath(path,'/',TRUE) }")?
+            store_local(mut s,ns.scope,"file_path_as_absolute",move absolute)?
+            ns.symbols.push("file_path_as_absolute")
             let detect=eval_text(mut s,ns.scope,"function(env) as.character(getGenerics(env))")?
             store_local(mut s,ns.scope,"get_S4_generics_with_methods",move detect)?
-            for key in ["checkAPI","cleanupLatex",".check_package_depends",".install_packages",".Rd_get_section",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
+            for key in ["checkAPI","cleanupLatex",".check_package_depends",".install_packages",".Rd_get_section",".Rd_get_metadata",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
                 store_local(mut s,ns.scope,key,Value { kind: .Builtin,strings: [key.clone()] })?
             }
             store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?

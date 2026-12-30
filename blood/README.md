@@ -495,10 +495,25 @@ fixture reads and comparison overhead.
 
 The CLI mounts the [bundled data](assets/recommended/SOURCES.md) from
 `assets/recommended` when run in this directory or from the repository
-root. Selected routines and datasets from MASS, Matrix, nlme and survival
+root. Selected routines and datasets from MASS, Matrix, cluster, nlme and survival
 are available. These packages have partial coverage. For example, the
 conditional logistic fit handles stratified binary outcomes, and the
 ordinal model and power calculations cover two unblocked groups.
+
+`agnes` supports average, single, complete, weighted and Ward linkage.
+Use `as.hclust` to convert a fitted tree or `coef` to calculate its
+agglomerative coefficient. The clustering and density examples can be
+rendered from this directory.
+
+```sh
+./rblood --export branches.png branches.png examples/clusters.R
+./rblood --export density.png density.png examples/density.R
+```
+
+`help.search` searches aliases and imported manual pages. For `news()`,
+import the appropriate GNU R `NEWS.Rd` file under `/rport/doc` or a
+package's guest library directory. The [upstream runner](migration/upstream.sh)
+shows the paths for R, R 3.x and Matrix.
 
 ## Known limits
 

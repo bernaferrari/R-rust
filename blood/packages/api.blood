@@ -174,6 +174,7 @@ priv fn package_extra(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
         if a.len() == b.len() { return integer(0) }
         return integer(if a.len() < b.len() { -1 } else { 1 })
     }
+    if name=="packageDate" && argument(names,"desc",4).is_some() { return package_date(mut s,"","",args,names)? }
     let index: u64 = if name == "assignInNamespace" { argument(names,"ns",2) ?? 2 } else if name=="fixInNamespace" { argument(names,"ns",1) ?? 1 } else { 0 }
     if index >= args.len() { fail Error { message: "missing package name" } }
     let pkg = package_name(s,args[index])?

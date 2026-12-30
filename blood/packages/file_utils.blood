@@ -1,0 +1,60 @@
+namespace rblood
+
+// Recognized suffixes follow tools' source package file classifications.
+// Some contain two suffixes, so matching only the final extension loses
+// compressed data and admits unrelated compressed files.
+priv fn tools_file_exts(kind: str) -> Vec<str> {
+    match kind {
+        "code" => ["R","r","S","s","q"]
+        "data" => ["R","r","RData","rdata","rda","tab","txt","TXT","tab.gz","txt.gz","tab.bz2","txt.bz2","tab.xz","txt.xz","csv","CSV","csv.gz","csv.bz2","csv.xz"]
+        "demo" => ["R","r"]
+        "docs" => ["Rd","rd"]
+        "vignette" => ["Rnw","rnw","Snw","snw","Rtex","rtex","Stex","stex","Rmd"]
+        _ => []
+    }
+}
+
+priv fn tools_list_files(files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let by_type=name=="list_files_with_type"
+    let fields:Vec<str> = if by_type { ["dir","type","all.files","full.names","OS_subdirs"] }
+        else { ["dir","exts","all.files","full.names"] }
+    let slots=match_evaluated(fields,args,names)?
+    let .Some(d)=slots[0] else { fail Error {message:"missing directory"} }
+    let .Some(e)=slots[1] else { fail Error {message:"missing file type or extensions"} }
+    let kind=if by_type { args[e].text(0) } else { "" }
+    let extensions=if by_type { tools_file_exts(kind) } else { coerce_vector(args[e],.Character).strings.clone() }
+    let hidden=if slots[2] is .Some(i) { condition_true(args[i])? } else { false }
+    let full=if slots[3] is .Some(i) { condition_true(args[i])? } else { true }
+    let os:Vec<str> = []
+    if by_type && (kind is "code" | "docs") {
+        if slots[4] is .Some(i) { os.append_cloned(args[i].strings) }
+        else {
+            let platform=files.variables.lookup("R_OSTYPE") ?? ""
+            os.push(if platform.is_empty() { "unix" } else { platform.clone() })
+        }
+    }
+    let pattern="\\.(${std.text.join(extensions,"|")})$$"
+    let out=Value { kind:.Character }
+    let subdirs:Vec<str> = [""]
+    subdirs.append_cloned(os)
+    for dir in args[d].strings {
+        for subdir in subdirs {
+            let path=if subdir.is_empty() { dir } else { std.path.join(dir,subdir) }
+            let entries=list_paths(files,"list.files",[string(path),string(pattern),logical(hidden)],["path","pattern","all.files"])?
+            let prefix=if full { path } else { subdir }
+            for file in entries.strings {
+                if file.is_empty() { continue }
+                let letter=std.text.is_ascii_alpha(file.byte(0))
+                if kind=="demo" && !letter { continue }
+                if kind is "code" | "docs" && !letter && !std.text.is_ascii_digit(file.byte(0)) { continue }
+                out.strings.push(if prefix.is_empty() { file.clone() } else { std.path.join(prefix,file) })
+            }
+        }
+    }
+    out
+}
+
+test "tools file classification handles hidden files, compound extensions and OS directories" {
+    let s=Session.new()
+    let _=s.run("dir.create('src/unix',recursive=TRUE); file.create('src/.ignore.R','src/1.R','src/f.r','src/unix/z.R','src/a.csv.gz'); stopifnot(identical(tools::list_files_with_type('src','demo'), 'src/f.r'), identical(tools::list_files_with_type('src','code',full.names=FALSE), c('1.R','f.r','unix/z.R')), identical(tools::list_files_with_type('src','data',full.names=FALSE),c('1.R','a.csv.gz','f.r')), length(tools::list_files_with_exts('src','R',all.files=TRUE))==2L)")?
+}

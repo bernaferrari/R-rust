@@ -1,0 +1,184 @@
+namespace rblood
+
+priv fn news_data(source: str) -> Value fails { Error } {
+    let versions=Value {kind:.Character}
+    let dates=Value {kind:.Character}
+    let categories=Value {kind:.Character}
+    let texts=Value {kind:.Character}
+    let version=""
+    let date=""
+    let category=""
+    let text=""
+    for raw in "$source\n\\section{}".lines() {
+        let line=raw.trim()
+        if line.starts_with("%") || line.starts_with("}") || line.is_empty() { continue }
+        let section=line.starts_with("\\section{")
+        let group=line.starts_with("\\subsection{")
+        let item=line.starts_with("\\item ") || line.starts_with("\\item\t")
+        if (section || group || item) && !text.is_empty() {
+            if version.is_empty() { append_na(mut versions) } else { versions.strings.push(version.clone()) }
+            if date.is_empty() { append_na(mut dates) } else { dates.strings.push(date.clone()) }
+            categories.strings.push(category.clone())
+            texts.strings.push(text.replace("\\PR{","PR#").replace("\\code{","").replace("}",""))
+            text=""
+        }
+        if section {
+            category=""
+            version=""
+            date=""
+            let title=line[9..].clone().split("}").get_cloned(0) ?? ""
+            for token in title.split(" ") {
+                if token.starts_with("(") && token.len()>=11 {
+                    let stamp=token[1..].clone().split(",").get_cloned(0) ?? ""
+                    date=stamp.replace(")","")
+                } else if !token.is_empty() && std.text.is_ascii_digit(token.byte(0)) && version.is_empty() {
+                    version=token.clone()
+                }
+            }
+        } else if group { category=line[12..].clone().split("}").get_cloned(0) ?? "" }
+        else if item { text=line[6..].trim().clone() }
+        else if !text.is_empty() && !line.starts_with("\\itemize") { text.push(" "); text.push(line) }
+    }
+    let out=build_data_frame([versions,dates,categories,texts],["Version","Date","Category","Text"])?
+    out.classes=["news_db","data.frame"]
+    out
+}
+
+priv fn news_call(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
+    let mark=checkpoint(s)
+    defer release_call(mut s,mark)
+    let actuals=collect_actuals(mut s,env,call)?
+    let matched=checked_arguments(s,["query","package","lib.loc","format","reader","db"],actuals)?
+    let slots=matched.slots
+    let db=lookup_argument(mut s,env,actuals,slots[5],"db",Value {})?
+    if db.kind==.Null {
+        let pkg=lookup_argument(mut s,env,actuals,slots[1],"package",string("R"))?.text(0)
+        let path=if pkg=="R" { "/rport/doc/NEWS.Rd" }
+            else if pkg is "R-3" | "R-2" { "/rport/doc/NEWS.${pkg[2..]}.Rd" }
+            else {
+                package_library_setup(mut s)?
+                let .Some(root)=package_root(s,pkg,s.lib_paths) else { fail Error {message:"there is no package called '$pkg'"} }
+                "$root/NEWS.Rd"
+            }
+        db=news_data(file_text(s.heap.files,path)?)?
+        db.attrs.insert("package",string(pkg))
+    }
+    s.visible=true
+    let .Some(i)=slots[0] else { return db }
+    let mask=data_mask(mut s,env,db)?
+    let rows=masked_actual(mut s,mask,actuals[i])?
+    if rows.kind!=.Logical { fail Error {message:"'query' must be logical"} }
+    for j in 0..rows.len() { if rows.is_na(j) { rows.nums[j]=0.0 } }
+    rows.na.clear()
+    frame_subset([db,rows,Value {kind:.Missing}],true,false)?
+}
+
+priv fn news_html(db: Value) -> Value fails { Error } {
+    let text=model_field(db,"Text")?
+    let category=model_field(db,"Category")?
+    let lines=Value {kind:.Character, classes:["HTML"],strings:["<ul>"]}
+    for i in 0..text.len() {
+        lines.strings.push("<li><strong>${rd_escape_html(category.text(i))}</strong> ${rd_escape_html(text.text(i))}</li>")
+    }
+    lines.strings.push("</ul>")
+    lines
+}
+
+priv fn documentation_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    package_library_setup(mut s)?
+    if name=="help.search" { return help_search(s,args,names)? }
+    if args.is_empty() { fail Error {message:"missing documentation argument"} }
+    if name=="RShowDoc" {
+        let topic=args[0].text(0)
+        if topic.contains("/") { fail Error {message:"invalid documentation name"} }
+        let path="/rport/doc/$topic"
+        emit_output(mut s,file_text(s.heap.files,path)?)?
+        s.visible=false
+        return string(path)
+    }
+    if name=="toHTML" { return news_html(args[0])? }
+    let x=args[0]
+    let version=model_field(model_field(x,"R.version")?,"version.string")?.text(0)
+    let lines=Value {kind:.Character,classes:["Latex"],strings:["\\begin{itemize}","\\item $version"]}
+    for key in ["platform","running","locale","basePkgs"] {
+        if key=="locale" && !io_flag(args,names,"locale",std.u64.MAX,true) { continue }
+        let val=std.text.join(model_field(x,key)?.strings,", ").replace("_","\\_").replace("%","\\%")
+        lines.strings.push("\\item $key: $val")
+    }
+    lines.strings.push("\\end{itemize}")
+    lines
+}
+
+priv fn help_search(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let pattern=io_string(args,names,"pattern",0,"")
+    let fields: Vec<str> = ["alias","title","concept"]
+    if argument(names,"fields",1) is .Some(i) { fields=args[i].strings.clone() }
+    for special in ["apropos","keyword","concept"] {
+        if argument(names,special,std.u64.MAX) is .Some(i) {
+            pattern=args[i].text(0)
+            if special=="apropos" { fields=["alias","title"] } else { fields=[special.clone()] }
+        }
+    }
+    let search=compile_pattern(pattern,false,false,io_flag(args,names,"ignore.case",std.u64.MAX,true),false)?
+    let paths=package_paths(s,args,names,std.u64.MAX)
+    let packages=package_inventory(s,paths)
+    if argument(names,"package",std.u64.MAX) is .Some(i) && args[i].kind==.Character { packages=args[i].strings.clone() }
+    let topics=Value {kind:.Character}
+    let titles=Value {kind:.Character}
+    let pkgs=Value {kind:.Character}
+    for pkg in packages {
+        let .Some(root)=package_root(s,pkg,paths) else { continue }
+        let found:Set<str> = Set.new()
+        for file in package_dir_files(s.heap.files,"$root/man") {
+            if !file.ends_with(".Rd") { continue }
+            let .Ok(src)=try file_text(s.heap.files,"$root/man/$file") else { continue }
+            let topic=file[0..file.len()-3].clone()
+            let title=""
+            let matched=false
+            for line in src.lines() {
+                if !line.starts_with("\\") { continue }
+                let split=line.find("{") ?? 0
+                if split<2 { continue }
+                let field=line[1..split].clone()
+                if !fields.contains(field) && field!="title" && field!="name" { continue }
+                let value=line[split+1..].clone().split("}").get_cloned(0) ?? ""
+                if field=="name" { topic=value.clone() }
+                if field=="title" { title=value.clone() }
+                if fields.contains(field) && search_pattern(search,value,0).is_some() { matched=true }
+            }
+            if matched && found.insert(topic.clone()) {
+                topics.strings.push(topic)
+                titles.strings.push(title)
+                pkgs.strings.push(pkg.clone())
+            }
+        }
+        if !fields.contains("alias") { continue }
+        let index=file_text(s.heap.files,"$root/help/AnIndex") ?? standard_help_index(pkg)
+        for record in index.lines() {
+            let pair=record.split("\t")
+            if pair.len()!=2 || search_pattern(search,pair[0],0).is_none() || !found.insert(pair[1].clone()) { continue }
+            topics.strings.push(pair[1].clone())
+            titles.strings.push(pair[0].clone())
+            pkgs.strings.push(pkg.clone())
+        }
+    }
+    let matches=build_data_frame([topics,titles,pkgs],["Topic","Title","Package"])?
+    Value {kind:.List,classes:["hsearch"],names:["pattern","fields","matches"],items:[string(pattern),Value {kind:.Character,strings:fields},matches]}
+}
+
+test "news selects entries by version, date and Rd PR references" {
+    let s=Session.new()
+    s.write_file("/rport/doc/NEWS.Rd",std.bytes.of_str("\\section{Changes in version 1.3 (2024-04-19)}{\n\\subsection{Bug Fixes}{\n\\itemize{\n\\item Resolves \\PR{413}.\n\\item Another change.\n}\n}\n}\n"))?
+    let _=s.run("db<-news(); z<-news(Version=='1.3' & Date>='2024-01-01' & grepl('PR#413',Text),db=db);stopifnot(nrow(db)==2L,nrow(z)==1L, z[['Category']]=='Bug Fixes',identical(news(db=db),db),any(grepl('PR#413',tools::toHTML(z))))")?
+}
+
+test "help search indexes Rd keywords and supports package-qualified lookup" {
+    let s=Session.new()
+    s.write_file("/rport/builtin-library/utils/man/demoSearch.Rd",std.bytes.of_str("\\name{searchExample}\n\\alias{searchExample}\n\\title{A searchable topic}\n\\keyword{exampleKeyword}\n"))?
+    let _=s.run("a <- help.search(keyword='exampleKeyword',package='utils'); b <- ??utils::searchExample; stopifnot('searchExample' %in% a[['matches']][['Topic']], 'searchExample' %in% b[['matches']][['Topic']])")?
+}
+
+test "session reports and package dates use guest runtime data" {
+    let s=Session.new()
+    let _=s.run("si<-sessionInfo();stopifnot(identical(si[['platform']],R.version[['platform']]),!any(grepl('locale',toLatex(si,locale=FALSE))),identical(packageDate('utils'),packageDate(desc=packageDescription('utils'))))")?
+}

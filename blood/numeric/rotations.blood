@@ -1,0 +1,157 @@
+namespace rblood
+
+// The default factor rotations are numeric kernels. Calling them directly
+// avoids nesting a second evaluator and primitive dispatch inside update().
+
+priv fn rotate_varimax(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error {message:"missing loadings matrix"} }
+    let x = args[0]
+    let (n, p) = matrix_shape(x)?
+    let normalize = io_flag(args, names, "normalize", 1, true)
+    let eps = io_number(args, names, "eps", 2, 1e-5)
+    let h: Vec<f64> = Vec.filled(n, 1.0)
+    let mat: Vec<f64> = Vec.filled(n * p, 0.0)
+    for i in 0..n {
+        for j in 0..p { mat[i + j * n] = x.numeric_at(i + j * n) }
+    }
+    if normalize {
+        for i in 0..n {
+            let s2: f64 = 0.0
+            for j in 0..p { s2 += mat[i + j * n] * mat[i + j * n] }
+            let sc = if s2 > 0.0 { s2.sqrt() } else { 1.0 }
+            h[i] = sc
+            for j in 0..p { mat[i + j * n] /= sc }
+        }
+    }
+    let rot = Value { kind: .Double, dim: [p, p], nums: Vec.filled(p * p, 0.0) }
+    for j in 0..p { rot.nums[j + j * p] = 1.0 }
+    let nf = n.to_f64()
+    let d_prev: f64 = 0.0
+    for _ in 0..1000 {
+        // z = mat %*% rot
+        let z_nums: Vec<f64> = Vec.filled(n * p, 0.0)
+        for i in 0..n {
+            for j in 0..p {
+                for k in 0..p { z_nums[i + j * n] += mat[i + k * n] * rot.nums[k + j * p] }
+            }
+        }
+        // colsums of z^2
+        let col_ss: Vec<f64> = Vec.filled(p, 0.0)
+        for j in 0..p {
+            for i in 0..n { col_ss[j] += z_nums[i + j * n] * z_nums[i + j * n] }
+        }
+        // target = mat' %*% (z^3 - z * col_ss / n)
+        let tgt: Vec<f64> = Vec.filled(p * p, 0.0)
+        for a in 0..p {
+            for b in 0..p {
+                let s_ab: f64 = 0.0
+                for i in 0..n {
+                    let zv = z_nums[i + b * n]
+                    s_ab += mat[i + a * n] * (zv * zv * zv - zv * col_ss[b] / nf)
+                }
+                tgt[a + b * p] = s_ab
+            }
+        }
+        let sv = spectral("svd", [Value { kind: .Double, dim: [p, p], nums: tgt }], ["x"])?
+        let d_vec = model_field(sv, "d")?
+        let u_mat = model_field(sv, "u")?
+        let v_mat = model_field(sv, "v")?
+        let d_sum: f64 = 0.0
+        for j in 0..d_vec.len() { d_sum += d_vec.numeric_at(j) }
+        // rot = u %*% t(v)
+        let next_rot: Vec<f64> = Vec.filled(p * p, 0.0)
+        for i in 0..p {
+            for j in 0..p {
+                for k in 0..p { next_rot[i + j * p] += u_mat.numeric_at(i + k * p) * v_mat.numeric_at(j + k * p) }
+            }
+        }
+        rot.nums = next_rot
+        if d_sum < d_prev * (1.0 + eps) { break }
+        d_prev = d_sum
+    }
+    let out_mat: Vec<f64> = Vec.filled(n * p, 0.0)
+    for i in 0..n {
+        for j in 0..p {
+            for k in 0..p { out_mat[i + j * n] += mat[i + k * n] * rot.nums[k + j * p] }
+        }
+    }
+    if normalize {
+        for i in 0..n {
+            for j in 0..p { out_mat[i + j * n] *= h[i] }
+        }
+    }
+    return Value {
+        kind: .List, classes: ["varimax"],
+        names: ["loadings", "rotmat"],
+        items: [
+            Value { kind: .Double, dim: [n, p], nums: out_mat, classes: ["loadings"] },
+            rot,
+        ],
+    }
+}
+
+priv fn rotate_promax(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error {message:"missing loadings matrix"} }
+    let x_in = args[0]
+    let vm = rotate_varimax([x_in.clone()], ["x"])?
+    let x = model_field(vm, "loadings")?
+    let (p, k) = matrix_shape(x)?
+    let m = io_number(args, names, "m", 1, 4.0)
+    // Compute target matrix Q = x * |x|^(m-1) and T = (x'x)^-1 x' Q
+    let q: Vec<f64> = Vec.filled(p * k, 0.0)
+    for i in 0..(p * k) {
+        let v = x.numeric_at(i)
+        q[i] = v * v.abs().pow(m - 1.0)
+    }
+    let xtx: Vec<f64> = Vec.filled(k * k, 0.0)
+    let xtq: Vec<f64> = Vec.filled(k * k, 0.0)
+    for a in 0..k {
+        for b in 0..k {
+            for i in 0..p {
+                xtx[a + b * k] += x.numeric_at(i + a * p) * x.numeric_at(i + b * p)
+                xtq[a + b * k] += x.numeric_at(i + a * p) * q[i + b * p]
+            }
+        }
+    }
+    let inv = invert_square(xtx, k)?
+    let tmat: Vec<f64> = Vec.filled(k * k, 0.0)
+    for a in 0..k {
+        for b in 0..k {
+            for c in 0..k { tmat[a + b * k] += inv[a + c * k] * xtq[c + b * k] }
+        }
+    }
+    // Normalize columns of T by diag(inv(T'T))
+    let ttt: Vec<f64> = Vec.filled(k * k, 0.0)
+    for a in 0..k {
+        for b in 0..k {
+            for c in 0..k { ttt[a + b * k] += tmat[c + a * k] * tmat[c + b * k] }
+        }
+    }
+    let ttt_inv = invert_square(ttt, k)?
+    let rot: Vec<f64> = Vec.filled(k * k, 0.0)
+    for a in 0..k {
+        let d = ttt_inv[a + a * k].sqrt()
+        for b in 0..k { rot[b + a * k] = tmat[b + a * k] * d }
+    }
+    let load: Vec<f64> = Vec.filled(p * k, 0.0)
+    for i in 0..p {
+        for j in 0..k {
+            for c in 0..k { load[i + j * p] += x.numeric_at(i + c * p) * rot[c + j * k] }
+        }
+    }
+    let vm_rot = model_field(vm, "rotmat")?
+    let comp_rot: Vec<f64> = Vec.filled(k * k, 0.0)
+    for a in 0..k {
+        for b in 0..k {
+            for c in 0..k { comp_rot[a + b * k] += vm_rot.numeric_at(a + c * k) * rot[c + b * k] }
+        }
+    }
+    return Value {
+        kind: .List, classes: ["varimax"],
+        names: ["loadings", "rotmat"],
+        items: [
+            Value { kind: .Double, dim: [p, k], nums: load, classes: ["loadings"] },
+            Value { kind: .Double, dim: [k, k], nums: comp_rot },
+        ],
+    }
+}

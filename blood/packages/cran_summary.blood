@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn standard_priority(pkg:str) -> str {
-    if pkg is "MASS" | "Matrix" | "nlme" | "survival" { "recommended" } else { "base" }
+    if pkg is "cluster" | "MASS" | "Matrix" | "nlme" | "survival" { "recommended" } else { "base" }
 }
 
 // Keep row indices only for requested packages. CRAN's check tables can

@@ -217,7 +217,16 @@ priv fn plot_series(mut d: PlotSurface, mut files: Files, name: str, args: Vec<V
     let indexed = if yarg is .Some(k) { args[k].kind == .Null } else { true }
     let x = args[i].clone()
     let y = args[if indexed { i } else { yarg ?? i }].clone()
-    if indexed && x.classes.contains("data.frame") && x.items.len()==1 {
+    if indexed && x.kind==.Complex {
+        // With one complex argument, xy.coords uses the complex plane.
+        if x.imag.len()!=x.nums.len() { fail Error {message:"invalid complex coordinates"} }
+        x.kind=.Double
+        x.imag.clear()
+        y.kind=.Double
+        y.nums=move y.imag
+        y.imag=[]
+        indexed=false
+    } else if indexed && x.classes.contains("data.frame") && x.items.len()==1 {
         y=x.items[0].clone()
         x=y.clone()
     } else if indexed && x.kind == .List && x.items.len() >= 2 {

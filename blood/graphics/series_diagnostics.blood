@@ -22,7 +22,8 @@ priv fn correlation_plot(mut d: Device, mut files: Files, result: Value, title: 
 
 priv fn time_diagnostics(mut d: Device, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let rs = model_field(args[0],"residuals")?
-    let variance = model_field(args[0],"sigma2")?
+    // StructTS supplies already standardized innovations.
+    let variance = if args[0].classes.contains("StructTS") { number(1.0) } else { model_field(args[0],"sigma2")? }
     let n = rs.len()
     if !rs.is_numeric() || n < 2 || rs.nums.len() != n || variance.len()!=1 || !finite_design(variance) || variance.nums[0] <= 0.0 {
         fail Error { message:"invalid ARIMA residuals or variance" }
@@ -69,4 +70,95 @@ priv fn time_diagnostics(mut d: Device, mut files: Files, args: Vec<Value>, name
 test "ARIMA diagnostics restore the active graphics layout" {
     let s = Session.new()
     let _ = s.run("pdf(NULL);par(mfrow=c(1,2));z <- arima(sin(1:30),c(1,0,0));tsdiag(z,6);stopifnot(identical(par('mfrow'),c(1L,2L)));dev.off()")?
+}
+
+// Plot each season's history in its own interval. Horizontal segments
+// show the season means, preserving the phase of a partial first cycle.
+priv fn seasonal_chart(mut d:Device,mut files:Files,args:Vec<Value>,names:Vec<str>) fails { Error } {
+    if args.is_empty() { fail Error {message:"missing series"} }
+    let x=args[0].clone()
+    let choice=""
+    if x.classes.contains("StructTS") || x.classes.contains("stl") {
+        let structural=x.classes.contains("StructTS")
+        choice=io_string(args,names,"choice",3,if structural { "sea" } else { "seasonal" })
+        let fitted=model_field(x,if structural { "fitted" } else { "time.series" })?
+        let axis=series_axis(fitted)?
+        let .Ok(column)=try axis_labels(fitted,1).index_of(choice) else { fail Error {message:"unknown seasonal component"} }
+        x=gather(fitted,Vec.from_fn<u64>(axis.rows) { i => column*axis.rows+i },false)
+        series_stamp(mut x,axis,true)
+    }
+    let axis=series_axis(x)?
+    let n=x.len()
+    if !x.is_numeric() || n<2 { fail Error {message:"invalid seasonal series"} }
+    let labels=if argument(names,"labels",1) is .Some(i) { args[i].clone() } else { Value {} }
+    let periods=if labels.kind!=.Null { labels.len() } else if x.attrs.contains("tsp") { checked_count(axis.rate.round())? } else { 12u64 }
+    if periods==0 || periods>10000 { fail Error {message:"invalid seasonal frequency"} }
+    let months: Vec<str> = ["J","F","M","A","M","J","J","A","S","O","N","D"]
+    if labels.kind==.Null {
+        labels=Value {kind:.Character}
+        for k in 0..periods {
+            labels.strings.push(if periods==4 { "Q${k+1}" } else if periods==12 { months[k].clone() } else { "${k+1}" })
+        }
+    }
+    let phase=((axis.first-axis.first.floor())*periods.to_f64()).round().to_u64()
+    let index=Value {kind:.Double}
+    let groups:Vec<Vec<u64>> = Vec.filled(periods,[])
+    for i in 0..n {
+        let j=(phase+i)%periods
+        groups[j].push(i)
+        index.nums.push(j.to_f64()+0.55+0.9*i.to_f64()/(n-1).to_f64())
+    }
+    let color=io_string(args,names,"col",std.u64.MAX,"black")
+    let base=io_string(args,names,"col.base",std.u64.MAX,color)
+    let add=io_flag(args,names,"add",std.u64.MAX,false)
+    if !add {
+        let limits=Value {kind:.Double,nums:[0.55,periods.to_f64()+0.45]}
+        let _=graphics_builtin(mut d,mut files,"plot.default",[index.clone(),x.clone(),string("n"),limits,string("n"),
+            string(io_string(args,names,"xlab",std.u64.MAX,"")),string(io_string(args,names,"ylab",std.u64.MAX,choice))],
+            ["x","y","type","xlim","xaxt","xlab","ylab"])?
+        let ticks=Value {kind:.Double,nums:Vec.from_fn<f64>(periods) { i => (i+1).to_f64() }}
+        let _=graphics_builtin(mut d,mut files,"axis",[integer(1),ticks,labels],["side","at","labels"])?
+    }
+    for j in 0..periods {
+        let group=groups[j]
+        if group.is_empty() { continue }
+        let values=gather(x,group,false)
+        let xs=gather(index,group,false)
+        let sum:f64=0.0
+        let count:u64=0
+        for i in 0..values.len() {
+            let y=plot_number(values,i)
+            if y.is_finite() { sum+=y; count+=1 }
+        }
+        if count==0 { continue }
+        let mean=sum/count.to_f64()
+        if !add {
+            let _=graphics_builtin(mut d,mut files,"segments",
+                [number(j.to_f64()+0.55),number(mean),number(j.to_f64()+1.45),number(mean),string(base)],
+                ["x0","y0","x1","y1","col"])?
+        }
+        if io_string(args,names,"type",std.u64.MAX,"l")=="h" {
+            let _=graphics_builtin(mut d,mut files,"segments",[xs.clone(),number(mean),xs,values,string(color)],["x0","y0","x1","y1","col"])?
+        } else {
+            let _=graphics_builtin(mut d,mut files,"lines",[xs,values,string(color)],["x","y","col"])?
+        }
+    }
+}
+
+test "structural series diagnostics and seasonal graphics render quarterly labels" {
+    let s=Session.new()
+    let _=s.run("svg('seasons.svg'); fit <- StructTS(ts(rep(c(1,2,3,2),4),frequency=4),type='BSM');tsdiag(fit,4);monthplot(fit);dev.off();stopifnot(any(grepl('Q4',readLines('seasons.svg'),fixed=TRUE)))")?
+}
+
+test "factor analysis update refits the covariance model and applies promax" {
+    provide { std.sys.Host } {
+        let s=Session.new()
+        s.set_datasets(std.sys.Fs.read("../crates/r-base/src/assets/datasets/values.rds")?)
+        let _=s.run("library(stats); a <- factanal(factors=1,covmat=ability.cov); b <- update(a,factors=2,rotation='promax');stopifnot(ncol(b$$loadings)==2,identical(dim(b$$rotmat),c(2L,2L)))")?
+    }
+}
+
+test "contrast expressions see the supplied data frame" {
+    let s=Session.new()
+    let _=s.run("library(stats); d <- data.frame(arm=gl(2,3),y=c(2,3,5,5,7,8));m <- aov(y~arm,data=d); stopifnot(se.contrast(m,list(arm=='1',arm=='2'),data=d)>0)")?
 }

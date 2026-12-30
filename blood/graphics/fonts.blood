@@ -1,0 +1,49 @@
+namespace rblood
+
+// Font descriptions are per session, shared between devices. No host font
+// discovery is needed to inspect or change the four PostScript face names.
+priv fn quartz_families(mut device:Device, name:str, args:Vec<Value>, names:Vec<str>) -> Value fails { Error } {
+    if name=="quartzFont" {
+        let _=match_evaluated(["family"],args,names)?
+        if args.is_empty() || args[0].kind!=.Character || args[0].len()!=4 {
+            fail Error {message:"invalid Quartz font:  must be 4 strings"}
+        }
+        return args[0].clone()
+    }
+    if device.quartz_fonts.kind==.Null {
+        device.quartz_fonts=Value {kind:.List,names:["serif","sans","mono"],items:[
+            Value {kind:.Character,strings:["Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic"]},
+            Value {kind:.Character,strings:["Helvetica","Helvetica-Bold","Helvetica-Oblique","Helvetica-BoldOblique"]},
+            Value {kind:.Character,strings:["Courier","Courier-Bold","Courier-Oblique","Courier-BoldOblique"]}
+        ]}
+    }
+    if args.is_empty() { return device.quartz_fonts.clone() }
+    let edit=false
+    for key in names { if !key.is_empty() {edit=true} }
+    if !edit {
+        let keys=Value {kind:.Character}
+        for arg in args {
+            if arg.kind!=.Character { fail Error {message:"invalid arguments in 'quartzFonts' (must be font names)"} }
+            for j in 0..arg.len() {append_element(mut keys,arg,j)}
+        }
+        return subset("[",[device.quartz_fonts.clone(),move keys],["",""])?
+    }
+    // Validate the whole batch before replacing any family.
+    for i in 0..args.len() {
+        if i>=names.len() || names[i].is_empty() {fail Error {message:"invalid arguments in 'quartzFonts' (need named args)"}}
+        if args[i].kind!=.Character || args[i].len()!=4 {fail Error {message:"invalid Quartz font:  must be 4 strings"}}
+    }
+    for i in 0..args.len() {
+        let j=name_index(device.quartz_fonts.names,names[i],false)
+        if j<device.quartz_fonts.items.len() {device.quartz_fonts.items[j]=args[i].clone()}
+        else {model_add(mut device.quartz_fonts,names[i],args[i].clone())}
+    }
+    device.quartz_fonts.clone()
+}
+
+test "font descriptions validate a batch before editing session state" {
+    let s=Session.new()
+    let _=s.run("initial<-quartzFonts('mono');alt<-quartzFont(rep('A',4));try(quartzFonts(mono=alt,bad='bad'),silent=TRUE);stopifnot(identical(initial,quartzFonts('mono')));quartzFonts(sans=alt);stopifnot(identical(quartzFonts('sans')[[1]],alt),grSoftVersion()[['libpng']]=='')")?
+    let other=Session.new()
+    assert other.run("quartzFonts('sans')[[1]][1]")?.text(0)=="Helvetica"
+}

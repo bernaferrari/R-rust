@@ -49,6 +49,14 @@ priv fn help_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str)
         if call.args.len() > 3 { fail Error { message: "unused argument" } }
         if call.args.len() == 3 { kind = help_name(quoted(mut s,env,call.args[1],"quote",0)?)? }
         topic = quoted(mut s,env,call.args[call.args.len()-1],"quote",0)?
+        if topic.kind==.Language && topic.items.len()==2 && topic.items[0].text(0)=="?" {
+            let query=topic.items[1]
+            let fields=if kind.is_empty() { "alias" } else { kind.clone() }
+            if query.kind==.Language && query.items.len()==3 && query.items[0].text(0) is "::" | ":::" {
+                return help_search(s,[string(help_name(query.items[2])?),string(fields),string(help_name(query.items[1])?)],["pattern","fields","package"])?
+            }
+            return help_search(s,[string(help_name(query)?),string(fields)],["pattern","fields"])?
+        }
         if topic.kind == .Language && !topic.items.is_empty() &&
             !(topic.items[0].text(0) is "::" | ":::") {
             from_call = true

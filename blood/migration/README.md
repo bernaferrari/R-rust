@@ -3,14 +3,17 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and built the CLI,
-upstream driver and verifier in release mode. All 749 tests passed, with
-632 executed and 117 cached. Lint reported 123 warnings
+upstream driver and verifier in release mode. All 763 tests passed, with
+645 executed and 118 cached. Lint reported 123 warnings
 and no errors. Of those warnings, 101 concern public APIs without CLI
 callers, 15 concern cloning in loops and seven concern error handling.
 The interactive debugger stopped, accepted a local assignment, stepped and
 returned the updated result. Line chart and heatmap PNGs were byte-identical
 to the prior render. The [density plot](../examples/density.R) exercises
-the new scatter smoother and Lab palette.
+the new scatter smoother and Lab palette. The [clustering example](../examples/clusters.R)
+compares the merge heights and labels returned by `hclust` and `agnes`
+before drawing both trees. Both paths use the same linkage implementation,
+so their agreement checks object conversion and drawing.
 
 The verifier matched **1,309 of 1,309** unchanged conformance cases.
 
@@ -41,7 +44,7 @@ their prerequisites supplied.
   index, a real 404 and CRAN check databases. These tests exercise the
   guest URL, download and socket APIs. Transport, DNS and TLS remain
   outside the interpreter.
-- `reg-examples3.R` loads MASS, survival and Matrix. Selected recommended
+- `reg-examples3.R` loads MASS, survival, cluster and Matrix. Selected recommended
   package routines, datasets and examples are available. The bundled
   introductory examples differ from the complete GNU R package manuals.
 - `reg-translation.R` uses French and German source catalogs. The UTF-8
@@ -50,7 +53,16 @@ their prerequisites supplied.
 `PCRE.R` exits at its native JIT check. Blood's portable regex engine
 reports that capability as unavailable. [Portable regex checks](regex.R)
 exercise the guarded patterns on large inputs and check match positions
-and replacements. They do not measure JIT performance.
+and replacements. A separate diagnostic run of all 20 benchmark loops
+after the guard completed on the portable matcher. Neither run measures
+JIT performance.
+
+The runner also provides all 12 previously missing examples requested by
+`reg-examples1.R` from the source manuals. These include seasonal model
+diagnostics, factor analysis, contrasts, help searches, package news,
+font queries and file classification. The guest does not provide `lsof`
+or the optional `microbenchmark` package. The script reports that and
+runs its ordinary timing fallback.
 
 ### Reproducing the runs
 
@@ -74,7 +86,7 @@ R_HTTP_CACHE="$work/http" sh migration/upstream.sh "$work/results"
 ```
 
 The [upstream runner](upstream.sh) imports the pinned fixtures, graphics
-and statistics demos, base manuals, selected tools pages, translations,
+and statistics demos, source manuals, news, translations,
 TeX files and license into the guest filesystem. It saves stdout and
 stderr separately. The [Blood driver](../upstream.blood) supplies the GC
 prelude for `gct-foot.R` and the guest command for `test-system.R`.

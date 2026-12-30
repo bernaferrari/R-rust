@@ -18,3 +18,6 @@ and workspace loader. It does not load the host packages.
   by Terry M. Therneau and collaborators supplies the original `cancer.rda`
   archive under LGPL version 2 or later. Its [aml and leukemia datasets](https://github.com/cran/survival/blob/3.8-13/man/aml.Rd)
   are from Rupert G. Miller, *Survival Analysis* (1997).
+* [Matrix 1.7-8](https://github.com/cran/Matrix/blob/1.7-8/inst/NEWS.Rd)
+  supplies its package news for the guest news reader under GPL version
+  2 or later.

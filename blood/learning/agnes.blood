@@ -1,0 +1,166 @@
+namespace rblood
+
+// An agnes banner records the dissimilarity between successive leaves
+// in dendrogram order. A merge joins contiguous leaf spans and fills
+// their shared boundary. The same pass validates the supplied hierarchy.
+priv fn cluster_banner(h:Value) -> Value fails { Error } {
+    let order=model_field(h,"order")?
+    let height=model_field(h,"height")?
+    let merge=model_field(h,"merge")?
+    let n=order.len()
+    if n<2 || n>65536 || height.len()!=n-1 || merge.dim!=[n-1,2] || merge.len()!=2*(n-1) ||
+       !finite_design(order) || !finite_design(height) || !finite_design(merge) {
+        fail Error {message:"invalid clustering dimensions"}
+    }
+    let first=Vec.filled(2*n-1,n)
+    for i in 0..n {
+        let label=order.numeric_at(i)
+        if label<1.0 || label>n.to_f64() || label.trunc()!=label || first[label.to_u64()-1]!=n {
+            fail Error {message:"invalid clustering order"}
+        }
+        first[label.to_u64()-1]=i
+    }
+    let last=first.clone()
+    let out=Value {kind:.Double,nums:Vec.filled(n-1,0.0)}
+    for j in 0..(n-1) {
+        let at=height.numeric_at(j)
+        if at<0.0 || (j>0 && height.numeric_at(j-1)>at) { fail Error {message:"invalid or unsorted clustering heights"} }
+        let a=cut_node(merge.numeric_at(j),n,j)?
+        let b=cut_node(merge.numeric_at(j+n-1),n,j)?
+        if first[a]==n || first[b]==n || (last[a]+1!=first[b] && last[b]+1!=first[a]) {
+            fail Error {message:"merge matrix inconsistent with leaf order"}
+        }
+        first[n+j]=std.num.min(first[a],first[b])
+        last[n+j]=std.num.max(last[a],last[b])
+        out.nums[std.num.min(last[a],last[b])]=at
+        first[a]=n
+        first[b]=n
+    }
+    out
+}
+
+priv fn banner_coefficient(height:Value) -> Value fails { Error } {
+    if height.len()==0 || !finite_design(height) { fail Error {message:"invalid clustering heights"} }
+    let peak:f64=0.0
+    let total:f64=0.0
+    for j in 0..height.len() {
+        let x=height.numeric_at(j)
+        if x<0.0 { fail Error {message:"negative dissimilarity"} }
+        peak=peak.max(x)
+        total+=if j==0 { x } else { x.min(height.numeric_at(j-1)) }
+    }
+    total+=height.numeric_at(height.len()-1)
+    number(if peak==0.0 { 0.0 } else { 1.0-total/(peak*(height.len()+1).to_f64()) })
+}
+
+// Standardization in agnes is by the mean absolute deviation from the
+// column mean, with constant columns retained at zero.
+priv fn agnes_standardize(mut x:Value) fails { Error } {
+    let (n,p)=matrix_shape(x)?
+    for j in 0..p {
+        let sum:f64=0.0
+        let count:u64=0
+        for i in 0..n {
+            let v=plot_number(x,i+n*j)
+            if v.is_finite() { sum+=v; count+=1 }
+        }
+        if count==0 { fail Error {message:"column has no finite observations"} }
+        let mean=sum/count.to_f64()
+        let absolute:f64=0.0
+        for i in 0..n {
+            let k=i+n*j
+            if !plot_number(x,k).is_finite() { continue }
+            x.nums[k]-=mean
+            absolute+=x.nums[k].abs()
+        }
+        if absolute>0.0 {
+            for i in 0..n { x.nums[i+n*j]/=absolute/count.to_f64() }
+        }
+    }
+}
+
+priv fn agnes_cluster(args:Vec<Value>,names:Vec<str>,move call:Value) -> Value fails { Error } {
+    let x=learn_arg(args,names,"x",0)
+    let supplied=io_flag(args,names,"diss",1,x.classes.contains("dist") || x.classes.contains("dissimilarity"))
+    let metric=io_string(args,names,"metric",2,"euclidean")
+    let method=io_string(args,names,"method",4,"average")
+    let selected=""
+    for key in ["average","single","complete","ward","weighted"] {
+        if !method.is_empty() && key.starts_with(method) {
+            if !selected.is_empty() { fail Error {message:"ambiguous agglomeration method"} }
+            selected=key.clone()
+        }
+    }
+    if selected.is_empty() { fail Error {message:"invalid agglomeration method '$method'"} }
+    let linkage_name=if selected=="ward" { "ward.D2" } else if selected=="weighted" { "mcquitty" } else { selected.clone() }
+    let data=Value {}
+    let dis=Value {}
+    if supplied {
+        dis=if x.classes.contains("dist") || x.classes.contains("dissimilarity") { x.clone() }
+            else { distances("as.dist",[x.clone()],["x"])? }
+        metric=if dis.attrs.lookup("Metric") is .Some(v) { v.text(0) } else if dis.attrs.lookup("method") is .Some(v) { v.text(0) } else { "unspecified" }
+    } else {
+        if !(metric is "euclidean" | "manhattan") { fail Error {message:"invalid dissimilarity metric"} }
+        data=as_data_matrix(x)?
+        if !data.is_numeric() { fail Error {message:"non-numeric data"} }
+        data.kind=.Double
+        if io_flag(args,names,"stand",3,false) { agnes_standardize(mut data)? }
+        dis=distances("dist",[data.clone(),string(metric)],["x","method"])?
+    }
+    let h=cluster_hierarchy([dis.clone(),string(linkage_name)],["d","method"])?
+    let banner=cluster_banner(h)?
+    let ac=banner_coefficient(banner)?
+    let order=model_field(h,"order")?
+    let labels=model_field(h,"labels")?
+    let n=order.len()
+    let out=Value {kind:.List,classes:["agnes","twins"]}
+    model_add(mut out,"order",order.clone())
+    if labels.len()==n {
+        let indices=Vec.from_fn<u64>(n) { i => order.nums[i].to_u64()-1 }
+        model_add(mut out,"order.lab",gather(labels,indices,false))
+    }
+    model_add(mut out,"height",move banner)
+    model_add(mut out,"ac",move ac)
+    model_add(mut out,"merge",model_field(h,"merge")?)
+    if io_flag(args,names,"keep.diss",6,n<100) {
+        dis.classes=["dissimilarity","dist"]
+        dis.attrs.insert("Metric",string(metric))
+        model_add(mut out,"diss",move dis)
+    }
+    model_add(mut out,"call",move call)
+    model_add(mut out,"method",string(selected))
+    if !supplied && io_flag(args,names,"keep.data",7,true) { model_add(mut out,"data",move data) }
+    out
+}
+
+priv fn twins_hierarchy(x:Value) -> Value fails { Error } {
+    let order=model_field(x,"order")?
+    let heights=model_field(x,"height")?
+    if !finite_design(heights) { fail Error {message:"invalid cluster heights"} }
+    sample_sort(mut heights.nums)
+    let diss=model_field(x,"diss") ?? Value {}
+    let data=model_field(x,"data") ?? Value {}
+    let out=Value {kind:.List,classes:["hclust"],
+        names:["merge","height","order","labels","call","method","dist.method"],
+        items:[model_field(x,"merge")?,heights,order.clone(),Value {},model_field(x,"call") ?? Value {},
+               model_field(x,"method") ?? Value {},attribute(diss,"Metric")]}
+    let _=cluster_banner(out)?
+    if (try model_field(x,"order.lab")) is .Ok(labels) && labels.kind!=.Null {
+        if labels.len()!=order.len() { fail Error {message:"invalid cluster labels"} }
+        out.items[3]=gather(labels,sample_order(order.nums),false)
+    } else {
+        let rows=axis_labels(data,0)
+        if rows.len()==order.len() { out.items[3]=Value {kind:.Character,strings:rows} }
+    }
+    out
+}
+
+test "agglomeration preserves leaf labels, banner order and merge heights" {
+    let s=Session.new()
+    let _=s.run("library(stats); library(cluster); x <- matrix(c(0,1,4,6),ncol=1); rownames(x) <- letters[4:1]; h <- hclust(dist(x),method='complete'); a <- agnes(x,method='complete'); t <- as.hclust(a); stopifnot(identical(t$$labels,rownames(x)),identical(h$$merge,t$$merge),identical(h$$height,t$$height),identical(a$$height,c(1,6,2)),abs(a$$ac-.75)<1e-12,abs(coef(h)-a$$ac)<1e-12)")?
+}
+
+test "agglomeration accepts packed dissimilarities and validates merge trees" {
+    let s=Session.new()
+    let _=s.run("library(stats); library(cluster); d <- dist(matrix(c(1,3,7,10),ncol=1)); a <- agnes(d,method='single',keep.diss=FALSE); h <- as.hclust(a); stopifnot(is.null(a$$diss),identical(h$$height,hclust(d,method='single')$$height)); h$$height <- rev(h$$height); stopifnot(inherits(try(coef(h),silent=TRUE),'try-error'))")?
+}

@@ -24,3 +24,9 @@ test "pairs plots level codes without changing the original data frame" {
     let s=Session.new()
     let _=s.run("d<-data.frame(y=1:3,g=factor(c('b','a','a'))); pdf(NULL);pairs(d,panel=function(x,y) stopifnot(is.numeric(x),is.numeric(y)));dev.off();stopifnot(is.factor(d[[2]]))")?
 }
+
+test "one complex argument draws in the same coordinates as real and imaginary parts" {
+    let s=Session.new()
+    let _=s.run("z<-c(1+2i,-2+1i,1-2i);svg('complex.svg');plot(-3:3,-3:3,type='n');text(z);dev.off();svg('xy.svg');plot(-3:3,-3:3,type='n');text(Re(z),Im(z));dev.off()")?
+    assert s.read_file("complex.svg")?==s.read_file("xy.svg")?
+}

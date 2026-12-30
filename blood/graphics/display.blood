@@ -32,6 +32,13 @@ priv fn replay_display(mut device: Device, mut files: Files, plot: Value) fails 
 }
 
 priv fn graphics_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name=="grSoftVersion" {
+        let _=match_evaluated([],args,names)?
+        // These names report external library versions. The portable
+        // renderer and bitmap encoders use none of those libraries.
+        return Value { kind:.Character,names:["cairo","cairoFT","pango","libpng","jpeg","libtiff"],strings:["","no","","","",""] }
+    }
+    if name is "quartzFont" | "quartzFonts" {return quartz_families(mut device,name,args,names)?}
     if name == "plot.lm" || ((name is "plot" | "plot.default") && !args.is_empty() && args[0].classes.contains("lm")) {
         return plot_model_diagnostics(mut device,mut files,args,names)?
     }

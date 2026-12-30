@@ -4,6 +4,7 @@ namespace rblood
 // surface, including its page, parameters, panel layout and clip region.
 priv struct Device {
     palette: Vec<str> = standard_palette()
+    quartz_fonts: Value = Value {}
     active: bool = false
     current: PlotSurface = PlotSurface {}
     idle: Vec<PlotSurface> = []

@@ -21,6 +21,19 @@ run_script() {
             set --
             if [ -n "${R_HTTP_CACHE:-}" ]; then set -- --http-cache "$R_HTTP_CACHE"; fi
             case "$input" in
+                */reg-plot-latin1.R)
+                    set -- "$@" --import "$source_tree/src/library/graphics/man/text.Rd" /rport/builtin-library/graphics/man/text.Rd ;;
+                */reg-examples1.R)
+                    set -- "$@" \
+                        --import-dir "$source_tree/src/library/stats/demo" /rport/library/stats/demo \
+                        --import-dir "$source_tree/src/library/datasets/man" /rport/builtin-library/datasets/man \
+                        --import-dir "$source_tree/src/library/utils/man" /rport/builtin-library/utils/man \
+                        --import-dir "$source_tree/src/library/grDevices/man" /rport/builtin-library/grDevices/man \
+                        --import-dir "$source_tree/src/library/tools/man" /rport/builtin-library/tools/man \
+                        --import "$source_tree/doc/NEWS.Rd" /rport/doc/NEWS.Rd \
+                        --import "$source_tree/doc/NEWS.3.Rd" /rport/doc/NEWS.3.Rd \
+                        --import "$source_tree/doc/KEYWORDS" /rport/doc/KEYWORDS \
+                        --import assets/recommended/Matrix/NEWS.Rd /rport/builtin-library/Matrix/NEWS.Rd ;;
                 */CRANtools.R)
                     set -- "$@" --import "$source_tree/src/library/tools/man/CRANtools.Rd" /rport/builtin-library/tools/man/CRANtools.Rd
                     if [ -n "${R_HTTP_CACHE:-}" ] && [ -f "$R_HTTP_CACHE/db/index.tsv" ]; then

@@ -123,3 +123,9 @@ test "method discovery tracks base, global and registered visibility" {
     let s=Session.new()
     let _ = s.run("m <- attr(methods(merge),'info');stopifnot(m['merge.data.frame','visible'],m['merge.default','from']=='base');coef.foo <- function(x,...) 42;.S3method('coef','foo',coef.foo); r <- attr(methods(coef),'info');stopifnot(r['coef.foo','visible'],r['coef.foo','from']=='.GlobalEnv');rm(coef.foo);stopifnot(!attr(methods(coef),'info')['coef.foo','visible'])")?
 }
+
+test "cluster coefficient methods remain registered while detached" {
+    let s=Session.new()
+    let _=s.run("library(stats); info <- function() attr(methods(coef),'info'); stopifnot(requireNamespace('cluster',quietly=TRUE), !info()['coef.hclust','visible']); library(cluster); stopifnot(info()['coef.hclust','visible'], info()['coef.hclust','from']=='cluster', !info()['coef.twins','visible'])")?
+    let _=s.run("h <- hclust(dist(matrix(c(0,2,7,8),ncol=1)),method='complete'); stopifnot(abs(coef(h)-0.8125)<1e-10,abs(coefHier(list(height=c(2,8,1)))-0.8125)<1e-10); detach('package:cluster'); stopifnot(!info()['coef.hclust','visible'],abs(coef(h)-0.8125)<1e-10)")?
+}
