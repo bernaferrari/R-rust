@@ -288,7 +288,7 @@ and the four syntax handlers for `Recall`, `eapply`, `withVisible` and `NextMeth
 The two unimplemented Windows entries are `mkjunction` and `shell.exec`.
 The session-local implementations of commands, pipes, sockets, URL responses,
 file selection, and dynamic loading count as routed. They have explicit
-[limits on host interaction](../README.md#guest-commands-and-connections).
+[limits on host interaction](../GUIDE.md#guest-commands-and-connections).
 These counts measure dispatch coverage. They do not establish behavior parity.
 
 For package routines, the scan strictly matched `(package, interface, symbol, arity)` in
