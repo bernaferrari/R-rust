@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+[Electronic music] R in Blood, an independent R interpreter.
+
+00:00:04.000 --> 00:00:08.000
+We fit fuel economy against weight for 32 cars in mtcars.
+
+00:00:08.000 --> 00:00:12.000
+Both fits predict 5.34 fewer miles per gallon per extra 1,000 pounds.
+
+00:00:12.000 --> 00:00:15.000
+Apple M2 Max. Median of 11 fresh processes, including startup.
+
+00:00:15.000 --> 00:00:18.000
+Printing 1. R in Blood used 22.0 ms of CPU time. GNU R used 177.2 ms.
+
+00:00:18.000 --> 00:00:24.000
+One linear model. R in Blood used 24.1 ms of CPU time. GNU R used 195.0 ms.
+
+00:00:24.000 --> 00:00:30.000
+1,000 fits in a single process. R in Blood used 182.6 ms of CPU time. GNU R used 425.5 ms.
+
+00:00:30.000 --> 00:00:34.000
+1,307 of 1,309 shared conformance cases matched.
+
+00:00:34.000 --> 00:00:38.000
+1,211 matched byte for byte, 96 after whitespace cleanup. Two differed.
+
+00:00:38.000 --> 00:00:42.000
+R in Blood. See the blood directory in bernaferrari/R-rust on GitHub.
