@@ -3,8 +3,7 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and built the CLI,
-upstream driver and verifier in release mode. All 763 tests passed, with
-645 executed and 118 cached. Lint reported 123 warnings
+upstream driver and verifier in release mode. All 765 tests ran and passed. Lint reported 123 warnings
 and no errors. Of those warnings, 101 concern public APIs without CLI
 callers, 15 concern cloning in loops and seven concern error handling.
 The interactive debugger stopped, accepted a local assignment, stepped and
@@ -53,9 +52,22 @@ their prerequisites supplied.
 `PCRE.R` exits at its native JIT check. Blood's portable regex engine
 reports that capability as unavailable. [Portable regex checks](regex.R)
 exercise the guarded patterns on large inputs and check match positions
-and replacements. A separate diagnostic run of all 20 benchmark loops
+and replacements. The evaluator keeps one compiled Perl pattern up to
+2,048 source bytes per session for `grep`, `grepl`, `sub` and `gsub`.
+Pattern text, case folding and byte mode must all match. Within a call,
+adjacent identical text subjects can reuse a warning-free result. Missing
+values, byte-mode operations and raw string payloads bypass that shortcut.
+A separate diagnostic run of all 20 benchmark loops
 after the guard completed on the portable matcher. Neither run measures
 JIT performance.
+
+On this machine the 20 loops took a median of 16.49 seconds before the
+reuse changes and 1.60 seconds after. This was three alternating pairs
+of release CLI runs using the host timer, the same benchmark body and
+25 million evaluator steps per invocation. Printed outputs matched byte
+for byte. Guest timing values are deterministic. The repeated patterns
+and subjects make this a favorable case for reuse, so the speedup does
+not predict performance on unrelated inputs.
 
 The runner also provides all 12 previously missing examples requested by
 `reg-examples1.R` from the source manuals. These include seasonal model
@@ -63,6 +75,17 @@ diagnostics, factor analysis, contrasts, help searches, package news,
 font queries and file classification. The guest does not provide `lsof`
 or the optional `microbenchmark` package. The script reports that and
 runs its ordinary timing fallback.
+
+### Live HTTPS smoke test
+
+[The opt-in live test](live-http.sh) runs separately from the pinned
+scripts. It fetches a real data file and a 404 through the Blood CLI,
+then checks guest reads, status handling, preservation of an existing
+destination and isolation from unregistered URLs. Run from `blood/` with
+`RBLOOD=./rblood sh migration/live-http.sh`. The live step depends on DNS,
+the TLS trust store, network access and availability of the upstream site.
+Keep captured responses for reproducible comparisons. Neither mode gives
+R code unrestricted network access.
 
 ### Reproducing the runs
 

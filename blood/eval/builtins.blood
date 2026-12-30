@@ -2213,7 +2213,7 @@ priv fn builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Ve
                 } else if positions {
                     try match_positions_w(name, call_args, names, mut pcre_warnings)
                 } else {
-                    try find_text_w(name, call_args, names, mut pcre_warnings)
+                    try find_text_w(name, call_args, names, mut pcre_warnings, mut s.perl_cache)
                 }
                 for pw in pcre_warnings {
                     signal(mut s, "warning", pw)?

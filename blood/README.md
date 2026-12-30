@@ -4,7 +4,7 @@ This is an independent, partial R implementation. The parser, evaluator,
 bytecode compiler, numerical routines, package loader, virtual filesystem
 and graphics devices are written in Blood. The CLI does not invoke Rust R,
 GNU R, an external math library or a subprocess to evaluate R code. The
-package pins Blood 0.0.25 and the Blood project's CSV, regex and XZ packages. The toolchain is pre-alpha.
+package pins Blood 0.0.25 and the Blood project's CSV, regex, XZ and HTTP packages. The toolchain is pre-alpha.
 
 See the [current validation results](migration/README.md#current-validation)
 for the build, unit tests, shared conformance cases and standalone R scripts.
@@ -398,7 +398,27 @@ A blank entry or an empty queue cancels the request.
 response using `Session.register_url(url, status, headers, body)`. Provide
 header lines as strings and the body as bytes. `url`, `curlGetHeaders` and
 `download.file` resolve the same registered responses. Redirects can target
-another registered URL. Live HTTP, TLS and request negotiation are unavailable.
+another registered URL. The evaluator has no live socket access.
+
+For a live HTTPS input, pass `--fetch-url URL` once per resource. Before
+running R code, the CLI makes one GET per flag using Blood's HTTP and TLS
+packages and registers the status, headers and body. Guest reads of the
+same URL share that response. A redirect target needs its own input.
+The last registration of a URL wins. The transport rejects plain HTTP
+and private destinations and limits each request to 15 seconds and 32 MiB.
+An HTTP error such as 404 is available to R as a response. A transport
+failure stops the CLI before evaluation.
+
+```sh
+./rblood --fetch-url https://developer.r-project.org/inet-tests/ch11b.dat \
+  -e 'length(readLines("https://developer.r-project.org/inet-tests/ch11b.dat"))'
+RBLOOD=./rblood sh migration/live-http.sh
+```
+
+Use public test data only. Blood's TLS package is pre-alpha and unaudited.
+The HTTP dependency requests Clock, Fs, Net, Process, Random and Scheduler
+capabilities. Only the CLI provides the live client for an explicit fetch.
+With no fetch flags, URL operations continue to use session data only.
 
 Use `--http-cache DIR` to preload captured responses. Each nonempty line in
 `DIR/index.tsv` contains a URL, HTTP status and optional server address

@@ -348,10 +348,20 @@ priv fn replace_pattern_w(s: str, pat: SearchPattern, template: str, all: bool, 
 
 priv fn find_text(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let warnings: Vec<str> = []
-    find_text_w(name, args, names, mut warnings)?
+    let cache: Vec<CompiledSearch> = []
+    find_text_w(name, args, names, mut warnings, mut cache)?
 }
 
-priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>) -> Value fails { Error } {
+// One immutable compiled Perl pattern per session. Subject strings,
+// captures, warning state and replacement templates never enter this cache.
+priv struct CompiledSearch {
+    pattern: str
+    fold: bool
+    bytes: bool
+    program: SearchPattern
+}
+
+priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: Vec<str>, mut cache: Vec<CompiledSearch>) -> Value fails { Error } {
     let sub = name == "sub" || name == "gsub"
     let input: u64 = if sub { 2 } else { 1 }
     if names.contains("pattern") || names.contains("x") || (sub && names.contains("replacement")) {
@@ -367,7 +377,7 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
                 labels.push(if i<=input { "" } else { formals[i].clone() })
             } else if i<=input { fail Error { message:"missing text argument" } }
         }
-        return find_text_w(name,ordered,labels,mut warnings)?
+        return find_text_w(name,ordered,labels,mut warnings,mut cache)?
     }
     if args.len() <= input || args[0].len() == 0 { fail Error { message: "missing text argument" } }
     let x = args[input]
@@ -392,7 +402,24 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
     }
     let pat_text = if bytes { bytes_to_scalar_str(value_raw_bytes(args[0], 0)) } else { args[0].text(0) }
     let repl_text = if sub && bytes { bytes_to_scalar_str(value_raw_bytes(args[1], 0)) } else if sub { args[1].text(0) } else { "" }
+    let reusable = perl && !fixed && pat_text.len()<=2048 && !args[0].is_na(0)
+    if reusable && !cache.is_empty() && cache[0].pattern==pat_text && cache[0].bytes==bytes && cache[0].fold==fold {
+        return apply_search(cache[0].program, name, x, args, repl_text, bytes, true, values, invert, mut warnings)?
+    }
+    let before=warnings.len()
     let pat = compile_pattern_w(pat_text, fixed, perl && !fixed, fold && !fixed, bytes, mut warnings)?
+    let clean=warnings.len()==before
+    let result=apply_search(pat, name, x, args, repl_text, bytes, perl && !fixed, values, invert, mut warnings)?
+    if reusable && clean {
+        cache.clear()
+        cache.push(CompiledSearch {pattern:pat_text,fold,bytes,program:move pat})
+    }
+    result
+}
+
+priv fn apply_search(pat:SearchPattern, name:str, x:Value, args:Vec<Value>, repl_text:str, bytes:bool,
+                     perl:bool, values:bool, invert:bool, mut warnings:Vec<str>) -> Value fails {Error} {
+    let sub=name is "sub" | "gsub"
     let out = Value { kind: if sub || (name == "grep" && values) { .Character } else if name == "grepl" { .Logical } else { .Integer } }
     if sub {
         out.names = x.names.clone()
@@ -402,13 +429,26 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
             if x.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames", dn) }
         }
     }
+    let previous: Option<u64> = .None
+    let previous_match=false
     for i in 0..x.len() {
         let invalid_utf8 = !bytes && !sub && !x.is_na(i) && !byte_mark(x, i) && !latin1_mark(x, i) &&
             has_raw_bytes(x, i) && !valid_utf8_bytes(x.raw_strings[i])
         let s = if bytes { bytes_to_scalar_str(value_raw_bytes(x, i)) } else { factor_label(x, i) }
+        // Runs of repeated strings are common after rep(). Reuse only
+        // successful, warning-free evaluations of ordinary text.
+        let valid= !x.is_na(i) && !is_missing_level(x,i) && !invalid_utf8
+        let reusable=valid && !bytes && x.kind==.Character && i<x.strings.len() && !has_raw_bytes(x,i)
+        let same=reusable && previous is .Some(j) && x.strings[j]==x.strings[i]
+        let before=warnings.len()
         if sub {
-            if x.is_na(i) || is_missing_level(x,i) || args[0].is_na(0) { append_na(mut out) }
-            else if replace_pattern_w(s, pat, repl_text, name == "gsub", i + 1, perl && !fixed, bytes, mut warnings)? is .Some(replaced) {
+            if !valid || args[0].is_na(0) { append_na(mut out); previous=.None; continue }
+            if same && i>0 {
+                if out.is_na(i-1) {append_na(mut out)}
+                else {out.strings.push(out.strings[i-1].clone())}
+                continue
+            }
+            if replace_pattern_w(s, pat, repl_text, name == "gsub", i + 1, perl, bytes, mut warnings)? is .Some(replaced) {
                 if args[1].is_na(0) { append_na(mut out) }
                 else if bytes {
                     let raw_out = scalar_str_to_bytes(replaced)
@@ -422,10 +462,12 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
                 if (try std.text.from_utf8(raw_out)) is .Ok(t) { out.strings.push(t) }
                 else { out.strings.push(""); set_raw_slot(mut out, idx, raw_out) }
             } else { out.strings.push(move s) }
+            previous=if reusable && warnings.len()==before { .Some(i) } else { .None }
             continue
         }
         let found = false
-        if !x.is_na(i) && !is_missing_level(x,i) && !invalid_utf8 {
+        if same {found=previous_match}
+        else if valid {
             match search_pattern_r(pat, s, 0) {
                 .Matched(_) => found = true
                 .NoMatch => found = false
@@ -435,6 +477,8 @@ priv fn find_text_w(name: str, args: Vec<Value>, names: Vec<str>, mut warnings: 
                 }
             }
         }
+        previous=if reusable && warnings.len()==before { .Some(i) } else { .None }
+        previous_match=found
         if name == "grepl" { out.nums.push(if found { 1.0 } else { 0.0 }) }
         else if found != invert {
             if values {

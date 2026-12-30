@@ -7,6 +7,7 @@ pub struct Session {
 }
 
 priv struct Runtime {
+    perl_cache: Vec<CompiledSearch> = []
     input: HostInput = HostInput {}
     libraries: Vec<BloodLibrary> = []
     library_generation: u64 = 0

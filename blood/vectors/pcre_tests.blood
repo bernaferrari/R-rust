@@ -79,3 +79,25 @@ test "sub and gsub case directives and empty fixed pattern" {
     let empty_err = try find_text("sub", [string(""), string("x"), string("abc"), logical(true)], ["", "", "", "fixed"])
     assert empty_err is .Err(Error { message: "zero-length pattern", .. })
 }
+
+test "Perl pattern reuse respects options and never retains subjects or replacement state" {
+    let s=Session.new()
+    assert s.run("grepl('ab', c('AB','AB'), perl=TRUE)")?.nums==[0.0,0.0]
+    assert s.runtime.perl_cache.len()==1
+    assert s.run("grepl('ab', c('AB','AB'), perl=TRUE,ignore.case=TRUE)")?.nums==[1.0,1.0]
+    assert s.runtime.perl_cache[0].fold
+    let _=s.run("x<-c(a='ab',b='ab',c=NA_character_,d='ab');z<-gsub('(a)b','x',x,perl=TRUE);stopifnot(identical(z,c(a='x',b='x',c=NA_character_,d='x')),identical(gsub('(a)b','Y','ab',perl=TRUE),'Y'))")?
+    let _=s.run("stopifnot(identical(grep('a',c('a','a','b','b',NA),perl=TRUE,invert=TRUE),3:5))")?
+    assert s.run("grepl('a','a',perl=TRUE,useBytes=TRUE)")?.nums==[1.0]
+    assert s.runtime.perl_cache.len()==1 && s.runtime.perl_cache[0].bytes
+    let other=Session.new()
+    assert other.runtime.perl_cache.is_empty()
+}
+
+test "a failed compile leaves the previous Perl program intact" {
+    let s=Session.new()
+    let _=s.run("stopifnot(grepl('(?<=a)b','ab',perl=TRUE))")?
+    assert (try s.run("grepl('(', 'a',perl=TRUE)")).is_err()
+    assert s.runtime.perl_cache[0].pattern=="(?<=a)b"
+    assert s.run("grepl('(?<=a)b', c('xy','ab','ab'),perl=TRUE)")?.nums==[0.0,1.0,1.0]
+}
