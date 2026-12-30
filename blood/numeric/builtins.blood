@@ -8,7 +8,7 @@ priv enum MathGroup { Operator, Math, Sequence, Summary, Matrix, Regression, Glm
 priv fn math_group(name: str) -> MathGroup {
     match name {
         "+" | "-" | "*" | "/" | "^" | "%%" | "%/%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "!" | "&" | "|" | "xor" => .Operator
-        ":" | "seq" | "seq.default" | "seq.int" | "seq_len" | "seq_along" | "sequence" => .Sequence
+        ":" | "seq" | "seq.default" | "seq.int" | "seq_len" | "seq_along" | "sequence" | "sequence.default" => .Sequence
         "abs" | "sign" | "sqrt" | "floor" | "ceiling" | "trunc" | "round" | "signif" |
         "exp" | "expm1" | "log" | "log1p" | "log10" | "log2" | "sin" | "cos" | "tan" |
         "asin" | "acos" | "atan" | "atan2" | "sinpi" | "cospi" | "tanpi" |
@@ -33,7 +33,7 @@ priv fn math_group(name: str) -> MathGroup {
         "predict" | "predict.lm" |
         "hatvalues" | "covratio" | "dfbeta" | "dfbetas" | "rstudent" | "rstandard" | "dffits" |
         "cooks.distance" | "lm.influence" | "influence" | "qr.influence" |
-        "summary" | "summary.default" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
+        "summary" | "summary.factor" | "summary.default" | "summary.lm" | "vcov" | "vcov.lm" | "sigma" | "confint" | "confint.default" | "confint.lm" |
         "weights" | "variable.names" | "case.names" | "nobs" => .Regression
         "p.adjust" | "fivenum" | "mad" | "boxplot.stats" | "ppoints" | "qqnorm" => .Descriptive
         "t.test" | "var.test" | "cor.test" | "Box.test" | "shapiro.test" | "ks.test" |
@@ -45,7 +45,7 @@ priv fn math_group(name: str) -> MathGroup {
         "pairwise.t.test" | "pairwise.wilcox.test" | "pairwise.prop.test" => .Groups
         "dist" | "as.dist" | "as.matrix" | "as.matrix.dist" | "labels" | "labels.dist" |
         "isSymmetric" | "mahalanobis" | "cov.wt" | "cov2cor" => .Multivariate
-        "eigen" | "chol2inv" | "svd" | "La.svd" | "norm" | "kappa" | "rcond" | "prcomp" | "prcomp.default" => .Spectral
+        "eigen" | "chol2inv" | "svd" | "La.svd" | "norm" | "kappa" | ".kappa_tri" | "rcond" | "prcomp" | "prcomp.default" => .Spectral
         _ => .Unknown
     }
 }

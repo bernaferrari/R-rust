@@ -41,6 +41,23 @@ priv fn expand_distance(x: Value) -> Value fails { Error } {
 }
 
 priv fn as_data_matrix(x: Value) -> Value fails { Error } {
+    if x.classes.contains("POSIXlt") {
+        let n=cal_lt_length(x)
+        let columns: Vec<str> = []
+        let out=Value { kind:.Double }
+        let _ = matrix_count([n,x.items.len()])?
+        for j in 0..x.items.len() {
+            let label=x.names.get_cloned(j) ?? ""
+            if label=="zone" { continue }
+            let field=x.items[j]
+            if !field.is_numeric() || (n>0 && field.len()==0) { fail Error { message:"invalid POSIXlt structure" } }
+            columns.push(label.clone())
+            for i in 0..n { math_push(mut out,field.numeric_at(i%field.len()),field.is_na(i%field.len())) }
+        }
+        out.dim=[n,columns.len()]
+        label_matrix(mut out,Vec.from_fn<str>(n) { i => "${i+1}" },columns)
+        return out
+    }
     if x.classes.contains("dist") { return expand_distance(x)? }
     if x.dim.len() == 2 {
         let _ = matrix_shape(x)?

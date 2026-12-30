@@ -1,0 +1,59 @@
+namespace rblood
+
+// Only callers requesting a transformation need a traceback. Cost-only
+// comparisons keep the same one-row memory bound as approximate matching.
+priv struct StringEdit {
+    cost: f64
+    counts: Vec<f64>
+    script: str
+}
+
+priv fn edit_script(a: Vec<u32>, b: Vec<u32>, cost: Vec<f64>, partial: bool, trace: bool) -> StringEdit fails { Error } {
+    let width=a.len()+1
+    if width>MAX_LENGTH || b.len()+1>(if trace { MAX_LENGTH } else { 100000000 })/width {
+        fail Error { message:"edit distance input too large" }
+    }
+    let steps:Vec<u8> = []
+    let row=Vec.from_fn<f64>(width) { j => j.to_f64()*cost[1] }
+    if trace { for _ in 0..width { steps.push(1) } }
+    let end:u64=0
+    let best=row[a.len()]
+    for i in 0..b.len() {
+        let diagonal=row[0]
+        row[0]=if partial { 0.0 } else { (i+1).to_f64()*cost[0] }
+        if trace { steps.push(0) }
+        for j in 1..width {
+            let old=row[j]
+            let same=a[j-1]==b[i]
+            let replace=diagonal+(if same { 0.0 } else { cost[2] })
+            let insert=old+cost[0]
+            let delete=row[j-1]+cost[1]
+            let op:u8=if replace<=insert && replace<=delete { if same { 3 } else { 2 } }
+                else if insert<=delete { 0 } else { 1 }
+            if trace { steps.push(op) }
+            row[j]=replace.min(insert).min(delete)
+            diagonal=old
+        }
+        if !partial || row[a.len()]<best { best=row[a.len()]; end=i+1 }
+    }
+    let counts=Vec.filled<f64>(3,0.0)
+    let ops:Vec<str> = []
+    if trace {
+        let i=end
+        let j=a.len()
+        while j>0 || (!partial && i>0) {
+            let op=steps[i*width+j].to_u64()
+            if op<3 { counts[op]+=1.0 }
+            if op!=0 { j-=1 }
+            if op!=1 { i-=1 }
+            ops.push(if op==0 { "I" } else if op==1 { "D" } else if op==2 { "S" } else { "M" })
+        }
+        ops.reverse()
+    }
+    StringEdit { cost:best, counts, script:std.text.join(ops,"") }
+}
+
+test "Unicode edit scripts carry individual insertion, deletion and substitution counts" {
+    let s=Session.new()
+    let _=s.run("v<-c('a','ab','é');z<-adist(v,counts=TRUE);tr<-attr(z,'trafos');ct<-attr(z,'counts');stopifnot(tr[1,2]=='MI',tr[2,1]=='MD',tr[1,3]=='S',ct[1,2,'ins']==1L,ct[2,1,'del']==1L,ct[1,3,'sub']==1L,adist('x','y',costs=c(2,1,5))==3)")?
+}

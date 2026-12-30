@@ -33,8 +33,9 @@ priv fn inverse_triangle(q: Decomposition) -> Value fails { Error } {
 
 priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let fit = args[0]
+    if (name is "vcov" | "vcov.lm") && fit.classes.contains("summary.glm") { return model_field(fit,"cov.scaled")? }
     if name=="summary" && fit.classes.contains("prcomp") { return component_summary(fit)? }
-    if name == "summary" && fit.classes.contains("factor") { return summary_factor(fit,args,names)? }
+    if name=="summary.factor" || (name == "summary" && fit.classes.contains("factor")) { return summary_factor(fit,args,names)? }
     if name == "summary.default" || (name == "summary" && (fit.is_numeric() || fit.kind == .Character)) {
         return describe_atomic(fit)?
     }
@@ -127,7 +128,9 @@ priv fn regression_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Valu
         if residuals.is_na(i) || residuals.nums[i].is_nan() { continue }
         rss += weights.nums[i]*residuals.nums[i]*residuals.nums[i]
     }
-    let variance = if known { 1.0 } else { rss / df }
+    let variance = if generalized && argument(names,"dispersion",std.u64.MAX) is .Some(k) && args[k].kind != .Null {
+        math_arg(args,names,"dispersion",std.u64.MAX,1.0)?
+    } else if known { 1.0 } else { rss / df }
     if name == "sigma" { return number(variance.sqrt()) }
     let inv = inverse_triangle(q)?
     let covariance = matrix_product("tcrossprod",inv,inv)?
@@ -288,4 +291,68 @@ test "multivariate intervals support name and index selection with matrix offset
     let s = Session.new()
     let _ = s.run("dat <- data.frame(x=1:6, a=c(2,7,4,10,11,15), b=c(6,1,2,8,4,3),g=rep(c('a','b'),3)); fit <- lm(cbind(a,b) ~ x,dat); ci <- confint(fit); stopifnot(identical(dim(ci),c(4L,2L)),identical(ci[c(3,1),],confint(fit,parm=rownames(ci)[c(3,1)])),identical(ci[2,,drop=FALSE],confint(fit,parm=2)))")?
     let _ = s.run("u <- lm(cbind(a,b) ~ 1,dat,offset=cbind(x,x*2));v <- lm(cbind(a,b) ~ offset(cbind(x,x*2)),dat);stopifnot(all.equal(coef(u),coef(v)),all.equal(kruskal.test(a ~ g,dat)[[1]],kruskal.test(dat[[2]],dat[[4]])[[1]]))")?
+}
+
+// Summary tables display three fewer significant digits by default.
+// Remove round-off at a higher precision before formatting all fields as a
+// column. Missing counts do not contribute to the scale of the sample.
+priv fn summary_digits(n:u64) -> u64 {
+    if n>6 { n-3 } else { 3 }
+}
+
+priv fn summary_numbers(x:Value,digits:f64,extra:f64) -> Value fails { Error } {
+    let finite=Value {kind:.Double}
+    let at:Vec<u64> = []
+    let input=x.materialized()?
+    input.classes.clear()
+    let counts=input.len()>0 && input.names.get_cloned(input.len()-1)==.Some("NAs")
+    if counts {
+        input.nums.truncate(input.nums.len()-1)
+        input.names.truncate(input.names.len()-1)
+    }
+    for i in 0..input.len() {
+        if !input.is_na(i) && input.nums[i].is_finite() {
+            finite.nums.push(input.nums[i])
+            at.push(i)
+        }
+    }
+    if !at.is_empty() {
+        let rounded=opt_zapsmall([finite,number(digits+extra)],["","digits"])?
+        for i in 0..at.len() { input.nums[at[i]]=rounded.nums[i] }
+    }
+    let out=format_vector("format.default",[input,number(digits)],["","digits"])?
+    if counts { out.strings.push(x.text(x.len()-1)) }
+    out.names=x.names.clone()
+    out
+}
+
+test "summary retains precision before display and duration units after diff" {
+    let s=Session.new()
+    let _ = s.run("v <- structure(c(lo=11000,Mean=164325.490196078,hi=631000),class=c('summaryDefault','table'));stopifnot(format(v)[['Mean']]=='164325',format(v,zdigits=3)[['Mean']]=='164326'); x <- summary(diff(.POSIXct(12000*(1:4))));stopifnot(inherits(x,'difftime'),inherits(diff(x),'difftime'))")?
+}
+
+priv fn perfect_linear_fit(fit:Value) -> bool {
+    let fitted=model_field(fit,"fitted.values") ?? Value {}
+    let residuals=model_field(fit,"residuals") ?? Value {}
+    let df=model_field(fit,"df.residual") ?? Value {}
+    if !fitted.is_numeric() || !residuals.is_numeric() || !df.is_numeric() ||
+        fitted.len()!=residuals.len() || df.len()!=1 || df.numeric_at(0)<=0.0 { return false }
+    let n=if fitted.dim.len()==2 { fitted.dim[0] } else { fitted.len() }
+    if n<2 || n>fitted.len() { return false }
+    let weights=model_field(fit,"weights") ?? Value {}
+    for j in 0..(fitted.len()/n) {
+        let ss:f64=0.0
+        let ys:Vec<f64> = []
+        for i in 0..n {
+            let k=j*n+i
+            let weight=if weights.is_numeric() && weights.len()==n { weights.numeric_at(i) } else { 1.0 }
+            let r=residuals.numeric_at(k)
+            ss+=weight*r*r
+            ys.push(fitted.numeric_at(k))
+        }
+        let y=sample_moments(ys)
+        let scale=y.mean*y.mean+y.ss/(n-1).to_f64()
+        if ss.is_finite() && ss/df.numeric_at(0)<scale*1e-30 { return true }
+    }
+    false
 }

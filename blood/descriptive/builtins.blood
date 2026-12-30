@@ -76,7 +76,12 @@ priv fn sample_data(x: Value, omit: bool) -> Vec<f64> fails { Error } {
 
 priv fn jitter_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
-    let sorted = sample_data(x, true)?
+    if x.len()==0 { return x.clone() }
+    if !x.is_numeric() { fail Error { message:"'x' must be numeric" } }
+    let sorted:Vec<f64> = []
+    for i in 0..x.len() {
+        if !x.is_na(i) && x.numeric_at(i).is_finite() { sorted.push(x.numeric_at(i)) }
+    }
     if sorted.is_empty() { fail Error { message: "no finite observations" } }
     sample_sort(mut sorted)
     let scale = math_arg(args, names, "factor", 1, 1.0)?
@@ -96,10 +101,10 @@ priv fn jitter_sample(mut rng: Random, args: Vec<Value>, names: Vec<str>) -> Val
         if !spacing.is_finite() { spacing = if sorted[0] == 0.0 { 0.1 } else { sorted[0].abs()/10.0 } }
         radius = scale*spacing/5.0
     }
-    if radius < 0.0 || !radius.is_finite() { fail Error { message: "invalid jitter amplitude" } }
+    if !radius.is_finite() { fail Error { message: "invalid jitter amplitude" } }
     let out = numeric_like(x, .Double)
     for j in 0..x.len() {
-        let noise = if radius > 0.0 { radius*(2.0*uniform(mut rng)-1.0) } else { 0.0 }
+        let noise = radius*(2.0*uniform(mut rng)-1.0)
         math_push(mut out, x.nums[j]+noise, x.is_na(j))
     }
     out

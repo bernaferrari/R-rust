@@ -66,6 +66,10 @@ priv fn next_s3_method(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     }
     if state.primitive || is_builtin(state.generic) {
         let (values,labels) = force_method_values(mut s,env,state.actuals)?
+        if state.generic=="str" {
+            values.push(logical(true))
+            labels.push("no.list")
+        }
         return default_primitive(mut s,state.call_env,state.generic,values,labels)?
     }
     fail Error { message: "no method to invoke" }

@@ -3,6 +3,7 @@ namespace rblood
 priv fn builtin_formals(name: str) -> Option<Value> {
     let missing = Value { kind: .Missing }
     match name {
+        "rep.int" => .Some(Value { kind:.List,pairlist:true,names:["x","times"],items:[missing.clone(),missing] })
         "identity" | "force" => .Some(Value { kind: .List, pairlist: true, names: ["x"], items: [missing] })
         "return" => .Some(Value { kind: .List, pairlist: true, names: ["value"], items: [missing] })
         "identical" => .Some(Value {
@@ -62,6 +63,9 @@ priv fn language_symbols(name: str, args: Vec<Value>, names: Vec<str>) -> Value 
 priv fn remove_source_attrs(mut x: Value, depth: u64) fails { Error } {
     if depth >= 160 { fail Error { message: "expression nested too deeply" } }
     for key in ["srcref","wholeSrcref","srcfile"] { let _ = x.attrs.remove(key) }
+    if x.kind == .Language && x.items.len()==4 && x.items[0].kind == .Symbol && x.items[0].text(0)=="function" {
+        x.items[3]=Value {}
+    }
     if x.kind is .Expression | .Language || x.pairlist {
         for child in mut x.items { remove_source_attrs(mut child,depth+1)? }
     }
@@ -87,12 +91,18 @@ priv fn change_function(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         if replacement.len() > 1 { signal(mut s,"warning","using the first element of 'value' of type \"expression\"")? }
         replacement = replacement.items[0].clone()
     }
+    if name=="environment<-" && old.kind==.Builtin {
+        if replacement.kind!=.Null { signal(mut s,"warning","setting the environment of a primitive function is deprecated")? }
+        return old.clone()
+    }
     if name == "environment<-" && old.kind != .Closure {
         let changed = old.clone()
         set_attribute(mut changed,".Environment",replacement)?
         return changed
     }
     if (name is "body<-" | "formals<-") && old.kind != .Closure {
+        // A native procedure exposes NULL for both body and formals.
+        if old.kind == .Builtin && replacement.kind == .Null && args.len()==2 { return old.clone() }
         if old.kind != .Builtin {
             signal(mut s, "warning", "'fun' is not a function")?
         }
@@ -291,7 +301,7 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
             if x.kind != .List || x.items.is_empty() { fail Error { message: "list argument expected" } }
             let target = if argument(names,"envir",1) is .Some(i) && args[i].kind == .Environment { args[i].id } else { env }
             let n = x.items.len()-1
-            if x.names.len() < n { fail Error { message: "invalid formal argument list" } }
+            if x.names.len() < n { fail Error { message: "invalid formal argument list for \"as.function\"" } }
             let params = Value { kind: .List, pairlist: true, names: x.names.slice(0,n), items: x.items.slice(0,n) }
             build_function(mut s,target,params,x.items[n])?
         }
@@ -327,9 +337,39 @@ priv fn reflection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
             let mark = checkpoint(s)
             defer release_call(mut s,mark)
             let scope = data_mask(mut s,env,data)?
-            let columns: Vec<Value> = []
-            for key in vars.strings { columns.push(lookup_symbol(mut s,scope,key,false)?) }
-            data_frame(columns,vars.strings)?
+            let values:Vec<Value> = []
+            let keys=vars.strings.clone()
+            for key in keys { values.push(lookup_symbol(mut s,scope,key,false)?) }
+            let data_pos=argument(names,"data",1)
+            let formula_pos=argument(names,"formula",0)
+            for i in 0..args.len() {
+                if formula_pos==.Some(i) || data_pos==.Some(i) { continue }
+                keys.push(names.get_cloned(i) ?? "")
+                values.push(args[i].clone())
+            }
+            let out=Value { kind:.List,classes:["data.frame"] }
+            let nr:u64=0
+            for i in 0..values.len() {
+                let value=values[i]
+                if value.classes.contains("data.frame") {
+                    nr=std.num.max(nr,frame_rows(value))
+                    for j in 0..value.items.len() {
+                        out.items.push(value.items[j].clone())
+                        out.names.push(value.names.get_cloned(j) ?? "")
+                    }
+                } else {
+                    nr=std.num.max(nr,value.dim.get_cloned(0) ?? value.len())
+                    out.items.push(value.clone())
+                    out.names.push(keys[i].clone())
+                }
+            }
+            for i in 0..out.items.len() {
+                let col=recycle_column(out.items[i],nr)?
+                out.items[i]=move col
+            }
+            let rn=attribute(data,"row.names")
+            out.attrs.insert("row.names",if rn.len()==nr { rn.clone() } else { row_numbers(nr) })
+            out
         }
         _ => fail Error { message: "unknown reflection operation '$name'" }
     }

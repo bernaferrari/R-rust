@@ -10,8 +10,14 @@ priv fn graphic_ticks(v: Viewport, horizontal: bool, divisions: f64) -> Value {
     let a = if horizontal { v.xmin } else { v.ymin }
     let b = if horizontal { v.xmax } else { v.ymax }
     let log = if horizontal { v.xlog } else { v.ylog }
-    let step = tick_step(b-a,divisions)
     let out = Value { kind:.Double }
+    if !a.is_finite() || !b.is_finite() { return out }
+    if !log { return linear_ticks(axis_axp(a.min(b),a.max(b),divisions.to_u64()),b<a) }
+    if (b-a).abs() > 6.0 {
+        let axp = axis_log_axp(a.min(b),a.max(b),divisions.to_u64())
+        return decade_ticks(axp,divisions,b<a)
+    }
+    let step = tick_step(b-a,divisions)
     if log && a.is_finite() && b.is_finite() && (b-a).abs()<=6.0 {
         let lo = a.min(b)
         let hi = a.max(b)

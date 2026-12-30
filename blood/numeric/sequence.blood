@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if name == "sequence" { return sequence_runs(args, names)? }
+    if name is "sequence" | "sequence.default" { return sequence_runs(args, names)? }
     let integer_range = name == "seq_len" || name == "seq_along"
     if integer_range {
         if args.len() != 1 { fail Error { message: "'$name' requires one argument" } }
@@ -142,6 +142,14 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
                 let both_int = (args[si].kind is .Integer | .Logical) && (args[ei].kind is .Integer | .Logical) && fits_integer(start) && fits_integer(end)
                 return Value { kind: if both_int { .Integer } else { .Double }, nums: [start, end] }
             }
+            if n>2 && !(end-start).is_finite() {
+                if n>MAX_LENGTH { fail Error { message:"too large a vector" } }
+                let out = Value { kind:.Double,nums:[start] }
+                let delta = (end*0.5-start*0.5)/intervals
+                for i in 1..(n-1) { out.nums.push((start*0.5+i.to_f64()*delta)*2.0) }
+                out.nums.push(end)
+                return out
+            }
             let delta = if n == 1 { 0.0 } else { (end - start) / intervals }
             let kind: Type = if integer_args && fits_integer(start) && fits_integer(end) && fits_integer(delta) { .Integer } else { .Double }
             return make_sequence(start, delta, n, kind, if n > 1 { .Some(end) } else { .None })?
@@ -156,9 +164,18 @@ priv fn math_sequence(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
     if by.is_none() { return unit_sequence(start, end)? }
     if start == end { return if integer_args { integer(start.to_i64()) } else { number(start) } }
     if step == 0.0 { fail Error { message: "invalid '(to - from)/by'" } }
-    let width = (end - start) / step
+    let width = if (end-start).is_finite() { (end-start)/step } else { end/step-start/step }
     if width < 0.0 { fail Error { message: "wrong sign in 'by' argument" } }
     let n = compact_count((width + 1e-10).floor() + 1.0)?
+    if !(end-start).is_finite() {
+        if n>MAX_LENGTH { fail Error { message:"too large a vector" } }
+        let out = Value { kind:.Double }
+        for i in 0..n {
+            let v = (start*0.5+i.to_f64()*(step*0.5))*2.0
+            out.nums.push(if step>0.0 { v.min(end) } else { v.max(end) })
+        }
+        return out
+    }
     let last = start + (n - 1).to_f64() * step
     let snap: Option<f64> = if (last - end) * step > 0.0 { Option.Some(end) } else { .None }
     let kind: Type = if integer_args && fits_integer(start) && fits_integer(step) && fits_integer(last) { .Integer } else { .Double }
@@ -196,9 +213,16 @@ priv fn sequence_runs(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
     let by = argument(names, "by", 2)
     if !counts.is_numeric() { fail Error { message: "invalid 'nvec' argument" } }
     let out = Value { kind: .Integer }
-    for i in 0..counts.len() {
-        if counts.is_na(i) { fail Error { message: "invalid 'nvec' argument" } }
-        let n = checked_count(counts.nums[i])?
+    if counts.len()==0 { return out }
+    let runs=counts.len()
+    if io_flag(args,names,"recycle",3,false) {
+        if from is .Some(j) { runs=std.num.max(runs,args[j].len()) }
+        if by is .Some(j) { runs=std.num.max(runs,args[j].len()) }
+    }
+    for i in 0..runs {
+        let k = i%counts.len()
+        if counts.is_na(k) { fail Error { message: "invalid 'nvec' argument" } }
+        let n = checked_count(counts.numeric_at(k))?
         if n + out.len() > MAX_LENGTH { fail Error { message: "too large a vector" } }
         let first = run_parameter(args, from, i)?
         let delta = run_parameter(args, by, i)?
@@ -210,8 +234,13 @@ priv fn sequence_runs(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
 priv fn run_parameter(args: Vec<Value>, index: Option<u64>, i: u64) -> f64 fails { Error } {
     let .Some(k) = index else { return 1.0 }
     let v = args[k]
-    if !v.is_numeric() || v.len() == 0 || v.is_na(i % v.len()) || !v.nums[i % v.len()].is_finite() {
+    if !v.is_numeric() || v.len() == 0 || v.is_na(i % v.len()) || !v.numeric_at(i % v.len()).is_finite() {
         fail Error { message: "invalid sequence parameter" }
     }
-    v.nums[i % v.len()].trunc()
+    v.numeric_at(i % v.len()).trunc()
+}
+
+test "sequence recycles nvec against the length of from or by only when requested" {
+    let s=Session.new()
+    let _=s.run("stopifnot(identical(sequence.default(1:2,from=c(1L,4L,7L), recycle=TRUE), c(1L,4L,5L,7L)),identical(sequence.default(1:2,from=c(1L,4L,7L), recycle=FALSE), c(1L,4L,5L)))")?
 }

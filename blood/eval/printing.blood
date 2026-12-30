@@ -40,6 +40,14 @@ priv fn display_value_args(mut s: Runtime, env: u64, x: Value, path: str, option
     if depth > 160 { fail Error { message: "evaluation nested too deeply" } }
     let visible = s.visible
     defer { s.visible = visible }
+    if depth==0 && x.kind is .Double | .Complex {
+        let mark=s.options.lookup("OutDec") ?? string(".")
+        if mark.text(0).char_count()!=1 {
+            signal(mut s,"warning",decimal_mark_warning(mark.text(0)))?
+        }
+    }
+    if x.classes.contains("ls_str") { return display_inventory(mut s,x,1)? }
+    if x.classes.contains("sessionInfo") { return display_session_info(mut s,x)? }
     if x.s4 && x.classes.contains("listOfMethods") && method_list_invalid(x) is .Some(message) {
         fail Error { message }
     }
@@ -117,4 +125,9 @@ priv fn install_print_method(mut s: Runtime, name: str) -> Value fails { Error, 
     let fun = eval_text(mut s,2,source)?
     store_local(mut s,2,name,fun.clone())?
     fun
+}
+
+priv fn decimal_mark_warning(mark:str) -> str {
+    let which=if mark.is_empty() { "less" } else { "more" }
+    "the decimal mark is $which than one character wide; this will become an error"
 }

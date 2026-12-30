@@ -33,7 +33,7 @@ priv fn stats_extended_name(name: str) -> bool {
         "manova" | "summary.manova" | "tsSmooth" | "aggregate.ts" |
         "influence.measures" | "proj" | "order.dendrogram" | "simulate" |
         "stat.anova" | "summary.aov" | "summary.aovlist" | "model.tables" | "as.dendrogram" | "as.hclust.dendrogram" | "cut.dendrogram" | "reorder.dendrogram" |
-        "dendrapply" | "read.ftable" | "estVar" | "SSD" |
+        "read.ftable" | "estVar" | "SSD" |
         "mauchly.test" | "se.contrast" | "ppplot" | "rfree1way" |
         "plot.stepfun" | "heatmap" | "termplot" | "cpgram" |
         "monthplot" | "scatter.smooth" | "interaction.plot" | "lag.plot" |
@@ -1328,28 +1328,6 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             collect_dend_labels(args[0], mut out)
             return Value { kind: .Integer, nums: out }
         }
-        "dendrapply" => {
-            if args.len()<2 || !args[0].classes.contains("dendrogram") { fail Error { message: "'X' is not a dendrogram" } }
-            let node = args[0]
-            let forwarded: Vec<Value> = [node.clone()]
-            let tags: Vec<str> = [""]
-            for i in 2..args.len() { forwarded.push(args[i].clone()); tags.push(names.get_cloned(i) ?? "") }
-            let out = invoke_values(mut s,env,args[1],forwarded,tags)?
-            if node.kind != .List { return out }
-            if out.kind != .List { out = list_from_vector(out) }
-            let items: Vec<Value> = []
-            for child in node.items {
-                let next = args.clone()
-                next[0] = child.clone()
-                items.push(stats_extended_builtin(mut s,env,"dendrapply",next,names)?)
-            }
-            if !items.is_empty() {
-                let n = std.num.max(out.len(),items.len())
-                if n%items.len() != 0 { signal(mut s,"warning","number of items to replace is not a multiple of replacement length")? }
-                out.items = Vec.from_fn<Value>(n) { i => items[i%items.len()].clone() }
-            }
-            return out
-        }
         "simulate" => {
             if args.is_empty() { fail Error { message:"missing model" } }
             let fit = args[0]
@@ -1705,7 +1683,29 @@ priv fn stats_extended_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             }
             fail Error { message: "plot.new has not been called yet" }
         }
-        "qqline" => fail Error { message: "plot.new has not been called yet" }
+        "qqline" => {
+            let slots = match_evaluated(["y","datax","distribution","probs","qtype","..."],args,names)?
+            let .Some(k)=slots[0] else { fail Error { message:"missing argument 'y'" } }
+            let probs = if slots[3] is .Some(i) { args[i].clone() } else { par_numbers([0.25,0.75]) }
+            if probs.len()!=2 || !probs.is_numeric() { fail Error { message:"'probs' must have length 2" } }
+            let qtype = if slots[4] is .Some(i) { args[i].clone() } else { integer(7) }
+            let sample = math_summary("quantile",[args[k].clone(),probs.clone(),logical(true),logical(false),qtype],["x","probs","na.rm","names","type"])?
+            let dist = if slots[2] is .Some(i) { invoke_values(mut s,env,args[i],[probs.clone()],[""])? }
+                else { par_numbers([normal_quantile(probs.numeric_at(0)),normal_quantile(probs.numeric_at(1))]) }
+            if dist.len()!=2 || !dist.is_numeric() { fail Error { message:"invalid theoretical quantiles" } }
+            let datax = if slots[1] is .Some(i) { condition_true(args[i])? } else { false }
+            let dx = dist.numeric_at(1)-dist.numeric_at(0)
+            let dy = sample.numeric_at(1)-sample.numeric_at(0)
+            let slope = if datax { dx/dy } else { dy/dx }
+            let intercept = if datax { dist.numeric_at(0)-slope*sample.numeric_at(0) } else { sample.numeric_at(0)-slope*dist.numeric_at(0) }
+            let line: Vec<Value> = [number(intercept),number(slope)]
+            let labels: Vec<str> = ["a","b"]
+            for i in 0..args.len() {
+                if !slots.contains(.Some(i)) { line.push(args[i].clone()); labels.push(names.get_cloned(i) ?? "") }
+            }
+            s.visible=false
+            return graphics_builtin(mut s.device,mut s.heap.files,"abline",line,labels)?
+        }
         "free1way" => fail Error { message: "no applicable method for 'free1way' applied to an object of class \"NULL\"" }
         "power.free1way.test" => fail Error { message: "exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL" }
         "arima0.diag" => {

@@ -470,6 +470,7 @@ priv fn opt_zapsmall(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         if x.is_na(i) || x.is_nan(i) { continue }
         largest = largest.max(x.nums[i].hypot(x.imag.get_cloned(i) ?? 0.0))
     }
+    if largest.is_infinite() && digits.is_infinite() { return x.clone() }
     let places = if largest > 0.0 { minimum.max(digits-largest.log10()) } else { digits }
     math_function("round",[x.clone(),number(places)],["","digits"])?
 }

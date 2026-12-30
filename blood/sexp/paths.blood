@@ -103,7 +103,7 @@ priv fn stored_primitive(s: Runtime, env: u64, name: str, call: rblood.syntax.No
         return .Some(heap_value(s.heap,items[i])?)
     }
     if call.args.len() != 2 || !call.names[0].is_empty() { return .None }
-    if s.heap.metadata.get_view(x.slot) is .Some(meta) && (meta.shape.s4 || !meta.shape.classes.is_empty()) {
+    if s.heap.metadata.get_view(x.slot) is .Some(meta) && (meta.shape.s4 || meta.shape.dots || !meta.shape.classes.is_empty()) {
         return .None
     }
     let mode = match kind {

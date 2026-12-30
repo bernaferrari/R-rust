@@ -241,12 +241,13 @@ priv fn stream_file(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
 priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Value fails { Error, Jump } {
     let args: Vec<Value> = []
     let names: Vec<str> = []
-    let body: Vec<u64> = []
-    for i in 0..call.names.len() {
-        if call.names[i] is "file" | "append" | "type" | "split" {
-            names.push(call.names[i].clone())
-            args.push(eval(mut s,env,call.args[i+1])?)
-        } else { body.push(call.args[i+1]) }
+    let body: Vec<Actual> = []
+    let actuals = collect_actuals(mut s,env,call)?
+    for arg in actuals {
+        if arg.name is "file" | "append" | "type" | "split" {
+            names.push(arg.name.clone())
+            args.push(force_promise(mut s,arg.promise,arg.name,env)?)
+        } else { body.push(arg.clone()) }
     }
     let channel = io_string(args,names,"type",std.u64.MAX,"output")
     let destination = if argument(names,"file",std.u64.MAX) is .Some(i) { args[i].clone() } else { Value {} }
@@ -267,15 +268,16 @@ priv fn capture_output(mut s: Runtime, env: u64, call: rblood.syntax.Node) -> Va
     Value {}
 }
 
-priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -> str fails { Error, Jump } {
+priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<Actual>, channel: str) -> str fails { Error, Jump } {
     if channel == "message" {
         let saved = std.mem.take(mut s.diagnostics)
         let saved_transcript = std.mem.take(mut s.transcript)
         let previous = s.streams.messages.clone()
         s.streams.messages = .None
         defer { s.streams.messages = previous.clone(); s.diagnostics = saved.clone(); s.transcript = saved_transcript.clone() }
-        for node in body {
-            let x = eval(mut s,env,node)?
+        for arg in body {
+            s.visible = true
+            let x = force_promise(mut s,arg.promise,arg.name,env)?
             if s.visible { let options = session_print_options(s); display_value(mut s,env,x,"",options,0)? }
         }
         return std.mem.take(mut s.diagnostics)
@@ -286,8 +288,9 @@ priv fn capture_stream(mut s: Runtime, env: u64, body: Vec<u64>, channel: str) -
     let previous = s.streams.output.clone()
     s.streams.output = []
     defer { s.streams.output = previous.clone(); s.output = saved.clone(); s.transcript = saved_transcript.clone() }
-    for node in body {
-        let x = eval(mut s,env,node)?
+    for arg in body {
+        s.visible = true
+        let x = force_promise(mut s,arg.promise,arg.name,env)?
         if s.visible { let options = session_print_options(s); display_value(mut s,env,x,"",options,0)? }
     }
     std.mem.take(mut s.output)

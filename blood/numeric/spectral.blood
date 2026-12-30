@@ -144,35 +144,14 @@ priv fn matrix_norm(x: Value, kind: str) -> f64 fails { Error } {
 }
 
 priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name is "kappa" | ".kappa_tri" | "rcond" { return condition_estimate(name,args,names)? }
     let raw_x = args[0]
-    let x = if name == "kappa" && (raw_x.classes.contains("lm") || raw_x.classes.contains("qr")) {
-        let q = if raw_x.classes.contains("qr") { decode_qr(raw_x)? } else { decode_qr(model_field(raw_x, "qr")?)? }
-        let r = Value { kind: .Double, dim: [q.rank, q.rank], nums: Vec.filled(q.rank * q.rank, 0.0) }
-        let qr_rows = q.packed.dim[0]
-        for j in 0..q.rank {
-            for i in 0..=j {
-                r.nums[i + j * q.rank] = q.packed.nums[i + j * qr_rows]
-            }
-        }
-        r
-    } else {
-        as_data_matrix(raw_x)?
-    }
+    let x = as_data_matrix(raw_x)?
     let (n,p) = matrix_shape(x)?
     if name == "norm" && x.kind == .Complex {
         let kind = string_arg(args,names,"type",1,"O")
         if kind == "2" { return number(matrix_norm(x,kind)?) }
         return number(matrix_norm(magnitude_matrix(x)?,kind)?)
-    }
-    if x.kind == .Complex && (name is "kappa" | "rcond") {
-        let exact = name == "kappa" && io_flag(args,names,"exact",1,false)
-        let kind = string_arg(args,names,"norm",if name=="kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
-        let reciprocal = 0.0
-        if kind == "2" {
-            let sys = complex_singular_system(x)?
-            reciprocal = sys.d[sys.d.len()-1]/sys.d[0]
-        } else { reciprocal = reciprocal_condition("La_zgecon",[x.clone(),string(kind)])?.numeric_at(0) }
-        return number(if name == "kappa" { 1.0/reciprocal } else { reciprocal })
     }
     if name == "eigen" && x.kind == .Complex {
         let hermitian = n == p && x.nums.len() == x.imag.len()
@@ -197,52 +176,6 @@ priv fn spectral(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
         return number(matrix_norm(x,string_arg(args,names,"type",1,"O"))?)
     }
     if n == 0 || p == 0 || (!((name == "svd" || name == "La.svd") && x.kind == .Complex) && !finite_design(x)) { fail Error { message: "a finite, nonempty numeric matrix is required" } }
-    if name == "kappa" || name == "rcond" {
-        let exact = name == "kappa" && math_arg(args,names,"exact",1,0.0)? != 0.0
-        let norm = string_arg(args,names,"norm",if name == "kappa" { 2 } else { 1 },if exact { "2" } else { "O" })
-        if name == "kappa" && !exact {
-            let method = string_arg(args,names,"method",3,"qr")
-            let linpack = io_flag(args,names,"LINPACK",std.u64.MAX,true)
-            let is_inf = norm == "I" || norm == "i"
-            if method == "qr" || n != p {
-                let target = if n < p { transpose_matrix(x)? } else { x.clone() }
-                let q = decompose(target, 1e-7)?
-                let k = std.num.min(n, p)
-                let r = Value { kind: .Double, dim: [k, k], nums: Vec.filled(k * k, 0.0) }
-                for j in 0..k {
-                    let qr_rows = q.packed.dim[0]
-                    for i in 0..=j { r.nums[i + j * k] = q.packed.nums[i + j * qr_rows] }
-                }
-                let rc = if linpack {
-                    let tri = if is_inf { transpose_matrix(r)?.nums } else { r.nums }
-                    dtrco_rcond(tri, k, true)
-                } else { dtrcon_rcond(r.nums, k, true, !is_inf) }
-                return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
-            }
-            if io_flag(args,names,"triangular",5,false) {
-                let upper = string_arg(args,names,"uplo",6,"U") != "L"
-                let rc = if linpack {
-                    let tri = if is_inf { transpose_matrix(x)?.nums } else { x.nums }
-                    dtrco_rcond(tri, n, upper)
-                } else { dtrcon_rcond(x.nums, n, upper, !is_inf) }
-                return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
-            }
-            let rc = dgecon_rcond(x.nums, n, !is_inf)
-            return number(if rc == 0.0 { std.f64.INFINITY } else { 1.0 / rc })
-        }
-        if norm == "2" {
-            let s = singular_system(x)?
-            let smallest = s.d[s.d.len()-1]
-            return number(if name == "kappa" { s.d[0]/smallest } else { smallest/s.d[0] })
-        }
-        if n != p { fail Error { message: "non-square matrices require the spectral norm" } }
-        let inverse = if argument(names,"inv_z",std.u64.MAX) is .Some(i) { args[i].clone() }
-            else { linear_algebra("solve",[x.clone()],[""]) ?? Value {} }
-        if inverse.kind == .Null { return number(if name == "kappa" { std.f64.INFINITY } else { 0.0 }) }
-        if !finite_design(inverse) || inverse.dim != x.dim { fail Error { message: "invalid inverse matrix" } }
-        let cond = matrix_norm(x,norm)? * matrix_norm(inverse,norm)?
-        return number(if name == "kappa" { cond } else { 1.0/cond })
-    }
     if name == "svd" || name == "La.svd" {
         let system = singular_system(x)?
         let m = system.d.len().to_f64()

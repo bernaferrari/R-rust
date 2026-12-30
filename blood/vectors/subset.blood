@@ -74,6 +74,7 @@ priv fn gather(v: Value, indices: Vec<u64>, named: bool) -> Value {
     if v.classes.contains("factor") {
         out.classes = v.classes.clone()
         out.levels = v.levels.clone()
+        out.level_raw = v.level_raw.clone()
         out.missing_level = v.missing_level
         if v.attrs.lookup("contrasts") is .Some(contr) {
             out.attrs.insert("contrasts", move contr)
@@ -104,6 +105,7 @@ priv fn axis_labels(v: Value, axis: u64) -> Vec<str> {
 }
 
 priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if !args.is_empty() && args[0].dots { fail Error { message:"object of type '...' is not subsettable" } }
     if args.len()==1 && name=="[" {
         if args[0].pairlist { return list_from_vector(args[0]) }
         return args[0].clone()
@@ -161,6 +163,13 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         for j in 0..sub.len() {
             if j+1 < sub.len() && !recursive_value(current) { fail Error { message: "attempt to select more than one element in get1index" } }
             let index = sub.at(j)
+            if index.is_numeric() && !index.is_na(0) && index.numeric_at(0).abs()<1.0 {
+                fail Error { message:"attempt to select less than one element in get1index" }
+            }
+            if index.is_numeric() && !index.is_na(0) && index.numeric_at(0)<= -1.0 &&
+                (current.len()!=2 || index.numeric_at(0)<= -3.0) {
+                fail Error { message:"invalid negative subscript in get1index" }
+            }
             let i = if index.kind is .Character | .Symbol {
                 let labels = if current.dim.len()==1 { axis_labels(current,0) } else { current.names.clone() }
                 name_index(labels, index.text(0), partial)
@@ -192,6 +201,7 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
         let result = gather(v,idx,false)
         if !drop || result.len()!=1 {
             result.dim=[result.len()]
+            if v.classes.contains("table") { result.classes = v.classes.clone() }
             if labels.kind!=.Null {
                 let selected = gather(labels,idx,false)
                 result.attrs.insert("dimnames",Value { kind:.List,items:[selected] })
@@ -202,6 +212,11 @@ priv fn subset(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Er
     let out = gather(v, subscripts(sub, v.len(), v.names)?, true)
     if out.len() == 0 && (!v.names.is_empty() || v.empty_names) { out.empty_names = true }
     if v.classes.contains("warnings") { out.classes = ["warnings"] }
+    if v.classes.contains("formula") && out.kind==.Language && !out.items.is_empty() &&
+        out.items[0].kind==.Symbol && out.items[0].text(0)=="~" {
+        out.classes=["formula"]
+        if v.attrs.lookup(".Environment") is .Some(scope) { out.attrs.insert(".Environment",move scope) }
+    }
     out
 }
 
@@ -358,7 +373,10 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
     }
     if v.pairlist || v.kind==.Language { return pair_replacement(v,name,args)? }
     if v.is_reference() { fail Error { message:"object of type '${storage_name(v.kind)}' is not subsettable" } }
-    let rhs = args[args.len() - 1]
+    let input = args[args.len() - 1]
+    let rhs = if name=="[<-" && v.classes.contains("difftime") && input.classes.contains("difftime") {
+        cal_duration_value(input,cal_attr(v,"units","secs"))?
+    } else { input.clone() }
     let labels = if v.dim.len()==1 { axis_labels(v,0) } else { v.names.clone() }
     let single = name != "[<-"
     let idx = replacement_indices(v,args,mut labels,single)?
@@ -369,6 +387,9 @@ priv fn replace_subset(name: str, args: Vec<Value>) -> Value fails { Error } {
         if args.len()==3 && args[1].kind==.Logical && args[1].len()>v.len() {
             fail Error { message:"only replacement of elements is allowed" }
         }
+    }
+    if single && v.kind==.Expression && rhs.kind!=.Null && rhs.len()==0 {
+        fail Error { message:"replacement has length zero" }
     }
     if single && v.classes.contains("factor") && rhs.len() != 1 { fail Error { message: "invalid factor replacement" } }
     if single && idx.len() != 1 { fail Error { message: "subscript out of bounds" } }
@@ -546,6 +567,7 @@ priv fn coordinate_indices(x: Value, sub: Value) -> Vec<u64> fails { Error } {
     }
     let labels_per_axis: Vec<Vec<str>> = []
     if sub.kind == .Character {
+        if !x.attrs.contains("dimnames") { fail Error { message:"no 'dimnames' attribute for array" } }
         for axis in 0..x.dim.len() {
             labels_per_axis.push(axis_labels(x,axis))
         }

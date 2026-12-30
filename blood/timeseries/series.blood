@@ -46,8 +46,8 @@ priv fn series_arg(args: Vec<Value>, names: Vec<str>, key: str, pos: u64) -> Val
 
 priv fn series_point(x: Value, rate: f64, fallback: f64) -> f64 fails { Error } {
     if x.kind == .Null { return fallback }
-    if !finite_design(x) || x.len() == 0 || x.len() > 2 { fail Error { message: "invalid time coordinate" } }
-    let point = x.nums[0] + if x.len() == 2 { (x.nums[1]-1.0)/rate } else { 0.0 }
+    if !finite_design(x) || x.len() == 0 { fail Error { message: "invalid time coordinate" } }
+    let point = x.nums[0] + if x.len() >= 2 { (x.nums[1]-1.0)/rate } else { 0.0 }
     if !point.is_finite() { fail Error { message: "time coordinate out of range" } }
     point
 }
@@ -93,8 +93,14 @@ priv fn make_series(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails 
     if start.kind == .Null && stop.kind != .Null { first = last-(rows-1).to_f64()/rate }
     if start.kind != .Null && stop.kind != .Null {
         let steps = (last-first)*rate
-        if steps < 0.0 || (steps-steps.round()).abs() > 1e-5 { fail Error { message: "invalid start, end or frequency" } }
-        count = checked_count(steps.round()+1.0)?
+        let eps = numeric_arg(args,names,"ts.eps",5,1e-5)
+        if steps < 0.0 || !eps.is_finite() || eps<0.0 || (steps-steps.round()).abs() > eps*steps.max(1.0) { fail Error { message: "invalid start, end or frequency" } }
+        count = checked_count((steps+1.01).floor())?
+        // The tsp attribute checks the absolute error in time units
+        // after the relative cycle check and observation count rounding.
+        if count==0 || (last-first-(count-1).to_f64()/rate).abs()>eps {
+            fail Error {message:"invalid time series parameters specified"}
+        }
     }
     if !first.is_finite() || !last.is_finite() { fail Error { message: "time coordinate out of range" } }
     let out = Value { kind: data.kind }

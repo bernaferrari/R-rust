@@ -49,7 +49,15 @@ priv struct Parser {
     depth: u64 = 0
     spans: Vec<(u64,u64)> = []
     blocks: u64 = 0
+    contexts: u64 = 0
     placeholders: u64 = 0
+}
+
+// The R grammar keeps one slot per open delimiter and each pending
+// nested if. Count these separately from expression recursion.
+priv fn Parser.open_context(mut p: Parser, offset: u64, count: u64) fails { Error } {
+    if p.contexts+count >= 50 { fail Error { offset, message:"contextstack overflow" } }
+    p.contexts += count
 }
 
 priv fn Parser.current(p: Parser) -> view Token {
@@ -103,6 +111,11 @@ priv fn Parser.statements(mut p: Parser, block: bool) -> Vec<u64> fails { Error 
     while !(p.current().tag is .Eof) && !(block && p.at("}")) {
         if !block && expressions.len() >= p.limit { break }
         let start = p.current().offset
+        if block && p.eat(";") {
+            if p.capture { p.reduce(start) }
+            p.newlines()
+            continue
+        }
         expressions.push(p.expression(0, false)?)
         if !block { p.spans.push((start,p.current().offset)) }
         if p.eat(";") || p.eat("\n") {
@@ -170,7 +183,10 @@ priv fn Parser.expression(mut p: Parser, minimum: u64, joined: bool) -> u64 fail
         let op = p.current().text.clone()
         p.pos += 1
         if op is "(" | "[" | "[[" {
+            let count: u64 = if op=="[[" { 2 } else { 1 }
+            p.open_context(offset,count)?
             lhs = p.arguments(lhs, op, offset)?
+            p.contexts -= count
         } else if op is "$" | "@" | "::" | ":::" {
             p.newlines()
             if !(p.current().tag is .String) && !is_name(p.current()) {
@@ -243,14 +259,18 @@ priv fn Parser.prefix(mut p: Parser, joined: bool) -> u64 fails { Error } {
     p.pos += 1
     match op {
         "(" => {
+            p.open_context(offset,1)?
             let child = p.expression(0, true)?
+            p.contexts -= 1
             p.expect(")")?
             p.call("(", offset, [child])
         },
         "{" => {
+            p.open_context(offset,1)?
             p.blocks += 1
             let body = p.statements(true)?
             p.blocks -= 1
+            p.contexts -= 1
             p.call("{", offset, body)
         },
         "function" | "\\" => p.function_def(offset, joined)?,
@@ -267,9 +287,13 @@ priv fn Parser.prefix(mut p: Parser, joined: bool) -> u64 fails { Error } {
 
 priv fn Parser.control(mut p: Parser, op: str, offset: u64, joined: bool) -> u64 fails { Error } {
     let children: Vec<u64> = []
+    let pending_if = op=="if" && p.contexts>0
+    if pending_if { p.open_context(offset,1)? }
     if op != "repeat" {
         p.newlines()
         if op == "if" && p.current().tag is .Eof { fail p.error("unexpected end of input") }
+        let open = p.current().offset
+        p.open_context(open,1)?
         p.expect("(")?
         if op == "for" {
             p.newlines()
@@ -280,8 +304,10 @@ priv fn Parser.control(mut p: Parser, op: str, offset: u64, joined: bool) -> u64
         }
         children.push(p.expression(0, true)?)
         p.expect(")")?
+        p.contexts -= 1
     }
     children.push(p.expression(0, joined)?)
+    if pending_if { p.contexts -= 1 }
     if op == "if" {
         let end = p.pos
         if p.blocks > 0 || joined { p.newlines() }
@@ -296,6 +322,8 @@ priv fn Parser.control(mut p: Parser, op: str, offset: u64, joined: bool) -> u64
 
 priv fn Parser.function_def(mut p: Parser, offset: u64, joined: bool) -> u64 fails { Error } {
     p.newlines()
+    let open = p.current().offset
+    p.open_context(open,1)?
     p.expect("(")?
     p.newlines()
     let names: Vec<str> = []
@@ -318,6 +346,7 @@ priv fn Parser.function_def(mut p: Parser, offset: u64, joined: bool) -> u64 fai
             p.newlines()
         }
     }
+    p.contexts -= 1
     args.push(p.expression(0, joined)?)
     let end = p.tokens[p.pos-1].end
     p.store(Node { offset, end, kind: .Function, args, names })
@@ -367,5 +396,6 @@ priv fn Parser.arguments(mut p: Parser, lhs: u64, op: str, offset: u64) -> u64 f
         p.newlines()
         p.expect("]")?
     }
-    p.store(Node { offset, kind: .Call, args, names })
+    let end = p.tokens[p.pos-1].end
+    p.store(Node { offset, end, kind: .Call, args, names })
 }

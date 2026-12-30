@@ -175,6 +175,17 @@ priv fn srcfile_value(s: Runtime, file: Value, key: str) -> Value fails { Error 
 
 priv fn source_lines(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let src = srcfile_value(s, args[0], "lines")?
+    if src.kind==.Null && args[0].classes.contains("srcfile") {
+        let filename=srcfile_value(s,args[0],"filename")?
+        if filename.kind==.Character && filename.len()==1 {
+            let dir=srcfile_value(s,args[0],"wd")?.strings.get_cloned(0) ?? ""
+            let path=filename.text(0)
+            let text=file_text(s.heap.files,if path.starts_with("/") { path.clone() } else { std.path.join(dir,path) })?
+            let lines=text.replace("\r\n","\n").split("\n")
+            if !lines.is_empty() && lines[lines.len()-1]=="" { let _ = try lines.pop() }
+            src=Value { kind:.Character,strings:lines }
+        }
+    }
     if src.kind != .Character { fail Error { message: "invalid source file" } }
     let first = checked_count(numeric_arg(args,names,"first",1,1.0))?
     let last = checked_count(numeric_arg(args,names,"last",2,src.len().to_f64()))?
@@ -240,7 +251,7 @@ priv fn parse_table(source: str, tokens: Vec<rblood.syntax.SourceToken>, reducti
             starts.push(start)
             let end = ends[k-1]
             ends.push(end)
-            table.items[6].strings.push("expr")
+            table.items[6].strings.push(if start < source.len() && source.byte(start) == ';' { "exprlist" } else { "expr" })
             table.items[8].strings.push("")
             j += 1
         }
@@ -583,5 +594,18 @@ priv fn closure_source(mut s: Runtime, id: u64) -> Option<Value> fails { Error }
     let .Some(file) = doc.file else { return .None }
     let node = s.code[id]
     if node.end <= node.offset || node.end > doc.text.len() { return .None }
-    .Some(span_srcref(s,doc.text,node.offset,node.end,doc.directives,file,doc.aliases))
+    let start = if node.kind==.Call && !node.args.is_empty() {
+        std.num.min(node.offset,s.code[node.args[0]].offset)
+    } else { node.offset }
+    .Some(span_srcref(s,doc.text,start,node.end,doc.directives,file,doc.aliases))
+}
+
+test "empty statements preserve the block line in parse data" {
+    let s = Session.new()
+    let _ = s.run("d <- getParseData(parse(text='{\n;}',keep.source=TRUE));stopifnot(identical(d[d[,'token']=='exprlist','line1'],2L))")?
+}
+
+test "file sources read indexed lines from their original guest directory" {
+    let s=Session.new()
+    let _=s.run("writeLines(c('one','two','three'),'src.R');src<-srcfile('src.R');dir.create('inner');setwd('inner');stopifnot(identical(getSrcLines(src,2,3),c('two','three')))")?
 }

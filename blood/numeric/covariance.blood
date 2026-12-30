@@ -4,13 +4,15 @@ priv fn covariance_cor(x: Value) -> Value fails { Error } {
     let (n,p) = matrix_shape(x)?
     if !x.is_numeric() || n != p { fail Error { message: "a numeric square covariance matrix is required" } }
     let out = numeric_like(x,.Double)
+    let scale: Vec<f64> = []
+    for i in 0..n {
+        let k=i*(n+1)
+        scale.push(if x.is_na(k) || !(x.nums[k]>0.0) { std.f64.NAN } else { (1.0/x.nums[k]).sqrt() })
+    }
     for j in 0..n {
         for i in 0..n {
-            let a = i*(n+1)
-            let b = j*(n+1)
             if i == j { out.nums.push(1.0); continue }
-            let r = (x.nums[i+j*n]/(x.nums[a].sqrt()*x.nums[b].sqrt())).clamp(-1.0, 1.0)
-            math_push(mut out,r,x.is_na(a) || x.is_na(b) || x.is_na(i+j*n))
+            math_push(mut out,scale[i]*x.nums[i+j*n]*scale[j],x.is_na(i+j*n))
         }
     }
     out

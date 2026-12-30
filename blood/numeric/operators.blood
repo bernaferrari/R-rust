@@ -18,7 +18,11 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
     let y = args[1]
     let compare = match op { "==" | "!=" | "<" | ">" | "<=" | ">=" => true, _ => false }
     if compare && x.kind is .Language | .Symbol && y.kind is .Language | .Symbol {
-        return math_operator(op,[string(deparse_value(x)),string(deparse_value(y))])?
+        // Compare complete numeric literals, even when the two calls
+        // happen to have the same default 15-digit printed form.
+        let left=dput_formatted_bt_d17(x,500,false,false,false,true,true)
+        let right=dput_formatted_bt_d17(y,500,false,false,false,true,true)
+        return math_operator(op,[string(left),string(right)])?
     }
     let boolean = op == "&" || op == "|" || op == "xor"
     let df_matrix_op = (compare || (boolean && op != "xor")) &&
@@ -50,14 +54,16 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
                     else if x.len() == nc { x.items[j].clone() }
                     else { fail Error { message: "comparison of these types is not implemented" } }
                 }
-                else if nr == 1 && x.len() == nc { x.at(j) } else { x.clone() }
+                else if x.len()==nr*nc { gather(x,Vec.from_fn(nr) { i => i+j*nr },false) }
+                else { x.clone() }
             let col_b = if y.classes.contains("data.frame") { y.items[j].clone() }
                 else if y.kind == .List {
                     if y.len() == 1 { y.items[0].clone() }
                     else if y.len() == nc { y.items[j].clone() }
                     else { fail Error { message: "comparison of these types is not implemented" } }
                 }
-                else if nr == 1 && y.len() == nc { y.at(j) } else { y.clone() }
+                else if y.len()==nr*nc { gather(y,Vec.from_fn(nr) { i => i+j*nr },false) }
+                else { y.clone() }
             let cmp = math_operator(op, [col_a, col_b])?
             for i in 0..nr {
                 let k = i % std.num.max(1, cmp.len())
@@ -229,6 +235,14 @@ priv fn checked_operator(op: str, args: Vec<Value>, mut overflow: bool) -> Value
         numeric_like(x, kind)
     } else {
         numeric_like(y, kind)
+    }
+    if !compare && (op is "+" | "-" | "*" | "/" | "^" | "%%" | "%/%") {
+        let source=if x.len()>=y.len() && !x.classes.is_empty() { x } else { y }
+        if source.len()==std.num.max(x.len(),y.len()) && !source.classes.is_empty() && !source.classes.contains("factor") &&
+            !source.classes.contains("ts") && !source.s4 && !is_calendar(source) {
+            out.classes=source.classes.clone()
+            out.attrs=source.attrs.clone()
+        }
     }
     if out.names.is_empty() && x.len() == y.len() && out.dim.is_empty() {
         out.names = y.names.clone()

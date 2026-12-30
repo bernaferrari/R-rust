@@ -3,6 +3,7 @@ namespace rblood
 priv fn option_defaults() -> Map<str, Value> {
     let options: Map<str, Value> = Map.new()
     options.insert("useFancyQuotes",logical(true))
+    options.insert("verbose",logical(false))
     options.insert("width", integer(80))
     options.insert("digits", integer(7))
     options.insert("scipen", integer(0))
@@ -50,6 +51,7 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
         result.names.push(key.clone())
         result.items.push(s.options.lookup(key) ?? Value {})
         if write {
+            if key=="scipen" && args[i].kind==.Null { fail Error { message:"invalid 'scipen' parameter" } }
             if args[i].kind is .Null { let _ = s.options.remove(key); continue }
             let value = args[i].clone()
             if key is "width" | "digits" | "max.print" | "scipen" | "warn" | "warning.length" {
@@ -62,6 +64,11 @@ priv fn option_builtin(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<s
                 let n = value.numeric_at(0).to_i64()
                 if (key == "digits" && (n < 1 || n > 22)) || (key == "width" && (n < 10 || n > 10000)) ||
                     (key == "warning.length" && (n < 100 || n > 8170)) || (key == "max.print" && n < 1) { fail Error { message: "invalid '$key' parameter" } }
+                if key=="scipen" && (n < -9 || n > 9999) {
+                    let bound=if n < -9 { -9i64 } else { 9999i64 }
+                    signal(mut s,"warning","'scipen' out of range, set to $bound")?
+                    n=bound
+                }
                 value = integer(n)
             }
             if key == "OutDec" {
@@ -117,6 +124,23 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
     let a = args[ia]
     let b = args[ib]
     if same_value(a, b) { return logical(true) }
+    if a.dots || b.dots {
+        if a.dots && b.dots { return string("... objects of same length, but not identical") }
+        return Value { kind:.Character,strings:["Modes differ","deparse differs"] }
+    }
+    if a.kind == b.kind && (a.kind is .Language | .Symbol) {
+        // Compare the text R would print, since parsing can add grouping
+        // calls to preserve precedence around expressions such as if/else.
+        let left = if a.kind == .Symbol { a.text(0) } else { dput_formatted_bt_d17(a,60,false,false,true,true,false) }
+        let right = if b.kind == .Symbol { b.text(0) } else { dput_formatted_bt_d17(b,60,false,false,true,true,false) }
+        if left == right { return logical(true) }
+        if right.starts_with(left) { return string("target is a subset of current") }
+        if left.starts_with(right) { return string("current is a subset of target") }
+        return string("target, current do not match when deparsed")
+    }
+    if a.classes.contains("factor") && b.classes.contains("factor") && a.len()==b.len() {
+        for i in 0..a.len() { if a.is_na(i)!=b.is_na(i) { return string("NA mismatch") } }
+    }
     if a.kind == .ExternalPtr || b.kind == .ExternalPtr {
         if a.kind == .ExternalPtr && b.kind == .ExternalPtr && a.id == b.id { return logical(true) }
         return string("External pointer mismatch")
@@ -151,7 +175,14 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
         return string("Lengths (${a.len()}, ${b.len()}) differ")
     }
     let check = math_flag(args, names, "check.attributes", true)?
-    if check && (a.dim != b.dim || a.names != b.names || a.classes != b.classes) { return string("Attributes differ") }
+    let check_class = math_flag(args,names,"check.class",true)?
+    let check_names = math_flag(args,names,"check.names",true)?
+    if check && (a.dim != b.dim || (check_names && a.names != b.names) || (check_class && a.classes != b.classes)) { return string("Attributes differ") }
+    if !check && check_class && a.classes!=b.classes && (a.attrs.len()>0 || b.attrs.len()>0) {
+        let left=class_names(a).get_cloned(0) ?? equal_mode_name(a)
+        let right=class_names(b).get_cloned(0) ?? equal_mode_name(b)
+        if left!=right { return string("target is $left, current is $right") }
+    }
     if check && a.attrs.lookup("srcfile") is .Some(left) && b.attrs.lookup("srcfile") is .Some(right) && !same_value(left,right) {
         let from = srcfile_value(s,left,"filename")?
         let to = srcfile_value(s,right,"filename")?
@@ -179,7 +210,7 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
         }
         if !attr_msgs.is_empty() { return Value { kind: .Character, strings: attr_msgs } }
     }
-    if a.kind == .List && b.kind == .List {
+    if a.kind == b.kind && (a.kind is .List | .Expression) {
         let msgs: Vec<str> = []
         for i in 0..a.items.len() {
             let sub_args = args.clone()
@@ -255,6 +286,12 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
     if a.kind == .Closure && b.kind == .Closure {
         return if deparse_value(a) == deparse_value(b) { logical(true) } else { string("Functions differ") }
     }
+    if a.kind==b.kind && (a.kind is .Character | .Raw) {
+        for i in 0..a.len() {
+            if a.is_na(i)!=b.is_na(i) || (!a.is_na(i) && a.text(i)!=b.text(i)) { return string("Values differ") }
+        }
+        return logical(true)
+    }
     if !a.is_numeric() || !b.is_numeric() { return string("Values differ") }
     let max_scale: f64 = 0.0
     let n: u64 = 0
@@ -275,15 +312,65 @@ priv fn equal_values(s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fai
         distance += (a.nums[i] - b.nums[i]).abs() / max_scale
         scale += a.nums[i].abs() / max_scale
     }
-    let use_scale: Option<f64> = if argument(names, "scale", std.u64.MAX) is .Some(si) && args[si].is_numeric() && args[si].len() > 0 {
-        let sc = args[si].numeric_at(0)
-        if sc > 0.0 { .Some(sc) } else { .None }
-    } else { .None }
-    let relative = use_scale.is_some() || scale > tolerance * (n.to_f64() / max_scale)
-    let difference = if use_scale is .Some(sc) { (distance / n.to_f64()) * (max_scale / sc) }
-        else if relative { distance / scale }
-        else { (distance / n.to_f64()) * max_scale }
+    if argument(names,"scale",std.u64.MAX) is .Some(k) && args[k].kind!=.Null {
+        let sc = args[k]
+        if !sc.is_numeric() || (sc.len()!=1 && sc.len()!=a.len()) { fail Error { message:"invalid 'scale' argument" } }
+        let total = Accumulator {}
+        for i in 0..a.len() {
+            if a.is_na(i) || a.is_nan(i) || a.nums[i]==b.nums[i] { continue }
+            let unit = sc.numeric_at(i%sc.len())
+            if !(unit>0.0) { fail Error { message:"'scale' must be positive" } }
+            accumulate_number(mut total,(a.nums[i]-b.nums[i]).abs()/unit)
+        }
+        let difference = accumulated_number(total)/n.to_f64()
+        if difference<=tolerance { return logical(true) }
+        return string("Mean scaled difference: ${decimal(difference,7)}")
+    }
+    let relative = scale > tolerance * (n.to_f64() / max_scale)
+    let difference = if relative { distance / scale } else { (distance / n.to_f64()) * max_scale }
     if difference <= tolerance { return logical(true) }
     let measure = if relative { "relative" } else { "absolute" }
     string("Mean $measure difference: ${decimal(difference, 7)}")
+}
+
+// Compare lexical bindings only when both inputs carry environments.
+// Ellipses are compared by their unevaluated expressions and tags.
+priv fn equal_dispatch(mut s: Runtime,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len()<2 { return equal_values(s,args,names)? }
+    let a = args[0]
+    let b = args[1]
+    let left: u64 = 0
+    let right: u64 = 0
+    if a.kind==.Closure && b.kind==.Closure && a.id<s.closures.len() && b.id<s.closures.len() {
+        if deparse_value(a)!=deparse_value(b) || !math_flag(args,names,"check.environment",true)? { return equal_values(s,args,names)? }
+        left = s.closures[a.id].env
+        right = s.closures[b.id].env
+    } else if a.kind==.Environment && b.kind==.Environment {
+        left = a.id
+        right = b.id
+    } else { return equal_values(s,args,names)? }
+    if left==right { return logical(true) }
+    let keys = env_binding_names(s,left,true)
+    if keys!=env_binding_names(s,right,true) || s.frames[left].has_dots!=s.frames[right].has_dots { return string("Environments have different names") }
+    if !math_flag(args,names,"evaluate",true)? { return string("Environments have same names but are not identical") }
+    if s.frames[left].has_dots {
+        let x = lookup_dots(mut s,left)?
+        let y = lookup_dots(mut s,right)?
+        if !same_value(x,y) {
+            if x.len()!=y.len() { return string("Component '...': lengths differ") }
+            return string("Component '...': objects of same length, but not identical")
+        }
+    }
+    for key in keys {
+        let x = lookup_symbol(mut s,left,key,false)?
+        let y = lookup_symbol(mut s,right,key,false)?
+        let comparison = equal_values(s,[x,y],["",""])?
+        if comparison.kind!=.Logical { return string("Component '$key': ${comparison.text(0)}") }
+    }
+    logical(true)
+}
+
+test "all.equal compares nested calls using canonical deparse output" {
+    let s = Session.new()
+    let _ = s.run("x <- quote(2 * if (a) 30 else 90); y <- parse(text=deparse(x))[[1]]; stopifnot(all.equal(x,y), all.equal(list(x),list(y)), is.character(all.equal(x,quote(2 * if (a) 40 else 90))))")?
 }

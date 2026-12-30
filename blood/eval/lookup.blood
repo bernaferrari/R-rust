@@ -86,11 +86,14 @@ priv fn lookup_frame(s: Runtime, caller: u64, x: Value) -> u64 fails { Error } {
 priv fn lookup_dots(mut s: Runtime, scope: u64) -> Value fails { Error, Jump } {
     let dots = s.frames[scope].dots.clone()
     if dots.is_empty() { return Value { kind: .Missing } }
-    let values = Value { kind: .List,pairlist: true }
+    let values = Value { kind: .List,pairlist: true,dots:true }
     for arg in dots {
         values.items.push(promise_expression(mut s,arg.promise)?)
         values.names.push(arg.name.clone())
     }
+    let tagged = false
+    for tag in values.names { if !tag.is_empty() { tagged = true; break } }
+    if !tagged { values.names.clear() }
     values
 }
 
@@ -446,7 +449,7 @@ priv fn environment_map(mut s: Runtime, env: u64, source: Value, move fun: Value
     let entries = environment_list(mut s,env,source,all,logical(false))?
     if !use_names { entries.names.clear() }
     let plan = Mapping { fun: move fun,inputs: [entries],tags: [""],extras: move extras,character_names: false,use_names }
-    let result = mapping_run(mut s,env,move plan)?
+    let result = mapping_run(mut s,env,move plan,Value {})?
     if use_names && result.items.is_empty() { result.attrs.insert("names",Value { kind: .Character }) }
     s.visible = true
     result

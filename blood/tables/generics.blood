@@ -21,7 +21,7 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
     else if x.dim.len() == 2 {
         let (n,p) = matrix_shape(x)?
         let labels = axis_labels(x,1)
-        out = Value { kind: .List,classes: ["data.frame"] }
+        out = Value { kind: .List,classes: ["data.frame"],empty_names:p==0 }
         for j in 0..p {
             let column = gather(x,Vec.from_fn<u64>(n) { i => i+j*n },false)
             model_add(mut out,labels.get_cloned(j) ?? "V${j+1}",move column)
@@ -32,6 +32,11 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
         let rows = axis_labels(x,0)
         let seen: Set<str> = Set.new()
         let duplicated = false
+        if x.attrs.get_view("dimnames") is .Some(d) && !d.items.is_empty() {
+            for i in 0..rows.len() {
+                if d.items[0].is_na(i) { duplicated=true; rows[i]="NA" }
+            }
+        }
         for label in rows { if !seen.insert(label.clone()) { duplicated=true; break } }
         if duplicated && argument(names,"row.names",1).is_none() {
             let make = if argument(names,"make.names",std.u64.MAX) is .Some(i) { args[i].clone() } else { logical(true) }
@@ -42,7 +47,13 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
         out.attrs.insert("row.names",if rows.is_empty() { row_numbers(n) } else { Value { kind: .Character,strings: rows } })
     } else if x.kind == .List && !x.classes.contains("numeric_version") {
         let labels = x.names.clone()
-        if argument(names,"col.names",std.u64.MAX) is .Some(i) { labels=coerce_vector(args[i],.Character).strings }
+        let named=argument(names,"col.names",std.u64.MAX)
+        let missing_labels=x.name_na.clone()
+        if named is .Some(i) && args[i].kind!=.Null {
+            let supplied=coerce_vector(args[i],.Character)
+            labels=supplied.strings.clone()
+            missing_labels=supplied.na.clone()
+        }
         if argument(names,"cut.names",std.u64.MAX) is .Some(i) && condition_true(args[i])? {
             let limit = if args[i].kind==.Logical { 256u64 } else { checked_count(args[i].numeric_at(0))? }
             for label in mut labels {
@@ -54,6 +65,27 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
             }
         }
         out = data_frame_raw(x.items,labels,false)?
+        if out.items.len()==labels.len() && !labels.is_empty() {
+            let check=io_flag(args,names,"check.names",std.u64.MAX,true)
+            let repair=io_flag(args,names,"fix.empty.names",std.u64.MAX,true)
+            let restore_names=io_flag(args,names,"new.names",std.u64.MAX,named.is_some() || labels.contains("row.names"))
+            for i in 0..labels.len() {
+                if missing_labels.get_cloned(i) ?? false { labels[i]="NA" }
+                else if labels[i].is_empty() && repair { labels[i]=deparse_value(x.items[i]) }
+            }
+            out.names=column_names(labels,check,check,true,".")
+            if !repair {
+                for i in 0..labels.len() { if labels[i].is_empty() { out.names[i]="" } }
+            }
+            if !check && restore_names {
+                out.name_na=missing_labels.clone()
+                for i in 0..labels.len() { if missing_labels.get_cloned(i) ?? false { out.names[i]="" } }
+            }
+        }
+        if argument(names,"row.names",1) is .Some(row) && args[row].kind==.Null {
+            let n = frame_rows(out)
+            out.attrs.insert("row.names",row_numbers(n))
+        }
         if io_flag(args,names,"stringsAsFactors",std.u64.MAX,false) {
             for col in mut out.items {
                 if col.kind==.Character && !col.classes.contains("AsIs") {
@@ -66,8 +98,15 @@ priv fn frame_conversion(x: Value, args: Vec<Value>, names: Vec<str>) -> Value f
     else {
         let label = string_arg(args,names,"nm",std.u64.MAX,string_arg(args,names,"optional.name",std.u64.MAX,"x"))
         let col = x.clone()
+        if col.dim.len()==1 {
+            col.dim.clear()
+            let _ = col.attrs.remove("dimnames")
+        }
         col.names.clear()
         out = data_frame([col],[label])?
+        if x.name_na.contains(true) && argument(names,"row.names",1).is_none() {
+            fail Error {message:"invalid 'row.names' length"}
+        }
         if !x.names.is_empty() && !x.names.contains("") && !x.name_na.contains(true) {
             let seen: Set<str> = Set.new()
             for key in x.names { let _ = seen.insert(key.clone()) }
@@ -165,7 +204,7 @@ priv fn bound_row_names(args: Vec<Value>, names: Vec<str>, count: u64) -> Value 
     for i in 0..args.len() {
         let tag = names.get_cloned(i) ?? ""
         let a = args[i]
-        if tag=="deparse.level" || a.kind==.Null { continue }
+        if (tag is "deparse.level" | "make.row.names" | "stringsAsFactors" | "factor.exclude") || a.kind==.Null { continue }
         let frame = a.classes.contains("data.frame")
         let rows = if frame { frame_rows(a) } else { a.dim.get_cloned(0) ?? 1 }
         let rn = if frame { coerce_vector(attribute(a,"row.names"),.Character).strings } else { axis_labels(a,0) }
@@ -182,4 +221,14 @@ test "classed frame columns and automatic row labels survive selection" {
     let s=Session.new()
     let _ = s.run("for(x in list(as.roman(1:14),as.octmode(1:11),as.hexmode(1:19))) {d <- data.frame(x); b <- cbind(data.frame(i=seq_along(x)),x);stopifnot(identical(d,b[,'x',drop=FALSE]),identical(d,list2DF(list(x=x))))}")?
     let _ = s.run("m <- rbind(a=1:3,a=2:4,b=3:5);d <- as.data.frame(m,make.names=NA);stopifnot(identical(.row_names_info(d,0),.set_row_names(3L)),identical(.row_names_info(d),-3L),identical(.row_names_info(d,2),3L),inherits(try(as.data.frame(m,make.names=FALSE),silent=TRUE),'try-error'))")?
+}
+
+test "empty matrix columns keep names and xtabs defaults to retaining missing counts" {
+    let s=Session.new()
+    let _ = s.run("d <- as.data.frame(matrix(nrow=2,ncol=0));stopifnot('names' %in% names(attributes(d)),identical(character(),names(d))); f <- data.frame(y=c(NA,2),g=c('a','b'));stopifnot(is.na(xtabs(y~g,f)[1]),xtabs(y~g,f,na.rm=TRUE)[1]==0)")?
+}
+
+test "table conversion treats missing levels as missing factor cells" {
+    let s=Session.new()
+    let _ = s.run("f <- factor(c('A','B',NA)); d <- as.data.frame(table(f,useNA='ifany'));stopifnot(identical(d[[1]],f),identical(d[[2]],rep(1L,3)))")?
 }

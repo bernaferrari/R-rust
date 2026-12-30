@@ -14,27 +14,53 @@ priv fn gather_rows(x: Value, idx: Vec<u64>) -> Value fails { Error } {
 }
 
 priv fn end_rows(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let n = row_count(args[0])
-    let count = numeric_arg(args, names, "n", 1, 6.0).trunc()
-    if !count.is_finite() { fail Error { message: "invalid 'n' argument" } }
-    let size = std.f64.min(n.to_f64(), count.abs()).to_u64()
-    let keep = if count < 0.0 { n - size } else { size }
-    let start = if name == "head" { 0 } else { n - keep }
-    let out = gather_rows(args[0], Vec.from_fn(keep) { i => start + i })?
-    if name=="tail" && keep>0 && out.dim.len()==2 && axis_labels(args[0],0).is_empty() &&
-        io_flag(args,names,"keepnums",2,true) {
-        let labels = out.attrs.lookup("dimnames") ?? Value { kind:.List,items:[Value {},Value {}] }
-        if labels.items.len()==2 {
-            let width = std.text.decimal_len(n)+3
-            let rows = Value { kind:.Character }
-            for i in 0..keep {
-                let row = ""
-                pad_field(mut row,"[${start+i+1},]",width,false)
-                rows.strings.push(move row)
-            }
-            labels.items[0] = move rows
-            out.attrs.insert("dimnames",move labels)
+    let x = args[0]
+    let frame = x.classes.contains("data.frame")
+    let dims: Vec<u64> = if frame { [frame_rows(x),x.items.len()] }
+        else if x.dim.is_empty() { [x.len()] } else { x.dim.clone() }
+    let count = if argument(names,"n",1) is .Some(i) { args[i].clone() } else { integer(6) }
+    if !count.is_numeric() && count.kind!=.Logical { fail Error { message:"invalid 'n' - must be numeric, possibly NA." } }
+    if count.len()>dims.len() { fail Error { message:"invalid 'n' - length(n) must be <= length(dim(x))" } }
+    let any = false
+    let indices: Vec<Value> = []
+    let starts = Vec.filled<u64>(dims.len(),0)
+    for k in 0..dims.len() {
+        if k>=count.len() || count.is_na(k) || count.is_nan(k) {
+            indices.push(Value { kind:.Missing })
+            continue
         }
+        any = true
+        let n = dims[k]
+        let limit = count.numeric_at(k).trunc()
+        let size = n.to_f64().min(limit.abs()).to_u64()
+        let keep = if limit < 0.0 { n-size } else { size }
+        if keep>MAX_LENGTH { fail Error { message:"result would be too long a vector" } }
+        let start = if name=="head" { 0u64 } else { n-keep }
+        starts[k] = start
+        indices.push(Value { kind:.Integer,nums:Vec.from_fn(keep) { i => (start+i+1).to_f64() } })
+    }
+    if !any { fail Error { message:"invalid 'n' - must contain at least one non-missing element, got none." } }
+    if frame { return frame_subset([x.clone(),indices[0].clone(),indices[1].clone()],true,false)? }
+    if x.dim.is_empty() { return gather_rows(x,Vec.from_fn(indices[0].len()) { i => starts[0]+i })? }
+    let out = array_subset(x,indices,positions(dims.len()),false,false,false)?
+    let keepnums = io_flag(args,names,"keepnums",2,io_flag(args,names,"addrownums",3,x.classes.is_empty()))
+    if name=="tail" && dims.len()>1 && keepnums {
+        let labels = out.attrs.lookup("dimnames") ?? Value { kind:.List }
+        while labels.items.len()<dims.len() { labels.items.push(Value {}) }
+        for k in 0..dims.len() {
+            if indices[k].kind==.Missing || labels.items[k].kind!=.Null || indices[k].len()==0 { continue }
+            let axis = Value { kind:.Character }
+            for i in 0..indices[k].len() {
+                let index = starts[k]+i+1
+                let tag = ""
+                if k==0 { pad_field(mut tag,"[$index,]",std.text.decimal_len(dims[k])+3,false) }
+                else if k==1 { tag = "[,$index]" }
+                else { tag = std.text.show(index) }
+                axis.strings.push(move tag)
+            }
+            labels.items[k]=move axis
+        }
+        out.attrs.insert("dimnames",move labels)
     }
     out
 }
@@ -86,4 +112,14 @@ priv fn complete_rows(name: str, args: Vec<Value>) -> Value fails { Error } {
     let result = gather_rows(x, keep)?
     result.attrs.insert("na.action", move removed)
     result
+}
+
+test "head and tail select independent axes and retain one-dimensional arrays" {
+    let s=Session.new()
+    let _=s.run("x <- array(1:24,2:4);stopifnot(identical(head(x,c(1,NA,-1)),x[1,,1:3,drop=FALSE]), identical(tail(x,c(-1,1,NA),keepnums=FALSE),x[2,3,,drop=FALSE]),identical(dim(head(array(1:3),1)),1L))")?
+}
+
+test "time series binding checks phase and preserves the time axis" {
+    let s=Session.new()
+    let _=s.run("a <- ts(1:2,start=0.5); b <- ts(1:2,start=0);tools::assertError(cbind(a,b)); stopifnot(identical(names(attributes(a)),c('tsp','class')))")?
 }

@@ -78,3 +78,55 @@ test "pooled variance allows a singleton on either side" {
         "x <- data.frame(y=1:6+1i,x=1:6)\n",
         "stopifnot(abs(coef(suppressWarnings(lm(y~x,x)))[2]-1)<1e-12)\n"],""))?
 }
+
+test "quantiles retain calendar classes with NA probabilities and finite means tolerate an overflowing sum" {
+    let s = Session.new()
+    let _ = s.run("d <- as.Date('2020-01-01') + 0:4; q <- quantile(d,c(.5,NA),type=1); stopifnot(inherits(q,'Date'),is.na(q[2]),is.finite(mean(c(1e308,1e308))),mean(c(-1e308,-1e308,1e308,1e308))==0)")?
+}
+
+test "variadic bindings retain expressions without forcing them" {
+    let s = Session.new()
+    let _ = s.run("f <- function(...) environment()[['...']]; x <- f(a=stop('lazy'),2); stopifnot(typeof(x)=='...',length(x)==2, identical(names(x),c('a','')), identical(x,f(a=stop('lazy'),2)), !identical(x,f(a=stop('other'),2)))")?
+}
+
+test "mixed duration units are converted before replacement and extrema" {
+    let s = Session.new()
+    let _ = s.run(std.text.join([
+        "x <- as.difftime(c(1,NA,4),units='hours'); y <- as.difftime(120,units='mins')\n",
+        "stopifnot(identical(pmin(x,y,na.rm=TRUE),as.difftime(c(1,2,2),units='hours')))\n",
+        "x[2] <- y; stopifnot(identical(x,as.difftime(c(1,2,4),units='hours')))\n"],""))?
+}
+
+test "active tracebacks retain call source references" {
+    let s = Session.new()
+    let _ = s.run("options(keep.source=TRUE); f <- function() .traceback(1); g <- function() f(); x <- g(); stopifnot(inherits(attr(x[[1]],'srcref'),'srcref'))")?
+}
+
+test "log ticks remain anchored for small remainders and binding labels preserve strings" {
+    let s = Session.new()
+    let _ = s.run(std.text.join([
+        "a <- axisTicks(c(-307.6,12.2),log=TRUE); stopifnot(all.equal(a,10^seq(-307,8,by=63)))\n",
+        "x <- 4; m <- cbind(x/2,nchar(' / '),deparse.level=2)\n",
+        "stopifnot(identical(colnames(m),c('x/2','nchar(\" / \")')))\n"],""))?
+}
+
+test "summary reductions and cumulative operations on logical data frames" {
+    let s=Session.new()
+    let _=s.run(std.text.join([
+        "z <- data.frame(x=numeric(), flag=logical())\n",
+        "stopifnot(identical(suppressWarnings(range(z)), c(Inf,-Inf)),identical(cumsum(z),data.frame(x=numeric(),flag=integer())))\n",
+        "d <- data.frame(x=c(8,3),flag=c(TRUE,FALSE)); stopifnot(identical(range(d),c(0,8)), identical(cumsum(d),data.frame(x=c(8,11),flag=c(1L,1L))))\n"],""))?
+}
+
+test "mixed empty mapply lengths preserve labels and short-circuit invalid constants" {
+    let s=Session.new()
+    let _=s.run(std.text.join([
+        "x <- mapply(sum, integer(), 1:3, MoreArgs=42); y <- mapply(paste, 'a', character(), MoreArgs=42)\n",
+        "stopifnot(identical(x,list()), identical(y,setNames(list(),character())))\n",
+        "stopifnot(inherits(try(mapply(sum,integer(),integer(),MoreArgs=42),silent=TRUE),'try-error'))\n"],""))?
+}
+
+test "logarithmic axes cover representable subnormal coordinates" {
+    let s=Session.new()
+    let _=s.run("y <- 2^(-1074+0:7); plot(y,log='y'); xp <- par('yaxp'); stopifnot(xp[1] <= min(y),max(y) <= xp[2],xp[3]==1)")?
+}

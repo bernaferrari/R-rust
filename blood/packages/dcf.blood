@@ -58,6 +58,8 @@ priv fn read_package_dcf(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
             } else if repeated { col.items.push(missing(.Character)) }
             else { append_na(mut col) }
         }
+        if col.kind==.Character { for i in 0..col.len() { mark_utf8(mut col,i) } }
+        else { for item in mut col.items { for i in 0..item.len() { mark_utf8(mut item,i) } } }
         if all { out.items.push(move col) }
         else { for i in 0..col.len() { append_element(mut out,col,i) } }
     }
@@ -75,7 +77,7 @@ priv fn read_package_dcf(source: str, args: Vec<Value>, names: Vec<str>) -> Valu
 priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width: u64, preserve: bool) fails { Error } {
     if key.is_empty() || key.contains(":") || key.contains("\n") { fail Error { message: "invalid DCF field name" } }
     let field = "$key: "
-    let length = key.len()+2
+    let length = std.text.str_width(key)+2
     let parts = value.split("\n")
     for i in 0..parts.len() {
         let part = parts[i]
@@ -90,11 +92,11 @@ priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width:
         for word in part.split(" ") {
             if word.is_empty() { continue }
             if !first {
-                if length+1+word.len() > width { field.push("\n$indent"); length = indent.len() }
+                if length+1+std.text.str_width(word) > width { field.push("\n$indent"); length = indent.len() }
                 else { field.push(" "); length += 1 }
             }
             field.push(word)
-            length += word.len()
+            length += std.text.str_width(word)
             first = false
         }
     }
@@ -108,8 +110,9 @@ priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width:
             escaped.push("\n  .")
             fi += 3
         } else {
-            escaped.push(field[fi..(fi+1)])
-            fi += 1
+            let scalar=std.text.decode_char(field,fi)
+            escaped.push(field[fi..fi+scalar.len])
+            fi += scalar.len
         }
     }
     text.push(escaped)
@@ -118,6 +121,11 @@ priv fn write_dcf_field(mut text: str, key: str, value: str, indent: str, width:
 
 priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "read.dcf" {
+        if argument(names,"file",0) is .Some(i) && args[i].kind==.Character && args[i].len()==1 &&
+            entry_id(s.heap.files,args[i].text(0)) is .Some(id) && !s.heap.files.entries[id].directory {
+            let source=invalid_utf8_preview(s.heap.files.entries[id].bytes)
+            return read_package_dcf(source,args,names)?
+        }
         let source = table_text(mut s.heap.files,args,names)?
         return read_package_dcf(source,args,names)?
     }
@@ -141,6 +149,7 @@ priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
             if frame && i >= x.items[j].len() { continue }
             if !frame && i+j*rows >= x.len() { continue }
             let cell = if frame { x.items[j].at(i) } else { x.at(i+j*rows) }
+            cell=dcf_utf8(cell)
             for q in 0..cell.len() {
                 if cell.is_na(q) { continue }
                 write_dcf_field(mut text,labels[j],cell.text(q),indent,width.to_u64(),preserve.contains(labels[j]))?
@@ -158,4 +167,34 @@ priv fn package_dcf(mut s: Runtime, name: str, args: Vec<Value>, names: Vec<str>
     } else { emit_output(mut s,text)? }
     s.visible = false
     Value {}
+}
+
+// The DCF reader treats input as UTF-8 regardless of the ambient locale.
+// Preserve valid scalar sequences and render every malformed byte separately.
+priv fn dcf_utf8(x:Value) -> Value {
+    if x.kind!=.Character { return x.clone() }
+    let out=x.clone()
+    out.bytes.clear()
+    out.utf8.clear()
+    out.latin1.clear()
+    out.raw_strings.clear()
+    for i in 0..x.len() {
+        if x.is_na(i) { continue }
+        if has_raw_bytes(x,i) {
+            out.strings[i]=if latin1_mark(x,i) { declared_latin1(x.raw_strings[i]).0 }
+                else { invalid_utf8_preview(x.raw_strings[i]) }
+        }
+        mark_utf8(mut out,i)
+    }
+    out
+}
+
+test "DCF UTF-8 substitution escapes malformed bytes without splitting scalar sequences" {
+    let s=Session.new()
+    let _ = s.run("f<-tempfile();cc<-file(f,'wb');writeBin(c(charToRaw('X: '),as.raw(c(0xc3,0xa9,0xff,10))),cc);close(cc);stopifnot(read.dcf(f)[1,'X']==paste0(intToUtf8(233),'<ff>'),identical(.enc2utf8_sub(1:2),1:2))")?
+}
+
+test "DCF output preserves multibyte scalars with and without field wrapping" {
+    let s=Session.new()
+    let _ = s.run("f <- tempfile();u <- paste0('A',intToUtf8(0x1f600),intToUtf8(233)); d <- data.frame(Package='p',Title=u,Author=u);write.dcf(d,f,keep.white='Author');r <- read.dcf(f);stopifnot(r[1,'Title']==u,r[1,'Author']==u,Encoding(r[1,'Author'])=='UTF-8')")?
 }

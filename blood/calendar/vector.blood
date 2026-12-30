@@ -2,7 +2,12 @@ namespace rblood
 
 priv fn cal_restore(move result: Value, source: Value, lt: bool) -> Value {
     result.classes = source.classes.clone()
+    // Subsetting computes a new shape. Keep the selected axis labels, including
+    // the NULL labels of empty axes, when restoring calendar attributes.
+    let labels = result.attrs.shift_remove("dimnames")
     result.attrs = source.attrs.clone()
+    let _ = result.attrs.shift_remove("dimnames")
+    if labels is .Some(dn) && !result.dim.is_empty() { result.attrs.insert("dimnames",dn.clone()) }
     if lt { return cal_to_lt(result,cal_attr(source,"tzone","UTC")) }
     result
 }
@@ -303,6 +308,10 @@ priv fn cal_vector(op: str, args: Vec<Value>, names: Vec<str>, today: Civil) -> 
         }
         "diff" => {
             let delta = differences(x,args,names)?
+            if x.dim.len()==2 && delta.len()==0 {
+                let empty=matrix_subset(x,Value { kind:.Integer },Value { kind:.Missing },false)?
+                return cal_operator("-",[empty.clone(),empty],"",today)?
+            }
             if duration { return cal_restore(move delta,x,false) }
             if x.classes.contains("Date") { return cal_restore(move delta,cal_duration("days"),false) }
             return cal_delta(delta,"auto")?
@@ -376,4 +385,9 @@ priv fn cal_lt_replace(op: str, args: Vec<Value>) -> Value fails { Error } {
         out.items[k] = move col
     }
     out
+}
+
+test "empty calendar matrix differences retain only the selected axis labels" {
+    let s = Session.new()
+    let _ = s.run("m <- matrix(1:4,2,dimnames=list(c('a','b'),c('c','d'))); for(x in list(.Date(m),.POSIXct(m),.difftime(m,'secs'))) { z <- x[0,,drop=FALSE]; stopifnot(is.null(rownames(z)), identical(colnames(z),colnames(m)), identical(diff(x,lag=2), z-z)) }")?
 }

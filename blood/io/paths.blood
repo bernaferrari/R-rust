@@ -69,7 +69,7 @@ priv fn map_paths(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -
                     fail Error { message: "invalid 'mode' argument" }
                 }
                 let mode = raw_mode.to_u64()
-                let accessible = if id is .Some(k) { ((fs.entries[k].mode >> 6) & mode) == mode } else { false }
+                let accessible = if !x.is_na(j) && id is .Some(k) { ((fs.entries[k].mode >> 6) & mode) == mode } else { false }
                 result.nums.push(if accessible { 0.0 } else { -1.0 })
             },
             "dir.exists" => push_flag(mut result, directory_exists(fs, path)),
@@ -98,6 +98,9 @@ priv fn map_paths(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str>) -
             },
             _ => {
                 if x.is_na(j) {
+                    if name == "normalizePath" && must_work {
+                        fail Error { message: "path[${j+1}]=\"NA\": No such file or directory" }
+                    }
                     result.mark_na(j)
                     result.strings.push("")
                 } else if name == "path.expand" || id.is_none() {
@@ -343,4 +346,14 @@ priv fn guest_file_test(fs: Files, args: Vec<Value>, names: Vec<str>) -> Value f
         push_flag(mut result,ok)
     }
     result
+}
+
+test "missing paths do not resolve to the working directory" {
+    let s = Session.new()
+    let _ = s.run("p <- NA_character_; tools::assertError(normalizePath(p,mustWork=TRUE)); tools::assertWarning(normalizePath(p,mustWork=NA)); tools::assertError(file(p)); stopifnot(is.na(normalizePath(p,mustWork=FALSE)), unname(file.access(p)) == -1L)")?
+}
+
+test "normalizePath validates the path type before issuing missing path warnings" {
+    let s=Session.new()
+    let _ = s.run("options(warn=2); msg <- tryCatch(normalizePath(NA),error=conditionMessage);stopifnot(identical(msg,\"invalid 'path' argument\"),is.na(normalizePath(NA_character_,mustWork=FALSE)))")?
 }

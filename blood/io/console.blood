@@ -31,7 +31,7 @@ priv fn console_statement(mut s: Runtime) -> Vec<u64> fails { Error } {
         source.push(s.input.lines.strings[i])
         source.push("\n")
         match try rblood.syntax.parse(source) {
-            .Ok(program) => return install_program(mut s,program.clone())
+            .Ok(program) => return install_parsed_source(mut s,source,program.clone())
             .Err(e) => {
                 if s.input.next < s.input.lines.len() &&
                     (e.offset >= source.len() || e.message.starts_with("unterminated ") || e.message == "unexpected end of input") { continue }

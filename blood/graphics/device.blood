@@ -59,14 +59,19 @@ priv struct Viewport {
     bottom: f64 = 435.0
 }
 
+priv fn plot_fraction(x: f64, lo: f64, hi: f64) -> f64 {
+    if (hi-lo).is_finite() { return (x-lo)/(hi-lo) }
+    (x*0.5-lo*0.5)/(hi*0.5-lo*0.5)
+}
+
 priv fn plot_x(v: Viewport, x: f64) -> f64 {
     let u = if v.xlog { x.log10() } else { x }
-    v.left + (u - v.xmin) / (v.xmax - v.xmin) * (v.right - v.left)
+    v.left + plot_fraction(u,v.xmin,v.xmax) * (v.right - v.left)
 }
 
 priv fn plot_y(v: Viewport, y: f64) -> f64 {
     let u = if v.ylog { y.log10() } else { y }
-    v.bottom - (u - v.ymin) / (v.ymax - v.ymin) * (v.bottom - v.top)
+    v.bottom - plot_fraction(u,v.ymin,v.ymax) * (v.bottom - v.top)
 }
 
 priv fn svg_num(x: f64) -> str {

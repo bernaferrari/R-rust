@@ -16,7 +16,7 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     if name == "order" { return public_order(args,names)? }
     let x = args[0]
     if name == "rank" { return rank_vector(args, names)? }
-    if name != "is.unsorted" && (x.kind is .List | .Expression | .Raw) && x.len() > 1 {
+    if name != "is.unsorted" && ((x.kind is .List | .Expression) || (x.kind==.Raw && x.classes.is_empty())) && x.len() > 1 {
         let operation = if args.len() > 1 && names.get_cloned(1) == .Some("") { "listgreater" } else { "orderVector1" }
         fail Error { message: "unimplemented type '${storage_name(x.kind)}' in '$operation'\n" }
     }
@@ -55,6 +55,7 @@ priv fn order_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     }
     if name == "sort.list" { return Value { kind: .Integer, nums: idx.map { i => (i + 1).to_f64() } } }
     let sorted = gather(x, idx, true)
+    if x.kind==.Raw && !x.classes.is_empty() { sorted.classes=x.classes.clone() }
     if x.dim.len()==1 && x.attrs.get_view("dimnames") is .Some(dn) && dn.kind==.List && !dn.items.is_empty() &&
        dn.items[0].kind==.Character && dn.items[0].len()==x.len() {
         let labels=gather(dn.items[0],idx,false)
@@ -84,6 +85,9 @@ priv fn match_key(x: Value, i: u64, kind: Type) -> str {
         let rk = if r.is_nan() { "NaN" } else if r == 0.0 { "0" } else { "${r.to_bits()}" }
         let ik = if im.is_nan() { "NaN" } else if im == 0.0 { "0" } else { "${im.to_bits()}" }
         return "$rk/$ik"
+    }
+    if x.kind==.Expression && i<x.items.len() {
+        return "e${dput_formatted_bt_d17(x.items[i],500,true,false,false,true,true)}"
     }
     if x.kind is .List { return "s${factor_label(x, i)}" }
     if x.is_nan(i) { return "n" }
@@ -150,6 +154,7 @@ priv fn partial_arg(names: Vec<str>, key: str, pos: u64) -> Option<u64> {
 
 priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
+    if name is "duplicated.array" | "duplicated.matrix" { return sets("duplicated",args,names)? }
     if name == "charmatch" || name == "pmatch" { return partial_match(name, args, names)? }
     if name == "rev" {
         if x.is_reference() { fail Error { message: "object of type '${storage_name(x.kind)}' is not subsettable" } }
@@ -238,6 +243,32 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             }
             return result
         }
+        if x.dim.len() > 2 && name != "unique" {
+            let margin = checked_count(numeric_arg(args,names,"MARGIN",2,1.0))?
+            if margin == 0 || margin > x.dim.len() { fail Error { message:"invalid 'MARGIN' argument" } }
+            let stride: u64 = 1
+            for j in 0..(margin-1) { stride *= x.dim[j] }
+            let count = x.dim[margin-1]
+            let from_last = io_flag(args,names,"fromLast",3,false)
+            let seen: Set<str> = Set.new()
+            let out = Value { kind:.Logical,nums:Vec.filled(count,0.0) }
+            for j in 0..count {
+                let i = if from_last { count-1-j } else { j }
+                let key = ""
+                for k in 0..(x.len()/count) {
+                    let index = (k/stride*count+i)*stride+k%stride
+                    let token = match_key(x,index,x.kind)
+                    key.push("${token.len()}:$token")
+                }
+                if !seen.insert(move key) {
+                    if name == "anyDuplicated" { return integer((i+1).to_i64()) }
+                    out.nums[i] = 1.0
+                }
+            }
+            if name == "anyDuplicated" { return integer(0) }
+            out.names = axis_labels(x,margin-1)
+            return out
+        }
         if x.dim.len() == 2 {
             let from_last = numeric_arg(args, names, "fromLast", 3, 0.0) != 0.0
             let margin = numeric_arg(args, names, "MARGIN", 2, 1.0)
@@ -306,12 +337,19 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     if args.len() < 2 { fail Error { message: "argument 'y' is missing, with no default" } }
     let y = args[1]
     if name == "match" || name == "%in%" || name == "%notin%" {
-        let mkind = if x.classes.contains("factor") || y.classes.contains("factor") ||
-            x.kind is .List | .Expression || y.kind is .List | .Expression {
+        let both_lt=x.classes.contains("POSIXlt") && y.classes.contains("POSIXlt")
+        let mx=if both_lt { calendar_match_rows(x) }
+            else if x.classes.contains("Date") && y.kind==.Character { cal_strings(x,"","UTC",false,.None) }
+            else { cal_atomic(x) }
+        let my=if both_lt { calendar_match_rows(y) }
+            else if y.classes.contains("Date") && x.kind==.Character { cal_strings(y,"","UTC",false,.None) }
+            else { cal_atomic(y) }
+        let mkind = if mx.classes.contains("factor") || my.classes.contains("factor") ||
+            mx.kind is .List | .Expression || my.kind is .List | .Expression {
             Type.Character
-        } else { common_type(x.kind, y.kind) }
-        let xv = if x.kind == mkind && !x.classes.contains("factor") { x.clone() } else { coerce_vector(x, mkind) }
-        let yv = if y.kind == mkind && !y.classes.contains("factor") { y.clone() } else { coerce_vector(y, mkind) }
+        } else { common_type(mx.kind, my.kind) }
+        let xv = if mx.kind == mkind && !mx.classes.contains("factor") { mx } else { coerce_vector(mx, mkind) }
+        let yv = if my.kind == mkind && !my.classes.contains("factor") { my } else { coerce_vector(my, mkind) }
         let mtable: Map<str, u64> = Map.new()
         for j in 0..yv.len() {
             let key = match_key(yv, j, mkind)
@@ -428,6 +466,36 @@ priv fn sets(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
     out
 }
 
+// Check dimensions before the ALTREP fallback requests dense storage.
+// Compare by division so a product of two valid long lengths cannot wrap.
+priv fn validate_replication_size(args: Vec<Value>, names: Vec<str>) fails { Error } {
+    if argument(names,"length.out",2).is_some() { return }
+    let .Some(i) = argument(names,"x",0) else { return }
+    let n = args[i].len()
+    let raw = numeric_arg(args,names,"each",3,1.0)
+    let each = compact_count(raw) catch {
+        Error { .. } => fail Error {message:"invalid 'each' argument"}
+    }
+    let times: u64 = 1
+    if argument(names,"times",1) is .Some(j) {
+        let count = args[j]
+        if count.len()!=1 {
+            if (each>0 && n>XLEN_LIMIT/each) || count.len()!=n*each {
+                if each!=1 { fail Error {message:"invalid 'times' argument, given the value of 'each'"} }
+                fail Error {message:"invalid 'times' argument"}
+            }
+            return
+        }
+        if !count.is_numeric() { return }
+        times = compact_count(count.numeric_at(0)) catch {
+            Error { .. } => fail Error { message:"invalid 'times' argument" }
+        }
+    }
+    if times>0 && each>0 && n>XLEN_LIMIT/each/times {
+        fail Error {message:"length(x) * 'times' * 'each' is too large"}
+    }
+}
+
 priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x_idx: u64 = 0
     let len_default: u64 = 2
@@ -506,7 +574,7 @@ priv fn repeat_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
 
 priv fn rank_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
-    if x.kind == .Raw { fail Error { message: "raw vectors cannot be sorted" } }
+    if x.kind == .Raw && x.classes.is_empty() { fail Error { message: "raw vectors cannot be sorted" } }
     if x.kind is .List | .Expression && x.len() > 1 {
         fail Error { message: "unimplemented type '${storage_name(x.kind)}' in 'greater'\n" }
     }

@@ -35,9 +35,12 @@ priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
     let pos: u64 = if indexed { 1 } else { 0 }
     let scope = if args.len() > pos { lookup_environment(s,args[pos])? } else { env }
     let inherit = args.len() <= pos+1 || condition_true(args[pos+1])?
-    let found: Option<u64> = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots { .Some(scope) } else { .None }
+    let found: Option<u64> = if inherit { dots_scope(s,scope) } else if s.frames[scope].has_dots && !s.frames[scope].locals.contains("...") { .Some(scope) } else { .None }
     if name == "dotsExist" { return logical(found.is_some()) }
-    let .Some(frame) = found else { fail Error { message: "'...' used in an incorrect context" } }
+    let .Some(frame) = found else {
+        if indexed { fail Error {message:"incorrect context, no ... to look in"} }
+        fail Error {message:"'...' used in an incorrect context"}
+    }
     if !indexed { return dots_builtin(mut s,frame,if name == "dotsLength" { "...length" } else { "...names" },[])? }
     if args.is_empty() { fail Error { message: "missing dots index" } }
     if name == "dotsElt" { return dots_builtin(mut s,frame,"...elt",[args[0].clone()])? }
@@ -49,13 +52,14 @@ priv fn inspect_dots(mut s: Runtime, env: u64, name: str, args: Vec<Value>) -> V
 
 priv fn record_trace_frame(mut s: Runtime) {
     let call = stack_call(mut s,s.stack.len()) ?? Value {}
-    if call.kind != .Null { s.pending_trace.push(deparse_value(call)) }
+    if call.kind != .Null { s.pending_trace.push(dput_formatted_opts(call,60,false,false,true)) }
 }
 
 // Publish only when an error leaves the submission. Handled conditions
 // and failed browser commands must not destroy the last uncaught stack.
 priv fn publish_traceback(mut s: Runtime) {
     s.traceback = std.mem.take(mut s.pending_trace)
+    s.traceback_signal_call = std.mem.take(mut s.pending_signal_call)
     let value = if s.traceback.is_empty() { Value {} }
         else { Value { kind: .List,items: s.traceback.map { call => string(call) } } }
     if (try heap_store(mut s.heap,move value,0)) is .Ok(handle) {
@@ -117,10 +121,69 @@ priv fn inspection_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>
     if name is "getParseData" | "getParseText" | "getSrcFilename" { return parse_information(s,name,args,names)? }
     if name.contains("Binding") {
         let scope = if args.len() > 1 { lookup_environment(s,args[1])? } else { env }
-        let b = s.frames[scope].locals.lookup(args[0].text(0))
+        let key = args[0].text(0)
+        if scope==2 { ensure_base_binding(mut s,key)? }
+        let b = s.frames[scope].locals.lookup(key)
+        if scope==2 && b.is_none() && name=="getBindingType" && base_symbol(key) { return string("value") }
         return inspect_binding(mut s,name,b)?
     }
     let pos = argument(names,"fun",0) ?? 0
+    if (name is "debug" | "debugonce" | "undebug" | "isdebugged") && argument(names,"signature",std.u64.MAX) is .Some(i) && args[i].kind!=.Null {
+        return debug_method(mut s,env,name,args[pos],args[i])?
+    }
     let f = if args[pos].kind == .Character { lookup_symbol(mut s,env,args[pos].text(0),true)? } else { args[pos].clone() }
     debugger_flag(mut s,name,f)?
+}
+
+// The saved activation trace is also used by the debugger. The R-facing
+// wrapper includes the actual call to stop and presents deparsed lines,
+// while a numeric x asks for the currently active stack instead.
+priv fn trace_snapshot(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    let slots = match_evaluated(["x","max.lines"],args,names)?
+    let limit = if slots[1] is .Some(j) { args[j].clone() } else {
+        s.options.lookup("traceback.max.lines") ?? (s.options.lookup("deparse.max.lines") ?? integer(-1))
+    }
+    let bound = if limit.is_numeric() && limit.len()==1 && !limit.is_na(0) && limit.numeric_at(0)>=0.0 && limit.numeric_at(0).is_finite() {
+        limit.numeric_at(0).to_u64()
+    } else { std.u64.MAX }
+    let x = if slots[0] is .Some(i) { args[i].clone() } else { Value {} }
+    let out = Value { kind:.List,pairlist:true }
+    if x.kind==.Null {
+        if !s.traceback_signal_call.is_empty() { out.items.push(string(s.traceback_signal_call)) }
+        for text in s.traceback { out.items.push(Value { kind:.Character,strings:text.lines() }) }
+    } else if x.kind==.List {
+        out = x.clone()
+    } else {
+        if !x.is_numeric() || x.len()!=1 || x.is_na(0) { fail Error { message:"invalid traceback skip count" } }
+        let skip = checked_count(x.numeric_at(0))?
+        // The first frame is the .traceback wrapper, implemented here.
+        let omit = if skip>0 { skip-1 } else { 0u64 }
+        for i in omit..s.stack.len() {
+            let pos = s.stack.len()-i
+            let frame = s.stack[pos-1]
+            let call = stack_call(mut s,pos)?
+            let text = Value { kind:.Character,strings:dput_formatted_opts(call,60,false,false,true).lines() }
+            if s.frames[frame].invocation is .Some(id) && id<s.code.len() && closure_source(mut s,id)? is .Some(source) {
+                text.attrs.insert("srcref",source.clone())
+            }
+            out.items.push(move text)
+        }
+    }
+    for item in mut out.items {
+        if item.kind==.Language {
+            let lines = dput_formatted_opts(item,60,false,false,true).lines()
+            item = Value { kind:.Character,strings:move lines }
+        }
+        if item.kind==.Character && item.strings.len()>bound {
+            item.strings.truncate(bound)
+            item.attrs.insert("truncated",logical(true))
+        }
+    }
+    if out.items.is_empty() { return Value {} }
+    out
+}
+
+test "frame local dots access respects the inherits flag and overwritten bindings" {
+    let s=Session.new()
+    let _ = s.run("readDot<-function(i,e=parent.frame()).Internal(dotsElt(i,e,FALSE)); f<-function(...)local(readDot(1L));g<-function(...)readDot(1L);h<-function(...){'...'<-NULL;...length()};stopifnot(g(12)==12,grepl('no ... to look in',tryCatch(f(1),error=conditionMessage)),inherits(try(h(1),silent=TRUE),'try-error'))")?
 }

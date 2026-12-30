@@ -28,6 +28,17 @@ priv fn power_value(spec: PowerSpec, params: [f64;5]) -> f64 {
     let df = (n-1.0).max(1e-7)*spec.groups
     let cutoff = critical_value(Law { family: .Student, a: df },alpha,false)
     let law = Law { family: .Student, a: df, ncp: (n/spec.groups).sqrt()*a/b }
+    if !cutoff.is_finite() { return 0.0 }
+    // Match the large-shift approximation of R's noncentral t CDF
+    // when the starting term of its Poisson mixture would underflow.
+    if law.ncp.abs()>37.62 {
+        let scale = 1.0/(4.0*df)
+        let center = cutoff*(1.0-scale)
+        let spread = (1.0+cutoff*cutoff*2.0*scale).sqrt()
+        let approx = normal_log_tail((law.ncp-center)/spread).exp()
+        if spec.strict { approx += normal_log_tail((-law.ncp-center)/spread).exp() }
+        return approx
+    }
     let power = tail_area(law,cutoff,false)
     if spec.strict { power += tail_area(law,-cutoff,true) }
     power
@@ -78,6 +89,13 @@ priv fn power_calculation(name: str, args: Vec<Value>, names: Vec<str>) -> Value
         vals[unknown] = hi
         let at_hi = power_value(spec,vals)-vals[4]
         if unknown == 0 {
+            let step = 0.01*lo
+            while !proportions && at_lo>0.0 && at_hi>0.0 && lo>1.0 {
+                lo -= step
+                step *= 2.0
+                vals[0] = lo
+                at_lo = power_value(spec,vals)-vals[4]
+            }
             while at_hi * at_lo > 0.0 && at_hi.is_finite() && hi < 1e15 {
                 hi *= 2.0
                 vals[0] = hi
@@ -94,6 +112,21 @@ priv fn power_calculation(name: str, args: Vec<Value>, names: Vec<str>) -> Value
             } else {
                 fail Error { message: "unable to bracket desired power" }
             }
+        } else if !proportions && unknown==0 && lo<2.0 {
+            let tol = numeric_arg(args,names,"tol",8,0.0001220703125)
+            if !tol.is_finite() || tol<=0.0 { fail Error {message:"invalid tolerance"} }
+            let a = OptPoint {x:lo,y:at_lo}
+            let b = OptPoint {x:hi,y:at_hi}
+            let c = a
+            for _ in 0..1000 {
+                let .Some(step) = brent_root_step(mut a,mut b,mut c,tol) else { break }
+                a = b
+                b.x += step
+                vals[0] = b.x
+                b.y = power_value(spec,vals)-vals[4]
+                if opt_same_sign(b.y,c.y) { c = a }
+            }
+            vals[0] = b.x
         } else {
             for _ in 0..100 {
                 let mid = lo+(hi-lo)/2.0

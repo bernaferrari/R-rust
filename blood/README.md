@@ -519,6 +519,11 @@ between devices. `windows()`, `X11()` and `quartz()` create headless devices.
 `winProgressBar()` stores shared state in a session handle. Closing the bar
 invalidates every alias. No native window or desktop widget appears.
 
+The guest `tcltk` package tracks Tcl variables, widget lifetimes and
+geometry managers in each session. Its command subset supports headless
+programs. Native Tk rendering and arbitrary Tcl script evaluation are
+unsupported.
+
 To save the [line graph](examples/graphs.R) in three formats and render a
 [clustered heatmap](examples/heatmap.R), run these commands from the Blood
 package. The heatmap example also checks the tree classes and the row and

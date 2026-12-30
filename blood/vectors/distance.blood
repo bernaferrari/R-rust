@@ -52,22 +52,58 @@ priv fn edit_matrix(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } 
     let partial = io_flag(args, names, "partial", 5, false)
     let bytes = io_flag(args, names, "useBytes", 7, false)
     let fold = io_flag(args, names, "ignore.case", 6, false)
-    if argument(names, "costs", 2).is_some() || io_flag(args, names, "counts", 3, false) {
-        fail Error { message: "custom edit costs and operation counts are unsupported" }
+    let trace=io_flag(args,names,"counts",3,false)
+    let costs:Vec<f64> = [1.0,1.0,1.0]
+    let keys:Vec<str> = ["ins","del","sub"]
+    let custom=argument(names,"costs",2)
+    if custom is .Some(i) && args[i].kind!=.Null {
+        let spec=args[i]
+        if !finite_design(spec) || spec.len()==0 || spec.len()>3 { fail Error { message:"invalid edit costs" } }
+        for j in 0..spec.len() {
+            let k=if j<spec.names.len() { keys.index_of(spec.names[j]) ?? j } else { j }
+            if spec.numeric_at(j)<0.0 { fail Error { message:"invalid edit costs" } }
+            costs[k]=spec.numeric_at(j)
+        }
     }
     if x.len() != 0 && y.len() > MAX_LENGTH/x.len() { fail Error { message: "distance matrix too large" } }
     let out = Value { kind: .Double, dim: [x.len(), y.len()] }
+    let counts=Value { kind:.Integer,dim:[x.len(),y.len(),3] }
+    let scripts=Value { kind:.Character,dim:out.dim.clone() }
+    let area=x.len()*y.len()
+    if trace {
+        let size=matrix_count(counts.dim)?
+        counts.nums=Vec.filled(size,0.0)
+        counts.attrs.insert("dimnames",Value {kind:.List,items:[optional_strings(x.names),optional_strings(y.names),Value {kind:.Character,strings:keys}]})
+    }
     let patterns = Vec.from_fn(x.len()) { i => edit_scalars(x.text(i), bytes, fold) }
     for j in 0..y.len() {
         let text = edit_scalars(y.text(j), bytes, fold)
         for i in 0..x.len() {
-            if x.is_na(i) || y.is_na(j) { append_na(mut out); continue }
-            let best = edit_match(patterns[i], text, partial)?
-            out.nums.push(best.cost.to_f64())
+            if x.is_na(i) || y.is_na(j) {
+                append_na(mut out)
+                if trace {
+                    append_na(mut scripts)
+                    for z in 0..3 { counts.mark_na(i+j*x.len()+z*area) }
+                }
+                continue
+            }
+            if trace || custom.is_some() {
+                let edit=edit_script(patterns[i],text,costs,partial,trace)?
+                out.nums.push(edit.cost)
+                if trace {
+                    scripts.strings.push(edit.script.clone())
+                    for z in 0..3 { counts.nums[i+j*x.len()+z*area]=edit.counts[z] }
+                }
+            } else { out.nums.push(edit_match(patterns[i],text,partial)?.cost.to_f64()) }
         }
     }
     if !x.names.is_empty() || !y.names.is_empty() {
         out.attrs.insert("dimnames", Value { kind: .List, items: [optional_strings(x.names), optional_strings(y.names)] })
+    }
+    if trace {
+        if out.attrs.lookup("dimnames") is .Some(dn) { scripts.attrs.insert("dimnames",move dn) }
+        out.attrs.insert("counts",move counts)
+        if !partial { out.attrs.insert("trafos",move scripts) }
     }
     out
 }

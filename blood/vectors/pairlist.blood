@@ -27,6 +27,9 @@ priv fn pairs_from_vector(x: Value) -> Value fails { Error } {
 priv fn list_from_vector(x: Value) -> Value {
     if x.kind==.List && !x.pairlist && !x.classes.contains("data.frame") { return x.clone() }
     if x.kind==.Builtin { return Value { kind:.List,items:[Value {}] } }
+    if x.kind==.Expression {
+        return Value { kind:.List,items:x.items.clone(),names:x.names.clone(),attrs:x.attrs.clone() }
+    }
     if x.kind is .Language | .Expression | .List {
         return Value { kind:.List,items:x.items.clone(),names:x.names.clone() }
     }

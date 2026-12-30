@@ -105,3 +105,13 @@ test "numeric duration coercion keeps names and low level construction preserves
     let s = Session.new()
     let _ = s.run("d <- as.difftime(c(x=1L),units='secs');stopifnot(identical(d,.difftime(c(x=1.),units='secs')),identical(d,as.difftime(d,units='hours')),typeof(.difftime(1L,'mins'))=='integer')")?
 }
+
+test "seq.int dispatches on calendar objects when called through a binding" {
+    let s=Session.new()
+    let _=s.run("f <- seq.int; d <- as.Date('2000-02-01'); stopifnot(identical(f(d,as.Date('2000-01-01'),by='-1 month'),as.Date(c('2000-02-01','2000-01-01'))),inherits(f(as.POSIXct(d),by='1 hour',length.out=2),'POSIXct'))")?
+}
+
+test "matching dates with strings formats only the mixed comparison" {
+    let s=Session.new()
+    let _=s.run("a <- c('2020-01-01','2020-01-02',NA);d <- as.Date(a);stopifnot(identical(match(a,d),1:3),identical(match(d,a),1:3),identical(match(d,d),1:3))")?
+}

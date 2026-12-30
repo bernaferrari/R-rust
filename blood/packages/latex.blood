@@ -1,0 +1,191 @@
+namespace rblood
+
+// Environment delimiters are meaningful only in document text. In macro
+// definitions and Sexpr code they belong to the macro's argument.
+priv fn latex_document(text: str) -> Value fails { Error } {
+    let src=rd_strip_comments(text)
+    let depth:u64=0
+    let stack:Vec<str> = []
+    let i:u64=0
+    while i<src.len() {
+        let c=src.byte(i)
+        i+=1
+        if c=='{' { depth+=1;continue }
+        if c=='}' {
+            if depth==0 { fail Error { message:"unexpected closing brace" } }
+            depth-=1
+            continue
+        }
+        if c!='\\' || i==src.len() { continue }
+        let start=i
+        while i<src.len() && std.text.is_ascii_alpha(src.byte(i)) { i+=1 }
+        if i==start { i+=1;continue }
+        let cmd=src[start..i]
+        if !(cmd is "begin" | "end" | "Sexpr" | "newcommand" | "renewcommand") { continue }
+        while i<src.len() && (src.byte(i)==' ' || src.byte(i)=='\n' || src.byte(i)=='\t') { i+=1 }
+        if i==src.len() || src.byte(i)!='{' { continue }
+        let arg=rd_argument(src,mut i)?
+        if cmd is "newcommand" | "renewcommand" {
+            while i<src.len() && (src.byte(i)==' ' || src.byte(i)=='\n' || src.byte(i)=='\t') { i+=1 }
+            if i<src.len() && src.byte(i)=='{' { let _ = rd_argument(src,mut i)? }
+        } else if cmd=="begin" { stack.push(arg.clone()) }
+        else if cmd=="end" {
+            if stack.is_empty() || stack[stack.len()-1]!=arg { fail Error { message:"unmatched end of environment '$arg'" } }
+            let _ = try stack.pop()
+        }
+    }
+    if depth!=0 || !stack.is_empty() { fail Error { message:"unexpected end of input" } }
+    let doc=parse_markup_tree(text,"LaTeX","latex_tag")
+    doc.attrs.insert("source",string(text))
+    doc
+}
+
+test "LaTeX environments balance independently of verbatim macro arguments" {
+    let s = Session.new()
+    let _ = s.run("stopifnot(inherits(tools::parseLatex('\\\\begin{a}é\\\\end{a}'),'LaTeX'),inherits(try(tools::parseLatex('\\\\begin{a}\\\\end{b}'),silent=TRUE),'try-error'));tools::parseLatex('\\\\newcommand{\\\\x}{\\\\begin{a}}')")?
+}
+
+// Preserve escaped punctuation and command arguments when removing only
+// grouping braces. Unknown commands remain available for later processing.
+priv fn latex_text(source: str, accents: bool, drop: bool, depth: u64) -> str fails { Error } {
+    if depth>64 { fail Error { message:"LaTeX group nesting too deep" } }
+    let out=""
+    let i:u64=0
+    let expect_arg=false
+    while i<source.len() {
+        let start=i
+        let c=source.byte(i)
+        if c=='{' {
+            let content=rd_argument(source,mut i)?
+            let text=latex_text(content,accents,drop,depth+1)?
+            if !drop || expect_arg { out.push("{$text}") } else { out.push(text) }
+            continue
+        }
+        if c!='\\' || i+1>=source.len() {
+            i+=std.text.decode_char(source,i).len
+            out.push(source[start..i])
+            expect_arg=false
+            continue
+        }
+        i+=1
+        if std.text.is_ascii_alpha(source.byte(i)) {
+            while i<source.len() && std.text.is_ascii_alpha(source.byte(i)) { i+=1 }
+        } else { i+=std.text.decode_char(source,i).len }
+        let command=source[start+1..i].clone()
+        let pairs=match command {
+            "`" => "AÀEÈIÌOÒUÙaàeèiìoòuù"
+            "'" => "AÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹaácćeéiílĺnńoórŕsśuúyýzź"
+            "^" => "AÂEÊIÎOÔUÛaâeêiîoôuû"
+            "\"" => "AÄEËIÏOÖUÜYŸaäeëiïoöuüyÿ"
+            "~" => "AÃNÑOÕaãnñoõ"
+            "c" => "CÇcç"
+            "v" => "CČDĎEĚNŇRŘSŠTŤZŽcčdďeěnňrřsštťzž"
+            "=" => "AĀEĒIĪOŌUŪaāeēiīoōuū"
+            _ => ""
+        }
+        if accents && !pairs.is_empty() && i<source.len() {
+            let pos=i
+            let base=""
+            if source.byte(pos)=='{' { base=rd_argument(source,mut pos)? }
+            else { pos+=std.text.decode_char(source,pos).len; base=source[i..pos].clone() }
+            if base.is_empty() { out.push(command); i=pos; expect_arg=false; continue }
+            if base=="\\i" { base="i" }
+            let j:u64=0
+            let replaced=false
+            while j<pairs.len() {
+                let next=j+1+std.text.decode_char(pairs,j+1).len
+                if pairs[j..j+1]==base { out.push(pairs[j+1..next]); replaced=true; break }
+                j=next
+            }
+            if replaced { i=pos; expect_arg=false; continue }
+        }
+        out.push(source[start..i])
+        expect_arg=true
+    }
+    out
+}
+
+priv fn latex_authors(author: Value) -> str fails { Error } {
+    if author.kind==.Character { return latex_text(std.text.join(author.strings," "),true,true,0)? }
+    for field in ["family","given"] {
+        if (try model_field(author,field)) is .Ok(part) && part.len()>0 { return latex_authors(part)? }
+    }
+    let labels:Vec<str> = []
+    for person in author.items { labels.push(latex_authors(person)?) }
+    if labels.len()<3 { return std.text.join(labels," and ") }
+    let last=labels.pop() ?? ""
+    let head=std.text.join(labels,", ")
+    "$head, and $last"
+}
+
+priv fn latex_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"missing argument" } }
+    if name=="toRd.bibentry" {
+        let out=Value { kind:.Character }
+        for entry in args[0].items {
+            let fields: Vec<str> = []
+            let author = model_field(entry,"author") ?? Value {}
+            let year = model_field(entry,"year") ?? Value {}
+            if author.len()>0 {
+                let text = latex_authors(author)?
+                if year.len()>0 { text.push(" (${year.text(0)})") }
+                fields.push(move text)
+            }
+            for key in ["title","journal","series","volume","publisher","address","note"] {
+                let field=model_field(entry,key) ?? Value {}
+                if field.len()>0 {
+                    let cleaned=latex_text(field.text(0),true,true,0)?
+                    fields.push(if key=="title" { "\\emph{$cleaned}" } else { cleaned.clone() })
+                }
+            }
+            let text=std.text.join(fields,". ")
+            if !text.ends_with(".") { text.push(".") }
+            out.strings.push(move text)
+        }
+        return out
+    }
+    if name=="citeNatbib" {
+        if args.len()<2 { fail Error { message:"missing bibliography" } }
+        let textual=io_flag(args,names,"textual",2,false)
+        let refs:Vec<str> = []
+        for key in args[0].strings {
+            let found=false
+            for entry in args[1].items {
+                if entry.attrs.lookup("key") is .Some(id) && id.len()>0 {
+                    if id.text(0)!=key { continue }
+                } else { continue }
+                let author=latex_authors(model_field(entry,"author")?)?
+                let year=model_field(entry,"year")?.text(0)
+                refs.push(if textual { "$author ($year)" } else { "$author $year" })
+                found=true
+                break
+            }
+            if !found { refs.push("?") }
+        }
+        let text=std.text.join(refs,"; ")
+        return string(if textual { text } else { "($text)" })
+    }
+    if name=="cleanupLatex" {
+        if args[0].len()==0 { return args[0].clone() }
+        return string(latex_text(std.text.join(args[0].strings,"\n"),true,true,0)?)
+    }
+    let .Some(src)=args[0].attrs.lookup("source") else { fail Error { message:"expected a parsed LaTeX document" } }
+    if name=="latexToUtf8" { return latex_document(latex_text(src.text(0),true,false,0)?)? }
+    string(latex_text(src.text(0),false,io_flag(args,names,"dropBraces",1,false),0)?)
+}
+
+test "editing a namespace method updates generic lookup without attaching the package" {
+    let s=Session.new()
+    let _ = s.run(std.text.join([
+        "original<-tools:::toRd.default; stopifnot(identical(tools::toRd(1),'1'))\n",
+        "assignInNamespace('toRd.default',function(obj,...) 'changed','tools')\n",
+        "stopifnot(identical(tools::toRd(1),'changed'))\n",
+        "fixInNamespace('toRd.default','tools',editor=function(...) original)\n",
+        "stopifnot(identical(tools::toRd(1),'1'))\n"
+    ],""))?
+}
+
+test "LaTeX accent conversion preserves escaped braces and groups following commands" {
+    let s=Session.new()
+    let _ = s.run("doc <- tools::parseLatex('El\\\\~{}Ni\\\\~{n}o');stopifnot(identical(tools::deparseLatex(tools::latexToUtf8(doc),dropBraces=TRUE),'El~Niño'));x <- '\\\\href{https://example.org}{Text}';stopifnot(tools::deparseLatex(tools::parseLatex(x),dropBraces=TRUE)==x)")?
+}

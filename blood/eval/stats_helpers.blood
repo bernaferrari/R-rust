@@ -238,12 +238,35 @@ priv fn stats_helper_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "quasi" => {
             let link = if argument(names, "link", 0) is .Some(i) && args[i].kind == .Character { args[i].text(0) } else { "identity" }
-            let fam = Value {
-                kind: .List, classes: ["family"],
-                names: ["family", "link"],
-                items: [string("quasi"), string(link)],
+            let choice = if argument(names,"variance",1) is .Some(j) { args[j].clone() }
+                else if argument(names,"var",std.u64.MAX) is .Some(j) { args[j].clone() }
+                else { string("constant") }
+            let variance = ""
+            if choice.kind == .Character && choice.len()==1 {
+                for c in choice.text(0).chars() { if c != ' ' && c != '\t' { variance.push(std.text.from_scalar(c)) } }
             }
-            attach_family_closures(mut s, mut fam, true)?
+            let family = if choice.kind==.List { "quasi" } else {
+                match variance {
+                    "constant" => "gaussian"
+                    "mu" => "quasipoisson"
+                    "mu(1-mu)" => "quasibinomial"
+                    "mu^2" => "Gamma"
+                    "mu^3" => "inverse.gaussian"
+                    _ => fail Error { message:"'variance' \"$variance\" is invalid" }
+                }
+            }
+            let fam = Value { kind:.List,classes:["family"],names:["family","link"],items:[string(family),string(link)] }
+            attach_family_closures(mut s,mut fam,true)?
+            fam.items[0] = string("quasi")
+            if choice.kind==.List {
+                for field in ["varfun","dev.resids","validmu","initialize"] {
+                    let key = if field=="varfun" { "variance" } else { field.clone() }
+                    set_named_slot(mut fam,key,model_field(choice,field)?)
+                }
+                set_named_slot(mut fam,"varfun",model_field(choice,"name")?)
+            } else {
+                set_named_slot(mut fam,"varfun",string(variance))
+            }
             return fam
         }
         "power" => {

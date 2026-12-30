@@ -123,6 +123,19 @@ priv fn snapshot_option(args: Vec<Value>, names: Vec<str>, defaults: Value, key:
 
 priv fn persistence(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name == "save.image" { return save_image(mut s,args,names)? }
+    if name=="sys.load.image" {
+        let path = io_string(args,names,"name",0,"")
+        if entry_id(s.heap.files,path).is_some() {
+            let _ = persistence(mut s,0,"load",[string(path)],["file"])?
+            import_random(mut s)?
+            if s.random.rounding { signal(mut s,"warning","non-uniform 'Rounding' sampler used")? }
+            if !io_flag(args,names,"quiet",1,false) {
+                signal(mut s,"message","[Previously saved workspace restored]\n")?
+            }
+        }
+        s.visible=false
+        return Value {}
+    }
     let workspace = name is "save" | "load"
     if name is "readRDS" | "unserialize" | "load" | "infoRDS" {
         let key = if name == "unserialize" { "connection" } else { "file" }
@@ -246,4 +259,9 @@ priv fn save_image(mut s: Runtime, args: Vec<Value>, names: Vec<str>) -> Value f
     }
     s.visible = false
     Value {}
+}
+
+test "workspace image restoration writes the global environment from a local frame" {
+    let s=Session.new()
+    let _ = s.run("x<-42L;save(x,file='x.rda');rm(x);local(sys.load.image('x.rda',TRUE));stopifnot(x==42L)")?
 }

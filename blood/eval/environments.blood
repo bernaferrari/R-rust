@@ -40,6 +40,7 @@ priv fn binding_builtin(mut s: Runtime, name: str, args: Vec<Value>) -> Value fa
     }
     let key = args[0].text(0)
     if key.is_empty() { fail Error { message: "not a symbol" } }
+    if id==2 { ensure_base_binding(mut s,key)? }
     if name == "makeActiveBinding" {
         if !(args[1].kind is .Closure | .Builtin) { fail Error { message: "not a function" } }
         check_binding(s,id,key)?

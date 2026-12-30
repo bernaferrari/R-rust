@@ -88,6 +88,14 @@ priv fn aggregate_ts(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
 
 priv fn aggregate_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     if args.len() < 3 { fail Error { message: "missing aggregation arguments" } }
+    if argument(names,"x",std.u64.MAX) is .Some(ix) && ix>0 && args[ix].kind==.Language {
+        let ordered: Vec<Value> = [args[ix].clone()]
+        let tags: Vec<str> = ["x"]
+        for i in 0..args.len() {
+            if i!=ix { ordered.push(args[i].clone()); tags.push(names.get_cloned(i) ?? "") }
+        }
+        return aggregate_table(ordered,tags)?
+    }
     let data_idx = argument(names, "data", 1) ?? 1
     let fun_idx = argument(names, "FUN", 2) ?? 2
     let raw_fun = args[fun_idx].strings.get_cloned(0) ?? ""
@@ -327,7 +335,7 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
             else { "" }
         }
         else { "" }
-    } else if add_na { "na.pass" } else { "na.omit" }
+    } else { "na.pass" }
     for label in labels {
         let col = frame.items[frame_column(frame, label)?]
         let prepared = if drop { grouped_factor(col, true)? } else { col.clone() }
@@ -349,7 +357,7 @@ priv fn cross_formula(args: Vec<Value>, names: Vec<str>) -> Value fails { Error 
             }
         }
     }
-    let remove_na = (na_action != "na.pass" && !add_na) || io_flag(args, names, "na.rm", std.u64.MAX, false)
+    let remove_na = (na_action is "na.omit" | "na.exclude") || io_flag(args, names, "na.rm", std.u64.MAX, false)
     let out = cross_counts(cols, labels, weights, remove_na)?
     out.classes = ["xtabs", "table"]
     out

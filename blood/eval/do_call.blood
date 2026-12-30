@@ -23,7 +23,18 @@ priv fn do_call(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> 
         true
     } else { false }
     defer { if saved_inv { s.frames[scope.id].invocation = .None } }
-    eval_constructed_call(mut s,args[i],args[j],quote,scope)?
+    let site = s.current_call
+    eval_constructed_call(mut s,args[i],args[j],quote,scope) catch {
+        Error { message,call } => {
+            if site is .Some(id) && id < s.code.len() { s.pending_trace.push(syntax_text(s,id,0)) }
+            fail Error { message:message.clone(),call:call.clone() }
+        }
+        Jump.Reported(err) => {
+            if site is .Some(id) && id < s.code.len() { s.pending_trace.push(syntax_text(s,id,0)) }
+            fail Jump.Reported(err.clone())
+        }
+        _ => ?
+    }
 }
 
 priv fn internal_do_call(mut s: Runtime, env: u64, args: Vec<Value>) -> Value fails { Error, Jump } {

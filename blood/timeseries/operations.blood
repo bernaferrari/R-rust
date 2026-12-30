@@ -48,7 +48,10 @@ priv fn series_difference(x: Value, args: Vec<Value>, names: Vec<str>) -> Value 
     if lag == 0 || count == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
     let kind: Type = if x.kind == .Double { .Double } else { .Integer }
     let skip = lag*count
-    if skip >= n { return Value { kind } }
+    if skip >= n {
+        if x.dim.len()==2 { return matrix_subset(x,Value { kind:.Integer },Value { kind:.Missing },false)? }
+        return Value { kind }
+    }
     let result = Value { kind }
     for j in 0..p {
         let column = Value { kind: x.kind }

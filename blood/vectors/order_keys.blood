@@ -30,7 +30,7 @@ priv fn key_order(keys: Vec<Value>, reverse: Value, missing_last: Value, groups:
     let bad_k: Option<u64> = .None
     for k in 0..keys.len() {
         let x = keys[k]
-        if n > 1 && !x.is_numeric() && !(x.kind is .Complex | .Character | .Null) {
+        if n > 1 && !x.is_numeric() && !(x.kind is .Complex | .Character | .Null) && !(x.kind==.Raw && !x.classes.is_empty()) {
             bad_k = .Some(k)
             break
         }

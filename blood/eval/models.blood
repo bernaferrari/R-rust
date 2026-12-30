@@ -130,7 +130,15 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
         initial.eta = selected_rows(initial.eta,selected,row_labels)?
         initial.mu = selected_rows(initial.mu,selected,row_labels)?
         let control = if argument(names,"control",10) is .Some(i) { args[i].clone() } else { glm_call_control(args,names)? }
-        let model = glm_iterations(x,y,family_arg,w,off,initial,control)?
+        let model = glm_runtime_iterations(mut s,scope,x,y,family_arg,w,off,initial,control)?
+        if off.kind!=.Null && axis_labels(x,1).get_cloned(0)==.Some("(Intercept)") {
+            // The null model shares the supplied offset. Its mean need
+            // not equal the weighted response mean on a nonidentity link.
+            let design = Value { kind:.Double,dim:[x.dim[0],1],nums:Vec.filled(x.dim[0],1.0) }
+            let reduced_start = GlmInitial { mu:model_field(model,"fitted.values")? }
+            let reduced = glm_runtime_iterations(mut s,scope,design,y,family_arg,w,off,reduced_start,control)?
+            set_named_slot(mut model,"null.deviance",model_field(reduced,"deviance")?)
+        }
         let family = if family_arg.kind == .List { family_arg.clone() } else { model_field(model,"family")? }
         if !family.names.contains("linkfun") { attach_family_closures(mut s,mut family,true)? }
         set_named_slot(mut model,"family",move family)
@@ -148,6 +156,15 @@ priv fn fit_selected(mut s: Runtime, scope: u64, name: str, design: Value, respo
     fit.classes = if name == "glm" { ["glm", "lm"] } else if y.dim.len() == 2 { ["mlm", "lm"] } else { ["lm"] }
     model_add(mut fit, "x", move x)
     fit
+}
+
+priv fn deprecated_formula(mut s: Runtime, env: u64, text: str) fails { Error, Jump } {
+    let call = if s.current_call is .Some(cid) && cid < s.code.len() {
+        quoted(mut s,env,cid,"quote",0)?
+    } else { Value {} }
+    let cond = simple_condition("warning",string(text),call.clone())
+    cond.classes = ["deprecatedWarning","warning","condition"]
+    signal_resumable(mut s,cond,true,text,call,false)?
 }
 
 priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -229,17 +246,35 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         if formula.classes.contains("lm") { return model_field(formula,"x")? }
     }
-    if formula.kind == .Character && formula.len() == 1 {
-        let source = formula.text(0)
+    if formula.kind == .Character && formula.len() > 0 {
+        let source = std.text.join(formula.strings,"\n")
         let roots = install_source(mut s,source)?
-        if roots.len() != 1 || s.code[roots[0]].kind != .Call || s.code[s.code[roots[0]].args[0]].text != "~" {
+        if roots.is_empty() { fail Error { message:"invalid formula" } }
+        let node = roots[0]
+        let legacy = formula.len()>1
+        while s.code[node].kind == .Call && !s.code[node].args.is_empty() {
+            let parts = s.code[node].args
+            let op = s.code[parts[0]].text
+            if op == "~" { break }
+            if (op is "(" | "{") && parts.len()==2 { node = parts[1] }
+            else if (op is "=" | "<-") && parts.len()==3 { node = parts[2] }
+            else { fail Error { message:"invalid formula" } }
+            legacy = true
+        }
+        if s.code[node].kind != .Call || s.code[node].args.is_empty() || s.code[s.code[node].args[0]].text != "~" {
             fail Error { message: "invalid formula" }
         }
-        formula = eval(mut s,env,roots[0])?
+        if legacy { deprecated_formula(mut s,env,"Using formula(x) with an indirect or multi-line character formula is deprecated")? }
+        formula = eval(mut s,env,node)?
     }
     if name is "formula" | "as.formula" {
         if formula.kind != .Language || formula.items.len() < 2 || formula.items[0].text(0) != "~" {
             fail Error { message: "invalid model formula" }
+        }
+        if formula.classes.contains("terms") {
+            let scope = formula.attrs.lookup(".Environment")
+            formula.attrs=Map.new()
+            if scope is .Some(e) { formula.attrs.insert(".Environment",move e) }
         }
         formula.classes = ["formula"]
         if argument(names,"env",1) is .Some(i) && args[i].kind == .Environment { formula.attrs.insert(".Environment",args[i].clone()) }
@@ -256,13 +291,47 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         data = matrix_to_list(data)
     }
     let terms = parse_terms(formula,data.names)?
-    if name is "terms" | "terms.formula" { return term_object(formula,terms)? }
+    if name is "terms" | "terms.formula" {
+        for key in ["abb","neg.out"] {
+            if names.contains(key) { signal(mut s,"warning","setting '$key' in terms.formula() is deprecated")? }
+        }
+        if io_flag(args,names,"simplify",std.u64.MAX,false) { return edit_terms("simplify",formula,terms,args,names)? }
+        let result=term_object(formula,terms)?
+        if argument(names,"specials",1) is .Some(j) && args[j].kind!=.Null {
+            let requested=args[j]
+            if requested.kind!=.Character { fail Error { message:"'specials' must be NULL or a character vector" } }
+            let specials=Value { kind:.List,pairlist:true,names:requested.strings.clone() }
+            let variables=attribute(result,"variables")
+            for key in requested.strings {
+                let hits=Value {kind:.Integer}
+                for k in 1..variables.items.len() {
+                    let v=variables.items[k]
+                    if v.kind==.Language && !v.items.is_empty() && v.items[0].kind==.Symbol && v.items[0].text(0)==key {
+                        hits.nums.push(k.to_f64())
+                    }
+                }
+                specials.items.push(if hits.len()==0 { Value {} } else { hits.clone() })
+            }
+            result.attrs.insert("specials",move specials)
+        }
+        return result
+    }
     if name is "delete.response" | "drop.terms" | "add.scope" | "drop.scope" {
         return edit_terms(name,formula,terms,args,names)?
     }
     if name == ".getXlevels" { return frame_levels(terms,data)? }
     let scope = data_mask(mut s,parent,data)?
     let matrix = name is "model.matrix" | "model.matrix.default" | "model.matrix.lm"
+    if matrix && formula.items.len()==3 && !data.attrs.contains("terms") {
+        // model.matrix builds a model frame first, even though its
+        // design columns only contain right-hand-side terms.
+        let response = predictor(mut s,scope,formula.items[1])?
+        if response.kind is .List | .Closure | .Builtin {
+            let kind_name = if response.kind==.List { "list" } else if response.kind==.Closure { "closure" } else { "builtin" }
+            let key = deparse_value(formula.items[1])
+            fail Error {message:"invalid type ($kind_name) for variable '$key'"}
+        }
+    }
     let frame = resolve_frame(mut s,scope,formula,terms,data,!matrix,Value {})?
     let metadata = term_object(formula,terms)?
     let types = Value { kind: .Character, names: frame.names.clone() }
@@ -323,7 +392,30 @@ priv fn formula_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, n
         }
         return frame
     }
+    let overrides = Value { kind: .List }
+    if matrix && argument(names,"contrasts.arg",2) is .Some(i) && args[i].kind != .Null {
+        if args[i].kind != .List {
+            signal(mut s,"warning","non-list contrasts argument ignored")?
+        } else {
+            for j in 0..args[i].items.len() {
+                let key = args[i].names.get_cloned(j) ?? ""
+                if key.is_empty() { fail Error { message: "'contrasts.arg' argument must be named" } }
+                let .Ok(k) = try frame.names.index_of(key) else {
+                    signal(mut s,"warning","variable '$key' is absent, its contrast will be ignored")?
+                    continue
+                }
+                let n = if frame.items[k].kind == .Logical { 2u64 } else { frame.items[k].levels.len() }
+                let value = args[i].items[j].clone()
+                if value.kind is .Closure | .Builtin {
+                    value = invoke_values(mut s,env,value.clone(),[integer(n.to_i64())],[""])?
+                }
+                frame.items[k].attrs.insert("contrasts",value.clone())
+                model_add(mut overrides,key,move value)
+            }
+        }
+    }
     let design = model_design(terms,frame)?
+    if overrides.len() > 0 { design.attrs.insert("contrasts",move overrides) }
     if matrix { return design }
     if formula.items.len() != 3 || frame.items.is_empty() { fail Error { message: "missing response in model formula" } }
     let formula_offset = Value {}
@@ -386,4 +478,14 @@ test "model frame formulas keep interactions and ordinary frames use the caller"
     let s = Session.new()
     let _ = s.run("dat <- data.frame(y=1:5,a=2:6,b=3:7); m <- model.frame(y ~ a*b,dat);stopifnot(formula(m)==(y~a*b),DF2formula(m)==(y~a+b))")?
     let _ = s.run("f <- function(df){localName <- 7;eval(quote(localName),environment(formula(df)))};stopifnot(f(dat)==7)")?
+}
+
+test "formula matrices accept named contrast functions and warn on invalid input" {
+    let s = Session.new()
+    let _ = s.run("df <- data.frame(g=factor(c('a','b','c'))); tools::assertWarning(model.matrix(~g, df, contrasts.arg=contr.sum)); m <- model.matrix(~g, df, contrasts.arg=list(g=contr.sum)); stopifnot(identical(dim(attr(m,'contrasts')[[1]]),3:2),all.equal(unname(m[,2:3]),rbind(diag(2),-1)))")?
+}
+
+test "legacy formulas warn and preserve nonsyntactic response symbols" {
+    let s = Session.new()
+    let _ = s.run("w <- tryCatch(reformulate('.', 'a b'),warning=identity);stopifnot(inherits(w,'deprecatedWarning'),identical(reformulate('.',as.name('a b')),suppressWarnings(reformulate('.','a b'))), identical(suppressWarnings(formula('{~ x}')),~ x))")?
 }

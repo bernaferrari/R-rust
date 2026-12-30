@@ -99,6 +99,7 @@ priv fn mapping_input(mut s: Runtime, env: u64, x: Value) -> Value fails { Error
     if x.kind == .Closure { return function_list(mut s,x)? }
     if x.kind == .Builtin { return list_from_vector(x) }
     if x.kind == .Environment { return lookup_values(mut s,env,"as.list.environment",[x.clone()],[""])? }
+    if x.kind==.List && !x.classes.is_empty() && s3_lookup(mut s,env,"[[.${x.classes[0]}")?.is_some() { return x.clone() }
     if x.s4 || !x.classes.is_empty() { return builtin(mut s,env,"as.list",[x.clone()],[""])? }
     x.clone()
 }
@@ -163,31 +164,7 @@ priv fn mapping_actuals(mut s: Runtime, env: u64, name: str, actuals: Vec<Actual
         }
     }
     if name == "Vectorize" { return vectorized_function(mut s,plan,selection)? }
-    if name is "mapply" | ".mapply" | "Map" {
-        let zero = false
-        let longest: u64 = 0
-        for i in 0..plan.inputs.len() {
-            let li = mapping_length(mut s,env,plan.inputs[i],true)?
-            if li == 0 { zero = true }
-            if li > longest { longest = li }
-        }
-        if zero && longest > 0 {
-            s.visible = true
-            return Value { kind: .List }
-        }
-    }
-    if more.kind == .Null {
-        // nothing to add
-    } else if more.kind == .Expression || (more.kind == .List && !more.pairlist) {
-        for i in 0..more.items.len() {
-            plan.extras.push(value_actual(mut s,more.names.get_cloned(i) ?? "",more.items[i].clone())?)
-        }
-    } else if (more.kind == .List && more.pairlist) || more.kind == .Language {
-        // GNU do_mapply accepts pairlist/call MoreArgs (fcall remains empty)
-    } else {
-        fail Error { message: "argument 'MoreArgs' of 'mapply' is not a list or pairlist" }
-    }
-    let result = mapping_run(mut s,env,move plan)?
+    let result = mapping_run(mut s,env,move plan,more)?
     s.visible = true
     result
 }
@@ -202,7 +179,7 @@ priv fn mapping_length(mut s: Runtime, env: u64, x: Value, multi: bool) -> u64 f
 }
 
 priv fn mapping_element(mut s: Runtime, env: u64, x: Value, i: u64, multi: bool) -> Value fails { Error, Jump } {
-    if multi && (x.s4 || !x.classes.is_empty()) {
+    if (multi || x.kind==.List) && (x.s4 || !x.classes.is_empty()) {
         return builtin(mut s,env,"[[",[x.clone(),integer(i.to_i64()+1)],["",""])?
     }
     let item = x.at(i)
@@ -247,6 +224,16 @@ priv fn mapping_invoke(mut s: Runtime, env: u64, plan: Mapping, lengths: Vec<u64
         let row_plan = plan.clone()
         row_plan.invocation = .Some(mapping_row_invocation(mut s, plan, lengths, row)?)
         return mapping_arguments(mut s,env,row_plan,move args)?
+    }
+    if plan.fun.kind==.Closure {
+        let mark = checkpoint(s)
+        defer release_call(mut s,mark)
+        let scope = s.frames.len()
+        s.frames.push(Frame { parent:.Some(env),caller:env,own_env:true })
+        store_local(mut s,scope,"i",integer(row.to_i64()+1))?
+        s.stack.push(scope)
+        defer { let _ = s.stack.pop() ?? 0 }
+        return mapping_arguments(mut s,scope,plan,move args)?
     }
     mapping_arguments(mut s,env,plan,move args)?
 }
@@ -293,7 +280,11 @@ priv fn mapping_arguments(mut s: Runtime, env: u64, plan: Mapping, move args: Ve
 }
 
 priv fn mapping_labels(plan: Mapping, n: u64) -> Value {
-    if plan.inputs.is_empty() || n == 0 { return Value {} }
+    if plan.inputs.is_empty() { return Value {} }
+    if n==0 {
+        if plan.multi && plan.use_names && (plan.inputs[0].kind==.Character || !plan.inputs[0].names.is_empty() || plan.inputs[0].empty_names) { return Value { kind:.Character } }
+        return Value {}
+    }
     if !plan.use_names && (plan.multi || plan.prototype.is_some()) { return Value {} }
     let x = plan.inputs[0]
     let labels = vector_names(x)
@@ -313,6 +304,7 @@ priv fn mapping_shape(mut out: Value, n: u64, width: u64, dim: Vec<u64>,
         rows: Value, columns: Value) fails { Error } {
     if width == 1 {
         if columns.kind != .Null {
+            out.empty_names = n==0
             out.names = columns.strings.clone()
             out.name_na = columns.na.clone()
             out.name_bytes = columns.bytes.clone()
@@ -415,7 +407,7 @@ priv fn packable_scalar(item: Value, kind: Type) -> bool {
         item.wrapper.is_none() && item.deferred.is_none() && item.sequence.is_none()
 }
 
-priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails { Error, Jump } {
+priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping, more: Value) -> Value fails { Error, Jump } {
     let saved = begin_mapping(mut s)
     defer end_mapping(mut s,saved)
     let lengths: Vec<u64> = []
@@ -426,8 +418,25 @@ priv fn mapping_run(mut s: Runtime, env: u64, move plan: Mapping) -> Value fails
         if length == 0 { empty = true }
         lengths.push(length)
         n = std.num.max(n,length)
+        // do_mapply stops inspecting arguments as soon as recycling
+        // mixes empty and nonempty vectors, before checking MoreArgs.
+        if empty && n>0 {
+            let result=Value { kind:.List }
+            mapping_shape(mut result,0,1,[],Value {},mapping_labels(plan,0))?
+            return result
+        }
     }
-    if empty { n = 0 }
+    if more.kind == .Null {
+        // nothing to add
+    } else if more.kind == .Expression || (more.kind == .List && !more.pairlist) {
+        for i in 0..more.items.len() {
+            plan.extras.push(value_actual(mut s,more.names.get_cloned(i) ?? "",more.items[i].clone())?)
+        }
+    } else if (more.kind == .List && more.pairlist) || more.kind == .Language {
+        // GNU do_mapply accepts pairlist/call MoreArgs (fcall remains empty)
+    } else {
+        fail Error { message: "argument 'MoreArgs' of 'mapply' is not a list or pairlist" }
+    }
     if n > MAX_LENGTH { fail Error { message: "result too large to materialize" } }
     if n > 0 && plan.fun.kind == .Closure { plan.invocation = .Some(mapping_invocation(mut s,plan)?) }
     let names = mapping_labels(plan,n)
@@ -511,5 +520,8 @@ priv fn vectorized_function(mut s: Runtime, plan: Mapping, requested: Option<Val
     let scope = s.frames.len()
     s.frames.push(Frame { parent: .Some(2) })
     store_local(mut s,scope,"FUN",plan.fun.clone())?
+    store_local(mut s,scope,"vectorize.args",Value { kind:.Character,strings:selected })?
+    store_local(mut s,scope,"SIMPLIFY",if plan.higher { string("array") } else { logical(plan.simplify) })?
+    store_local(mut s,scope,"USE.NAMES",logical(plan.use_names))?
     build_function(mut s,scope,params,body)?
 }

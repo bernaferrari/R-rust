@@ -98,26 +98,24 @@ priv fn list_methods(s: Runtime, env: u64, name: str, args: Vec<Value>, names: V
         }
     }
     result.strings.sort()
-    if !result.strings.is_empty() {
-        let visible = Value { kind:.Logical }
-        let from = Value { kind:.Character }
-        for label in result.strings {
-            let pkg = private.lookup(label) ?? ""
-            let origin=if pkg.is_empty() { "registered S3method for $key" } else { "namespace:$pkg" }
-            let found=false
-            if locate_binding(s,env,label) is .Some(id) {
-                found=true
-                let frame=s.frames[id].label
-                origin=if id==0 { ".GlobalEnv" } else if id==2 { "base" }
-                    else if frame.starts_with("package:") { frame[8..].clone() } else { frame.clone() }
-            } else if base_s3_methods().contains(label) { origin="base"; found=true }
-            visible.nums.push(math_truth(found))
-            from.strings.push(move origin)
-        }
-        let info = Value { kind:.List,classes:["data.frame"],names:["visible","from"],items:[visible,from] }
-        info.attrs.insert("row.names",Value { kind:.Character,strings:result.strings.clone() })
-        result.attrs.insert("info",move info)
+    let visible = Value { kind:.Logical }
+    let from = Value { kind:.Character }
+    for label in result.strings {
+        let pkg = private.lookup(label) ?? ""
+        let origin=if pkg.is_empty() { "registered S3method for $key" } else { "namespace:$pkg" }
+        let found=false
+        if locate_binding(s,env,label) is .Some(id) {
+            found=true
+            let frame=s.frames[id].label
+            origin=if id==0 { ".GlobalEnv" } else if id==2 { "base" }
+                else if frame.starts_with("package:") { frame[8..].clone() } else { frame.clone() }
+        } else if base_s3_methods().contains(label) { origin="base"; found=true }
+        visible.nums.push(math_truth(found))
+        from.strings.push(move origin)
     }
+    let info = Value { kind:.List,classes:["data.frame"],names:["visible","from"],items:[visible,from] }
+    info.attrs.insert("row.names",Value { kind:.Character,strings:result.strings.clone() })
+    result.attrs.insert("info",move info)
     result
 }
 

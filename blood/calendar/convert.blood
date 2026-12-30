@@ -112,7 +112,17 @@ priv fn cal_from_lt(x: Value, tz: str) -> Value {
         }
         let days = days_from_ymd(year.to_i64()+1900+cal_div(mon.to_i64(),12),cal_mod(mon.to_i64(),12)+1,day.to_i64())
         let local = days.to_f64()*86400.0 + hour*3600.0 + minute*60.0 + sec
-        out.nums.push(cal_local_to_utc(local,tz))
+        let utc=cal_local_to_utc(local,tz)
+        // During a fall-back hour the same wall time occurs twice. Trust
+        // the stored offset only if it agrees with the target zone then.
+        if x.items.len()>10 {
+            let offset=cal_component(x.items[10],i)
+            if offset.is_finite() && offset.abs()<=86400.0 {
+                let candidate=local-offset
+                if cal_zone(tz,candidate).offset.to_f64()==offset { utc=candidate }
+            }
+        }
+        out.nums.push(utc)
     }
     out
 }
@@ -215,4 +225,25 @@ priv fn cal_iso(name: str, args: Vec<Value>, names: Vec<str>, zone: str) -> Valu
         out.nums.push(cal_local_to_utc(local,zone))
     }
     out
+}
+
+// POSIXlt units are components, not columns to match separately. Avoid
+// rounding subsecond fields by combining them with a large epoch timestamp.
+priv fn calendar_match_rows(x: Value) -> Value {
+    let out=Value {kind:.Character}
+    for i in 0..cal_lt_length(x) {
+        let key=""
+        for col in x.items {
+            if col.len()==0 { continue }
+            let value=match_key(col,i%col.len(),col.kind)
+            key.push("${value.len()}:$value")
+        }
+        out.strings.push(move key)
+    }
+    out
+}
+
+test "matching distinguishes the two autumn hours and fractional POSIXlt seconds" {
+    let s=Session.new()
+    let _ = s.run("t <- seq(as.POSIXct('2010-10-31',tz='Europe/Berlin'),by='hour',length=5); lt <- as.POSIXlt(t);stopifnot(identical(match(lt,lt),1:5)); lt <- lt[c(1:5,5)];lt[6]$$sec <- 1e-9;stopifnot(identical(match(lt,lt),1:6),identical(match(as.POSIXct(lt),as.POSIXct(lt)),c(1:5,5L)))")?
 }

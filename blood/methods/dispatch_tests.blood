@@ -123,3 +123,18 @@ test "method lists expose namespace signatures and reject missing slots" {
     let s = Session.new()
     let _ = s.run("requireNamespace('Matrix'); methods <- findMethods('isSymmetric');stopifnot(validObject(methods)); attr(methods,'arguments') <- NULL; stopifnot(is.character(validObject(methods,test=TRUE)),inherits(try(capture.output(methods),silent=TRUE),'try-error'))")?
 }
+
+test "methods formalArgs resolves local names in the calling scope" {
+    let s = Session.new()
+    let _ = s.run("library(methods); local({ f <- function(a,b,...) 1; stopifnot(identical(formalArgs('f'), names(formals(f)))) })")?
+}
+
+test "debugging a signature leaves the original available to untrace" {
+    let s=Session.new()
+    let _ = s.run("library(methods); sig <- c('array','array'); f <- selectMethod('Ops',sig); debugonce('Ops',signature=sig); debugonce('Ops',signature=sig); g <- selectMethod('Ops',sig); untrace('Ops', signature=sig);stopifnot(inherits(f,'PossibleMethod'),is(g,'MethodDefinitionWithTrace'), identical(f,selectMethod('Ops',sig)))")?
+}
+
+test "omitted interior parameters are missing while trailing parameters are unrestricted" {
+    let s=Session.new()
+    let _ = s.run("library(methods); setGeneric('joinPair',function(a,b,c,d)standardGeneric('joinPair'));setMethod('joinPair',signature(b='integer',c='matrix'),function(b,c) b);stopifnot(identical(names(getMethodsForDispatch(joinPair)),'missing#integer#matrix#ANY'),identical(joinPair(b=1L,c=diag(1)),1L))")?
+}

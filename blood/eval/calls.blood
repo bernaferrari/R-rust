@@ -472,6 +472,9 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
         let label = call.names[i - 1].clone()
         if (label == "link" || (i == 1 && label.is_empty())) && (child.kind is .Symbol | .Quoted) && family_link_symbol(name,child.text) {
             args.push(string(child.text))
+        } else if name == "quasi" && ((label is "var" | "variance") || (i == 2 && label.is_empty())) &&
+            (child.kind is .Symbol | .Call) && (child.text == "mu" || (child.kind == .Call && !child.args.is_empty() && (s.code[child.args[0]].text is "mu" | "^"))) {
+            args.push(string(syntax_text(s,call.args[i],0)))
         } else if name == "model.extract" && i == 2 && child.kind is .Symbol {
             args.push(string(child.text))
         } else if loading && (label == "character.only" || (name == "demo" && i == 4 && label.is_empty())) {
@@ -485,6 +488,9 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
             continue
         } else if loading && !character_only && (label == (if name == "demo" { "topic" } else { "package" }) || (i == 1 && label.is_empty())) && child.kind is .Symbol | .Quoted {
             args.push(string(child.text))
+        } else if (name is "plot" | "lines" | "points" | "text" | "boxplot") && (label is "subset" | "na.action") &&
+            !args.is_empty() && args[0].classes.contains("formula") {
+            args.push(quoted(mut s,env,expr,"quote",0)?)
         } else if name is "lm" | "glm" | "model.frame" | "model.frame.default" | "loess" | "ppr" | "nls" && label is "weights" | "offset" | "subset" | "na.action" | "etastart" | "mustart" {
             args.push(quoted(mut s, env, expr, "quote", 0)?)
         } else if (name is "rm" | "remove") && label.is_empty() {
@@ -530,7 +536,7 @@ priv fn eval_primitive_call(mut s: Runtime, env: u64, call: rblood.syntax.Node, 
                             names[k] = expr_node.text.clone()
                         }
                     } else {
-                        names[k] = syntax_text(s, expr_id, 0)
+                        names[k] = syntax_display(s,expr_id,0,true)
                     }
                 }
             }

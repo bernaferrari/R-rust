@@ -45,8 +45,12 @@ pub struct Value {
     pub axis_names: Vec<str> = []
     pub classes: Vec<str> = []
     pub levels: Vec<str> = []
+    // Original bytes of labels which could not be decoded as UTF-8.
+    priv level_raw: Vec<Vec<u8>> = []
     pub s4: bool = false
     pub pairlist: bool = false
+    // Unevaluated expressions projected from an environment's DOTSXP.
+    priv dots: bool = false
     pub compact: bool = false
     pub sequence: Option<CompactRange> = .None
     pub deferred: Option<DeferredText> = .None
@@ -202,8 +206,13 @@ priv fn decimal_penalty(x: f64, digits: u64, penalty: i32) -> str {
     let compact = "${mantissa}e$sign$zero$magnitude"
     if places > 18 || power > 18 {
         if penalty <= 0 { return compact }
-        // Expand the rounded mantissa instead of asking a fixed-point
-        // formatter for hundreds of digits of binary rounding noise.
+        // Fixed notation prints every integral digit. R's significant
+        // digits setting controls places after the decimal point here.
+        if power>18 {
+            let whole = std.text.fmt_f64_fixed_ties_even(x,0)
+            if whole.len().to_i64() <= compact.len().to_i64()+penalty.to_i64() { return whole }
+            return compact
+        }
         let digits_text = mantissa.replace("-","").replace(".","")
         let point = power+1
         let plain = if x < 0.0 { "-" } else { "" }

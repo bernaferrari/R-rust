@@ -687,17 +687,36 @@ priv fn models_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Valu
         }
         "reformulate" => {
             let terms = args[0]
-            let response = if args.len() >= 2 && args[1].kind == .Character && args[1].len() > 0 { args[1].text(0) } else { "" }
+            let response = ""
+            if argument(names,"response",1) is .Some(i) && args[i].kind != .Null {
+                let r = args[i]
+                if r.kind==.Character && (r.len()!=1 || r.is_na(0)) { fail Error { message:"'response' must be a character string or a call" } }
+                if r.kind == .Character && r.len()>0 {
+                    response = r.text(0)
+                    if (install_source(mut s,response) ?? []).len()!=1 {
+                        deprecated_formula(mut s,env,"Unparseable 'response' treated as a name. This usage is deprecated.")?
+                        response = quote_name(response)
+                    }
+                } else if r.kind == .Symbol { response = quote_name(r.text(0)) }
+                else { response = deparse_value(r) }
+            }
             let rhs = std.text.join(terms.strings, " + ")
+            let intercept=io_flag(args,names,"intercept",2,true)
+            if terms.len()==0 { rhs=if intercept { "1" } else { "-1" } }
+            else if !intercept { rhs.push(" - 1") }
             let src = if response.is_empty() { "~ $rhs" } else { "$response ~ $rhs" }
-            let expr = parse_input(mut s, env, [string(src)], ["text"])?
-            return eval_language(mut s, env, expr.items[0])?
+            let scope = if argument(names,"env",3) is .Some(j) && args[j].kind==.Environment { args[j].id } else { env }
+            let expr = parse_input(mut s, scope, [string(src)], ["text"])?
+            return eval_language(mut s, scope, expr.items[0])?
         }
         "StructTS" => return struct_ts_fit(args, names)?
         "stl" => return stl_fit(args, names)?
         "polym" => return polynomial_products(mut s,env,args,names)?
         "poly" => {
             if args.is_empty() { fail Error { message:"missing input to poly" } }
+            if !args[0].is_numeric() || (args[0].classes.contains("factor") && !args[0].classes.contains("ordered")) {
+                fail Error { message:"'x' must be numeric or an ordered factor" }
+            }
             let columns: Vec<u64> = []
             for i in 1..args.len() {
                 let key = names.get_cloned(i) ?? ""

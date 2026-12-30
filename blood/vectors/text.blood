@@ -175,7 +175,7 @@ priv fn substring_value(name: str, args: Vec<Value>) -> Value fails { Error } {
     if count < 2 || (short && count < 3) { fail Error { message: "missing substring bounds" } }
     let x = args[0]
     let start = coerce_vector(args[1], .Integer)
-    let end = if count < 3 { integer(1000000) } else { coerce_vector(args[2], .Integer) }
+    let end = if count < 3 || args[2].kind==.Null { integer(2147483647) } else { coerce_vector(args[2], .Integer) }
     if start.len() == 0 || end.len() == 0 {
         fail Error { message: "invalid substring arguments" }
     }

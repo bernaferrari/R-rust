@@ -75,6 +75,11 @@ priv fn sample_moments(x: Vec<f64>) -> SampleMoments {
     let m = SampleMoments {}
     for a in x {
         m.count += 1.0
+        if !a.is_finite() || !m.mean.is_finite() {
+            m.mean += a
+            m.ss = std.f64.NAN
+            continue
+        }
         let delta = a - m.mean
         m.mean += delta/m.count
         m.ss += delta*(a-m.mean)
@@ -83,11 +88,15 @@ priv fn sample_moments(x: Vec<f64>) -> SampleMoments {
 }
 
 priv fn clean_sample(x: Value) -> Vec<f64> fails { Error } {
+    observed_sample(x,false)?
+}
+
+priv fn observed_sample(x: Value, allow_infinite: bool) -> Vec<f64> fails { Error } {
     if !x.is_numeric() { fail Error { message: "numeric sample required" } }
     let values: Vec<f64> = []
     for i in 0..x.len() {
         if x.is_na(i) || x.is_nan(i) { continue }
-        if !x.nums[i].is_finite() { fail Error { message: "non-finite observation" } }
+        if !allow_infinite && !x.nums[i].is_finite() { fail Error { message: "non-finite observation" } }
         values.push(x.nums[i])
     }
     values
@@ -103,7 +112,7 @@ priv fn test_samples(x: Value, y: Value, paired: bool, subtract: bool) -> (Vec<f
     let b: Vec<f64> = []
     for i in 0..x.len() {
         if x.is_na(i) || x.is_nan(i) || y.is_na(i) || y.is_nan(i) { continue }
-        if !x.nums[i].is_finite() || !y.nums[i].is_finite() { fail Error { message: "non-finite observation" } }
+        if !subtract && (!x.nums[i].is_finite() || !y.nums[i].is_finite()) { fail Error { message: "non-finite observation" } }
         if subtract { a.push(x.nums[i]-y.nums[i]) } else {
             a.push(x.nums[i])
             b.push(y.nums[i])
@@ -125,7 +134,10 @@ priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     if name is "power.t.test" | "power.prop.test" { return power_calculation(name,args,names)? }
     let y = test_second(args,names,"y")
     let paired = name == "t.test" && math_arg(args,names,"paired",4,0.0)? != 0.0
-    let (a,b) = test_samples(x,y,paired || name=="cor.test",paired)?
+    let (a,b) = if name=="t.test" && !paired {
+        let second: Vec<f64> = if y.kind==.Null { [] } else { observed_sample(y,true)? }
+        (observed_sample(x,true)?,move second)
+    } else { test_samples(x,y,paired || name=="cor.test",paired)? }
     let m = sample_moments(a)
     let n = sample_moments(b)
     if name == "cor.test" {
@@ -196,14 +208,15 @@ priv fn inference(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     let law = Law { family: .Student, a: df }
     let method = if paired { "Paired t-test" } else if pooled { "Two Sample t-test" }
         else if two { "Welch Two Sample t-test" } else { "One Sample t-test" }
-    let fit = hypothesis(method,named_stat("t",t),named_stat("df",df),test_p(law,t,options.side))
+    let probability = if se.is_finite() { test_p(law,t,options.side) } else { std.f64.NAN }
+    let fit = hypothesis(method,named_stat("t",t),named_stat("df",df),probability)
     let estimate = if two { Value { kind: .Double, nums: [m.mean,n.mean], names: ["mean of x","mean of y"] } }
         else { named_stat(if paired { "mean difference" } else { "mean of x" },m.mean) }
     model_add(mut fit,"estimate",move estimate)
     model_add(mut fit,"stderr",number(se))
     let label = if paired { "mean difference" } else if two { "difference in means" } else { "mean" }
     add_alternative(mut fit,options.side,named_stat(label,mu))
-    let half = critical_value(law,tail_alpha(options),false)*se
+    let half = if se.is_finite() { critical_value(law,tail_alpha(options),false)*se } else { std.f64.NAN }
     add_interval(mut fit,options,if options.side == .Less { -std.f64.INFINITY } else { diff-half },
         if options.side == .Greater { std.f64.INFINITY } else { diff+half })
     fit
@@ -226,4 +239,9 @@ priv fn serial_test(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails 
         statistic += r*r * if ljung { (m.count+2.0)/(m.count-k.to_f64()) } else { 1.0 }
     }
     chi_test(if ljung { "Box-Ljung test" } else { "Box-Pierce test" },"X-squared",statistic*m.count,(lag-fitdf).to_f64())
+}
+
+test "infinite observations keep signed means but invalidate Student uncertainty" {
+    let s=Session.new()
+    let _ = s.run("x<-c(1:5,Inf); y<-c(-Inf,1:10); t<-t.test(x,y);stopifnot(t$$estimate==c(Inf,-Inf),is.na(c(t$$p.value,t$$conf.int)))")?
 }

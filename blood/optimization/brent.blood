@@ -9,7 +9,10 @@ priv struct OptPoint { x: f64, y: f64 }
 priv fn opt_trial(mut s: Runtime, f: Objective, x: f64, scale: f64) -> OptPoint fails { Error, Jump } {
     let y = opt_scalar(mut s,f,number(x))? / scale
     if !y.is_finite() {
-        signal(mut s,"warning","NA/NaN replaced by maximum positive value")?
+        let detail=if y.is_nan() { "NA/NaN replaced by maximum positive value" }
+            else if y<0.0 { "-Inf replaced by maximally negative value" }
+            else { "Inf replaced by maximum positive value" }
+        signal(mut s,"warning",detail)?
         y = if y < 0.0 { -1.7976931348623157e308 } else { 1.7976931348623157e308 }
     }
     OptPoint { x, y }
@@ -68,6 +71,35 @@ priv fn opt_brent(mut s: Runtime, f: Objective, lower: f64, upper: f64, tol: f64
 
 priv fn opt_same_sign(x: f64, y: f64) -> bool { (x > 0.0 && y > 0.0) || (x < 0.0 && y < 0.0) }
 
+// The evaluator and statistical power calculations use the same
+// safeguarded interpolation and absolute convergence criterion.
+priv fn brent_root_step(mut a: OptPoint, mut b: OptPoint, mut c: OptPoint, tol: f64) -> Option<f64> {
+    let previous = b.x-a.x
+    if c.y.abs() < b.y.abs() { a = b; b = c; c = a }
+    let eps = 4.440892098500626e-16*b.x.abs() + tol*0.5
+    let width = c.x-b.x
+    let step = if width.is_finite() { width*0.5 } else { c.x*0.5-b.x*0.5 }
+    if step.abs() <= eps || b.y == 0.0 { return .None }
+    if previous.abs() >= eps && a.y.abs() > b.y.abs() {
+        let r = b.y/a.y
+        let p = width*r
+        let q = 1.0-r
+        if a.x != c.x {
+            let ac = a.y/c.y
+            let bc = b.y/c.y
+            p = r*(width*ac*(ac-bc)-(b.x-a.x)*(bc-1.0))
+            q = (ac-1.0)*(bc-1.0)*(r-1.0)
+        }
+        if p > 0.0 { q = -q } else { p = -p }
+        if p < 0.75*width*q-(eps*q).abs()*0.5 && p < (previous*q*0.5).abs() { step = p/q }
+    }
+    // The secant ratio can underflow at a pole. Keep a zero-sized
+    // interpolation step directed toward the other bracket endpoint.
+    if step.abs() < eps { step = if width > 0.0 { eps } else { -eps } }
+    if b.x+step == b.x { return .None }
+    .Some(step)
+}
+
 priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, tol: f64, limit: u64, call: OptArgs) -> Value fails { Error, Jump } {
     let a = first
     let b = last
@@ -93,34 +125,12 @@ priv fn opt_zero(mut s: Runtime, f: Objective, first: OptPoint, last: OptPoint, 
     let c = if b.y == 0.0 { b } else { a }
     let count: u64 = 0
     loop {
-        let previous = b.x-a.x
-        if c.y.abs() < b.y.abs() { a = b; b = c; c = a }
-        let eps = 4.440892098500626e-16*b.x.abs() + tol*0.5
-        let width = c.x-b.x
-        let step = if width.is_finite() { width*0.5 } else { c.x*0.5-b.x*0.5 }
-        if step.abs() <= eps || b.y == 0.0 { break }
+        let .Some(step) = brent_root_step(mut a,mut b,mut c,tol) else { break }
         if count >= limit {
             if opt_number(call,"check.conv",0.0) != 0.0 { fail Error { message: "_NOT_ converged in $limit iterations" } }
             signal(mut s,"warning","_NOT_ converged in $limit iterations")?
             break
         }
-        if previous.abs() >= eps && a.y.abs() > b.y.abs() {
-            let r = b.y/a.y
-            let p = width*r
-            let q = 1.0-r
-            if a.x != c.x {
-                let ac = a.y/c.y
-                let bc = b.y/c.y
-                p = r*(width*ac*(ac-bc)-(b.x-a.x)*(bc-1.0))
-                q = (ac-1.0)*(bc-1.0)*(r-1.0)
-            }
-            if p > 0.0 { q = -q } else { p = -p }
-            if p < 0.75*width*q-(eps*q).abs()*0.5 && p < (previous*q*0.5).abs() { step = p/q }
-        }
-        // The secant ratio can underflow at a pole. Keep a zero-sized
-        // interpolation step directed toward the other bracket endpoint.
-        if step.abs() < eps { step = if width > 0.0 { eps } else { -eps } }
-        if b.x+step == b.x { break }
         a = b
         b = opt_trial(mut s,f,b.x+step,1.0)?
         if opt_same_sign(b.y,c.y) { c = a }

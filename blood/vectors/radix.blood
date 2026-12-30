@@ -31,7 +31,13 @@ priv fn radix_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     }
     let width = checked_length(numeric_arg(args, names, "width", 1, 0.0))?
     let upper = io_flag(args, names, "upper.case", 2, false)
-    let out = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
+    let keep = name.starts_with("format") || io_flag(args,names,"keepStr",std.u64.MAX,false)
+    let out = Value { kind:.Character }
+    if keep {
+        out.names=x.names.clone()
+        out.dim=x.dim.clone()
+        if x.attrs.lookup("dimnames") is .Some(dn) { out.attrs.insert("dimnames",move dn) }
+    }
     for i in 0..x.len() {
         if x.is_na(i) { append_na(mut out); continue }
         if i >= x.nums.len() { fail Error { message: "expected integer input" } }
@@ -97,6 +103,9 @@ priv fn format_c(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { 
     let result = Value { kind: .Character, names: x.names.clone(), dim: x.dim.clone() }
     if name == "prettyNum" {
         let options = vector_format_options(args, names)?
+        if options.zero is .Some(label) && !io_flag(args,names,"replace.zero",std.u64.MAX,false) {
+            for ch in label.chars() { options.zero = .Some(std.text.from_scalar(ch)); break }
+        }
         for i in 0..x.len() {
             if x.is_na(i) { result.strings.push("NA") }
             else {

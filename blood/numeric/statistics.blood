@@ -224,7 +224,18 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
         if average && trim <= 0.0 { accumulate_number(mut total, x.nums[i]) } else { sorted.push(x.nums[i]) }
         n += 1
     }
-    if average && trim <= 0.0 { return number(accumulated_number(total) / n.to_f64()) }
+    if average && trim <= 0.0 {
+        let sum = accumulated_number(total)
+        if n == 0 || sum.is_finite() { return number(sum / n.to_f64()) }
+        // A finite mean can have an overflowing numerator. Dividing each
+        // observation first also retains the correct signs for infinities.
+        let scaled = Accumulator {}
+        for i in 0..x.len() {
+            if remove && (x.is_na(i) || x.is_nan(i)) { continue }
+            accumulate_number(mut scaled,x.nums[i]/n.to_f64())
+        }
+        return number(accumulated_number(scaled))
+    }
     sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     if median || (average && trim >= 0.5) {
         if n == 0 { return missing(x.kind) }
@@ -260,9 +271,17 @@ priv fn ordered_summary(name: str, x: Value, args: Vec<Value>, names: Vec<str>, 
     } else {
         Value { kind: .Double }
     }
+    if x.classes.contains("Date") || x.classes.contains("POSIXct") {
+        out.classes = x.classes.clone()
+        if x.attrs.lookup("tzone") is .Some(zone) { out.attrs.insert("tzone",zone.clone()) }
+    }
     for i in 0..probs.len() {
         let p = probs.nums[i]
-        if p < 0.0 || p > 1.0 { fail Error { message: "'probs' outside [0,1]" } }
+        let tolerance = 100.0*std.f64.EPSILON
+        if !probs.is_na(i) && !p.is_nan() {
+            if p < -tolerance || p > 1.0+tolerance { fail Error { message: "'probs' outside [0,1]" } }
+            p = p.clamp(0.0,1.0)
+        }
         if probs.is_na(i) || p.is_nan() || n == 0 { append_na(mut out) }
         else { out.nums.push(sample_quantile(sorted, p, qtype)) }
         if named { out.names.push(if probs.is_na(i) || p.is_nan() { "" } else { "${number(p * 100.0).text(0)}%" }) }
@@ -276,7 +295,7 @@ priv fn sample_quantile(sorted: Vec<f64>, p: f64, qtype: i64) -> f64 {
     let fuzz = 4.0 * std.f64.EPSILON
     if qtype <= 3 {
         let nppm = nf * p + (if qtype == 3 { -0.5 } else { 0.0 })
-        let j = nppm.floor()
+        let j = (nppm*(1.0+fuzz)).floor()
         let h: f64 = if qtype == 1 {
             if nppm > j { 1.0 } else { 0.0 }
         } else if qtype == 2 {
@@ -295,8 +314,8 @@ priv fn sample_quantile(sorted: Vec<f64>, p: f64, qtype: i64) -> f64 {
     let a: f64 = match qtype { 4 => 0.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
     let b: f64 = match qtype { 4 => 1.0, 5 => 0.5, 6 => 0.0, 7 => 1.0, 8 => 1.0 / 3.0, _ => 3.0 / 8.0 }
     let nppm = a + p * (nf + 1.0 - a - b)
-    let j = (nppm + fuzz).floor()
-    let h = nppm - j
+    let j = if qtype==7 { nppm.floor() } else { (nppm*(1.0+fuzz)).floor() }
+    let h = if qtype!=7 && (nppm-j).abs()<fuzz { 0.0 } else { nppm - j }
     if h.abs() < fuzz { h = 0.0 }
     let idx = j.to_i64()
     let lo = if idx <= 0 { sorted[0] } else if idx >= n.to_i64() { sorted[n - 1] } else { sorted[idx.to_u64() - 1] }

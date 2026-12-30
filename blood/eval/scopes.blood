@@ -33,6 +33,11 @@ priv fn within_result(data: Value, values: Value, frame: bool) -> Value fails { 
     let used = Vec.filled(values.len(),false)
     for i in 0..data.items.len() {
         let key = data.names.get_cloned(i) ?? ""
+        if !frame && key.is_empty() {
+            result.names.push("")
+            result.items.push(data.items[i].clone())
+            continue
+        }
         let k = name_index(values.names,key,false)
         if k >= values.len() { continue }
         used[k] = true

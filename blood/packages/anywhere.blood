@@ -38,7 +38,11 @@ priv fn get_anywhere(mut s: Runtime, env: u64, node: u64) -> Value fails { Error
     // contains dots. Splitting at a single dot loses valid methods.
     if key.contains(".") && registered_s3_method(mut s,key)? is .Some(method) {
         objs.items.push(method.clone())
-        where.strings.push("registered S3 method for $key")
+        let generic = key.clone()
+        for i in 0..key.len() {
+            if key.byte(i)=='.' && i>0 && is_builtin(key[0..i]) { generic=key[0..i].clone() }
+        }
+        where.strings.push("registered S3 method for $generic")
         visible.nums.push(0.0)
     }
     let loaded = s.packages.order.clone()

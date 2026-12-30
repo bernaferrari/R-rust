@@ -121,3 +121,50 @@ test "question mark looks up documented calls without evaluating arguments" {
     assert s.run("length(help('not_a_known_topic'))")?.nums == [0.0]
     assert s.run("e <- tryCatch(?not_a_known_topic(stop('forced')),error=identity); identical(conditionCall(e),quote(.helpForCall(topicExpr,parent.frame())))")?.nums == [1.0]
 }
+
+// The guest has no listening socket capability. Validate requested ports
+// before reporting the unavailable server, and allow caller-supplied
+// browsers to handle a remote documentation tree without opening a socket.
+priv fn dynamic_help(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    s.visible=false
+    if name=="help.start" {
+        let remote=argument(names,"remote",4)
+        if remote is .Some(j) && args[j].kind!=.Null {
+            let browser=if argument(names,"browser",3) is .Some(i) { args[i].clone() }
+                else { s.options.lookup("browser") ?? Value {} }
+            if !(browser.kind is .Closure | .Builtin) { fail Error {message:"a browser function is required in this session"} }
+            let url=string("${args[j].text(0)}/doc/html/index.html")
+            let _=invoke_values(mut s,env,browser,[url],[""])?
+            s.visible=false
+            return Value {}
+        }
+    } else if argument(names,"start",0) is .Some(k) && !args[k].is_na(0) && !condition_true(args[k])? {
+        fail Error {message:"no running server to stop"}
+    }
+    let disabled=s.heap.files.variables.lookup("R_DISABLE_HTTPD") ?? ""
+    if !disabled.is_empty() { signal(mut s,"warning","httpd server disabled by R_DISABLE_HTTPD")? }
+    else {
+        let configured=s.options.lookup("help.ports") ?? Value {}
+        if !(configured.kind is .Null | .Logical | .Integer | .Double | .Character) {
+            fail Error { message:"invalid 'help.ports' option" }
+        }
+        let ports=coerce_vector(configured,.Double)
+        let all_zero=configured.kind!=.Null
+        for i in 0..ports.len() {
+            let n=ports.numeric_at(i).trunc()
+            if ports.is_na(i) || !n.is_finite() || n<0.0 || n>65535.0 {
+                fail Error {message:"Invalid port number ${ports.text(i)}: should be in 0:65535, typically above 1024"}
+            }
+            if n!=0.0 { all_zero=false }
+        }
+        if all_zero && name=="startDynamicHelp" { return number(0.0) }
+        if !all_zero { signal(mut s,"warning","failed to start the httpd server")? }
+    }
+    if name=="help.start" { fail Error {message:"help.start() requires the HTTP server to be running"} }
+    integer(-1)
+}
+
+test "dynamic help rejects invalid ports before starting a browser" {
+    let s=Session.new()
+    let _ = s.run("options(help.ports=65536L);e <- tryCatch(tools::startDynamicHelp(),error=conditionMessage);stopifnot(grepl('Invalid port number',e));options(help.ports=0L);stopifnot(tools::startDynamicHelp()==0)")?
+}

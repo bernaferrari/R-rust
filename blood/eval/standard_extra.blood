@@ -30,9 +30,9 @@ priv fn standard_extra_name(name: str) -> bool {
         "all.equal.list" | "formatDL" | "contrasts<-" |
         "contourLines" | "numericDeriv" | "pairwise.table" | "selfStart" |
         "getInitial" | "regularize.values" | "hyman_filter" | "spl_coef_conv" |
-        "q" | "quit" | "RNGversion" | "Sys.timezone" | "sessionInfo" | "count.fields" |
+        "q" | "quit" | ".TAOCP1997init" | ".Library.site" | "RNGversion" | "Sys.timezone" | "ls.str" | "lsf.str" | "sessionInfo" | "print.ls_str" | "print.sessionInfo" | "count.fields" |
         "print.table" | ".deparseOpts" | "txtProgressBar" | "setTxtProgressBar" | "getTxtProgressBar" |
-        "curve" | "append" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
+        "curve" | "startDynamicHelp" | "help.start" | "toTitleCase" | "Sys.setLanguage" | "replace" | "append" | ".formula2varlist" | ".rangeNum" | ".checkMFClasses" || stats_helper_name(name) || stats_extended_name(name)
 }
 
 priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
@@ -53,11 +53,23 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
         }
         "extSoftVersion" => return internal_extra(mut s, env, "eSoftVersion", args, names)?
         "q" | "quit" => return internal_extra(mut s, env, "quit", args, names)?
+        ".Library.site" => {
+            if !args.is_empty() { fail Error {message:"cannot change value of locked binding for '.Library.site'"} }
+            // The guest library contains no system-wide site directories.
+            return Value {kind:.Character}
+        }
+        ".TAOCP1997init" => {
+            let seed = checked_count(math_arg(args,names,"seed",0,0.0)?)?
+            let engine = Random {kind:4}
+            knuth_start(mut engine,seed)
+            return Value {kind:.Integer,nums:Vec.from_fn<f64>(100) { i => engine.words[i].to_f64() }}
+        }
         "RNGversion" => {
-            if args.is_empty() || args[0].kind != .Character || args[0].len() == 0 {
-                fail Error { message: "'vstr' must be a character string" }
-            }
-            let vstr = args[0].text(0)
+            if args.is_empty() || args[0].len()==0 { fail Error { message:"invalid version" } }
+            let vstr = if args[0].classes.contains("numeric_version") {
+                package_version_text(args[0])?.text(0)
+            } else if args[0].kind==.Character { args[0].text(0) }
+            else { fail Error { message:"'vstr' must be a character string" } }
             let parts = package_version_parts(vstr)?
             let maj = parts.get_cloned(0) ?? 0
             let min = parts.get_cloned(1) ?? 0
@@ -70,14 +82,26 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let tz = s.heap.files.variables.lookup("TZ") ?? ""
             return string(if tz.is_empty() { "UTC" } else { tz })
         }
+        "ls.str" | "lsf.str" => return structure_inventory(mut s,env,name,args,names)?
+        "print.ls_str" | "print.sessionInfo" => {
+            if args.is_empty() { fail Error {message:"missing object to print"} }
+            if name=="print.ls_str" {
+                let level=numeric_arg(args,names,"max.level",1,1.0)
+                display_inventory(mut s,args[0],checked_count(level)?)?
+            } else { display_session_info(mut s,args[0])? }
+            s.visible=false
+            return args[0].clone()
+        }
         "sessionInfo" => {
+            let library=internal_extra(mut s,env,"La_library",[],[])?
+            let version=internal_extra(mut s,env,"La_version",[],[])?
             let rv = internal_extra(mut s, env, "Version", [], [])?
             let base_pkgs = Value { kind: .Character, strings: ["stats","graphics","grDevices","utils","datasets","methods","base"] }
             return Value {
                 kind: .List,
                 classes: ["sessionInfo"],
-                names: ["R.version","platform","running","locale","basePkgs","otherPkgs","loadedOnly","tzcode_type"],
-                items: [rv, string("aarch64-apple-darwin"), string("macOS"), string("C"), base_pkgs, Value { kind: .List }, Value { kind: .List }, string("internal")],
+                names: ["R.version","platform","running","locale","basePkgs","otherPkgs","loadedOnly","tzcode_type","LAPACK","LA_version"],
+                items: [rv, string("aarch64-apple-darwin"), string("macOS"), string("C"), base_pkgs, Value { kind: .List }, Value { kind: .List }, string("internal"),library,version],
             }
         }
         "count.fields" => {
@@ -197,6 +221,36 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let _ = invoke_values(mut s, env, setter, [args[1].clone()], [""])?
             s.visible = false
             return prev
+        }
+        "startDynamicHelp" | "help.start" => return dynamic_help(mut s,env,name,args,names)?
+        "toTitleCase" => {
+            if args.is_empty() { fail Error {message:"missing 'text' argument"} }
+            return title_case_words(args[0])
+        }
+        "Sys.setLanguage" => {
+            if args.is_empty() || args[0].kind!=.Character || args[0].len()!=1 || args[0].is_na(0) {
+                fail Error { message:"invalid 'lang' argument" }
+            }
+            let lang=args[0].text(0)
+            if lang!="C" && (lang.len()<2 || lang.byte(0)<'a' || lang.byte(0)>'z' || lang.byte(1)<'a' || lang.byte(1)>'z') {
+                fail Error { message:"invalid 'lang' argument" }
+            }
+            let current=builtin(mut s,env,"Sys.getenv",[string("LANGUAGE")],[""])?
+            if current.text(0).is_empty() { current=string(string_arg(args,names,"unset",1,"en")) }
+            // No translated catalogs are installed in the guest filesystem.
+            signal(mut s,"warning","no natural language support or missing translations")?
+            current.attrs.insert("ok",logical(false))
+            s.visible=false
+            return current
+        }
+        "replace" => {
+            let slots=match_evaluated(["x","list","values"],args,names)?
+            let selected: Vec<Value> = []
+            for i in 0..3 {
+                let .Some(k)=slots[i] else { fail Error { message:"missing argument to 'replace'" } }
+                selected.push(args[k].clone())
+            }
+            return builtin(mut s,env,"[<-",selected,["","","value"])?
         }
         "append" => {
             if args.len() < 2 { fail Error { message: "argument \"values\" is missing, with no default" } }
@@ -346,19 +400,25 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             if out.dim.is_empty() { return out }
             let dn = out.attrs.lookup("dimnames") ?? Value { kind: .List, items: Vec.filled(out.dim.len(), Value {}) }
             while dn.items.len() < out.dim.len() { dn.items.push(Value {}) }
+            let base = if argument(names,"base",2) is .Some(k) { args[k].clone() } else {
+                Value { kind:.List,items:[Value { kind:.Character,strings:Vec.from_fn(26) { i => std.text.from_scalar(65u32+i.to_u32()) } }] }
+            }
+            if base.kind!=.List || base.items.is_empty() { fail Error { message:"'base' must be a nonempty list" } }
+            let sep = string_arg(args,names,"sep",1,"")
+            let unique = io_flag(args,names,"unique",3,true)
+            let use_names = io_flag(args,names,"use.names",4,false) && !base.names.is_empty()
+            if use_names { while dn.names.len()<out.dim.len() { dn.names.push("") } }
             for a in 0..out.dim.len() {
+                let k = a%base.items.len()
+                if use_names && dn.names[a].is_empty() { dn.names[a]=base.names.get_cloned(k) ?? "" }
                 if dn.items[a].kind == .Null || dn.items[a].len() == 0 {
-                    let d = out.dim[a]
-                    let labels: Vec<str> = []
-                    for i in 0..d {
-                        let ch = std.text.from_scalar(65u32 + (i % 26).to_u32())
-                        let cycle = i / 26
-                        if cycle == 0 { labels.push(move ch) }
-                        else { labels.push("$ch$cycle") }
-                    }
-                    dn.items[a] = Value { kind: .Character, strings: move labels }
+                    let source=coerce_vector(base.items[k],.Character)
+                    if source.len()==0 { fail Error { message:"zero length 'base' element" } }
+                    let labels = Vec.from_fn(out.dim[a]) { i => source.strings[i%source.len()].clone() }
+                    dn.items[a] = Value { kind:.Character,strings:column_names(labels,false,unique,true,sep) }
                 }
             }
+            if use_names && unique { dn.names=column_names(dn.names,false,true,true,sep) }
             out.attrs.insert("dimnames", move dn)
             return out
         }
@@ -476,7 +536,7 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
                 nums: Vec.from_fn(count) { i => if name == ".row" { (i % n + 1).to_f64() } else { (i / n + 1).to_f64() } },
             }
         }
-        ".traceback" => return inspection_builtin(mut s, env, "traceback", args, names)?
+        ".traceback" => return trace_snapshot(mut s,args,names)?
         "sort.int" => return vectors("sort", args, names)? ?? Value {}
         "pmax.int" => return builtin(mut s, env, "pmax", args, names)?
         "pmin.int" => return builtin(mut s, env, "pmin", args, names)?
@@ -670,7 +730,24 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
             let max_level: u64 = if max_level_f.is_nan() { 1000u64 } else if max_level_f <= 0.0 { 0u64 } else { max_level_f.to_u64() }
             let list_len_f = io_number(args, names, "list.len", std.u64.MAX, 99.0)
             let list_len: u64 = if list_len_f.is_nan() || list_len_f < 0.0 { 0u64 } else { list_len_f.to_u64() }
-            let out = format_str_value(args[0], 0, max_level, list_len)
+            let out = format_str_value(s,args[0], 0, max_level, list_len)
+            if args[0].kind==.List && !args[0].classes.is_empty() && !args[0].s4 && s3_lookup(mut s,env,"length.${args[0].classes[0]}")?.is_some() {
+                let count = builtin(mut s,env,"length",[args[0].clone()],[""])?
+                if count.len()==1 && count.is_numeric() && count.numeric_at(0)!=args[0].len().to_f64() {
+                    let prefix = "List of ${args[0].len()}"
+                    if out.starts_with(prefix) {
+                        let suffix = out[prefix.len()..out.len()].clone()
+                        out = "Class '${args[0].classes[0]}'  hidden list of ${args[0].len()}$suffix"
+                    }
+                }
+            }
+            if args[0].kind==.List && !args[0].classes.contains("data.frame") {
+                if args[0].classes.contains("arrow") {
+                    if (try out.find("\n")) is .Ok(i) { out="Class 'arrow'${out[i..out.len()]}" }
+                } else if io_flag(args,names,"no.list",std.u64.MAX,false) {
+                    if (try out.find("\n")) is .Ok(i) { out=out[i+1..out.len()].clone() } else { out="" }
+                }
+            }
             emit_output(mut s, "$out\n")?
             s.visible = false
             return Value {}
@@ -728,13 +805,37 @@ priv fn standard_extra_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Va
     }
 }
 
-priv fn format_str_value(x: Value, depth: u64, max_level: u64, list_len: u64) -> str {
+priv fn format_str_value(s: Runtime, x: Value, depth: u64, max_level: u64, list_len: u64) -> str {
     if depth > 4 { return " .." }
     let pad = "  ".repeat(depth)
+    if x.s4 && !x.classes.is_empty() && s.classes.lookup(x.classes[0]) is .Some(def) {
+        let count = def.slots.len() + (if def.data_class.is_empty() { 0u64 } else { 1u64 })
+        let out = "Formal class '${x.classes[0]}' [package \"${def.package}\"] with $count slots"
+        if depth >= max_level { return out }
+        if !def.data_class.is_empty() {
+            let data = instance_data(x,def)
+            out.push("\n$pad  ..@ .Data:${format_str_value(s,data,depth+1,max_level,list_len)}")
+        }
+        for key in def.slots {
+            if x.attrs.get_view(key) is .Some(slot) {
+                out.push("\n$pad  ..@ $key:${format_str_value(s,slot,depth+1,max_level,list_len)}")
+            }
+        }
+        for key in x.attrs.keys_view() {
+            if !def.slots.contains(key) && x.attrs.get_view(key) is .Some(value) {
+                out.push("\n$pad  ..$ $key:${format_str_value(s,value,depth+1,max_level,list_len)}")
+            }
+        }
+        return out
+    }
     if x.kind == .Null { return " NULL" }
     if x.kind == .Symbol { return " symbol ${x.text(0)}" }
     if x.kind == .Language {
         let txt = deparse_value(x).replace("\n    ", "; ").replace("\n}", " }").replace("{; ", "{  ")
+        if !x.classes.is_empty() && !x.classes.contains("formula") {
+            let classes=format_str_value(s,Value {kind:.Character,strings:x.classes.clone()},depth+1,max_level,list_len)
+            return " language $txt\n - attr(*, \"class\")=$classes"
+        }
         return " language $txt"
     }
     if x.kind == .Expression { return "  ${deparse_value(x)}" }
@@ -745,7 +846,7 @@ priv fn format_str_value(x: Value, depth: u64, max_level: u64, list_len: u64) ->
         let limit = std.num.min(x.items.len(), list_len)
         for i in 0..limit {
             let nm = x.names.get_cloned(i) ?? "V${i + 1}"
-            out.push("\n$pad $ $nm:${format_str_value(x.items[i], depth + 1, max_level, list_len)}")
+            out.push("\n$pad $ $nm:${format_str_value(s,x.items[i], depth + 1, max_level, list_len)}")
         }
         if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
         return out
@@ -757,7 +858,7 @@ priv fn format_str_value(x: Value, depth: u64, max_level: u64, list_len: u64) ->
         for i in 0..limit {
             let nm = x.names.get_cloned(i) ?? ""
             let label = if nm.is_empty() { ".." } else { nm }
-            out.push("\n$pad $ $label:${format_str_value(x.items[i], depth + 1, max_level, list_len)}")
+            out.push("\n$pad $ $label:${format_str_value(s,x.items[i], depth + 1, max_level, list_len)}")
         }
         if x.items.len() > list_len { out.push("\n$pad  [list output truncated]") }
         return out
@@ -815,4 +916,9 @@ priv fn format_str_value(x: Value, depth: u64, max_level: u64, list_len: u64) ->
     }
     if x.len() > show_n { preview.push(" ...") }
     "$prefix $type_tag $preview"
+}
+
+test "provideDimnames recycles labels and names along separate axes" {
+    let s=Session.new()
+    let _=s.run("x <- array(0,c(1,1,1));a <- provideDimnames(x,base=list(foo='a',bar='b'),sep='~',use.names=TRUE);stopifnot(identical(names(dimnames(a)),c('foo','bar','foo~1')),identical(unname(dimnames(a)), list('a','b','a')))")?
 }

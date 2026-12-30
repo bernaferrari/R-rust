@@ -18,7 +18,7 @@ priv fn pretty_scale(low: f64, high: f64, n: u64, minimum: u64, shrink: f64,
     let h = bias.numeric_at(0)
     let h5 = bias.numeric_at(1)
     let floor_scale = bias.numeric_at(2)
-    if !(h >= 0.0 && h5 >= 0.0 && floor_scale > 0.0 && floor_scale <= 1.0) || bias.na.contains(true) {
+    if !(h >= 0.0 && h5 >= 0.0 && floor_scale > 0.0 && floor_scale.is_finite()) || bias.na.contains(true) {
         fail Error { message: "invalid pretty unit bias" }
     }
     let spread = high-low
@@ -32,7 +32,7 @@ priv fn pretty_scale(low: f64, high: f64, n: u64, minimum: u64, shrink: f64,
         if scale > 10.0 { scale = 9.0+scale/10.0 }
         cell = scale*shrink/std.num.max(1,minimum).to_f64()
     }
-    cell = cell.max(floor_scale*std.f64.MIN_POSITIVE).min(std.f64.MAX/10.0)
+    cell = cell.max(floor_scale*std.f64.MIN_POSITIVE).min(std.f64.MAX/1.25)
     let base = 10.0f64.pow(cell.log10().floor())
     if !(base > 0.0) { fail Error { message: "pretty interval underflow" } }
     let step = base
@@ -51,6 +51,8 @@ priv fn pretty_scale(low: f64, high: f64, n: u64, minimum: u64, shrink: f64,
     }
     let first = (lo/step+1.0e-10).floor()
     let last = (hi/step-1.0e-10).ceil()
+    if first*step > lo+1e-10*step { first -= 1.0 }
+    if last*step < hi-1e-10*step { last += 1.0 }
     if !(first*step).is_finite() { first += 1.0 }
     if !(last*step).is_finite() { last -= 1.0 }
     let divisions = checked_count((last-first).max(0.0))?
@@ -77,4 +79,9 @@ priv fn internal_pretty(a: Vec<Value>) -> Value fails { Error } {
         return Value { kind: .List,names: ["l","u","n"],items: [number(low.min(scale.lower*scale.step)),number(high.max(scale.upper*scale.step)),n] }
     }
     Value { kind: .List,names: ["ns","nu","n","unit"],items: [number(scale.lower),number(scale.upper),n,number(scale.step)] }
+}
+
+test "pretty converts character endpoints numerically and warns on underflow" {
+    let s=Session.new()
+    let _=s.run("stopifnot(identical(pretty(c('100','9','1')),20*(0:5)));tools::assertWarning(.pretty(c(0,1e-322),eps.correct=2))")?
 }

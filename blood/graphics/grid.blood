@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn grid_operation(name: str) -> bool {
-    name is "grid.newpage" | "grid.rect" | "grid.text" | "grid.lines" | "grid.points" | "grid.circle" |
+    name is "arrow" | "grid.newpage" | "grid.rect" | "grid.text" | "grid.lines" | "grid.points" | "grid.circle" |
         "grid.polygon" | "grid.segments" | "grid.draw" | "grid.raster" | "rasterImage" |
         "unit" | "is.unit" | "gpar" | "viewport" | "vpPath" | "grid.layout" | "pushViewport" | "popViewport" | "upViewport" |
         "downViewport" | "seekViewport" | "current.viewport" | "current.rotation" | "current.transform" |
@@ -141,6 +141,27 @@ priv fn grid_view(d: PlotSurface) -> Viewport {
 }
 
 priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name=="arrow" {
+        let slots=match_evaluated(["angle","length","ends","type"],args,names)?
+        let angle=if slots[0] is .Some(i) { coerce_vector(args[i],.Double) } else { number(30.0) }
+        let size=if slots[1] is .Some(i) { args[i].clone() } else {
+            grid_builtin(mut device,mut files,"unit",[number(0.25),string("inches")],["",""])?
+        }
+        if !size.classes.contains("unit") { fail Error { message:"'length' must be a 'unit' object" } }
+        let out=Value { kind:.List,classes:["arrow"],names:["angle","length","ends","type"],items:[angle,size] }
+        for k in 2..4 {
+            let choices:Vec<str> = if k==2 { ["first","last","both"] } else { ["open","closed"] }
+            let sel = if slots[k] is .Some(i) { args[i].clone() } else { string(if k==2 { "last" } else { "open" }) }
+            if sel.len()==0 || sel.kind!=.Character { fail Error { message:"invalid 'ends' or 'type' argument" } }
+            let codes=Value { kind:.Integer }
+            for value in sel.strings {
+                let .Ok(idx)=try choices.index_of(value) else { fail Error { message:"invalid 'ends' or 'type' argument" } }
+                codes.nums.push((idx+1).to_f64())
+            }
+            out.items.push(move codes)
+        }
+        return out
+    }
     if name == "is.unit" {
         return logical(!args.is_empty() && args[0].classes.contains("unit"))
     }
@@ -437,4 +458,9 @@ priv fn grid_builtin(mut device: Device, mut files: Files, name: str, args: Vec<
         prev_y = y
     }
     Value {}
+}
+
+test "grid arrow retains units and publishes a single list heading" {
+    let s=Session.new()
+    let _=s.run("a <- grid::arrow(type='closed'); stopifnot(inherits(a,'arrow'),identical(a[['type']],2L),grid::is.unit(a[['length']]),length(capture.output(str(a)))==5L)")?
 }

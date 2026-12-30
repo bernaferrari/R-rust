@@ -61,6 +61,9 @@ priv fn arima_order(args: Vec<Value>, names: Vec<str>, rate: f64) -> ArimaOrder 
         }
         season = model_field(season,"order") ?? Value {}
     }
+    if season.kind!=.Null && (!finite_design(season) || season.len()!=3) {
+        fail Error {message:"'seasonal' must be a non-negative numeric vector of length 3"}
+    }
     let extra = order_parts(season)?
     if !period.is_finite() || period < 1.0 || period != period.floor() || period > MAX_LENGTH.to_f64() {
         fail Error { message: "invalid seasonal period" }

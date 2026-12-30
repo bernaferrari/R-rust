@@ -16,10 +16,10 @@ priv fn range_quantile(seq: CompactRange, kind: u64, p: f64) -> f64 {
         8 => (n+1.0/3.0)*p+1.0/3.0
         _ => (n+0.25)*p+0.375
     }
-    let j = h.floor()
+    let j = if kind==7 { h.floor() } else { (h*(1.0+4.0*std.f64.EPSILON)).floor() }
     let index = match kind {
-        1 => h.ceil()
-        2 => if h == j { j+0.5 } else { j+1.0 }
+        1 => if h>j { j+1.0 } else { j }
+        2 => if h>j { j+1.0 } else { j+0.5 }
         3 => if h == j && (j*0.5).floor()*2.0 == j { j } else { j+1.0 }
         _ => h
     }

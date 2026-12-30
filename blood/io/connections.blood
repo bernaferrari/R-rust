@@ -117,6 +117,9 @@ priv fn connection_op(mut fs: Files, name: str, args: Vec<Value>, names: Vec<str
     }
     if name is "pushBack" | "pushBackLength" | "clearPushBack" { return connection_pushback(mut fs,name,args,names)? }
     if name is "pipe" | "fifo" | "file" | "url" | "gzfile" | "bzfile" | "xzfile" {
+        if argument(names,"description",0) is .Some(i) && args[i].len() != 0 && args[i].is_na(0) {
+            fail Error { message: "invalid 'description' argument" }
+        }
         let path = io_string(args,names,"description",0,"")
         let mode = io_string(args,names,"open",1,"")
         let enc = io_string(args,names,"encoding",if name is "gzfile" | "xzfile" | "bzfile" { 2 } else { 3 },"")

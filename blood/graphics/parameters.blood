@@ -94,12 +94,28 @@ priv fn read_parameter(d: PlotSurface, key: str) -> Value {
 }
 
 priv fn axis_log_axp(lo: f64, hi: f64, n: u64) -> Value {
-    if lo < -307.0 || hi < -307.0 {
-        let p_lo = 10.0f64.pow(lo)
-        let p_hi = 10.0f64.pow(hi)
-        return par_numbers([p_lo, p_hi, 1.0])
+    if lo > hi {
+        let asc = axis_log_axp(hi,lo,n)
+        return par_numbers([asc.nums[1],asc.nums[0],asc.nums[2]])
     }
-    axis_axp(lo, hi, n)
+    // GAxisPars falls back to an interval just inside the original
+    // log limits if clipping to the safe decades collapses the range.
+    if hi<=-307.0 || lo>=308.0 {
+        let inset=0.005*(hi-lo)
+        return par_numbers([10.0f64.pow(lo+inset),10.0f64.pow(hi-inset),1.0])
+    }
+    let start = lo.max(-307.0).ceil()
+    let end = hi.min(308.0).floor()
+    if end <= start {
+        let first = 10.0f64.pow(lo)
+        let last = 10.0f64.pow(hi)
+        if !first.is_finite() || first == last { return par_numbers([first,last,1.0]) }
+        let linear = axis_axp(first,last,n)
+        linear.nums[2] = -linear.nums[2]
+        return linear
+    }
+    let spacing = if end-start > 6.0 { 1.0 } else if end-start > 2.0 { 2.0 } else { 3.0 }
+    par_numbers([10.0f64.pow(start),10.0f64.pow(end),spacing])
 }
 
 priv fn axis_axp(lo: f64, hi: f64, n: u64) -> Value {
@@ -107,7 +123,7 @@ priv fn axis_axp(lo: f64, hi: f64, n: u64) -> Value {
         return par_numbers([lo, hi, n.to_f64()])
     }
     let spread = hi - lo
-    let cell = spread / n.to_f64()
+    let cell = if spread.is_finite() { spread/n.to_f64() } else { hi/n.to_f64()-lo/n.to_f64() }
     if !cell.is_finite() || cell <= 0.0 {
         return par_numbers([lo, hi, n.to_f64()])
     }
@@ -115,8 +131,8 @@ priv fn axis_axp(lo: f64, hi: f64, n: u64) -> Value {
     if !base.is_finite() || base <= 0.0 {
         return par_numbers([lo, hi, n.to_f64()])
     }
-    let h: f64 = 1.5
-    let h5: f64 = 2.75
+    let h: f64 = 0.8
+    let h5: f64 = 1.7
     let step = base
     if 2.0 * base - cell < h * (cell - step) {
         step = 2.0 * base
@@ -253,4 +269,58 @@ priv fn graphics_par(mut d: PlotSurface, args: Vec<Value>, names: Vec<str>) -> V
         }
     } else if !changed && result.len() == 1 { return result.items[0].clone() }
     result
+}
+
+priv fn linear_ticks(axp: Value, reverse: bool) -> Value {
+    let out = Value { kind: .Double }
+    let a = axp.nums[0]
+    let b = axp.nums[1]
+    let n = axp.nums[2].abs()
+    if !n.is_finite() || n < 1.0 || n > MAX_LENGTH.to_f64()-1.0 { return out }
+    let delta = b/n-a/n
+    for i in 0..(n.to_u64()+1) {
+        let t = i.to_f64()/n
+        let tick = if i==0 { a } else if i==n.to_u64() { b } else { (1.0-t)*a+t*b }
+        out.nums.push(if tick.abs()<1e-14*delta.abs() { 0.0 } else { tick })
+    }
+    if reverse { out.nums.reverse() }
+    out
+}
+
+priv fn decade_ticks(axp: Value, divisions: f64, reverse: bool) -> Value {
+    let out = Value { kind:.Double }
+    let a = axp.nums[0].log10().round_ties_even()
+    let b = axp.nums[1].log10().round_ties_even()
+    if !a.is_finite() || !b.is_finite() { return out }
+    let span = (b-a).abs()
+    let stride = (span/divisions.max(1.0)).floor().max(1.0)
+    // As in CreateAtVector, only shift the first tick when the unused
+    // decades leave a gap larger than five powers of ten.
+    let gap = span - divisions * stride
+    let first = a.min(b)+(if gap>5.0 { (gap/2.0).floor() } else { 0.0 })
+    for i in 0..(1+(span/stride).floor().to_u64()) {
+        out.nums.push(10.0f64.pow(first+i.to_f64()*stride))
+    }
+    if reverse != (b<a) { out.nums.reverse() }
+    out
+}
+
+priv fn axis_parameters(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() || args[0].nums.len()!=2 { fail Error { message:"invalid 'usr' argument" } }
+    let a = args[0].nums[0]
+    let b = args[0].nums[1]
+    let log = name!="grid.pretty" && io_flag(args,names,"log",1,false)
+    let n = checked_count(if name==".axisPars" { io_number(args,names,"nintLog",2,5.0) } else { io_number(args,names,"nint",3,5.0) })?
+    if n==0 || !a.is_finite() || !b.is_finite() { fail Error { message:"invalid axis limits or interval count" } }
+    let axp = if log { axis_log_axp(a,b,n) } else { axis_axp(a.min(b),a.max(b),n) }
+    if name==".axisPars" {
+        return Value { kind:.List,names:["axp","n"],items:[par_numbers([axp.nums[0],axp.nums[1]]),integer(axp.nums[2].to_i64())] }
+    }
+    if argument(names,"axp",2) is .Some(k) && args[k].kind!=.Null {
+        if args[k].nums.len()!=3 { fail Error { message:"invalid 'axp' argument" } }
+        axp = args[k].clone()
+    }
+    if !log || axp.nums[2]<0.0 { return linear_ticks(axp,b<a) }
+    if axp.nums[2]==1.0 { return decade_ticks(axp,n.to_f64(),false) }
+    graphic_ticks(Viewport { xmin:a,xmax:b,xlog:true },true,n.to_f64())
 }

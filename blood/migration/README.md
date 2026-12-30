@@ -3,11 +3,10 @@
 ## Current validation
 
 Blood 0.0.25 passed `blood check --all-errors` and all three release builds.
-All 638 unit tests passed, with 599 executed and 39 cached. The CLI accepted
+All 718 unit tests passed, with 617 executed and 101 cached. The CLI accepted
 commands at browser stops and showed the updated local variable after
 stepping. Lint reported 126 warnings and no errors. Of those warnings, 104
-concern public embedding APIs without CLI
-callers, 15 concern cloning in loops and seven concern error handling.
+concern public embedding APIs without CLI callers, 15 concern cloning in loops and seven concern error handling.
 
 The verifier matched **1,307 of 1,309** unmodified conformance cases.
 1,211 matched byte for byte and 96 matched after whitespace normalization.
@@ -26,22 +25,29 @@ offline checks, including the CRAN mirror probe. The CLI ran without a
 preloaded harness and with a 28-second timeout per script. These counts
 measure exit status only. The local R checkout was at `d4cc5d9`.
 
-A separate run used all 68 top-level `.R` scripts from the repository’s
-[pinned corpus](../../tests/upstream-r/README.md) at GNU R revision
-`bac583951`. The runner recorded zero exits for 65 scripts. The [runner](upstream.sh)
-gives each script its own session and saves stdout and stderr separately.
-The CLI imports the pinned fixture tree, graphics and statistics demos,
-base package manuals, TeX support files and the license into guest storage. Two scripts need
-the [Blood driver](../upstream.blood). It supplies the timing and GC
-prelude for `gct-foot.R` and registers a guest command for `test-system.R`.
-The normal CLI uses a 25 million step budget. A zero exit status does not
-establish output parity or exercise every conditional branch.
+All **68 of 68** top-level R scripts in the [pinned corpus](../../tests/upstream-r/README.md)
+at GNU R revision `bac583951` returned status zero. Both `reg-tests-1d.R` and
+`reg-tests-1e.R` reached their final timing summaries. The [runner](upstream.sh)
+starts a separate session for each unmodified script and saves stdout and
+stderr. It imports the pinned fixtures, graphics and statistics demos,
+base manuals, TeX files and license into the guest filesystem. The
+[Blood driver](../upstream.blood) supplies the timing and GC prelude for
+`gct-foot.R` and registers a guest command for `test-system.R`. The CLI
+allows 25 million evaluator steps per script.
 
-Three scripts exited with errors in this run. The base documentation
-example in `reg-examples1.R` expected ten numeric columns when converting
-a POSIXlt value to a matrix. The next assertion in `reg-tests-1d.R` concerned
-how `formalArgs` looks up a function by name. The error comparison in
-`reg-tests-1e.R` checked duplicate `na.rm` arguments.
+This count measures exit status. Nine scripts take their own early exits
+when features or prerequisites are unavailable.
+
+- The offline guest exits `CRANtools.R`, `internet.R`, `internet2.R`,
+  `libcurl.R` and `sockets.R` at their network checks.
+- `reg-examples3.R` requires MASS. `PCRE.R` stops before the JIT cases.
+- `reg-translation.R` and `reg-encodings.R` require translation support
+  or specific locale settings.
+
+Other scripts also have conditional sections. A zero exit does not establish
+output equivalence. In particular, `tools:::checkAPI()` checks the guest's
+registered routines and arities. GNU R's C header and manual audit remains
+outside that check.
 
 Run the pinned set from the Blood package with a local GNU R checkout
 at `../r-source` or set `R_SOURCE` to its location.

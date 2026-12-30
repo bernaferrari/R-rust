@@ -23,7 +23,7 @@ priv fn builtin_class(key: str) -> bool {
         "list" | "matrix" | "array" | "vector" | "function" | "environment" | "expression" | "language" |
         "formula" | "name" | "call" | "missing" | "factor" | "ordered" | "lm" | "mlm" | "ts" | "signature" | "table" | "summary.table" | "data.frame" | "Date" | "POSIXct" | "POSIXt" |
         "POSIXlt" | "pairlist" | "externalptr" | "weakref" | "S4" | "classGeneratorFunction" |
-        "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition" | "ObjectsWithPackage" | "envRefClass" | "functionWithTrace" | "MethodDefinitionWithTrace"
+        "groupGenericFunction" | "classRepresentation" | "standardGeneric" | "MethodDefinition" | "PossibleMethod" | "ObjectsWithPackage" | "envRefClass" | "functionWithTrace" | "MethodDefinitionWithTrace"
 }
 
 priv fn basic_parents(key: str) -> Vec<str> {
@@ -40,7 +40,8 @@ priv fn basic_parents(key: str) -> Vec<str> {
         "formula" => ["call"]
         "call" | "name" => ["language"]
         "groupGenericFunction" => ["standardGeneric"]
-        "standardGeneric" | "MethodDefinition" | "classGeneratorFunction" => ["function"]
+        "MethodDefinition" => ["function","PossibleMethod"]
+        "standardGeneric" | "classGeneratorFunction" => ["function"]
         "ObjectsWithPackage" => ["character"]
         "envRefClass" => ["environment"]
         "functionWithTrace" => ["function"]

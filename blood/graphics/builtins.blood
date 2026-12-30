@@ -7,15 +7,16 @@ priv fn device_operation(name: str) -> bool {
 
 priv fn is_graphics_builtin(name: str) -> bool {
     (name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "ps.options" | "pdf.options") || grid_operation(name) || color_operation(name) || device_operation(name) || name is "par" | "layout" | "plot.new" | "frame" | "plot.window" |
-        "plot" | "plot.default" | "plot.lm" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
+        ".drawContours" | "plot" | "plot.default" | "plot.lm" | "lines" | "points" | "segments" | "rect" | "text" | "title" |
         "abline" | "arrows" | "polygon" | "rug" | "box" | "axis" | "axTicks" | "mtext" | "grid" |
-        "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "boxplot" | "boxplot.default" | "image" | "image.default" |
-        "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
+        "hist" | "hist.default" | "barplot" | "barplot.default" | "pie" | "bxp" | "boxplot" | "boxplot.default" | "image" | "image.default" |
+        "axisTicks" | ".axisPars" | "grid.pretty" | ".pretty" | "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "plot.ts" | "ts.plot" | "legend" |
         "matplot" | "matlines" | "matpoints" | "symbols"
 }
 
 priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
     if name is "dev.control" | "replayPlot" { return false }
+    if name is "axisTicks" | ".axisPars" | "grid.pretty" | ".pretty" { return true }
     if name is "recordPlot" | "dev.displaylist" { return true }
     if color_operation(name) { return name != "palette" || args.is_empty() }
     if name is "ps.options" | "pdf.options" {
@@ -23,7 +24,7 @@ priv fn graphics_visible(name: str, args: Vec<Value>, names: Vec<str>) -> bool {
         for tag in names { if !tag.is_empty() { return false } }
         return true
     }
-    if name is "viewport" | "unit" | "is.unit" | "gpar" | "vpPath" | "grid.layout" | "current.viewport" | "current.rotation" | "current.transform" | "deviceLoc" | "deviceDim" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" { return true }
+    if name is "arrow" | "viewport" | "unit" | "is.unit" | "gpar" | "vpPath" | "grid.layout" | "current.viewport" | "current.rotation" | "current.transform" | "deviceLoc" | "deviceDim" | "convertUnit" | "convertX" | "convertY" | "convertWidth" | "convertHeight" { return true }
     if name == "par" {
         if args.len() == 1 && args[0].kind == .List { return false }
         for tag in names { if !tag.is_empty() && tag != "no.readonly" { return false } }
@@ -40,7 +41,8 @@ priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Ve
     if grid_operation(name) { return grid_builtin(mut device,mut files,name,args,names)? }
     if color_operation(name) { return color_builtin(mut device,name,args,names)? }
     if device_operation(name) { return device_builtin(mut device,mut files,name,args,names)? }
-    if name is "pretty" | "pretty.default" { return graph_pretty(args,names)? }
+    if name is "pretty" | "pretty.default" | ".pretty" { return graph_pretty(args,names,name==".pretty")? }
+    if name is "axisTicks" | ".axisPars" | "grid.pretty" { return axis_parameters(name,args,names)? }
     if name is "ps.options" | "pdf.options" {
         let is_ps = name == "ps.options"
         let opts = Value { kind: .List }
@@ -80,7 +82,7 @@ priv fn draw_operation(mut device: Device, mut files: Files, name: str, args: Ve
         }
         return query
     }
-    let chart = name is "hist" | "hist.default" | "boxplot" | "boxplot.default" | "barplot" | "barplot.default"
+    let chart = name is "bxp" | "hist" | "hist.default" | "boxplot" | "boxplot.default" | "barplot" | "barplot.default"
     let draw = !chart || io_flag(args,names,"plot",std.u64.MAX,true)
     if draw && !device.active { device.active = true }
     if name == "par" { return graphics_par(mut device.current,args,names)? }
@@ -118,8 +120,10 @@ priv fn surface_operation(mut d: PlotSurface, mut files: Files, name: str, args:
     match name {
         "hist" | "hist.default" => return histogram(mut d,mut files,args,names)?
         "barplot" | "barplot.default" => return bar_plot(mut d,mut files,args,names)?
+        "bxp" => return box_summary(mut d,mut files,args,names)?
         "boxplot" | "boxplot.default" => return box_chart(mut d,mut files,args,names)?
         "pie" => return pie_chart(mut d,mut files,args,names)?
+        ".drawContours" => return draw_contours(mut d,mut files,args,names)?
         "image" | "image.default" => return image_chart(mut d,mut files,args,names)?
         "plot" | "plot.default" => {
             plot_series(mut d,mut files,"plot",args,names)?

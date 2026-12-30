@@ -95,6 +95,7 @@ priv fn altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Option<V
 
 priv fn checked_altrep_builtin(name: str, args: Vec<Value>, names: Vec<str>, mut overflow: bool) -> Option<Value> fails { Error } {
     if args.is_empty() || args.len() != names.len() { return .None }
+    if name=="rep" { validate_replication_size(args,names)? }
     if long_vector_operation(name,args,names)? is .Some(out) { return .Some(out.clone()) }
     // Plain metadata can live on the descriptor without expanding the
     // payload. Coercion, class changes and structural edits use the

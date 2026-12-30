@@ -27,6 +27,12 @@ priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>)
         return gnu_listing(s,id,0,false)?
     }
     if name == "bodyCode" {
+        // Built-in implementations of ordinary library functions use a
+        // forwarding call as their executable body. Actual primitives have none.
+        if first.kind == .Builtin && !primitive_name(first.strings.get_cloned(0) ?? "") {
+            let source = as_call([first.clone(),symbol("...")],[])?
+            return compiler_builtin(mut s,"compile",[source])?
+        }
         if first.kind != .Closure { return Value {} }
         let fun = s.closures[first.id]
         let body = s.code[fun.node].args[s.code[fun.node].names.len()]
@@ -49,4 +55,9 @@ priv fn compiler_internal(mut s: Runtime, env: u64, name: str, args: Vec<Value>)
     s.closures.push(Closure { node,env: args[2].id,plan,bytecode })
     s.captures += 1
     Value { kind: .Closure,id,plan,bytecode,strings: [syntax_text(s,node,0)] }
+}
+
+test "ordinary library functions expose bytecode and primitives have no body" {
+    let s = Session.new()
+    let _ = s.run("b <- .Internal(bodyCode(ls)); stopifnot(compiler::isByteCode(b),is.null(.Internal(bodyCode(sum)))); err <- tryCatch(format(b),error=identity);stopifnot(conditionCall(err)[[1]]==quote(format.default))")?
 }

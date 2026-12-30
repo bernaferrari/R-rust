@@ -78,13 +78,17 @@ priv fn drop_axes(x: Value) -> Value {
     let dims: Vec<u64> = []
     let labels = Value { kind: .List }
     let old = out.attrs.remove("dimnames") ?? Value {}
+    out.axis_names.clear()
     for j in 0..x.dim.len() {
         if x.dim[j] == 1 { continue }
         dims.push(x.dim[j])
+        if old.names.len()==x.dim.len() { labels.names.push(old.names[j].clone()) }
+        if x.axis_names.len()==x.dim.len() { out.axis_names.push(x.axis_names[j].clone()) }
         if old.kind == .List { labels.items.push(old.items.get_cloned(j) ?? Value {}) }
     }
     if dims.len() <= 1 {
         out.dim.clear()
+        out.axis_names.clear()
         if labels.items.len() == 1 {
             out.names = labels.items[0].strings.clone()
         } else if dims.is_empty() && old.kind == .List {
@@ -208,4 +212,9 @@ priv fn split_array(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails 
         result.items.push(if drop { drop_axes(part) } else { part })
     }
     result
+}
+
+test "zero axes absorb large dimensions and singleton removal retains axis names" {
+    let s=Session.new()
+    let _ = s.run("d <- c(rep(2^30,9),0);v <- integer();dim(v)<-d;stopifnot(identical(v,array(integer(),d)));m<-matrix(1:4,2,dimnames=list(X=c('a','b'),Y=c('c','d')));a<-array(m,c(2,2,1),dimnames=c(dimnames(m),list(Z='e')));stopifnot(identical(drop(aperm(a,c(2,1,3))),t(m)))")?
 }

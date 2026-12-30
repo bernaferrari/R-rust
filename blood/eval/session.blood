@@ -12,6 +12,7 @@ priv struct Runtime {
     library_generation: u64 = 0
     routines: Vec<RoutineSpec> = standard_routines()
     debugger: Debugger = Debugger {}
+    tcl: GuestTcl = GuestTcl {}
     heap: SexpHeap = SexpHeap {}
     resources: ResourceHeap = ResourceHeap {}
     program_roots: Vec<u64> = []
@@ -54,6 +55,8 @@ priv struct Runtime {
     memory: Memory = Memory {}
     domains: Map<str, str> = Map.new()
     pending_trace: Vec<str> = []
+    pending_signal_call: str = ""
+    traceback_signal_call: str = ""
     traceback: Vec<str> = []
     last_error: Value = Value { kind: .Character,strings: [""] }
     classes: Map<str, ClassDef> = Map.new()
@@ -256,6 +259,7 @@ priv fn run_submission(mut s: Session, source: str, console: bool) -> Value fail
         index += 1
         defer unwind_internal(mut s.runtime,0)
         s.runtime.pending_trace.clear()
+        s.runtime.pending_signal_call = ""
         s.runtime.interrupts_suspended = false
         let caught_error = false
         let caught_by_option = false
@@ -405,7 +409,24 @@ priv fn force_promise(mut s: Runtime, id: u64, name: str, caller: u64) -> Value 
     result
 }
 
+// Some base symbols have binding state of their own. Install on first
+// access, including reflection, without forcing the delayed expression.
+priv fn ensure_base_binding(mut s: Runtime, key: str) fails { Error } {
+    if s.frames[2].locals.contains(key) { return }
+    if key==".TAOCP1997init" {
+        let roots = install_source(mut s,"function(seed) .Primitive('.TAOCP1997init')(seed)")?
+        let id = s.promises.len()
+        s.promises.push(Promise { node: roots[0], env: 2 })
+        s.frames[2].locals.insert(key.clone(),.Lazy(id))
+        s.captures += 1
+    } else if key==".Library.site" {
+        s.frames[2].locals.insert(key.clone(),.Active(Value {kind:.Builtin,strings:[".Library.site"]}))
+    } else { return }
+    let _ = s.frames[2].locked_bindings.insert(key.clone())
+}
+
 priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Value fails { Error, Jump } {
+    if name is ".TAOCP1997init" | ".Library.site" { ensure_base_binding(mut s,name)? }
     let scope = env
     while locate_binding(s, scope, name) is .Some(frame) {
         let .Some(binding) = s.frames[frame].locals.lookup(name) else { break }
@@ -428,7 +449,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
     }
     if name is ".handleSimpleError" | "suppressWarnings" | "suppressMessages" { return install_condition_helper(mut s,name)? }
     if name is "prmatrix" | "print.table" | "print.data.frame" | "print.function" | "print.noquote" { return install_print_method(mut s,name)? }
-    if name is "%||%" | "alist" | "simplify2array" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
+    if name is "provideDimnames" | ".difftime" | "%||%" | "alist" | "simplify2array" | "sQuote" | "dQuote" | "dput" | "try" | "close" | "close.connection" | "close.txtProgressBar" | "quantile" | "quantile.default" | "trace" | "untrace" { return install_base_wrapper(mut s,name)? }
     if name == "callCC" { return install_call_cc(mut s)? }
     if name == "close.winProgressBar" { return install_base_wrapper(mut s,name)? }
     if name == "difftime" { return install_difftime(mut s)? }
@@ -439,7 +460,7 @@ priv fn lookup_symbol(mut s: Runtime, env: u64, name: str, callable: bool) -> Va
         let utils_ns = package_load(mut s, "utils", paths)?
         return lookup_symbol(mut s, utils_ns.scope, "data", false)?
     }
-    if name is "getSrcLocation" | "getSrcDirectory" | "citation" | "bibentry" | "person" | "strcapture" | "ls.str" | "lsf.str" | "relist" | "as.relistable" | "is.relistable" | "example" | "prompt" {
+    if name is "getSrcLocation" | "getSrcDirectory" | "citation" | "bibentry" | "person" | "strcapture" | "relist" | "as.relistable" | "is.relistable" | "example" | "prompt" {
         package_library_setup(mut s)?
         let paths = s.lib_paths.clone()
         let utils_ns = package_load(mut s, "utils", paths)?

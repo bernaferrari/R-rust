@@ -74,6 +74,22 @@ priv fn lag_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
                 for i in 0..rows { indices.push(col*n+i+width-1-lag) }
             }
         }
+    } else if name=="toeplitz" && argument(names,"r",1) is .Some(k) && args[k].kind!=.Null {
+        let r = args[k]
+        rows=x.len()
+        cols=r.len()
+        let _=stat_product(rows,cols)?
+        let kind=common_type(x.kind,r.kind)
+        let left=coerce_vector(x,kind)
+        let right=coerce_vector(r,kind)
+        let out=Value { kind,dim:[rows,cols] }
+        for j in 0..cols {
+            for i in 0..rows {
+                if i>=j { append_element(mut out,left,i-j) }
+                else { append_element(mut out,right,j-i) }
+            }
+        }
+        return out
     } else if name == "toeplitz2" {
         cols = checked_count(math_arg(args,names,"n",1,-1.0)?)?
         if cols == 0 || cols > x.len() { fail Error { message: "invalid number of columns" } }

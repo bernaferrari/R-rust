@@ -212,7 +212,7 @@ priv fn tools_routine(mut s: Runtime, spec: RoutineSpec, args: Vec<Value>, names
         "parseLatex" => {
             let src = a[0]
             let text = if src.kind == .Character { std.text.join(src.strings, "\n") } else { "" }
-            return parse_markup_tree(text, "LaTeX", "latex_tag")
+            return latex_document(text)?
         }
         _ => fail Error { message: "unknown tools routine '$key'" }
     }

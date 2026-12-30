@@ -1,0 +1,201 @@
+namespace rblood
+
+// A per-session, display-independent Tcl command interpreter. Widget
+// paths form a tree. Geometry managers own ordered child lists, distinct
+// from the lifetime of a window. No host display or event loop is opened.
+priv const TCL_COMPAT: str = "8.6"
+priv struct GuestTcl {
+    service: bool = true
+    variables: Map<str,str> = Map.new()
+    widgets: Map<str,GuestTkWindow> = Map.new()
+}
+priv struct GuestTkWindow {
+    kind: str
+    scope: u64
+    next: u64 = 0
+    children: Vec<str> = []
+    manager: str = ""
+    options: Map<str,str> = Map.new()
+}
+
+priv fn tcl_exports() -> Vec<str> {
+    ["tcl","tclVersion","tclServiceMode","tktoplevel","tkwidget","tklabel","tkframe","tkbutton","tkentry",
+     "tkdestroy","tkwinfo","is.tkwin","tkpack","tkgrid","tkplace","tkpack.child","tkgrid.child","tkplace.child",
+     "tkpack.slaves","tkgrid.slaves","tkplace.slaves","tkpack.forget","tkgrid.forget","tkplace.forget"]
+}
+
+priv fn tcl_result(text: str) -> Value {
+    Value { kind:.Character,classes:["tclObj"],strings:[text.clone()] }
+}
+
+priv fn tcl_path(x: Value) -> str fails { Error } {
+    if x.classes.contains("tkwin") { return model_field(x,"ID")?.text(0) }
+    if x.kind==.Character && x.len()==1 && !x.is_na(0) { return x.text(0) }
+    fail Error { message:"invalid Tk window path" }
+}
+
+priv fn tk_handle(path: str, scope: u64) -> Value {
+    Value { kind:.List,classes:["tkwin"],names:["ID","env"],items:[string(path),Value { kind:.Environment,id:scope }] }
+}
+
+priv fn tk_create(mut s: Runtime, parent: str, kind: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let .Some(owner) = s.tcl.widgets.lookup(parent) else { fail Error { message:"bad window path name '$parent'" } }
+    owner.next+=1
+    let path = if parent=="." { ".${owner.next}" } else { "$parent.${owner.next}" }
+    let scope = s.frames.len()
+    s.frames.push(Frame { parent:.Some(1) })
+    s.captures+=1
+    let window = GuestTkWindow { kind:kind.clone(),scope }
+    for i in 0..args.len() {
+        let key=names.get_cloned(i) ?? ""
+        if !key.is_empty() && key!="parent" && key!="type" && args[i].len()>0 {
+            window.options.insert(key.clone(),args[i].text(0))
+        }
+    }
+    let handle=tk_handle(path,scope)
+    store_local(mut s,scope,"num.subwin",integer(0))?
+    store_local(mut s,scope,"parent",tk_handle(parent,owner.scope))?
+    store_local(mut s,owner.scope,"num.subwin",number(owner.next.to_f64()))?
+    store_local(mut s,owner.scope,path,handle.clone())?
+    owner.children.push(path.clone())
+    s.tcl.widgets.insert(parent.clone(),move owner)
+    s.tcl.widgets.insert(path.clone(),move window)
+    handle
+}
+
+priv fn tk_remove(mut s: Runtime,path: str) fails { Error } {
+    if path=="." { fail Error { message:"cannot destroy the interpreter root" } }
+    let .Some(window)=s.tcl.widgets.lookup(path) else { fail Error { message:"bad window path name '$path'" } }
+    let parent = plain_binding(s,window.scope,"parent") ?? Value {}
+    let id=tcl_path(parent)?
+    if s.tcl.widgets.lookup(id) is .Some(owner) {
+        if (try owner.children.index_of(path)) is .Ok(i) { let _ = owner.children.remove(i) ?? "" }
+        let _=s.frames[owner.scope].locals.remove(path)
+        s.tcl.widgets.insert(id.clone(),move owner)
+    }
+    let pending: Vec<str> = [path.clone()]
+    while !pending.is_empty() {
+        let key = pending.pop() ?? ""
+        if s.tcl.widgets.lookup(key) is .Some(item) {
+            pending.append_cloned(item.children)
+            let _=s.tcl.widgets.remove(key)
+        }
+    }
+}
+
+priv fn tk_geometry(mut s: Runtime, manager: str, action: str,args: Vec<Value>,names: Vec<str>,start: u64) -> Value fails { Error } {
+    if args.len()<=start { fail Error { message:"missing Tk window" } }
+    if action is "child" | "children" | "slaves" {
+        let path=tcl_path(args[start])?
+        let .Some(owner)=s.tcl.widgets.lookup(path) else { fail Error { message:"bad window path name '$path'" } }
+        let paths: Vec<str> = []
+        for child in owner.children {
+            if s.tcl.widgets.get_view(child) is .Some(item) && (manager=="winfo" || item.manager==manager) {
+                paths.push(child.clone())
+            }
+        }
+        return tcl_result(std.text.join(paths," "))
+    }
+    if !(action is "configure" | "forget") { fail Error { message:"unsupported Tk geometry operation '$action'" } }
+    for i in start..args.len() {
+        if !(names.get_cloned(i) ?? "").is_empty() { continue }
+        let path=tcl_path(args[i])?
+        let .Some(item)=s.tcl.widgets.lookup(path) else { fail Error { message:"bad window path name '$path'" } }
+        if action=="configure" {
+            if item.kind=="toplevel" { fail Error { message:"cannot manage a top-level window" } }
+            item.manager=manager.clone()
+            for j in start..args.len() {
+                let key=names.get_cloned(j) ?? ""
+                if !key.is_empty() && args[j].len()>0 { item.options.insert(key.clone(),args[j].text(0)) }
+            }
+        } else if item.manager==manager { item.manager="" }
+        s.tcl.widgets.insert(path.clone(),move item)
+    }
+    tcl_result("")
+}
+
+priv fn tcl_command(mut s: Runtime,env: u64,name: str,args: Vec<Value>,names: Vec<str>) -> Value fails { Error, Jump } {
+    if name=="tclVersion" { return string(if io_flag(args,names,"with_patchlevel",0,false) { "$TCL_COMPAT.0" } else { TCL_COMPAT }) }
+    if name=="tclServiceMode" {
+        let previous=s.tcl.service
+        if !args.is_empty() && args[0].kind!=.Null { s.tcl.service=condition_true(args[0])? }
+        return logical(previous)
+    }
+    if name=="is.tkwin" { return logical(!args.is_empty() && args[0].classes.contains("tkwin")) }
+    if !s.tcl.widgets.contains(".") {
+        let scope=s.frames.len()
+        s.frames.push(Frame { parent:.Some(1) })
+        s.captures+=1
+        s.tcl.widgets.insert(".",GuestTkWindow { kind:"root",scope })
+    }
+    if name is "tktoplevel" | "tkwidget" | "tklabel" | "tkframe" | "tkbutton" | "tkentry" {
+        let parent=if argument(names,"parent",0) is .Some(k) { tcl_path(args[k])? } else { "." }
+        let kind=if name=="tkwidget" { io_string(args,names,"type",1,"") } else { name[2..name.len()].clone() }
+        if kind.is_empty() { fail Error { message:"missing Tk widget type" } }
+        return tk_create(mut s,parent,kind,args,names)?
+    }
+    if args.is_empty() { fail Error { message:"missing Tcl arguments" } }
+    let cmd=if name=="tcl" { args[0].text(0) } else { name[2..name.len()].clone() }
+    let start:u64=if name=="tcl" { 1 } else { 0 }
+    if start>=args.len() { fail Error { message:"wrong number of Tcl arguments" } }
+    if cmd=="destroy" {
+        for i in start..args.len() { tk_remove(mut s,tcl_path(args[i])?)? }
+        s.visible=false
+        return Value {}
+    }
+    if cmd is "set" | "unset" {
+        let key=args[start].text(0)
+        if cmd=="unset" { let _=s.tcl.variables.remove(key); return tcl_result("") }
+        if args.len()>start+1 { s.tcl.variables.insert(key.clone(),args[start+1].text(0)) }
+        let .Some(text)=s.tcl.variables.lookup(key) else { fail Error { message:"no such Tcl variable '$key'" } }
+        return tcl_result(text)
+    }
+    if cmd=="info" {
+        if args[start].text(0)=="tclversion" { return tcl_result(TCL_COMPAT) }
+        if args[start].text(0)=="patchlevel" { return tcl_result("$TCL_COMPAT.0") }
+    }
+    if cmd=="winfo" && args.len()>start+1 {
+        let op=args[start].text(0)
+        let path=tcl_path(args[start+1])?
+        if op=="exists" { return tcl_result(if s.tcl.widgets.contains(path) { "1" } else { "0" }) }
+        if op=="children" { return tk_geometry(mut s,cmd,op,args,names,start+1)? }
+        if s.tcl.widgets.lookup(path) is .Some(widget) {
+            if op=="manager" { return tcl_result(widget.manager) }
+            if op=="class" { return tcl_result(widget.kind) }
+        }
+    }
+    let pieces: Vec<str> = []
+    for field in cmd.split(".") { pieces.push(field.clone()) }
+    let manager=pieces.get_cloned(0) ?? ""
+    if !(manager is "pack" | "grid" | "place") { fail Error { message:"unsupported Tcl command '$cmd'" } }
+    let action=pieces.get_cloned(1) ?? "configure"
+    if name=="tcl" && args[start].kind==.Character && !args[start].text(0).starts_with(".") {
+        action=args[start].text(0)
+        start+=1
+    }
+    if action=="slaves" && name!="tcl" {
+        let replacement="tk${manager}.child"
+        let msg="'$name' is deprecated.\nUse '$replacement' instead."
+        let site=s.current_call
+        let call=condition_origin(mut s,env,site)?
+        let cond=simple_condition("warning",string(msg),call.clone())
+        cond.classes=["deprecatedWarning","warning","condition"]
+        model_add(mut cond,"old",string(name))
+        model_add(mut cond,"new",string(replacement))
+        model_add(mut cond,"package",string("tcltk"))
+        signal_resumable(mut s,cond,true,msg,call,false)?
+    }
+    tk_geometry(mut s,manager,action,args,names,start)?
+}
+
+test "headless Tcl commands track service mode, live widget ancestry and geometry" {
+    let s=Session.new()
+    let _=s.run(std.text.join([
+        "library(tcltk); before <- tclServiceMode(FALSE); stopifnot(!tclServiceMode())\n",
+        "top <- tktoplevel(); w <- tklabel(top, text='Example'); tkpack(w)\n",
+        "stopifnot(is.tkwin(w), as.character(tkpack.child(top)) == w$$ID)\n",
+        "warning <- tryCatch(tkpack.slaves(top),warning=identity)\n",
+        "stopifnot(inherits(warning,'deprecatedWarning'),identical(warning$$new,'tkpack.child'))\n",
+        "tkpack.forget(w); stopifnot(as.character(tkpack.child(top)) == '')\n",
+        "tkdestroy(top); stopifnot(as.character(tkwinfo('exists', w)) == '0'); tclServiceMode(before)\n"],""))?
+}

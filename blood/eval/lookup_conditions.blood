@@ -9,6 +9,7 @@ priv enum LookupFailure {
     Missing
     GetMissing
     BytecodeMissing
+    NativeMissing
 }
 
 priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) -> Value fails { Error, Jump } {
@@ -19,7 +20,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
         _ => "any"
     }
     let message = match kind {
-        .Missing | .GetMissing | .BytecodeMissing => if key.is_empty() { "argument is missing, with no default" }
+        .Missing | .GetMissing | .BytecodeMissing | .NativeMissing => if key.is_empty() { "argument is missing, with no default" }
             else { "argument \"$key\" is missing, with no default" }
         .Function => "could not find function \"$key\""
         _ => if mode == "any" { "object '$key' not found" }
@@ -32,7 +33,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
     }
     let location = condition_origin(mut s,env,site)?
     let classes: Vec<str> = match kind {
-        .BytecodeMissing => ["getvarError","missingArgError","error","condition"]
+        .BytecodeMissing | .NativeMissing => ["getvarError","missingArgError","error","condition"]
         .Missing => ["evalError","missingArgError","error","condition"]
         .GetMissing => ["getMissingError","missingArgError","error","condition"]
         .Function => ["functionNotFoundError","objectNotFoundError","error","condition"]
@@ -41,7 +42,7 @@ priv fn lookup_failure(mut s: Runtime, env: u64, key: str, kind: LookupFailure) 
     let name = if key.is_empty() { Value {} } else { symbol(key) }
     let cond = Value { kind: .List,classes,names: ["message","call","name"],
         items: [string(message),location.clone(),move name] }
-    if !(kind is .Missing | .GetMissing | .BytecodeMissing) {
+    if !(kind is .Missing | .GetMissing | .BytecodeMissing | .NativeMissing) {
         cond.names.push("mode")
         cond.items.push(string(mode))
     }

@@ -82,10 +82,29 @@ priv fn enter_closure(mut s: Runtime, caller: u64, id: u64, actuals: Vec<Actual>
                 }
                 function_id = request.fun.id
                 args = collect_actuals(mut s,request.scope,call)?
+                // Direct formal references must retain the original promise
+                // so substitute() sees the caller's expression and a missing
+                // argument can trigger the destination's default.
+                for item in mut args {
+                    let p=s.promises[item.promise]
+                    if p.env!=request.scope || p.node>=s.code.len() { continue }
+                    let expr=s.code[p.node]
+                    if expr.kind is .Symbol | .Quoted && s.frames[request.scope].locals.lookup(expr.text) is .Some(.Lazy(id)) {
+                        let upstream=s.promises[id]
+                        if !upstream.absent || (upstream.node<s.code.len() && s.code[upstream.node].kind==.Missing) {
+                            item.promise=id
+                        }
+                    }
+                }
                 continue
             }
             _ => ?
         }
         return transfer
     }
+}
+
+test "tail transfer preserves syntax and missing defaults" {
+    let s=Session.new()
+    let _ = s.run("f<-function(x)Tailcall(function(y)substitute(y),x); g<-function(x)Tailcall(function(y=5)y,x);d<-function(x=6)Tailcall(function(y)y,x);stopifnot(identical(f(1+2),quote(1+2)),g()==5,d()==6)")?
 }

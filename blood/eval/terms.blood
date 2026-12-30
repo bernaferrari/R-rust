@@ -12,9 +12,28 @@ priv struct Terms {
     dots: Vec<str> = []
 }
 
+// Formula variables compare logical, integer and real constants on one
+// numeric scale. Complex constants are never merged by terms.formula.
+priv fn term_matches(a: Value,b: Value) -> bool {
+    if a.kind==.Complex || b.kind==.Complex { return false }
+    if a.is_numeric() && b.is_numeric() && a.len()==1 && b.len()==1 {
+        if a.is_na(0) || b.is_na(0) { return a.is_na(0) && b.is_na(0) }
+        if a.is_nan(0) || b.is_nan(0) { return a.is_nan(0) && b.is_nan(0) }
+        return a.numeric_at(0)==b.numeric_at(0)
+    }
+    if a.kind==.Language && b.kind==.Language {
+        if a.names!=b.names || a.items.len()!=b.items.len() { return false }
+        for i in 0..a.items.len() { if !term_matches(a.items[i],b.items[i]) { return false } }
+        return true
+    }
+    same_value(a,b)
+}
+
 priv fn term_variable(mut terms: Terms, expr: Value) -> u64 {
     let label = deparse_value(expr)
-    if (try terms.labels.index_of(label)) is .Ok(i) { return i }
+    for i in 0..terms.predictors.len() {
+        if term_matches(terms.predictors[i],expr) { return i }
+    }
     let i = terms.labels.len()
     terms.labels.push(move label)
     terms.predictors.push(expr.clone())
@@ -152,6 +171,16 @@ priv fn term_object(formula: Value, terms: Terms) -> Value fails { Error } {
         variables.push(terms.predictors[j].clone())
         rows.push(terms.labels[j].clone())
     }
+    if !terms.offsets.is_empty() {
+        let indices=Value {kind:.Integer}
+        for expr in terms.offsets {
+            let offset=as_call([symbol("offset"),expr.clone()],[])?
+            rows.push(deparse_value(offset))
+            variables.push(move offset)
+            indices.nums.push(rows.len().to_f64())
+        }
+        result.attrs.insert("offset",move indices)
+    }
     let factors = Value { kind: .Integer, dim: [rows.len(),terms.groups.len()] }
     for group in terms.groups {
         labels.strings.push(term_name(terms,group))
@@ -160,6 +189,7 @@ priv fn term_object(formula: Value, terms: Terms) -> Value fails { Error } {
         for j in 0..terms.labels.len() {
             factors.nums.push(if group.contains(j) { factor_code(terms,group,j).to_f64() } else { 0.0 })
         }
+        for _ in terms.offsets { factors.nums.push(0.0) }
     }
     label_matrix(mut factors,move rows,labels.strings.clone())
     result.attrs.insert("variables",as_call(move variables,[])?)
@@ -214,15 +244,19 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
         }
         return scope_candidates(current,other,name == "add.scope")
     }
-    let dropping = name == "drop.terms" && args.len() > 1
+    let dropping=argument(names,"dropx",1)
+    let keep_response=name=="simplify" || (name=="drop.terms" && io_flag(args,names,"keep.response",2,false))
+    if name=="drop.terms" && keep_response && (dropping.is_none() || (dropping is .Some(k) && args[k].len()==0)) {
+        return formula.clone()
+    }
     let rhs = Value {}
     for i in 0..terms.groups.len() {
-        if dropping {
+        if name=="drop.terms" && dropping is .Some(k) {
             let target = (i+1).to_f64()
-            if args[1].sequence is .Some(seq) {
+            if args[k].sequence is .Some(seq) {
                 let at = (target-seq.first)*seq.step
                 if at >= 0.0 && at < seq.count.to_f64() && at.trunc() == at { continue }
-            } else if args[1].nums.contains(target) { continue }
+            } else if args[k].nums.contains(target) { continue }
         }
         let item = Value {}
         for j in terms.groups[i] {
@@ -232,10 +266,17 @@ priv fn edit_terms(name: str, formula: Value, terms: Terms, args: Vec<Value>, na
         if rhs.kind == .Null { rhs = move item }
         else { rhs = as_call([symbol("+"),rhs.clone(),item],[])? }
     }
-    if rhs.kind == .Null { rhs = number(if terms.intercept { 1.0 } else { 0.0 }) }
+    for expr in terms.offsets {
+        let item=as_call([symbol("offset"),expr.clone()],[])?
+        if rhs.kind==.Null { rhs=move item }
+        else { rhs=as_call([symbol("+"),rhs.clone(),item],[])? }
+    }
+    if rhs.kind == .Null {
+        rhs = if terms.intercept { number(1.0) } else { as_call([symbol("-"),number(1.0)],[])? }
+    }
     else if !terms.intercept { rhs = as_call([symbol("-"),rhs.clone(),number(1.0)],[])? }
     let items: Vec<Value> = [symbol("~")]
-    if name == "drop.terms" && formula.items.len() == 3 && io_flag(args,names,"keep.response",2,false) {
+    if formula.items.len()==3 && keep_response {
         items.push(formula.items[1].clone())
     }
     items.push(move rhs)
@@ -434,4 +475,19 @@ priv fn expand_frame(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>
         }
     }
     frame
+}
+
+test "formula subsetting keeps responses and remaps offset metadata" {
+    let s=Session.new()
+    let _ = s.run("tt <- terms(y ~ a + b + offset(h)); a <- drop.terms(tt,1);b <- tt[2]; stopifnot(formula(a)==(~ b + offset(h)),formula(b)==(y~b+offset(h)), identical(attr(a,'offset'),2L),identical(attr(b,'offset'),3L),identical(drop.terms(tt,keep.response=TRUE),tt))")?
+}
+
+test "terms with no retained variables and named specials" {
+    let s=Session.new()
+    let _ = s.run("f <- y ~ x + z(q);tt <- terms(f,specials='z');stopifnot(identical(attr(tt,'specials'),pairlist(z=3L)), identical(reformulate(character()),~1),identical(drop.terms(terms(y~w-1),1),terms(~ -1)))")?
+}
+
+test "formula terms share equivalent numeric constants and keep complex occurrences distinct" {
+    let s=Session.new()
+    let _=s.run("v <- attr(terms(~f(FALSE)+f(0L)+g(NA)+g(NA_integer_)), 'variables'); stopifnot(identical(v,quote(list(f(FALSE),g(NA)))), length(attr(terms(~g(0i)+g(0i)),'variables'))==3L)")?
 }

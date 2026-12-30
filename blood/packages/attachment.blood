@@ -120,6 +120,17 @@ priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: 
     let pkg = package_name(s,args[j])?
     let silent = io_flag(args,names,"quietly",std.u64.MAX,false)
     let flag = name != "library" || io_flag(args,names,"logical.return",std.u64.MAX,false)
+    let op = ""
+    let required = ""
+    if name=="requireNamespace" && argument(names,"versionCheck",std.u64.MAX) is .Some(i) && args[i].kind!=.Null {
+        let check = args[i]
+        let .Ok(oi) = try check.names.index_of("op") else { fail Error {message:"invalid version specification"} }
+        let .Ok(vi) = try check.names.index_of("version") else { fail Error {message:"invalid version specification"} }
+        if check.kind!=.List || check.items[oi].len()!=1 || check.items[vi].len()!=1 { fail Error {message:"invalid version specification"} }
+        op = check.items[oi].text(0)
+        let version = check.items[vi]
+        required = if version.kind==.Character { version.text(0) } else { package_version_text(version)?.text(0) }
+    }
     let ns = package_load(mut s,pkg,paths) catch {
         Error { message,call } => {
             if !flag { fail Error { message,call } }
@@ -128,6 +139,11 @@ priv fn package_attach_call(mut s: Runtime, name: str, args: Vec<Value>, names: 
             return logical(false)
         }
         _ => ?
+    }
+    if !op.is_empty() && !package_version_satisfies(ns.version,op,required)? {
+        if !silent { signal(mut s,"message","namespace '$pkg' ${ns.version} is loaded, but $op $required is required")? }
+        s.visible = false
+        return logical(false)
     }
     if name != "requireNamespace" {
         let already_attached = false

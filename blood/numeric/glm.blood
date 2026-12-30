@@ -5,6 +5,7 @@ namespace rblood
 priv fn family_link_symbol(family: str, link: str) -> bool {
     match family {
         "binomial" | "quasibinomial" => link is "logit" | "probit" | "cloglog" | "cauchit" | "log"
+        "quasi" => link is "identity" | "log" | "inverse" | "logit" | "sqrt" | "probit" | "cloglog"
         "gaussian" | "Gamma" => link is "identity" | "log" | "inverse"
         "poisson" | "quasipoisson" => link is "log" | "identity" | "sqrt"
         _ => false
@@ -13,7 +14,7 @@ priv fn family_link_symbol(family: str, link: str) -> bool {
 
 priv fn glm_family(name: str, link: str) -> Value fails { Error } {
     let standard = match name {
-        "gaussian" => "identity"
+        "quasi" | "gaussian" => "identity"
         "binomial" | "quasibinomial" => "logit"
         "poisson" | "quasipoisson" => "log"
         "Gamma" => "inverse"
@@ -153,6 +154,27 @@ priv fn glm_fit(x: Value, y: Value, family: Value, weights: Value, offset: Value
 // handling as lm.fit. The final QR describes the last working design, while
 // predictors, fitted values, and working residuals are on their own scales.
 priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value fails { Error } {
+    if family.kind==.List && model_field(family,"family")?.text(0)=="quasi" {
+        fail Error { message:"custom variance callbacks require an evaluation environment" }
+    }
+    let runtime = Runtime {}
+    glm_runtime_iterations(mut runtime,0,x,y,family,weights,offset,initial,control) catch {
+        Error { message,call } => fail Error { message,call }
+        _ => fail Error { message:"invalid model callback" }
+    }
+}
+
+priv fn quasi_deviance(mut s: Runtime, scope: u64, family: Value, y: Value, mu: Value, weights: Value) -> f64 fails { Error, Jump } {
+    let valid = invoke_values(mut s,scope,model_field(family,"validmu")?,[mu.clone()],[""])?
+    if valid.len()!=1 || valid.is_na(0) || valid.numeric_at(0)==0.0 { return std.f64.NAN }
+    let residuals = invoke_values(mut s,scope,model_field(family,"dev.resids")?,[y.clone(),mu.clone(),weights.clone()],["","",""])?
+    if !residuals.is_numeric() || residuals.len()!=y.len() { fail Error { message:"invalid deviance residuals" } }
+    let dev: f64 = 0.0
+    for i in 0..residuals.len() { dev += residuals.numeric_at(i) }
+    dev
+}
+
+priv fn glm_runtime_iterations(mut s: Runtime, scope: u64, x: Value, y: Value, family: Value, weights: Value, offset: Value, initial: GlmInitial, control: Value) -> Value fails { Error, Jump } {
     let maxit = checked_count(io_number(control.items,control.names,"maxit",1,25.0))?
     let epsilon = io_number(control.items,control.names,"epsilon",0,1e-8)
     let (n,p) = matrix_shape(x)?
@@ -173,6 +195,17 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
     let grouped = binomial && y.dim == [n,2] && y.len() == n*2
     if !grouped && y.len() != n { fail Error { message: "incompatible dimensions" } }
     let prior = model_vector(weights,n,1.0)?
+    let quasi = name=="quasi"
+    let custom_start = Value {}
+    if quasi && family.names.contains("initialize") {
+        let frame = data_mask(mut s,scope,Value { kind:.List,names:["y","weights","nobs"],items:[y.clone(),prior.clone(),integer(n.to_i64())] })?
+        let init = model_field(family,"initialize")?
+        if init.kind==.Expression {
+            for expr in init.items { let _ = eval_language(mut s,frame,expr)? }
+        } else { let _ = eval_language(mut s,frame,init)? }
+        custom_start = lookup_symbol(mut s,frame,"mustart",false)?
+        if !custom_start.is_numeric() || custom_start.len()!=n { fail Error { message:"invalid 'mustart'" } }
+    }
     let labels = if y.dim.len()==2 { axis_labels(y,0) } else { y.names.clone() }
     let response = Value { kind: .Double, names: labels.clone() }
     let mu = Value { kind: .Double, names: labels.clone() }
@@ -191,7 +224,14 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
         }
         if prior.nums[i] < 0.0 { fail Error { message: "negative weights not allowed" } }
         response.nums.push(v)
-        let generated = glm_start(name,v,prior.nums[i])?
+        let generated = if custom_start.len()==n { custom_start.numeric_at(i) }
+            else if quasi {
+                let variance = model_field(family,"varfun")?.text(0)
+                if variance=="mu" { glm_start("quasipoisson",v,prior.nums[i])? }
+                else if variance=="mu(1-mu)" { glm_start("quasibinomial",v,prior.nums[i])? }
+                else if variance is "mu^2" | "mu^3" { glm_start("Gamma",v,prior.nums[i])? }
+                else { v }
+            } else { glm_start(name,v,prior.nums[i])? }
         let linear = if initial.eta.kind != .Null { initial.eta.numeric_at(i) }
             else if previous.kind != .Null { glm_linear(x,previous,offsets,i) }
             else if initial.mu.kind != .Null { glm_link(link,initial.mu.numeric_at(i)) }
@@ -202,17 +242,20 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
         mu.nums.push(start)
         deviance += prior.nums[i]*unit_deviance(name,v,start)
     }
+    if quasi { deviance = quasi_deviance(mut s,scope,family,response,mu,prior)? }
     let fit = Value {}
     let converged = false
     let boundary = false
     let iterations: u64 = 0
     for step in 0..maxit {
+        let variances = if quasi { invoke_values(mut s,scope,model_field(family,"variance")?,[mu.clone()],[""])? } else { Value {} }
+        if quasi && (!variances.is_numeric() || variances.len()!=n) { fail Error { message:"invalid variance function" } }
         let working = Value { kind: .Double, names: labels.clone(), nums: Vec.with_capacity(n) }
         let precision = Value { kind: .Double, nums: Vec.with_capacity(n) }
         for i in 0..n {
             let m = mu.nums[i]
             let slope = glm_slope(link,eta.nums[i],m)
-            let var = glm_variance(name,m)
+            let var = if quasi { variances.numeric_at(i) } else { glm_variance(name,m) }
             if prior.nums[i] == 0.0 || slope == 0.0 {
                 working.nums.push(eta.nums[i])
                 precision.nums.push(0.0)
@@ -238,6 +281,7 @@ priv fn glm_iterations(x: Value, y: Value, family: Value, weights: Value, offset
                 mu.nums[i] = m
                 next_deviance += prior.nums[i]*unit_deviance(name,response.nums[i],m)
             }
+            if valid && quasi { next_deviance = quasi_deviance(mut s,scope,family,response,mu,prior)? }
             if valid && next_deviance.is_finite() { break }
             if previous.kind == .Null { fail Error { message: "no valid set of coefficients has been found: please supply starting values" } }
             if reductions >= maxit { fail Error { message: "cannot correct step size" } }
@@ -300,7 +344,9 @@ priv fn glm_builtin(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
         if name == "lm.wfit" { return weighted_lm_fit(args[0],args[1],w,offset)? }
         let family = if argument(names,"family",7) is .Some(i) { args[i].clone() } else { Value {} }
         let control = if argument(names,"control",8) is .Some(i) { args[i].clone() } else { Value {} }
-        return glm_iterations(args[0],args[1],family,w,offset,glm_initial(args,names,3),control)?
+        let design = args[0].clone()
+        if design.dim.is_empty() { design.dim=[design.len(),1] }
+        return glm_iterations(design,args[1],family,w,offset,glm_initial(args,names,3),control)?
     }
     let link = if args.is_empty() { "" } else if args[0].classes.contains("link-glm") {
         model_field(args[0],"name")?.text(0)
@@ -417,4 +463,9 @@ priv fn glm_residuals(fit: Value, args: Vec<Value>, names: Vec<str>) -> Value fa
         out.nums.push(z)
     }
     restore_excluded(fit,move out)?
+}
+
+test "quasi variance functions and explicit summary dispersion drive model fitting" {
+    let s=Session.new()
+    let _=s.run("x <- 1:6; y <- c(3,1,2,2,5,4); f <- glm(y~x,family=quasi(link='log',variance='mu')); g <- glm(y~x,family=quasipoisson());stopifnot(all.equal(coef(f),coef(g)),all.equal(vcov(summary(g,dispersion=1)),vcov(g,dispersion=1)))")?
 }

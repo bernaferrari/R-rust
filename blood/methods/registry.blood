@@ -42,7 +42,7 @@ priv struct FormalInvocation {
 
 priv fn is_formal_operation(name: str) -> bool {
     name is "signature" | "setGeneric" | "removeMethods" | "removeGeneric" | "getGeneric" | "isGeneric" | "getGenerics" |
-        "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "findMethods" |
+        "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "getMethodsForDispatch" | "findMethods" |
         "showMethods" | "standardGeneric" | "callNextMethod" | "callGeneric" | "setReplaceMethod" |
         "getReplaceMethod" | "removeReplaceMethod" | "setGroupGeneric" | "getGroup" | "getGroupMembers" |
         "isGroup" | ".cache_class" | ".class2" | "methods" | ".S3methods" | "chooseOpsMethod" | "isS3stdGeneric" | "isS3method"
@@ -201,6 +201,11 @@ priv fn install_generic(mut s: Runtime, env: u64, key: str, args: Vec<Value>, na
         g.signature = g.formals.clone()
         g.definition = Value { kind:.Builtin,strings:[key.clone()] }
         if is_builtin(key) { g.fallback=g.definition.clone() }
+        if key=="Ops" {
+            let array_ops = eval_text(mut s,2,"function(e1,e2) callGeneric(e1@.Data,e2@.Data)")?
+            let wrapped = method_value(g,["array","array"],array_ops)
+            g.entries.push(FormalMethod { classes:["array","array"],definition:move wrapped })
+        }
         if key is "norm" | "rcond" {
             let field = g.formals[1]
             let norm_def = eval_text(mut s, 2, "function(x, $field, ...) $key(x, $field = \"O\", ...)")?
@@ -303,10 +308,10 @@ priv fn conform_method(g: FormalGeneric, fields: Vec<str>, supplied: Vec<bool>, 
         if !(classes[j] is "ANY" | "missing") {
             fail Error { message:"formal argument '$field' omitted in the method definition cannot be in the signature" }
         }
-        // Only an explicitly supplied ANY constrains an omitted formal.
+        // Internal holes in a named signature identify missing arguments.
         // Trailing padding in the normalized signature stays unrestricted.
-        if supplied[j] {
-            classes[j] = "missing"
+        for k in j..supplied.len() {
+            if supplied[k] { classes[j]="missing"; break }
         }
     }
 }

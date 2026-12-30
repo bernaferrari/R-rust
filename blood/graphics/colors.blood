@@ -169,7 +169,15 @@ priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Ve
     if name == "palette.colors" {
         let palette = standard_palette()
         let count = checked_count(numeric_arg(args,names,"n",0,8.0))?
-        return Value { kind: .Character,strings: Vec.from_fn(count) { i => palette[i%8].clone() } }
+        let colors = Value { kind:.Character }
+        let alpha = argument(names,"alpha",2)
+        let explicit = if alpha is .Some(k) { args[k].kind!=.Null && args[k].len()>0 } else { false }
+        for i in 0..count {
+            let rgb = rgba(palette[i%palette.len()])?
+            let opacity = if explicit && alpha is .Some(k) { args[k].numeric_at(i%args[k].len()) } else { rgb[3] }
+            colors.strings.push(color_hex(rgb[0],rgb[1],rgb[2],opacity,explicit)?)
+        }
+        return colors
     }
     if args.is_empty() { fail Error { message: "missing color argument" } }
     if name == "is.raster" { return logical(args[0].classes.contains("raster")) }
@@ -256,8 +264,9 @@ priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Ve
     let start = numeric_arg(args,names,"start",if rainbow { 3 } else { 1 },if rainbow { 0.0 } else { 0.3 })
     let end = numeric_arg(args,names,"end",if rainbow { 4 } else { 2 },if rainbow { 1.0-1.0/n.to_f64() } else { 0.9 })
     let gamma = numeric_arg(args,names,"gamma",3,2.2)
-    let alpha = numeric_arg(args,names,"alpha",if rainbow { 5 } else { 4 },1.0)
-    let explicit = names.contains("alpha")
+    let alpha_pos = if rainbow { 5u64 } else { 4u64 }
+    let explicit = argument(names,"alpha",alpha_pos) is .Some(ai) && args[ai].kind!=.Null
+    let alpha = if explicit { numeric_arg(args,names,"alpha",alpha_pos,1.0) } else { 1.0 }
     for i in 0..n {
         let t = i.to_f64()/(n-1).to_f64().max(1.0)
         if rainbow { out.strings.push(hsv_color(start+(end-start)*t,numeric_arg(args,names,"s",1,1.0),numeric_arg(args,names,"v",2,1.0),alpha,explicit)?) }
@@ -267,4 +276,9 @@ priv fn color_builtin(mut device: Device, name: str, args: Vec<Value>, names: Ve
         }
     }
     out
+}
+
+test "palette colours default to RGB and add opacity only when supplied" {
+    let s=Session.new()
+    let _=s.run("stopifnot(identical(palette.colors(1),'#000000'), identical(palette.colors(3),palette.colors(3,alpha=NULL)), all(nchar(palette.colors(3,alpha=1))==9L))")?
 }

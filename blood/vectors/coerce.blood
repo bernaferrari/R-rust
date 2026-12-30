@@ -25,6 +25,7 @@ pub fn class_names(v: Value) -> Vec<str> {
     if !v.classes.is_empty() { return v.classes.clone() }
     if v.formal && v.s4 { return ["S4"] }
     if v.formal { return ["object"] }
+    if v.dots { return ["..."] }
     if v.pairlist { return ["pairlist"] }
     if v.dim.len() == 2 { return ["matrix", "array"] }
     if !v.dim.is_empty() { return ["array"] }
@@ -150,6 +151,14 @@ priv fn append_element(mut out: Value, v: Value, i: u64) {
         append_element(mut out, v.items[i], 0)
         return
     }
+    if out.kind==.Complex && v.kind==.Character {
+        if parse_table_complex(v.text(i),".") is .Some(parts) {
+            let (real,imag)=parts
+            out.nums.push(real)
+            out.imag.push(imag)
+            return
+        }
+    }
     let n = if v.kind is .Character {
         let s = v.text(i).trim()
         if out.kind is .Logical {
@@ -204,7 +213,13 @@ priv fn coerce_vector(v: Value, kind: Type) -> Value {
     for i in 0..v.len() {
         if kind is .Character && v.classes.contains("factor") && !v.is_na(i) {
             if is_missing_level(v, i) { append_na(mut out) }
-            else { out.strings.push(factor_label(v, i)) }
+            else {
+                out.strings.push(factor_label(v,i))
+                let code=v.nums[i]
+                if code>=1.0 && code<=v.level_raw.len().to_f64() && !v.level_raw[code.to_u64()-1].is_empty() {
+                    set_raw_slot(mut out,i,v.level_raw[code.to_u64()-1])
+                }
+            }
         } else {
             append_element(mut out, v, i)
         }
@@ -407,4 +422,9 @@ priv fn complex_vector(args: Vec<Value>, names: Vec<str>) -> Value fails { Error
         out.imag.push(u * v.sin())
     }
     out
+}
+
+test "complex strings distinguish exponent signs from imaginary separators" {
+    let s=Session.new()
+    let _ = s.run("z <- c(100+1e9i,1e-2-1e-5i);stopifnot(all(as.complex(as.character(z))==z),identical(4i,as.complex('+4.i')));tools::assertWarning(as.complex('12irene'))")?
 }

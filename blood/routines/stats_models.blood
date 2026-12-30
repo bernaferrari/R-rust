@@ -484,7 +484,9 @@ priv fn symbolic_deriv_routine(mut s: Runtime, env: u64, expr: Value, namevec: V
         let parsed = rblood.syntax.parse(block_src) catch { rblood.syntax.Error { message, .. } => fail Error { message } }
         let roots = install_program(mut s, move parsed)
         let body_lang = quoted(mut s, env, roots[0], "quote", 0)?
-        let target_env = if rho.kind == .Environment { rho.id } else { env }
+        // A generated derivative uses the global frame. Only a supplied
+        // closure above captures its own lexical bindings.
+        let target_env: u64 = if rho.kind == .Environment { rho.id } else { 0 }
         return build_function(mut s, target_env, params, body_lang)?
     }
     let src = "expression($block_src)"
@@ -576,4 +578,9 @@ priv fn update_formula_pair(old: Value, new_f: Value) -> Value fails { Error } {
     }
     if new_f.kind == .Language && new_f.items.len() >= 2 { return new_f.clone() }
     old.clone()
+}
+
+test "generated derivatives use the global frame and templates retain their lexical frame" {
+    let s = Session.new()
+    let _ = s.run("ff <- ~sin(x); f <- function(x) {}; local({ g <- function(x) {}; stopifnot(all.equal(deriv(ff,'x',TRUE), deriv(ff,'x',f)), identical(environment(deriv(ff,'x','x')),globalenv()), identical(environment(deriv(ff,'x',g)),environment(g))) })")?
 }

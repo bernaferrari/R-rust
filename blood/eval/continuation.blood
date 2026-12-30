@@ -43,6 +43,10 @@ priv fn install_base_wrapper(mut s: Runtime, name: str) -> Value fails { Error, 
         let condition = as_call([symbol("is.null"),symbol("x")],[])?
         let body = as_call([symbol("if"),move condition,symbol("y"),symbol("x")],[])?
         build_function(mut s,2,params,body)?
+    } else if name=="provideDimnames" {
+        eval_text(mut s,2,"function(x, sep='', base=list(LETTERS), unique=TRUE, use.names=FALSE) .Primitive('provideDimnames')(x,sep,base,unique,use.names)")?
+    } else if name==".difftime" {
+        eval_text(mut s,2,"function(xx, units, cl='difftime') .Primitive('.difftime')(xx,units,cl)")?
     } else if name == "simplify2array" {
         eval_text(mut s,2,"function(x, higher = TRUE, except = c(0L, 1L)) { if (!length(x)) return(x); n <- unique(lengths(x)); if (length(n) != 1L) return(x); .Primitive('simplify2array')(x, higher, except) }")?
     } else if name == "alist" {

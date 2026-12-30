@@ -1,0 +1,46 @@
+namespace rblood
+
+// Call FUN in preorder on the original nodes. Install transformed
+// children on the way back up. Keeping the traversal stack explicit
+// leaves room for user callbacks even on an unbalanced tree.
+priv fn dendrogram_apply(mut s: Runtime, env: u64, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if args.len()<2 || !args[0].classes.contains("dendrogram") { fail Error { message: "'X' is not a dendrogram" } }
+    let pending: Vec<Value> = [args[0].clone()]
+    let counts: Vec<u64> = [0]
+    let done: Vec<Value> = []
+    let tags: Vec<str> = [""]
+    for i in 2..args.len() { tags.push(names.get_cloned(i) ?? "") }
+    while !pending.is_empty() {
+        let node = pending.pop() ?? Value {}
+        let count = counts.pop() ?? 0
+        if count>0 {
+            let size = std.num.max(node.len(),count)
+            if size%count!=0 { signal(mut s,"warning","number of items to replace is not a multiple of replacement length")? }
+            let children: Vec<Value> = []
+            for _ in 0..count { children.push(done.pop() ?? Value {}) }
+            children.reverse()
+            for i in count..size { let copy = children[i%count].clone(); children.push(move copy) }
+            node.items = move children
+            done.push(move node)
+            continue
+        }
+        let forwarded: Vec<Value> = [node.clone()]
+        for i in 2..args.len() { forwarded.push(args[i].clone()) }
+        let out = invoke_values(mut s,env,args[1],forwarded,tags)?
+        if node.kind!=.List { done.push(move out); continue }
+        if out.kind!=.List { out = list_from_vector(out) }
+        if node.items.is_empty() { done.push(move out); continue }
+        counts.push(node.items.len())
+        pending.push(move out)
+        while !node.items.is_empty() {
+            pending.push(node.items.pop() ?? Value {})
+            counts.push(0)
+        }
+    }
+    done.pop() ?? Value {}
+}
+
+test "dendrapply visits original children in order and retains transformed attributes" {
+    let s=Session.new()
+    let _=s.run("d <- as.dendrogram(hclust(dist(1:4))); seen <- integer(); z <- dendrapply(d, function(x, tag) { seen <<- c(seen, attr(x,'members')); attr(x,'tag') <- tag; x },tag='node'); stopifnot(length(seen)==7,seen[1]==4,sum(seen==1)==4,identical(order.dendrogram(z),order.dendrogram(d)),identical(attr(z[[1]],'tag'),'node'))")?
+}

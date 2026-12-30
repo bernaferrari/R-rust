@@ -4,7 +4,7 @@ priv fn is_class_builtin(name: str) -> bool {
     is_formal_operation(name) || name is ".isDiagonal" | ".Matrix" | ".Diagonal" | ".sparseMatrix" | ".forceSymmetric" | "S3Part" | ".selectSuperClasses" | "cbind2" | "rbind2" | ".isMethodsDispatchOn" | "setClass" | "setClassUnion" | "setOldClass" | "setIs" | "setValidity" |
         "removeClass" | "isClass" | "getClass" | "getClassDef" | "getClasses" | "getSlots" | "getValidity" | "isClassDef" | "isClassUnion" | "getClassName" | "getClassPackage" | "selectSuperClasses" |
         "isVirtualClass" | "isSealedClass" | "sealClass" | "extends" | "showClass" | "representation" | "prototype" |
-        "new" | "initialize" | "is" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
+        "new" | "initialize" | "is" | "isa" | ".OBJSXP" | "isS4" | "asS4" | "asS3" | "validObject" | "slotNames" |
         "slot" | "slot<-" | "@" | "@<-" | ".hasSlot" | "getDataPart" | "setDataPart" | "setAs" | "as" | "as<-" | "canCoerce" | "show" | "packageSlot" | "packageSlot<-"
 }
 
@@ -203,6 +203,10 @@ priv fn validate_instance_tree(mut s: Runtime, env: u64, obj: Value, def: ClassD
 }
 
 priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
+    if name==".OBJSXP" {
+        if !args.is_empty() { fail Error { message:"unused argument" } }
+        return Value {kind:.List,formal:true}
+    }
     if name==".isDiagonal" {
         if args.is_empty() { fail Error { message:"missing matrix" } }
         let m=if args[0].s4 { unpack_matrix(args[0])? } else { args[0].clone() }
@@ -267,6 +271,18 @@ priv fn class_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, nam
             return default_primitive(mut s,env,kind,args,names)?
         }
         "setClass" => return register_class(mut s,env,args,names)?
+        "isa" => {
+            let slots = match_evaluated(["x","what"],args,names)?
+            let .Some(j) = slots[0] else { fail Error {message:"argument 'x' is missing, with no default"} }
+            let .Some(i) = slots[1] else { fail Error {message:"argument 'what' is missing, with no default"} }
+            let object = args[j]
+            if object.s4 { return logical(class_accepts(s,object,class_key(args[i]))) }
+            let actual = class_names(object)
+            for k in 0..args[i].len() {
+                if args[i].is_na(k) || !actual.contains(args[i].text(k)) { return logical(false) }
+            }
+            return logical(true)
+        }
         "isS4" => return logical(x.s4)
         "asS3" | "asS4" => {
             let value = x.clone()

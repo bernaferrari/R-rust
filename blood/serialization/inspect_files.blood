@@ -1,0 +1,45 @@
+namespace rblood
+
+// Inspect each stream independently. Only decode the envelope, never
+// install bindings or execute restoration hooks to decide a file's version.
+priv fn workspace_file_info(files: Files, input: Value) -> Value fails { Error } {
+    if input.kind!=.Character { fail Error { message:"invalid paths" } }
+    let paths=input.clone()
+    if paths.len()==1 && directory_exists(files,paths.text(0)) {
+        let root=paths.text(0)
+        let matches=guest_glob(files,Value { kind:.Character,strings:["$root/*.rda","$root/*.RData"] },false)?
+        paths.strings.clear()
+        for path in matches.strings { if !path.ends_with("/.RData") { paths.strings.push(path.clone()) } }
+    }
+    let size=Value { kind:.Double }
+    let ascii=Value { kind:.Logical }
+    let compression=Value { kind:.Character }
+    let version=Value { kind:.Integer }
+    for path in paths.strings {
+        let .Some(i)=entry_id(files,path) else {
+            append_na(mut size);append_na(mut ascii);append_na(mut compression);append_na(mut version)
+            continue
+        }
+        let bytes=files.entries[i].bytes
+        size.nums.push(bytes.len().to_f64())
+        let method=if bytes.len()>=2 && bytes[0]==31 && bytes[1]==139 { "gzip" }
+            else if bytes.len()>=3 && bytes[0]==66 && bytes[1]==90 && bytes[2]==104 { "bzip2" }
+            else if bytes.len()>=6 && get_word(bytes,0,6,false)==0x005a587a37fd { "xz" }
+            else if bytes.len()>=4 && bytes[0]=='R' && bytes[1]=='D' { "none" } else { "unknown" }
+        compression.strings.push(method.clone())
+        let data=if method=="bzip2" { decompress_bzip2(bytes,MAX_LENGTH)? }
+            else if method is "gzip" | "xz" { decompress_input(bytes)? } else { bytes.clone() }
+        if data.len()>=4 && data[0]=='R' && data[1]=='D' && (data[2] is 'A' | 'B' | 'X') && data[3]>='1' && data[3]<='9' {
+            ascii.nums.push(math_truth(data[2]=='A'))
+            version.nums.push((data[3]-'0').to_f64())
+        } else { append_na(mut ascii);append_na(mut version) }
+    }
+    let out=Value { kind:.List,classes:["data.frame"],names:["size","ASCII","compress","version"],items:[size,ascii,compression,version] }
+    out.attrs.insert("row.names",paths)
+    out
+}
+
+test "workspace inspection tracks version and compression per file" {
+    let s=Session.new()
+    let _=s.run("x<-1;save(x,file='a.rda',version=2,compress=FALSE);save(x,file='b.rda',version=3);z<-tools::checkRdaFiles(c('a.rda','b.rda','missing'));stopifnot(identical(z$$version,c(2L,3L,NA_integer_)),z$$compress[1]=='none',is.na(z$$size[3]))")?
+}

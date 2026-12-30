@@ -28,11 +28,13 @@ priv fn row_numbers(n: u64) -> Value {
 priv fn table_to_data_frame(x: Value) -> Value fails { Error } {
     let total = x.len()
     let dims: Vec<u64> = if x.dim.is_empty() { [total] } else { x.dim.clone() }
+    if matrix_count(dims)?!=total { fail Error {message:"invalid table dimensions"} }
     let dn = x.attrs.lookup("dimnames") ?? Value {}
     let out = Value { kind: .List, classes: ["data.frame"] }
     let stride: u64 = 1
     for d in 0..dims.len() {
         let extent = dims[d]
+        if extent>MAX_LENGTH { fail Error {message:"too many table levels"} }
         let raw_name = dn.names.get_cloned(d) ?? ""
         let col_name = if raw_name.is_empty() { "Var${d + 1}" } else { raw_name }
         let levels: Vec<str> = if d < dn.items.len() && dn.items[d].kind == .Character && dn.items[d].len() == extent {
@@ -40,14 +42,23 @@ priv fn table_to_data_frame(x: Value) -> Value fails { Error } {
         } else {
             Vec.from_fn<str>(extent) { k => "${k + 1}" }
         }
-        let nums: Vec<f64> = Vec.with_capacity(total)
+        // Table margins may include an actual NA axis entry. Omit it
+        // from the factor levels and remap every subsequent rank.
+        let factor=Value {kind:.Integer,classes:["factor"],nums:Vec.with_capacity(total)}
+        let codes:Vec<u64> = []
+        for j in 0..levels.len() {
+            if d<dn.items.len() && dn.items[d].is_na(j) { codes.push(0); continue }
+            factor.levels.push(levels[j].clone())
+            codes.push(factor.levels.len())
+        }
         for idx in 0..total {
-            let code = if extent == 0 { 0 } else { ((idx / stride) % extent) + 1 }
-            nums.push(code.to_f64())
+            let code=codes[(idx/stride)%extent]
+            if code==0 { factor.mark_na(idx) }
+            factor.nums.push(code.to_f64())
         }
         out.names.push(col_name)
-        out.items.push(Value { kind: .Integer, classes: ["factor"], levels, nums })
-        stride *= extent
+        out.items.push(move factor)
+        if total!=0 { stride *= extent }
     }
     let freq = Value { kind: x.kind, nums: x.nums.clone(), imag: x.imag.clone(), strings: x.strings.clone(), bytes: x.bytes.clone(), na: x.na.clone() }
     out.names.push("Freq")
@@ -128,7 +139,7 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
                 let col_name = if inner.is_empty() { "X${j + 1}" } else { inner }
                 frame.names.push(if name.is_empty() { col_name } else { "$name.$col_name" })
                 let item = args[i].items[j].clone()
-                n = std.num.max(n, item.len())
+                n = std.num.max(n, item.dim.get_cloned(0) ?? item.len())
                 frame.items.push(move item)
             }
             continue
@@ -147,6 +158,10 @@ priv fn data_frame_raw(args: Vec<Value>, names: Vec<str>, accept_controls: bool)
                 frame.items.push(move col)
             }
             continue
+        }
+        if args[i].dim.len()==2 && matrix_rn.is_empty() {
+            let labels = axis_labels(args[i],0)
+            if labels.len()==args[i].dim[0] { matrix_rn = move labels }
         }
         n = std.num.max(n, args[i].dim.get_cloned(0) ?? args[i].len())
         frame.names.push(if name.is_empty() { "X${i + 1}" } else { name.clone() })
@@ -382,6 +397,13 @@ priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value f
                     }
                 }
             }
+            out.level_raw.clear()
+            for j in 0..remap.len() {
+                if has_raw_bytes(tags,j) && !valid_utf8_bytes(tags.raw_strings[j]) {
+                    while out.level_raw.len()<remap[j] { out.level_raw.push([]) }
+                    out.level_raw[remap[j]-1]=tags.raw_strings[j].clone()
+                }
+            }
             out.levels = move unique_levels
             out.missing_level = new_missing
         } else if tags.len() == 1 {
@@ -394,9 +416,6 @@ priv fn make_factor(args: Vec<Value>, names: Vec<str>, ordered: bool) -> Value f
 }
 
 priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    if args.len() == 1 && args[0].kind == .List {
-        return cross_counts(args[0].items, args[0].names, Value {}, false)?
-    }
     let cols: Vec<Value> = []
     let labels: Vec<str> = []
     for i in 0..args.len() {
@@ -404,6 +423,19 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
         if key is "exclude" | "dnn" | "useNA" | "deparse.level" { continue }
         cols.push(args[i].clone())
         labels.push(move key)
+    }
+    let unpack = cols.len()==1 && cols[0].kind==.List && !cols[0].classes.contains("POSIXlt")
+    if unpack {
+        let list = cols[0].clone()
+        let outer = labels[0].clone()
+        cols = list.items.clone()
+        labels = list.names.clone()
+        if labels.is_empty() { labels = Vec.filled(cols.len(),"") }
+        if cols.len()==1 && labels[0].is_empty() { labels[0]=move outer }
+    }
+    for col in mut cols {
+        if col.classes.contains("data.frame") || (col.kind==.List && col.attrs.contains("row.names")) { fail Error { message:"cannot xtfrm data frames" } }
+        if col.classes.contains("POSIXlt") { let ct=cal_atomic(col); col=move ct }
     }
     if argument(names, "dnn", std.u64.MAX) is .Some(k) {
         if args[k].len() != cols.len() { fail Error { message: "invalid dimension names" } }
@@ -527,7 +559,12 @@ priv fn frequency_table(args: Vec<Value>, names: Vec<str>) -> Value fails { Erro
             prepared.push(move f)
         }
     }
-    cross_counts(prepared, labels, Value {}, false)?
+    let counts = cross_counts(prepared, labels, Value {}, false)?
+    if unpack && counts.attrs.lookup("dimnames") is .Some(dn) {
+        dn.names=labels.clone()
+        counts.attrs.insert("dimnames",move dn)
+    }
+    counts
 }
 
 // A linear cell index is shared by table, xtabs and tapply. This keeps
@@ -955,4 +992,14 @@ test "data frame row growth fills gaps and names multiple new columns" {
     let s = Session.new()
     let _ = s.run("z <- data.frame(a=1,s=1);z[2,c('a','r','e')] <- data.frame(a=1,r=8,e=9); stopifnot(identical(z,data.frame(a=c(1,1),s=c(1,NA),r=c(NA,8),e=c(NA,9))))")?
     let _ = s.run("x <- data.frame(a=1:3); x[2,2:3] <- data.frame(b=4,c=5);stopifnot(identical(names(x),letters[1:3]),identical(x[,2],c(NA,4,NA)))")?
+}
+
+test "row binding combines explicit missing factor levels and respects factor.exclude" {
+    let s=Session.new()
+    let _=s.run("f <- data.frame(a=addNA(factor(c('a',NA)))); g <- data.frame(a=factor('b'));h <- rbind(f,g); stopifnot(identical(levels(h[[1]]), c('a',NA,'b')),identical(levels(rbind(f,g,factor.exclude=NA)[[1]]),c('a','b')))")?
+}
+
+test "single dimension array columns flatten and protected matrices retain row labels" {
+    let s=Session.new()
+    let _=s.run("a <- matrix(1:6,2); rownames(a) <- c('a','b');df <- data.frame(m=I(a));stopifnot(identical(rownames(df),c('a','b')),identical(as.data.frame(array(1:2))[[1]],1:2),identical(names(cbind(data.frame())),character()))")?
 }

@@ -1,0 +1,35 @@
+namespace rblood
+
+priv fn title_case_words(input:Value) -> Value {
+    let alone:Vec<str> = ["2D","3D","AIC","BayesX","GoF","HTML","LaTeX","MonetDB","OpenBUGS","TeX","U.S.","U.S.A.","WinBUGS","aka","et","al.","ggplot2","i.e.","jar","jars","ncdf","netCDF","rgl","rpart","xls","xlsx","all","above","after","along","also","among","any","both","can","few","it","less","log","many","may","more","over","some","their","then","this","under","until","using","von","when","where","which","will","without","yet","you","your"]
+    let small:Vec<str> = ["a","an","and","are","as","at","be","but","by","en","for","if","in","is","nor","not","of","on","or","per","so","the","to","v","v.","via","vs","vs.","from","into","than","that","with"]
+    let result=coerce_vector(input,.Character)
+    for i in 0..result.len() {
+        if result.is_na(i) { continue }
+        let words:Vec<str> = []
+        let start=true
+        for w in result.strings[i].split(" ") {
+            if w.is_empty() { words.push(""); continue }
+            let pieces:Vec<str> = []
+            for word in w.split("-") {
+                if word.is_empty() { pieces.push(""); continue }
+                let size=std.text.decode_char(word,0).len
+                let rest=word[size..]
+                let lower=std.text.lower(word)
+                if alone.contains(word) || std.text.lower(rest)!=rest || rest.is_empty() {
+                    pieces.push(word.clone())
+                } else if !start && small.contains(lower) { pieces.push(lower.clone()) }
+                else { pieces.push("${std.text.upper(word[..size])}$rest") }
+                start=word.ends_with(":")
+            }
+            words.push(std.text.join(pieces,"-"))
+        }
+        result.strings[i]=std.text.join(words," ")
+    }
+    result
+}
+
+test "title case preserves conjunctions after suspensive hyphens" {
+    let s=Session.new()
+    let _ = s.run("stopifnot(identical(tools::toTitleCase(c('pre- and go-live','test: the trial',NA)),c('Pre- and Go-Live','Test: The Trial',NA)),identical(tools::toTitleCase(character()),character()))")?
+}

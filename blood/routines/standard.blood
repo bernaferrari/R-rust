@@ -84,7 +84,19 @@ priv fn standard_routine(mut s: Runtime, env: u64, spec: RoutineSpec, args: Vec<
         if op == "palette" && args[0].len() == 0 { return color_builtin(mut s.device,op,[],[])? }
         return graphics_builtin(mut s.device,mut s.heap.files,op,args,names)?
     }
-    if internal_law(key) is .Some(target) { return internal_math(mut s,key,target,args)? }
+    if internal_law(key) is .Some(target) {
+        let result=internal_math(mut s,key,target,args)?
+        // A NaN propagated from an input is distinct from a domain error.
+        for i in 0..result.len() {
+            if !result.is_nan(i) { continue }
+            let propagated=false
+            for a in args {
+                if a.len()>0 && a.is_nan(i%a.len()) { propagated=true; break }
+            }
+            if !propagated { signal(mut s,"warning","NaNs produced")?; break }
+        }
+        return result
+    }
     if spec.package == "stats" && (key is "kmeans_Lloyd" | "kmeans_MacQueen" | "kmns") {
         return routine_clusters(key,args,names)?
     }

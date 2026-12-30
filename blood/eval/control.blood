@@ -1,7 +1,7 @@
 namespace rblood
 
 priv fn is_special(name: str) -> bool {
-    name is "getAnywhere" | "function" | "?" | "help" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
+    name is "debugcall" | "undebugcall" | "getAnywhere" | "function" | "?" | "help" | "subset" | "subset.default" | "subset.data.frame" | "subset.matrix" | "transform" | "transform.default" | "transform.data.frame" | "Exec" | "Tailcall" | "evalq" | "Recall" | "forceAndCall" | "declare" | "suppressPackageStartupMessages" | "suspendInterrupts" | "allowInterrupts" | "stopifnot" | "alist" | ".Internal" | "match.arg" | "char.expand" | "delayedAssign" | "withRestarts" | "replicate" | "on.exit" | "withCallingHandlers" | "quote" | "expression" | "bquote" | "substitute" | "~" | "{" | "if" | "while" | "repeat" | "for" | "next" | "break" | "return" |
         "<-" | "=" | "<<-" | "&&" | "||" | "missing" | "withVisible" | "capture.output" | "withAutoprint" | "system.time" |
         "suppressMessages" | "suppressWarnings" | "tryCatch" | "try" | "::" | ":::" | "local" | "switch" | "within" | "within.list" | "within.data.frame" | "with.default" | "with" | "UseMethod" | "NextMethod"
 }
@@ -79,7 +79,7 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     let ids = call.args
     let n = ids.len() - 1
     let required: u64 = match name {
-        "help" | "Exec" | "Tailcall" | "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
+        "~" | "help" | "Exec" | "Tailcall" | "Recall" | "declare" | "stopifnot" | "alist" | "on.exit" | "expression" | "NextMethod" | "return" | "{" | "next" | "break" => 0
         "function" | "forceAndCall" | "if" | "::" | ":::" | "replicate" => 2
         _ => 1
     }
@@ -102,6 +102,22 @@ priv fn special(mut s: Runtime, env: u64, call: rblood.syntax.Node, name: str) -
     }
     if n < required { fail Error { message: "too few arguments to '$name'" } }
     match name {
+        "debugcall" | "undebugcall" => {
+            if n<1 || s.code[ids[1]].kind!=.Call { fail Error { message:"'call' must be a call" } }
+            let expr=s.code[ids[1]].clone()
+            let key=s.code[expr.args[0]].text.clone()
+            let target=eval(mut s,env,expr.args[0])?
+            if expr.args.len()>1 {
+                let object=eval(mut s,env,expr.args[1])?
+                let classes=s3_classes(s,object)
+                if s3_select(mut s,env,key,"",classes,0,true)? is .Some(method) {
+                    target=method.function.clone()
+                } else if !classes.is_empty() && is_builtin("$key.${classes[0]}") {
+                    target=lookup_symbol(mut s,env,"$key.${classes[0]}",true)?
+                }
+            }
+            debugger_flag(mut s,if name=="debugcall" { "debug" } else { "undebug" },target)?
+        }
         "function" => {
             let params = quoted(mut s,env,ids[1],"quote",0)?
             if params.kind != .Null && !params.pairlist { fail Error { message: "invalid formal argument list for 'function'" } }

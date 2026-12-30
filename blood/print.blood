@@ -55,6 +55,10 @@ priv struct RealFormat {
 }
 
 priv fn real_format(v: Value, start: u64, end: u64, imaginary: bool, digits: u64) -> RealFormat {
+    real_format_penalty(v,start,end,imaginary,digits,0)
+}
+
+priv fn real_format_penalty(v: Value, start: u64, end: u64, imaginary: bool, digits: u64, penalty: i64) -> RealFormat {
     let sign: i64 = 0
     let signed_left: i64 = 1
     let right: i64 = 0
@@ -77,7 +81,7 @@ priv fn real_format(v: Value, start: u64, end: u64, imaginary: bool, digits: u64
     }
     let fixed = signed_left + right + (if right > 0 { 1 } else { 0 })
     let sci = sign + significant + (if significant > 1 { 1 } else { 0 }) + 2 + exponent
-    if fixed <= sci { RealFormat { places: right.to_u64() } }
+    if fixed <= sci+penalty { RealFormat { places: right.to_u64() } }
     else { RealFormat { scientific: true, places: (significant - 1).to_u64() } }
 }
 
@@ -413,6 +417,16 @@ priv fn print_body(mut out: str, v: Value, path: str, options: PrintOptions) {
     if v.classes.contains("object_size") && !v.nums.is_empty() {
         out.push("${v.text(0)} bytes\n")
         return
+    }
+    if v.classes.contains("summaryDefault") && v.dim.len()<2 && v.kind==.Double &&
+        (!is_calendar(v) || v.classes.contains("difftime")) {
+        let opts=options.clone()
+        opts.quote=false
+        if v.classes.contains("difftime") { out.push("Time differences in ${cal_attr(v,"units","secs")}\n") }
+        if (try summary_numbers(v,summary_digits(options.digits).to_f64(),4.0)) is .Ok(formatted) {
+            print_vector(mut out,formatted,v.names,opts)
+            return
+        }
     }
     if is_calendar(v) { print_calendar(mut out, v, options); return }
     if v.classes.contains("summaryDefault") && v.dim.len() < 2 {

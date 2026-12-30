@@ -6,12 +6,16 @@ priv fn install_source(mut s: Runtime, source: str) -> Vec<u64> fails { Error } 
     let parsed = rblood.syntax.parse(source) catch {
         rblood.syntax.Error { message,offset } => fail parse_diagnostic(source,offset,message)
     }
+    install_parsed_source(mut s,source,move parsed)
+}
+
+priv fn install_parsed_source(mut s: Runtime, source: str, move parsed: rblood.syntax.Program) -> Vec<u64> {
     // A script may enable keep.source before evaluating a declaration.
     // Store the source once and allocate a srcfile only on first use.
     let unit = s.source_units.len()
     let found = false
     for node in mut parsed.nodes {
-        if node.kind == .Function { node.source_unit = .Some(unit); found = true }
+        if node.kind is .Function | .Call { node.source_unit = .Some(unit); found = true }
     }
     if found {
         s.source_units.push(SourceUnit { text:source.clone(),directives:std.mem.take(mut parsed.directives) })
@@ -262,6 +266,7 @@ priv fn group_operand(head: str, arity: u64, index: u64, child: Value) -> bool {
     if child.kind != .Language || child.items.is_empty() || child.items[0].kind != .Symbol { return false }
     let outer = deparse_rank(head,arity)
     if outer == 0 { return false }
+    if child.items[0].text(0)=="if" { return true }
     let inner = deparse_rank(child.items[0].text(0),child.items.len()-1)
     if inner == 0 { return false }
     if inner != outer { return inner < outer }
@@ -345,7 +350,44 @@ priv fn quoted(mut s: Runtime, env: u64, id: u64, mode: str, depth: u64) -> Valu
             }
         }
         let body = quoted(mut s,env,node.args[node.names.len()],mode,depth+1)?
+        if option_flag(s,"keep.source") && closure_source(mut s,id)? is .Some(reference) {
+            let span=reference.clone()
+            // REPL inputs are parsed one expression at a time. Explicitly
+            // parsed source files already carry their own line numbering.
+            if node.source_ref.is_none() && s.stack.is_empty() && span.nums.len()>=8 {
+                let first=span.nums[0]-1.0
+                let physical=span.nums[6]-1.0
+                span.nums[0]-=first
+                span.nums[2]-=first
+                span.nums[6]-=physical
+                span.nums[7]-=physical
+            }
+            return as_call([symbol("function"),params,body,span],[])?
+        }
         return as_call([symbol("function"),params,body],[])?
+    }
+    if node.kind==.Call && mode=="quote" && node.args.len()==3 && s.code[node.args[0]].text is "+" | "-" {
+        // Formula expansions frequently have a long left spine. Its
+        // arguments can be quoted in order without recursive descent.
+        let chain: Vec<u64> = []
+        let k=id
+        while s.code[k].kind==.Call && s.code[k].args.len()==3 &&
+              (s.code[s.code[k].args[0]].text is "+" | "-") {
+            chain.push(k)
+            k=s.code[k].args[1]
+        }
+        let left=quoted(mut s,env,k,mode,depth+1)?
+        while !chain.is_empty() {
+            let j=chain.pop() ?? id
+            let part=s.code[j].clone()
+            let op=symbol(s.code[part.args[0]].text)
+            let right=quoted(mut s,env,part.args[2],mode,depth+1)?
+            let tags: Vec<str> = [""]
+            for tag in part.names { tags.push(tag.clone()) }
+            let next=as_call([move op,move left,move right],move tags)?
+            left=move next
+        }
+        return left
     }
     if node.kind is .Call { return quoted_call(mut s,env,node,mode,depth)? }
     literal_value(node)?
@@ -450,6 +492,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "deparse1" | "deparse" => {
             let want_quote = false
             let want_digits17 = false
+            let hex_numeric = false
             let s_compat = false
             let show_attrs = true
             let backtick = io_flag(args, names, "backtick", 2, x.kind is .Language | .Expression | .Closure)
@@ -460,6 +503,7 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                             let ctl = args[k].text(m)
                             if ctl is "all" | "quoteExpressions" { want_quote = true }
                             if ctl is "all" | "digits17" { want_digits17 = true }
+                            if ctl is "exact" | "hexNumeric" { hex_numeric = true }
                             if ctl == "S_compatible" { s_compat = true }
                         }
                     }
@@ -486,7 +530,12 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
                     show_attrs = false
                 }
             }
-            let text = if name == "deparse" && x.kind == .Symbol {
+            let text = if hex_numeric && x.kind!=.Symbol && !x.s4 {
+                let db = DeparseBuf { cutoff,show_attributes:show_attrs,quote_expressions:want_quote,
+                    trailing_comma_space:true,backtick,digits17:want_digits17,hex_numeric:true }
+                dput_write_value(mut db,x,true)
+                db.out
+            } else if name == "deparse" && x.kind == .Symbol {
                 let sym = x.strings.get_cloned(0) ?? ""
                 let t = if s_compat {
                     if is_syntactic_name(sym) { sym } else { quote_string(sym) }
@@ -582,15 +631,23 @@ priv fn language_builtin(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
 
 /// Diagnostics must never force promises or run user code to print the call.
 priv fn syntax_text(s: Runtime, id: u64, depth: u64) -> str {
+    syntax_display(s,id,depth,false)
+}
+
+// Printed labels use compact division. Format the operator itself so
+// quoted strings and backtick-quoted identifiers are never rewritten.
+priv fn syntax_display(s: Runtime, id: u64, depth: u64, label: bool) -> str {
     if depth > 100 { return "..." }
     let node = s.code[id]
     match node.kind {
         .Call => {
             let fields: Vec<str> = []
             for i in 1..node.args.len() {
-                fields.push(argument_text(node.names[i-1], syntax_text(s, node.args[i], depth+1)))
+                fields.push(argument_text(node.names[i-1], syntax_display(s,node.args[i],depth+1,label)))
             }
-            call_text(syntax_text(s, node.args[0], depth+1), fields)
+            let head = syntax_display(s,node.args[0],depth+1,label)
+            if label && head=="/" && fields.len()==2 { "${fields[0]}/${fields[1]}" }
+            else { call_text(head,fields) }
         }
         .Function => {
             let fields: Vec<str> = []
@@ -629,6 +686,7 @@ priv struct DeparseBuf {
     trailing_comma_space: bool = false
     backtick: bool = true
     digits17: bool = false
+    hex_numeric: bool = false
 }
 
 priv fn db_push(mut db: DeparseBuf, s: str) {
@@ -648,7 +706,7 @@ priv fn db_newline(mut db: DeparseBuf) {
     db.col = pad.len()
 }
 
-priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) -> str {
+priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool, hex_numeric: bool) -> str {
     if v.kind == .Complex { return deparse_complex_element(v, i, has_non_na, digits17) }
     if v.is_na(i) {
         return match v.kind {
@@ -662,7 +720,8 @@ priv fn dput_element_text(v: Value, i: u64, has_non_na: bool, digits17: bool) ->
         .Character => quote_string(v.text(i))
         .Integer => "${v.text(i)}L"
         .Raw => "0x${v.text(i)}"
-        .Double => decimal(v.nums[i], if digits17 { 17 } else { 15 })
+        .Double => if hex_numeric && v.nums[i].is_finite() { stream_hex_real(v.nums[i]) }
+            else { decimal(v.nums[i], if digits17 { 17 } else { 15 }) }
         .Logical => if v.nums[i] != 0.0 { "TRUE" } else { "FALSE" }
         _ => v.text(i)
     }
@@ -697,7 +756,7 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
         db_push(mut db, "as.raw(")
     }
     if v.len() == 1 && v.names.is_empty() {
-        db_push(mut db, dput_element_text(v, 0, has_non_na, db.digits17))
+        db_push(mut db, dput_element_text(v, 0, has_non_na, db.digits17, db.hex_numeric))
         if v.kind is .Raw { db_push(mut db, ")") }
         return
     }
@@ -731,8 +790,8 @@ priv fn dput_write_atomic(mut db: DeparseBuf, v: Value) {
     db_push(mut db, "c(")
     for i in 0..v.len() {
         let nm = if db.show_attributes { v.names.get_cloned(i) ?? "" } else { "" }
-        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na, db.digits17)}" }
-            else { dput_element_text(v, i, has_non_na, db.digits17) }
+        let piece = if !nm.is_empty() { "${quote_name(nm)} = ${dput_element_text(v, i, has_non_na, db.digits17, db.hex_numeric)}" }
+            else { dput_element_text(v, i, has_non_na, db.digits17, db.hex_numeric) }
         if i > 0 {
             db_push(mut db, ",")
             if db.col >= db.cutoff {
@@ -935,7 +994,9 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
     }
     if has_struct { db_push(mut db, "structure(") }
     let lift_names = has_struct && (needs_lift_names || empty_named_atomic)
-    if x.kind is .List {
+    if x.formal && !x.s4 {
+        db_push(mut db,".OBJSXP()")
+    } else if x.kind is .List {
         let has_missing_arg = false
         if x.pairlist {
             for item in x.items {
@@ -1045,7 +1106,6 @@ priv fn dput_write_value(mut db: DeparseBuf, x: Value, top: bool) {
 }
 
 priv fn dput_formatted_bt_d17(x: Value, cutoff: u64, show_attributes: bool, quote_expressions: bool, trailing_comma_space: bool, backtick: bool, digits17: bool) -> str {
-    if x.formal && !x.s4 { return "<object>" }
     if x.s4 {
         if x.kind == .Closure { return wrap_dump(deparse_s4_closure(x)) }
         return wrap_dump(deparse_instance_d17(x, digits17))

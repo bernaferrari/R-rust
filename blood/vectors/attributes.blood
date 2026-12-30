@@ -46,12 +46,16 @@ priv fn attribute(v: Value, key: str) -> Value {
 
 priv fn attributes(v: Value) -> Value {
     let result = Value { kind: .List }
-    if !v.names.is_empty() && (v.classes.contains("data.frame") || v.dim.len() == 1) {
+    if (!v.names.is_empty() || v.empty_names) && (v.classes.contains("data.frame") || v.dim.len() == 1) {
         result.names.push("names")
         result.items.push(vector_names(v))
     }
     for key in ["dim", "levels", "class"] {
         if key == "dim" && v.dim.is_empty() { continue }
+        if key=="class" && v.classes.contains("ts") && v.attrs.lookup("tsp") is .Some(tsp) {
+            result.names.push("tsp")
+            result.items.push(tsp.clone())
+        }
         let item = attribute(v, key)
         if item.kind != .Null {
             result.names.push(key.clone())
@@ -59,6 +63,7 @@ priv fn attributes(v: Value) -> Value {
         }
     }
     for key in v.attrs.keys_view() {
+        if key=="tsp" && v.classes.contains("ts") { continue }
         result.names.push(key.clone())
         result.items.push(v.attrs.lookup(key) ?? Value {})
     }
@@ -76,13 +81,13 @@ priv fn set_dim(mut v: Value, data: Value, clear_names: bool) fails { Error } {
     if data.kind != .Null {
         if data.kind is .List { fail Error { message: "invalid second argument, must be vector or NULL" } }
         let sizes = coerce_vector(data, .Integer)
-        let product: u64 = 1
+        let product: u64 = if sizes.nums.contains(0.0) { 0 } else { 1 }
         for i in 0..sizes.len() {
             if sizes.is_na(i) { fail Error { message: "the dims contain missing values" } }
             if sizes.nums[i] < 0.0 { fail Error { message: "the dims contain negative values" } }
             let n = sizes.nums[i].to_u64()
-            if n > MAX_LENGTH || (n > 0 && product > std.u64.MAX / n) {
-                fail Error { message: "dimension too large" }
+            if n>2147483647 || (n>0 && product>XLEN_LIMIT/n) {
+                fail Error {message:"too many elements specified by the dimensions"}
             }
             product *= n
             dims.push(n)
@@ -266,6 +271,16 @@ priv fn set_attribute(mut v: Value, key: str, data: Value) fails { Error } {
 }
 
 priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if (name=="attr" || name=="attr<-") && (names.contains("which") || names.contains("value") || names.contains("exact") || names.contains("x")) {
+        let formals:Vec<str> = if name=="attr" { ["x","which","exact"] } else { ["x","which","value"] }
+        let slots=match_evaluated(formals,args,names)?
+        let ordered:Vec<Value> = []
+        for i in 0..slots.len() {
+            if slots[i] is .Some(j) { ordered.push(args[j].clone()) }
+            else if i!=2 || name=="attr<-" { fail Error { message:"missing attribute argument" } }
+        }
+        return vector_metadata(name,ordered,Vec.filled(ordered.len(),""))?
+    }
     let x = args[0]
     if name == "is.na<-" && args.len() >= 2 {
         if x.classes.contains("numeric_version") && x.kind==.List {
@@ -372,6 +387,7 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             if x.formal && !x.s4 { return string("object") }
             if x.formal { return string("S4") }
             if x.kind == .Builtin && primitive_special(x.strings.get_cloned(0) ?? "") { return string(if name == "typeof" { "special" } else { "function" }) }
+            if x.dots { return string("...") }
             if x.pairlist { return string("pairlist") }
             if name == "mode" && x.kind is .Integer | .Double { return string("numeric") }
             if name != "typeof" && x.kind is .Closure | .Builtin { return string("function") }
@@ -387,6 +403,10 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
                 for i in 0..args.len() {
                     if (names.get_cloned(i) ?? "").is_empty() { object = i; break }
                 }
+            }
+            if args[object].kind==.Builtin && args.len()>1 {
+                let kind = if primitive_special(args[object].strings.get_cloned(0) ?? "") { "special" } else { "builtin" }
+                fail Error { message:"cannot set an attribute on a '$kind'" }
             }
             let out = args[object].clone()
             for i in 0..args.len() {
@@ -462,4 +482,9 @@ priv fn vector_metadata(name: str, args: Vec<Value>, names: Vec<str>) -> Value f
             attribute(x, name)
         }
     }
+}
+
+test "attribute replacement matches value before positional arguments" {
+    let s=Session.new()
+    let _=s.run("x<-list();x<-`attr<-`(x,value=1,'key');stopifnot(identical(attr(x,exact=TRUE,'key'),1),is.null(attr(x,exact=TRUE,'k')))")?
 }

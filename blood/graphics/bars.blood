@@ -280,17 +280,17 @@ priv fn image_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, name
     Value {}
 }
 
-priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+priv fn graph_pretty(args: Vec<Value>, names: Vec<str>, parameters: bool) -> Value fails { Error } {
     if args.is_empty() { return Value { kind:.Double } }
     let xi = match_evaluated(["x","..."],args,names)?[0] ?? 0
     if args[xi].classes.contains("Date") || args[xi].classes.contains("POSIXct") || args[xi].classes.contains("POSIXlt") {
         return pretty_time(args,names,xi)?
     }
-    if args[0].len() == 0 { return Value { kind:.Double } }
     let limits = AxisRange {}
-    for i in 0..args[0].len() { wider(mut limits,plot_number(args[0],i)) }
-    if !limits.low.is_finite() { return Value { kind:.Double } }
-    let n = checked_count(io_number(args,names,"n",1,5.0))?
+    let data = if args[xi].kind==.Character { coerce_vector(args[xi],.Double) } else { args[xi].clone() }
+    for i in 0..data.len() { wider(mut limits,plot_number(data,i)) }
+    if !limits.low.is_finite() { return if parameters { Value {} } else { Value { kind:.Double } } }
+    let n = checked_count(io_number(args,names,"n",if names[xi] == "x" { 0 } else { 1 },5.0))?
     let min_v = if argument(names,"min.n",2).is_some() { io_number(args,names,"min.n",2,(n/3).to_f64()) }
         else if argument(names,"min",std.u64.MAX).is_some() { io_number(args,names,"min",std.u64.MAX,(n/3).to_f64()) }
         else { (n/3).to_f64() }
@@ -300,6 +300,7 @@ priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
         else if argument(names,"shrink",std.u64.MAX).is_some() { math_arg(args,names,"shrink",std.u64.MAX,0.75)? }
         else { 0.75 }
     let h_arg = if argument(names, "high.u.bias", 4).is_some() { math_arg(args,names,"high.u.bias",4,1.5)? }
+        else if argument(names,"high.u",std.u64.MAX).is_some() { math_arg(args,names,"high.u",std.u64.MAX,1.5)? }
         else if argument(names, "h", std.u64.MAX).is_some() { math_arg(args,names,"h",std.u64.MAX,1.5)? }
         else if argument(names, "hi", std.u64.MAX).is_some() { math_arg(args,names,"hi",std.u64.MAX,1.5)? }
         else { 1.5 }
@@ -320,6 +321,11 @@ priv fn graph_pretty(args: Vec<Value>, names: Vec<str>) -> Value fails { Error }
     let low = scale.lower*scale.step
     let high = scale.upper*scale.step
     if bounds { low = low.min(limits.low); high = high.max(limits.high) }
+    if parameters {
+        let count = integer(scale.divisions.to_i64())
+        if bounds { return Value { kind:.List,names:["l","u","n"],items:[number(low),number(high),count] } }
+        return Value { kind:.List,names:["ns","nu","n","unit"],items:[number(scale.lower),number(scale.upper),count,number(scale.step)] }
+    }
     let out = Value { kind: .Double }
     for i in 0..(scale.divisions+1) {
         let t = i.to_f64()/std.num.max(1,scale.divisions).to_f64()
@@ -359,7 +365,7 @@ priv fn bar_plot(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: 
     let cursor: f64 = 0.0
     let values: Vec<f64> = []
     for i in 0..bars {
-        let pos = if beside && spaces.len()==2 { if i%rows==0 { 1 } else { 0 } } else { i }
+        let pos = if matrix && beside && spaces.len()==2 { if i%rows==0 { 1 } else { 0 } } else { i }
         let gap = plot_number(spaces,pos)*mean_width
         if !gap.is_finite() { fail Error { message: "invalid bar spacing" } }
         let w = plot_number(widths,if beside { i%rows } else { i })

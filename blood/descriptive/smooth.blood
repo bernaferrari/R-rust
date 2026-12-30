@@ -50,7 +50,9 @@ priv fn isotonic_fit(x: Vec<f64>, y: Vec<f64>) -> Value fails { Error } {
     let cumulative: Vec<f64> = [0.0]
     let ends: Vec<u64> = [0]
     for i in 0..n {
-        cumulative.push(cumulative[i]+y[order[i]])
+        let total=cumulative[i]+y[order[i]]
+        if !total.is_finite() { fail Error { message:"non-finite sum(y) is not allowed" } }
+        cumulative.push(total)
         let j = i+1
         while ends.len() > 1 {
             let a = ends[ends.len()-2]

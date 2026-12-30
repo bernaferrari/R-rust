@@ -55,7 +55,7 @@ priv fn identical_with(a: Value, b: Value, options: IdentityOptions, same_functi
     let skip_ref = options.ignore_srcref && a.kind == .Closure
     let left_count = a.attrs.len() - (if skip_ref && a.attrs.contains("srcref") { 1u64 } else { 0u64 })
     let right_count = b.attrs.len() - (if skip_ref && b.attrs.contains("srcref") { 1u64 } else { 0u64 })
-    if a.formal != b.formal || a.s4 != b.s4 || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
+    if a.formal != b.formal || a.s4 != b.s4 || a.dots != b.dots || a.pairlist != b.pairlist || a.kind != b.kind || a.len() != b.len() ||
         a.classes != b.classes || !same_vector_names(a, b) || a.empty_names != b.empty_names || a.dim != b.dim || (!a.dim.is_empty() && a.axis_names != b.axis_names) || a.levels != b.levels ||
         a.missing_level != b.missing_level || left_count != right_count { return false }
     if a.kind == .Closure {
@@ -247,7 +247,12 @@ priv fn convert_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fa
     if mode=="expression" {
         if x.kind is .Language | .Symbol { return as_expression([x.clone()],[]) }
         let elements = list_from_vector(x)
-        return as_expression(move elements.items,move elements.names)
+        let result=as_expression(move elements.items,move elements.names)
+        if x.kind==.List && name=="as.expression" { result.attrs=x.attrs.clone() }
+        return result
+    }
+    if x.kind==.Language && (mode is "double" | "numeric" | "integer" | "raw" | "complex" | "logical") {
+        fail Error { message:"'language' object cannot be coerced to type '$mode'" }
     }
     if x.is_reference() && mode != "list" {
         fail Error { message: "cannot coerce type '${storage_name(x.kind)}' to vector of type '$mode'" }

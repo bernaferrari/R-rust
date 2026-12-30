@@ -1,0 +1,66 @@
+namespace rblood
+
+// Keep the names and environment together so printing observes current
+// bindings. Listing a missing argument must not attempt to force it.
+priv fn structure_inventory(mut s:Runtime,env:u64,name:str,args:Vec<Value>,names:Vec<str>) -> Value fails { Error, Jump } {
+    let target=env
+    if argument(names,"envir",std.u64.MAX) is .Some(i) { target=lookup_environment(s,args[i])? }
+    else if argument(names,"name",std.u64.MAX) is .Some(i) { target=lookup_position(mut s,env,args[i])? }
+    else if argument(names,"pos",0) is .Some(i) { target=lookup_position(mut s,env,args[i])? }
+    let mode=if name=="lsf.str" { "function" } else { string_arg(args,names,"mode",5,"any") }
+    let actual_mode=lookup_mode(string(mode),0)?
+    let all=io_flag(args,names,"all.names",3,false)
+    let pattern=compile_pattern(string_arg(args,names,"pattern",4,""),false,false,false,false)?
+    let listed=Value {kind:.Character,classes:["ls_str"]}
+    for key in environment_keys(s,target,all) {
+        if search_pattern(pattern,key,0).is_none() { continue }
+        if mode!="any" {
+            if s.frames[target].locals.lookup(key) is .Some(b) && binding_missing(s,b) { continue }
+            let item=lookup_symbol(mut s,target,key,false)?
+            if !lookup_accepts(actual_mode,item) { continue }
+        }
+        listed.strings.push(key.clone())
+    }
+    listed.strings.sort()
+    listed.attrs.insert("envir",Value {kind:.Environment,id:target})
+    listed.attrs.insert("mode",string(mode))
+    listed
+}
+
+priv fn display_inventory(mut s:Runtime,x:Value,level:u64) fails { Error, Jump } {
+    let target=lookup_environment(s,attribute(x,"envir"))?
+    for key in x.strings {
+        if s.frames[target].locals.lookup(key) is .Some(binding) && binding_missing(s,binding) {
+            emit_output(mut s,"$key: <missing>\n")?
+            continue
+        }
+        let item=lookup_symbol(mut s,target,key,false)?
+        let description=format_str_value(s,item,0,level,99)
+        emit_output(mut s,"$key: $description\n")?
+    }
+}
+
+priv fn display_session_info(mut s:Runtime,x:Value) fails { Error, Jump } {
+    let platform=model_field(x,"platform")?.text(0)
+    let running=model_field(x,"running")?.text(0)
+    let locale=model_field(x,"locale")?.text(0)
+    let base=model_field(x,"basePkgs")?
+    let lapack=model_field(x,"LAPACK")?.text(0)
+    let version=model_field(x,"LA_version")?.text(0)
+    let details=if lapack.is_empty() { "" } else { "LAPACK: $lapack" }
+    if !version.is_empty() {
+        if !lapack.is_empty() && !lapack.contains(version) { details.push(";") }
+        details.push("  LAPACK version $version")
+    }
+    emit_output(mut s,"Platform: $platform\nRunning under: $running\n\n$details\n\nlocale:\n$locale\n\nattached base packages:\n${std.text.join(base.strings," ")}\n")?
+}
+
+test "structure listings distinguish missing bindings from error objects" {
+    let s=Session.new()
+    let _ = s.run("e <- new.env();e$$err <- simpleError('missing value');m <- alist(.=)$$.; stopifnot(grepl('List of 2',capture.output(ls.str(e))[1]),endsWith(capture.output(ls.str(pattern='^m$$')),'<missing>'))")?
+}
+
+test "debugcall selects the S3 method without running its body" {
+    let s=Session.new()
+    let _ = s.run("debugcall(summary(factor(1)));stopifnot(isdebugged(summary.factor));undebug(summary.factor);stopifnot(!isdebugged(summary.factor))")?
+}

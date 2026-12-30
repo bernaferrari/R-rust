@@ -74,3 +74,43 @@ test "implicit two argument methods and dots-only generics keep their dispatch s
     let _ = s.run("f <- function(...) length(list(...));setGeneric('f');setMethod('f','character',function(...) callNextMethod());stopifnot(f('a','b','c')==3L)")?
     let _ = s.run("setClass('CondExample',slots=c(x='numeric'));setMethod('rcond',c(x='CondExample',norm='character'),function(x,norm,...) norm);obj <- new('CondExample');stopifnot(rcond(obj,'I')=='I',rcond(obj)=='O')")?
 }
+
+test "parser context errors count both slots of a double subscript" {
+    let s = Session.new()
+    let _ = s.run("catch <- function(x) tryCatch(parse(text=x),error=identity); for (txt in c(strrep('(',50),strrep('x[[',25),paste0('{',strrep('if(1)',50),'}'))) stopifnot(isa(catch(txt),c('parseError','contextstackOverflow','error'))); stopifnot(is.expression(catch(paste0(strrep('(',49),'1',strrep(')',49)))))")?
+}
+
+test "isa requires every S3 class and follows formal inheritance" {
+    let s = Session.new()
+    let _ = s.run("x <- structure(0,class=c('a','b')); stopifnot(isa(x,c('a','b')), !isa(x,c('b','c'))); setClass('child',contains='numeric'); stopifnot(isa(new('child',1),'numeric'))")?
+}
+
+test "bare objects retain attributes through deparse" {
+    let s = Session.new()
+    let _ = s.run("obj <- structure(.OBJSXP(),class='sample',foo=1:2); stopifnot(typeof(obj)=='object',!isS4(obj),identical(eval(parse(text=deparse(obj))),obj))")?
+}
+
+test "base bindings expose their expression before and after forcing" {
+    let s = Session.new()
+    let _ = s.run("key <- as.name('.TAOCP1997init'); env <- baseenv(); state <- function() .Internal(getBindingType(key,env)); stopifnot(state()=='delayed',bindingIsActive('.Library.site',env)); e <- .Internal(delayedBindingExpression(key,env)); stopifnot(is.language(e),length(.TAOCP1997init(42))==100L,state()=='forced',identical(e,.Internal(forcedBindingExpression(key,env))))")?
+}
+
+test "fixed precision and grouped quantiles respect relative rounding" {
+    let s=Session.new()
+    let _=s.run("x <- .Machine$$double.xmax; options(digits=1,scipen=303); stopifnot(identical(capture.output(cat(x)),format(x, scientific=FALSE)),quantile(1:1390,.7,type=2)==973.5); tools::assertWarning(2^55 %% 3)")?
+}
+
+test "time series validate cycle error relative to the observation count" {
+    let s=Session.new()
+    let _=s.run("stopifnot(is.ts(ts(1:711,start=1,end=114,frequency=2*pi))); tools::assertError(ts(1:711,start=1,end=114,frequency=2*pi,ts.eps=1e-6))")?
+}
+
+test "version checks also apply to a loaded namespace" {
+    let s=Session.new()
+    let _=s.run("stopifnot(requireNamespace('stats'), !requireNamespace('stats',versionCheck=list(op='>',version=packageVersion('stats')),quietly=TRUE)); tools::assertError(requireNamespace('stats',versionCheck='2.0'))")?
+}
+
+test "replication diagnoses long dimensions before expanding a range" {
+    let s=Session.new()
+    let _=s.run("msg <- function(x) tryCatch(x,error=conditionMessage); stopifnot(identical(msg(rep(1:(2^31+1),each=2^31+2)),msg(rep(1:2,times=2^52))), grepl('given the value',msg(rep(1:3,each=2,times=1:3))))")?
+}

@@ -99,3 +99,23 @@ test "package audit separates undeclared namespace imports, code aliases and dat
     let _ = s.run("dir.create('pkg/man',recursive=TRUE);dir.create('pkg/R');dir.create('pkg/data');writeLines(c('Package: auditTest','Version: 1.0','Imports: methods'),'pkg/DESCRIPTION');writeLines(c('import(methods)','importFrom(another,foo)','export(foo,bar)'),'pkg/NAMESPACE');writeLines('bar <- function(x) x','pkg/R/code.R');writeLines('sampleTable <- 1:3','pkg/data/sampleTable.R');writeLines(c('\\\\name{bar}','\\\\alias{bar}','\\\\usage{bar(y)}'),'pkg/man/bar.Rd')")?
     let _ = s.run("u <- tools::undoc(dir='pkg'); stopifnot(identical(tools:::.check_package_depends(dir='pkg')$$missing_namespace_depends,'another'),identical(u[['code objects']],'foo'),identical(u[['data sets']],'sampleTable'),identical(names(tools::codoc(dir='pkg')),'bar'))")?
 }
+
+// There are no C header declarations in a native Blood session. Check the
+// equivalent contract between the built-in catalog and the live resolver,
+// including package ownership, interface and number of arguments.
+priv fn check_native_inventory(s:Runtime) fails { Error } {
+    for spec in standard_routines() {
+        let .Some(i)=find_routine(s,spec.package,spec.symbol,.Some(spec.interface))? else {
+            fail Error { message:"unregistered routine '${spec.package}::${spec.symbol}'" }
+        }
+        let item=s.routines[i]
+        if item.symbol!=spec.symbol || item.arity!=spec.arity || item.arity< -1 {
+            fail Error { message:"invalid registration for '${spec.package}::${spec.symbol}'" }
+        }
+    }
+}
+
+test "native declarations resolve against the installed catalog" {
+    let s=Session.new()
+    let _ = s.run("tools:::checkAPI()")?
+}

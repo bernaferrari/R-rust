@@ -28,17 +28,30 @@ priv fn axis_range(data: AxisRange, key: str, args: Vec<Value>, names: Vec<str>,
         limits.high += extra
     }
     let log = io_string(args,names,"log",std.u64.MAX,"")
-    if (key == "xlim" && log.contains("x")) || (key == "ylim" && log.contains("y")) {
-        if limits.low <= 0.0 || limits.high <= 0.0 { fail Error { message: "logarithmic axes require positive limits" } }
-        limits.low = limits.low.log10()
-        limits.high = limits.high.log10()
+    let logarithmic = (key == "xlim" && log.contains("x")) || (key == "ylim" && log.contains("y"))
+    if logarithmic {
+        if limits.low < 0.0 || limits.high < 0.0 { fail Error { message: "logarithmic axes require positive limits" } }
+        limits.low = if limits.low == 0.0 { std.f64.MIN_POSITIVE.log10() } else { limits.low.log10() }
+        limits.high = if limits.high == 0.0 { std.f64.MIN_POSITIVE.log10() } else { limits.high.log10() }
     }
     if expand {
-        let pad = 0.04 * (limits.high - limits.low)
-        limits.low -= pad
-        limits.high += pad
+        // Form the padding before subtracting to keep opposite finite
+        // extremes representable. Clamp only where expansion overflows.
+        let pad = 0.04 * limits.high - 0.04 * limits.low
+        limits.low = (limits.low-pad).clamp(-std.f64.MAX,std.f64.MAX)
+        limits.high = (limits.high+pad).clamp(-std.f64.MAX,std.f64.MAX)
+        if logarithmic {
+            // Subnormal values are valid plot coordinates. Only correct
+            // a padded limit when the inverse transform underflows.
+            let floor = if limits.high.max(limits.low)<std.f64.MIN_POSITIVE.log10() {
+                (std.f64.MIN_POSITIVE*std.f64.EPSILON).log10()
+            } else { (1.01*std.f64.MIN_POSITIVE).log10() }
+            if 10.0f64.pow(limits.low)==0.0 { limits.low=floor }
+            if 10.0f64.pow(limits.high)==0.0 { limits.high=floor }
+            limits.low=limits.low.min(std.f64.MAX.log10())
+            limits.high=limits.high.min(std.f64.MAX.log10())
+        }
     }
-    if !(limits.high - limits.low).is_finite() { fail Error { message: "invalid '$key' value" } }
     limits
 }
 
@@ -116,10 +129,18 @@ priv fn plot_window(mut d: PlotSurface, x: AxisRange, y: AxisRange, args: Vec<Va
         if sy.abs() < sx.abs()*ratio { sy = sx.abs()*ratio*(if sy>0.0 { 1.0 } else { -1.0 }) }
         else { sx = sy.abs()/ratio*(if sx>0.0 { 1.0 } else { -1.0 }) }
     }
-    v.xmin = x.low+0.5*((x.high-x.low)-sx)
-    v.ymin = y.low+0.5*((y.high-y.low)-sy)
-    v.xmax = v.xmin+sx
-    v.ymax = v.ymin+sy
+    v.xmin = x.low
+    v.ymin = y.low
+    v.xmax = x.high
+    v.ymax = y.high
+    if sx.is_finite() && sx != x.high-x.low {
+        v.xmin += 0.5*((x.high-x.low)-sx)
+        v.xmax = v.xmin+sx
+    }
+    if sy.is_finite() && sy != y.high-y.low {
+        v.ymin += 0.5*((y.high-y.low)-sy)
+        v.ymax = v.ymin+sy
+    }
     d.viewport = v
 }
 

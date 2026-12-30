@@ -6,7 +6,8 @@ namespace rblood
 // tests instead choose a sign independently for each nonzero observation.
 priv fn permutation_p(scores: Vec<f64>, selected: u64, signed: bool, observed: f64, side: Side) -> f64 fails { Error } {
     if scores.len() > 100 { fail Error { message: "sample too large for exact rank inference" } }
-    let width = 2*scores.len()*scores.len()+1
+    let width: u64 = 1
+    for score in scores { width+=(score*2.0).round().to_u64() }
     let count = if signed { 0 } else { selected }
     let sums = Vec.filled(matrix_count([width,count+1])?,0.0f64)
     sums[0] = 1.0
@@ -43,13 +44,35 @@ priv fn permutation_p(scores: Vec<f64>, selected: u64, signed: bool, observed: f
     }
 }
 
+// Infinite observations still have valid ranks. In a paired test only
+// the difference is ranked, so like-signed infinities cancel to NaN and
+// are excluded just as other missing differences are.
+priv fn wilcoxon_samples(x: Value,y: Value,paired: bool) -> (Vec<f64>,Vec<f64>) fails { Error } {
+    if !x.is_numeric() || (y.kind!=.Null && !y.is_numeric()) { fail Error { message:"numeric sample required" } }
+    if paired && x.len()!=y.len() { fail Error { message:"incompatible paired samples" } }
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for i in 0..x.len() {
+        if x.is_na(i) || (paired && y.is_na(i)) { continue }
+        let z = if paired { x.numeric_at(i)-y.numeric_at(i) } else { x.numeric_at(i) }
+        if !z.is_nan() { a.push(z) }
+    }
+    if !paired {
+        for i in 0..y.len() {
+            if !y.is_na(i) && !y.is_nan(i) { b.push(y.numeric_at(i)) }
+        }
+    }
+    (move a,move b)
+}
+
 priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let wilcox = name == "wilcox.test"
     let ansari = name == "ansari.test"
     let y = test_second(args,names,"y")
     let options = test_options(args,names,2,std.u64.MAX)?
     let paired = wilcox && math_arg(args,names,"paired",4,0.0)? != 0.0
-    let (a,b) = test_samples(args[0],y,paired,paired)?
+    let (a,b) = if wilcox { wilcoxon_samples(args[0],y,paired)? }
+        else { test_samples(args[0],y,false,false)? }
     let signed = wilcox && (paired || y.kind == .Null)
     if a.is_empty() || (!signed && b.is_empty()) { fail Error { message: "not enough observations" } }
     let want_ci = math_flag(args,names,"conf.int",false)?
@@ -57,14 +80,29 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     if !mu.is_finite() { fail Error { message: "invalid location shift" } }
     let values: Vec<f64> = []
     let positive: Vec<bool> = []
+    let digits=if wilcox { math_arg(args,names,"digits.rank",std.u64.MAX,7.0)? } else { std.f64.INFINITY }
+    let zap=if signed { math_arg(args,names,"digits.zap",std.u64.MAX,digits)? } else { std.f64.INFINITY }
+    let shifted:Vec<f64> = []
+    let nonzero:Vec<f64> = []
     for x in a {
-        let delta = x-mu
+        let value=if digits.is_finite() { round_significant(x-mu,digits) } else { x-mu }
+        shifted.push(value)
+        if value!=0.0 && value.is_finite() { nonzero.push(value.abs()) }
+    }
+    let places=zap
+    if zap.is_finite() && !nonzero.is_empty() {
+        let sorted:Vec<f64> = []
+        for index in sample_order(nonzero) { sorted.push(nonzero[index]) }
+        places=(zap-type_seven(sorted,0.75).log10()).max(-324.0)
+    }
+    for item in shifted {
+        let delta=if places.is_finite() { round_decimal(item,places) } else { item }
         if signed && delta == 0.0 { continue }
         positive.push(delta > 0.0)
         values.push(if signed { delta.abs() } else { delta })
     }
     let m = values.len()
-    for x in b { values.push(x) }
+    for x in b { values.push(if digits.is_finite() { round_significant(x,digits) } else { x }) }
     let total = values.len().to_f64()
     if m == 0 && wilcox && signed {
         let fit = hypothesis("Wilcoxon signed rank test", named_stat("V", 0.0), Value {}, std.f64.NAN)
@@ -73,6 +111,9 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     }
     if m == 0 || (!wilcox && total < 3.0) { fail Error { message: "not enough observations" } }
     let (ranks,ties) = midranks(values)
+    if signed && a.len()>m {
+        for r in mut ranks { r+=(a.len()-m).to_f64() }
+    }
     let center = (total+1.0)/2.0
     if ansari {
         for i in 0..ranks.len() { ranks[i] = ranks[i].min(total+1.0-ranks[i]) }
@@ -96,7 +137,16 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
         math_arg(args,names,"exact",if wilcox { 5 } else { 3 },0.0)? != 0.0
     } else { m < 50 && b.len() < 50 }
     let exact = want_exact && (wilcox || (ansari && ties == 0.0))
-    let corrected = wilcox && !exact && math_arg(args,names,"correct",6,1.0)? != 0.0
+    let correction=if wilcox && !exact { math_arg(args,names,"correct",6,1.0)? } else { 0.0 }
+    let depth:f64=0.0
+    if wilcox && !exact && argument(names,"correct",6) is .Some(j) && args[j].kind!=.Logical {
+        if correction<0.0 || correction>3.0 || correction.trunc()!=correction {
+            fail Error {message:"invalid 'correct' argument"}
+        }
+        if ties==0.0 && (!signed || a.len()==m) { depth=correction }
+        correction=1.0
+    }
+    let corrected=correction!=0.0
     let stats = sample_moments(ranks)
     let variance = if signed { 0.25*(stats.ss+total*stats.mean*stats.mean) }
         else { stats.ss*m.to_f64()*b.len().to_f64()/(total*(total-1.0)) }
@@ -106,6 +156,8 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     }
     let z = delta/variance.sqrt()
     let p = if exact { permutation_p(ranks,m,signed,observed,side)? }
+        else if wilcox && variance==0.0 && delta==0.0 { 1.0 }
+        else if depth>0.0 { wilcox_edgeworth(z,side,m.to_f64(),b.len().to_f64(),depth) }
         else { test_p(Law { family: .Normal, a: 0.0 },z,side) }
     if !wilcox && !ansari {
         let fit = hypothesis("Mood two-sample test of scale",named_stat("Z",z),Value {},p)
@@ -194,4 +246,38 @@ priv fn rank_test(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails {
     }
     add_alternative(mut fit,options.side,named_stat(if signed { "location" } else { "location shift" },mu))
     fit
+}
+
+// Fellingham–Stoker for signed ranks and Fix–Hodges for two independent
+// samples. Apply the Hermite series to the density, before tail selection.
+priv fn wilcox_edgeworth(z:f64,side:Side,m:f64,n:f64,order:f64) -> f64 {
+    let c3:f64=0.0
+    let c5:f64=0.0
+    if n==0.0 {
+        let denom=m*(m+1.0)*(2.0*m+1.0)
+        c3=-(3.0*m*(m+1.0)-1.0)/(10.0*denom)
+        c5=4.0*(((3.0*m+6.0)*m*m-3.0)*m+1.0)/(35.0*denom*denom)
+    } else {
+        let mn=m*n
+        let total=m+n
+        let m2=m*m
+        let n2=n*n
+        c3=-((total+1.0)*total-mn)/(20.0*mn*(total+1.0))
+        let numerator=2.0*(m2*m2+n2*n2)+4.0*mn*(m2+n2)+6.0*m2*n2+4.0*(m2*m+n2*n)+(7.0*mn+total-1.0)*total
+        c5=numerator/(210.0*m2*n2*(total+1.0)*(total+1.0))
+    }
+    let u=z*z
+    let e=c3*z*(u-3.0)
+    if order>=2.0 { e+=c5*z*((u-10.0)*u+15.0) }
+    if order>=3.0 { e+=0.5*c3*c3*z*(((u-21.0)*u+105.0)*u-105.0) }
+    let shift=e*0.3989422804014327*(-0.5*u).exp()
+    let normal=Law {family:.Normal,a:0.0}
+    let lower=(test_p(normal,z,.Less)-shift).clamp(0.0,1.0)
+    let upper=(test_p(normal,z,.Greater)+shift).clamp(0.0,1.0)
+    match side { .Less=>lower, .Greater=>upper, .Both=>2.0*lower.min(upper) }
+}
+
+test "Wilcoxon rank precision and asymptotic corrections" {
+    let s=Session.new()
+    let _ = s.run("x<-c(1.1,2,1.15,1e-100);stopifnot(wilcox.test(x)$$p.value==.25,wilcox.test(x,digits.rank=Inf)$$p.value==.125,wilcox.test(1:5,exact=FALSE,correct=2L)$$p.value != wilcox.test(1:5,exact=FALSE)$$p.value)")?
 }

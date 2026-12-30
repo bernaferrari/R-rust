@@ -90,6 +90,9 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
         }
         if !first { lines.push("") }
     }
+    if name=="getMethodsForDispatch" {
+        return Value { kind:.Environment,id:data_mask(mut s,0,list)? }
+    }
     if name=="findMethods" {
         list.classes=["listOfMethods"]
         list.s4 = true
@@ -121,9 +124,14 @@ priv fn enumerate_methods(mut s: Runtime, name: str, args: Vec<Value>, names: Ve
 
 priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error, Jump } {
     if name=="chooseOpsMethod" { return logical(false) }
-    if name is "methods" | ".S3methods" { return list_methods(s,env,name,args,names)? }
+    if name is "methods" | ".S3methods" {
+        if argument(names,"class",1) is .Some(k) && args[k].kind==.Character && args[k].len()>1 {
+            signal(mut s,"warning","'class' is of length > 1; only the first element will be used")?
+        }
+        return list_methods(s,env,name,args,names)?
+    }
     if name=="signature" { return formal_signature(args,names)? }
-    if name is "getGenerics" | "showMethods" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
+    if name is "getGenerics" | "showMethods" | "getMethodsForDispatch" | "findMethods" { return enumerate_methods(mut s,name,args,names)? }
     if name is "callNextMethod" | "callGeneric" { return next_formal_method(mut s,env,name=="callGeneric",args,names)? }
     if args.is_empty() { fail Error { message:"missing generic name" } }
     if name==".cache_class" {
@@ -142,6 +150,10 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     if name==".class2" { return Value { kind:.Character,strings:s3_classes(s,args[0]) } }
     if name=="isS3stdGeneric" {
         let fun = if args[0].kind==.Character { lookup_symbol(mut s,env,args[0].text(0),true)? } else { args[0].clone() }
+        if fun.classes.contains("functionWithTrace") && fun.attrs.lookup("original") is .Some(original) { fun=original.clone() }
+        if fun.kind == .Builtin && !fun.strings.is_empty() {
+            return logical(fun.strings[0] is "print" | "summary" | "plot" | "predict" | "str" | "format" | "mean" | "median" | "quantile" | "as.data.frame" | "as.matrix" | "all.equal")
+        }
         return logical(fun.kind==.Closure && fun.id<s.closures.len() && has_dispatch_call(s,fun.id,"UseMethod"))
     }
     if name=="isS3method" {
@@ -154,7 +166,6 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         } else {
             return logical(false)
         }
-        if mname == "t.test" { return logical(false) }
         if s3_lookup(mut s, target_env, mname)?.is_some() || base_s3_methods().contains(mname) || package_method(s, mname).is_some() {
             return logical(true)
         }
@@ -211,14 +222,22 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
         "isGeneric" => {
             if argument(names,"fdef",std.u64.MAX) is .Some(i) {
                 let declared = args[i].attrs.lookup("generic") ?? Value {}
-                if declared.kind != .Character || declared.len() != 1 { return logical(false) }
-                if declared.text(0) != key {
+                if declared.kind != .Character || declared.len() != 1 {
+                    if args[i].kind!=.Builtin || (args[i].strings.get_cloned(0) ?? "")!=key || !s.methods.generics.contains(key) { return logical(false) }
+                } else if declared.text(0) != key {
                     signal(mut s,"warning","generic function has name '${declared.text(0)}' instead of '$key'")?
                     return logical(false)
                 }
-                return logical(true)
+            } else if !s.methods.generics.contains(key) { return logical(false) }
+            if io_flag(args,names,"getName",std.u64.MAX,false) {
+                let out = string(key)
+                let package = if s.methods.generics.get_view(key) is .Some(g) {
+                    if g.primitive { "base" } else { generic_package_name(s,g.owner) }
+                } else { "methods" }
+                out.attrs.insert("package",string(package))
+                return out
             }
-            return logical(s.methods.generics.contains(key))
+            return logical(true)
         }
         "setMethod" | "setReplaceMethod" => return register_method(mut s,env,key,args,names)?
         "removeMethods" => {
@@ -242,6 +261,11 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     }
     let optional = io_flag(args,names,"optional",std.u64.MAX,false)
     let registered = s.methods.generics.lookup(key)
+    if registered.is_none() && key=="Ops" && (name is "selectMethod" | "getMethod" | "hasMethod") {
+        let ops = install_generic(mut s,2,key,[],[])?
+        s.methods.generics.insert(key.clone(),ops.clone())
+        registered=.Some(ops)
+    }
     if name == "getGeneric" && (registered.is_none() || (registered is .Some(entry) && entry.primitive)) {
         if basic_generic(mut s,key)? is .Some(fun) { return fun }
     }
@@ -298,6 +322,37 @@ priv fn formal_operation(mut s: Runtime, env: u64, name: str, args: Vec<Value>, 
     let method = methods[0].definition.clone()
     if method.s4 { method.attrs.insert("target",Value { kind:.Character,strings:target,names:g.signature.clone() }) }
     method
+}
+
+// Debug a copy of one selected method. The original closure stays untouched
+// for other signatures, and untrace restores it via the ordinary registry.
+priv fn debug_method(mut s: Runtime, env: u64, mode: str, fun: Value, signature: Value) -> Value fails { Error, Jump } {
+    let key = method_name(s,env,fun)?
+    let method = formal_operation(mut s,env,"selectMethod",[string(key),signature.clone()],["f","signature"])?
+    if method.kind!=.Closure || method.id>=s.closures.len() { fail Error { message:"cannot debug a non-closure method" } }
+    let traced = method.classes.contains("MethodDefinitionWithTrace")
+    if mode=="isdebugged" { return debugger_flag(mut s,mode,method)? }
+    if mode=="undebug" && !traced { return debugger_flag(mut s,mode,method)? }
+    let original = if traced { method.attrs.lookup("original") ?? method.clone() } else { method.clone() }
+    if original.kind!=.Closure || original.id>=s.closures.len() {
+        fail Error { message:"invalid original method in trace" }
+    }
+    let wrapped = original.clone()
+    if mode!="undebug" {
+        if traced && mode=="debugonce" && s.closures[method.id].once { s.visible=false; return Value {} }
+        let copy = s.closures[original.id]
+        copy.once = mode=="debugonce"
+        copy.debug = mode=="debug"
+        wrapped.id=s.closures.len()
+        s.closures.push(move copy)
+        s.captures+=1
+        wrapped.s4=true
+        wrapped.classes=["MethodDefinitionWithTrace"]
+        wrapped.attrs.insert("original",original.clone())
+    }
+    let _ = register_method(mut s,env,key,[string(key),signature.clone(),wrapped],["f","signature","definition"])?
+    s.visible=false
+    Value {}
 }
 
 priv fn method_list_invalid(x: Value) -> Option<str> {

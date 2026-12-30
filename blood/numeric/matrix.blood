@@ -3,6 +3,7 @@ namespace rblood
 // All kernels use R's column-major indexing. Validate shapes before forming
 // offsets, including inferred dimensions and zero-length axes.
 priv fn matrix_count(dims: Vec<u64>) -> u64 fails { Error } {
+    if dims.contains(0) { return 0 }
     let count: u64 = 1
     for d in dims {
         if d > MAX_LENGTH || (d > 0 && count > MAX_LENGTH / d) { fail Error { message: "matrix too large" } }
@@ -93,6 +94,7 @@ priv fn math_matrix(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails
 }
 
 priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if name=="array" && x.kind==.Null { fail Error { message:"'data' must be of a vector type, was 'NULL'" } }
     if !(x.kind is .Logical | .Integer | .Double | .Complex | .Raw | .Character | .List | .Expression) { fail Error { message: "'data' must be of a vector type" } }
     let dims: Vec<u64> = []
     let byrow = false
@@ -116,10 +118,12 @@ priv fn construct_matrix(name: str, x: Value, args: Vec<Value>, names: Vec<str>)
         dimnames_idx = slots[4]
     } else if argument(names, "dim", 1) is .Some(k) {
         let d = args[k]
-        if !d.is_numeric() || d.len() == 0 { fail Error { message: "'dims' cannot be of length 0" } }
+        if !d.is_numeric() || d.len() == 0 { fail Error { message: "'dim' cannot be of length 0" } }
         for i in 0..d.len() {
             if d.is_na(i) { fail Error { message: "negative length vectors are not allowed" } }
-            dims.push(checked_count(d.nums[i])?)
+            let value=d.numeric_at(i)
+            if !value.is_finite() || value<0.0 || value>2147483647.0 { fail Error {message:"invalid 'dim' value"} }
+            dims.push(value.trunc().to_u64())
         }
         dimnames_idx = argument(names, "dimnames", 2)
     } else {
@@ -262,8 +266,9 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
         return matrix_axis(name, as_data_matrix(x)?, args, names)?
     }
     if x.dim.len() < 2 { fail Error { message: "'x' must be an array of at least two dimensions" } }
-    if !x.is_numeric() { fail Error { message: "'x' must be numeric" } }
+    if !x.is_numeric() && x.kind!=.Complex { fail Error { message: "'x' must be numeric" } }
     let remove = math_arg(args, names, "na.rm", 1, 0.0)? != 0.0
+    if argument(names,"dims",2) is .Some(i) && args[i].len()!=1 { fail Error { message:"invalid 'dims'" } }
     let dims_n = math_arg(args, names, "dims", 2, 1.0)?.trunc().to_u64()
     if dims_n == 0 || dims_n >= x.dim.len() {
         fail Error { message: "invalid 'dims'" }
@@ -293,6 +298,15 @@ priv fn matrix_axis(name: str, x: Value, args: Vec<Value>, names: Vec<str>) -> V
         }
     }
     let (n, span) = if by_row { (rows, cols) } else { (cols, rows) }
+    if x.kind==.Complex {
+        out.kind=.Complex
+        for i in 0..n {
+            let slice = gather(x,Vec.from_fn(span) { j => if by_row { i+j*rows } else { j+i*rows } },false)
+            let total = complex_summary(slice,remove,name.ends_with("Means"))?
+            append_element(mut out,total,0)
+        }
+        return out
+    }
     for i in 0..n {
         let sum = Accumulator {}
         let count: u64 = 0
@@ -391,4 +405,9 @@ priv fn matrix_product_names(mut out: Value,x: Value,y: Value,trans_x: bool,tran
         }
         out.attrs.insert("dimnames",move labels)
     }
+}
+
+test "complex matrix margins exclude a missing component as a pair" {
+    let s=Session.new()
+    let _=s.run("z <- matrix(complex(real=1:4,imaginary=c(1,NA,3,4)),2);stopifnot(identical(colSums(z,na.rm=TRUE),apply(z,2,sum,na.rm=TRUE)),identical(rowMeans(z),apply(z,1,mean)))")?
 }

@@ -81,3 +81,67 @@ priv fn contour_segment(mask: u64) -> (u64, u64) {
         _ => (4, 4)
     }
 }
+
+priv fn contour_axis(x: Value, n: u64) -> Vec<f64> fails { Error } {
+    if x.kind==.Null { return Vec.from_fn<f64>(n) { i => i.to_f64()/(n-1).to_f64() } }
+    if x.len()!=n || !finite_design(x) { fail Error { message:"invalid contour coordinates" } }
+    for i in 1..n { if x.nums[i]<=x.nums[i-1] { fail Error { message:"increasing coordinates expected" } } }
+    x.nums.clone()
+}
+
+priv fn draw_contours(mut d: PlotSurface,mut files: Files,args: Vec<Value>,names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"missing surface" } }
+    let first=args[0]
+    let zi=argument(names,"z",2)
+    let z=if zi is .Some(i) { args[i].clone() } else if first.kind==.List { model_field(first,"z")? } else { first.clone() }
+    let (nx,ny)=matrix_shape(z)?
+    if nx<2 || ny<2 || !z.is_numeric() { fail Error { message:"no proper 'z' matrix specified" } }
+    let x=contour_axis(if zi.is_some() { args[0].clone() } else { model_field(first,"x") ?? Value {} },nx)?
+    let y=contour_axis(if zi.is_some() { args[1].clone() } else { model_field(first,"y") ?? Value {} },ny)?
+    let levels=if argument(names,"levels",3) is .Some(i) { args[i].clone() } else {
+        let range=AxisRange {}
+        for i in 0..z.len() { if !z.is_na(i) { wider(mut range,z.numeric_at(i)) } }
+        graph_pretty([par_numbers([range.low,range.high]),integer(10)],["x","n"],false)?
+    }
+    if !levels.is_numeric() { fail Error { message:"invalid contour levels" } }
+    for i in 0..levels.len() {
+        if levels.is_na(i) || !levels.numeric_at(i).is_finite() {
+            fail Error { message:"non-finite level at index [${i+1}]" }
+        }
+    }
+    let grid=Vec.from_fn<f64>(z.len()) { i => if z.is_na(i) { std.f64.NAN } else { z.numeric_at(i) } }
+    let curves=contour_lines(x,y,grid,levels.nums)?
+    if !io_flag(args,names,"add",std.u64.MAX,false) {
+        let xr=AxisRange {}
+        let yr=AxisRange {}
+        wider(mut xr,x[0]); wider(mut xr,x[nx-1])
+        wider(mut yr,y[0]); wider(mut yr,y[ny-1])
+        start_plot(mut d,mut files,xr,yr,args,names,"","",true)?
+    }
+    for j in 0..curves.items.len() {
+        let curve=curves.items[j]
+        let count=curve.items[1].len()/2
+        let starts=Vec.from_fn<u64>(count) { i => i*2 }
+        let ends=Vec.from_fn<u64>(count) { i => i*2+1 }
+        let fields:Vec<Value> = [gather(curve.items[1],starts,false),gather(curve.items[2],starts,false),
+            gather(curve.items[1],ends,false),gather(curve.items[2],ends,false)]
+        let tags:Vec<str> = ["x0","y0","x1","y1"]
+        for key in ["col","lwd","lty"] {
+            if argument(names,key,std.u64.MAX) is .Some(k) && args[k].len()>0 {
+                fields.push(args[k].at(j%args[k].len()))
+                tags.push(key.clone())
+            }
+        }
+        plot_marks(mut d,"segments",fields,tags)?
+    }
+    Value {}
+}
+
+test "contours draw independent segments and reject nonfinite level values" {
+    let s=Session.new()
+    let _=s.run(std.text.join([
+        "svg('isolines.svg'); z<-matrix(1:12,3);contour(z,levels=c(4,7),col='red');dev.off()\n",
+        "stopifnot(any(grepl('red',readLines('isolines.svg'),fixed=TRUE)))\n",
+        "msg<-tryCatch(contour(z,levels=c(1,-Inf)),error=conditionMessage);stopifnot(grepl('[2]',msg,fixed=TRUE))\n"
+    ],""))?
+}

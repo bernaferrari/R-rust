@@ -32,7 +32,8 @@ priv fn math_function(name: str, args: Vec<Value>, names: Vec<str>) -> Value fai
         "beta" | "lbeta" => "a"
         _ => "x"
     }
-    let .Some(a) = argument(names, first, 0) else { fail Error { message: "argument \"$first\" is missing, with no default" } }
+    let position = if key=="digits" && !names.is_empty() && !names[0].is_empty() && key.starts_with(names[0]) { 1u64 } else { 0u64 }
+    let .Some(a) = argument(names, first, position) else { fail Error { message: "argument \"$first\" is missing, with no default" } }
     let x = args[a]
     let b: Option<u64> = if key.is_empty() { .None } else { argument(names, key, 1) }
     if b.is_none() && key == "digits" && args.len() == 2 {
@@ -166,7 +167,7 @@ priv fn math_scalar(name: str, x: f64, y: f64) -> f64 {
         "choose" | "lchoose" => choose_value(x, y, name == "lchoose")
         "beta" | "lbeta" => {
             if x < 0.0 || y < 0.0 { return std.f64.NAN }
-            let l = log_gamma(x) + log_gamma(y) - log_gamma(x + y)
+            let l = prob_log_beta(x,y)
             if name == "lbeta" { l } else { l.exp() }
         }
         _ => std.f64.NAN

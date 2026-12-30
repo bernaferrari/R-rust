@@ -1,0 +1,87 @@
+namespace rblood
+
+// A rectangular QR object stores Householder vectors below its triangular
+// factor. The condition estimator only sees the leading square part of R.
+priv fn condition_triangle(packed: Value) -> Value fails { Error } {
+    let (n,p)=matrix_shape(packed)?
+    let k=std.num.min(n,p)
+    let r=if packed.kind==.Complex { complex_zeros(k,k)? }
+        else { Value {kind:.Double,dim:[k,k],nums:Vec.filled(matrix_count([k,k])?,0.0)} }
+    for j in 0..k {
+        for i in 0..=j {
+            r.nums[i+j*k]=packed.numeric_at(i+j*n)
+            if packed.kind==.Complex { r.imag[i+j*k]=packed.imag[i+j*n] }
+        }
+    }
+    r
+}
+
+priv fn condition_estimate(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    let kappa=name is "kappa" | ".kappa_tri"
+    let input=args[0]
+    let supplied=kappa && (input.classes.contains("lm") || input.classes.contains("qr"))
+    let x=if supplied {
+        let qr=if input.classes.contains("lm") { model_field(input,"qr")? } else { input.clone() }
+        condition_triangle(model_field(qr,"qr")?)?
+    } else { as_data_matrix(input)? }
+    let (n,p)=matrix_shape(x)?
+    if n==0 || p==0 { return number(if kappa { 0.0 } else { std.f64.INFINITY }) }
+    finite_matrix_data(x)?
+    let exact=kappa && io_flag(args,names,"exact",1,false)
+    let norm=string_arg(args,names,"norm",if kappa {2} else {1},if exact { "2" } else { "O" })
+    if exact {
+        if norm=="2" {
+            let d=if x.kind==.Complex { complex_singular_system(x)?.d } else { singular_system(x)?.d }
+            if d.is_empty() || d[d.len()-1]==0.0 { return number(std.f64.INFINITY) }
+            return number(d[0]/d[d.len()-1])
+        }
+        let inverse=if argument(names,"inv_z",4) is .Some(i) { args[i].clone() }
+            else if n!=p { fail Error { message:"non-square matrix" } }
+            else if x.kind==.Complex { complex_solve(x,complex_identity(n)?)? }
+            else { linear_algebra("solve",[x.clone()],[""]) ?? Value {} }
+        if inverse.kind==.Null { return number(std.f64.INFINITY) }
+        if inverse.dim!=[p,n] { fail Error { message:"invalid inverse matrix" } }
+        let a=if x.kind==.Complex { magnitude_matrix(x)? } else { x }
+        let b=if inverse.kind==.Complex { magnitude_matrix(inverse)? } else { inverse }
+        return number(matrix_norm(a,norm)?*matrix_norm(b,norm)?)
+    }
+    let method=if kappa { string_arg(args,names,"method",3,"qr") } else { "direct" }
+    let via_qr=name!=".kappa_tri" && !supplied && (n!=p || method=="qr")
+    let triangular=name==".kappa_tri" || supplied || via_qr || io_flag(args,names,"triangular",if kappa {5} else {2},false)
+    let factor=if via_qr {
+        let a=if n<p { transpose_matrix(x)? } else { x }
+        let packed=if a.kind==.Complex { model_field(complex_qr(a)?,"qr")? } else { decompose(a,1e-7)?.packed }
+        condition_triangle(packed)?
+    } else { x }
+    let uplo=if via_qr { "U" } else { string_arg(args,names,"uplo",if kappa {6} else {3},"U") }
+    if triangular && !(uplo is "U" | "L") { fail Error { message:"'uplo' must be \"U\" or \"L\"" } }
+    let one=!(norm is "I" | "i")
+    let kind=if one { "O" } else { "I" }
+    let size=std.num.min(n,p)
+    let reciprocal=if factor.kind==.Complex {
+        let routine=if triangular { "La_ztrcon" } else { "La_zgecon" }
+        reciprocal_condition(routine,[factor,string(kind),string(uplo)])?.numeric_at(0)
+    } else if !triangular { dgecon_rcond(factor.nums,size,one) }
+    else if kappa && io_flag(args,names,"LINPACK",std.u64.MAX,true) {
+        // .kappa_tri transposes for the infinity norm but passes the
+        // caller's unchanged uplo flag to LINPACK's one-norm estimator.
+        let data=if norm=="I" { transpose_matrix(factor)?.nums } else { factor.nums }
+        dtrco_rcond(data,size,uplo=="U")
+    } else { dtrcon_rcond(factor.nums,size,uplo=="U",one) }
+    number(if kappa { 1.0/reciprocal } else { reciprocal })
+}
+
+test "condition estimates distinguish QR, general and triangular factors" {
+    let s=Session.new()
+    let _ = s.run("m <- rbind(c(2,8,1),c(6,4,3),c(5,7,9));stopifnot(abs(kappa(m)-4.6518474224)<1e-7,1/rcond(m)==kappa(m,method='direct'),abs(rcond(m,triangular=TRUE)-4/65)<1e-12,kappa(matrix(0,2,0))==0);z <- m+1i*c(1,-1,-2)*(m/4);stopifnot(abs(kappa(z)-6.6194289)<1e-6,abs(kappa(qr(cbind(z,z+1)))-6.82135883)<1e-6)")?
+}
+
+test "zero singular values and large beta arguments avoid indeterminate quotients" {
+    let s=Session.new()
+    let _ = s.run("a <- diag(c(1,0)); b <- 2e306;stopifnot(identical(.kappa_tri(a,exact=TRUE),Inf),beta(b,4*b)==0,is.finite(lbeta(b,4*b)))")?
+}
+
+test "LINPACK triangular infinity norm retains the selected triangle after transposition" {
+    let s=Session.new()
+    let _ = s.run("m<-matrix(c(1,1,0,1),2);stopifnot(abs(kappa(m,norm='I')-5/3)<1e-12,abs(kappa(m,norm='1')-2.5)<1e-12,abs(kappa(m,norm='I',LINPACK=FALSE)-3)<1e-12)")?
+}

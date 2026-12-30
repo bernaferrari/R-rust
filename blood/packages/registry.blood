@@ -93,18 +93,24 @@ priv fn package_standard_keys(name: str) -> Vec<str> {
         "compiler" => ["cmpfun","cmpfile","loadcmp","compile","compilePKGS","enableJIT","disassemble","isByteCode","getCompilerOption","setCompilerOptions"]
         "parallel" => ["nextRNGStream","nextRNGSubStream"]
         "splines" => ["ns","bs","splineDesign","spline.des","backSpline"]
-        "grid" => ["grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","is.unit","gpar","viewport","vpPath","grid.layout","pushViewport","popViewport","upViewport","downViewport","seekViewport","current.viewport","current.rotation","current.transform","deviceLoc","deviceDim","convertUnit","convertX","convertY","convertWidth","convertHeight"]
+        "grid" => ["arrow","grid.pretty","grid.newpage","grid.rect","grid.circle","grid.points","grid.lines","grid.text","grid.raster","unit","is.unit","gpar","viewport","vpPath","grid.layout","pushViewport","popViewport","upViewport","downViewport","seekViewport","current.viewport","current.rotation","current.transform","deviceLoc","deviceDim","convertUnit","convertX","convertY","convertWidth","convertHeight"]
         "graphics" => ["rasterImage","plot","points","lines","segments","rect","text","abline","hist","barplot","title"]
         "grDevices" => ["chull","hcl","dev.displaylist","rgb","hsv","rgb2hsv","col2rgb","colorRamp","colorRampPalette","palette","palette.colors","colors","colours","rainbow","heat.colors","terrain.colors","topo.colors","cm.colors","gray","grey","gray.colors","grey.colors","recordPlot","replayPlot","dev.control","adjustcolor","as.raster","is.raster","pdf","postscript","svg","dev.cur","dev.size","dev.off","dev.list","ps.options","pdf.options"]
         "methods" => ["new","is","setClass","slot","slotNames","validObject"]
-        "utils" => ["maintainer","object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
+        "utils" => ["apropos","maintainer","object.size","head","tail","read.table","read.csv","read.delim","write.table","write.csv","packageDescription","packageVersion","installed.packages","data","getFromNamespace"]
         "tools" => ["package_dependencies"]
         _ => []
     }
 }
 
 priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error, Jump } {
-    if ns.name == "Matrix" {
+    if ns.name=="tcltk" {
+        for key in tcl_exports() {
+            let entry=Value { kind:.Builtin,strings:[".tcltk.$key"] }
+            store_local(mut s,ns.scope,key,move entry)?
+            ns.symbols.push(key.clone())
+        }
+    } else if ns.name == "Matrix" {
         register_matrix_classes(mut s)
         publish_class(mut s,ns.scope,"atomicVector",ClassDef { package:"Matrix",abstract_class:true,is_union:true,
             union_members:["logical","integer","numeric","complex","raw","character"] })?
@@ -204,14 +210,14 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             }
             let x = lookup_symbol(mut s,2,key,false)?
             if ns.name != "base" && ns.name != "compiler" && x.kind == .Builtin &&
-                !(key is "?" | "help" | "getAnywhere" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |
-                  "gaussian" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" | "demo" |
+                !(key is "?" | "help" | "debugcall" | "undebugcall" | "ls.str" | "lsf.str" | "getAnywhere" | "lm" | "glm" | "nls" | "xtabs" | "model.frame" | "model.matrix" |
+                  "gaussian" | "quasi" | "binomial" | "quasibinomial" | "poisson" | "quasipoisson" | "Gamma" | "demo" |
                   "aggregate" | "subset" | "transform" | "within" | "with" | "library" |
                   "require" | "requireNamespace" | "rm" | "save" | "substitute" | "quote" |
                   "expression" | "bquote" | "eval" | "evalq" | "local" | "on.exit" |
                   "missing" | "switch" | "try" | "tryCatch" | "withCallingHandlers" |
                   "suppressWarnings" | "suppressMessages" | "capture.output" | "curve" |
-                  "plot" | "barplot" | "boxplot" | "pairs" | "coplot" | "persp" |
+                  "plot" | "barplot" | "boxplot" | "bxp" | "pairs" | "coplot" | "persp" |
                   "contour" | "image" | "matplot" | "mosaicplot" | "spineplot" |
                   "cdplot" | "sunflowerplot" | "stars" | "symbols" | "stripchart" |
                   "dotchart" | "fourfoldplot" | "assocplot" | "smoothScatter" |
@@ -222,8 +228,8 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                   "model.matrix.default" | "model.matrix.lm" | "formula" | "as.formula" |
                   "asOneSidedFormula" | "terms" | "terms.formula" | "update.formula" |
                   "reformulate" | "DF2formula" | "ppr" | "supsmu" |
-                  "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" |
-                  "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" |
+                  "formalArgs" | "setGeneric" | "removeGeneric" | "getGeneric" | "isGeneric" |
+                  "setMethod" | "removeMethod" | "getMethod" | "hasMethod" | "selectMethod" | "getMethodsForDispatch" |
                   "setClass" | "removeClass" | "sealClass" | "setOldClass" | "setIs" |
                   "setAs" | "setValidity" | "setClassUnion" | "setGroupGeneric" | "setReplaceMethod") {
                 let params = Value { kind: .List, pairlist: true, names: ["..."], items: [Value { kind: .Missing }] }
@@ -314,7 +320,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("image", "function(x, ...) UseMethod(\"image\")"),
                 ("image.default", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
                 ("contour", "function(x, ...) UseMethod(\"contour\")"),
-                ("contour.default", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
+                ("contour.default", "function(x, y, z, ...) { if (missing(z)) .drawContours(x, ...) else .drawContours(x,y,z,...) }"),
                 ("filled.contour", "function(x, y, z, ...) { plot.new(); invisible(NULL) }"),
                 (".filled.contour", "function(x, y, z, levels, col) invisible(NULL)"),
                 ("persp", "function(x, ...) { plot.new(); invisible(diag(4)) }"),
@@ -425,6 +431,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         if ns.name == "stats" {
             let stats_defs = [
                 ("loess.control", "function(surface = c('interpolate', 'direct'), statistics = c('approximate','exact','none'), trace.hat = c('exact','approximate'), cell = 0.2, iterations = 4L, iterTrace = FALSE, ...) .Primitive('loess.control')(surface = surface[1L], statistics = statistics[1L], trace.hat = trace.hat[1L], cell = cell, iterations = iterations, iterTrace = iterTrace, ...)"),
+                ("runmed", "function(x, k, endrule=c('median','keep','constant'), algorithm=NULL, na.action=c('+Big_alternate','-Big_alternate','na.omit','fail'), print.level=0) .Primitive('runmed')(x, k, endrule=endrule[1L], algorithm=algorithm, na.action=na.action[1L], print.level=print.level)"),
                 ("rbeta", "function(n, shape1, shape2, ncp = 0) if (missing(ncp)) .Primitive(\"rbeta\")(n, shape1, shape2) else .Primitive(\"rbeta\")(n, shape1, shape2, ncp = ncp)"),
                 ("rbinom", "function(n, size, prob) .Primitive(\"rbinom\")(n, size, prob)"),
                 ("rcauchy", "function(n, location = 0, scale = 1) .Primitive(\"rcauchy\")(n, location, scale)"),
@@ -512,7 +519,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
         if ns.name == "tools" {
             let detect=eval_text(mut s,ns.scope,"function(env) as.character(getGenerics(env))")?
             store_local(mut s,ns.scope,"get_S4_generics_with_methods",move detect)?
-            for key in [".check_package_depends",".install_packages",".Rd_get_section",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
+            for key in ["checkAPI","cleanupLatex",".check_package_depends",".install_packages",".Rd_get_section",".check_package_parseRd","run_Rcmd","CRAN_baseurl_for_src_area","CRAN_baseurl_for_web_area",".get_CRAN_repository_URL"] {
                 store_local(mut s,ns.scope,key,Value { kind: .Builtin,strings: [key.clone()] })?
             }
             store_local(mut s,ns.scope,"langElts",Value { kind: .Character,strings: language_primitives() })?
@@ -522,13 +529,21 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let _ = eval_text(mut s, ns.scope, "assertCondition <- function(expr, ..., .exprString = .deparseTrim(substitute(expr), cutoff = 30L), verbose = FALSE) { getConds <- function(expr) { conds <- list(); withCallingHandlers(tryCatch(expr, error = function(e) conds <<- c(conds, list(e))), warning = function(w) { conds <<- c(conds, list(w)); tryInvokeRestart('muffleWarning') }, condition = function(cond) conds <<- c(conds, list(cond))); conds }; conds <- c(...); .Wanted <- if (length(conds)) paste(conds, collapse = ' or ') else 'any condition'; res <- getConds(expr); if (length(res)) { if (is.null(conds)) invisible(res) else { ii <- vapply(res, function(cond) any(class(cond) %in% conds), NA); if (any(ii)) invisible(res) else { .got <- unique(unlist(lapply(res, function(obj) class(obj)[[1L]]))); stop(gettextf('Got %s in evaluating %s; wanted %s', paste(.got, collapse = ', '), .exprString, .Wanted), domain = NA) } } } else stop(gettextf('Failed to get %s in evaluating %s', .Wanted, .exprString), domain = NA) }")?
             let _ = eval_text(mut s, ns.scope, "assertError <- function(expr, classes = 'error', verbose = FALSE) { d.expr <- .deparseTrim(substitute(expr), cutoff = 30L); res <- tryCatch(assertCondition(expr, classes, .exprString = d.expr), error = function(e) stop(gettextf('Failed to get error in evaluating %s', d.expr), call. = FALSE, domain = NA)); invisible(res) }")?
             let _ = eval_text(mut s, ns.scope, "assertWarning <- function(expr, classes = 'warning', verbose = FALSE) { d.expr <- .deparseTrim(substitute(expr), cutoff = 30L); res <- assertCondition(expr, classes, .exprString = d.expr); if (any(vapply(res, function(cond) 'error' %in% class(cond), NA))) stop(gettextf('Got warning in evaluating %s, but also an error', d.expr), domain = NA); invisible(res) }")?
-            let _ = eval_text(mut s, ns.scope, "toTitleCase <- function(text) { alone <- c('2D','3D','AIC','BayesX','GoF','HTML','LaTeX','MonetDB','OpenBUGS','TeX','U.S.','U.S.A.','WinBUGS','aka','et','al.','ggplot2','i.e.','jar','jars','ncdf','netCDF','rgl','rpart','xls','xlsx','all','above','after','along','also','among','any','both','can','few','it','less','log','many','may','more','over','some','their','then','this','under','until','using','von','when','where','which','will','without','yet','you','your'); small <- c('a','an','and','are','as','at','be','but','by','en','for','if','in','is','nor','not','of','on','or','per','so','the','to','v','v.','via','vs','vs.','from','into','than','that','with'); vapply(text, function(s) { if (is.na(s)) return(NA_character_); words <- strsplit(s, ' ', fixed = TRUE)[[1L]]; if (!length(words)) return(s); n <- length(words); out <- vapply(seq_along(words), function(i) { w <- words[[i]]; if (!nzchar(w) || nchar(w) == 1L || w %in% alone || grepl('^[[:alpha:]].*[[:upper:]]+', w)) return(w); lw <- tolower(w); after_sep <- i > 1L && grepl('[-:]$', words[[i - 1L]]); if (i > 1L && !after_sep && lw %in% small) lw else paste0(toupper(substr(w, 1L, 1L)), tolower(substr(w, 2L, nchar(w)))) }, ''); paste(out, collapse = ' ') }, '', USE.NAMES = FALSE) }")?
+            store_local(mut s,ns.scope,"toTitleCase",Value {kind:.Builtin,strings:["toTitleCase"]})?
             let _ = eval_text(mut s, ns.scope, "showNonASCII <- function(x) { x <- as.character(x); hits <- integer(); for (i in seq_along(x)) { if (is.na(x[i])) next; r <- charToRaw(x[i]); if (any(as.integer(r) > 127L)) { hits <- c(hits, i); cat(i, ': ', x[i], '\\n', sep = '') } }; invisible(hits) }")?
             let _ = eval_text(mut s, ns.scope, "delimMatch <- function(x, delim = c('{', '}')) .Call(C_delim_match, as.character(x), as.character(delim))")?
+            let rd_generic = eval_text(mut s,ns.scope,"function(obj, ...) UseMethod('toRd')")?
+            let rd_default = eval_text(mut s,ns.scope,"function(obj, ...) paste(deparse(obj),collapse='\\n')")?
+            store_local(mut s,ns.scope,"toRd",move rd_generic)?
+            store_local(mut s,ns.scope,"toRd.default",rd_default.clone())?
+            ns.methods.insert("toRd.default",move rd_default)
+            let bib = Value { kind:.Builtin,strings:["toRd.bibentry"] }
+            store_local(mut s,ns.scope,"toRd.bibentry",bib.clone())?
+            ns.methods.insert("toRd.bibentry",bib)
             let acrd = eval_text(mut s, ns.scope, "function(x, ...) { if (!is.null(attr(x,'deparsed'))) return(attr(x,'deparsed')); s <- paste0(unlist(x), collapse = ''); if (!nzchar(s)) return(character()); parts <- strsplit(s, '\\n', fixed = TRUE)[[1L]]; if (substr(s, nchar(s), nchar(s)) == '\\n') paste0(parts, '\\n') else { if (length(parts) > 1L) c(paste0(parts[-length(parts)], '\\n'), parts[length(parts)]) else parts } }")?
             ns.methods.insert("as.character.Rd", acrd.clone())
             store_local(mut s, ns.scope, "as.character.Rd", move acrd)?
-            for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","parse_Rd","loadRdMacros","Rd2ex"] {
+            for extra_sym in [".print.via.format","assertCondition","assertError","assertWarning","toTitleCase","showNonASCII","delimMatch","toRd","toRd.default","parseLatex","parse_Rd","loadRdMacros","Rd2ex"] {
                 if !ns.symbols.contains(extra_sym) { ns.symbols.push(extra_sym.clone()) }
             }
         } else if ns.name == "utils" {
@@ -537,6 +552,11 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             let tools_ns = package_load(mut s, "tools", tools_paths)?
             let print_via = lookup_symbol(mut s, tools_ns.scope, ".print.via.format", false)?
             store_local(mut s, ns.scope, "print.bitstring", move print_via)?
+            for key in ["print.ls_str","print.sessionInfo"] {
+                let method=Value { kind:.Builtin,strings:[key.clone()] }
+                ns.methods.insert(key.clone(),method.clone())
+                store_local(mut s,ns.scope,key,move method)?
+            }
             let utils_defs = [
                 ("getSrcDirectory", "function(x, unique=TRUE) { d <- dirname(getSrcFilename(x,full.names=TRUE,unique=unique)); if(unique) unique(d) else d }"),
                 ("getSrcLocation", "function(x, which=c('line','column','byte','parse'), first=TRUE) { r <- getSrcref(x); if (is.null(r)) return(NULL); if (is.list(r)) return(sapply(r,getSrcLocation,which,first)); w <- match.arg(which); i <- if(first) c(line=1L,column=5L,byte=2L,parse=7L) else c(line=3L,column=6L,byte=4L,parse=8L); if(w=='parse' && length(r)==6L) w <- 'line'; r[i[w]] }"),
@@ -550,9 +570,6 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
                 ("citation", "function(package = \"base\", lib.loc = NULL, auto = NULL) { if (!is.null(auto)) { d <- auto; url <- d$$URL; if (!is.null(url)) url <- strsplit(url, \"[\\n, ]+\")[[1L]][1L]; res <- bibentry(bibtype = \"Manual\", title = paste0(d$$Package, \": \", d$$Title), author = d$$Author, year = format(Sys.Date(), \"%Y\"), note = paste0(\"R package version \", d$$Version), url = url, header = paste0(\"To cite package '\", d$$Package, \"' in publications use:\")); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; if (identical(package, \"base\")) { res <- bibentry(bibtype = \"Manual\", title = \"R: A Language and Environment for Statistical Computing\", author = person(\"R Core Team\"), organization = \"R Foundation for Statistical Computing\", address = \"Vienna, Austria\", year = R.version$$year, url = \"https://www.R-project.org/\", header = \"To cite R in publications use:\", footer = \"We have invested a lot of time and effort in creating R, please cite it when using it for data analysis. See also 'citation(\\\"pkgname\\\")' for citing R packages.\"); class(res) <- c(\"citation\", \"bibentry\"); return(res) }; desc <- packageDescription(package, lib.loc = lib.loc); citation(auto = desc) }"),
                 ("conformToProto", "function(mat, proto) { ans <- lapply(seq_along(proto), function(i) { if (isS4(proto[[i]])) methods::as(mat[, i], class(proto[[i]])) else { fun <- match.fun(paste0(\"as.\", class(proto[[i]])[1L])); fun(mat[, i]) } }); names(ans) <- names(proto); if (isS4(proto)) methods::as(ans, class(proto)) else as.data.frame(ans, optional = TRUE, stringsAsFactors = FALSE) }"),
                 ("strcapture", "function(pattern, x, proto, perl = FALSE, useBytes = FALSE) { m <- regexec(pattern, x, perl = perl, useBytes = useBytes); str <- regmatches(x, m); ntokens <- length(proto) + 1L; nomatch <- lengths(str) == 0L; str[nomatch] <- list(rep.int(NA_character_, ntokens)); if (length(str) > 0L && length(str[[1L]]) != ntokens) stop(\"The number of captures in 'pattern' != 'length(proto)'\"); mat <- matrix(as.character(unlist(str)), ncol = ntokens, byrow = TRUE)[, -1L, drop = FALSE]; conformToProto(mat, proto) }"),
-                ("ls.str", "function(pos = -1, name, envir, all.names = FALSE, pattern, mode = \"any\") { if (missing(envir)) envir <- as.environment(pos); nms <- if (missing(pattern)) ls(name = envir, all.names = all.names) else ls(name = envir, all.names = all.names, pattern = pattern); if (mode != \"any\") nms <- nms[vapply(nms, function(nm) { v <- get(nm, envir = envir, inherits = FALSE); mode(v) == mode || (mode == \"function\" && is.function(v)) }, NA)]; structure(nms, envir = envir, mode = mode, class = \"ls_str\") }"),
-                ("lsf.str", "function(pos = -1, envir, ...) { if (missing(envir)) envir <- as.environment(pos); ls.str(envir = envir, mode = \"function\", ...) }"),
-                ("print.ls_str", "function(x, max.level = 1, give.attr = FALSE, ..., digits = max(1, getOption(\"str\")$$digits.d)) { E <- attr(x, \"envir\"); for (nam in x) { cat(nam, \": \"); o <- tryCatch(get(nam, envir = E, inherits = FALSE), error = function(e) NULL); if (is.null(o)) cat(\"NULL\\n\") else str(o, max.level = max.level, give.attr = give.attr, ...) }; invisible(x) }"),
                 ("Sweave", "function(file, driver = NULL, syntax = NULL, encoding = \"\", ...) { lines <- readLines(file, warn = FALSE); env <- new.env(parent = globalenv()); out <- character(); in_chunk <- FALSE; chunk_eval <- TRUE; chunk <- character(); run_chunk <- function(code_lines) { if (!chunk_eval || !length(code_lines)) return(character()); txt <- paste(code_lines, collapse = \"\\n\"); if (!nzchar(trimws(txt))) return(character()); eval(parse(text = txt), envir = env); character() }; eval_sexpr <- function(s) { needle <- \"\\\\Sexpr{\"; repeat { pos <- regexpr(needle, s, fixed = TRUE)[1L]; if (is.na(pos) || pos < 1L) break; start_expr <- pos + nchar(needle); rest <- substr(s, start_expr, nchar(s)); depth <- 1L; end_rel <- 0L; for (k in seq_len(nchar(rest))) { ch <- substr(rest, k, k); if (ch == \"{\") depth <- depth + 1L else if (ch == \"}\") { depth <- depth - 1L; if (depth == 0L) { end_rel <- k; break } } }; if (end_rel == 0L) break; expr_txt <- substr(rest, 1L, end_rel - 1L); val <- tryCatch(as.character(eval(parse(text = expr_txt), envir = env))[1L], error = function(e) \"\"); if (is.na(val)) val <- \"\"; s <- paste0(substr(s, 1L, pos - 1L), val, substr(rest, end_rel + 1L, nchar(rest))) }; s }; for (ln in lines) { if (startsWith(ln, \"<<\") && grepl(\">>=\", ln, fixed = TRUE)) { if (in_chunk) run_chunk(chunk); in_chunk <- TRUE; chunk <- character(); hdr <- sub(\"^<<\", \"\", sub(\">>=.*$$\", \"\", ln)); chunk_eval <- !grepl(\"eval[[:space:]]*=[[:space:]]*(FALSE|F|false)\", hdr); next }; if (startsWith(ln, \"@\")) { if (in_chunk) { run_chunk(chunk); in_chunk <- FALSE; chunk <- character() }; next }; if (in_chunk) { chunk <- c(chunk, ln) } else { out <- c(out, eval_sexpr(ln)) } }; if (in_chunk) run_chunk(chunk); stem <- sub(\"\\\\.[^./]+$$\", \"\", basename(file)); outfile <- paste0(stem, \".tex\"); writeLines(out, outfile); invisible(outfile) }"),
                 (".Sweave", "function(args = NULL, no.q = interactive(), verbose = no.q || nzchar(Sys.getenv(\"R_DEBUG_dotSweave\"))) { op <- options(warn = 1); if (no.q) on.exit(options(op)); if (is.null(args)) { args <- commandArgs(TRUE) }; do_exit <- if (no.q) function(status = 0L) (if (status) stop else message)(\".Sweave() exit status \", status) else function(status = 0L) q(\"no\", status = status, runLast = FALSE); if (!length(args)) { do_exit(1L); return(invisible(NULL)) }; clean <- FALSE; file <- NULL; for (a in args) { if (a == \"--clean\" || startsWith(a, \"--clean=\")) { clean <- TRUE } else if (a == \"-h\" || a == \"--help\" || a == \"-v\" || a == \"--version\") { do_exit(0L); return(invisible(NULL)) } else if (startsWith(a, \"--\")) { } else if (is.null(file)) { file <- a } }; if (is.null(file)) { do_exit(1L); return(invisible(NULL)) }; before_files <- list.files(all.files = TRUE, recursive = TRUE); before_dirs <- list.dirs(recursive = TRUE); status <- 0L; res <- tryCatch({ Sweave(file); NULL }, error = function(e) { message(conditionMessage(e)); status <<- 1L; e }); if (clean && status == 0L) { after_files <- list.files(all.files = TRUE, recursive = TRUE); new_files <- setdiff(after_files, before_files); for (nf in new_files) { if (!(nf %in% before_dirs) && !dir.exists(nf)) unlink(nf) } }; do_exit(status) }"),
                 ("is.relistable", "function(x) inherits(x, \"relistable\")"),
@@ -569,7 +586,7 @@ priv fn package_standard(mut s: Runtime, mut ns: PackageNamespace) fails { Error
             ]
             for (sym, src) in utils_defs {
                 let fval = eval_text(mut s, ns.scope, src)?
-                if sym is "$.bibentry" | "$<-.bibentry" | "format.bibentry" | "print.bibentry" | "print.ls_str" | "print.getAnywhere" | "unlist.relistable" | "relist.default" | "relist.list" | "relist.matrix" | "relist.factor" {
+                if sym is "$.bibentry" | "$<-.bibentry" | "format.bibentry" | "print.bibentry" | "print.getAnywhere" | "unlist.relistable" | "relist.default" | "relist.list" | "relist.matrix" | "relist.factor" {
                     ns.methods.insert(sym.clone(), fval.clone())
                 } else if sym != "conformToProto" && !ns.symbols.contains(sym) {
                     ns.symbols.push(sym.clone())

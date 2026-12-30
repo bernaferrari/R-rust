@@ -79,7 +79,8 @@ priv fn parse_failure(mut s: Runtime, env: u64, source: str, offset: u64, detail
     let location = condition_origin(mut s,env,site)?
     let label = if filename.is_empty() { file.clone() } else { filename.clone() }
     let message = if error.message.starts_with("line ") { "$label:$line:$col: $detail" } else { error.message.clone() }
-    let cond = Value { kind: .List,classes: ["parseError","error","condition"],
+    let classes: Vec<str> = if detail=="contextstack overflow" { ["contextstackOverflow","parseError","error","condition"] } else { ["parseError","error","condition"] }
+    let cond = Value { kind: .List,classes,
         names: ["message","call","filename","lineno","colno"],
         items: [string(message),location.clone(),string(label),integer(line.to_i64()),integer(col.to_i64())] }
     let _ = dispatch_condition_at(mut s,cond,location,false)?

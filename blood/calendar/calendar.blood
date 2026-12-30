@@ -30,6 +30,7 @@ priv fn cal_op(name: str) -> bool {
 priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
     if args.is_empty() { return false }
     if cal_op(name) { return is_calendar(args[0]) || (args.len() > 1 && is_calendar(args[1])) }
+    if name=="seq.int" { return args[0].classes.contains("Date") || args[0].classes.contains("POSIXt") }
     if name == "seq" {
         for a in args {
             if a.classes.contains("Date") || a.classes.contains("POSIXt") { return true }
@@ -48,6 +49,7 @@ priv fn is_calendar_dispatch(name: str, args: Vec<Value>) -> bool {
 }
 
 priv fn cal_generic(name: str) -> str {
+    if name=="seq.int" { return "seq" }
     for suffix in [".POSIXt",".POSIXlt",".POSIXct",".Date",".difftime"] {
         if name.len() > suffix.len() && name.ends_with(suffix) {
             return name[0..name.len()-suffix.len()].clone()
@@ -120,6 +122,9 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
         }
     }
     if cal_op(name) { return cal_operator(name,args,session,today)? }
+    if name=="strptime" && argument(names,"format",1) is .Some(k) && args[k].kind!=.Character {
+        fail Error { message:"invalid 'format' argument" }
+    }
     let x = if name=="strptime" && args[x_idx].kind!=.Character { coerce_vector(args[x_idx],.Character) }
         else { args[x_idx].clone() }
     let default_zone = cal_attr(x,"tzone",session)
@@ -132,6 +137,12 @@ priv fn cal_call(name: str, args: Vec<Value>, names: Vec<str>, session: str, now
     if name == ".Date" {
         let out = x.clone()
         out.classes = ["Date"]
+        return out
+    }
+    if name==".POSIXct" && !x.dim.is_empty() {
+        let out=x.clone()
+        out.classes=["POSIXct","POSIXt"]
+        if argument(names,"tz",1) is .Some(k) && args[k].kind==.Character { out.attrs.insert("tzone",args[k].clone()) }
         return out
     }
     if name is ".Date" | ".POSIXct" | "strptime" || name.starts_with("as.Date") || name.starts_with("as.POSIX") {

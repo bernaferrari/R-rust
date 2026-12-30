@@ -38,6 +38,8 @@ priv fn cal_delta(seconds: Value, units: str) -> Value fails { Error } {
     }
     let divisor = cal_unit_seconds(target)?
     let result = cal_duration(target)
+    result.dim=seconds.dim.clone()
+    if seconds.attrs.lookup("dimnames") is .Some(dn) { result.attrs.insert("dimnames",dn.clone()) }
     for x in seconds.nums { result.nums.push(x/divisor) }
     result.names = seconds.names.clone()
     result.na = seconds.na.clone()
@@ -47,7 +49,12 @@ priv fn cal_delta(seconds: Value, units: str) -> Value fails { Error } {
 priv fn cal_elapsed(x: Value, zone: str, today: Civil) -> Value fails { Error } {
     if x.classes.contains("POSIXlt") && !zone.is_empty() { return cal_from_lt(x,zone) }
     if x.classes.contains("POSIXt") { return cal_atomic(x) }
-    cal_coerce(x,false,false,if zone.is_empty() { "UTC" } else { zone.clone() },"",0.0,today)?
+    let value = cal_coerce(x,false,false,if zone.is_empty() { "UTC" } else { zone.clone() },"",0.0,today)?
+    if !x.dim.is_empty() && value.len() == x.len() {
+        value.dim = x.dim.clone()
+        if x.attrs.lookup("dimnames") is .Some(dn) { value.attrs.insert("dimnames",dn.clone()) }
+    }
+    value
 }
 
 priv fn cal_difftime(x: Value, y: Value, zone: str, unit: str, today: Civil) -> Value fails { Error } {
@@ -84,7 +91,9 @@ priv fn cal_operator(op: str, args: Vec<Value>, zone: str, today: Civil) -> Valu
         if !ua.is_empty() { a = cal_duration_value(a,unit)? }
         if !ub.is_empty() { b = cal_duration_value(b,unit)? }
         let result = math_operator(op,[move a,move b])?
+        let labels = result.attrs.shift_remove("dimnames")
         result.attrs = Map.new()
+        if labels is .Some(dn) { result.attrs.insert("dimnames",dn.clone()) }
         if !comparison {
             result.classes = ["difftime"]
             result.attrs.insert("units",string(unit))

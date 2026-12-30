@@ -5,7 +5,7 @@ namespace rblood
 priv fn display_operation(name: str) -> bool {
     is_graphics_builtin(name) && !color_operation(name) && !device_operation(name) &&
         !(name is "dev.displaylist" | "recordPlot" | "replayPlot" | "dev.control" | "unit" | "gpar" | "viewport" | "current.viewport" |
-            "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "axTicks")
+            ".pretty" | "axisTicks" | ".axisPars" | "grid.pretty" | "pretty" | "pretty.default" | "strwidth" | "strheight" | "grconvertX" | "grconvertY" | "axTicks")
 }
 
 priv fn replay_display(mut device: Device, mut files: Files, plot: Value) fails { Error } {

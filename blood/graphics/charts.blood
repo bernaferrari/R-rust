@@ -61,6 +61,53 @@ priv fn box_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
             if outline { wider(mut yr,x) }
         }
     }
+    render_boxes(mut d,mut files,args,names,stats,sizes,out,indices,positions,labels,xr,yr,max_size,outline)?
+    Value { kind:.List, names:["stats","n","conf","out","group","names"],
+        items:[stats,sizes,offsets,out,indices,Value { kind:.Character, strings:move labels }] }
+}
+
+priv fn box_summary(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if args.is_empty() { fail Error { message:"invalid boxplot summary" } }
+    let z = args[0]
+    let stats = model_field(z,"stats")?
+    let sizes = model_field(z,"n")?
+    let n = sizes.len()
+    if n == 0 || n > MAX_LENGTH/5 || !stats.is_numeric() || !sizes.is_numeric() || stats.len() != n*5 {
+        fail Error { message:"invalid boxplot statistics" }
+    }
+    let out = model_field(z,"out") ?? Value { kind:.Double }
+    let indices = model_field(z,"group") ?? Value { kind:.Integer }
+    let labs = model_field(z,"names") ?? Value {}
+    let labels = labs.strings.clone()
+    let positions = if argument(names,"at",std.u64.MAX) is .Some(j) { args[j].clone() } else { row_numbers(n) }
+    if positions.len() != n || !positions.is_numeric() || indices.len()!=out.len() || !indices.is_numeric() || !out.is_numeric() {
+        fail Error { message:"invalid boxplot positions" }
+    }
+    let xr = AxisRange {}
+    let yr = AxisRange {}
+    let max_size: f64 = 1.0
+    let outline = io_flag(args,names,"outline",std.u64.MAX,true)
+    for i in 0..n {
+        if labels.len()<=i { labels.push(std.text.show(i+1)) }
+        let x = plot_number(positions,i)
+        wider(mut xr,x-0.5)
+        wider(mut xr,x+0.5)
+        max_size = max_size.max(sizes.nums[i])
+        for j in 0..5 { wider(mut yr,plot_number(stats,5*i+j)) }
+    }
+    for i in 0..out.len() {
+        let g = plot_number(indices,i)
+        if !g.is_finite() || g < 1.0 || g > n.to_f64() || g != g.trunc() { fail Error { message:"invalid outlier group" } }
+        if outline { wider(mut yr,plot_number(out,i)) }
+    }
+    render_boxes(mut d,mut files,args,names,stats,sizes,out,indices,positions,labels,xr,yr,max_size,outline)?
+    positions
+}
+
+priv fn render_boxes(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>,
+                     stats: Value, sizes: Value, out: Value, indices: Value, positions: Value,
+                     labels: Vec<str>, xr: AxisRange, yr: AxisRange, max_size: f64, outline: bool) fails { Error } {
+    let n = sizes.len()
     if io_flag(args,names,"plot",std.u64.MAX,true) {
         let horizontal = io_flag(args,names,"horizontal",std.u64.MAX,false)
         let vary = io_flag(args,names,"varwidth",std.u64.MAX,false)
@@ -109,8 +156,6 @@ priv fn box_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names:
             }
         }
     }
-    Value { kind:.List, names:["stats","n","conf","out","group","names"],
-        items:[stats,sizes,offsets,out,indices,Value { kind:.Character, strings:move labels }] }
 }
 
 priv fn pie_chart(mut d: PlotSurface, mut files: Files, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
@@ -279,4 +324,9 @@ priv fn matrix_chart(mut d: PlotSurface, mut files: Files, name: str, args: Vec<
         plot_series(mut d,mut files,"lines",columns,tags)?
     }
     Value {}
+}
+
+test "bxp draws supplied statistics and diagnoses repeated plot parameters" {
+    let s = Session.new()
+    let _ = s.run("b <- boxplot(list(a=1:8,b=2:9),plot=FALSE); w <- tryCatch(bxp(b,ylab='a',ylab='b'),warning=conditionMessage);stopifnot(grepl('ylab',w),all(bxp(b)==1:2))")?
 }

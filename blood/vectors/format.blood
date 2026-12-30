@@ -5,6 +5,7 @@ priv struct VectorFormatOptions {
     nsmall: u64
     digits: u64
     scientific: Option<bool>
+    penalty: i64 = 0
     trim: bool
     justify: str
     decimal: str
@@ -50,6 +51,7 @@ priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormat
         nsmall
         digits
         scientific: move sci
+        penalty: numeric_arg(args,names,"scientific",std.u64.MAX,0.0).clamp(-10000.0,10000.0).to_i64()
         trim: numeric_arg(args, names, "trim", 1, 0.0) != 0.0
         justify: string_arg(args, names, "justify", std.u64.MAX, "left")
         decimal: string_arg(args, names, "decimal.mark", std.u64.MAX, ".")
@@ -64,7 +66,7 @@ priv fn vector_format_options(args: Vec<Value>, names: Vec<str>) -> VectorFormat
 }
 
 priv fn choose_precision(x: Value, options: VectorFormatOptions, imaginary: bool) -> RealFormat {
-    let spec = real_format(x, 0, x.len(), imaginary, options.digits)
+    let spec = real_format_penalty(x, 0, x.len(), imaginary, options.digits,options.penalty)
     let scientific = options.scientific ?? spec.scientific
     if scientific == spec.scientific {
         return RealFormat { scientific, places: if scientific { spec.places } else { std.num.max(spec.places, options.nsmall) } }
@@ -127,7 +129,9 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
         let text = if x.is_na(i) { "NA" }
             else if real { marked_number(if imaginary { x.imag[i].abs() } else { x.nums[i] }, spec, cell_opts) }
             else if x.kind == .Integer && (!opts.big.is_empty() || opts.zero.is_some()) { marked_number(x.nums[i], spec, cell_opts) }
-            else { factor_label(x, i) }
+            else if x.kind==.List && x.items[i].len()==1 && x.items[i].classes.contains("Date") {
+                cal_strings(x.items[i],"%Y-%m-%d","UTC",false,.None).text(0)
+            } else { factor_label(x, i) }
         width = std.num.max(width, std.text.str_width(text))
         out.strings.push(move text)
     }
@@ -157,7 +161,8 @@ priv fn format_part(x: Value, opts: VectorFormatOptions, imaginary: bool, info: 
 
 priv fn format_vector(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
     let x = args[0]
-    if x.kind is .Language | .Symbol | .Expression { return string(deparse_value(x)) }
+    if x.kind==.Symbol { return string(x.text(0)) }
+    if x.kind is .Language | .Expression { return string(deparse_value(x)) }
     if name == "format.data.frame" && x.len() == 0 { return x.clone() }
     if name == "format.data.frame" || (name == "format" && x.classes.contains("data.frame")) {
         let has_mat = false

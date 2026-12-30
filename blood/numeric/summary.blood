@@ -15,27 +15,36 @@ priv fn accumulate_number(mut s: Accumulator, x: f64) {
 
 priv fn accumulated_number(s: Accumulator) -> f64 { s.total + s.correction }
 
-priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
-    let seen_remove=false
-    for key in names {
-        if key!="na.rm" { continue }
-        if seen_remove { fail Error { message:"formal argument \"na.rm\" matched by multiple actual arguments" } }
-        seen_remove=true
-    }
-    let has_frame = false
-    for arg in args {
-        if arg.classes.contains("data.frame") { has_frame=true; break }
-    }
-    if has_frame && (name is "sum" | "prod" | "min" | "max" | "range" | "all" | "any" | "cov" | "cor" | "var") {
-        let values: Vec<Value> = []
-        for i in 0..args.len() {
-            let x = if args[i].classes.contains("data.frame") { as_data_matrix(args[i])? } else { args[i].clone() }
-            if args[i].classes.contains("data.frame") && !x.is_numeric() && x.kind!=.Complex {
-                fail Error { message:"only defined on a data frame with all numeric-alike variables" }
-            }
-            values.push(move x)
+// Summary.data.frame reduces across the whole matrix, while Math
+// group generics apply independently to the columns.
+priv fn summary_matrix_args(args: Vec<Value>) -> Option<Vec<Value>> fails { Error } {
+    let values: Vec<Value> = []
+    for i in 0..args.len() {
+        if !args[i].classes.contains("data.frame") { continue }
+        let x = as_data_matrix(args[i])?
+        if !x.is_numeric() && x.kind!=.Complex {
+            fail Error { message:"only defined on a data frame with all numeric-alike variables" }
         }
+        if values.is_empty() { values=args.clone() }
+        values[i]=move x
+    }
+    if values.is_empty() { .None } else { .Some(move values) }
+}
+
+priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fails { Error } {
+    if (name is "sum" | "prod" | "all" | "any" | "cov" | "cor" | "var") && summary_matrix_args(args)? is .Some(values) {
         return math_summary(name,values,names)?
+    }
+    if (name is "cumsum" | "cumprod" | "cummin" | "cummax") && !args.is_empty() && args[0].classes.contains("data.frame") {
+        let frame = args[0].clone()
+        for i in 0..frame.items.len() {
+            let col=frame.items[i]
+            if (!col.is_numeric() && col.kind!=.Complex) || col.classes.contains("factor") {
+                fail Error { message:"non-numeric-alike variable(s) in data frame" }
+            }
+            frame.items[i]=math_summary(name,[col.clone()],[""])?
+        }
+        return frame
     }
     let na_position: u64 = match name {
         "sd" | "median" | "median.default" | "IQR" => 1
@@ -52,6 +61,19 @@ priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
     let x = if args[k].kind == .Character && (name is "which.min" | "which.max" | "cumsum" | "cumprod" | "cummin" | "cummax") {
         coerce_vector(args[k], .Double)
     } else { args[k].clone() }
+    if name is "quantile" | "quantile.default" && x.classes.contains("POSIXlt") { x = cal_atomic(x) }
+    if x.kind==.Complex && (name is "mean" | "mean.default") {
+        // mean.default discards missing elements before checking whether
+        // a non-empty complex sample would need trimming.
+        if math_arg(args,names,"trim",1,0.0)? > 0.0 {
+            for i in 0..x.len() {
+                if !remove || !(x.is_na(i) || x.is_nan(i)) {
+                    fail Error {message:"trimmed means are not defined for complex data"}
+                }
+            }
+        }
+        return complex_summary(x,remove,true)?
+    }
     if !x.is_numeric() && x.kind != .Null && !(x.kind == .Complex && (name is "cumsum" | "cumprod")) {
         fail Error { message: "argument must be numeric" }
     }
@@ -64,6 +86,16 @@ priv fn math_summary(name: str, args: Vec<Value>, names: Vec<str>) -> Value fail
         "weighted.mean" => weighted_mean(x, args, names, remove)?
         _ => ordered_summary(name, x, args, names, remove)?
     }
+}
+
+priv fn complex_summary(x: Value, remove: bool, mean: bool) -> Value fails { Error } {
+    let total = math_reduce("sum",[x.clone()],[""],remove)?
+    if !mean { return total }
+    let count: u64 = 0
+    for j in 0..x.len() { if !remove || !(x.is_na(j) || x.is_nan(j)) { count+=1 } }
+    if !is_na_real(total.nums[0]) { total.nums[0] /= count.to_f64() }
+    if !is_na_real(total.imag[0]) { total.imag[0] /= count.to_f64() }
+    total
 }
 
 priv fn math_reduce(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> Value fails { Error } {
@@ -166,6 +198,9 @@ priv fn extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool) -> 
 // can all be legitimate nonempty results.
 priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: bool, mut empty_result: bool) -> Value fails { Error } {
     let parallel = name == "pmin" || name == "pmax"
+    if !parallel && summary_matrix_args(args)? is .Some(values) {
+        return checked_extremes(name,values,names,remove,mut empty_result)?
+    }
     let finite = name == "range" && math_flag(args, names, "finite", false)?
     let kind: Type = .Integer
     let n: u64 = 0
@@ -203,6 +238,19 @@ priv fn checked_extremes(name: str, args: Vec<Value>, names: Vec<str>, remove: b
         slots.push(i)
     }
     if parallel && slots.is_empty() { fail Error { message: "no arguments" } }
+    // pmin and pmax retain the first duration's units. Normalize each
+    // other duration once before comparisons and NA replacement.
+    if parallel && args[slots[0]].classes.contains("difftime") {
+        let unit = cal_attr(args[slots[0]],"units","secs")
+        let converted: Vec<Value> = []
+        for k in slots {
+            if unit!="auto" && args[k].classes.contains("difftime") && cal_attr(args[k],"units","secs")!=unit {
+                if converted.is_empty() { converted=args.clone() }
+                converted[k]=cal_duration_value(args[k],unit)?
+            }
+        }
+        if !converted.is_empty() { return checked_extremes(name,converted,names,remove,mut empty_result)? }
+    }
     if parallel && args[slots[0]].classes.contains("data.frame") {
         let df0 = args[slots[0]]
         let nrows = frame_rows(df0)
@@ -507,7 +555,7 @@ priv fn cumulative(name: str, x: Value) -> Value {
 priv fn diff_order_arg(args: Vec<Value>, names: Vec<str>) -> f64 fails { Error } {
     if argument(names, "differences", std.u64.MAX) is .Some(i) {
         let v = args[i]
-        if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "invalid 'differences' argument" } }
+        if !v.is_numeric() || v.len() != 1 || v.is_na(0) { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
         return v.numeric_at(0)
     }
     for i in 0..names.len() {
@@ -526,6 +574,31 @@ priv fn differences(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails 
     let order = checked_count(diff_order_arg(args, names)?)?
     if lag == 0 || order == 0 { fail Error { message: "'lag' and 'differences' must be integers >= 1" } }
     let kind: Type = if x.kind == .Double { .Double } else { .Integer }
+    if x.dim.len()==2 {
+        let nr=x.dim[0]
+        let nc=x.dim[1]
+        let rows=if lag*order>=nr { 0u64 } else { nr-lag*order }
+        if rows==0 {
+            let empty=matrix_subset(x,Value { kind:.Integer },Value { kind:.Missing },false)?
+            return math_operator("-",[empty.clone(),empty])?
+        }
+        let out=Value { kind,dim:[rows,nc] }
+        if rows>0 {
+            for col in 0..nc {
+                let part=gather(x,Vec.from_fn(nr) { i => col*nr+i },false)
+                let diff=differences(part,args,names)?
+                for row in 0..rows { append_element(mut out,diff,row) }
+            }
+        }
+        if x.attrs.lookup("dimnames") is .Some(dn) && dn.items.len()==2 {
+            if dn.items[0].kind!=.Null {
+                let rn=gather(dn.items[0],Vec.from_fn(rows) { i => nr-rows+i },false)
+                dn.items[0]=move rn
+            }
+            out.attrs.insert("dimnames",move dn)
+        }
+        return out
+    }
     if lag * order >= x.len() { return Value { kind } }
     let v = x.clone()
     for _ in 0..order {
@@ -537,4 +610,9 @@ priv fn differences(x: Value, args: Vec<Value>, names: Vec<str>) -> Value fails 
         v = out
     }
     v
+}
+
+test "complex mean rejects trimming after removing missing values" {
+    let s=Session.new()
+    let _ = s.run("z <- c(1+2i,2+3i);stopifnot(identical(mean(z),1.5+2.5i),inherits(try(mean(z,trim=.1),silent=TRUE),'try-error'),is.nan(mean(NA_complex_,trim=.1,na.rm=TRUE)))")?
 }

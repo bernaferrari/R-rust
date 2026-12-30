@@ -249,7 +249,12 @@ priv fn log_choose_count(n: f64, k: f64) -> f64 {
 pub fn Law.density(law: Law, x: f64) -> f64 {
     let a = law.a
     let b = law.b
-    if !x.is_finite() { return -std.f64.INFINITY }
+    if !x.is_finite() {
+        if x==a && (law.family==.Normal || (law.family==.LogNormal && x>0.0)) && b.is_finite() {
+            return std.f64.NAN
+        }
+        return -std.f64.INFINITY
+    }
     if law.discrete() && (x < 0.0 || x != x.floor()) { return -std.f64.INFINITY }
     if law.ncp != 0.0 { return noncentral_value(law,x,true,true) }
     match law.family {
@@ -978,4 +983,9 @@ priv fn critical_value(law: Law, p: f64, lower: bool) -> f64 {
 
 priv fn log_mass(law: Law, x: f64) -> f64 {
     law.density(x)
+}
+
+test "nonfinite lognormal location equal to the logged observation is undefined" {
+    let s=Session.new()
+    let _=s.run("tools::assertWarning(v <- dlnorm(Inf,Inf,sdlog=0));stopifnot(is.nan(v),dlnorm(Inf,0)==0)")?
 }
